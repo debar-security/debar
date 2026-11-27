@@ -1,6 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::zip::prefix_codes::Decoded;
+use crate::prefix_codes::Decoded;
 
 const CODE_BITS: u32 = 16;
 const LONGEST_CODE: u8 = 16;

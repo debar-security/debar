@@ -1,9 +1,9 @@
 use debar_platform::input::InputError;
 
+use crate::compressed_bits::LowBitsFirst;
+use crate::decoding::{Decoding, Filled};
 use crate::object::Object;
-use crate::zip::compressed_bits::LowBitsFirst;
-use crate::zip::decoded::{Decoding, Filled};
-use crate::zip::prefix_codes::Decoded;
+use crate::prefix_codes::Decoded;
 use crate::zip::shannon_fano::ShannonFanoCode;
 
 const LITERAL_SYMBOLS: usize = 256;

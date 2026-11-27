@@ -2,17 +2,17 @@ use std::sync::LazyLock;
 
 use debar_platform::input::InputError;
 
+use crate::compressed_bits::HighBitsFirst;
+use crate::decoding::{Decoding, Filled};
 use crate::object::Object;
-use crate::zip::compressed_bits::HighBitsFirst;
-use crate::zip::decoded::{Decoding, Filled};
-use crate::zip::prefix_codes::{Decoded, PrefixCode};
+use crate::prefix_codes::{Decoded, PrefixCode};
 
 const STREAM_MAGIC: [u8; 3] = *b"BZh";
 const SMALLEST_LEVEL: u8 = b'1';
 const LARGEST_LEVEL: u8 = b'9';
 const BLOCK_BYTES_PER_LEVEL: u32 = 100_000;
-const BLOCK_MAGIC: u64 = 0x3141_5926_5359;
-const END_OF_STREAM_MAGIC: u64 = 0x1772_4538_5090;
+const BLOCK_MAGIC: [u8; 6] = [0x31, 0x41, 0x59, 0x26, 0x53, 0x59];
+const END_OF_STREAM_MAGIC: [u8; 6] = [0x17, 0x72, 0x45, 0x38, 0x50, 0x90];
 const FEWEST_GROUPS: u32 = 2;
 const MOST_GROUPS: u32 = 6;
 const MOST_SELECTORS_KEPT: usize = 18_002;
@@ -32,11 +32,29 @@ pub struct Bzip2<'o> {
     state: State,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    BlockDecoded,
+    StreamEnded,
+    Failed,
+    InputEnded,
+}
+
+impl Event {
+    const fn decoding(self) -> Decoding {
+        match self {
+            Self::BlockDecoded => Decoding::Going,
+            Self::StreamEnded | Self::InputEnded => Decoding::Ended,
+            Self::Failed => Decoding::Failed,
+        }
+    }
+}
+
 enum State {
     StreamHeader,
     BlockHeader,
     Emitting(Box<Block>),
-    Ended(Decoding),
+    Ended(Event),
 }
 
 struct Block {
@@ -70,45 +88,94 @@ impl<'o> Bzip2<'o> {
     pub fn fill(&mut self, into: &mut [u8]) -> Result<Filled, InputError> {
         let mut written = 0usize;
         loop {
-            let state = std::mem::replace(&mut self.state, State::Ended(Decoding::Failed));
+            if let State::Ended(event) = self.state {
+                return Ok(Filled {
+                    written,
+                    decoding: event.decoding(),
+                });
+            }
+            if !self.is_emitting() {
+                self.next_event()?;
+                continue;
+            }
+            let rest = into.get_mut(written..).unwrap_or_default();
+            written = written.saturating_add(self.emit(rest));
+            if !self.block_emitted() {
+                return Ok(Filled {
+                    written,
+                    decoding: Decoding::Going,
+                });
+            }
+            self.close_block();
+        }
+    }
+
+    pub fn next_event(&mut self) -> Result<Event, InputError> {
+        loop {
+            let state = std::mem::replace(&mut self.state, State::Ended(Event::Failed));
             self.state = match state {
-                State::Ended(decoding) => {
-                    self.state = State::Ended(decoding);
-                    return Ok(Filled { written, decoding });
+                State::Ended(event) => {
+                    self.state = State::Ended(event);
+                    return Ok(event);
+                }
+                State::Emitting(block) => {
+                    self.state = State::Emitting(block);
+                    return Ok(Event::BlockDecoded);
                 }
                 State::StreamHeader => self.stream_header()?,
                 State::BlockHeader => self.block_header()?,
-                State::Emitting(mut block) => {
-                    let rest = into.get_mut(written..).unwrap_or_default();
-                    let emitted = block.emit(rest);
-                    written = written.saturating_add(emitted);
-                    if block.finished() {
-                        self.after_block(&block)
-                    } else {
-                        self.state = State::Emitting(block);
-                        return Ok(Filled {
-                            written,
-                            decoding: Decoding::Going,
-                        });
-                    }
-                }
             };
         }
+    }
+
+    pub const fn is_emitting(&self) -> bool {
+        matches!(self.state, State::Emitting(_))
+    }
+
+    pub fn emit(&mut self, into: &mut [u8]) -> usize {
+        match &mut self.state {
+            State::Emitting(block) => block.emit(into),
+            State::StreamHeader | State::BlockHeader | State::Ended(_) => 0,
+        }
+    }
+
+    pub fn block_emitted(&self) -> bool {
+        match &self.state {
+            State::Emitting(block) => block.finished(),
+            State::StreamHeader | State::BlockHeader | State::Ended(_) => false,
+        }
+    }
+
+    pub fn close_block(&mut self) -> bool {
+        let State::Emitting(block) = &self.state else {
+            return false;
+        };
+        if !block.crc_holds() {
+            self.state = State::Ended(Event::Failed);
+            return false;
+        }
+        self.combined_crc = self.combined_crc.rotate_left(1) ^ block.stored_crc;
+        self.state = State::BlockHeader;
+        true
+    }
+
+    pub fn bytes_taken(&self) -> u64 {
+        self.bits.bytes_taken()
     }
 
     fn stream_header(&mut self) -> Result<State, InputError> {
         for wanted in STREAM_MAGIC {
             match self.byte()? {
-                None => return Ok(State::Ended(Decoding::Ended)),
-                Some(byte) if byte != wanted => return Ok(State::Ended(Decoding::Failed)),
+                None => return Ok(State::Ended(Event::InputEnded)),
+                Some(byte) if byte != wanted => return Ok(State::Ended(Event::Failed)),
                 Some(_) => {}
             }
         }
         let Some(level) = self.byte()? else {
-            return Ok(State::Ended(Decoding::Ended));
+            return Ok(State::Ended(Event::InputEnded));
         };
         if !(SMALLEST_LEVEL..=LARGEST_LEVEL).contains(&level) {
-            return Ok(State::Ended(Decoding::Failed));
+            return Ok(State::Ended(Event::Failed));
         }
         self.largest_block =
             u32::from(level.saturating_sub(b'0')).saturating_mul(BLOCK_BYTES_PER_LEVEL);
@@ -119,34 +186,36 @@ impl<'o> Bzip2<'o> {
         Ok(self.bits.bits(8)?.and_then(|byte| u8::try_from(byte).ok()))
     }
 
-    fn after_block(&mut self, block: &Block) -> State {
-        if !block.crc_holds() {
-            return State::Ended(Decoding::Failed);
-        }
-        self.combined_crc = self.combined_crc.rotate_left(1) ^ block.stored_crc;
-        State::BlockHeader
-    }
-
     fn block_header(&mut self) -> Result<State, InputError> {
-        let (Some(high), Some(low)) = (self.bits.bits(24)?, self.bits.bits(24)?) else {
-            return Ok(State::Ended(Decoding::Ended));
+        let Some(first) = self.byte()? else {
+            return Ok(State::Ended(Event::InputEnded));
         };
-        let magic = (u64::from(high) << 24) | u64::from(low);
+        let magic = if first == END_OF_STREAM_MAGIC[0] {
+            END_OF_STREAM_MAGIC
+        } else if first == BLOCK_MAGIC[0] {
+            BLOCK_MAGIC
+        } else {
+            return Ok(State::Ended(Event::Failed));
+        };
+        for wanted in magic.iter().skip(1) {
+            match self.byte()? {
+                None => return Ok(State::Ended(Event::InputEnded)),
+                Some(byte) if byte != *wanted => return Ok(State::Ended(Event::Failed)),
+                Some(_) => {}
+            }
+        }
         if magic == END_OF_STREAM_MAGIC {
             let ended = match self.bits.bits(32)? {
-                None => Decoding::Ended,
-                Some(stored) if stored == self.combined_crc => Decoding::Ended,
-                Some(_) => Decoding::Failed,
+                None => Event::InputEnded,
+                Some(stored) if stored == self.combined_crc => Event::StreamEnded,
+                Some(_) => Event::Failed,
             };
             return Ok(State::Ended(ended));
         }
-        if magic != BLOCK_MAGIC {
-            return Ok(State::Ended(Decoding::Failed));
-        }
         Ok(match self.block()? {
             Some(Read::Value(block)) => State::Emitting(Box::new(block)),
-            Some(Read::Invalid) => State::Ended(Decoding::Failed),
-            None => State::Ended(Decoding::Ended),
+            Some(Read::Invalid) => State::Ended(Event::Failed),
+            None => State::Ended(Event::InputEnded),
         })
     }
 

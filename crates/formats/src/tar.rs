@@ -1,0 +1,44 @@
+mod cut_short;
+mod entries;
+mod header;
+
+use debar_image::ObjectKind;
+
+use crate::context::ModuleContext;
+use crate::module::{FormatModule, ModuleError, PartSource, Stage};
+use crate::object::Object;
+use crate::tar::entries::Entries;
+use crate::tar::header::{BLOCK_BYTES, Recognised, recognised_header};
+
+pub struct TarArchives;
+
+pub static TAR_ARCHIVES: TarArchives = TarArchives;
+
+const CLAIMED_KINDS: [ObjectKind; 2] = [ObjectKind::PosixTar, ObjectKind::OldTar];
+
+impl FormatModule for TarArchives {
+    fn kinds(&self) -> &[ObjectKind] {
+        &CLAIMED_KINDS
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let posix = context.current_kind() == ObjectKind::PosixTar;
+        Ok(Box::new(Entries::new(object, posix)))
+    }
+
+    fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
+        let block = first_bytes.first_chunk::<BLOCK_BYTES>()?;
+        Some(match recognised_header(block)? {
+            Recognised::Standard => ObjectKind::PosixTar,
+            Recognised::OldFashioned => ObjectKind::OldTar,
+        })
+    }
+}

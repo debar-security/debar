@@ -1,0 +1,170 @@
+pub const BLOCK_BYTES: usize = 512;
+const NAME_BYTES: usize = 100;
+const SIZE_AT: usize = 124;
+const SIZE_BYTES: usize = 12;
+const CHECKSUM_AT: usize = 148;
+const CHECKSUM_BYTES: usize = 8;
+const CHECKSUM_END: usize = CHECKSUM_AT + CHECKSUM_BYTES;
+const TYPE_AT: usize = 156;
+const MAGIC_AT: usize = 257;
+const POSIX_MAGIC: &[u8] = b"ustar";
+const MAGIC_END: usize = MAGIC_AT + POSIX_MAGIC.len();
+const STANDARD_MAGIC: &[u8] = b"ustar  \0";
+const STANDARD_MAGIC_END: usize = MAGIC_AT + STANDARD_MAGIC.len();
+const SPACE: u8 = b' ';
+const NOT_A_NUMBER: i32 = -1;
+
+pub type Block = [u8; BLOCK_BYTES];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryType {
+    Member,
+    NotFollowed,
+    DataSkipped,
+}
+
+pub fn checksum_holds(block: &Block) -> bool {
+    let recorded = scanned_number(field(block, CHECKSUM_AT, CHECKSUM_BYTES));
+    if recorded == NOT_A_NUMBER {
+        return false;
+    }
+    let mut unsigned_sum = 0i32;
+    let mut signed_sum = 0i32;
+    for (at, byte) in block.iter().enumerate() {
+        let counted = if (CHECKSUM_AT..CHECKSUM_END).contains(&at) {
+            SPACE
+        } else {
+            *byte
+        };
+        unsigned_sum = unsigned_sum.wrapping_add(i32::from(counted));
+        signed_sum = signed_sum.wrapping_add(i32::from(i8::from_ne_bytes([counted])));
+    }
+    recorded == unsigned_sum || recorded == signed_sum
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recognised {
+    Standard,
+    OldFashioned,
+}
+
+pub fn recognised_header(block: &Block) -> Option<Recognised> {
+    let recorded = recognised_checksum(block.get(CHECKSUM_AT..CHECKSUM_END).unwrap_or_default())?;
+    let sum = block
+        .iter()
+        .enumerate()
+        .map(|(at, byte)| {
+            if (CHECKSUM_AT..CHECKSUM_END).contains(&at) {
+                u32::from(SPACE)
+            } else {
+                u32::from(*byte)
+            }
+        })
+        .fold(0u32, u32::wrapping_add);
+    if sum != recorded {
+        return None;
+    }
+    Some(
+        if block.get(MAGIC_AT..STANDARD_MAGIC_END) == Some(STANDARD_MAGIC) {
+            Recognised::Standard
+        } else {
+            Recognised::OldFashioned
+        },
+    )
+}
+
+fn recognised_checksum(field: &[u8]) -> Option<u32> {
+    let blanks = field.iter().take_while(|byte| is_c_space(**byte)).count();
+    if blanks >= field.len() {
+        return None;
+    }
+    let rest = field.get(blanks..).unwrap_or_default();
+    let digits = rest
+        .iter()
+        .take_while(|byte| (b'0'..=b'7').contains(*byte))
+        .count();
+    let value = rest.iter().take(digits).fold(0u32, |value, digit| {
+        value.wrapping_shl(3) | u32::from(digit.wrapping_sub(b'0'))
+    });
+    match rest.get(digits) {
+        Some(next) if *next != 0 && !is_c_space(*next) => None,
+        Some(_) | None => Some(value),
+    }
+}
+
+const fn is_c_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+pub fn has_posix_magic(block: &Block) -> bool {
+    block.get(MAGIC_AT..MAGIC_END) == Some(POSIX_MAGIC)
+}
+
+pub fn entry_type(block: &Block) -> EntryType {
+    match block.get(TYPE_AT).copied().unwrap_or(0) {
+        b'1' | b'2' | b'3' | b'4' | b'5' | b'6' | b'V' => EntryType::NotFollowed,
+        b'K' | b'L' | b'N' | b'A' | b'E' | b'I' | b'g' | b'x' | b'X' => EntryType::DataSkipped,
+        _ => EntryType::Member,
+    }
+}
+
+pub fn declared_size(block: &Block) -> Option<u64> {
+    let size = scanned_number(field(block, SIZE_AT, SIZE_BYTES));
+    u64::try_from(size).ok()
+}
+
+pub fn name(block: &Block) -> Vec<u8> {
+    field(block, 0, NAME_BYTES).to_vec()
+}
+
+pub fn as_signed_word(value: u64) -> i32 {
+    let low = u32::try_from(value & u64::from(u32::MAX)).unwrap_or(0);
+    i32::from_ne_bytes(low.to_ne_bytes())
+}
+
+fn field(block: &Block, at: usize, length: usize) -> &[u8] {
+    let bytes = at
+        .checked_add(length)
+        .and_then(|end| block.get(at..end))
+        .unwrap_or_default();
+    let text_length = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
+    bytes.get(..text_length).unwrap_or_default()
+}
+
+fn scanned_number(text: &[u8]) -> i32 {
+    let mut rest = text
+        .iter()
+        .copied()
+        .skip_while(|byte| matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
+        .peekable();
+    let negative = match rest.peek() {
+        Some(b'-') => {
+            rest.next();
+            true
+        }
+        Some(b'+') => {
+            rest.next();
+            false
+        }
+        _ => false,
+    };
+    let mut value = 0u64;
+    let mut digits = 0usize;
+    while let Some(digit) = rest.next_if(|byte| (b'0'..=b'7').contains(byte)) {
+        value = value
+            .wrapping_mul(8)
+            .wrapping_add(u64::from(digit.wrapping_sub(b'0')));
+        digits = digits.saturating_add(1);
+    }
+    if digits == 0 {
+        return NOT_A_NUMBER;
+    }
+    as_signed_word(if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    })
+}

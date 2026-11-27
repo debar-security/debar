@@ -3,9 +3,10 @@ use std::cell::RefCell;
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::{Decompress, FlushDecompress};
 
+use crate::bzip2_stream::Bzip2;
+use crate::compressed_bits::CompressedBytes;
+use crate::decoding::{Decoding, Filled};
 use crate::object::Object;
-use crate::zip::bzip2::Bzip2;
-use crate::zip::compressed_bits::CompressedBytes;
 use crate::zip::deflate64::Deflate64;
 use crate::zip::imploded::{Imploded, ImplodedShape};
 
@@ -19,19 +20,6 @@ pub enum Method {
     Deflate64,
     Bzip2,
     Implode(ImplodedShape),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decoding {
-    Going,
-    Ended,
-    Failed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Filled {
-    pub written: usize,
-    pub decoding: Decoding,
 }
 
 pub enum Decoded {

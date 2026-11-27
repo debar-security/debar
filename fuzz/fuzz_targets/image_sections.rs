@@ -2,19 +2,18 @@
 #![no_main]
 
 use debar_image::{
-    CertificateRule, CertificateTrust, EngineFeature, IconGroups, IconMetrics, IconSignature,
-    ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramKind,
-    ProgramOperand, ProgramOperation, ProgramType, SignatureProgram, UrlList, UrlPattern, UrlRule,
-    UrlVerdict,
-    ByteSet, Category, Digest, DigestAlgorithm, ExecutableAnchor, HashPurpose, HashSignature,
-    HashedSize, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
+    ByteSet, Category, CertificateRule, CertificateTrust, Digest, DigestAlgorithm, EngineFeature,
+    ExecutableAnchor, HashPurpose, HashSignature, HashedSize, IconGroups, IconMetrics,
+    IconSignature, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, PartMemory, PartitionKey, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
-    WideTextRetry,
+    PatternSignature, Placement, ProgramConstant, ProgramFunction, ProgramGlobal,
+    ProgramInstruction, ProgramKind, ProgramOperand, ProgramOperation, ProgramType,
+    RecognitionRank, SignatureGroup, SignatureProgram, TypeFinding, TypingRules, UrlList,
+    UrlPattern, UrlRule, UrlVerdict, WideTextRetry,
 };
-use debar_matching::{ObjectContext, UnwantedCategories, 
-    ExecutableLayout, ExecutableSection, GroupSelection, PatternRequest, PatternScan,
-    PatternSettings,
+use debar_matching::{
+    ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
+    PatternScan, PatternSettings, UnwantedCategories,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);

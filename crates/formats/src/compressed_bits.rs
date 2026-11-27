@@ -30,6 +30,12 @@ impl<'o> CompressedBytes<'o> {
         Ok(byte)
     }
 
+    pub fn taken(&self) -> u64 {
+        let left_in_chunk = self.chunk.len().saturating_sub(self.chunk_used);
+        self.read_up_to
+            .saturating_sub(u64::try_from(left_in_chunk).unwrap_or(u64::MAX))
+    }
+
     pub fn unused(&mut self) -> Result<&[u8], InputError> {
         if self.chunk_used >= self.chunk.len() {
             self.refill()?;
@@ -125,6 +131,10 @@ impl<'o> HighBitsFirst<'o> {
             held: 0,
             held_count: 0,
         }
+    }
+
+    pub fn bytes_taken(&self) -> u64 {
+        self.bytes.taken()
     }
 
     pub fn bits(&mut self, count: u32) -> Result<Option<u32>, InputError> {

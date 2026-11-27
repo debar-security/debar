@@ -52,6 +52,14 @@ impl From<PatternScanError> for TypingError {
 
 #[inline(never)]
 pub fn kind_from_first_bytes(image: &Image<'_>, object: &[u8]) -> Result<ObjectKind, TypingError> {
+    kind_from_first_bytes_and_structure(image, object, &|_| None)
+}
+
+pub(crate) fn kind_from_first_bytes_and_structure(
+    image: &Image<'_>,
+    object: &[u8],
+    kind_in_binary_data: &dyn Fn(&[u8]) -> Option<ObjectKind>,
+) -> Result<ObjectKind, TypingError> {
     let kinds = image.object_kinds()?.ok_or(TypingError::NoKinds)?;
     let rules = kinds.typing_rules();
     let prefix_length = usize::try_from(rules.prefix_length).unwrap_or(usize::MAX);
@@ -64,6 +72,11 @@ pub fn kind_from_first_bytes(image: &Image<'_>, object: &[u8]) -> Result<ObjectK
         return Ok(kind);
     }
     let text_kind = text_kind(first_bytes, &rules.text_bytes);
+    if text_kind == ObjectKind::BinaryData
+        && let Some(kind) = kind_in_binary_data(first_bytes)
+    {
+        return Ok(kind);
+    }
     if let Some(found) = recognised_in(image, &kinds, first_bytes, text_kind)? {
         return Ok(found);
     }

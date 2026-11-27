@@ -152,6 +152,7 @@ dependencies = [
  "debar-matching",
  "debar-platform",
  "debar-scan",
+ "flate2",
  "libfuzzer-sys",
  "md-5",
 ]

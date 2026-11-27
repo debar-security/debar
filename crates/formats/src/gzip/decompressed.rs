@@ -1,0 +1,133 @@
+use debar_platform::input::InputError;
+use flate2::{Crc, Decompress, FlushDecompress, Status};
+
+use crate::compressed_bits::CompressedBytes;
+use crate::decoded_child::DecodedStream;
+use crate::gzip::member_header::{MemberHeader, read_member_header};
+use crate::object::Object;
+use crate::regenerated::ByteStream;
+
+const TRAILER_BYTES: usize = 8;
+const RAW_DEFLATE: bool = false;
+
+pub struct Decompressed<'o> {
+    input: CompressedBytes<'o>,
+    inflater: Decompress,
+    check: Crc,
+    members_started: u64,
+    phase: Phase,
+    damaged_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Header,
+    Inflating,
+    Trailer,
+    Ended,
+}
+
+impl<'o> ByteStream<'o> for Decompressed<'o> {
+    fn from_the_start(source: &Object<'o>) -> Self {
+        Self {
+            input: CompressedBytes::new(source.clone()),
+            inflater: Decompress::new(RAW_DEFLATE),
+            check: Crc::new(),
+            members_started: 0,
+            phase: Phase::Header,
+            damaged_at: None,
+        }
+    }
+
+    fn next_bytes(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
+        let mut written = 0usize;
+        while written < into.len() {
+            match self.phase {
+                Phase::Ended => break,
+                Phase::Header => self.member_header()?,
+                Phase::Trailer => self.trailer()?,
+                Phase::Inflating => {
+                    let rest = into.get_mut(written..).unwrap_or_default();
+                    written = written.saturating_add(self.inflate(rest)?);
+                }
+            }
+        }
+        Ok(written)
+    }
+}
+
+impl<'o> DecodedStream<'o> for Decompressed<'o> {
+    fn damaged_at(&self) -> Option<u64> {
+        self.damaged_at
+    }
+}
+
+impl Decompressed<'_> {
+    fn member_header(&mut self) -> Result<(), InputError> {
+        let at = self.input.taken();
+        if self.members_started > 0 && self.input.unused()?.is_empty() {
+            self.phase = Phase::Ended;
+            return Ok(());
+        }
+        match read_member_header(&mut self.input)? {
+            MemberHeader::Read => {
+                self.members_started = self.members_started.saturating_add(1);
+                self.inflater.reset(RAW_DEFLATE);
+                self.check.reset();
+                self.phase = Phase::Inflating;
+            }
+            MemberHeader::Damaged | MemberHeader::InputEnded => self.damaged(at),
+        }
+        Ok(())
+    }
+
+    fn inflate(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
+        let at = self.input.taken();
+        let input = self.input.unused()?;
+        if input.is_empty() {
+            self.damaged(at);
+            return Ok(0);
+        }
+        let in_before = self.inflater.total_in();
+        let out_before = self.inflater.total_out();
+        let outcome = self.inflater.decompress(input, into, FlushDecompress::None);
+        let consumed = self.inflater.total_in().saturating_sub(in_before);
+        let made = usize::try_from(self.inflater.total_out().saturating_sub(out_before))
+            .unwrap_or(usize::MAX);
+        self.input
+            .consume(usize::try_from(consumed).unwrap_or(usize::MAX));
+        self.check.update(into.get(..made).unwrap_or_default());
+        match outcome {
+            Ok(Status::StreamEnd) => self.phase = Phase::Trailer,
+            Ok(Status::Ok | Status::BufError) if consumed > 0 || made > 0 => {}
+            Ok(Status::Ok | Status::BufError) | Err(_) => self.damaged(self.input.taken()),
+        }
+        Ok(made)
+    }
+
+    fn trailer(&mut self) -> Result<(), InputError> {
+        let at = self.input.taken();
+        let mut trailer = [0u8; TRAILER_BYTES];
+        for slot in &mut trailer {
+            let Some(byte) = self.input.next_byte()? else {
+                self.damaged(at);
+                return Ok(());
+            };
+            *slot = byte;
+        }
+        let [c0, c1, c2, c3, l0, l1, l2, l3] = trailer;
+        let holds = u32::from_le_bytes([c0, c1, c2, c3]) == self.check.sum()
+            && u32::from_le_bytes([l0, l1, l2, l3]) == self.check.amount();
+        if holds {
+            self.phase = Phase::Header;
+        } else {
+            self.damaged(at);
+        }
+        Ok(())
+    }
+
+    fn damaged(&mut self, at: u64) {
+        self.damaged_at = Some(at);
+        self.phase = Phase::Ended;
+    }
+}

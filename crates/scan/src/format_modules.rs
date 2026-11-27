@@ -62,6 +62,12 @@ impl<'r> FormatModules<'r> {
         Ok(None)
     }
 
+    pub(crate) fn kind_in_binary_data(self, first_bytes: &[u8]) -> Option<ObjectKind> {
+        self.modules
+            .iter()
+            .find_map(|module| module.kind_in_binary_data(first_bytes))
+    }
+
     fn claiming(self, kind: ObjectKind) -> impl Iterator<Item = &'r dyn FormatModule> {
         self.modules
             .iter()

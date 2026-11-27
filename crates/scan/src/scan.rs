@@ -22,7 +22,7 @@ use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
-use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes};
+use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 pub const MOST_PRODUCED_BYTES_HELD: u64 = 16 * 1024 * 1024;
@@ -844,7 +844,12 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         let prefix_length = u64::from(self.typing_rules()?.prefix_length).min(bytes.length());
         let mut first_bytes = vec![0u8; usize::try_from(prefix_length).unwrap_or(0)];
         bytes.read_at(0, &mut first_bytes)?;
-        Ok(kind_from_first_bytes(self.image, &first_bytes)?)
+        let modules = self.modules;
+        Ok(kind_from_first_bytes_and_structure(
+            self.image,
+            &first_bytes,
+            &|first_bytes| modules.kind_in_binary_data(first_bytes),
+        )?)
     }
 
     fn description(&self, kind: ObjectKind) -> Result<KindView<'m>, ScanFailure> {

@@ -1,9 +1,9 @@
 use debar_platform::input::InputError;
 
+use crate::compressed_bits::LowBitsFirst;
+use crate::decoding::{Decoding, Filled};
 use crate::object::Object;
-use crate::zip::compressed_bits::LowBitsFirst;
-use crate::zip::decoded::{Decoding, Filled};
-use crate::zip::prefix_codes::{Decoded, PrefixCode, Shape};
+use crate::prefix_codes::{Decoded, PrefixCode, Shape};
 
 const WINDOW_BYTES: usize = 64 * 1024;
 const END_OF_BLOCK: u16 = 256;

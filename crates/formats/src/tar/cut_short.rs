@@ -1,0 +1,58 @@
+use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::object::Object;
+
+pub struct EndedWithZeros<'o> {
+    held: Object<'o>,
+    zeros: u64,
+}
+
+impl<'o> EndedWithZeros<'o> {
+    pub const fn new(held: Object<'o>, zeros: u64) -> Self {
+        Self { held, zeros }
+    }
+
+    fn copy(
+        &self,
+        offset: u64,
+        into: &mut [u8],
+        read: impl Fn(&Object<'o>, u64, &mut [u8]) -> Result<(), InputError>,
+    ) -> Result<(), InputError> {
+        let wanted = into.length();
+        if offset
+            .checked_add(wanted)
+            .is_none_or(|end| end > self.length())
+        {
+            return Err(InputError::BeyondTheEnd {
+                offset,
+                wanted,
+                length: self.length(),
+            });
+        }
+        let held_part = usize::try_from(self.held.length().saturating_sub(offset))
+            .unwrap_or(usize::MAX)
+            .min(into.len());
+        let Some((from_held, zeros)) = into.split_at_mut_checked(held_part) else {
+            return Ok(());
+        };
+        if !from_held.is_empty() {
+            read(&self.held, offset, from_held)?;
+        }
+        zeros.fill(0);
+        Ok(())
+    }
+}
+
+impl ObjectBytes for EndedWithZeros<'_> {
+    fn length(&self) -> u64 {
+        self.held.length().saturating_add(self.zeros)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.copy(offset, into, ObjectBytes::read_at)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.copy(offset, into, ObjectBytes::read_again_at)
+    }
+}

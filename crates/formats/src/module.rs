@@ -33,6 +33,11 @@ pub trait FormatModule: Sync {
         Ok(HeaderCheck::NotNeeded)
     }
 
+    fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
+        let _ = first_bytes;
+        None
+    }
+
     fn refined_kind(
         &self,
         object: &Object<'_>,

@@ -1,13 +1,10 @@
-mod bzip2;
 mod catalogue;
-mod compressed_bits;
 mod decoded;
 mod deflate64;
 mod headers;
 mod imploded;
 mod members;
 mod office_open;
-mod prefix_codes;
 mod shannon_fano;
 
 use debar_image::ObjectKind;

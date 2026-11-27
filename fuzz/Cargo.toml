@@ -16,6 +16,7 @@ debar-image = { path = "../crates/image" }
 debar-matching = { path = "../crates/matching" }
 debar-platform = { path = "../crates/platform" }
 debar-scan = { path = "../crates/scan" }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 libfuzzer-sys = "=0.4.13"
 md-5 = { version = "=0.11.0", default-features = false }
 
@@ -186,6 +187,27 @@ bench = false
 [[bin]]
 name = "mail_messages"
 path = "../crates/formats/fuzz_targets/mail_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gzip_files"
+path = "../crates/formats/fuzz_targets/gzip_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bzip2_files"
+path = "../crates/formats/fuzz_targets/bzip2_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tar_archives"
+path = "../crates/formats/fuzz_targets/tar_archives.rs"
 test = false
 doc = false
 bench = false
