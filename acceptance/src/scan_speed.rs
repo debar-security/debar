@@ -57,7 +57,7 @@ pub const CALIBRATIONS: [Calibration; 7] = [
     },
     Calibration {
         kind: "tar",
-        reference_mebibytes_per_second: 30.5,
+        reference_mebibytes_per_second: 6.17,
         instructions_per_nanosecond: 14.17,
     },
 ];

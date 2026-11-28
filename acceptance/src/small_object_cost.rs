@@ -47,7 +47,7 @@ pub const SMALL_OBJECT_KINDS: [SmallObjectKind; 7] = [
     },
     SmallObjectKind {
         kind: "tar",
-        reference_seconds_per_object: 0.002_400_8,
+        reference_seconds_per_object: 0.002_314_7,
     },
 ];
 
