@@ -100,11 +100,11 @@ Everything builds and runs inside the toolchain image, on CI and on a developer 
 | --- | --- |
 | run every check a change must pass | `./in-toolchain cargo xtask check` |
 | run one of them | `./in-toolchain cargo xtask <check>`, where `<check>` is `format`, `lints`, `tests`, `dependencies`, `lint-tables`, `layers`, `reference-mentions`, `requirements`, `unsafe-code`, `workflows` or `fuzz-targets` |
-| fetch the pinned databases the acceptance tests need, once, on the host | `crates/clamav-signatures/fetch-pinned-databases target/pinned-databases` (needs Docker; it copies them from the comparison harness's pinned image) |
+| fetch the pinned databases the acceptance tests need, once, on the host | `crates/clamav-signatures/fetch-pinned-databases target/pinned-databases` (needs `curl`; it downloads them from the release the script names and checks them against `pinned-databases.sha256`) |
 | run the platform crate's tests under Miri | `./in-toolchain cargo xtask miri` |
 | run every fuzz target | `./in-toolchain cargo xtask fuzz [SECONDS]` (60 seconds each by default) |
 | compile a folder of databases into an image | `./in-toolchain cargo run --release --locked --bin debar-compiler -- --databases DIRECTORY --image FILE --account FILE` |
-| write the comparison harness's report for one file | `./in-toolchain target/release/debar comparison-report --image FILE INPUT REPORT` |
+| write the comparison harness's report for one file (the harness, a sibling repository, runs the reference scanner and compares; nothing here does) | `./in-toolchain target/release/debar comparison-report --image FILE INPUT REPORT` |
 | measure hash lookups per second | `./in-toolchain cargo run --release --locked -p debar-matching --example hash_lookup_rate -- IMAGE` |
 | measure scanning throughput over files, COUNT files at once | `./in-toolchain target/release/debar measure-scan --image FILE [--threads COUNT] PATH...` |
 | see where a scan's instructions go, stage by stage, on every corpus kind | `./in-toolchain cargo run --release --locked -p acceptance --bin scan-profile [IMAGE [DEBAR]]` (the official image and the current binary by default) |
@@ -126,6 +126,6 @@ What each check enforces:
 - **workflows**: `zizmor` over `.github/workflows`.
 - **fuzz-targets**: `cargo check` of the fuzz workspace (`fuzz/`), its own workspace that the other checks do not build, so a change that stops a fuzz target compiling fails here and not only in CI's fuzz job. `cargo xtask fuzz` builds every target before running any, so a target that does not compile ends its log with the compiler's error.
 
-CI (`.github/workflows/checks.yml`) fetches the pinned databases, runs `./in-toolchain cargo xtask check` on amd64 and arm64, checks that both compiled the same image, and runs `cargo xtask miri` and `cargo xtask fuzz 30` for every push and pull request, so a change that passes locally passes there.
+CI (`.github/workflows/checks.yml`) fetches the pinned databases, runs `./in-toolchain cargo xtask check` on amd64 and arm64, checks that both compiled the same image, and runs `cargo xtask miri` and `cargo xtask fuzz 30` for every push and pull request, so a change that passes locally passes there. No workflow here runs the reference scanner: the sibling comparison harness pulls `main`, compares it on its own schedule, and opens an issue in its own repository for a regression, which `.github/workflows/comparison-issues.yml` mirrors here (DECISIONS, 2026-11-30).
 
 **The image.** `toolchain.Dockerfile` defines it; `toolchain-image` holds the published image's digest, which `./in-toolchain` runs. To change the image, edit the Dockerfile (or `rust-toolchain-nightly`, the one nightly used for Miri, fuzzing and sanitizers), try it locally with `docker build -f toolchain.Dockerfile -t debar-toolchain:local .` and `DEBAR_TOOLCHAIN_IMAGE=debar-toolchain:local ./in-toolchain cargo xtask check`, then push: the `toolchain-image` workflow builds both architectures, publishes them to `ghcr.io/mkhanal/debar-toolchain`, and prints the line to commit to `toolchain-image`. Keep the Rust version in the Dockerfile's base image and in `rust-toolchain.toml` the same.

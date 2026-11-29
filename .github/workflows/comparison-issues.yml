@@ -1,0 +1,61 @@
+name: Comparison issues
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: mirror the comparison harness's regression issues
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write # creates, reopens and closes this repository's mirrors of the harness's issues
+    steps:
+      - name: Mirror every issue the harness labels debar
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HARNESS: ${{ vars.COMPARISON_HARNESS_REPOSITORY }}
+          DEBAR: ${{ github.repository }}
+        run: |
+          if [ -z "$HARNESS" ]; then
+            echo "::error::The repository variable COMPARISON_HARNESS_REPOSITORY must name the comparison harness's repository"
+            exit 1
+          fi
+          mirrors="$(gh api --paginate "repos/$DEBAR/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
+            | jq --slurp 'add // [] | map(select(.pull_request == null))')"
+          gh api --paginate "repos/$HARNESS/issues?state=all&labels=debar&per_page=100" \
+            | jq --slurp --compact-output 'add // [] | .[] | select(.pull_request == null)' \
+            | while read -r issue; do
+              url="$(jq --raw-output .html_url <<< "$issue")"
+              state="$(jq --raw-output .state <<< "$issue")"
+              marker="<!-- comparison-issue: $url -->"
+              mirror="$(jq --raw-output --arg marker "$marker" \
+                'map(select((.body // "") | contains($marker)))[0] | if . == null then "" else "\(.number) \(.state)" end' <<< "$mirrors")"
+              case "$state ${mirror#* }" in
+                "open ")
+                  title="$(jq --raw-output .title <<< "$issue")"
+                  body="$(jq --raw-output '.body // ""' <<< "$issue")"
+                  printf '%s\n\n%s\n\n%s\n' \
+                    "Mirrored from $url, where the comparison harness judges Debar's main. This issue follows that one: it closes when a later judgement passes there. Closing it here is reported there (a closing commit has main judged again; a close with no commit asks a person to decide), and it is reopened while that issue is open." \
+                    "$body" "$marker" > mirror-body.md
+                  gh issue create --repo "$DEBAR" --title "$title" --body-file mirror-body.md
+                  ;;
+                "open closed")
+                  gh issue reopen "${mirror%% *}" --repo "$DEBAR" \
+                    --comment "Reopened: $url is still open. It closes only when a judgement of Debar's main passes there; this close was reported there."
+                  ;;
+                "closed open")
+                  gh issue close "${mirror%% *}" --repo "$DEBAR" --reason completed \
+                    --comment "Closed: $url closed, because a judgement of Debar's main passes there."
+                  ;;
+                *) ;;
+              esac
+            done

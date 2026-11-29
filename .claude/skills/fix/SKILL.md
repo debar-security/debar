@@ -22,7 +22,7 @@ Never: retry, sleep, widen a match arm, add a fallback default, swallow an error
 
 ## 4. Green and check
 
-The least code that passes the test; then `./in-toolchain cargo xtask check`. When the fix changes what a signature can observe, run the comparison and say what moved. A requirement the fix makes true is written through `/lazyspec`, and `/lazyspec-validate` passes.
+The least code that passes the test; then `./in-toolchain cargo xtask check`. When the fix changes what a signature can observe, run the comparison harness's comparison of the branch (it runs only in the harness's own repository, the board's other one: dispatch its comparison workflow with the branch as the Debar ref) and say what moved. A requirement the fix makes true is written through `/lazyspec`, and `/lazyspec-validate` passes.
 
 ## 5. Hand in
 

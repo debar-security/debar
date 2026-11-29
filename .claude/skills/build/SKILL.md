@@ -24,7 +24,7 @@ A promise Debar makes is written as a requirement through `/lazyspec`, married t
 
 ## 5. Green, measured, checked
 
-The least code that passes. Where a budget applies, the measurement sits beside the code as a test; an optimisation arrives with the measurement that justifies it. Then `./in-toolchain cargo xtask check`, the comparison where a signature can observe the change, and `/lazyspec-validate`.
+The least code that passes. Where a budget applies, the measurement sits beside the code as a test; an optimisation arrives with the measurement that justifies it. Then `./in-toolchain cargo xtask check`, the comparison harness's comparison of the branch where a signature can observe the change (it runs only in the harness's own repository, the board's other one: dispatch its comparison workflow with the branch as the Debar ref, as its README says), and `/lazyspec-validate`.
 
 ## 6. Hand in
 

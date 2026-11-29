@@ -35,7 +35,7 @@ gh project item-list 2 --owner mkhanal --format json --limit 1000 \
 
 If the need is part of that work (a case, a symptom or a step of what the branch already delivers), it needs no issue. When it widens what "done" means, add it to that issue's done-when (`gh issue edit <n> --body-file`) or comment on it.
 
-**Then everyone else's.** Search open issues, open pull requests and recently closed issues in both repositories on the board (`mkhanal/debar`, and for harness work the comparison harness's repository, the one `.github/workflows/comparison.yml` calls; pass `--repo` to `gh`) with two or three phrasings of the outcome, in domain words, and read each candidate's body, not just its title:
+**Then everyone else's.** Search open issues, open pull requests and recently closed issues in both repositories on the board (`mkhanal/debar`, and for harness work the comparison harness's repository, the board's other one; pass `--repo` to `gh`) with two or three phrasings of the outcome, in domain words, and read each candidate's body, not just its title:
 
 ```bash
 gh issue list --state open --search "<words>" --limit 20 --json number,title,url,assignees
