@@ -1141,3 +1141,47 @@ Instructions per MiB allowed at twice the reference, before → now (Debar's rec
 - **The harness tests each package** against its scanner, as it tests detections. `debar comparison-report` and `debar measure-scan` stay in the engine as tools for the harness and the benchmarks.
 
 **Why.** The engine and native mode stay Debar's own design, free to be clearer and faster; another scanner's surface, and keeping it current, is a separate product's maintenance; and a translation that cannot be written shows exactly what native mode still lacks.
+
+### 2026-12-01 — Native mode: streamed scans, scoped settings, threads, and a documentation site
+
+**Decision (owner, with the design reviewed on #64).** Native mode, roadmap piece 9's first half, is built to this design. The owner's directions are the first five points. The rest is the design that follows from them.
+
+1. **Every setting has a scoped name, the same everywhere.** A name is `<scope>.<setting>` in lower case with hyphens. Related settings share a scope, so `threads.*` or `limits.*` reads as one group. The name is identical in the settings file (TOML, one table per scope), on the command line (`--limits.file-size=100MiB`), in the library, in `debar settings` (which prints every effective value and where it came from) and in the documentation. Sizes take units (`KiB`, `MiB`, `GiB`). An unbounded value is written `unbounded`, never 0. Starting scopes:
+   - `limits`: file-size, uncompressed-size, object-size, files, depth, scan-time, decoded-script-size;
+   - `stream`: memory, spill, early-verdict;
+   - `threads`: scans, per-scan;
+   - `matching`: every-match, potentially-unwanted, the unwanted categories, chunk-size;
+   - `findings`: each finding on or off;
+   - `daemon`: listen, connections, queue, stall-time.
+2. **One settings table drives everything.** Settings are data: one table gives each setting's name, type, default, unit, what it bounds and how it sizes the machine. The command-line parser, the settings-file reader, `debar settings` and the documentation pages are all produced from it. A check fails when a setting lacks any of these. A compatibility package maps its scanner's options onto these names. The harness's `comparison-report` keeps its present flags until it is moved onto the table.
+3. **The largest file and the largest uncompressed size are settings.**
+   - `limits.file-size` bounds the scanned file itself. When the length is announced (a file's size, an HTTP `Content-Length`), a file over it is refused before any byte is read.
+   - `limits.uncompressed-size` bounds everything extracted from one file, in total.
+   - `limits.object-size` bounds any one extracted object.
+   
+   Past a limit, native mode reports a finding naming the setting and the value reached. It also reports the verdict *incomplete* (below), never a silent clean.
+4. **Verdicts are clean, detected or incomplete.** *Incomplete* means some part of the file was not scanned, and each part comes with its finding (a limit reached, memory-only mode, a time limit). Which incomplete files to accept stays the caller's rule. In compatibility mode a package maps this onto its scanner's own result.
+5. **Streamed scanning.** A stream is scanned as its bytes arrive, without waiting for its end.
+   - **Forward work runs at arrival:** whole-file digests, matching over the raw bytes, and every format module that reads forward.
+   - **Each format module declares how it reads:** forward only, forward with a bounded tail, or anywhere. Signatures anchored at the end of the file are matched against a tail kept as the stream runs, as long as the longest such anchor.
+   - **Bytes are kept only as long as something may still need them.** `stream.memory` bounds what one stream holds in memory.
+   - **Past that bound, `stream.spill` decides.** `temp-file` spills to a private file through the filesystem gate, opened unlinked, so it holds every byte and the scan stays complete. `memory-only` never touches disk: what cannot be reached within `stream.memory` is not scanned, and the result says so as a finding, with the verdict *incomplete*.
+   - A 1 GiB stream is thus scanned within `stream.memory` plus the scan's fixed state, whichever spill is chosen.
+6. **Early verdict is a setting.** When `stream.early-verdict` is on and the scan reports the first match, a detection ends the scan at once. The daemon then answers before the stream ends and tells the sender to stop. A file over `limits.file-size` by its announced length is refused the same way. With every match asked for, the scan runs to the end.
+7. **Threads wherever they are safe, each count a setting.**
+   - **`threads.scans`:** how many files are scanned at once (the daemon, a scan of many paths).
+   - **`threads.per-scan`:** the workers within one file. Objects extracted from a container are scanned in parallel, and one large object is matched in slices that overlap by the longest signature's reach.
+   - **Safety is by construction:** workers share only the read-only image, each owns its scan state, and the code is memory-safe Rust with no unsafe code outside the platform layer (Constitution §18).
+   - **Same result regardless of thread count (Constitution §16):** results merge in object and offset order, never in the order workers finish. With first match asked for, the detection reported is the earliest in that order. Later work is cancelled once it can no longer come earlier.
+   - **Other tuning is a setting too:** the matching chunk size, the daemon's connections and queue, and the time a stalled sender gets.
+8. **Memory is sized by the settings, and the documentation says how.** Peak memory is the image (mapped once and shared by all threads) plus, for each running scan, `stream.memory`, the largest view a format module may hold, and the per-worker scan state. Every figure in the sizing guide is measured, by a requirement test, on every change (Constitution §12).
+9. **The surfaces:**
+   - `debar scan PATH...` and `debar scan -` (a stream on standard input);
+   - `debar daemon`, which speaks HTTP/1.1 over a Unix socket and TCP. A scan request is `POST /scan` with a streamed body. The reply is JSON (verdict, detections with format and source, findings). A saturated daemon answers 503 with `Retry-After`;
+   - `debar settings`;
+   - the library: one scanner handle over the current image, a scan of a file, and a scan pushed in pieces (`feed`, `finish`) for servers that receive a stream, all carrying the same settings and results.
+10. **A documentation site.** Debar's user documentation is published on GitHub Pages from `docs/` in this repository, built by CI on every push to `main`. It covers the commands, the daemon's protocol, the library and the settings. The settings pages are produced from the settings table, with what each bounds, its default, and its measured effect on memory, disk and CPU. A sizing guide works from a machine's memory and cores to the settings.
+
+**Why.** Debar must be usable in production first: callers that validate uploads need an answer while the upload is still arriving, within memory they choose, and an honest *incomplete* rather than a silent clean. Operators need every bound and count in their own hands (Constitution §20), named so related ones read together, and documented with what each costs the machine they have.
+
+**Requirements to write as each part is built.** A 1 GiB stream is scanned within `stream.memory` plus a measured fixed amount. With early verdict, a detection is answered before the stream ends. A clean stream is answered within a measured cost after its last byte. A file over `limits.file-size` by its announced length is refused before reading. Memory-only mode reports what it did not scan. The same file gives the same result with one thread or many. Every setting appears in the documentation with its effect on the machine.
