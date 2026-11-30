@@ -82,6 +82,7 @@ impl Script {
         {
             end = end.saturating_add(1);
         }
+        let decoded = self.within_the_decoding_allowance(decoded);
         let mut fresh = Vec::new();
         self.tokenise(&decoded, &mut fresh);
         let start = range.start.min(end);
@@ -89,6 +90,21 @@ impl Script {
             Placement::Replacing => tokens.replace(start..end, fresh),
             Placement::Appending => tokens.remove_and_append(start..end, fresh),
         }
+    }
+}
+
+impl Script {
+    fn within_the_decoding_allowance(&mut self, mut decoded: Vec<u8>) -> Vec<u8> {
+        let Some(left) = self.decoding_allowance else {
+            return decoded;
+        };
+        let kept = usize::try_from(left)
+            .unwrap_or(usize::MAX)
+            .min(decoded.len());
+        decoded.truncate(kept);
+        self.decoding_allowance =
+            Some(left.saturating_sub(u64::try_from(kept).unwrap_or(u64::MAX)));
+        decoded
     }
 }
 

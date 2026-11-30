@@ -21,6 +21,7 @@ pub struct PageInChunks<'o> {
     normaliser: PageNormaliser,
     open_script: Option<OpenScript>,
     scripts: Output,
+    decoding_allowance: Option<u64>,
     finished: bool,
 }
 
@@ -35,6 +36,7 @@ impl<'o> PageInChunks<'o> {
         without_comments: Output,
         without_tags: Output,
         scripts: Output,
+        decoding_allowance: Option<u64>,
     ) -> Self {
         Self {
             page,
@@ -44,6 +46,7 @@ impl<'o> PageInChunks<'o> {
             normaliser: PageNormaliser::new(without_comments, without_tags),
             open_script: None,
             scripts,
+            decoding_allowance,
             finished: false,
         }
     }
@@ -116,7 +119,7 @@ impl<'o> PageInChunks<'o> {
     ) {
         if edges.opened && self.open_script.is_none() {
             self.open_script = Some(OpenScript {
-                script: Script::new(),
+                script: Script::new(self.decoding_allowance),
                 text_started: false,
             });
         }

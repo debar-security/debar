@@ -65,3 +65,9 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - Strings are written in double quotes with their escapes decoded, and a string added to a string is written as one.
 - Names declared by `var`, as a function or as a parameter are written `n000`, `n001` and on, numbered afresh in each script.
 - `eval` and `unescape` of a string are replaced by what they decode to.
+
+## Decoding Adds At Most The Decoded-Script Limit To A Page's Script
+
+- Text decoded from `eval`, `dF` and unpacking is taken into one script up to `--max-decoded-script-size` bytes, 16 MiB by default.
+- Decoded text beyond the limit is left out of the page's scripts.
+- A limit of 0 takes in all of it.

@@ -10,16 +10,18 @@ pub struct Script {
     pub text: ScriptText,
     pub scopes: Scopes,
     pub current: ScopeId,
+    pub decoding_allowance: Option<u64>,
 }
 
 impl Script {
-    pub fn new() -> Self {
+    pub fn new(decoding_allowance: Option<u64>) -> Self {
         Self {
             tokeniser: Tokeniser::new(),
             tokens: Vec::new(),
             text: ScriptText::new(),
             scopes: Scopes::new(),
             current: GLOBAL,
+            decoding_allowance,
         }
     }
 
@@ -65,11 +67,8 @@ impl Script {
                 open = open.saturating_sub(1);
             }
         }
-        for _ in 0..open {
-            if self.text.room_for_a_token() {
-                self.tokens.push(Token::Punctuation(b')'));
-            }
-        }
+        self.tokens
+            .extend(std::iter::repeat_n(Token::Punctuation(b')'), open));
     }
 
     fn fold_unescape_calls(&mut self) {
@@ -258,8 +257,6 @@ impl Recording<'_> {
     }
 
     fn push(&mut self, token: Token) {
-        if self.text.room_for_a_token() {
-            self.into.push(token);
-        }
+        self.into.push(token);
     }
 }

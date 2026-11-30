@@ -8,6 +8,7 @@ pub struct ModuleContext {
     room_to_produce: u64,
     most_files: Option<u64>,
     deepest_level: u32,
+    most_decoded_script_bytes: Option<u64>,
     found_inside_another: bool,
     facts_wanted: bool,
     current_kind: ObjectKind,
@@ -22,6 +23,7 @@ pub struct ContextOfTheObject {
     pub room_to_produce: u64,
     pub most_files: Option<u64>,
     pub deepest_level: u32,
+    pub most_decoded_script_bytes: Option<u64>,
     pub found_inside_another: bool,
     pub facts_wanted: bool,
     pub current_kind: ObjectKind,
@@ -43,6 +45,7 @@ impl ModuleContext {
             room_to_produce: object.room_to_produce,
             most_files: object.most_files,
             deepest_level: object.deepest_level,
+            most_decoded_script_bytes: object.most_decoded_script_bytes,
             found_inside_another: object.found_inside_another,
             facts_wanted: object.facts_wanted,
             current_kind: object.current_kind,
@@ -50,6 +53,11 @@ impl ModuleContext {
             last_part,
             refusals: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub const fn most_decoded_script_bytes(&self) -> Option<u64> {
+        self.most_decoded_script_bytes
     }
 
     pub fn reached(&mut self, limit: Limit) {

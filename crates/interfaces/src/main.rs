@@ -29,7 +29,9 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--every-match
   SCAN OPTION is --raw-only, which types each object and matches it once against the\n\
   signatures for any kind, with no other pass, no object found inside it and no limit alert,\n\
   or a limit: --max-scan-time MILLISECONDS (default 120000, counted as work done, never on a\n\
-  clock), --max-files COUNT, --max-scan-size BYTES, --max-file-size BYTES (0 switches each off),\n\
+  clock), --max-files COUNT, --max-scan-size BYTES, --max-file-size BYTES,\n\
+  --max-decoded-script-size BYTES (the bytes decoding may add to one script of a web page,\n\
+  default 16777216) (0 switches each off),\n\
   --max-recursion LEVELS (0 is the default of 17, at most 100), or --alert-exceeds-max, which\n\
   reports the first limit reached as a potentially unwanted detection.\n\
        debar measure-scan --image IMAGE [--threads COUNT] PATH...\n\
@@ -234,6 +236,7 @@ fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString]
                     "--max-files" => limits.most_files = limit,
                     "--max-scan-size" => limits.largest_scan = limit,
                     "--max-file-size" => limits.largest_file = limit,
+                    "--max-decoded-script-size" => limits.most_decoded_script_bytes = limit,
                     "--max-recursion" => {
                         let levels = match u32::try_from(number).ok()? {
                             0 => DEFAULT_RECURSION_LEVELS,

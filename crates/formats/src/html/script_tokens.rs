@@ -2,9 +2,6 @@ use std::collections::HashMap;
 
 use crate::html::script_tokeniser::{Keyword, Operator};
 
-pub const MOST_WORKING_BYTES_PER_SCRIPT: usize = 64 * 1024 * 1024;
-const TOKEN_BYTES: usize = std::mem::size_of::<Token>();
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScopeId(pub u32);
 
@@ -42,7 +39,6 @@ pub struct ScriptText {
     bytes: Vec<u8>,
     names: HashMap<Vec<u8>, NameId>,
     name_texts: Vec<TextRef>,
-    working_bytes_left: usize,
 }
 
 impl ScriptText {
@@ -51,7 +47,6 @@ impl ScriptText {
             bytes: Vec::new(),
             names: HashMap::new(),
             name_texts: Vec::new(),
-            working_bytes_left: MOST_WORKING_BYTES_PER_SCRIPT,
         }
     }
 
@@ -86,8 +81,7 @@ impl ScriptText {
     }
 
     pub fn store(&mut self, bytes: &[u8]) -> TextRef {
-        let kept = bytes.len().min(self.room_for_text());
-        self.working_bytes_left = self.working_bytes_left.saturating_sub(kept);
+        let kept = bytes.len().min(self.addressable_bytes_left());
         let start = self.bytes.len();
         self.bytes
             .extend_from_slice(bytes.get(..kept).unwrap_or_default());
@@ -114,18 +108,9 @@ impl ScriptText {
         }
     }
 
-    pub fn room_for_a_token(&mut self) -> bool {
-        if self.working_bytes_left < TOKEN_BYTES {
-            return false;
-        }
-        self.working_bytes_left = self.working_bytes_left.saturating_sub(TOKEN_BYTES);
-        true
-    }
-
-    fn room_for_text(&self) -> usize {
-        let addressable = usize::try_from(u32::MAX)
+    fn addressable_bytes_left(&self) -> usize {
+        usize::try_from(u32::MAX)
             .unwrap_or(usize::MAX)
-            .saturating_sub(self.bytes.len());
-        self.working_bytes_left.min(addressable)
+            .saturating_sub(self.bytes.len())
     }
 }

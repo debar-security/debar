@@ -162,6 +162,7 @@ fuzz_target!(|input: &[u8]| {
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
         most_files: Some(u64::from(files % 64) + 1),
         deepest_level: u32::from(flags >> 3) % 8,
+        most_decoded_script_bytes: Limits::default().most_decoded_script_bytes,
     };
     let settings = ScanSettings {
         matching: if flags & 2 == 2 {

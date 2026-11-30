@@ -413,3 +413,35 @@ function Add(Value) { Total = Total + Value; }\n\
     found.dedup();
     assert_eq!(found, unofficial(&["Test.Scripts"]), "{REQUIREMENT}");
 }
+
+#[test]
+fn decoding_adds_at_most_the_decoded_script_limit_to_a_pages_script() {
+    const REQUIREMENT: &str = "Decoding Adds At Most The Decoded-Script Limit To A Page's Script";
+    let (directory, compiled) = pattern_databases(
+        "web-pages-decoded-script-limit",
+        TYPED_FROM_FIRST_BYTES,
+        &[
+            signature("Test.FirstDecoded", 3, "*", b"<script>x=1;"),
+            signature("Test.SecondDecoded", 3, "*", b"<script>x=1;y=2;"),
+        ],
+    );
+    let page: &[u8] = b"<html><script>eval(\"x=1;y=2;\");</script></html>";
+    let scanned_with = |limit: Option<&str>| {
+        let mut options = vec!["--every-match"];
+        if let Some(limit) = limit {
+            options.extend(["--max-decoded-script-size", limit]);
+        }
+        let mut found = sorted_detections(&top_level(&directory, &compiled.image, &options, page));
+        found.dedup();
+        found
+    };
+
+    let both = unofficial(&["Test.FirstDecoded", "Test.SecondDecoded"]);
+    assert_eq!(scanned_with(None), both, "{REQUIREMENT}");
+    assert_eq!(
+        scanned_with(Some("4")),
+        unofficial(&["Test.FirstDecoded"]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(scanned_with(Some("0")), both, "{REQUIREMENT}");
+}

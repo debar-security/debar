@@ -90,12 +90,17 @@ impl<'o> PartSource<'o> for PageViews<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         match std::mem::replace(self, PageViews::Finished) {
             PageViews::Pending(page) => {
-                let views = normalise(&page, context.room_to_produce())?;
+                let views = normalise(
+                    &page,
+                    context.room_to_produce(),
+                    context.most_decoded_script_bytes(),
+                )?;
                 let part = view_part(
                     &page,
                     View::WithoutComments,
                     views.without_comments,
                     ObjectKind::Html,
+                    context.most_decoded_script_bytes(),
                 );
                 let later = LaterViews {
                     without_tags: views.without_tags,
@@ -121,6 +126,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     View::WithoutTags,
                     without_tags,
                     ObjectKind::Html,
+                    context.most_decoded_script_bytes(),
                 )))
             }
             PageViews::ScriptsAsAPageNext(page, scripts) => {
@@ -137,6 +143,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     View::Scripts,
                     first_pass,
                     ObjectKind::Html,
+                    context.most_decoded_script_bytes(),
                 )))
             }
             PageViews::ScriptsAsTextNext(page, scripts) => {
@@ -148,6 +155,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     View::Scripts,
                     scripts,
                     ObjectKind::Text,
+                    context.most_decoded_script_bytes(),
                 )))
             }
             PageViews::Finished => Ok(None),
@@ -160,12 +168,16 @@ fn view_part<'o>(
     view: View,
     normalised: NormalisedView,
     matched_as: ObjectKind,
+    decoding_allowance: Option<u64>,
 ) -> ModuleOutput<'o> {
     let bytes = match normalised {
         NormalisedView::Held(bytes) => PartBytes::Produced(bytes),
-        NormalisedView::Measured(length) => {
-            PartBytes::Regenerable(Box::new(Regenerated::new(page.clone(), view, length)))
-        }
+        NormalisedView::Measured(length) => PartBytes::Regenerable(Box::new(Regenerated::new(
+            page.clone(),
+            view,
+            length,
+            decoding_allowance,
+        ))),
     };
     ModuleOutput::Part(Part {
         bytes,
@@ -179,9 +191,18 @@ struct PageNormalised {
     scripts: NormalisedView,
 }
 
-fn normalise(page: &Object<'_>, most_held: u64) -> Result<PageNormalised, InputError> {
-    let mut chunks =
-        PageInChunks::new(page.clone(), Output::kept(), Output::kept(), Output::kept());
+fn normalise(
+    page: &Object<'_>,
+    most_held: u64,
+    decoding_allowance: Option<u64>,
+) -> Result<PageNormalised, InputError> {
+    let mut chunks = PageInChunks::new(
+        page.clone(),
+        Output::kept(),
+        Output::kept(),
+        Output::kept(),
+        decoding_allowance,
+    );
     let most_held = usize::try_from(most_held).unwrap_or(usize::MAX);
     let expected = usize::try_from(page.length())
         .unwrap_or(usize::MAX)
@@ -225,16 +246,18 @@ struct Regenerated<'o> {
     page: Object<'o>,
     view: View,
     length: u64,
+    decoding_allowance: Option<u64>,
     reading: RefCell<Reading<'o>>,
 }
 
 impl<'o> Regenerated<'o> {
-    fn new(page: Object<'o>, view: View, length: u64) -> Self {
-        let reading = RefCell::new(Reading::from_the_start(&page));
+    fn new(page: Object<'o>, view: View, length: u64, decoding_allowance: Option<u64>) -> Self {
+        let reading = RefCell::new(Reading::from_the_start(&page, decoding_allowance));
         Self {
             page,
             view,
             length,
+            decoding_allowance,
             reading,
         }
     }
@@ -260,7 +283,7 @@ impl ObjectBytes for Regenerated<'_> {
         }
         let mut reading = self.reading.borrow_mut();
         if offset < reading.window_start {
-            *reading = Reading::from_the_start(&self.page);
+            *reading = Reading::from_the_start(&self.page, self.decoding_allowance);
         }
         let mut filled = 0usize;
         while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
@@ -286,9 +309,15 @@ struct Reading<'o> {
 }
 
 impl<'o> Reading<'o> {
-    fn from_the_start(page: &Object<'o>) -> Self {
+    fn from_the_start(page: &Object<'o>, decoding_allowance: Option<u64>) -> Self {
         Self {
-            chunks: PageInChunks::new(page.clone(), Output::kept(), Output::kept(), Output::kept()),
+            chunks: PageInChunks::new(
+                page.clone(),
+                Output::kept(),
+                Output::kept(),
+                Output::kept(),
+                decoding_allowance,
+            ),
             window: Vec::new(),
             window_start: 0,
         }
@@ -364,8 +393,8 @@ mod tests {
     #[test]
     fn regenerated_views_read_as_the_held_views_do() {
         let page = Object::held(page());
-        let held_views = normalise(&page, u64::MAX).unwrap();
-        let measured_views = normalise(&page, 10).unwrap();
+        let held_views = normalise(&page, u64::MAX, None).unwrap();
+        let measured_views = normalise(&page, 10, None).unwrap();
         for (view, held_view, measured) in [
             (
                 View::WithoutComments,
@@ -386,7 +415,7 @@ mod tests {
             let NormalisedView::Measured(length) = measured else {
                 panic!("a view beyond the room is measured");
             };
-            let regenerated = Regenerated::new(page.clone(), view, length);
+            let regenerated = Regenerated::new(page.clone(), view, length, None);
             assert_eq!(read_whole(&regenerated), held_view);
             let mut early = [0u8; 16];
             regenerated.read_at(5, &mut early).unwrap();
@@ -397,7 +426,7 @@ mod tests {
     #[test]
     fn the_page_without_tags_is_held_only_when_both_views_fit_the_room() {
         let page = Object::held(b"<html><b>some words</b> and more words".to_vec());
-        let views = normalise(&page, 40).unwrap();
+        let views = normalise(&page, 40, None).unwrap();
         assert!(matches!(views.without_comments, NormalisedView::Held(_)));
         assert!(matches!(views.without_tags, NormalisedView::Measured(_)));
     }
