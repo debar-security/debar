@@ -110,6 +110,14 @@ Debar is memory safe. No input, image, setting, schedule or other process can ma
 - Memory shared with the outside, such as a mapped file, is accepted only in a form no other party can change or shorten while it is mapped.
 - A dependency's own unsafe code is accepted only when it has been reviewed and the review recorded.
 
+## 19. Whole Solutions, Never Patchwork
+
+A change solves its problem where the problem starts, as one piece of Debar's design, so that a reader finds one story in the code and not a fix layered over it.
+
+- **Patchwork is not done.** That means a special case for the input that showed the problem, a workaround or fallback where a fault shows instead of where it starts, a flag or branch added beside code that is not understood, and unfinished or unchecked work bolted on instead of rebuilt to the design.
+- When the design itself is what is wrong, the design is changed, recorded in [architecture-overview/DECISIONS.md](./architecture-overview/DECISIONS.md), and the code follows it.
+- **A patch is allowed only when no whole solution exists.** It is then recorded in `architecture-overview/DECISIONS.md` with why no whole solution exists and what would remove it, and it is removed when that happens.
+
 ## Specifications
 
 Requirements live in `*.lazyspec.md`. Read `lazyspec.md` first if there is

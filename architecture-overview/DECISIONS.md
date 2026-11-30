@@ -1091,3 +1091,9 @@ Instructions per MiB allowed at twice the reference, before → now (Debar's rec
 - **The board moves with them**, to the organisation's project "Debar" (https://github.com/orgs/debar-security/projects/1), copied with the same fields, options, views and workflows, every item with its field values, and linked to both repositories. The claim tooling finds the board under the repository's owner, so a board left with the personal account would not be found; the personal one is closed, pointing at the new one.
 - **The images are published under `ghcr.io/debar-security/`** by each repository's own image workflow, and the pins name them there.
 - **Committed names and links say `debar-security`.** GitHub redirects the old names, but a redirect is not something to depend on.
+
+### 2026-11-30 — Patchwork is ruled out (Constitution §19)
+
+**Decision (owner).** Patching is never done in this repository unless there is no other way out. A change solves its problem where the problem starts, as one piece of the design. A patch is allowed only when no whole solution exists, and is then recorded here with why, and with what would remove it.
+
+**Why.** A patch leaves a reader, usually an agent arriving cold, two stories about one piece of code, and every later change has to work around both. Until now only the `fix` skill said this, and only for defects.
