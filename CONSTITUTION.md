@@ -118,6 +118,14 @@ A change solves its problem where the problem starts, as one piece of Debar's de
 - When the design itself is what is wrong, the design is changed, recorded in [architecture-overview/DECISIONS.md](./architecture-overview/DECISIONS.md), and the code follows it.
 - **A patch is allowed only when no whole solution exists.** It is then recorded in `architecture-overview/DECISIONS.md` with why no whole solution exists and what would remove it, and it is removed when that happens.
 
+## 20. Limits Are Settings
+
+Every bound Debar sets on its own work, on time, memory, sizes, counts or depth, is a configuration option with a default, so the people running Debar choose it for their files and machines.
+
+- A bound is fixed in code only when making it configurable would itself risk security. It is then recorded in [architecture-overview/DECISIONS.md](./architecture-overview/DECISIONS.md) with that risk.
+- A size that reproduces what a signature observes, such as the length of a reference scanner's buffer, is behaviour (§2), not a limit.
+- However many settings this makes, each has a name, a default and a requirement saying what it bounds.
+
 ## Specifications
 
 Requirements live in `*.lazyspec.md`. Read `lazyspec.md` first if there is

@@ -1097,3 +1097,9 @@ Instructions per MiB allowed at twice the reference, before → now (Debar's rec
 **Decision (owner).** Patching is never done in this repository unless there is no other way out. A change solves its problem where the problem starts, as one piece of the design. A patch is allowed only when no whole solution exists, and is then recorded here with why, and with what would remove it.
 
 **Why.** A patch leaves a reader, usually an agent arriving cold, two stories about one piece of code, and every later change has to work around both. Until now only the `fix` skill said this, and only for defects.
+
+### 2026-11-30 — Limits are settings (Constitution §20)
+
+**Decision (owner).** Debar never hard-codes a bound on its own work unless making it configurable would risk security; every such bound is a configuration option with a default, however many settings that makes.
+
+**Why.** A fixed bound takes the choice away from the people running Debar, and where it differs from the reference it makes a difference nobody can turn off. The bounds already fixed in code are taken up by issue #60.
