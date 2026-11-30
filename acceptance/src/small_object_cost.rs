@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::scan_speed::{
-    GENERATED_SLICES, SYSTEM_FILES, SliceRandom, best_recorded, measurement_key, slice_file,
-    vocabulary,
+    GENERATED_SLICES, NANOSECONDS_PER_SECOND, SYSTEM_FILES, SliceRandom, best_recorded,
+    measurement_key, slice_file, vocabulary,
 };
 use crate::{Failure, Outcome, instructions_to_measure_scan, target_directory};
 
@@ -14,40 +14,49 @@ pub const SMALL_OBJECT_LENGTH: usize = 1 << 10;
 pub const LARGEST_SMALL_SYSTEM_FILE: u64 = 16 << 10;
 const SMALL_OBJECTS_PER_KIND: usize = 64;
 const SMALL_OBJECT_SEED: u64 = 0x736d_616c_6c5f_6f62;
+const X86_64_INSTRUCTIONS_PER_AARCH64_INSTRUCTION: f64 = 1.27;
 
 pub struct SmallObjectKind {
     pub kind: &'static str,
     reference_seconds_per_object: f64,
+    instructions_per_nanosecond: f64,
 }
 
 pub const SMALL_OBJECT_KINDS: [SmallObjectKind; 7] = [
     SmallObjectKind {
         kind: "system",
         reference_seconds_per_object: 0.005_270_9,
+        instructions_per_nanosecond: 14.08,
     },
     SmallObjectKind {
         kind: "text",
         reference_seconds_per_object: 0.004_677_1,
+        instructions_per_nanosecond: 14.59,
     },
     SmallObjectKind {
         kind: "html",
         reference_seconds_per_object: 0.003_543_7,
+        instructions_per_nanosecond: 15.52,
     },
     SmallObjectKind {
         kind: "binary",
         reference_seconds_per_object: 0.004_208_3,
+        instructions_per_nanosecond: 14.27,
     },
     SmallObjectKind {
         kind: "pdf",
         reference_seconds_per_object: 0.006_035_2,
+        instructions_per_nanosecond: 13.45,
     },
     SmallObjectKind {
         kind: "ole2",
         reference_seconds_per_object: 0.003_701_0,
+        instructions_per_nanosecond: 13.44,
     },
     SmallObjectKind {
         kind: "tar",
         reference_seconds_per_object: 0.002_314_7,
+        instructions_per_nanosecond: 14.17,
     },
 ];
 
@@ -60,6 +69,22 @@ impl SmallObjectKind {
     #[must_use]
     pub fn reference_seconds_per_object(&self) -> f64 {
         self.reference_seconds_per_object
+    }
+
+    #[must_use]
+    pub fn instructions_in(&self, seconds: f64) -> f64 {
+        seconds
+            * NANOSECONDS_PER_SECOND
+            * self.instructions_per_nanosecond
+            * instructions_on_this_architecture()
+    }
+}
+
+fn instructions_on_this_architecture() -> f64 {
+    if cfg!(target_arch = "x86_64") {
+        X86_64_INSTRUCTIONS_PER_AARCH64_INSTRUCTION
+    } else {
+        1.0
     }
 }
 

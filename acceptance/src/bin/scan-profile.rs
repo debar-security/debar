@@ -307,9 +307,8 @@ fn by_object_report(slices: &[Slice], profiled: &[ByStage], starting: &ByStage) 
             let per_object = |count: u64| as_float(count) / objects;
             let scanning = scanning(by_stage, starting);
             let at = |times: f64| {
-                let small = SmallObjectKind::of(&slice.kind)?;
-                Calibration::of(&slice.kind).map(|calibration| {
-                    calibration.instructions_in(small.reference_seconds_per_object() / times)
+                SmallObjectKind::of(&slice.kind).map(|small| {
+                    small.instructions_in(small.reference_seconds_per_object() / times)
                 })
             };
             json!({

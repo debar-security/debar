@@ -11,15 +11,19 @@ use crate::{
 };
 
 pub const BYTES_PER_MEBIBYTE: f64 = 1_048_576.0;
-const NANOSECONDS_PER_SECOND: f64 = 1e9;
+pub const NANOSECONDS_PER_SECOND: f64 = 1e9;
 pub const TIMES_THE_REFERENCE_REQUIRED: f64 = 2.0;
 pub const TIMES_THE_REFERENCE_AIMED_FOR: f64 = 50.0;
-const X86_64_INSTRUCTIONS_PER_AARCH64_INSTRUCTION: f64 = 1.27;
 pub const BEST_MEASURED_TOLERANCE: f64 = 0.02;
 pub const BEST_MEASURED_RECORD: &str = "acceptance/best-scan-speed.json";
 
 pub struct Calibration {
     pub kind: &'static str,
+    x86_64: RunnerRates,
+    aarch64: RunnerRates,
+}
+
+struct RunnerRates {
     reference_mebibytes_per_second: f64,
     instructions_per_nanosecond: f64,
 }
@@ -27,38 +31,80 @@ pub struct Calibration {
 pub const CALIBRATIONS: [Calibration; 7] = [
     Calibration {
         kind: "system",
-        reference_mebibytes_per_second: 13.2,
-        instructions_per_nanosecond: 14.08,
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 5.62,
+            instructions_per_nanosecond: 10.7,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 13.8,
+            instructions_per_nanosecond: 8.4,
+        },
     },
     Calibration {
         kind: "text",
-        reference_mebibytes_per_second: 14.3,
-        instructions_per_nanosecond: 14.59,
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 6.37,
+            instructions_per_nanosecond: 12.5,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 6.79,
+            instructions_per_nanosecond: 8.67,
+        },
     },
     Calibration {
         kind: "html",
-        reference_mebibytes_per_second: 9.8,
-        instructions_per_nanosecond: 15.52,
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 5.19,
+            instructions_per_nanosecond: 11.7,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 4.84,
+            instructions_per_nanosecond: 9.44,
+        },
     },
     Calibration {
         kind: "binary",
-        reference_mebibytes_per_second: 19.1,
-        instructions_per_nanosecond: 14.27,
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 7.4,
+            instructions_per_nanosecond: 9.22,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 8.14,
+            instructions_per_nanosecond: 6.46,
+        },
     },
     Calibration {
         kind: "pdf",
-        reference_mebibytes_per_second: 0.73,
-        instructions_per_nanosecond: 13.45,
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 0.484,
+            instructions_per_nanosecond: 9.6,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 0.498,
+            instructions_per_nanosecond: 6.53,
+        },
     },
     Calibration {
         kind: "ole2",
-        reference_mebibytes_per_second: 5.54,
-        instructions_per_nanosecond: 13.44,
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 8.51,
+            instructions_per_nanosecond: 13.5,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 10.1,
+            instructions_per_nanosecond: 7.26,
+        },
     },
     Calibration {
         kind: "tar",
-        reference_mebibytes_per_second: 6.17,
-        instructions_per_nanosecond: 14.17,
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 0.852,
+            instructions_per_nanosecond: 11.0,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 0.898,
+            instructions_per_nanosecond: 7.35,
+        },
     },
 ];
 
@@ -71,28 +117,19 @@ impl Calibration {
     }
 
     #[must_use]
-    pub fn instructions_in(&self, seconds: f64) -> f64 {
-        seconds
-            * NANOSECONDS_PER_SECOND
-            * self.instructions_per_nanosecond
-            * instructions_on_this_architecture()
-    }
-
-    #[must_use]
     pub fn instructions_per_mebibyte_at(&self, times_the_reference: f64) -> f64 {
+        let rates = self.on_this_architecture();
         let nanoseconds_per_mebibyte =
-            NANOSECONDS_PER_SECOND / (times_the_reference * self.reference_mebibytes_per_second);
-        nanoseconds_per_mebibyte
-            * self.instructions_per_nanosecond
-            * instructions_on_this_architecture()
+            NANOSECONDS_PER_SECOND / (times_the_reference * rates.reference_mebibytes_per_second);
+        nanoseconds_per_mebibyte * rates.instructions_per_nanosecond
     }
-}
 
-fn instructions_on_this_architecture() -> f64 {
-    if cfg!(target_arch = "x86_64") {
-        X86_64_INSTRUCTIONS_PER_AARCH64_INSTRUCTION
-    } else {
-        1.0
+    const fn on_this_architecture(&self) -> &RunnerRates {
+        if cfg!(target_arch = "x86_64") {
+            &self.x86_64
+        } else {
+            &self.aarch64
+        }
     }
 }
 

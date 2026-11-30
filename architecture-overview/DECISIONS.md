@@ -1049,3 +1049,37 @@ Reference microseconds per small object, before → now: system 2,513.8 → 5,27
 A mirror closed by a commit is a closed issue here, so the poll judges that commit like any other; the harness no longer starts a judgement from the mirror itself. Debar's own `checks.yml` still runs on every push: it is Debar's gate.
 
 **Why.** The owner's decision: a comparison per piece of work is what tells whether the work kept the detections; one per commit or on a timer spends runners on intermediate states nobody hands in.
+
+### 2026-11-30 — The scan-speed budget is calibrated by the speed race, on the ratchet's own slices, per architecture
+
+**Decision.** Each kind's reference rate and Debar's instructions per nanosecond in `CALIBRATIONS` (`acceptance/src/scan_speed.rs`) are taken from the comparison harness's speed race (`.github/workflows/speed-race.yml` there), which scans `acceptance::scan_speed::benchmark_slices` with both scanners, one thread each, the reference with the like-for-like switch file, on GitHub's `ubuntu-24.04` and `ubuntu-24.04-arm` runners. Each architecture carries its own pair, from its own runner, and the single x86_64-per-aarch64 instruction factor no longer enters the budget. The reference rate is the median over the race's rounds of the slice's MiB over the reference's time per copy; Debar's instructions per nanosecond is its instructions per MiB on that architecture (the ratchet's figure for the raced commit) times its median MiB/s in the race. The budget's implied "N× faster than the reference" is then the race's own figure. The figures are re-taken from a new race whenever the reference is re-measured (a parser gained, a pin moved). Issue #55.
+
+**Root cause.** The estimate compared Debar on the slices with the reference on different files. Both rates were measured on the standard benchmark corpus (study, "Baseline: scan speed"), Debar's on an Apple M2 Max. The reference spends milliseconds on every object it scans (study, "Raw scan per small object"), so its rate per MiB depends on how many objects a file yields, and the slices yield very different numbers from the corpus: a tar slice is 8 KiB members, a PDF slice 4 KiB Flate streams (each a child object), and an OLE2 slice is a header of magic and random bytes the reference gives up on, where the corpus's OLE2 files hold two streams it extracts and scans. On the aarch64 runner against the M2 Max corpus, Debar's instructions per nanosecond is 0.45 to 0.61 of the old figure on every kind and the reference's rate 0.43 to 0.49 of it on text, web pages and binary data, the machines' difference, which cancels; the reference's rate on the other kinds is 1.04 (system), 0.68 (PDF), 1.83 (OLE2) and 0.15 (tar) of it, the files' difference, which does not. On x86_64 the factor 1.27 was a second error: the x86_64 records are 1.35 (web pages) to 2.41 (system) times the aarch64 ones on these slices since the string routines were fixed for counting, so the x86_64 estimates were off again, by kind. The factor still converts the reference's time per small object for the scan profile, where the records' ratio is 1.19 to 1.37; those times and their instructions per nanosecond stay the M2 Max's, moved to `SMALL_OBJECT_KINDS`, and gate nothing.
+
+**Measured.** The comparison harness's speed-race run 46324795570 (2026-11-29, Debar `af847c7`, five interleaved rounds, runner load average about 1). Debar's instructions per MiB are the records in `acceptance/best-scan-speed.json`, which Debar measured within 0.1 % of on aarch64 locally on this commit. Debar N× faster than the reference: the race's median (slowest to fastest round), and what the budget implied before and implies now:
+
+| Kind | x86_64 race | before | now | aarch64 race | before | now |
+| --- | --- | --- | --- | --- | --- | --- |
+| system | 10.2 (9.8–10.8) | 7.3 | 10.2 | 7.9 (7.9–8.8) | 13.8 | 7.9 |
+| text | 7.4 (7.3–7.6) | 4.9 | 7.4 | 9.3 (9.0–9.5) | 7.5 | 9.4 |
+| html | 4.7 (4.6–4.8) | 4.2 | 4.7 | 5.5 (5.4–6.0) | 4.5 | 5.5 |
+| binary | 6.9 (6.5–7.0) | 5.2 | 6.9 | 8.5 (7.3–9.9) | 8.2 | 8.7 |
+| pdf | 45 (44–49) | 53 | 45 | 50 (46–52) | 68 | 48 |
+| ole2 | 13.0 (12.3–13.3) | 25 | 12.9 | 12.9 (12.5–16.6) | 42 | 12.5 |
+| tar | 32 (31–34) | 7.3 | 32 | 36 (35–38) | 10.2 | 37 |
+
+Instructions per MiB allowed at twice the reference, before → now (Debar's record's share of the new limit):
+
+| Kind | x86_64 | change | share | aarch64 | change | share |
+| --- | --- | --- | --- | --- | --- | --- |
+| system | 677,333,333 → 951,957,295 | +41 % | 19.6 % | 533,333,333 → 304,347,826 | −43 % | 25.4 % |
+| text | 647,877,622 → 981,161,695 | +51 % | 27.1 % | 510,139,860 → 638,438,881 | +25 % | 21.3 % |
+| html | 1,005,632,653 → 1,127,167,630 | +12 % | 42.5 % | 791,836,735 → 975,206,612 | +23 % | 36.4 % |
+| binary | 474,421,466 → 622,972,973 | +31 % | 29.1 % | 373,560,209 → 396,805,897 | +6 % | 23.0 % |
+| pdf | 11,699,657,534 → 9,917,355,372 | −15 % | 4.4 % | 9,212,328,767 → 6,556,224,900 | −29 % | 4.2 % |
+| ole2 | 1,540,505,415 → 793,184,489 | −49 % | 15.5 % | 1,212,996,390 → 359,405,941 | −70 % | 16.0 % |
+| tar | 1,458,338,736 → 6,455,399,061 | +343 % | 6.2 % | 1,148,298,217 → 4,092,427,617 | +256 % | 5.5 % |
+
+**For the owner's review: limits that loosen.** The twice-the-reference limit loosens on x86_64 for system files, text, web pages, binary data and tar, and on aarch64 for text, web pages, binary data and tar; it tightens elsewhere. No limit is raised by choice: each old figure misjudged the reference on these files, and the race is what the requirement promises. Tar moves most (3.4× and 2.6×) because the reference scans the slices' small members at about a seventh of its corpus rate. The ratchet records are unchanged and still hold every kind to Debar's best within 2 %.
+
+**Why the race, not a local measurement.** The race scans the very files the gate counts, on runners anyone can start (`workflow_dispatch`), with a load average about 1; a local pass shares the owner's machine (load about 16 when this was done). Debar's instructions per nanosecond is re-taken from the same race rather than from the M2 Max, so the two rates in each pair come from one machine and its speed cancels.

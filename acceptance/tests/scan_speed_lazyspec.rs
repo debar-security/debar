@@ -22,8 +22,9 @@ fn debar_scans_at_least_twice_as_fast_as_the_reference_scanner() {
             .unwrap()
             .instructions_per_mebibyte_at(TIMES_THE_REFERENCE_REQUIRED);
         println!(
-            "{kind}: {} bytes, {per_mebibyte:.0} instructions per MiB, budget {budget:.0} ({:.0}% of it)",
+            "{kind}: {} bytes, {per_mebibyte:.0} instructions per MiB, budget on {} {budget:.0} ({:.0}% of it)",
             measured.bytes,
+            this_architecture(),
             100.0 * per_mebibyte / budget
         );
         if per_mebibyte > budget {
@@ -32,7 +33,8 @@ fn debar_scans_at_least_twice_as_fast_as_the_reference_scanner() {
     }
     assert!(
         failures.is_empty(),
-        "{REQUIREMENT}, on {}: {failures:?}",
+        "{REQUIREMENT}, against the budget for {}, on {}: {failures:?}",
+        this_architecture(),
         processor_model()
     );
 }
