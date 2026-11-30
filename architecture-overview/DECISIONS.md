@@ -1037,3 +1037,15 @@ Reference microseconds per small object, before → now: system 2,513.8 → 5,27
 **Considered.** Transferring the harness's issue into Debar, or a commit status set from the harness: both need a personal access token stored as a secret in the harness, which the owner preferred to avoid.
 
 **Cost.** A difference is found after a change lands on `main`, not before; a change a person accepts as a new known difference turns `main`'s judgement red until its line is added in the harness.
+
+### 2026-11-30 — The comparison runs once per piece of work handed in
+
+**Decision.** This replaces the triggers in "The reference scanner runs only in a sibling repository" (2026-11-30); everything else there stands. The harness no longer judges every new commit of `main` on a timer. It judges:
+
+- **Each piece of work handed in**: about hourly it finds, through the public API, the issues here closed as completed since its last poll, and judges the commit that closed each one (the closing commit, else the merged pull request's merge commit, else `main`'s head when the issue closed), once per issue. The judgement is reported as before, through the harness's one `debar` issue, whose comments name the issue here that was judged.
+- **`main` once after a harness change that changes what judging means**: its reusable workflow, the known differences, the fixtures, the input builder or the observer pin.
+- **Any ref on demand**, for experiments and branches.
+
+A mirror closed by a commit is a closed issue here, so the poll judges that commit like any other; the harness no longer starts a judgement from the mirror itself. Debar's own `checks.yml` still runs on every push: it is Debar's gate.
+
+**Why.** The owner's decision: a comparison per piece of work is what tells whether the work kept the detections; one per commit or on a timer spends runners on intermediate states nobody hands in.
