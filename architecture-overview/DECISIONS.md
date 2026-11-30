@@ -1144,9 +1144,18 @@ Instructions per MiB allowed at twice the reference, before → now (Debar's rec
 
 ### 2026-12-01 — Native mode: streamed scans, scoped settings, threads, and a documentation site
 
-**Decision (owner, with the design reviewed on #64).** Native mode, roadmap piece 9's first half, is built to this design. The owner's directions are the first five points. The rest is the design that follows from them.
+**Decision (owner, with the design reviewed on #64).** Native mode, roadmap piece 9's first half, is built to this design. The owner directed the following:
+- early verdict as a setting;
+- the largest file and the largest uncompressed size as settings;
+- memory-only mode;
+- a documentation site that people enjoy using;
+- threads that are automatic and configurable;
+- scoped setting names;
+- no authentication or encryption inside the daemon.
 
-1. **Every setting has a scoped name, the same everywhere.** A name is `<scope>.<setting>` in lower case with hyphens. Related settings share a scope, so `threads.*` or `limits.*` reads as one group. The name is identical in the settings file (TOML, one table per scope), on the command line (`--limits.file-size=100MiB`), in the library, in `debar settings` (which prints every effective value and where it came from) and in the documentation. Sizes take units (`KiB`, `MiB`, `GiB`). An unbounded value is written `unbounded`, never 0. Starting scopes:
+The rest follows from these.
+
+1. **Every setting has a scoped name, the same everywhere.** A name is `<scope>.<setting>` in lower case with hyphens. Related settings share a scope, so `threads.*` or `limits.*` reads as one group. The name is identical in the settings file (TOML, one table per scope), on the command line (`--limits.file-size=100MiB`), in the library, in `debar settings` (which prints every effective value and where it came from) and in the documentation. Sizes take units (`KiB`, `MiB`, `GiB`). An unbounded value is written `unbounded`, never 0. Each setting also has an environment variable, produced from its name by a fixed rule (`limits.file-size` is `DEBAR_LIMITS__FILE_SIZE`), because those names cannot hold a dot. Starting scopes:
    - `limits`: file-size, uncompressed-size, object-size, files, depth, scan-time, decoded-script-size;
    - `stream`: memory, spill, early-verdict;
    - `threads`: scans, per-scan;
@@ -1167,20 +1176,38 @@ Instructions per MiB allowed at twice the reference, before → now (Debar's rec
    - **Bytes are kept only as long as something may still need them.** `stream.memory` bounds what one stream holds in memory.
    - **Past that bound, `stream.spill` decides.** `temp-file` spills to a private file through the filesystem gate, opened unlinked, so it holds every byte and the scan stays complete. `memory-only` never touches disk: what cannot be reached within `stream.memory` is not scanned, and the result says so as a finding, with the verdict *incomplete*.
    - A 1 GiB stream is thus scanned within `stream.memory` plus the scan's fixed state, whichever spill is chosen.
+   - **Not every detection can come before the end.** Signatures over the raw bytes and over objects read forward can match as the bytes arrive. Whole-file hashes, signatures anchored at the end, and formats whose index sits at the end (ZIP's central directory, PDF's cross-reference table) are decided only after the last byte. The documentation says which is which.
+   - `limits.file-size` gets a new default. The present 100 MiB assumed a file held whole, so the new default is chosen when the streamed memory is measured.
 6. **Early verdict is a setting.** When `stream.early-verdict` is on and the scan reports the first match, a detection ends the scan at once. The daemon then answers before the stream ends and tells the sender to stop. A file over `limits.file-size` by its announced length is refused the same way. With every match asked for, the scan runs to the end.
-7. **Threads wherever they are safe, each count a setting.**
+   - **The early reply must reach the sender.** Many HTTP clients read no reply until they have sent everything, and a connection closed under them shows a reset instead of the verdict. The daemon therefore replies, then reads and discards the rest of the body, up to a bound, before closing.
+   - A sender that sends `Expect: 100-continue` is refused before it sends any body, when the announced length is over `limits.file-size`.
+7. **Threads wherever they are safe, automatic and configurable.**
+   - Each count defaults to `auto`: the cores this process may use, counting a container's CPU quota. Any count can be set explicitly. Thread counts never change a result, so detecting them is safe.
    - **`threads.scans`:** how many files are scanned at once (the daemon, a scan of many paths).
-   - **`threads.per-scan`:** the workers within one file. Objects extracted from a container are scanned in parallel, and one large object is matched in slices that overlap by the longest signature's reach.
+   - **`threads.per-scan`:** the workers within one file. They take the objects extracted from a container, and the stages of one object, such as hashing beside matching.
+   - **Slicing one large object** is built only where every signature's reach is bounded, since a signature with an unbounded wildcard has no reach to overlap by. It comes on the performance track, with a measurement.
    - **Safety is by construction:** workers share only the read-only image, each owns its scan state, and the code is memory-safe Rust with no unsafe code outside the platform layer (Constitution §18).
    - **Same result regardless of thread count (Constitution §16):** results merge in object and offset order, never in the order workers finish. With first match asked for, the detection reported is the earliest in that order. Later work is cancelled once it can no longer come earlier.
    - **Other tuning is a setting too:** the matching chunk size, the daemon's connections and queue, and the time a stalled sender gets.
 8. **Memory is sized by the settings, and the documentation says how.** Peak memory is the image (mapped once and shared by all threads) plus, for each running scan, `stream.memory`, the largest view a format module may hold, and the per-worker scan state. Every figure in the sizing guide is measured, by a requirement test, on every change (Constitution §12).
+   - **Memory is computed, not guessed.** Every bound is a setting, so `debar settings` prints the peak the settings allow. When `memory.budget` is set, a scanner whose settings could exceed it refuses to start, naming the settings that exceed it.
+   - **The ceiling is what the process may use:** a container's memory limit when there is one, else the machine's memory.
+   - **Limits never follow the machine.** Only thread counts are automatic. A limit derived from the machine would make the same file complete on one machine and incomplete on another. Limits keep fixed defaults, and Debar warns when they do not fit.
+   - **Speed is measured on the machine, not predicted from it.** The documentation gives what does not depend on the machine (the measured instructions per MiB of each kind of file), with throughput on a few reference machines for scale. `debar measure-scan` measures the operator's own machine on their own files. Debar has no GPU path, and sizing does not assume one.
 9. **The surfaces:**
    - `debar scan PATH...` and `debar scan -` (a stream on standard input);
-   - `debar daemon`, which speaks HTTP/1.1 over a Unix socket and TCP. A scan request is `POST /scan` with a streamed body. The reply is JSON (verdict, detections with format and source, findings). A saturated daemon answers 503 with `Retry-After`;
+   - `debar daemon`, which speaks HTTP/1.1 over a Unix socket by default, and over TCP only when `daemon.listen` names a port. TCP listens on localhost unless told otherwise. The daemon has no encryption and no authentication. Exposing it beyond the machine, with TLS and access control, is the job of a proxy or wrapper in front of it, and the documentation shows how. The scanner carries no cryptography or credentials of its own. A scan request is `POST /scan` with a streamed body. The reply is JSON (verdict, detections with format and source, findings). A saturated daemon answers 503 with `Retry-After`;
    - `debar settings`;
+   - **The JSON reply and the library are versioned.** A version number, with a written compatibility promise, means a caller or package never breaks silently.
    - the library: one scanner handle over the current image, a scan of a file, and a scan pushed in pieces (`feed`, `finish`) for servers that receive a stream, all carrying the same settings and results.
-10. **A documentation site.** Debar's user documentation is published on GitHub Pages from `docs/` in this repository, built by CI on every push to `main`. It covers the commands, the daemon's protocol, the library and the settings. The settings pages are produced from the settings table, with what each bounds, its default, and its measured effect on memory, disk and CPU. A sizing guide works from a machine's memory and cores to the settings.
+10. **A documentation site people enjoy using.** Debar's documentation is a product of its own, held to the same bar as the scanner: quick to find an answer in, pleasant to read, and never out of date. It is published on GitHub Pages from `docs/` in this repository, built with Starlight (a static-site build tool, not linked into Debar) by CI on every push to `main`.
+   - **An answer in a minute.** A quick start reaches a first scan with one command. Recipes cover the common jobs: validating uploads in a web application, running on a small machine, and replacing another scanner.
+   - **Search everywhere,** full text and instant, with clear navigation and a dark mode.
+   - **Four kinds of page, kept apart:** guides, recipes, reference and explanations, so a reader knows where an answer lives.
+   - **A settings reference produced from the settings table,** filterable by scope. Each setting has its own link, which `debar settings` and every message naming a setting point to. Each entry gives its default, its unit, what it bounds, its measured cost, and an example.
+   - **A sizing calculator.** It takes the memory and cores available and the expected file sizes, and gives settings and a predicted peak memory, by the same rule `debar settings` uses.
+   - **A protocol reference** with copy-paste requests and the reply's schema.
+   - **Every example on the site is run by CI,** so no command or output shown can go stale.
 
 **Why.** Debar must be usable in production first: callers that validate uploads need an answer while the upload is still arriving, within memory they choose, and an honest *incomplete* rather than a silent clean. Operators need every bound and count in their own hands (Constitution §20), named so related ones read together, and documented with what each costs the machine they have.
 
