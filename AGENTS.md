@@ -104,7 +104,7 @@ Everything builds and runs inside the toolchain image, on CI and on a developer 
 | run the platform crate's tests under Miri | `./in-toolchain cargo xtask miri` |
 | run every fuzz target | `./in-toolchain cargo xtask fuzz [SECONDS]` (60 seconds each by default) |
 | compile a folder of databases into an image | `./in-toolchain cargo run --release --locked --bin debar-compiler -- --databases DIRECTORY --image FILE --account FILE` |
-| write the comparison harness's report for one file (the harness, a sibling repository, runs the reference scanner and compares; nothing here does) | `./in-toolchain target/release/debar comparison-report --image FILE INPUT REPORT` |
+| write the comparison harness's report for one file (the harness, a sibling repository, runs the reference scanner and compares; nothing here does) | `./in-toolchain target/release/debar comparison-report --image FILE [--objects DIRECTORY] INPUT REPORT` (`--objects` also writes every reported object's content into DIRECTORY, named by its SHA-256) |
 | measure hash lookups per second | `./in-toolchain cargo run --release --locked -p debar-matching --example hash_lookup_rate -- IMAGE` |
 | measure scanning throughput over files, COUNT files at once | `./in-toolchain target/release/debar measure-scan --image FILE [--threads COUNT] PATH...` |
 | see where a scan's instructions go, stage by stage, on every corpus kind | `./in-toolchain cargo run --release --locked -p acceptance --bin scan-profile [IMAGE [DEBAR]]` (the official image and the current binary by default) |

@@ -1141,3 +1141,13 @@ Instructions per MiB allowed at twice the reference, before → now (Debar's rec
 - **The harness tests each package** against its scanner, as it tests detections. `debar comparison-report` and `debar measure-scan` stay in the engine as tools for the harness and the benchmarks.
 
 **Why.** The engine and native mode stay Debar's own design, free to be clearer and faster; another scanner's surface, and keeping it current, is a separate product's maintenance; and a translation that cannot be written shows exactly what native mode still lacks.
+
+### 2026-12-01 — The comparison report hands over every object it reached
+
+**Decision.** `debar comparison-report --objects DIRECTORY` also writes the content of every object in its report into DIRECTORY, one file per distinct content, named by the lowercase SHA-256 the report gives it, so the comparison harness can have the reference scan alone any object below the top level that only Debar detected on (Constitution §1: a detection beyond the reference is never a false positive, and the harness proves each). Issue #68; the harness's side is its pull request 2, which hands the command an empty directory in `HARNESS_OBJECTS` and checks each file's SHA-256.
+
+- **An option, not the environment.** The harness's Debar command passes `--objects "$HARNESS_OBJECTS"` after `--image IMAGE`; reading `HARNESS_OBJECTS` in Debar would put the harness's name for it into the product and need the environment gate. The directory must exist; Debar does not create it.
+- **Every object the report lists, the top level included.** The harness reads the top level from its input, so that copy is spare; writing exactly what the report lists keeps the promise one sentence long. An object the report leaves out (an untyped layer, attributed to its nearest typed ancestor) is not written.
+- **One read per object.** Each object is hashed and written in the same pass, into `.partial-PID` in the directory, then renamed to its SHA-256; the same content found twice is written twice under one name. The filesystem gate gains `FileNamedWhenWritten` for this. It does not flush to disk: the directory is scratch for one harness run.
+- **A write that fails fails the command** (Constitution §15), with the path, and no report is written.
+- **No requirement.** `comparison-report` is a tool for comparison runs, not native mode's interface or a compatibility surface (2026-11-27, "`debar comparison-report`"), so what it does is not a promise `lazyspec.md` puts in `specs/`. Its tests are `acceptance/tests/comparison_report_objects.rs`, which marries nothing.

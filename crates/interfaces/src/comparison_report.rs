@@ -2,7 +2,7 @@ use std::fmt;
 use std::path::Path;
 
 use debar_image::{Image, ImageError, ObjectKind};
-use debar_platform::filesystem::{FilesystemError, write_file_atomically};
+use debar_platform::filesystem::{FileNamedWhenWritten, FilesystemError, write_file_atomically};
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{ExpectedAccess, MappedFile, MappingError};
 use debar_scan::{
@@ -24,6 +24,7 @@ pub enum ComparisonReportError {
     KindNotDescribed(ObjectKind),
     Input(InputError),
     Report(FilesystemError),
+    Object(FilesystemError),
 }
 
 impl fmt::Display for ComparisonReportError {
@@ -37,6 +38,7 @@ impl fmt::Display for ComparisonReportError {
             }
             Self::Input(error) => write!(formatter, "{error}"),
             Self::Report(error) => write!(formatter, "cannot write the report: {error}"),
+            Self::Object(error) => write!(formatter, "cannot write an object: {error}"),
         }
     }
 }
@@ -47,6 +49,7 @@ pub fn write_comparison_report(
     image_path: &Path,
     input: &Path,
     report: &Path,
+    objects: Option<&Path>,
     settings: &ScanSettings<'_>,
 ) -> Result<(), ComparisonReportError> {
     let mapped = MappedFile::open(image_path).map_err(ComparisonReportError::Mapping)?;
@@ -56,7 +59,11 @@ pub fn write_comparison_report(
     })?;
     let file = ScannedFile::open(input, settings.read_allowance())
         .map_err(ComparisonReportError::Input)?;
-    let mut records = ObjectRecords::default();
+    let mut records = ObjectRecords {
+        objects: Vec::new(),
+        views: Vec::new(),
+        objects_directory: objects,
+    };
     let scanned = scan(&image, &file, settings, &mut records);
     if let Completion::Incomplete(failure) = scanned.completion {
         return Err(ComparisonReportError::Scan(failure));
@@ -84,22 +91,26 @@ struct ObjectRecord {
     depth: u32,
     kind: Option<ObjectKind>,
     size: u64,
-    sha256: Result<String, InputError>,
+    sha256: Result<String, ComparisonReportError>,
 }
 
 impl ObjectRecord {
     fn is_reached(&self) -> bool {
-        self.parent.is_none() || self.kind.is_some()
+        is_reached(self.parent, self.kind)
     }
 }
 
-#[derive(Default)]
-struct ObjectRecords {
-    objects: Vec<ObjectRecord>,
-    views: Vec<(LayerId, LayerId)>,
+fn is_reached(parent: Option<LayerId>, kind: Option<ObjectKind>) -> bool {
+    parent.is_none() || kind.is_some()
 }
 
-impl ObjectRecords {
+struct ObjectRecords<'a> {
+    objects: Vec<ObjectRecord>,
+    views: Vec<(LayerId, LayerId)>,
+    objects_directory: Option<&'a Path>,
+}
+
+impl ObjectRecords<'_> {
     fn nearest_reached(&self, layer: LayerId) -> Option<LayerId> {
         let mut looking_at = Some(self.object_holding(layer));
         while let Some(layer) = looking_at {
@@ -121,24 +132,46 @@ impl ObjectRecords {
     }
 }
 
-impl ObjectObserver for ObjectRecords {
+impl ObjectObserver for ObjectRecords<'_> {
     fn view_pushed(&mut self, view: LayerId, of: LayerId) {
         self.views.push((view, of));
     }
 
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        let sha256 = match self.objects_directory {
+            Some(directory) if is_reached(object.parent, object.kind) => {
+                write_object_named_by_sha256(object.bytes, directory)
+            }
+            _ => sha256_of(object.bytes, |_| Ok(())),
+        };
         self.objects.push(ObjectRecord {
             layer: object.layer,
             parent: object.parent,
             depth: object.depth,
             kind: object.kind,
             size: object.bytes.length(),
-            sha256: sha256_of(object.bytes),
+            sha256,
         });
     }
 }
 
-fn sha256_of(bytes: &dyn ObjectBytes) -> Result<String, InputError> {
+fn write_object_named_by_sha256(
+    bytes: &dyn ObjectBytes,
+    directory: &Path,
+) -> Result<String, ComparisonReportError> {
+    let mut file =
+        FileNamedWhenWritten::create_in(directory).map_err(ComparisonReportError::Object)?;
+    let sha256 = sha256_of(bytes, |chunk| {
+        file.append(chunk).map_err(ComparisonReportError::Object)
+    })?;
+    file.name(&sha256).map_err(ComparisonReportError::Object)?;
+    Ok(sha256)
+}
+
+fn sha256_of(
+    bytes: &dyn ObjectBytes,
+    mut also_given: impl FnMut(&[u8]) -> Result<(), ComparisonReportError>,
+) -> Result<String, ComparisonReportError> {
     let mut digest = Sha256::new();
     let mut chunk = vec![0u8; HASHED_CHUNK_LENGTH];
     let mut offset = 0u64;
@@ -150,8 +183,11 @@ fn sha256_of(bytes: &dyn ObjectBytes) -> Result<String, InputError> {
         let filled = chunk
             .get_mut(..usize::try_from(wanted).unwrap_or(HASHED_CHUNK_LENGTH))
             .unwrap_or_default();
-        bytes.read_again_at(offset, filled)?;
+        bytes
+            .read_again_at(offset, filled)
+            .map_err(ComparisonReportError::Input)?;
         digest.update(&*filled);
+        also_given(filled)?;
         offset = offset.saturating_add(wanted);
     }
     Ok(lowercase_hex(&digest.finalize()))
@@ -188,7 +224,7 @@ fn report_lines(
             "depth": record.depth,
             "type": type_name,
             "size": record.size,
-            "sha256": record.sha256.map_err(ComparisonReportError::Input)?,
+            "sha256": record.sha256?,
             "detections": detections,
         });
         if record.parent.is_none()

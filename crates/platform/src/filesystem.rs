@@ -146,10 +146,50 @@ fn write_then_move_into_place(
         .map_err(failed(Operation::Sync, directory))
 }
 
+pub struct FileNamedWhenWritten {
+    file: File,
+    partial: PathBuf,
+}
+
+impl FileNamedWhenWritten {
+    pub fn create_in(directory: &Path) -> Result<Self, FilesystemError> {
+        let partial = directory.join(partial_mark());
+        match std::fs::remove_file(&partial) {
+            Err(reason) if reason.kind() != io::ErrorKind::NotFound => {
+                return Err(failed(Operation::Write, &partial)(reason));
+            }
+            _ => {}
+        }
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(READABLE_AND_WRITABLE_BY_ALL_BEFORE_THE_UMASK)
+            .open(&partial)
+            .map_err(failed(Operation::Write, &partial))?;
+        Ok(Self { file, partial })
+    }
+
+    pub fn append(&mut self, bytes: &[u8]) -> Result<(), FilesystemError> {
+        self.file
+            .write_all(bytes)
+            .map_err(failed(Operation::Write, &self.partial))
+    }
+
+    pub fn name(self, file_name: &str) -> Result<(), FilesystemError> {
+        let named = self.partial.with_file_name(file_name);
+        drop(self.file);
+        std::fs::rename(&self.partial, &named).map_err(failed(Operation::Rename, &named))
+    }
+}
+
 fn partial_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".partial-{}", std::process::id()));
+    name.push(partial_mark());
     path.with_file_name(name)
+}
+
+fn partial_mark() -> String {
+    format!(".partial-{}", std::process::id())
 }
 
 fn failed(operation: Operation, at: &Path) -> impl FnOnce(io::Error) -> FilesystemError {
