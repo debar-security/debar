@@ -405,6 +405,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                             length,
                             object_length: object.length(),
                         })?;
+                if object.is_regenerated() {
+                    return self.held_if_it_fits(window);
+                }
                 Ok((window, 0))
             }
             PartBytes::Produced(produced) => {
@@ -417,6 +420,17 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             }
             PartBytes::Regenerable(producer) => Ok((Object::regenerable(producer), 0)),
         }
+    }
+
+    fn held_if_it_fits(&self, window: Object<'o>) -> Result<(Object<'o>, u64), ScanFailure> {
+        let length = window.length();
+        let room = MOST_PRODUCED_BYTES_HELD.saturating_sub(self.produced_held);
+        let Some(fitting) = usize::try_from(length).ok().filter(|_| length <= room) else {
+            return Ok((window, 0));
+        };
+        let mut held = vec![0u8; fitting];
+        window.read_at(0, &mut held)?;
+        Ok((Object::held(held), length))
     }
 
     fn current_kind(&self) -> ObjectKind {

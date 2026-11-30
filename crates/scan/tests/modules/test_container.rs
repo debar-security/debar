@@ -12,6 +12,10 @@ use debar_image::{
     SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_platform::input::{InputError, ObjectBytes};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub static READS_GOING_BACK: AtomicU64 = AtomicU64::new(0);
 
 pub const TEST_CONTAINER: ObjectKind = ObjectKind::Xar;
 pub const FOUND_TEST_CONTAINER: ObjectKind = ObjectKind::SelfExtracting;
@@ -28,6 +32,8 @@ pub const INVERTED: u8 = b'N';
 const INVERTED_CHILD: u8 = 0;
 const INVERTED_VIEW: u8 = 1;
 pub const REPEATED: u8 = b'R';
+pub const REGENERATED: u8 = b'G';
+pub const STORED: u8 = b'S';
 pub const VIEW: u8 = b'V';
 pub const ENTRY: u8 = b'E';
 pub const FACT: u8 = b'F';
@@ -136,6 +142,23 @@ impl<'o> PartSource<'o> for Records<'o> {
                         PartBytes::Regenerable(Box::new(Repeated { unit, length }))
                     };
                     bytes.into_part(None)
+                }
+                STORED => {
+                    let length = self.number()?;
+                    let offset = self.at;
+                    self.at = offset
+                        .checked_add(length)
+                        .ok_or(ModuleError::Damaged { at: record_at })?;
+                    self.part(PartBytes::Window { offset, length }, None)
+                }
+                REGENERATED => {
+                    let length = self.number()?;
+                    let bytes = self.bytes(length)?;
+                    PartBytes::Regenerable(Box::new(ReadsCounted {
+                        bytes,
+                        furthest_read: Cell::new(0),
+                    }))
+                    .into_part(None)
                 }
                 VIEW => {
                     let offset = self.number()?;
@@ -296,6 +319,27 @@ impl ObjectBytes for Repeated {
     }
 }
 
+struct ReadsCounted {
+    bytes: Vec<u8>,
+    furthest_read: Cell<u64>,
+}
+
+impl ObjectBytes for ReadsCounted {
+    fn length(&self) -> u64 {
+        self.bytes.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.as_slice().read_at(offset, into)?;
+        if offset < self.furthest_read.get() {
+            READS_GOING_BACK.fetch_add(1, Ordering::Relaxed);
+        }
+        let end = offset.saturating_add(into.length());
+        self.furthest_read.set(self.furthest_read.get().max(end));
+        Ok(())
+    }
+}
+
 pub fn exact(text: &[u8]) -> Pattern {
     Pattern {
         before: None,
@@ -436,6 +480,16 @@ impl ContainerWriter {
     pub fn repeated(mut self, unit: &[u8], times: u32) -> Self {
         self.bytes.push(REPEATED);
         self.short(unit.len()).raw(unit).number(u64::from(times))
+    }
+
+    pub fn stored(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(STORED);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    pub fn regenerated(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(REGENERATED);
+        self.number(bytes.length()).raw(bytes)
     }
 
     pub fn entry(mut self, name: &[u8], size: u32) -> Self {
