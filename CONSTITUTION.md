@@ -127,7 +127,7 @@ Every bound Debar sets on its own work, on time, memory, sizes, counts or depth,
 - A size that reproduces what a signature observes, such as the length of a reference scanner's buffer, is behaviour (§2), not a limit.
 - However many settings this makes, each has a name, a default and a requirement saying what it bounds.
 - A setting's name is scoped, `<scope>.<setting>`, so settings that work together share a scope and read together, and it is the same name in every place it is set or shown.
-- Every setting is documented in Debar's published documentation with what it bounds, its default and its measured effect on memory, disk and processor, so people can size Debar to the machine they have.
+- Every setting is documented in Debar's published documentation with what it does and its default. A setting that bounds a resource is also documented with what it bounds and its measured effect on memory, disk and processor, so people can size Debar to the machine they have.
 
 ## Specifications
 
