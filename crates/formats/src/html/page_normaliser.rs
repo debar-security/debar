@@ -23,6 +23,18 @@ const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
 pub enum View {
     WithoutComments,
     WithoutTags,
+    Scripts,
+}
+
+impl View {
+    pub const ALL: [Self; 3] = [Self::WithoutComments, Self::WithoutTags, Self::Scripts];
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScriptEdges {
+    pub opened: bool,
+    pub text_starts: bool,
+    pub closed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +181,8 @@ pub struct PageNormaliser {
     tag: Tag,
     entity_name: Vec<u8>,
     entity_value: i64,
+    script_text_awaited: bool,
+    script_edges: ScriptEdges,
     without_comments: Output,
     without_tags: Output,
 }
@@ -184,15 +198,29 @@ impl PageNormaliser {
             tag: Tag::default(),
             entity_name: Vec::new(),
             entity_value: 0,
+            script_text_awaited: false,
+            script_edges: ScriptEdges::default(),
             without_comments,
             without_tags,
         }
     }
 
-    pub fn output(&mut self, view: View) -> &mut Output {
+    pub fn output(&mut self, view: View) -> Option<&mut Output> {
         match view {
-            View::WithoutComments => &mut self.without_comments,
-            View::WithoutTags => &mut self.without_tags,
+            View::WithoutComments => Some(&mut self.without_comments),
+            View::WithoutTags => Some(&mut self.without_tags),
+            View::Scripts => None,
+        }
+    }
+
+    pub fn take_script_edges(&mut self) -> ScriptEdges {
+        std::mem::take(&mut self.script_edges)
+    }
+
+    fn mark_script_text_start(&mut self) {
+        if self.script_text_awaited {
+            self.script_text_awaited = false;
+            self.script_edges.text_starts = true;
         }
     }
 
@@ -209,6 +237,7 @@ impl PageNormaliser {
         if self.state != State::Text {
             return 0;
         }
+        self.mark_script_text_start();
         if self.outside_elements() {
             self.normalise_plain_text_outside_elements(bytes)
         } else {
@@ -327,6 +356,7 @@ impl PageNormaliser {
     }
 
     fn text(&mut self, byte: u8) -> Step {
+        self.mark_script_text_start();
         match byte {
             b'<' => {
                 self.without_comments.write(b'<');
@@ -443,6 +473,12 @@ impl PageNormaliser {
     }
 
     fn tag_name(&mut self, byte: u8) -> Step {
+        if (byte == b'>' || is_whitespace(byte))
+            && self.element == Element::Script
+            && self.tag.name == b"/script"
+        {
+            self.script_edges.closed = true;
+        }
         if byte == b'>' {
             self.without_comments.write(b'>');
             self.state = State::TagEnded;
@@ -636,6 +672,8 @@ impl PageNormaliser {
             b"/style" if self.element == Element::Style => self.element = Element::None,
             b"script" => {
                 self.element = Element::Script;
+                self.script_text_awaited = true;
+                self.script_edges.opened = true;
                 self.rewrite_an_encoded_script_tag();
             }
             b"style" => self.element = Element::Style,

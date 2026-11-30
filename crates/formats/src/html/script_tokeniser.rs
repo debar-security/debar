@@ -1,0 +1,456 @@
+use crate::html::script_escapes::decode_string_part;
+use crate::html::script_numbers::{float_value, integer_value};
+
+pub const KEYWORDS: [&[u8]; 57] = [
+    b"break",
+    b"case",
+    b"catch",
+    b"continue",
+    b"default",
+    b"delete",
+    b"do",
+    b"else",
+    b"finally",
+    b"for",
+    b"if",
+    b"in",
+    b"instanceof",
+    b"new",
+    b"return",
+    b"switch",
+    b"this",
+    b"throw",
+    b"try",
+    b"typeof",
+    b"void",
+    b"while",
+    b"with",
+    b"abstract",
+    b"boolean",
+    b"byte",
+    b"char",
+    b"class",
+    b"const",
+    b"debugger",
+    b"double",
+    b"enum",
+    b"export",
+    b"extends",
+    b"final",
+    b"float",
+    b"goto",
+    b"implements",
+    b"import",
+    b"int",
+    b"interface",
+    b"long",
+    b"native",
+    b"package",
+    b"private",
+    b"protected",
+    b"public",
+    b"short",
+    b"static",
+    b"super",
+    b"synchronized",
+    b"throws",
+    b"transient",
+    b"volatile",
+    b"null",
+    b"true",
+    b"false",
+];
+
+pub const OPERATORS: [&[u8]; 39] = [
+    b"=", b"+", b"===", b">>>", b"!==", b"<<", b"<=", b"==", b">=", b">>", b"||", b"--", b"!=",
+    b"&&", b"++", b"*=", b"/=", b"%=", b"+=", b"-=", b"<<=", b">>=", b">>>=", b"&=", b"^=", b"|=",
+    b"&", b":", b"/", b"!", b">", b"<", b"-", b"*", b"|", b"%", b"?", b"~", b"^",
+];
+
+pub const PLUS: Operator = Operator(1);
+const LONGEST_OPERATOR: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keyword(u8);
+
+impl Keyword {
+    pub fn text(self) -> &'static [u8] {
+        KEYWORDS
+            .get(usize::from(self.0))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Operator(u8);
+
+impl Operator {
+    pub fn text(self) -> &'static [u8] {
+        OPERATORS
+            .get(usize::from(self.0))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Lexeme<'t> {
+    Name(&'t [u8]),
+    Var,
+    Function,
+    Keyword(Keyword),
+    String(&'t [u8]),
+    Integer(i64),
+    Float(f64),
+    Punctuation(u8),
+    Operator(Operator),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteClass {
+    Skipped,
+    NameStart,
+    Digit,
+    Quote,
+    Slash,
+    Operator,
+    Punctuation,
+}
+
+const fn byte_class(byte: u8) -> ByteClass {
+    match byte {
+        b'$' | b'A'..=b'Z' | b'\\' | b'_' | b'a'..=b'z' => ByteClass::NameStart,
+        b'0'..=b'9' => ByteClass::Digit,
+        b'"' | b'\'' => ByteClass::Quote,
+        b'/' => ByteClass::Slash,
+        b'!' | b'%' | b'&' | b'*' | b'+' | b'-' | b':' | b'<' | b'=' | b'>' | b'?' | b'^'
+        | b'|' | b'~' => ByteClass::Operator,
+        b'[' | b']' | b',' | b'{' | b'}' | b'(' | b')' | b'.' | b';' => ByteClass::Punctuation,
+        _ => ByteClass::Skipped,
+    }
+}
+
+const fn continues_a_name(byte: u8) -> bool {
+    matches!(byte, b'$' | b'0'..=b'9' | b'A'..=b'Z' | b'_' | b'a'..=b'z')
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    BetweenTokens,
+    BlockComment,
+    LineComment,
+    Number { float: bool },
+    String { quote: u8 },
+    Name,
+}
+
+pub struct Tokeniser {
+    reading: Reading,
+    text: Vec<u8>,
+}
+
+impl Tokeniser {
+    pub const fn new() -> Self {
+        Self {
+            reading: Reading::BetweenTokens,
+            text: Vec::new(),
+        }
+    }
+
+    pub const fn open_quote(&self) -> Option<u8> {
+        match self.reading {
+            Reading::String { quote } => Some(quote),
+            _ => None,
+        }
+    }
+
+    pub fn read(&mut self, piece: &[u8], lexemes: &mut dyn FnMut(Lexeme<'_>)) {
+        let mut at = 0usize;
+        while at < piece.len() {
+            at = match self.reading {
+                Reading::BetweenTokens => self.between_tokens(piece, at, lexemes),
+                Reading::BlockComment => self.block_comment(piece, at),
+                Reading::LineComment => self.line_comment(piece, at),
+                Reading::Number { float } => self.number(float, piece, at, lexemes),
+                Reading::String { quote } => self.string(quote, piece, at, lexemes),
+                Reading::Name => self.name(piece, at, lexemes),
+            };
+        }
+    }
+
+    fn between_tokens(
+        &mut self,
+        piece: &[u8],
+        at: usize,
+        lexemes: &mut dyn FnMut(Lexeme<'_>),
+    ) -> usize {
+        let Some(&byte) = piece.get(at) else {
+            return at;
+        };
+        let next = at.saturating_add(1);
+        match byte_class(byte) {
+            ByteClass::Skipped => next,
+            ByteClass::NameStart => {
+                self.text.clear();
+                self.reading = Reading::Name;
+                at
+            }
+            ByteClass::Digit => {
+                self.text.clear();
+                self.reading = Reading::Number { float: false };
+                at
+            }
+            ByteClass::Quote => {
+                self.text.clear();
+                self.reading = Reading::String { quote: byte };
+                next
+            }
+            ByteClass::Slash => match piece.get(next) {
+                Some(b'*') => {
+                    self.reading = Reading::BlockComment;
+                    next.saturating_add(1)
+                }
+                Some(b'/') => {
+                    self.reading = Reading::LineComment;
+                    next.saturating_add(1)
+                }
+                _ => operator(piece, at, lexemes),
+            },
+            ByteClass::Operator => operator(piece, at, lexemes),
+            ByteClass::Punctuation => {
+                lexemes(Lexeme::Punctuation(byte));
+                next
+            }
+        }
+    }
+
+    fn block_comment(&mut self, piece: &[u8], at: usize) -> usize {
+        let rest = piece.get(at..).unwrap_or_default();
+        match rest.windows(2).position(|pair| pair == b"*/") {
+            Some(start) => {
+                self.reading = Reading::BetweenTokens;
+                at.saturating_add(start).saturating_add(2)
+            }
+            None => piece.len(),
+        }
+    }
+
+    fn line_comment(&mut self, piece: &[u8], at: usize) -> usize {
+        self.reading = Reading::BetweenTokens;
+        let rest = piece.get(at..).unwrap_or_default();
+        rest.iter()
+            .position(|&byte| byte == b' ' || byte == b'\n')
+            .map_or(piece.len(), |end| at.saturating_add(end))
+    }
+
+    fn number(
+        &mut self,
+        mut float: bool,
+        piece: &[u8],
+        mut at: usize,
+        lexemes: &mut dyn FnMut(Lexeme<'_>),
+    ) -> usize {
+        while let Some(&byte) = piece.get(at) {
+            if byte.is_ascii_digit() || (byte == b'.' && !float) {
+                float |= byte == b'.';
+                self.text.push(byte);
+                at = at.saturating_add(1);
+                continue;
+            }
+            if matches!(byte, b'e' | b'E') && float {
+                self.text.push(byte);
+                match piece.get(at.saturating_add(1)) {
+                    None => {
+                        self.finish_number(true, lexemes);
+                        self.text.clear();
+                        self.reading = Reading::Name;
+                        return at;
+                    }
+                    Some(&sign_or_digit @ (b'+' | b'-' | b'0'..=b'9')) => {
+                        self.text.push(sign_or_digit);
+                        at = at.saturating_add(2);
+                        continue;
+                    }
+                    Some(_) => {
+                        self.finish_number(true, lexemes);
+                        self.reading = Reading::BetweenTokens;
+                        return at.saturating_add(1);
+                    }
+                }
+            }
+            self.finish_number(float, lexemes);
+            self.reading = Reading::BetweenTokens;
+            return at;
+        }
+        self.reading = Reading::Number { float };
+        at
+    }
+
+    fn finish_number(&self, float: bool, lexemes: &mut dyn FnMut(Lexeme<'_>)) {
+        lexemes(if float {
+            Lexeme::Float(float_value(&self.text))
+        } else {
+            Lexeme::Integer(integer_value(&self.text))
+        });
+    }
+
+    fn string(
+        &mut self,
+        quote: u8,
+        piece: &[u8],
+        at: usize,
+        lexemes: &mut dyn FnMut(Lexeme<'_>),
+    ) -> usize {
+        let closing = (at..piece.len()).find(|&index| {
+            piece.get(index) == Some(&quote)
+                && index
+                    .checked_sub(1)
+                    .and_then(|before| piece.get(before))
+                    .is_none_or(|&before| before != b'\\')
+        });
+        let end = closing.unwrap_or(piece.len());
+        decode_string_part(piece.get(at..end).unwrap_or_default(), &mut self.text);
+        let Some(closing) = closing else {
+            return piece.len();
+        };
+        self.reading = Reading::BetweenTokens;
+        lexemes(Lexeme::String(&self.text));
+        closing.saturating_add(1)
+    }
+
+    fn name(&mut self, piece: &[u8], mut at: usize, lexemes: &mut dyn FnMut(Lexeme<'_>)) -> usize {
+        while let Some(&byte) = piece.get(at) {
+            if continues_a_name(byte) {
+                self.text.push(byte);
+                at = at.saturating_add(1);
+                continue;
+            }
+            if byte == b'\\' {
+                let after = at.saturating_add(1);
+                match piece.get(after) {
+                    Some(b'u') => {
+                        self.text.push(b'\\');
+                        at = after.saturating_add(1);
+                        continue;
+                    }
+                    Some(_) if after.saturating_add(1) == piece.len() => at = piece.len(),
+                    _ => at = after,
+                }
+            }
+            self.reading = Reading::BetweenTokens;
+            lexemes(self.finished_name());
+            return at;
+        }
+        at
+    }
+
+    fn finished_name(&self) -> Lexeme<'_> {
+        match self.text.as_slice() {
+            b"var" => Lexeme::Var,
+            b"function" => Lexeme::Function,
+            name => KEYWORDS
+                .iter()
+                .position(|keyword| *keyword == name)
+                .and_then(|index| u8::try_from(index).ok())
+                .map_or(Lexeme::Name(name), |index| Lexeme::Keyword(Keyword(index))),
+        }
+    }
+}
+
+fn operator(piece: &[u8], at: usize, lexemes: &mut dyn FnMut(Lexeme<'_>)) -> usize {
+    let rest = piece.get(at..).unwrap_or_default();
+    for length in (1..=rest.len().min(LONGEST_OPERATOR)).rev() {
+        let candidate = rest.get(..length).unwrap_or_default();
+        if let Some(index) = OPERATORS
+            .iter()
+            .position(|text| *text == candidate)
+            .and_then(|index| u8::try_from(index).ok())
+        {
+            lexemes(Lexeme::Operator(Operator(index)));
+            return at.saturating_add(length);
+        }
+    }
+    at.saturating_add(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(pieces: &[&[u8]]) -> Vec<String> {
+        let mut tokeniser = Tokeniser::new();
+        let mut read = Vec::new();
+        for piece in pieces {
+            tokeniser.read(piece, &mut |lexeme| {
+                read.push(match lexeme {
+                    Lexeme::Name(name) => format!("name {}", String::from_utf8_lossy(name)),
+                    Lexeme::Var => "var".to_owned(),
+                    Lexeme::Function => "function".to_owned(),
+                    Lexeme::Keyword(keyword) => String::from_utf8_lossy(keyword.text()).into(),
+                    Lexeme::String(text) => format!("string {}", String::from_utf8_lossy(text)),
+                    Lexeme::Integer(value) => format!("integer {value}"),
+                    Lexeme::Float(value) => format!("float {value}"),
+                    Lexeme::Punctuation(byte) => char::from(byte).to_string(),
+                    Lexeme::Operator(operator) => String::from_utf8_lossy(operator.text()).into(),
+                });
+            });
+        }
+        read
+    }
+
+    #[test]
+    fn a_line_comment_ends_at_a_space_and_a_block_comment_runs_to_its_close() {
+        assert_eq!(
+            texts(&[b"a;//one two;// x;/* x */b;/*/c*/d "]),
+            [
+                "name a", ";", "name two", ";", "name x", ";", "name b", ";", "name d"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_backslash_u_stays_in_a_name_and_another_escape_ends_it() {
+        assert_eq!(
+            texts(&[b"\\u0041bc q\\=4 "]),
+            ["name \\0041bc", "name q", "=", "integer 4"]
+        );
+    }
+
+    #[test]
+    fn an_integer_never_takes_e_or_x_and_a_float_keeps_an_e_without_digits() {
+        assert_eq!(
+            texts(&[b"1e5 0x1F 1.5ex "]),
+            [
+                "integer 1",
+                "name e5",
+                "integer 0",
+                "name x1F",
+                "float 1.5",
+                "name x"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_string_ends_only_at_a_quote_not_preceded_by_a_backslash_in_its_piece() {
+        assert_eq!(texts(&[br#""x\\";b="y""#]), [r#"string x\";b="#, "name y"]);
+        assert_eq!(texts(&[br#""ab\"#, br#""c""#]), [r"string ab\", "name c"]);
+    }
+
+    #[test]
+    fn tokens_continue_across_pieces() {
+        assert_eq!(
+            texts(&[b"abc", b"def 12", b"34 "]),
+            ["name abcdef", "integer 1234"]
+        );
+    }
+
+    #[test]
+    fn keywords_are_matched_whole_and_case_sensitively() {
+        assert_eq!(
+            texts(&[b"VAR var Function function null "]),
+            ["name VAR", "var", "name Function", "function", "null"]
+        );
+    }
+}

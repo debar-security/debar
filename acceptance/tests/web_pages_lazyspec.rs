@@ -260,9 +260,9 @@ fn a_page_of_more_than_40_mib_is_not_matched_at_all() {
 }
 
 #[test]
-fn a_page_of_more_than_8_mib_is_matched_only_through_its_page_without_comments() {
+fn a_page_of_more_than_8_mib_is_not_matched_through_its_page_without_tags() {
     const REQUIREMENT: &str =
-        "A Page Of More Than 8 MiB Is Matched Only Through Its Page Without Comments";
+        "A Page Of More Than 8 MiB Is Not Matched Through Its Page Without Tags";
     let (directory, compiled) = pattern_databases(
         "web-pages-without-tags-largest",
         TYPED_FROM_FIRST_BYTES,
@@ -339,4 +339,77 @@ fn without_every_match_a_detection_in_the_page_without_comments_ends_the_pages_m
         ["Test.WithoutComments.UNOFFICIAL"],
         "{REQUIREMENT}"
     );
+}
+
+const PAGE_WITH_A_SCRIPT: &[u8] =
+    b"<html><script>var Payload = unescape('%41%42');</script></html>";
+
+fn script_signatures() -> [String; 4] {
+    [
+        signature("Test.ScriptsAsAPage", 3, "*", b"var n000=\"ab\""),
+        signature("Test.ScriptsAsText", 7, "*", b"var n000=\"ab\""),
+        signature(
+            "Test.ScriptsAny",
+            0,
+            "0",
+            b"<script>var n000=\"ab\";</script>",
+        ),
+        signature("Test.TextOnThePage", 7, "*", b"varpayload"),
+    ]
+}
+
+#[test]
+fn a_web_pages_scripts_are_matched_as_a_page_and_then_as_text() {
+    const REQUIREMENT: &str = "A Web Page's Scripts Are Matched As A Page And Then As Text";
+    let (directory, compiled) = pattern_databases(
+        "web-pages-scripts-matched",
+        TYPED_FROM_FIRST_BYTES,
+        &script_signatures(),
+    );
+    let mut largest = PAGE_WITH_A_SCRIPT.to_vec();
+    largest.extend(std::iter::repeat_n(b' ', LARGEST_PAGE_WITHOUT_TAGS));
+
+    let scanned = top_level(&directory, &compiled.image, EVERY_MATCH, PAGE_WITH_A_SCRIPT);
+    let beyond = top_level(&directory, &compiled.image, EVERY_MATCH, &largest);
+
+    let expected = unofficial(&[
+        "Test.ScriptsAsAPage",
+        "Test.ScriptsAsText",
+        "Test.ScriptsAny",
+    ]);
+    for page in [&scanned, &beyond] {
+        let mut found = sorted_detections(page);
+        found.dedup();
+        assert_eq!(found, expected, "{REQUIREMENT}");
+    }
+}
+
+#[test]
+fn a_pages_scripts_are_written_as_the_supported_format_normalises_them() {
+    const REQUIREMENT: &str =
+        "A Page's Scripts Are Written As The Supported Format Normalises Them";
+    let page: &[u8] = b"<html><SCRIPT Language=\"VBScript\">\n\
+var Total = 0; //count\n\
+function Add(Value) { Total = Total + Value; }\n\
+/* note */ Add('A\\x41' + \"b\");\n\
+</SCRIPT><p>Text</p><script>eval(\"var e = 2;\");x.Y = unescape(\"%41\");</script></html>";
+    let scripts: &[u8] =
+        b"<script>var n000=0;function n001(n002){n000=n000+n002;}add(\"aab\");</script>\n\
+<script>var n000=2;x.y=\"a\";</script>";
+    let listed = format!(
+        "{}:{}:Test.Scripts\n",
+        lowercase_hex(&Sha256::digest(scripts)),
+        scripts.len()
+    );
+    let (directory, compiled) = databases(
+        "web-pages-scripts-written",
+        TYPED_FROM_FIRST_BYTES,
+        &[("local.hsb", listed)],
+    );
+
+    let scanned = top_level(&directory, &compiled.image, EVERY_MATCH, page);
+
+    let mut found = sorted_detections(&scanned);
+    found.dedup();
+    assert_eq!(found, unofficial(&["Test.Scripts"]), "{REQUIREMENT}");
 }

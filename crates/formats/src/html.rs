@@ -2,6 +2,15 @@ mod entities;
 mod output;
 mod page_chunks;
 mod page_normaliser;
+mod script_decoders;
+mod script_escapes;
+mod script_normaliser;
+mod script_numbers;
+mod script_scopes;
+mod script_token_list;
+mod script_tokeniser;
+mod script_tokens;
+mod script_writer;
 
 use std::cell::RefCell;
 
@@ -49,13 +58,29 @@ impl FormatModule for HtmlPages {
 
 enum PageViews<'o> {
     Pending(Object<'o>),
-    WithoutTagsNext(Object<'o>, NormalisedView),
+    WithoutTagsNext(Object<'o>, Box<LaterViews>),
+    ScriptsAsAPageNext(Object<'o>, NormalisedView),
+    ScriptsAsTextNext(Object<'o>, NormalisedView),
     Finished,
+}
+
+struct LaterViews {
+    without_tags: NormalisedView,
+    scripts: NormalisedView,
 }
 
 enum NormalisedView {
     Held(Vec<u8>),
     Measured(u64),
+}
+
+impl NormalisedView {
+    const fn is_empty(&self) -> bool {
+        match self {
+            Self::Held(bytes) => bytes.is_empty(),
+            Self::Measured(length) => *length == 0,
+        }
+    }
 }
 
 impl<'o> PartSource<'o> for PageViews<'o> {
@@ -65,25 +90,77 @@ impl<'o> PartSource<'o> for PageViews<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         match std::mem::replace(self, PageViews::Finished) {
             PageViews::Pending(page) => {
-                let (without_comments, without_tags) = normalise(&page, context.room_to_produce())?;
-                let part = view_part(&page, View::WithoutComments, without_comments);
-                *self = PageViews::WithoutTagsNext(page, without_tags);
+                let views = normalise(&page, context.room_to_produce())?;
+                let part = view_part(
+                    &page,
+                    View::WithoutComments,
+                    views.without_comments,
+                    ObjectKind::Html,
+                );
+                let later = LaterViews {
+                    without_tags: views.without_tags,
+                    scripts: views.scripts,
+                };
+                *self = PageViews::WithoutTagsNext(page, Box::new(later));
                 Ok(Some(part))
             }
-            PageViews::WithoutTagsNext(page, without_tags) => {
-                if context.last_part() != Some(PartOutcome::Scanned)
-                    || page.length() > LARGEST_PAGE_WITHOUT_TAGS
-                {
+            PageViews::WithoutTagsNext(page, later) => {
+                if context.last_part() != Some(PartOutcome::Scanned) {
                     return Ok(None);
                 }
-                Ok(Some(view_part(&page, View::WithoutTags, without_tags)))
+                let LaterViews {
+                    without_tags,
+                    scripts,
+                } = *later;
+                *self = PageViews::ScriptsAsAPageNext(page.clone(), scripts);
+                if page.length() > LARGEST_PAGE_WITHOUT_TAGS {
+                    return self.next(context);
+                }
+                Ok(Some(view_part(
+                    &page,
+                    View::WithoutTags,
+                    without_tags,
+                    ObjectKind::Html,
+                )))
+            }
+            PageViews::ScriptsAsAPageNext(page, scripts) => {
+                if context.last_part() != Some(PartOutcome::Scanned) || scripts.is_empty() {
+                    return Ok(None);
+                }
+                let first_pass = match &scripts {
+                    NormalisedView::Held(bytes) => NormalisedView::Held(bytes.clone()),
+                    NormalisedView::Measured(length) => NormalisedView::Measured(*length),
+                };
+                *self = PageViews::ScriptsAsTextNext(page.clone(), scripts);
+                Ok(Some(view_part(
+                    &page,
+                    View::Scripts,
+                    first_pass,
+                    ObjectKind::Html,
+                )))
+            }
+            PageViews::ScriptsAsTextNext(page, scripts) => {
+                if context.last_part() != Some(PartOutcome::Scanned) {
+                    return Ok(None);
+                }
+                Ok(Some(view_part(
+                    &page,
+                    View::Scripts,
+                    scripts,
+                    ObjectKind::Text,
+                )))
             }
             PageViews::Finished => Ok(None),
         }
     }
 }
 
-fn view_part<'o>(page: &Object<'o>, view: View, normalised: NormalisedView) -> ModuleOutput<'o> {
+fn view_part<'o>(
+    page: &Object<'o>,
+    view: View,
+    normalised: NormalisedView,
+    matched_as: ObjectKind,
+) -> ModuleOutput<'o> {
     let bytes = match normalised {
         NormalisedView::Held(bytes) => PartBytes::Produced(bytes),
         NormalisedView::Measured(length) => {
@@ -92,17 +169,19 @@ fn view_part<'o>(page: &Object<'o>, view: View, normalised: NormalisedView) -> M
     };
     ModuleOutput::Part(Part {
         bytes,
-        role: PartRole::View {
-            matched_as: ObjectKind::Html,
-        },
+        role: PartRole::View { matched_as },
     })
 }
 
-fn normalise(
-    page: &Object<'_>,
-    most_held: u64,
-) -> Result<(NormalisedView, NormalisedView), InputError> {
-    let mut chunks = PageInChunks::new(page.clone(), Output::kept(), Output::kept());
+struct PageNormalised {
+    without_comments: NormalisedView,
+    without_tags: NormalisedView,
+    scripts: NormalisedView,
+}
+
+fn normalise(page: &Object<'_>, most_held: u64) -> Result<PageNormalised, InputError> {
+    let mut chunks =
+        PageInChunks::new(page.clone(), Output::kept(), Output::kept(), Output::kept());
     let most_held = usize::try_from(most_held).unwrap_or(usize::MAX);
     let expected = usize::try_from(page.length())
         .unwrap_or(usize::MAX)
@@ -112,21 +191,26 @@ fn normalise(
     while chunks.normalise_a_chunk(Reread::No)? {
         let held_without_comments = chunks.output(View::WithoutComments).held_length();
         let held_without_tags = chunks.output(View::WithoutTags).held_length();
-        if held_without_comments.saturating_add(held_without_tags) > most_held {
+        let held_scripts_twice = chunks.output(View::Scripts).held_length().saturating_mul(2);
+        let held_page_views = held_without_comments.saturating_add(held_without_tags);
+        if held_page_views.saturating_add(held_scripts_twice) > most_held {
+            chunks.output(View::Scripts).stop_keeping();
+        }
+        if held_page_views > most_held {
             chunks.output(View::WithoutTags).stop_keeping();
         }
         if held_without_comments > most_held {
             chunks.output(View::WithoutComments).stop_keeping();
         }
-        chunks
-            .output(View::WithoutComments)
-            .let_go_of_settled_bytes();
-        chunks.output(View::WithoutTags).let_go_of_settled_bytes();
+        for view in View::ALL {
+            chunks.output(view).let_go_of_settled_bytes();
+        }
     }
-    Ok((
-        finished_view(chunks.output(View::WithoutComments)),
-        finished_view(chunks.output(View::WithoutTags)),
-    ))
+    Ok(PageNormalised {
+        without_comments: finished_view(chunks.output(View::WithoutComments)),
+        without_tags: finished_view(chunks.output(View::WithoutTags)),
+        scripts: finished_view(chunks.output(View::Scripts)),
+    })
 }
 
 fn finished_view(output: &mut Output) -> NormalisedView {
@@ -204,7 +288,7 @@ struct Reading<'o> {
 impl<'o> Reading<'o> {
     fn from_the_start(page: &Object<'o>) -> Self {
         Self {
-            chunks: PageInChunks::new(page.clone(), Output::kept(), Output::kept()),
+            chunks: PageInChunks::new(page.clone(), Output::kept(), Output::kept(), Output::kept()),
             window: Vec::new(),
             window_start: 0,
         }
@@ -228,11 +312,9 @@ impl<'o> Reading<'o> {
             self.window.clear();
             loop {
                 let more = self.chunks.normalise_a_chunk(Reread::Yes)?;
-                let other = match view {
-                    View::WithoutComments => View::WithoutTags,
-                    View::WithoutTags => View::WithoutComments,
-                };
-                self.chunks.output(other).take_all();
+                for other in View::ALL.into_iter().filter(|other| *other != view) {
+                    self.chunks.output(other).take_all();
+                }
                 self.window = if self.chunks.is_finished() {
                     self.chunks.output(view).take_all()
                 } else {
@@ -259,7 +341,7 @@ mod tests {
         let mut page = b"<html>".to_vec();
         for index in 0..20_000u32 {
             page.extend_from_slice(
-                format!("<P class='C{index}'>Word {index} &amp; caf\u{e9} <!-- x --> </p>\n")
+                format!("<P class='C{index}'>Word {index} &amp; caf\u{e9} <!-- x --> </p><script>var v{index} = 'S{index}';</script>\n")
                     .as_bytes(),
             );
         }
@@ -282,15 +364,24 @@ mod tests {
     #[test]
     fn regenerated_views_read_as_the_held_views_do() {
         let page = Object::held(page());
-        let (without_comments, without_tags) = normalise(&page, u64::MAX).unwrap();
-        let (measured_without_comments, measured_without_tags) = normalise(&page, 10).unwrap();
+        let held_views = normalise(&page, u64::MAX).unwrap();
+        let measured_views = normalise(&page, 10).unwrap();
         for (view, held_view, measured) in [
             (
                 View::WithoutComments,
-                held(without_comments),
-                measured_without_comments,
+                held(held_views.without_comments),
+                measured_views.without_comments,
             ),
-            (View::WithoutTags, held(without_tags), measured_without_tags),
+            (
+                View::WithoutTags,
+                held(held_views.without_tags),
+                measured_views.without_tags,
+            ),
+            (
+                View::Scripts,
+                held(held_views.scripts),
+                measured_views.scripts,
+            ),
         ] {
             let NormalisedView::Measured(length) = measured else {
                 panic!("a view beyond the room is measured");
@@ -306,8 +397,8 @@ mod tests {
     #[test]
     fn the_page_without_tags_is_held_only_when_both_views_fit_the_room() {
         let page = Object::held(b"<html><b>some words</b> and more words".to_vec());
-        let (without_comments, without_tags) = normalise(&page, 40).unwrap();
-        assert!(matches!(without_comments, NormalisedView::Held(_)));
-        assert!(matches!(without_tags, NormalisedView::Measured(_)));
+        let views = normalise(&page, 40).unwrap();
+        assert!(matches!(views.without_comments, NormalisedView::Held(_)));
+        assert!(matches!(views.without_tags, NormalisedView::Measured(_)));
     }
 }
