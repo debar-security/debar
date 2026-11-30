@@ -3,6 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug)]
 pub struct FilesystemError {
@@ -146,27 +147,59 @@ fn write_then_move_into_place(
         .map_err(failed(Operation::Sync, directory))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlainFileName(String);
+
+impl PlainFileName {
+    pub fn new(name: &str) -> Result<Self, InvalidFileName> {
+        let characters_allowed = name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+        if name.is_empty() || name.starts_with('.') || !characters_allowed {
+            return Err(InvalidFileName(name.to_owned()));
+        }
+        Ok(Self(name.to_owned()))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct InvalidFileName(String);
+
+impl fmt::Display for InvalidFileName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{:?} is not a plain file name (letters, digits, '-', '_' and '.', not starting with '.')",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for InvalidFileName {}
+
+static FILES_NAMED_WHEN_WRITTEN_CREATED: AtomicU64 = AtomicU64::new(0);
+
 pub struct FileNamedWhenWritten {
     file: File,
     partial: PathBuf,
+    named: bool,
 }
 
 impl FileNamedWhenWritten {
     pub fn create_in(directory: &Path) -> Result<Self, FilesystemError> {
-        let partial = directory.join(partial_mark());
-        match std::fs::remove_file(&partial) {
-            Err(reason) if reason.kind() != io::ErrorKind::NotFound => {
-                return Err(failed(Operation::Write, &partial)(reason));
-            }
-            _ => {}
-        }
+        let created_before = FILES_NAMED_WHEN_WRITTEN_CREATED.fetch_add(1, Ordering::Relaxed);
+        let partial = directory.join(format!(".partial-{}-{created_before}", std::process::id()));
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(READABLE_AND_WRITABLE_BY_ALL_BEFORE_THE_UMASK)
             .open(&partial)
             .map_err(failed(Operation::Write, &partial))?;
-        Ok(Self { file, partial })
+        Ok(Self {
+            file,
+            partial,
+            named: false,
+        })
     }
 
     pub fn append(&mut self, bytes: &[u8]) -> Result<(), FilesystemError> {
@@ -175,21 +208,29 @@ impl FileNamedWhenWritten {
             .map_err(failed(Operation::Write, &self.partial))
     }
 
-    pub fn name(self, file_name: &str) -> Result<(), FilesystemError> {
-        let named = self.partial.with_file_name(file_name);
-        drop(self.file);
-        std::fs::rename(&self.partial, &named).map_err(failed(Operation::Rename, &named))
+    pub fn name(mut self, file_name: &PlainFileName) -> Result<(), FilesystemError> {
+        self.file
+            .sync_all()
+            .map_err(failed(Operation::Sync, &self.partial))?;
+        let named = self.partial.with_file_name(&file_name.0);
+        std::fs::rename(&self.partial, &named).map_err(failed(Operation::Rename, &named))?;
+        self.named = true;
+        Ok(())
+    }
+}
+
+impl Drop for FileNamedWhenWritten {
+    fn drop(&mut self) {
+        if !self.named {
+            let _ = std::fs::remove_file(&self.partial);
+        }
     }
 }
 
 fn partial_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(partial_mark());
+    name.push(format!(".partial-{}", std::process::id()));
     path.with_file_name(name)
-}
-
-fn partial_mark() -> String {
-    format!(".partial-{}", std::process::id())
 }
 
 fn failed(operation: Operation, at: &Path) -> impl FnOnce(io::Error) -> FilesystemError {

@@ -2,7 +2,9 @@ use std::fmt;
 use std::path::Path;
 
 use debar_image::{Image, ImageError, ObjectKind};
-use debar_platform::filesystem::{FileNamedWhenWritten, FilesystemError, write_file_atomically};
+use debar_platform::filesystem::{
+    FileNamedWhenWritten, FilesystemError, InvalidFileName, PlainFileName, write_file_atomically,
+};
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{ExpectedAccess, MappedFile, MappingError};
 use debar_scan::{
@@ -25,6 +27,7 @@ pub enum ComparisonReportError {
     Input(InputError),
     Report(FilesystemError),
     Object(FilesystemError),
+    ObjectName(InvalidFileName),
 }
 
 impl fmt::Display for ComparisonReportError {
@@ -39,6 +42,7 @@ impl fmt::Display for ComparisonReportError {
             Self::Input(error) => write!(formatter, "{error}"),
             Self::Report(error) => write!(formatter, "cannot write the report: {error}"),
             Self::Object(error) => write!(formatter, "cannot write an object: {error}"),
+            Self::ObjectName(error) => write!(formatter, "cannot name an object: {error}"),
         }
     }
 }
@@ -164,7 +168,8 @@ fn write_object_named_by_sha256(
     let sha256 = sha256_of(bytes, |chunk| {
         file.append(chunk).map_err(ComparisonReportError::Object)
     })?;
-    file.name(&sha256).map_err(ComparisonReportError::Object)?;
+    let name = PlainFileName::new(&sha256).map_err(ComparisonReportError::ObjectName)?;
+    file.name(&name).map_err(ComparisonReportError::Object)?;
     Ok(sha256)
 }
 
