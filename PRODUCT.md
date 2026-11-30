@@ -1,14 +1,15 @@
 # Debar
 
-Debar is a file scanner that finds malware using existing signature databases. Someone already running the scanner those signatures were written for can switch to Debar and keep their databases, commands, configuration and integrations.
+Debar is a file scanner that finds malware using existing signature databases, in several formats at once. It is a superset of the scanners those formats were written for: someone running one or more of them can switch to Debar, keep their databases, rules, commands, configuration and integrations, and get at least every detection each of them gives, from one scan.
 
 It is its own program, written in Rust to its own design.
 
 ## Supported signature formats
 
 - ClamAV signature databases.
+- Next: YARA rules, then others.
 
-A signature format is a part that plugs into the engine. Others can be added beside the first.
+A signature format is a part that plugs into the engine, and every supported format's signatures run in the same scan over the same objects, each detection saying which format and source it came from. Nothing in the engine is shaped by any one format (Constitution §11), so each format added makes the scanner stronger, never narrower.
 
 ## Signature sources
 
@@ -24,7 +25,7 @@ A compatible interface is also a part. It covers what a user of that scanner see
 
 ## Aims
 
-1. **A drop-in replacement.** For each supported format, Debar works with every signature and handles every case the format's own scanner handles.
+1. **A drop-in replacement, and a superset.** For each supported format, Debar works with every signature and handles every case the format's own scanner handles, and one Debar does the work of all of them together.
 2. **A much smaller footprint.** It uses far less memory and other system resources than that scanner.
 3. **Near-instant start.** It is ready to scan almost as soon as it starts.
 4. **Faster scanning.** It scans the same files far faster than that scanner: at least twice as fast on every kind of file, aiming for fifty times.
