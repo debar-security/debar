@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+pub mod bzip2_files;
 pub mod coded_streams;
 pub mod largest_file;
 pub mod ole2_document;

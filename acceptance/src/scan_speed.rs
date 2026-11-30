@@ -5,6 +5,7 @@ use std::sync::{Mutex, PoisonError};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+use crate::bzip2_files::bzip2_file;
 use crate::{
     Failure, Outcome, instructions_to_measure_scan, lowercase_hex, release_binaries,
     target_directory, workspace_root,
@@ -28,7 +29,7 @@ struct RunnerRates {
     instructions_per_nanosecond: f64,
 }
 
-pub const CALIBRATIONS: [Calibration; 7] = [
+pub const CALIBRATIONS: [Calibration; 8] = [
     Calibration {
         kind: "system",
         x86_64: RunnerRates {
@@ -103,6 +104,17 @@ pub const CALIBRATIONS: [Calibration; 7] = [
         },
         aarch64: RunnerRates {
             reference_mebibytes_per_second: 0.898,
+            instructions_per_nanosecond: 7.35,
+        },
+    },
+    Calibration {
+        kind: "bzip2",
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 1.45,
+            instructions_per_nanosecond: 11.0,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 1.05,
             instructions_per_nanosecond: 7.35,
         },
     },
@@ -434,6 +446,8 @@ pub(crate) fn slice_file(
 const SLICE_FILE_LENGTHS: [usize; 6] = [1 << 10, 1 << 14, 1 << 16, 1 << 18, 1 << 20, 1 << 21];
 const SLICE_FILES_PER_LENGTH: [usize; 6] = [16, 8, 4, 2, 1, 1];
 pub(crate) const GENERATED_SLICES: [&str; 6] = ["text", "html", "binary", "pdf", "ole2", "tar"];
+const BZIP2_SLICE: &str = "bzip2";
+const DECODED_PAST_THE_HELD_ROOM: usize = 17 << 20;
 const SLICE_SEED: u64 = 0x6465_6261_725f_736c;
 pub(crate) const SYSTEM_FILES: &str = "/usr/bin";
 const SYSTEM_SLICE_BYTES: u64 = 4 << 20;
@@ -455,8 +469,32 @@ pub fn benchmark_slices(into: &Path) -> Outcome<Vec<(String, Vec<PathBuf>)>> {
         }
         slices.push((kind.to_owned(), files));
     }
+    slices.push((
+        BZIP2_SLICE.to_owned(),
+        bzip2_slice(&into.join(BZIP2_SLICE), &mut random, &words)?,
+    ));
     slices.push(("system".to_owned(), system_files()?));
     Ok(slices)
+}
+
+fn bzip2_slice(
+    directory: &Path,
+    random: &mut SliceRandom,
+    words: &[String],
+) -> Outcome<Vec<PathBuf>> {
+    fs::create_dir_all(directory)?;
+    let mut files = Vec::new();
+    let decoded_lengths = SLICE_FILE_LENGTHS
+        .iter()
+        .zip(SLICE_FILES_PER_LENGTH)
+        .flat_map(|(length, count)| std::iter::repeat_n(*length, count))
+        .chain([DECODED_PAST_THE_HELD_ROOM]);
+    for (index, length) in decoded_lengths.enumerate() {
+        let path = directory.join(format!("{BZIP2_SLICE}-{length:08}-{index:02}"));
+        fs::write(&path, bzip2_file(&tar_archive(random, words, length)))?;
+        files.push(path);
+    }
+    Ok(files)
 }
 
 fn system_files() -> Outcome<Vec<PathBuf>> {
