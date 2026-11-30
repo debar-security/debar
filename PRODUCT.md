@@ -36,7 +36,7 @@ The second, third and fourth aims are budgets every change is tested against (Co
 - **The same signatures.** Every database file of a supported format loads unchanged.
 - **An updater.** It fetches the format's published databases, verifies them and applies incremental updates.
 - **Live updates.** New signatures take effect while scans continue, with no downtime.
-- **The same detections.** Whatever the format's own scanner flags, Debar flags, under the same signature name.
+- **At least the same detections.** Whatever the format's own scanner flags, Debar flags, under the same signature name. What that scanner misses only because of its own defects or resource limits, Debar does not miss.
 - **The same interface, in compatibility mode.** The commands, parameters, network protocol and configuration files a user of that scanner already relies on work unchanged, under Debar's program names.
 
 ## Two modes
@@ -48,14 +48,14 @@ Native mode also tells a caller what a file holds, not only whether it is known 
 
 - **Findings beside the verdict.** Macros, scripts and programs, encrypted content, PDF scripts and launch actions, links to outside content, and content that disagrees with the file's name, each reported as a finding. They come from facts Debar's parsers produce anyway, and cost nothing when not asked for. Which files to accept stays the caller's rule.
 - **Hostile files answered plainly.** Archive bombs, nesting too deep, expansion past a limit and scans over their time budget are refused with a finding naming what was exceeded, and never exhaust the scanner.
-- **The whole file reached.** Parts other scanners can miss, such as entries stored in ZIP64 form and files attached inside a PDF, are scanned too. Compatibility mode does not do this, so its detections stay those of the scanner being replaced.
+- **The whole file reached.** Parts other scanners can miss, such as entries stored in ZIP64 form and files attached inside a PDF, are scanned too, in both modes, so compatibility mode never misses what native mode finds.
 - **A confined scanner.** Scanning runs where it cannot reach the network or start programs, keeps nothing after answering, asks a caller to retry when saturated, refuses a sender that stalls, and continues the caller's trace.
 
 Both are faces of one engine.
 
 ## Where Debar differs on purpose
 
-Whatever a signature cannot observe is Debar's to do better: memory held, time taken, limits enforced, and files that make other scanners fail. Whatever a signature can observe matches the scanner the signature was written for, because that is what the signature was tested against. The rule is Constitution §2.
+Whatever a signature cannot observe is Debar's to do better: memory held, time taken, limits enforced, and files that make other scanners fail. Whatever the scanner a signature was written for hands to matching, Debar hands it too, because that is what the signature was tested against; where that scanner hands matching less than the file holds, because of its own defects or limits, Debar may hand it more. The rules are Constitution §1 and §2.
 
 ## First release
 

@@ -2,23 +2,24 @@
 
 Numbered hard requirements. They bind all code, specifications, study notes and releases.
 
-## 1. Same Signatures, Same Detections
+## 1. Same Signatures, Every Detection The Reference Makes
 
-For each supported signature format, Debar loads every database file unchanged. The reference scanner is the program the signatures were written for, at the one version pinned in that format's study folder. For the same file, databases and settings:
+For each supported signature format, Debar loads every database file unchanged. The reference scanner is the program the signatures were written for, at the one version pinned in that format's study folder. Its detections are a floor Debar always meets, never a ceiling. For the same file, databases and settings:
 
-- **The verdict is the same.**
-- **Asked for every detection**, Debar reports the same set of signature names the reference scanner reports. The order they are found in and how often one repeats are not part of the result.
-- **Asked for one detection**, the name Debar reports is one the reference scanner reports for that file when asked for every detection, and of the same class (strong or potentially unwanted).
+- **Whatever the reference detects, Debar detects**, with a verdict of the same class (strong or potentially unwanted).
+- **Asked for every detection**, Debar reports every signature name the reference scanner reports. The order they are found in and how often one repeats are not part of the result.
+- **Asked for one detection**, when the reference reports one, the name Debar reports is one the reference reports for that file when asked for every detection, and of the same class.
+- **The reference's misses are not kept.** Where the reference fails to detect because of a defect, or because of a limit that exists for its own design's resources and that Debar can lift or widen without risk, Debar may detect more (§2). Each kind of detection Debar makes beyond the reference's is recorded with its cause in that format's study folder.
 
 Native mode also offers every detection on request.
 
-## 2. Match What A Signature Can Observe
+## 2. Observe At Least What The Reference Observes
 
-Signatures were written and tested against what their reference scanner hands to matching: extracted content, normalised text, hashes, file types, container facts and offsets. Debar produces the same, even where the reference's behaviour looks wrong.
+Signatures were written and tested against what their reference scanner hands to matching: extracted content, normalised text, hashes, file types, container facts and offsets. Debar hands matching at least the same, even where the reference's behaviour looks wrong, so that every detection the reference makes, Debar makes.
 
-Everything a signature cannot observe is Debar's to do better: failures, memory use, speed, error handling and internal structure.
-
-A difference in what a signature can observe is a defect, unless a person has decided to keep it and it is recorded in that format's study folder with the evidence that no detection depends on it.
+- **Debar may hand matching more.** Where the reference hands matching less than a file holds, because of a defect or a limit set for its own design's resources, Debar may also match what it leaves out: content it skips, views it does not make, objects it does not reach. What Debar adds comes beside what the reference produces, never in its place.
+- Everything a signature cannot observe is Debar's to do better: failures, memory use, speed, error handling and internal structure.
+- A difference that loses something the reference hands to matching is a defect, unless a person has decided to keep it and it is recorded in that format's study folder with the evidence that no detection depends on it.
 
 ## 3. Debar's Code Is Its Own
 

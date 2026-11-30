@@ -1120,3 +1120,13 @@ Instructions per MiB allowed at twice the reference, before → now (Debar's rec
 **Throughput.** HTML slice on aarch64: 354,664,715 → 826,036,414 instructions per MiB (85 % of twice the reference); per small object 874,618 → 1,758,711. By the profile's stages, the two passes over the scripts view cost about 315 per byte of page (the web-page signatures anchor densely on script text), and the script normaliser about 140. The twice-the-reference requirement holds; the reference's baseline already runs this view, since its HTML normaliser cannot run without it. **Records raised (owner, 2026-11-30: detection first, no compromise on it)**: the HTML records in `acceptance/best-scan-speed.json` and `acceptance/best-small-object-cost.json`, aarch64 from this measurement, x86_64 from CI's (Intel Xeon 6975P-C: 479,165,910 → 1,038,234,767 per MiB, 1,044,216 → 2,051,188 per small object). Making web-page matching over script text cheaper is work of its own.
 
 **Not built, recorded:** Script Encoder decoding, so an encoded script reaches the view still encoded (study differences file); the rest of the 2026-11-27 list stands.
+
+### 2026-11-30 — The reference's detections are a floor, not a ceiling (Constitution §1, §2)
+
+**Decision (owner).** Debar must detect everything the reference detects, but must not keep the reference's failures to detect. Where a resource constraint shaped the reference's behaviour and Debar's architecture carries no risk from lifting it, Debar removes or widens that limitation. Constitution §1 and §2 and PRODUCT.md now say so, in both modes.
+
+- **What stays.** Everything the reference hands to matching, quirks included, so every reference detection is made; additions come beside it, never in its place. A single detection, when the reference reports one, is still one of the reference's.
+- **What goes.** The reference's misses from its own defects and from limits that bound its own design's resources, such as the 40 MiB page normalisation limit (no detection and no alert past it) and the 8 MiB limit on the page without tags.
+- **What follows.** The comparison harness treats a detection only Debar makes as an addition to record with its cause, not as a regression; each kind is recorded in the study folder.
+
+**Why.** Copying a miss keeps a blind spot an attacker can use, such as padding a page past 40 MiB, and serves nobody switching from the reference.
