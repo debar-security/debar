@@ -110,12 +110,12 @@ pub const CALIBRATIONS: [Calibration; 8] = [
     Calibration {
         kind: "bzip2",
         x86_64: RunnerRates {
-            reference_mebibytes_per_second: 1.45,
-            instructions_per_nanosecond: 11.0,
+            reference_mebibytes_per_second: 0.629,
+            instructions_per_nanosecond: 11.7,
         },
         aarch64: RunnerRates {
-            reference_mebibytes_per_second: 1.05,
-            instructions_per_nanosecond: 7.35,
+            reference_mebibytes_per_second: 0.604,
+            instructions_per_nanosecond: 10.7,
         },
     },
 ];
