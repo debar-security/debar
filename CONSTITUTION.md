@@ -10,6 +10,7 @@ For each supported signature format, Debar loads every database file unchanged. 
 - **Asked for every detection**, Debar reports every signature name the reference scanner reports. The order they are found in and how often one repeats are not part of the result.
 - **Asked for one detection**, when the reference reports one, the name Debar reports is one the reference reports for that file when asked for every detection, and of the same class.
 - **The reference's misses are not kept.** Where the reference fails to detect because of a defect, or because of a limit that exists for its own design's resources and that Debar can lift or widen without risk, Debar may detect more (§2). Each kind of detection Debar makes beyond the reference's is recorded with its cause in that format's study folder.
+- **A detection beyond the reference is never a false positive.** Each one is proved by the reference itself making the same detection, under the same signature name, on the same content once its own limit or defect is out of the way: the reference scanning alone the object Debar detected it on, with its limits raised through its own options. A detection that cannot be proved so is a defect.
 
 Native mode also offers every detection on request.
 
