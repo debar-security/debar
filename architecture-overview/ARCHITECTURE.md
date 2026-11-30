@@ -8,7 +8,7 @@ From the top down:
 
 | Layer | Its one job | It never |
 | --- | --- | --- |
-| **Interfaces** | Take a request from a person or a program and return a result. Native: the commands, the daemon and scanning over HTTP. Compatibility: one part for each scanner whose interface Debar accepts | Decides anything about a scan |
+| **Interfaces** | Take a request from a person or a program and return a result. Native: the commands, the daemon, scanning over HTTP and the library they are built on | Decides anything about a scan |
 | **Scan core** | Scan one object under given settings: find its type, ask format modules for its parts and facts, apply the limits, descend into parts, and gather detections into a verdict | Reads a format or matches a byte itself |
 | **Format modules** | Turn one object of one kind into its parts and its facts: unpack an archive, parse a document, normalise text, run a signature's program | Calls another format module, or decides what is scanned next |
 | **Matching engine** | Given an object's bytes and facts, report which signatures in the image match | Knows where the bytes came from |
@@ -22,10 +22,14 @@ Two tools produce the image. They use the image layer and the platform layer, an
 - **Signature compiler.** Reads database files and writes an image. Each signature format is a part of it (Constitution §11): the part reads its own files and emits the engine's own compiled form.
 - **Updater.** Fetches and verifies a format's published databases, runs the compiler, and publishes the new image for running scanners to switch to.
 
+## Outside the engine
+
+**Compatibility packages.** Each scanner whose interface Debar accepts has a package of its own, in its own repository and release: one for the first format's scanner, then YARA's. A package links the native library and translates that scanner's commands, daemon protocol and configuration onto native mode in the same process, and holds no scanning logic (Constitution §11). Whatever it cannot translate is a gap in native mode, closed there. A signature format is not a package: it is a part of the compiler, since the engine compiles and matches its signatures itself.
+
 ## The two paths
 
 - **Update path.** Updater → signature compiler → a new image on disk. This is the only place a database is parsed.
-- **Scan path.** Interface → scan core → format modules and matching engine → image. A scanner starts by mapping the current image, and switches to a newer one between scans without stopping.
+- **Scan path.** Interface (native, or a compatibility package over it) → scan core → format modules and matching engine → image. A scanner starts by mapping the current image, and switches to a newer one between scans without stopping.
 
 ## What is not settled here
 

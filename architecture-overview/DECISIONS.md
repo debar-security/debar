@@ -1130,3 +1130,14 @@ Instructions per MiB allowed at twice the reference, before → now (Debar's rec
 - **What follows.** The comparison harness treats a detection only Debar makes as an addition to record with its cause, not as a regression; each kind is recorded in the study folder.
 
 **Why.** Copying a miss keeps a blind spot an attacker can use, such as padding a page past 40 MiB, and serves nobody switching from the reference.
+
+### 2026-11-30 — Compatible interfaces are packages of their own, over native mode
+
+**Decision (owner).** Each compatible interface is a package outside the engine's repository and release, installed only by those switching: one for the first format's scanner, then YARA's. It links the native library and translates in the same process; it never shells out to another program or proxies a daemon, which would copy every streamed file once more. It may provide the scanner's own program names, so the engine never installs them.
+
+- **Exactness follows who depends on it.** Exact where programs read the result: a daemon's protocol, replies and result lines, a command's exit codes and `FOUND` lines. Compatible where configuration changes behaviour. The commonly used options where people type. An unsupported option fails with a clear message.
+- **Native mode carries everything a translation needs**: every setting a scanner's options map to (limits, every match, categories of potentially unwanted signatures, alerts on limits, heuristic precedence) and every result detail (detection names in the reporting order, verdict classes, limit alerts, errors). The settings shaped by the first scanner's options, which the audit on #62 found in the scan core become a neutral model there, mapped by the package. What is detected stays the engine's (Constitution §1).
+- **A signature format stays a part of the engine**, because the engine compiles and matches its signatures; only a scanner's interface is a package.
+- **The harness tests each package** against its scanner, as it tests detections. `debar comparison-report` and `debar measure-scan` stay in the engine as tools for the harness and the benchmarks.
+
+**Why.** The engine and native mode stay Debar's own design, free to be clearer and faster; another scanner's surface, and keeping it current, is a separate product's maintenance; and a translation that cannot be written shows exactly what native mode still lacks.

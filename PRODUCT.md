@@ -20,8 +20,11 @@ Choosing sources is part of the roadmap, not the first release.
 ## Compatible interfaces
 
 - ClamAV's: the parameters of its commands, its daemon's socket protocol, and its configuration files.
+- Next: YARA's.
 
-A compatible interface is also a part. It covers what a user of that scanner sees, not the code behind it.
+A compatible interface is a package of its own, outside the engine, installed only by those who want it. It links Debar's native library and translates one scanner's commands, protocol and configuration onto native mode, in the same process. It covers what a user of that scanner sees, not the code behind it, and it may provide that scanner's program names. The engine and native mode carry no other scanner's surface.
+
+How exact a package is follows who depends on it: exact where programs read the result (a daemon's socket protocol and replies, a command's exit codes and result lines), compatible where configuration changes behaviour, and the commonly used options where people type commands. An option a package does not support fails with a clear message, never silently.
 
 ## Aims
 
@@ -42,7 +45,7 @@ The second, third and fourth aims are budgets every change is tested against (Co
 
 ## Two modes
 
-- **Compatibility mode** behaves at its interface as the scanner being replaced does, for people switching.
+- **Compatibility mode** behaves at its interface as the scanner being replaced does, for people switching. It is that scanner's compatibility package, over native mode.
 - **Native mode** offers the same functions through Debar's own contract, free to be clearer and faster. Scanning a file streamed over HTTP is part of it.
 
 Native mode also tells a caller what a file holds, not only whether it is known malware:
