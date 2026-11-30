@@ -1083,3 +1083,11 @@ Instructions per MiB allowed at twice the reference, before → now (Debar's rec
 **For the owner's review: limits that loosen.** The twice-the-reference limit loosens on x86_64 for system files, text, web pages, binary data and tar, and on aarch64 for text, web pages, binary data and tar; it tightens elsewhere. No limit is raised by choice: each old figure misjudged the reference on these files, and the race is what the requirement promises. Tar moves most (3.4× and 2.6×) because the reference scans the slices' small members at about a seventh of its corpus rate. The ratchet records are unchanged and still hold every kind to Debar's best within 2 %.
 
 **Why the race, not a local measurement.** The race scans the very files the gate counts, on runners anyone can start (`workflow_dispatch`), with a load average about 1; a local pass shares the owner's machine (load about 16 when this was done). Debar's instructions per nanosecond is re-taken from the same race rather than from the M2 Max, so the two rates in each pair come from one machine and its speed cancels.
+
+### 2026-11-30 — Debar lives in the debar-security organisation
+
+**Decision.** The owner's, 2026-11-30: Debar's repositories (Debar, the comparison harness, the benchmarks, the speed corpus and the private study repository) move from the owner's personal account to the `debar-security` organisation, because CodSpeed's dedicated machines need an organisation and an organisation fits open-source and commercial plans.
+
+- **The board moves with them**, to the organisation's project "Debar" (https://github.com/orgs/debar-security/projects/1), copied with the same fields, options, views and workflows, every item with its field values, and linked to both repositories. The claim tooling finds the board under the repository's owner, so a board left with the personal account would not be found; the personal one is closed, pointing at the new one.
+- **The images are published under `ghcr.io/debar-security/`** by each repository's own image workflow, and the pins name them there.
+- **Committed names and links say `debar-security`.** GitHub redirects the old names, but a redirect is not something to depend on.

@@ -17,7 +17,7 @@ main_checkout="$(dirname "$(git rev-parse --path-format=absolute --git-common-di
 git -C "$main_checkout" fetch --quiet --prune origin
 git -C "$main_checkout" worktree list --porcelain
 gh pr list --author @me --state all --limit 50 --json number,title,state,isDraft,headRefName,updatedAt,statusCheckRollup
-gh project item-list 2 --owner mkhanal --format json --limit 1000 \
+gh project item-list 1 --owner debar-security --format json --limit 1000 \
   | jq '[.items[] | select(.branch != null) | {issue: .content.number, title: .content.title, status, branch}]'
 ```
 

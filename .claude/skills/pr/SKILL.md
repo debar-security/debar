@@ -15,7 +15,7 @@ Work handed to an agent by whoever directs it may instead land on `main` directl
 List the issues this branch holds:
 
 ```bash
-gh project item-list 2 --owner mkhanal --format json --limit 1000 \
+gh project item-list 1 --owner debar-security --format json --limit 1000 \
   | jq --arg b "$(git branch --show-current)" '[.items[] | select(.branch == $b) | .content.number]'
 ```
 
