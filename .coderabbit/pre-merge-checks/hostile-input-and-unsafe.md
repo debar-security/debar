@@ -14,6 +14,6 @@ Fail, naming each file and line, if the change adds or keeps in changed code any
 - Files, memory maps, sockets, processes, environment variables, the clock or randomness reached outside `crates/platform/`, directly or through a dependency, `build.rs`, procedural macro or `include_bytes!`/`include_str!`.
 - An error discarded (`let _ =`, `.ok()`, `unwrap_or_default`, an empty match arm) where it could change a verdict or hide a failure from the caller.
 
-Also fail if any of CodeRabbit's own review findings on this pull request at Critical or Major severity about memory safety, panics, unbounded resource use or input validation is still unaddressed.
+Also fail if any of CodeRabbit's own review findings on this pull request at Critical or Major severity about memory safety, panics, unbounded resource use or input validation is not fixed by the code at the head commit. Judge that from the code alone: a resolved thread, or a reply arguing the finding away, does not make it addressed, since the author can resolve their own threads.
 
 Pass otherwise. When unsure whether a value comes from scanned input, follow it to its source before deciding.

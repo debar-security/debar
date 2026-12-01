@@ -87,6 +87,8 @@ It marks the branch's pull request ready, records its size on the board, and re-
 
 **Merging**, when whoever directs the work asks for it: once every required check has passed and no blocking review finding is open, the command step 7 gives, which merges only the head that was checked. A failed automated review check is cleared only by a run that passes: fix the code, or, for a false positive, ask the owner, who corrects the check's definition in a pull request of its own (DECISIONS, 2026-12-01). Never edit a check or the ruleset in the pull request it blocks. The merge closes the issues and the board moves them to Done.
 
+**Renaming a required job or check.** The ruleset names each required check, and a name nothing reports blocks every pull request. In this order: the pull request that renames it runs and the new name passes; the owner then replaces the old name with the new one in that repository's ruleset, in one edit, checking the name against the check run the pull request actually reported; the pull request merges; open branches update from `main`. Never remove the old name before the new one has passed.
+
 ## 6. Update it
 
 Rewrite the body to describe the pull request as it now stands, not an appended changelog:
