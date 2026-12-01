@@ -6,7 +6,7 @@ use debar_scan::{
     DEFAULT_READS_OF_EACH_COUNTED_BYTE,
 };
 
-use crate::setting_values::{Amount, Kind, Unboundable};
+use crate::setting_values::{Amount, Kind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -103,8 +103,6 @@ fn environment_word(word: &str) -> String {
     word.to_ascii_uppercase().replace('-', "_")
 }
 
-const DEEPEST_LEVEL_THE_CALL_STACK_HOLDS: u64 = 99;
-
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
 
 #[must_use]
@@ -117,7 +115,6 @@ pub fn settings_table() -> [Setting; 17] {
             setting: "file-size",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_FILE),
-                unboundable: Unboundable::Yes,
             },
             does: "The largest file scanned, and the largest object extracted from one; a larger one is not scanned.",
             bound: Bound::Resource {
@@ -133,7 +130,6 @@ pub fn settings_table() -> [Setting; 17] {
             setting: "scan-size",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_SCAN),
-                unboundable: Unboundable::Yes,
             },
             does: "The most bytes one scan covers, the file and every object extracted from it together; an object that does not fit what is left is skipped.",
             bound: Bound::Resource {
@@ -150,8 +146,6 @@ pub fn settings_table() -> [Setting; 17] {
             kind: Kind::Count {
                 unit: "objects",
                 default: Amount::Bounded(DEFAULT_MOST_FILES),
-                unboundable: Unboundable::Yes,
-                ceiling: None,
             },
             does: "The most objects one scan covers, the file itself among them; objects past it are not scanned.",
             bound: Bound::Resource {
@@ -165,11 +159,8 @@ pub fn settings_table() -> [Setting; 17] {
             id: SettingId::Depth,
             scope: Scope::Limits,
             setting: "depth",
-            kind: Kind::Count {
-                unit: "levels",
-                default: Amount::Bounded(u64::from(DEFAULT_DEEPEST_LEVEL)),
-                unboundable: Unboundable::No,
-                ceiling: Some(DEEPEST_LEVEL_THE_CALL_STACK_HOLDS),
+            kind: Kind::Depth {
+                default: DEFAULT_DEEPEST_LEVEL,
             },
             does: "The deepest level an extracted object is scanned at, the file itself at level 0; objects nested deeper are not scanned.",
             bound: Bound::Resource {
@@ -185,7 +176,6 @@ pub fn settings_table() -> [Setting; 17] {
             setting: "scan-time",
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_LONGEST_SCAN.milliseconds()),
-                unboundable: Unboundable::Yes,
             },
             does: "The work one scan may do, counted as work done and converted from this time by a fixed rate, never read from a clock; a scan that spends it stops and keeps what it found.",
             bound: Bound::Resource {
@@ -201,7 +191,6 @@ pub fn settings_table() -> [Setting; 17] {
             setting: "decoded-script-size",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_DECODED_SCRIPT_BYTES),
-                unboundable: Unboundable::Yes,
             },
             does: "The most bytes decoding may add to one script of a web page.",
             bound: Bound::Resource {
@@ -217,7 +206,6 @@ pub fn settings_table() -> [Setting; 17] {
             setting: "regular-expression-object-size",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS),
-                unboundable: Unboundable::Yes,
             },
             does: "The largest object regular-expression signatures are matched in; in a larger object they are not.",
             bound: Bound::Resource {
@@ -233,7 +221,6 @@ pub fn settings_table() -> [Setting; 17] {
             setting: "normalised-page-size",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PAGE_NORMALISED),
-                unboundable: Unboundable::Yes,
             },
             does: "The largest web page normalised; a larger page is not matched through its page without comments, its page without tags or its scripts.",
             bound: Bound::Resource {
@@ -249,7 +236,6 @@ pub fn settings_table() -> [Setting; 17] {
             setting: "page-without-tags-size",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
-                unboundable: Unboundable::Yes,
             },
             does: "The largest web page matched through its page without tags.",
             bound: Bound::Resource {
@@ -265,7 +251,6 @@ pub fn settings_table() -> [Setting; 17] {
             setting: "normalised-text-size",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_TEXT_NORMALISED),
-                unboundable: Unboundable::Yes,
             },
             does: "The largest plain text or script matched through its normalised text.",
             bound: Bound::Resource {
@@ -279,11 +264,9 @@ pub fn settings_table() -> [Setting; 17] {
             id: SettingId::ModuleOutputs,
             scope: Scope::Limits,
             setting: "module-outputs",
-            kind: Kind::Count {
+            kind: Kind::BoundedCount {
                 unit: "outputs",
-                default: Amount::Bounded(DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS),
-                unboundable: Unboundable::No,
-                ceiling: None,
+                default: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             },
             does: "The most views, entries and facts format modules may hand one scan beyond one for each byte they read, which no other limit counts; past it the scan fails.",
             bound: Bound::Resource {
@@ -297,11 +280,9 @@ pub fn settings_table() -> [Setting; 17] {
             id: SettingId::ReadsPerScannedByte,
             scope: Scope::Limits,
             setting: "reads-per-scanned-byte",
-            kind: Kind::Count {
+            kind: Kind::BoundedCount {
                 unit: "reads",
-                default: Amount::Bounded(DEFAULT_READS_OF_EACH_COUNTED_BYTE),
-                unboundable: Unboundable::No,
-                ceiling: None,
+                default: DEFAULT_READS_OF_EACH_COUNTED_BYTE,
             },
             does: "How many times, on average, a scan may read each byte `limits.scan-size` allows; a scan that reads more ends incomplete. With `limits.scan-size` unbounded there is no such allowance.",
             bound: Bound::Resource {
@@ -317,7 +298,6 @@ pub fn settings_table() -> [Setting; 17] {
             setting: "produced-bytes",
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD),
-                unboundable: Unboundable::Yes,
             },
             does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it they are produced again when read. It never changes a result.",
             bound: Bound::Resource {

@@ -3,7 +3,9 @@
 
 use std::path::PathBuf;
 
-use debar_platform::filesystem::{FileNamedWhenWritten, Operation, PlainFileName};
+use debar_platform::filesystem::{
+    BoundedReadError, FileNamedWhenWritten, Operation, PlainFileName, read_file_of_at_most,
+};
 
 fn empty_directory(test: &str) -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
@@ -128,4 +130,20 @@ fn a_file_whose_naming_fails_leaves_nothing_behind() {
 
     assert_eq!(error.operation, Operation::Rename);
     assert_eq!(names_in(&directory), ["taken"]);
+}
+
+#[test]
+fn a_bounded_read_returns_a_file_of_at_most_its_bound_and_refuses_a_larger_one() {
+    let directory = empty_directory("bounded_read");
+    let path = directory.join("three-bytes");
+    std::fs::write(&path, b"abc").unwrap();
+    assert_eq!(read_file_of_at_most(&path, 3).unwrap(), b"abc");
+    assert!(matches!(
+        read_file_of_at_most(&path, 2),
+        Err(BoundedReadError::LargerThan { most_bytes: 2, .. })
+    ));
+    assert!(matches!(
+        read_file_of_at_most(&directory.join("absent"), 3),
+        Err(BoundedReadError::Unreadable(_))
+    ));
 }

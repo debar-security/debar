@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -205,6 +207,25 @@ fn a_setting_is_set_by_the_environment_variable_its_name_gives() {
         );
         assert_eq!(fields["environment"], variable, "{REQUIREMENT}");
     }
+
+    let other_tool = listed(&[], &[("DEBAR_LIMITS_FILE_SIZE", "not a size")]);
+    assert_eq!(
+        other_tool["limits.file-size"].source, "default",
+        "{REQUIREMENT}"
+    );
+
+    let not_text = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .env(OsStr::from_bytes(b"DEBAR_LIMITS__\xff"), "1")
+        .arg("settings")
+        .output()
+        .unwrap();
+    assert_eq!(not_text.status.code(), Some(4), "{REQUIREMENT}");
+    assert!(not_text.stdout.is_empty(), "{REQUIREMENT}");
+    assert!(
+        String::from_utf8_lossy(&not_text.stderr).contains("not UTF-8"),
+        "{REQUIREMENT}"
+    );
 }
 
 #[test]
@@ -283,6 +304,7 @@ fn sizes_and_durations_take_units_and_an_unbounded_value_is_written_unbounded() 
 fn an_unknown_setting_or_a_value_it_cannot_take_is_refused_naming_it() {
     const REQUIREMENT: &str = "An Unknown Setting Or A Value It Cannot Take Is Refused, Naming It";
     let unknown_in_file = settings_file("settings-unknown", "[limits]\nfile-sise = \"1MiB\"\n");
+    let unknown_scope = settings_file("settings-unknown-scope", "[limit]\n");
     for (arguments, environment, named, given) in [
         (
             vec!["--limits.file-sise=1MiB"],
@@ -300,6 +322,12 @@ fn an_unknown_setting_or_a_value_it_cannot_take_is_refused_naming_it() {
             vec!["--settings-file", path_text(&unknown_in_file)],
             vec![],
             "limits.file-sise",
+            "settings file",
+        ),
+        (
+            vec!["--settings-file", path_text(&unknown_scope)],
+            vec![],
+            "[limit]",
             "settings file",
         ),
         (
@@ -354,4 +382,118 @@ fn debar_settings_prints_every_setting_s_effective_value_and_where_it_came_from(
     for (name, first) in &settings {
         assert_eq!(read_back[name].value, first.value, "{REQUIREMENT}: {name}");
     }
+
+    let described = debar_settings(&["--describe", "--limits.files=7"], &[]);
+    assert!(described.status.success(), "{REQUIREMENT}");
+    let file = settings_file(
+        "settings-read-back-described",
+        &String::from_utf8(described.stdout).unwrap(),
+    );
+    let read_back = listed(&["--settings-file", path_text(&file)], &[]);
+    assert_eq!(read_back["limits.files"].value, "7", "{REQUIREMENT}");
+
+    let breaking = scratch_directory("settings-path-with-a-line-break")
+        .unwrap()
+        .join("x\n[matching]\nevery-match = true\n#");
+    std::fs::create_dir_all(&breaking).unwrap();
+    let file = breaking.join("settings.toml");
+    write_file(&file, b"[limits]\ndepth = 3\n").unwrap();
+    let output = debar_settings(&["--settings-file", path_text(&file)], &[]);
+    assert!(output.status.success(), "{REQUIREMENT}");
+    let printed = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(printed.lines().count(), settings.len(), "{REQUIREMENT}");
+    let file = settings_file("settings-read-back-escaped", &printed);
+    let read_back = listed(&["--settings-file", path_text(&file)], &[]);
+    assert_eq!(read_back["limits.depth"].value, "3", "{REQUIREMENT}");
+    assert_eq!(
+        read_back["matching.every-match"].value, "false",
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn a_value_too_large_for_its_setting_is_refused_with_the_largest_it_takes() {
+    const REQUIREMENT: &str =
+        "A Value Too Large For Its Setting Is Refused With The Largest It Takes";
+    assert_eq!(
+        listed(&["--limits.depth=99"], &[])["limits.depth"].value,
+        "99",
+        "{REQUIREMENT}"
+    );
+    for (option, named) in [
+        ("--limits.depth=100", "99"),
+        (
+            "--limits.files=99999999999999999999999",
+            "18446744073709551615",
+        ),
+        (
+            "--limits.file-size=99999999999999999999999B",
+            "18446744073709551615B",
+        ),
+    ] {
+        let (code, printed, error) = refusal(&[option], &[]);
+        assert_eq!(code, Some(4), "{REQUIREMENT}: {option}");
+        assert!(printed.is_empty(), "{REQUIREMENT}");
+        assert!(error.contains("too large"), "{REQUIREMENT}: {error}");
+        assert!(error.contains(named), "{REQUIREMENT}: {error}");
+    }
+    let (code, _, error) = refusal(&["--limits.depth=unbounded"], &[]);
+    assert_eq!(code, Some(4), "{REQUIREMENT}");
+    assert!(error.contains("limits.depth"), "{REQUIREMENT}: {error}");
+}
+
+#[test]
+fn a_settings_file_larger_than_1_mib_is_refused() {
+    const REQUIREMENT: &str = "A Settings File Larger Than 1 MiB Is Refused";
+    const MEBIBYTE: usize = 1024 * 1024;
+    let padded = |length: usize| {
+        let mut contents = "[limits]\nfiles = 7\n#".to_owned();
+        let padding = length.saturating_sub(contents.len()).saturating_sub(1);
+        contents.extend(std::iter::repeat_n('.', padding));
+        contents.push('\n');
+        contents
+    };
+    let largest = settings_file("settings-file-largest", &padded(MEBIBYTE));
+    assert_eq!(
+        listed(&["--settings-file", path_text(&largest)], &[])["limits.files"].value,
+        "7",
+        "{REQUIREMENT}"
+    );
+    let larger = settings_file("settings-file-larger", &padded(MEBIBYTE.saturating_add(1)));
+    let (code, printed, error) = refusal(&["--settings-file", path_text(&larger)], &[]);
+    assert_eq!(code, Some(4), "{REQUIREMENT}");
+    assert!(printed.is_empty(), "{REQUIREMENT}");
+    assert!(error.contains(path_text(&larger)), "{REQUIREMENT}: {error}");
+    assert!(error.contains("larger than"), "{REQUIREMENT}: {error}");
+}
+
+#[test]
+fn debar_settings_names_what_is_wrong_with_an_option_it_cannot_read() {
+    const REQUIREMENT: &str = "debar settings Names What Is Wrong With An Option It Cannot Read";
+    let file = settings_file("settings-options", "[limits]\nfiles = 7\n");
+    let file = path_text(&file);
+    let joined = format!("--settings-file={file}");
+    for (arguments, named) in [
+        (vec!["--limits.files", "7"], "--limits.files=7"),
+        (
+            vec!["--settings-file", file, "--settings-file", file],
+            "more than once",
+        ),
+        (vec!["--settings-file"], "no file after it"),
+        (vec![joined.as_str()], "--settings-file FILE"),
+        (vec!["files"], "files is not an option"),
+    ] {
+        let (code, printed, error) = refusal(&arguments, &[]);
+        assert_eq!(code, Some(4), "{REQUIREMENT}: {arguments:?}");
+        assert!(printed.is_empty(), "{REQUIREMENT}: {arguments:?}");
+        assert!(error.contains(named), "{REQUIREMENT}: {error}");
+    }
+    let help = debar_settings(&["--help"], &[]);
+    assert_eq!(help.status.code(), Some(0), "{REQUIREMENT}");
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .starts_with("usage: debar settings"),
+        "{REQUIREMENT}"
+    );
 }

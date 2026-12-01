@@ -12,18 +12,19 @@ use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
-    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, Facts, Limits, Matching, ObjectSteps,
-    ScanSettings, ScanTime,
+    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
+    ObjectSteps, ScanSettings, ScanTime,
 };
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
 const MOST_RECURSION_LEVELS: u32 = 100;
 
 const SETTINGS_REFUSED: u8 = 4;
-const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--describe] [--SCOPE.SETTING=VALUE]...\n\
+const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--describe] [--help] [--SCOPE.SETTING=VALUE]...\n\
   Prints every setting's effective value and where it came from, as a settings file. A setting\n\
   is taken from the command line, then the DEBAR_SCOPE__SETTING environment variable, then the\n\
-  settings file, then its default. --describe also prints what each setting does.";
+  settings file, then its default. --describe also prints what each setting does. --help prints\n\
+  this text.";
 
 const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
   Scans INPUT as one top-level object with the compiled IMAGE and writes REPORT in the\n\
@@ -165,9 +166,16 @@ fn main() -> ExitCode {
 }
 
 fn print_settings(options: &[OsString]) -> ExitCode {
-    let Some((listing, given)) = settings_request_from(options) else {
-        eprintln!("{SETTINGS_USAGE}");
-        return ExitCode::from(SETTINGS_REFUSED);
+    let (listing, given) = match settings_request_from(options) {
+        Ok(SettingsRequest::Help) => {
+            println!("{SETTINGS_USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(SettingsRequest::List(listing, given)) => (listing, given),
+        Err(refusal) => {
+            eprintln!("debar: {refusal}\n{SETTINGS_USAGE}");
+            return ExitCode::from(SETTINGS_REFUSED);
+        }
     };
     match EffectiveSettings::from_given(&given) {
         Ok(effective) => {
@@ -181,7 +189,14 @@ fn print_settings(options: &[OsString]) -> ExitCode {
     }
 }
 
-fn settings_request_from(mut options: &[OsString]) -> Option<(Listing, GivenSettings)> {
+enum SettingsRequest {
+    Help,
+    List(Listing, GivenSettings),
+}
+
+const SETTINGS_FILE_OPTION: &str = "--settings-file";
+
+fn settings_request_from(mut options: &[OsString]) -> Result<SettingsRequest, String> {
     let mut listing = Listing::Values;
     let mut given = GivenSettings {
         settings_file: None,
@@ -189,23 +204,44 @@ fn settings_request_from(mut options: &[OsString]) -> Option<(Listing, GivenSett
         command_line: Vec::new(),
     };
     loop {
-        match options {
-            [] => return Some((listing, given)),
-            [flag, file, rest @ ..]
-                if flag == "--settings-file" && given.settings_file.is_none() =>
-            {
-                given.settings_file = Some(PathBuf::from(file));
-                options = rest;
+        let Some((option, rest)) = options.split_first() else {
+            return Ok(SettingsRequest::List(listing, given));
+        };
+        let option = option
+            .to_str()
+            .ok_or_else(|| format!("the option {} is not UTF-8 text", option.to_string_lossy()))?;
+        options = rest;
+        if option == "--help" {
+            return Ok(SettingsRequest::Help);
+        } else if option == "--describe" {
+            listing = Listing::Described;
+        } else if option == SETTINGS_FILE_OPTION {
+            if given.settings_file.is_some() {
+                return Err(format!("{SETTINGS_FILE_OPTION} is given more than once"));
             }
-            [flag, rest @ ..] if flag == "--describe" => {
-                listing = Listing::Described;
-                options = rest;
-            }
-            [option, rest @ ..] => {
-                let (name, value) = option.to_str()?.strip_prefix("--")?.split_once('=')?;
-                given.command_line.push((name.to_owned(), value.to_owned()));
-                options = rest;
-            }
+            let Some((file, rest)) = options.split_first() else {
+                return Err(format!("{SETTINGS_FILE_OPTION} has no file after it"));
+            };
+            given.settings_file = Some(PathBuf::from(file));
+            options = rest;
+        } else if option.starts_with(&format!("{SETTINGS_FILE_OPTION}=")) {
+            return Err(format!(
+                "{SETTINGS_FILE_OPTION} takes its file as the next argument: {SETTINGS_FILE_OPTION} FILE"
+            ));
+        } else if let Some(setting) = option.strip_prefix("--") {
+            let Some((name, value)) = setting.split_once('=') else {
+                let example = options
+                    .first()
+                    .and_then(|next| next.to_str())
+                    .filter(|next| !next.starts_with("--"))
+                    .unwrap_or("VALUE");
+                return Err(format!(
+                    "{option} has no value; join the value to it with =, as in {option}={example}"
+                ));
+            };
+            given.command_line.push((name.to_owned(), value.to_owned()));
+        } else {
+            return Err(format!("{option} is not an option of debar settings"));
         }
     }
 }
@@ -318,7 +354,7 @@ fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString]
                             0 => DEFAULT_RECURSION_LEVELS,
                             levels => levels.min(MOST_RECURSION_LEVELS),
                         };
-                        limits.deepest_level = levels.saturating_sub(1);
+                        limits.deepest_level = DeepestLevel::new(levels.saturating_sub(1))?;
                     }
                     _ => return None,
                 }

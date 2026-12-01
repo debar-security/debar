@@ -22,7 +22,7 @@ impl Ledger {
     }
 
     pub(crate) fn admits_a_level_below(&self, depth: u32) -> Result<(), Limit> {
-        if depth >= self.limits.deepest_level {
+        if depth >= self.limits.deepest_level.level() {
             return Err(Limit::DeepestLevel);
         }
         Ok(())

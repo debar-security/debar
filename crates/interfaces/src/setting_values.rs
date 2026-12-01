@@ -1,5 +1,6 @@
 use std::fmt;
-use std::fmt::Write as _;
+
+use debar_scan::DeepestLevel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Amount {
@@ -18,35 +19,20 @@ impl Amount {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unboundable {
-    Yes,
-    No,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    Size {
-        default: Amount,
-        unboundable: Unboundable,
-    },
-    Count {
-        unit: &'static str,
-        default: Amount,
-        unboundable: Unboundable,
-        ceiling: Option<u64>,
-    },
-    Duration {
-        default: Amount,
-        unboundable: Unboundable,
-    },
-    Switch {
-        default: bool,
-    },
+    Size { default: Amount },
+    Duration { default: Amount },
+    Count { unit: &'static str, default: Amount },
+    BoundedCount { unit: &'static str, default: u64 },
+    Depth { default: DeepestLevel },
+    Switch { default: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Value {
     Amount(Amount),
+    Count(u64),
+    Depth(DeepestLevel),
     Switch(bool),
 }
 
@@ -62,18 +48,43 @@ const SIZE_UNITS: [(&str, u64); 5] = [
 
 const DURATION_UNITS: [(&str, u64); 3] = [("min", 60_000), ("s", 1_000), ("ms", 1)];
 
+const NO_UNIT: [(&str, u64); 1] = [("", 1)];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValueNotTaken {
-    pub expected: String,
+pub enum ValueNotTaken {
+    NotOfItsKind { expected: String },
+    TooLarge { largest: String },
+}
+
+impl fmt::Display for ValueNotTaken {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotOfItsKind { expected } => write!(formatter, "it takes {expected}"),
+            Self::TooLarge { largest } => {
+                write!(
+                    formatter,
+                    "it is too large: the largest it takes is {largest}"
+                )
+            }
+        }
+    }
+}
+
+enum Number {
+    Read(u64),
+    TooLarge,
+    Unreadable,
 }
 
 impl Kind {
     #[must_use]
     pub const fn default_value(self) -> Value {
         match self {
-            Self::Size { default, .. }
-            | Self::Count { default, .. }
-            | Self::Duration { default, .. } => Value::Amount(default),
+            Self::Size { default } | Self::Count { default, .. } | Self::Duration { default } => {
+                Value::Amount(default)
+            }
+            Self::BoundedCount { default, .. } => Value::Count(default),
+            Self::Depth { default } => Value::Depth(default),
             Self::Switch { default } => Value::Switch(default),
         }
     }
@@ -82,8 +93,8 @@ impl Kind {
     pub const fn type_name(self) -> &'static str {
         match self {
             Self::Size { .. } => "size",
-            Self::Count { .. } => "count",
             Self::Duration { .. } => "duration",
+            Self::Count { .. } | Self::BoundedCount { .. } | Self::Depth { .. } => "count",
             Self::Switch { .. } => "switch",
         }
     }
@@ -92,75 +103,99 @@ impl Kind {
     pub const fn unit(self) -> &'static str {
         match self {
             Self::Size { .. } => "bytes, written with B, KiB, MiB, GiB or TiB",
-            Self::Count { unit, .. } => unit,
             Self::Duration { .. } => "time, written with ms, s or min",
+            Self::Count { unit, .. } | Self::BoundedCount { unit, .. } => unit,
+            Self::Depth { .. } => "levels",
             Self::Switch { .. } => "none, true or false",
         }
     }
 
     pub fn parse(self, text: &str) -> Result<Value, ValueNotTaken> {
-        let parsed = match self {
-            Self::Size { unboundable, .. } => {
-                amount_with_units(text, &SIZE_UNITS, unboundable, None).map(Value::Amount)
-            }
-            Self::Duration { unboundable, .. } => {
-                amount_with_units(text, &DURATION_UNITS, unboundable, None).map(Value::Amount)
-            }
-            Self::Count {
-                unboundable,
-                ceiling,
-                ..
-            } => amount_with_units(text, &[("", 1)], unboundable, ceiling).map(Value::Amount),
-            Self::Switch { .. } => match text {
-                "true" => Some(Value::Switch(true)),
-                "false" => Some(Value::Switch(false)),
-                _ => None,
-            },
-        };
-        parsed.ok_or_else(|| ValueNotTaken {
+        let not_of_its_kind = || ValueNotTaken::NotOfItsKind {
             expected: self.expected(),
-        })
+        };
+        let too_large = |largest: String| ValueNotTaken::TooLarge { largest };
+        match self {
+            Self::Size { .. } | Self::Duration { .. } | Self::Count { .. } => {
+                if text == UNBOUNDED {
+                    return Ok(Value::Amount(Amount::Unbounded));
+                }
+                match number_with_units(text, self.units()) {
+                    Number::Read(amount) => Ok(Value::Amount(Amount::Bounded(amount))),
+                    Number::TooLarge => Err(too_large(self.written(Value::Count(u64::MAX)).bare())),
+                    Number::Unreadable => Err(not_of_its_kind()),
+                }
+            }
+            Self::BoundedCount { .. } => match number_with_units(text, &NO_UNIT) {
+                Number::Read(count) => Ok(Value::Count(count)),
+                Number::TooLarge => Err(too_large(u64::MAX.to_string())),
+                Number::Unreadable => Err(not_of_its_kind()),
+            },
+            Self::Depth { .. } => {
+                let deepest = DeepestLevel::DEEPEST_THE_CALL_STACK_HOLDS;
+                match number_with_units(text, &NO_UNIT) {
+                    Number::Read(level) => u32::try_from(level)
+                        .ok()
+                        .and_then(DeepestLevel::new)
+                        .map(Value::Depth)
+                        .ok_or_else(|| too_large(deepest.to_string())),
+                    Number::TooLarge => Err(too_large(deepest.to_string())),
+                    Number::Unreadable => Err(not_of_its_kind()),
+                }
+            }
+            Self::Switch { .. } => match text {
+                "true" => Ok(Value::Switch(true)),
+                "false" => Ok(Value::Switch(false)),
+                _ => Err(not_of_its_kind()),
+            },
+        }
+    }
+
+    const fn units(self) -> &'static [(&'static str, u64)] {
+        match self {
+            Self::Size { .. } => &SIZE_UNITS,
+            Self::Duration { .. } => &DURATION_UNITS,
+            Self::Count { .. }
+            | Self::BoundedCount { .. }
+            | Self::Depth { .. }
+            | Self::Switch { .. } => &NO_UNIT,
+        }
     }
 
     fn expected(self) -> String {
-        let (what, unboundable, ceiling) = match self {
-            Self::Size { unboundable, .. } => (
-                "a whole number followed by B, KiB, MiB, GiB or TiB",
-                unboundable,
-                None,
-            ),
-            Self::Duration { unboundable, .. } => {
-                ("a whole number followed by ms, s or min", unboundable, None)
+        match self {
+            Self::Size { .. } => {
+                format!("a whole number followed by B, KiB, MiB, GiB or TiB, or {UNBOUNDED}")
             }
-            Self::Count {
-                unboundable,
-                ceiling,
-                ..
-            } => ("a whole number", unboundable, ceiling),
-            Self::Switch { .. } => return "true or false".to_owned(),
-        };
-        let mut expected = what.to_owned();
-        if let Some(ceiling) = ceiling {
-            let _ = write!(expected, " of at most {ceiling}");
+            Self::Duration { .. } => {
+                format!("a whole number followed by ms, s or min, or {UNBOUNDED}")
+            }
+            Self::Count { .. } => format!("a whole number, or {UNBOUNDED}"),
+            Self::BoundedCount { .. } => "a whole number".to_owned(),
+            Self::Depth { .. } => format!(
+                "a whole number of at most {}",
+                DeepestLevel::DEEPEST_THE_CALL_STACK_HOLDS
+            ),
+            Self::Switch { .. } => "true or false".to_owned(),
         }
-        if unboundable == Unboundable::Yes {
-            let _ = write!(expected, ", or {UNBOUNDED}");
-        }
-        expected
     }
 
     #[must_use]
     pub fn written(self, value: Value) -> WrittenValue {
-        match (self, value) {
-            (_, Value::Amount(Amount::Unbounded)) => WrittenValue::Text(UNBOUNDED.to_owned()),
-            (Self::Size { .. }, Value::Amount(Amount::Bounded(bytes))) => {
-                WrittenValue::Text(with_largest_whole_unit(bytes, &SIZE_UNITS))
+        let amount = match value {
+            Value::Amount(Amount::Unbounded) => return WrittenValue::Text(UNBOUNDED.to_owned()),
+            Value::Amount(Amount::Bounded(amount)) | Value::Count(amount) => amount,
+            Value::Depth(level) => u64::from(level.level()),
+            Value::Switch(on) => return WrittenValue::Switch(on),
+        };
+        match self {
+            Self::Size { .. } | Self::Duration { .. } => {
+                WrittenValue::Text(with_largest_whole_unit(amount, self.units()))
             }
-            (Self::Duration { .. }, Value::Amount(Amount::Bounded(milliseconds))) => {
-                WrittenValue::Text(with_largest_whole_unit(milliseconds, &DURATION_UNITS))
-            }
-            (_, Value::Amount(Amount::Bounded(count))) => WrittenValue::Number(count),
-            (_, Value::Switch(on)) => WrittenValue::Switch(on),
+            Self::Count { .. }
+            | Self::BoundedCount { .. }
+            | Self::Depth { .. }
+            | Self::Switch { .. } => WrittenValue::Number(amount),
         }
     }
 }
@@ -170,6 +205,16 @@ pub enum WrittenValue {
     Text(String),
     Number(u64),
     Switch(bool),
+}
+
+impl WrittenValue {
+    fn bare(&self) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Number(number) => number.to_string(),
+            Self::Switch(on) => on.to_string(),
+        }
+    }
 }
 
 impl fmt::Display for WrittenValue {
@@ -183,28 +228,27 @@ impl fmt::Display for WrittenValue {
     }
 }
 
-fn amount_with_units(
-    text: &str,
-    units: &[(&str, u64)],
-    unboundable: Unboundable,
-    ceiling: Option<u64>,
-) -> Option<Amount> {
-    if text == UNBOUNDED {
-        return (unboundable == Unboundable::Yes).then_some(Amount::Unbounded);
-    }
+fn number_with_units(text: &str, units: &[(&str, u64)]) -> Number {
     let digits_end = text
         .find(|character: char| !character.is_ascii_digit())
         .unwrap_or(text.len());
-    let (digits, unit) = text.split_at_checked(digits_end)?;
+    let Some((digits, unit)) = text.split_at_checked(digits_end) else {
+        return Number::Unreadable;
+    };
+    let Some((_, scale)) = units.iter().find(|(name, _)| *name == unit) else {
+        return Number::Unreadable;
+    };
     if digits.is_empty() {
-        return None;
+        return Number::Unreadable;
     }
-    let (_, scale) = units.iter().find(|(name, _)| *name == unit)?;
-    let amount = digits.parse::<u64>().ok()?.checked_mul(*scale)?;
-    if ceiling.is_some_and(|ceiling| amount > ceiling) {
-        return None;
+    match digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|amount| amount.checked_mul(*scale))
+    {
+        Some(amount) => Number::Read(amount),
+        None => Number::TooLarge,
     }
-    Some(Amount::Bounded(amount))
 }
 
 fn with_largest_whole_unit(amount: u64, units: &[(&str, u64)]) -> String {
@@ -221,18 +265,23 @@ mod tests {
 
     const SIZE: Kind = Kind::Size {
         default: Amount::Bounded(0),
-        unboundable: Unboundable::Yes,
     };
-    const DEPTH: Kind = Kind::Count {
-        unit: "levels",
-        default: Amount::Bounded(16),
-        unboundable: Unboundable::No,
-        ceiling: Some(99),
+    const DEPTH: Kind = Kind::Depth {
+        default: debar_scan::DEFAULT_DEEPEST_LEVEL,
+    };
+    const OUTPUTS: Kind = Kind::BoundedCount {
+        unit: "outputs",
+        default: 1,
     };
     const DURATION: Kind = Kind::Duration {
         default: Amount::Bounded(0),
-        unboundable: Unboundable::No,
     };
+
+    fn too_large(largest: &str) -> Result<Value, ValueNotTaken> {
+        Err(ValueNotTaken::TooLarge {
+            largest: largest.to_owned(),
+        })
+    }
 
     #[test]
     fn a_size_is_read_in_its_unit() {
@@ -248,26 +297,53 @@ mod tests {
     }
 
     #[test]
-    fn a_size_without_its_unit_or_too_large_is_refused() {
-        for text in [
-            "10",
-            "MiB",
-            "10 MiB",
-            "10mib",
-            "-1B",
-            "",
-            "18446744073709551615KiB",
-        ] {
-            assert!(SIZE.parse(text).is_err(), "{text}");
+    fn a_size_without_its_unit_is_refused() {
+        for text in ["10", "MiB", "10 MiB", "10mib", "-1B", ""] {
+            assert!(
+                matches!(SIZE.parse(text), Err(ValueNotTaken::NotOfItsKind { .. })),
+                "{text}"
+            );
         }
     }
 
     #[test]
-    fn a_count_above_its_ceiling_or_unbounded_when_it_may_not_be_is_refused() {
-        assert_eq!(DEPTH.parse("99"), Ok(Value::Amount(Amount::Bounded(99))));
-        assert!(DEPTH.parse("100").is_err());
-        assert!(DEPTH.parse("unbounded").is_err());
+    fn a_value_too_large_to_hold_is_refused_naming_the_largest() {
+        assert_eq!(
+            SIZE.parse("18446744073709551615KiB"),
+            too_large("18446744073709551615B")
+        );
+        assert_eq!(
+            SIZE.parse("99999999999999999999999B"),
+            too_large("18446744073709551615B")
+        );
+        assert_eq!(
+            OUTPUTS.parse("99999999999999999999999"),
+            too_large("18446744073709551615")
+        );
+    }
+
+    #[test]
+    fn a_depth_above_the_deepest_the_call_stack_holds_or_unbounded_is_refused() {
+        assert_eq!(
+            DEPTH.parse("99"),
+            Ok(Value::Depth(DeepestLevel::new(99).unwrap()))
+        );
+        assert_eq!(DEPTH.parse("100"), too_large("99"));
+        assert_eq!(DEPTH.parse("99999999999999999999999"), too_large("99"));
+        assert!(matches!(
+            DEPTH.parse("unbounded"),
+            Err(ValueNotTaken::NotOfItsKind { .. })
+        ));
         assert!(DEPTH.parse("1B").is_err());
+    }
+
+    #[test]
+    fn a_bounded_count_is_never_unbounded() {
+        assert_eq!(OUTPUTS.parse("0"), Ok(Value::Count(0)));
+        assert!(matches!(
+            OUTPUTS.parse("unbounded"),
+            Err(ValueNotTaken::NotOfItsKind { .. })
+        ));
     }
 
     #[test]
@@ -293,6 +369,7 @@ mod tests {
             (DURATION, "120000ms", "\"2min\""),
             (DURATION, "1500ms", "\"1500ms\""),
             (DEPTH, "16", "16"),
+            (OUTPUTS, "7", "7"),
         ] {
             let value = kind.parse(text).unwrap();
             let shown = kind.written(value).to_string();

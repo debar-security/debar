@@ -350,7 +350,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 room: self.ledger.room(),
                 room_to_produce: self.room_to_produce(),
                 most_files: self.settings.limits.most_files,
-                deepest_level: self.settings.limits.deepest_level,
+                deepest_level: self.settings.limits.deepest_level.level(),
                 most_decoded_script_bytes: self.settings.limits.most_decoded_script_bytes,
                 largest_page_normalised: self.settings.limits.largest_page_normalised,
                 largest_page_without_tags: self.settings.limits.largest_page_without_tags,

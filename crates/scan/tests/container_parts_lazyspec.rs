@@ -14,8 +14,8 @@ use debar_image::{
 };
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectBytes, ObjectFact,
-    ObjectObserver, ScanReport, ScanSettings, scan_with_modules,
+    Completion, DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectBytes,
+    ObjectFact, ObjectObserver, ScanReport, ScanSettings, scan_with_modules,
 };
 use test_container::{
     ContainerWriter, HEADER_LENGTH, OWN_BYTES_FIRST_TEST_CONTAINER_MODULE, TEST_CONTAINER,
@@ -291,7 +291,7 @@ fn a_part_is_an_object_one_level_deeper_than_its_container_under_the_same_limits
     let shallow = scanned_with(
         &nested,
         &with_limits(Limits {
-            deepest_level: 1,
+            deepest_level: DeepestLevel::new(1).unwrap(),
             ..Limits::default()
         }),
     );
@@ -366,7 +366,7 @@ fn a_normalised_view_is_matched_as_its_kind_uses_a_level_and_is_never_counted() 
     let no_level = scanned_with(
         &container,
         &with_limits(Limits {
-            deepest_level: 0,
+            deepest_level: DeepestLevel::new(0).unwrap(),
             ..Limits::default()
         }),
     );

@@ -12,8 +12,8 @@ use debar_image::{
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, FinishedObject, Limit, Limits, Matching, ObjectBytes, ObjectObserver, ScanReport,
-    ScanSettings, Verdict, scan,
+    Completion, DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectBytes, ObjectObserver,
+    ScanReport, ScanSettings, Verdict, scan,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -513,7 +513,7 @@ fn a_child_beyond_the_deepest_level_is_not_scanned_and_raises_the_one_limit_aler
     let object = binary_with(&[ARCHIVE_MARK, ARCHIVE_MARK, EMBEDDED_BODY]);
     let settings = ScanSettings {
         limits: Limits {
-            deepest_level: 0,
+            deepest_level: DeepestLevel::new(0).unwrap(),
             ..Limits::default()
         },
         alert_on_limits: true,
@@ -542,7 +542,7 @@ fn a_refused_rescan_ends_the_object_s_logical_outcomes_and_loses_its_embedded_ob
     let object = binary_with(&[RESCAN_BODY, ARCHIVE_MARK]);
     let settings = ScanSettings {
         limits: Limits {
-            deepest_level: 0,
+            deepest_level: DeepestLevel::new(0).unwrap(),
             ..Limits::default()
         },
         ..every_match()

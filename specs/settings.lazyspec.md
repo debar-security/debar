@@ -26,6 +26,8 @@ How each setting is named and set, and what `debar settings` shows.
 ## A Setting Is Set By The Environment Variable Its Name Gives
 
 - The variable is `DEBAR_`, the scope, two underscores and the setting, in upper case with hyphens as underscores: `limits.file-size` is `DEBAR_LIMITS__FILE_SIZE`.
+- A `DEBAR_` variable without two underscores is not a setting and is left alone.
+- A variable whose name starts with `DEBAR_` and is not UTF-8 text is refused, and `debar settings` exits 4.
 
 ## The Command Line Wins Over The Environment, And The Environment Over The Settings File
 
@@ -39,8 +41,27 @@ How each setting is named and set, and what `debar settings` shows.
 ## An Unknown Setting Or A Value It Cannot Take Is Refused, Naming It
 
 - On the command line, in the settings file or in a `DEBAR_<SCOPE>__<SETTING>` variable, the refusal names the setting and where it was given, and `debar settings` exits 4 printing no settings.
+- A table in the settings file that is not a scope is refused the same way, even an empty one.
+
+## A Value Too Large For Its Setting Is Refused With The Largest It Takes
+
+- `limits.depth` takes at most 99 and is never unbounded.
+- A number too large to hold is refused as too large, naming the largest value the setting takes.
+
+## A Settings File Larger Than 1 MiB Is Refused
+
+- The refusal names the file, and `debar settings` exits 4 printing no settings.
+
+## debar settings Names What Is Wrong With An Option It Cannot Read
+
+- `--limits.files 7` is refused suggesting `--limits.files=7`.
+- `--settings-file` given twice, with no file after it, or joined to its file by `=` is refused saying which.
+- An argument that is not an option is refused naming it.
+- Each refusal exits 4 printing no settings.
+- `--help` prints the usage and exits 0.
 
 ## debar settings Prints Every Setting's Effective Value And Where It Came From
 
 - Each setting is one line, `<scope>.<setting> = <value>`, followed by its source: the default, the command line, the variable's name or the settings file's path.
-- The output is itself a settings file, which read back gives the same values.
+- The output, with or without `--describe`, is itself a settings file, which read back gives the same values.
+- A settings file's path is shown with its control characters escaped, so a path holding a line break cannot add a setting.

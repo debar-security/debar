@@ -1,0 +1,30 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Setting bounds
+
+What each setting that bounds a scan's work holds it to, at any value it is given.
+
+## limits.normalised-page-size Bounds The Web Pages That Are Normalised
+
+- A page larger than it is not matched through its page without comments or its page without tags; a page of exactly it is.
+- `unbounded` normalises a page of any size.
+
+## limits.page-without-tags-size Bounds The Web Pages Matched Through Their Page Without Tags
+
+- A page larger than it is matched through its page without comments and not through its page without tags; a page of exactly it is matched through both.
+
+## limits.normalised-text-size Bounds The Text Matched Through Its Normalised Text
+
+- Text larger than it is matched only through its own bytes; text of exactly it is also matched through its normalised text.
+
+## limits.module-outputs Bounds The Views, Entries And Facts Format Modules Hand One Scan
+
+- A scan may take this many, plus one for each byte of each object a format module reads; one handed more ends incomplete, naming the bound.
+
+## limits.reads-per-scanned-byte Bounds The Bytes One Scan Reads From The File
+
+- A scan reads at most this many times `limits.scan-size` from the file; one that would read more ends incomplete.

@@ -3,7 +3,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use debar_matching::UnwantedCategories;
-use debar_platform::filesystem::{FilesystemError, read_file};
+use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_scan::{Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime};
 use toml::{Table, Value as TomlValue};
 
@@ -20,15 +20,37 @@ pub enum Source {
     CommandLine,
 }
 
+pub const MOST_SETTINGS_FILE_BYTES: u64 = 1024 * 1024;
+
 impl fmt::Display for Source {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Default => write!(formatter, "default"),
-            Self::SettingsFile(path) => write!(formatter, "settings file {}", path.display()),
-            Self::Environment(variable) => write!(formatter, "environment {variable}"),
+            Self::SettingsFile(path) => write!(
+                formatter,
+                "settings file {}",
+                control_characters_escaped(&path.display().to_string())
+            ),
+            Self::Environment(variable) => write!(
+                formatter,
+                "environment {}",
+                control_characters_escaped(variable)
+            ),
             Self::CommandLine => write!(formatter, "command line"),
         }
     }
+}
+
+fn control_characters_escaped(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                character.escape_default().to_string()
+            } else {
+                character.to_string()
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,16 +78,23 @@ pub enum SettingsError {
         name: String,
         source: Source,
     },
+    UnknownScope {
+        scope: String,
+        path: PathBuf,
+    },
     ValueNotTaken {
         name: String,
         value: String,
         source: Source,
-        expected: String,
+        reason: ValueNotTaken,
+    },
+    EnvironmentNameNotText {
+        variable: String,
     },
     EnvironmentValueNotText {
         variable: String,
     },
-    SettingsFileUnreadable(FilesystemError),
+    SettingsFileUnreadable(BoundedReadError),
     SettingsFileNotToml {
         path: PathBuf,
         reason: String,
@@ -82,14 +111,24 @@ impl fmt::Display for SettingsError {
             Self::UnknownSetting { name, source } => {
                 write!(formatter, "{name}, given in the {source}, is not a setting")
             }
+            Self::UnknownScope { scope, path } => write!(
+                formatter,
+                "[{scope}], given in the settings file {}, is not a scope of settings",
+                control_characters_escaped(&path.display().to_string())
+            ),
             Self::ValueNotTaken {
                 name,
                 value,
                 source,
-                expected,
+                reason,
             } => write!(
                 formatter,
-                "{name} cannot take {value}, given in the {source}; it takes {expected}"
+                "{name} cannot take {value}, given in the {source}; {reason}"
+            ),
+            Self::EnvironmentNameNotText { variable } => write!(
+                formatter,
+                "the environment's {} is not UTF-8 text, so it cannot be read as a setting",
+                control_characters_escaped(variable)
             ),
             Self::EnvironmentValueNotText { variable } => {
                 write!(formatter, "the environment's {variable} is not UTF-8 text")
@@ -141,7 +180,8 @@ impl EffectiveSettings {
     }
 
     fn apply_settings_file(&mut self, path: &Path) -> Result<(), SettingsError> {
-        let contents = read_file(path).map_err(SettingsError::SettingsFileUnreadable)?;
+        let contents = read_file_of_at_most(path, MOST_SETTINGS_FILE_BYTES)
+            .map_err(SettingsError::SettingsFileUnreadable)?;
         let not_toml = |reason: String| SettingsError::SettingsFileNotToml {
             path: path.to_path_buf(),
             reason,
@@ -158,6 +198,16 @@ impl EffectiveSettings {
                     path: path.to_path_buf(),
                 });
             };
+            if !self
+                .settings
+                .iter()
+                .any(|entry| entry.setting.scope.name() == scope)
+            {
+                return Err(SettingsError::UnknownScope {
+                    scope: scope.clone(),
+                    path: path.to_path_buf(),
+                });
+            }
             for (setting, value) in settings {
                 let name = format!("{scope}.{setting}");
                 let text = match value {
@@ -178,6 +228,12 @@ impl EffectiveSettings {
     ) -> Result<(), SettingsError> {
         for (variable, value) in environment {
             let Some(variable) = variable.to_str() else {
+                let lossy = variable.to_string_lossy();
+                if lossy.starts_with(ENVIRONMENT_PREFIX) {
+                    return Err(SettingsError::EnvironmentNameNotText {
+                        variable: lossy.into_owned(),
+                    });
+                }
                 continue;
             };
             let Some(scoped) = variable.strip_prefix(ENVIRONMENT_PREFIX) else {
@@ -232,68 +288,92 @@ impl EffectiveSettings {
 }
 
 fn set(entry: &mut EffectiveSetting, value: &str, source: Source) -> Result<(), SettingsError> {
-    let parsed = entry
-        .setting
-        .kind
-        .parse(value)
-        .map_err(|ValueNotTaken { expected }| SettingsError::ValueNotTaken {
-            name: entry.setting.name(),
-            value: value.to_owned(),
-            source: source.clone(),
-            expected,
-        })?;
+    let parsed =
+        entry
+            .setting
+            .kind
+            .parse(value)
+            .map_err(|reason| SettingsError::ValueNotTaken {
+                name: entry.setting.name(),
+                value: value.to_owned(),
+                source: source.clone(),
+                reason,
+            })?;
     entry.value = parsed;
     entry.source = source;
     Ok(())
 }
 
 fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) {
-    let limit = match value {
-        Value::Amount(amount) => amount.limit(),
-        Value::Switch(_) => None,
-    };
-    let on = value == Value::Switch(true);
     let limits: &mut Limits = &mut scan.limits;
-    match id {
-        SettingId::FileSize => limits.largest_file = limit,
-        SettingId::ScanSize => limits.largest_scan = limit,
-        SettingId::Files => limits.most_files = limit,
-        SettingId::Depth => {
-            limits.deepest_level = limit
-                .and_then(|level| u32::try_from(level).ok())
-                .unwrap_or(u32::MAX);
+    match (id, value) {
+        (SettingId::FileSize, Value::Amount(amount)) => limits.largest_file = amount.limit(),
+        (SettingId::ScanSize, Value::Amount(amount)) => limits.largest_scan = amount.limit(),
+        (SettingId::Files, Value::Amount(amount)) => limits.most_files = amount.limit(),
+        (SettingId::Depth, Value::Depth(level)) => limits.deepest_level = level,
+        (SettingId::ScanTime, Value::Amount(amount)) => {
+            limits.longest_scan = amount.limit().map(ScanTime::from_milliseconds);
         }
-        SettingId::ScanTime => limits.longest_scan = limit.map(ScanTime::from_milliseconds),
-        SettingId::DecodedScriptSize => limits.most_decoded_script_bytes = limit,
-        SettingId::RegularExpressionObjectSize => {
-            scan.largest_object_for_regular_expressions = limit;
+        (SettingId::DecodedScriptSize, Value::Amount(amount)) => {
+            limits.most_decoded_script_bytes = amount.limit();
         }
-        SettingId::NormalisedPageSize => limits.largest_page_normalised = limit,
-        SettingId::PageWithoutTagsSize => limits.largest_page_without_tags = limit,
-        SettingId::NormalisedTextSize => limits.largest_text_normalised = limit,
-        SettingId::ModuleOutputs => {
-            limits.most_uncounted_module_outputs = limit.unwrap_or(u64::MAX);
+        (SettingId::RegularExpressionObjectSize, Value::Amount(amount)) => {
+            scan.largest_object_for_regular_expressions = amount.limit();
         }
-        SettingId::ReadsPerScannedByte => {
-            limits.reads_of_each_counted_byte = limit.unwrap_or(u64::MAX);
+        (SettingId::NormalisedPageSize, Value::Amount(amount)) => {
+            limits.largest_page_normalised = amount.limit();
         }
-        SettingId::ProducedBytes => limits.most_produced_bytes_held = limit,
-        SettingId::EveryMatch => {
+        (SettingId::PageWithoutTagsSize, Value::Amount(amount)) => {
+            limits.largest_page_without_tags = amount.limit();
+        }
+        (SettingId::NormalisedTextSize, Value::Amount(amount)) => {
+            limits.largest_text_normalised = amount.limit();
+        }
+        (SettingId::ModuleOutputs, Value::Count(count)) => {
+            limits.most_uncounted_module_outputs = count;
+        }
+        (SettingId::ReadsPerScannedByte, Value::Count(count)) => {
+            limits.reads_of_each_counted_byte = count;
+        }
+        (SettingId::ProducedBytes, Value::Amount(amount)) => {
+            limits.most_produced_bytes_held = amount.limit();
+        }
+        (SettingId::EveryMatch, Value::Switch(on)) => {
             scan.matching = if on {
                 Matching::EveryMatch
             } else {
                 Matching::FirstMatch
             };
         }
-        SettingId::PotentiallyUnwanted => scan.potentially_unwanted = on,
-        SettingId::HeuristicPrecedence => scan.heuristic_precedence = on,
-        SettingId::RawOnly => {
+        (SettingId::PotentiallyUnwanted, Value::Switch(on)) => scan.potentially_unwanted = on,
+        (SettingId::HeuristicPrecedence, Value::Switch(on)) => scan.heuristic_precedence = on,
+        (SettingId::RawOnly, Value::Switch(on)) => {
             scan.object_steps = if on {
                 ObjectSteps::RawOnly
             } else {
                 ObjectSteps::Every
             };
         }
+        (
+            SettingId::FileSize
+            | SettingId::ScanSize
+            | SettingId::Files
+            | SettingId::Depth
+            | SettingId::ScanTime
+            | SettingId::DecodedScriptSize
+            | SettingId::RegularExpressionObjectSize
+            | SettingId::NormalisedPageSize
+            | SettingId::PageWithoutTagsSize
+            | SettingId::NormalisedTextSize
+            | SettingId::ModuleOutputs
+            | SettingId::ReadsPerScannedByte
+            | SettingId::ProducedBytes
+            | SettingId::EveryMatch
+            | SettingId::PotentiallyUnwanted
+            | SettingId::HeuristicPrecedence
+            | SettingId::RawOnly,
+            Value::Amount(_) | Value::Count(_) | Value::Depth(_) | Value::Switch(_),
+        ) => {}
     }
 }
 
@@ -326,6 +406,10 @@ mod tests {
                     Value::Amount(Amount::Bounded(amount.checked_sub(1).unwrap()))
                 }
                 Value::Amount(Amount::Unbounded) => Value::Amount(Amount::Bounded(1)),
+                Value::Count(count) => Value::Count(count.checked_sub(1).unwrap()),
+                Value::Depth(level) => Value::Depth(
+                    debar_scan::DeepestLevel::new(level.level().checked_sub(1).unwrap()).unwrap(),
+                ),
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");
         }

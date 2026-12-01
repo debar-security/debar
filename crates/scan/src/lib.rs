@@ -28,6 +28,7 @@ pub use settings::{
     DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN,
     DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES,
     DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
-    DEFAULT_READS_OF_EACH_COUNTED_BYTE, Facts, Limits, Matching, ObjectSteps, ScanSettings,
+    DEFAULT_READS_OF_EACH_COUNTED_BYTE, DeepestLevel, Facts, Limits, Matching, ObjectSteps,
+    ScanSettings,
 };
 pub use typing::{TypingError, kind_after_full_scan, kind_from_first_bytes};

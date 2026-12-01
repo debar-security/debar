@@ -1,0 +1,368 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::path::PathBuf;
+
+use debar_formats::{
+    Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
+};
+use debar_image::{
+    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
+    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, SignatureGroup, TextNormalisation, TypingRules,
+};
+use debar_interfaces::{EffectiveSettings, GivenSettings};
+use debar_platform::filesystem::write_file_atomically;
+use debar_platform::input::{InputError, ScannedFile};
+use debar_scan::{
+    Completion, FormatModules, ObjectBytes, ScanFailure, ScanReport, ScanSettings, Unobserved,
+    scan, scan_with_modules,
+};
+
+const RAW: SignatureGroup = SignatureGroup(0);
+const NORMALISED: SignatureGroup = SignatureGroup(1);
+const PAGE: &[u8] = b"<html>ALPHA <b>BETA</b> pad pad pad\n";
+const WITHOUT_COMMENTS: &str = "Test.WithoutComments";
+const WITHOUT_TAGS: &str = "Test.WithoutTags";
+const TEXT: &[u8] = b"Text   HELLO   World and more\n";
+const IN_OWN_BYTES: &str = "Test.OwnBytes";
+const IN_NORMALISED_TEXT: &str = "Test.NormalisedText";
+const OUTPUTS_MAGIC: &[u8] = b"TOYC";
+const OUTPUTS_BEYOND_ONE_PER_BYTE: u64 = 5;
+
+fn exact(text: &[u8]) -> Pattern {
+    Pattern {
+        before: None,
+        elements: text
+            .iter()
+            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+            .collect(),
+        after: None,
+    }
+}
+
+fn add_body(builder: &mut ImageBuilder, group: SignatureGroup, name: &str, body: &[u8]) {
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &exact(body),
+            outcome: PatternOutcome::Detection {
+                name,
+                indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+}
+
+fn describe(builder: &mut ImageBuilder, kind: ObjectKind, groups: Vec<SignatureGroup>) {
+    builder.describe_object_kind(
+        kind,
+        KindDescription {
+            format_name: format!("{kind:?}"),
+            groups,
+            recognition: RecognitionRank::default(),
+            own_bytes: OwnBytes::NotMatched,
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: false,
+        },
+    );
+}
+
+fn builder_typing(magic: &[u8], kind: ObjectKind) -> ImageBuilder {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 1024,
+        recognition_group: None,
+        text_bytes: ByteSet::of(0x09..=u8::MAX),
+        wide_text_retry: None,
+        most_found_at_offsets: 0,
+    });
+    builder.add_type_magic(MagicTable::Files, 0, magic, kind);
+    builder
+}
+
+fn page_image() -> Vec<u8> {
+    let mut builder = builder_typing(b"<html>", ObjectKind::Html);
+    describe(&mut builder, ObjectKind::Html, vec![RAW]);
+    add_body(&mut builder, RAW, WITHOUT_COMMENTS, b"alpha <b>beta");
+    add_body(&mut builder, RAW, WITHOUT_TAGS, b"alpha beta");
+    builder.finish().unwrap()
+}
+
+fn text_image() -> Vec<u8> {
+    let mut builder = builder_typing(b"Text", ObjectKind::Text);
+    builder.set_text_normalisation(TextNormalisation {
+        normalised_in_pieces_of: 131_072,
+    });
+    builder.describe_object_kind(
+        ObjectKind::Text,
+        KindDescription {
+            format_name: "Text".to_owned(),
+            groups: vec![RAW, NORMALISED],
+            recognition: RecognitionRank::default(),
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: false,
+        },
+    );
+    builder.match_group_against_normalised_text(NORMALISED);
+    add_body(&mut builder, RAW, IN_OWN_BYTES, b"HELLO   World");
+    add_body(
+        &mut builder,
+        NORMALISED,
+        IN_NORMALISED_TEXT,
+        b"text hello world",
+    );
+    builder.finish().unwrap()
+}
+
+fn outputs_image() -> Vec<u8> {
+    let mut builder = builder_typing(OUTPUTS_MAGIC, ObjectKind::Xar);
+    describe(&mut builder, ObjectKind::Xar, vec![RAW]);
+    builder.finish().unwrap()
+}
+
+fn settings(given: &[(&str, String)]) -> ScanSettings<'static> {
+    let mut command_line = vec![("matching.every-match".to_owned(), "true".to_owned())];
+    command_line.extend(
+        given
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.clone())),
+    );
+    EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line,
+    })
+    .unwrap()
+    .scan_settings()
+}
+
+struct Held<'b>(&'b [u8]);
+
+impl ObjectBytes for Held<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.0)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.read_at(offset, into)
+    }
+}
+
+fn complete(report: ScanReport) -> Vec<String> {
+    assert!(
+        matches!(report.completion, Completion::Complete),
+        "{:?}",
+        report.completion
+    );
+    let mut names: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|reported| reported.name)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn detections(image: &[u8], object: &[u8], given: &[(&str, String)]) -> Vec<String> {
+    let image = Image::open(image).unwrap();
+    complete(scan(
+        &image,
+        &Held(object),
+        &settings(given),
+        &mut Unobserved,
+    ))
+}
+
+fn bytes(length: usize) -> String {
+    format!("{length}B")
+}
+
+#[test]
+fn limits_normalised_page_size_bounds_the_web_pages_that_are_normalised() {
+    const REQUIREMENT: &str =
+        "limits.normalised-page-size Bounds The Web Pages That Are Normalised";
+    let image = page_image();
+    let setting = "limits.normalised-page-size";
+    for (value, expected) in [
+        (bytes(PAGE.len()), vec![WITHOUT_COMMENTS, WITHOUT_TAGS]),
+        (bytes(PAGE.len() - 1), vec![]),
+        ("unbounded".to_owned(), vec![WITHOUT_COMMENTS, WITHOUT_TAGS]),
+    ] {
+        assert_eq!(
+            detections(&image, PAGE, &[(setting, value.clone())]),
+            expected,
+            "{REQUIREMENT}: {value}"
+        );
+    }
+}
+
+#[test]
+fn limits_page_without_tags_size_bounds_the_web_pages_matched_through_their_page_without_tags() {
+    const REQUIREMENT: &str = "limits.page-without-tags-size Bounds The Web Pages Matched Through Their Page Without Tags";
+    let image = page_image();
+    let setting = "limits.page-without-tags-size";
+    for (value, expected) in [
+        (bytes(PAGE.len()), vec![WITHOUT_COMMENTS, WITHOUT_TAGS]),
+        (bytes(PAGE.len() - 1), vec![WITHOUT_COMMENTS]),
+    ] {
+        assert_eq!(
+            detections(&image, PAGE, &[(setting, value.clone())]),
+            expected,
+            "{REQUIREMENT}: {value}"
+        );
+    }
+}
+
+#[test]
+fn limits_normalised_text_size_bounds_the_text_matched_through_its_normalised_text() {
+    const REQUIREMENT: &str =
+        "limits.normalised-text-size Bounds The Text Matched Through Its Normalised Text";
+    let image = text_image();
+    let setting = "limits.normalised-text-size";
+    for (value, expected) in [
+        (bytes(TEXT.len()), vec![IN_NORMALISED_TEXT, IN_OWN_BYTES]),
+        (bytes(TEXT.len() - 1), vec![IN_OWN_BYTES]),
+    ] {
+        assert_eq!(
+            detections(&image, TEXT, &[(setting, value.clone())]),
+            expected,
+            "{REQUIREMENT}: {value}"
+        );
+    }
+}
+
+struct FactsBeyondOnePerByte;
+
+static FACTS_BEYOND_ONE_PER_BYTE: FactsBeyondOnePerByte = FactsBeyondOnePerByte;
+
+struct Facts {
+    left: u64,
+}
+
+impl FormatModule for FactsBeyondOnePerByte {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::Xar]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(Facts {
+            left: object.length().saturating_add(OUTPUTS_BEYOND_ONE_PER_BYTE),
+        }))
+    }
+}
+
+impl<'o> PartSource<'o> for Facts {
+    fn next(
+        &mut self,
+        _context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if self.left == 0 {
+            return Ok(None);
+        }
+        self.left = self.left.saturating_sub(1);
+        Ok(Some(ModuleOutput::Fact(Fact::ExternalLink)))
+    }
+}
+
+#[test]
+fn limits_module_outputs_bounds_the_views_entries_and_facts_format_modules_hand_one_scan() {
+    const REQUIREMENT: &str =
+        "limits.module-outputs Bounds The Views, Entries And Facts Format Modules Hand One Scan";
+    let image = outputs_image();
+    let image = Image::open(&image).unwrap();
+    let object = b"TOYC and some bytes";
+    let modules: [&dyn FormatModule; 1] = [&FACTS_BEYOND_ONE_PER_BYTE];
+    let scanned = |most: u64| {
+        scan_with_modules(
+            &image,
+            &Held(object),
+            &settings(&[("limits.module-outputs", most.to_string())]),
+            FormatModules::new(&modules),
+            &mut Unobserved,
+        )
+    };
+    complete(scanned(OUTPUTS_BEYOND_ONE_PER_BYTE));
+    let bound = OUTPUTS_BEYOND_ONE_PER_BYTE - 1;
+    let beyond = scanned(bound);
+    let most_taken = bound + u64::try_from(object.len()).unwrap();
+    assert!(
+        matches!(
+            beyond.completion,
+            Completion::Incomplete(ScanFailure::ModuleOutputsBeyondBound { most }) if most == most_taken
+        ),
+        "{REQUIREMENT}: {:?}",
+        beyond.completion
+    );
+}
+
+fn file_holding(test: &str, contents: &[u8]) -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    write_file_atomically(&path, contents).unwrap();
+    path
+}
+
+#[test]
+fn limits_reads_per_scanned_byte_bounds_the_bytes_one_scan_reads_from_the_file() {
+    const REQUIREMENT: &str =
+        "limits.reads-per-scanned-byte Bounds The Bytes One Scan Reads From The File";
+    let image = text_image();
+    let image = Image::open(&image).unwrap();
+    let path = file_holding("reads-per-scanned-byte", TEXT);
+    let scan_size = bytes(TEXT.len());
+    for reads in [1u64, 3, 8] {
+        let settings = settings(&[
+            ("limits.scan-size", scan_size.clone()),
+            ("limits.reads-per-scanned-byte", reads.to_string()),
+        ]);
+        assert_eq!(
+            settings.read_allowance(),
+            reads * u64::try_from(TEXT.len()).unwrap(),
+            "{REQUIREMENT}"
+        );
+    }
+    let scanned = |reads: u64| {
+        let settings = settings(&[
+            ("limits.scan-size", scan_size.clone()),
+            ("limits.reads-per-scanned-byte", reads.to_string()),
+        ]);
+        let file = ScannedFile::open(&path, settings.read_allowance()).unwrap();
+        let report = scan(&image, &file, &settings, &mut Unobserved);
+        (report, file.bytes_read())
+    };
+    let (report, read) = scanned(8);
+    complete(report);
+    assert!(
+        read <= 8 * u64::try_from(TEXT.len()).unwrap(),
+        "{REQUIREMENT}"
+    );
+    let (report, _) = scanned(0);
+    assert!(
+        matches!(
+            report.completion,
+            Completion::Incomplete(ScanFailure::Input(InputError::AllowanceSpent { .. }))
+        ),
+        "{REQUIREMENT}: {:?}",
+        report.completion
+    );
+}

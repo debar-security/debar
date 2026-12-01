@@ -6,7 +6,7 @@ const MEBIBYTE: u64 = 1024 * 1024;
 pub const DEFAULT_LARGEST_FILE: u64 = 100 * MEBIBYTE;
 pub const DEFAULT_LARGEST_SCAN: u64 = 400 * MEBIBYTE;
 pub const DEFAULT_MOST_FILES: u64 = 10_000;
-pub const DEFAULT_DEEPEST_LEVEL: u32 = 16;
+pub const DEFAULT_DEEPEST_LEVEL: DeepestLevel = DeepestLevel(16);
 pub const DEFAULT_MOST_DECODED_SCRIPT_BYTES: u64 = 16 * MEBIBYTE;
 pub const DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS: u64 = 100 * MEBIBYTE;
 pub const DEFAULT_LARGEST_PAGE_NORMALISED: u64 = 40 * MEBIBYTE;
@@ -15,6 +15,26 @@ pub const DEFAULT_LARGEST_TEXT_NORMALISED: u64 = 20 * MEBIBYTE;
 pub const DEFAULT_MOST_PRODUCED_BYTES_HELD: u64 = 16 * MEBIBYTE;
 pub const DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
 pub const DEFAULT_READS_OF_EACH_COUNTED_BYTE: u64 = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeepestLevel(u32);
+
+impl DeepestLevel {
+    pub const DEEPEST_THE_CALL_STACK_HOLDS: u32 = 99;
+
+    #[must_use]
+    pub const fn new(level: u32) -> Option<Self> {
+        if level > Self::DEEPEST_THE_CALL_STACK_HOLDS {
+            return None;
+        }
+        Some(Self(level))
+    }
+
+    #[must_use]
+    pub const fn level(self) -> u32 {
+        self.0
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Matching {
@@ -43,7 +63,7 @@ pub struct Limits {
     pub largest_file: Option<u64>,
     pub largest_scan: Option<u64>,
     pub most_files: Option<u64>,
-    pub deepest_level: u32,
+    pub deepest_level: DeepestLevel,
     pub most_decoded_script_bytes: Option<u64>,
     pub largest_page_normalised: Option<u64>,
     pub largest_page_without_tags: Option<u64>,

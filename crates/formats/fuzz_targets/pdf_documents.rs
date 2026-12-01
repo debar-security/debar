@@ -11,7 +11,7 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver, ScanSettings, ScanTime,
+    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver, ScanSettings, ScanTime,
     scan_with_modules,
 };
 use libfuzzer_sys::fuzz_target;
@@ -118,7 +118,7 @@ fuzz_target!(|input: &[u8]| {
     let limits = Limits {
         longest_scan: Some(ScanTime::from_milliseconds(1_000)),
         largest_scan: Some(1024 * (u64::from(scan_kilobytes) + 1)),
-        deepest_level: u32::from(flags >> 4) % 4,
+        deepest_level: DeepestLevel::new(u32::from(flags >> 4) % 4).unwrap(),
         ..Limits::default()
     };
     let settings = ScanSettings {
@@ -134,7 +134,7 @@ fuzz_target!(|input: &[u8]| {
     let document = [DOCUMENT_START, rest].concat();
     let image = Image::open(image()).unwrap();
     let mut bounds = Bounds {
-        deepest_level: limits.deepest_level,
+        deepest_level: limits.deepest_level.level(),
     };
     ALLOCATOR
         .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
