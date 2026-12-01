@@ -1460,3 +1460,16 @@ Reproduced on one machine (x86_64 release builds in the toolchain image under Ro
 - **Disclosure.** Private vulnerability reporting is on and `SECURITY.md` says how to use it. A risk a review or scan finds becomes an issue on the board, stating the problem, its evidence and how we will know it is closed, together with whether a deterministic check could have caught it; an exploitable vulnerability goes to a private security advisory instead and becomes public only when fixed.
 
 **Why.** Debar is a security product about to take outside contributions, and the change an attacker most wants is the one that lets their file through. Nothing protected `main`; a single unchecked push could have weakened it.
+
+### 2026-12-01 — Fuzz targets run continuously through ClusterFuzzLite in our own CI
+
+**Decision (owner, #78).** Debar's fuzz targets run continuously on GitHub Actions through ClusterFuzzLite, which costs nothing for a public repository and needs no account, contact address or secret. OSS-Fuzz, which runs them on Google's machines, accepts only projects with a significant user base, so it is applied for after the first release, with a dedicated free Google account as its contact.
+
+- **On every pull request** the targets the change reaches are fuzzed for 15 minutes, starting from the corpus the nightly runs kept, and a new crash fails the job. `cargo xtask fuzz 30` in `Checks` stays: it fuzzes every target, from nothing, on every push.
+- **Every night** every target is fuzzed on all cores for four and a half hours in total, the corpus kept between runs as workflow artifacts, and a crash reported as a code-scanning alert. Every Sunday the corpus is pruned to the inputs that add coverage.
+- **Targets join by being listed** in `fuzz/Cargo.toml`: `.clusterfuzzlite/build.sh` copies whatever `cargo fuzz list` names.
+- **Built as `cargo xtask fuzz` builds**: with the nightly `rust-toolchain-nightly` pins, in release mode with debug assertions, so an overflow on hostile input is a crash.
+- **Pinned, with one gap.** The builder image is pinned by digest and the actions by commit, but the actions themselves run Google's `clusterfuzzlite-*:v1` images by tag, which no workflow can pin. Google is trusted for them as it is for the builder. The digest is that day's image: Google deletes older ones within weeks, so a build that cannot fetch it is fixed by moving the pin to a current one.
+- **Crash inputs are public for now.** ClusterFuzzLite keeps each crashing input as a workflow artifact, which anyone signed in can download from a public repository. Before the first release nobody runs Debar, so that is accepted (SECURITY.md); before it, crashes move somewhere private.
+
+**Why.** Debar parses files written by attackers, and 30 seconds per target per push finds only shallow crashes.

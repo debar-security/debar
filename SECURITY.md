@@ -17,6 +17,10 @@ Please include what an attacker can do, the input or steps that show it, and the
 - A way to make Debar load a database or compiled image that was altered, or to change one it has loaded.
 - A weakness in how Debar is built, checked or released: its toolchain image, workflows, pinned dependencies or pinned databases.
 
+## Fuzzing findings
+
+Debar's fuzz targets run in this repository's public CI. An input that crashes a target there is kept as a workflow artifact, which anyone signed in to GitHub can download. Until Debar's first release that is accepted, since no one runs Debar yet; before it, crashes move somewhere private.
+
 ## Supported versions
 
 Debar has not made a release yet. Reports are taken against the `main` branch.
