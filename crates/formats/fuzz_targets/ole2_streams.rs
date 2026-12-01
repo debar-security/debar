@@ -5,11 +5,11 @@ use std::alloc::System;
 use std::sync::OnceLock;
 
 use cap::Cap;
+use debar_fuzz::matched_alike_whatever_the_room;
 use debar_image::{
-    ByteSet, Category, Image, ImageBuilder, Indicator,
-    KindDescription, MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup,
-    TypingRules,
+    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
+    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
     Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver, ScanSettings, ScanTime,
@@ -73,7 +73,12 @@ fn image() -> &'static [u8] {
             most_found_at_offsets: 10,
         });
         builder.add_type_magic(MagicTable::Files, 0, OLE2_SIGNATURE, ObjectKind::Ole2);
-        for kind in [ObjectKind::Text, ObjectKind::BinaryData, ObjectKind::Ole2] {
+        for kind in [
+            ObjectKind::Text,
+            ObjectKind::BinaryData,
+            ObjectKind::Ole2,
+            ObjectKind::Script,
+        ] {
             describe(&mut builder, kind);
         }
         builder
@@ -123,11 +128,14 @@ fuzz_target!(|input: &[u8]| {
     };
     let [flags, file_steps, scan_steps, files] = *chosen;
     let limits = Limits {
-        longest_scan: Some(ScanTime::from_milliseconds(u64::from(files).saturating_add(1))),
+        longest_scan: Some(ScanTime::from_milliseconds(
+            u64::from(files).saturating_add(1),
+        )),
         largest_file: Some(FILE_SIZE_STEP.saturating_mul(u64::from(file_steps) + 1)),
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
         most_files: Some(u64::from(files % 64) + 1),
         deepest_level: u32::from(flags >> 3) % 8,
+        ..Limits::default()
     };
     let settings = ScanSettings {
         matching: if flags & 2 == 2 {
@@ -149,13 +157,14 @@ fuzz_target!(|input: &[u8]| {
     ALLOCATOR
         .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
         .unwrap();
-    let report = scan_with_modules(
-        &image,
-        &object,
-        &settings,
-        FormatModules::built_in(),
-        &mut bounds,
-    );
+    matched_alike_whatever_the_room(&settings, &mut bounds, |settings, observer| {
+        scan_with_modules(
+            &image,
+            &object,
+            settings,
+            FormatModules::built_in(),
+            observer,
+        )
+    });
     ALLOCATOR.set_limit(usize::MAX).unwrap();
-    drop(report);
 });

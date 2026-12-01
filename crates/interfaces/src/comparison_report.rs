@@ -238,7 +238,7 @@ fn scanner(image: &Image<'_>) -> Result<Value, ImageError> {
     }))
 }
 
-fn lowercase_hex(bytes: &[u8]) -> String {
+pub(crate) fn lowercase_hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut text, byte| {
         use std::fmt::Write as _;
         let _ = write!(text, "{byte:02x}");

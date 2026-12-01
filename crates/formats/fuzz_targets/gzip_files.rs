@@ -5,6 +5,7 @@ use std::alloc::System;
 use std::sync::OnceLock;
 
 use cap::Cap;
+use debar_fuzz::matched_alike_whatever_the_room;
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
@@ -162,6 +163,7 @@ fuzz_target!(|input: &[u8]| {
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
         most_files: Some(u64::from(files % 64) + 1),
         deepest_level: u32::from(flags >> 3) % 8,
+        ..Limits::default()
     };
     let settings = ScanSettings {
         matching: if flags & 2 == 2 {
@@ -183,13 +185,14 @@ fuzz_target!(|input: &[u8]| {
     ALLOCATOR
         .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
         .unwrap();
-    let report = scan_with_modules(
-        &image,
-        &object.as_slice(),
-        &settings,
-        FormatModules::built_in(),
-        &mut bounds,
-    );
+    matched_alike_whatever_the_room(&settings, &mut bounds, |settings, observer| {
+        scan_with_modules(
+            &image,
+            &object.as_slice(),
+            settings,
+            FormatModules::built_in(),
+            observer,
+        )
+    });
     ALLOCATOR.set_limit(usize::MAX).unwrap();
-    drop(report);
 });

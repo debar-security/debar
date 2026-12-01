@@ -46,7 +46,8 @@ pub enum GroupSelection {
 }
 
 impl GroupSelection {
-    const fn kind(self) -> ObjectKind {
+    #[must_use]
+    pub const fn kind(self) -> ObjectKind {
         match self {
             Self::ForKind(kind)
             | Self::ForKindRecognisingTypes(kind)

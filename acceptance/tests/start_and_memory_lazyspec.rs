@@ -2,6 +2,9 @@
 #![allow(clippy::unwrap_used)]
 
 use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end};
+use acceptance::memory_room::{
+    NO_ROOM, UNBOUNDED_ROOM, first_difference, matched_content, room_corpus,
+};
 use acceptance::{
     instructions_to_scan_one_small_file, median_seconds_to_scan_one_small_file, memory_once_ready,
     official_image, peak_heap_bytes_to_scan, scratch_directory, write_file,
@@ -73,5 +76,44 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
     assert!(
         held_for_the_scan <= SCAN_MEMORY_BUDGET_BYTES,
         "{REQUIREMENT}: {held_for_the_scan} bytes"
+    );
+}
+
+#[test]
+fn what_is_matched_does_not_depend_on_the_memory_room() {
+    const REQUIREMENT: &str = "What Is Matched Does Not Depend On The Memory Room";
+    let official = official_image().unwrap();
+    let directory = scratch_directory("memory-room").unwrap();
+    let corpus = room_corpus(&directory).unwrap();
+
+    let mut failures = Vec::new();
+    for file in &corpus {
+        let unbounded = matched_content(&official.image, &file.path, UNBOUNDED_ROOM).unwrap();
+        let no_room = matched_content(&official.image, &file.path, NO_ROOM).unwrap();
+        let difference = first_difference(&unbounded, &no_room);
+        let name = file.path.display();
+        match (difference, file.known_difference) {
+            (None, None) => {}
+            (Some(difference), None) => failures.push(format!("{name}: {difference}")),
+            (Some(difference), Some(known)) => println!(
+                "{name}: expected failure until {}, {}: {difference}",
+                known.issues().join(" and "),
+                known.explanation()
+            ),
+            (None, Some(known)) => failures.push(format!(
+                "{name} is now matched alike whatever the room: remove its expected failure ({}) from acceptance/src/memory_room.rs and its tolerance from fuzz/src/room_oracle.rs",
+                known.explanation()
+            )),
+        }
+    }
+
+    println!(
+        "{} files scanned with the room unbounded and with no room",
+        corpus.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "{REQUIREMENT}:\n{}",
+        failures.join("\n")
     );
 }

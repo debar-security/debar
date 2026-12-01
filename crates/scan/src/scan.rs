@@ -25,7 +25,6 @@ use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
-pub const MOST_PRODUCED_BYTES_HELD: u64 = 16 * 1024 * 1024;
 pub const MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
 
 pub struct FinishedObject<'o> {
@@ -37,8 +36,20 @@ pub struct FinishedObject<'o> {
     pub bytes: &'o dyn ObjectBytes,
 }
 
+pub struct MatchedObject<'o> {
+    pub depth: u32,
+    pub ancestors: &'o [ObjectKind],
+    pub within: ObjectKind,
+    pub matched_as: ObjectKind,
+    pub bytes: &'o dyn ObjectBytes,
+}
+
 pub trait ObjectObserver {
     fn object_finished(&mut self, object: &FinishedObject<'_>);
+
+    fn object_matched(&mut self, object: &MatchedObject<'_>) {
+        let _ = object;
+    }
 
     fn view_pushed(&mut self, view: LayerId, of: LayerId) {
         let _ = (view, of);
@@ -350,7 +361,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(ModuleContext::new(
             ContextOfTheObject {
                 room: self.ledger.room(),
-                room_to_produce: MOST_PRODUCED_BYTES_HELD.saturating_sub(self.produced_held),
+                room_to_produce: self.room_to_produce(),
                 most_files: self.settings.limits.most_files,
                 deepest_level: self.settings.limits.deepest_level,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
@@ -360,6 +371,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             },
             last_part,
         ))
+    }
+
+    fn room_to_produce(&self) -> u64 {
+        self.settings
+            .limits
+            .most_produced_bytes_held
+            .map_or(u64::MAX, |most| most.saturating_sub(self.produced_held))
     }
 
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {
@@ -408,7 +426,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             }
             PartBytes::Produced(produced) => {
                 let length = ObjectBytes::length(produced.as_slice());
-                let room = MOST_PRODUCED_BYTES_HELD.saturating_sub(self.produced_held);
+                let room = self.room_to_produce();
                 if length > room {
                     return Err(ScanFailure::ProducedBeyondRoom { length, room });
                 }
@@ -613,6 +631,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         let hashes = self.settings.hashes();
         let digest_need = whole_object_digest_need(self.image, length, hashes)?;
         let ancestors = self.layers.ancestor_kinds();
+        self.observer.object_matched(&MatchedObject {
+            depth: self.current().depth,
+            ancestors: &ancestors,
+            within: self.layers.nearest_object_kind(),
+            matched_as: selection.kind(),
+            bytes: &bytes,
+        });
         let context = ObjectContext {
             ancestors: &ancestors,
             retyped: self.current().arrival == Arrival::Retyped,

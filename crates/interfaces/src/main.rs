@@ -4,13 +4,13 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use debar_interfaces::{measure_scan, write_comparison_report};
+use debar_interfaces::{matched_content_lines, measure_scan, write_comparison_report};
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::arguments;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
-    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, Facts, Limits, Matching, ObjectSteps,
-    ScanSettings, ScanTime,
+    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts,
+    Limits, Matching, ObjectSteps, ScanSettings, ScanTime,
 };
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
@@ -36,7 +36,13 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--every-match
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
   1), and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
-  with any, as JSON. It is for measuring throughput, not for users.";
+  with any, as JSON. It is for measuring throughput, not for users.\n\
+       debar matched-content --image IMAGE [--produced-bytes-room BYTES] INPUT\n\
+  Scans INPUT for every detection and prints, as one JSON line each, every object and view\n\
+  handed to matching (depth, the kinds holding it, the kind of the object it is or views, the kind it is matched as, length, SHA-256),\n\
+  then how the scan ended. BYTES is how many produced bytes the scan holds at once (default\n\
+  16777216, or unbounded). It is for checking that the room never changes what is matched, not\n\
+  for users.";
 
 enum Unwanted {
     Off,
@@ -96,6 +102,11 @@ enum Request {
         threads: ThreadCount,
         inputs: Vec<PathBuf>,
     },
+    MatchedContent {
+        image: PathBuf,
+        most_produced_bytes_held: Option<u64>,
+        input: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -132,6 +143,13 @@ fn main() -> ExitCode {
             inputs,
         } => measure_scan(&image, threads, &inputs)
             .map(|measurement| println!("{measurement}"))
+            .map_err(|error| error.to_string()),
+        Request::MatchedContent {
+            image,
+            most_produced_bytes_held,
+            input,
+        } => matched_content_lines(&image, &input, most_produced_bytes_held)
+            .map(|lines| print!("{lines}"))
             .map_err(|error| error.to_string()),
     };
     match outcome {
@@ -171,6 +189,40 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
                 inputs: inputs.iter().map(PathBuf::from).collect(),
             })
         }
+        [command, flag, image, rest @ .., input]
+            if command == "matched-content" && flag == "--image" =>
+        {
+            Some(Request::MatchedContent {
+                image: PathBuf::from(image),
+                most_produced_bytes_held: produced_bytes_room_from(rest)?.most_held(),
+                input: PathBuf::from(input),
+            })
+        }
+        _ => None,
+    }
+}
+
+enum ProducedBytesRoom {
+    Bounded(u64),
+    Unbounded,
+}
+
+impl ProducedBytesRoom {
+    const fn most_held(self) -> Option<u64> {
+        match self {
+            Self::Bounded(bytes) => Some(bytes),
+            Self::Unbounded => None,
+        }
+    }
+}
+
+fn produced_bytes_room_from(options: &[OsString]) -> Option<ProducedBytesRoom> {
+    match options {
+        [] => Some(ProducedBytesRoom::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD)),
+        [flag, value] if flag == "--produced-bytes-room" => match value.to_str()? {
+            "unbounded" => Some(ProducedBytesRoom::Unbounded),
+            bytes => Some(ProducedBytesRoom::Bounded(bytes.parse().ok()?)),
+        },
         _ => None,
     }
 }
