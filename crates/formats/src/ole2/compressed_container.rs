@@ -2,6 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::pulled::Reading;
 
+const WINDOW_BYTES: u64 = 4096;
 const RING_BYTES: usize = 4096;
 const RING_MASK: u64 = 4095;
 const SKIPPED_BEFORE_THE_FIRST_FLAG: u64 = 3;
@@ -100,6 +101,13 @@ pub struct Decompression {
     produced: u64,
     most_produced: u64,
     after_a_token: bool,
+    output: Output,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Bytes,
+    PositionsOnly,
 }
 
 pub enum Decompressed<'d> {
@@ -117,7 +125,12 @@ impl Decompression {
             produced: 0,
             most_produced,
             after_a_token: true,
+            output: Output::Bytes,
         })
+    }
+
+    pub const fn keep_positions_only(&mut self) {
+        self.output = Output::PositionsOnly;
     }
 
     pub fn next(
@@ -151,7 +164,9 @@ impl Decompression {
                     }
                     if let Some(byte) = container.byte(self.at)? {
                         self.at = self.at.saturating_add(1);
-                        if let Some(slot) = self.ring.get_mut(ring_slot(self.produced)) {
+                        if self.output == Output::Bytes
+                            && let Some(slot) = self.ring.get_mut(ring_slot(self.produced))
+                        {
                             *slot = byte;
                         }
                         self.produced = self.produced.saturating_add(1);
@@ -167,10 +182,6 @@ impl Decompression {
         Ok(Decompressed::End(self.ring.get(..tail).unwrap_or_default()))
     }
 
-    pub const fn produced(&self) -> u64 {
-        self.produced
-    }
-
     fn copy(&mut self, token: u16, in_ring: u64) {
         let length_bits = MOST_LENGTH_BITS.saturating_sub(
             u32::try_from(
@@ -184,13 +195,40 @@ impl Decompression {
         let length_mask = (1u16 << length_bits).wrapping_sub(1);
         let length = u64::from(token & length_mask).saturating_add(SHORTEST_COPY);
         let distance = u64::from(token.checked_shr(length_bits).unwrap_or(0)).saturating_add(1);
-        for _ in 0..length {
-            let from_slot = ring_slot(self.produced.wrapping_sub(distance));
-            let byte = self.ring.get(from_slot).copied().unwrap_or(0);
-            if let Some(slot) = self.ring.get_mut(ring_slot(self.produced)) {
-                *slot = byte;
-            }
-            self.produced = self.produced.saturating_add(1);
+        if self.output == Output::Bytes {
+            self.copy_in_ring(length, distance);
+        }
+        self.produced = self.produced.saturating_add(length);
+    }
+
+    fn copy_in_ring(&mut self, length: u64, distance: u64) {
+        let ring_bytes = WINDOW_BYTES;
+        let mut left = length;
+        let mut at = self.produced;
+        let mut repeating_every = distance;
+        while left > 0 {
+            let from = at.wrapping_sub(repeating_every) & RING_MASK;
+            let to = at & RING_MASK;
+            let step = left
+                .min(repeating_every)
+                .min(ring_bytes.saturating_sub(from))
+                .min(ring_bytes.saturating_sub(to));
+            let (Ok(from), Ok(to), Ok(step_bytes)) = (
+                usize::try_from(from),
+                usize::try_from(to),
+                usize::try_from(step),
+            ) else {
+                return;
+            };
+            self.ring
+                .copy_within(from..from.saturating_add(step_bytes), to);
+            at = at.saturating_add(step);
+            left = left.saturating_sub(step);
+            let repeated_run = at.saturating_sub(self.produced).saturating_add(distance);
+            repeating_every = repeated_run
+                .min(ring_bytes)
+                .checked_div(distance)
+                .map_or(distance, |repeats| repeats.saturating_mul(distance));
         }
     }
 }
@@ -201,7 +239,11 @@ fn ring_slot(position: u64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
 
     use super::*;
 
@@ -215,6 +257,47 @@ mod tests {
         let decompressed = decompression.next(&mut container).unwrap();
 
         assert!(matches!(decompressed, Decompressed::PastTheMost));
-        assert_eq!(decompression.produced(), 4096);
+        assert_eq!(decompression.produced, 4096);
+    }
+
+    fn copied_byte_by_byte(decompression: &mut Decompression, length: u64, distance: u64) {
+        for _ in 0..length {
+            let from_slot = ring_slot(decompression.produced.wrapping_sub(distance));
+            let byte = decompression.ring[from_slot];
+            decompression.ring[ring_slot(decompression.produced)] = byte;
+            decompression.produced += 1;
+        }
+    }
+
+    #[test]
+    fn a_copy_in_the_ring_equals_the_copy_made_byte_by_byte() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..20_000 {
+            let mut whole = Decompression::from(0, u64::MAX).unwrap();
+            for slot in &mut whole.ring {
+                *slot = u8::try_from(next() & 0xff).unwrap();
+            }
+            whole.produced = next() % 100_000;
+            let length = SHORTEST_COPY + next() % 4096;
+            let distance = 1 + next() % 4096;
+            let mut by_byte = Decompression::from(0, u64::MAX).unwrap();
+            by_byte.ring = whole.ring;
+            by_byte.produced = whole.produced;
+
+            whole.copy_in_ring(length, distance);
+            whole.produced += length;
+            copied_byte_by_byte(&mut by_byte, length, distance);
+
+            assert_eq!(
+                whole.ring, by_byte.ring,
+                "length {length}, distance {distance}"
+            );
+        }
     }
 }

@@ -49,7 +49,12 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - The text is matched as a script; its detections are reported on the document, and it is not an object of its own.
 - A project inside `k` nested storages is matched `k + 1` times.
 
-## A VBA Project Whose Module Sources Decompress Past The Size Limits Is Not Matched
+## A VBA Project Is Matched Whatever Its Module Sources Decompress To Within The Module Size Limit
 
-- The bytes counted are each module source as decompressed, once for every module record naming it.
-- When they pass the file-size limit or what remains of the scan-size limit, the project text is not matched, and that limit is the one reported.
+- `limits.vba-module-size`, 1 GiB by default, bounds the bytes one module stream is decompressed into for one module.
+- The file-size limit and what remains of the scan-size limit apply to the project text as written, after conversion and normalisation. Past either, the text is not matched and that limit is the one reported.
+
+## A VBA Module Stream Decompressing Past The Module Size Limit Gives No Source
+
+- A module stream whose decompressed source passes `limits.vba-module-size` gives its module no source, unless that source ends on a 4,096-byte window; then the windows within the limit are kept.
+- A source whose conversion to UTF-8 needs more than `limits.vba-module-size` is written as `<Error decoding module data>`. The conversion needs one byte more than the source in US-ASCII and UTF-8; in any other codepage twice the source plus one, or four times the source plus one when the converted text is more than twice the source.

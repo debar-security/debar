@@ -3,7 +3,8 @@ const CONTAINER_SIGNATURE: u8 = 0x01;
 const CHUNK_SIGNATURE_AND_FLAG: u16 = 0b1011 << 12;
 const SHORTEST_COPY: usize = 3;
 const TOKENS_PER_FLAG_BYTE: usize = 8;
-const WINDOWS_1252: u16 = 1252;
+pub const WINDOWS_1252: u16 = 1252;
+pub const US_ASCII: u16 = 20127;
 const MINIMAL_PERFORMANCE_CACHE: [u8; 7] = [0xcc, 0x61, 0xff, 0xff, 0x00, 0x00, 0x00];
 
 #[must_use]
@@ -93,11 +94,16 @@ pub struct Module {
 
 #[must_use]
 pub fn dir_stream(project_name: &str, modules: &[Module]) -> Vec<u8> {
+    dir_stream_in_codepage(project_name, WINDOWS_1252, modules)
+}
+
+#[must_use]
+pub fn dir_stream_in_codepage(project_name: &str, codepage: u16, modules: &[Module]) -> Vec<u8> {
     let mut records = Vec::new();
     record(&mut records, 0x0001, &1u32.to_le_bytes());
     record(&mut records, 0x0002, &0x409u32.to_le_bytes());
     record(&mut records, 0x0014, &0x409u32.to_le_bytes());
-    record(&mut records, 0x0003, &WINDOWS_1252.to_le_bytes());
+    record(&mut records, 0x0003, &codepage.to_le_bytes());
     record(&mut records, 0x0004, project_name.as_bytes());
     record(&mut records, 0x0005, b"");
     record(&mut records, 0x0040, b"");

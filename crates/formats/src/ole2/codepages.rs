@@ -65,6 +65,7 @@ pub struct ConversionCheck {
     last: Option<u8>,
     last_lead: Option<(u64, u8)>,
     units: Utf16Units,
+    converted_length: u64,
     fails: bool,
 }
 
@@ -77,6 +78,7 @@ impl ConversionCheck {
             last: None,
             last_lead: None,
             units: Utf16Units::NONE,
+            converted_length: 0,
             fails: false,
         }
     }
@@ -97,16 +99,48 @@ impl ConversionCheck {
         }
         self.length = self.length.saturating_add(bytes.length());
         match self.codepage {
-            US_ASCII | UTF_8 | LATIN_1 => {}
+            US_ASCII | UTF_8 => {}
+            LATIN_1 => {
+                for byte in bytes {
+                    self.convert_to(char::from(*byte).len_utf8());
+                }
+            }
             WINDOWS_1252 => {
-                self.fails |= bytes.iter().any(|byte| windows_1252(*byte).is_none());
+                for byte in bytes {
+                    match windows_1252(*byte) {
+                        Some(character) => self.convert_to(character.len_utf8()),
+                        None => self.fails = true,
+                    }
+                }
             }
             UTF_16_LITTLE_ENDIAN => {
                 for byte in bytes {
-                    self.fails |= !self.units.take(*byte, None);
+                    match self.units.take(*byte, None) {
+                        Some(converted) => self.convert_to(converted),
+                        None => self.fails = true,
+                    }
                 }
             }
             _ => self.fails = true,
+        }
+    }
+
+    fn convert_to(&mut self, converted_bytes: usize) {
+        self.converted_length = self
+            .converted_length
+            .saturating_add(u64::try_from(converted_bytes).unwrap_or(u64::MAX));
+    }
+
+    pub fn allocates_within(&self, largest_allocation: u64) -> bool {
+        let fits = |bytes: u64| bytes.saturating_add(1) <= largest_allocation;
+        match self.codepage {
+            US_ASCII | UTF_8 => fits(self.length),
+            _ => {
+                let first_attempt = self.length.saturating_mul(2);
+                fits(first_attempt)
+                    && (self.converted_length <= first_attempt
+                        || fits(first_attempt.saturating_mul(2)))
+            }
         }
     }
 
@@ -169,7 +203,7 @@ impl Converter {
             }
             UTF_16_LITTLE_ENDIAN => {
                 for byte in bytes {
-                    self.units.take(*byte, Some(into));
+                    let _converted = self.units.take(*byte, Some(into));
                 }
             }
             _ => into.extend_from_slice(bytes),
@@ -190,10 +224,10 @@ impl Utf16Units {
         high_surrogate: None,
     };
 
-    fn take(&mut self, byte: u8, into: Option<&mut Vec<u8>>) -> bool {
+    fn take(&mut self, byte: u8, into: Option<&mut Vec<u8>>) -> Option<usize> {
         let Some(low_byte) = self.odd_byte.take() else {
             self.odd_byte = Some(byte);
-            return true;
+            return Some(0);
         };
         let unit = u16::from_le_bytes([low_byte, byte]);
         let character = match self.high_surrogate.take() {
@@ -203,17 +237,15 @@ impl Utf16Units {
             Some(_) => None,
             None if HIGH_SURROGATES.contains(&unit) => {
                 self.high_surrogate = Some(unit);
-                return true;
+                return Some(0);
             }
             None => char::decode_utf16([unit]).next().and_then(Result::ok),
         };
-        let Some(character) = character else {
-            return false;
-        };
+        let character = character?;
         if let Some(into) = into {
             push_char(character, into);
         }
-        true
+        Some(character.len_utf8())
     }
 
     const fn finished(self) -> bool {
@@ -320,5 +352,27 @@ mod tests {
         converts_alike_in_every_piece_size(b"ok\xe2\x82", UTF_8, Some(b"ok\0\0"));
         converts_alike_in_every_piece_size(b"\xe2\x82\xac\xe2", UTF_8, Some(b"\xe2\x82\xac\0"));
         converts_alike_in_every_piece_size(b"\x82\x82", UTF_8, Some(b"\0\0"));
+    }
+
+    #[test]
+    fn a_conversion_allocates_what_the_codepage_needs() {
+        let mut ascii = ConversionCheck::new(US_ASCII);
+        ascii.take(b"abcd");
+        assert!(ascii.allocates_within(5));
+        assert!(!ascii.allocates_within(4));
+
+        let mut latin = ConversionCheck::new(LATIN_1);
+        latin.take(b"caf\xe9");
+        assert!(latin.allocates_within(9));
+        assert!(!latin.allocates_within(8));
+
+        let mut euros = ConversionCheck::new(WINDOWS_1252);
+        euros.take(b"\x80\x80");
+        assert!(euros.allocates_within(9));
+        assert!(!euros.allocates_within(8));
+
+        let mut plain = ConversionCheck::new(WINDOWS_1252);
+        plain.take(b"ab");
+        assert!(plain.allocates_within(5));
     }
 }

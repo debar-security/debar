@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use acceptance::ole2_document::{
     Layout, Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
 };
-use acceptance::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
+use acceptance::vba_project::{
+    Module, US_ASCII, WINDOWS_1252, compressed, dir_stream, dir_stream_in_codepage,
+    minimal_vba_project_stream,
+};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
@@ -485,6 +488,15 @@ fn an_ole2_documents_vba_project_is_matched_as_its_project_text() {
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const EXPANDING_SPACES: usize = 8 << 20;
+const WINDOW: usize = 4096;
+const HELLO: &str = "Test.Hello.UNOFFICIAL";
+const GOODBYE: &str = "Test.Goodbye.UNOFFICIAL";
+const UNDECODABLE: &str = "Test.Undecodable.UNOFFICIAL";
+const MODULE_PATTERNS: &str = "\
+Test.Hello:0:*:6d7367626f78202248656c6c6f20576f726c6422
+Test.Goodbye:0:*:6d7367626f7820224730306462796522
+Test.Undecodable:0:*:3c4572726f72206465636f64696e67206d6f64756c6520646174613e
+";
 
 fn source_of_spaces_decompressing_to_megabytes() -> Vec<u8> {
     let mut source = b"Sub AutoOpen()\r\n    MsgBox  \"Hello World\"\r\n\r\n".to_vec();
@@ -494,6 +506,10 @@ fn source_of_spaces_decompressing_to_megabytes() -> Vec<u8> {
 }
 
 fn project_naming_one_module_stream(source: &[u8], records: usize) -> Vec<u8> {
+    project_in_codepage(WINDOWS_1252, source, records)
+}
+
+fn project_in_codepage(codepage: u16, source: &[u8], records: usize) -> Vec<u8> {
     let module = Module {
         name: "Module1".to_owned(),
         source: source.to_vec(),
@@ -503,57 +519,253 @@ fn project_naming_one_module_stream(source: &[u8], records: usize) -> Vec<u8> {
         "VBA",
         vec![
             Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
-            Node::stream("dir", &compressed(&dir_stream("VBAProject", &modules))),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_in_codepage("VBAProject", codepage, &modules)),
+            ),
             Node::stream("Module1", &compressed(source)),
         ],
     )])
 }
 
-#[test]
-fn a_vba_project_whose_module_sources_decompress_past_the_size_limits_is_not_matched() {
-    const REQUIREMENT: &str =
-        "A VBA Project Whose Module Sources Decompress Past The Size Limits Is Not Matched";
-    let patterns = "Test.Normalised:0:*:6d7367626f78202248656c6c6f20576f726c6422\n";
-    let (directory, compiled) =
-        databases_with("ole2-vba-decompressed-past", &[("text.ndb", patterns)]);
-    let source = source_of_spaces_decompressing_to_megabytes();
-    let matched = |document: &[u8], options: &[&str]| {
-        let found = objects(&directory, &compiled.image, document, options);
-        detections(&found[0])
-    };
+fn padded_to_a_window(text: &[u8], filler: &[u8]) -> Vec<u8> {
+    let mut window = text.to_vec();
+    window.extend(filler.iter().cycle().take(WINDOW - text.len()));
+    window
+}
 
-    let once = project_naming_one_module_stream(&source, 1);
+fn source_of_three_windows(filler: &[u8]) -> Vec<u8> {
+    [
+        padded_to_a_window(b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\n", filler),
+        padded_to_a_window(b"\r\n    MsgBox \"G00dbye\"\r\n", filler),
+        padded_to_a_window(b"\r\n", filler),
+    ]
+    .concat()
+}
+
+fn matched_by_module_patterns(test: &str) -> impl Fn(&[u8], &[&str]) -> Vec<String> {
+    let (directory, compiled) = databases_with(test, &[("module.ndb", MODULE_PATTERNS)]);
+    move |document: &[u8], options: &[&str]| {
+        let found = objects(&directory, &compiled.image, document, options);
+        let mut names = detections(&found[0]);
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+const GIBIBYTE_OF_WINDOWS: usize = 1 << 18;
+const LENGTH_BIT_THRESHOLDS: [usize; 8] = [16, 32, 64, 128, 256, 512, 1024, 2048];
+
+enum Item {
+    Literal(u8),
+    CopyOfThePrevious(usize),
+    NextWindow,
+}
+
+fn longest_copy_at(in_window: usize) -> usize {
+    let length_bits = 12
+        - LENGTH_BIT_THRESHOLDS
+            .iter()
+            .filter(|threshold| in_window > **threshold)
+            .count();
+    (1 << length_bits) + 2
+}
+
+fn window_items(text: &[u8], into: &mut Vec<Item>) {
+    let mut in_window = 0;
+    for byte in text.iter().chain(b" ") {
+        into.push(Item::Literal(*byte));
+        in_window += 1;
+    }
+    while in_window < WINDOW {
+        let left = WINDOW - in_window;
+        if left < 3 {
+            into.push(Item::Literal(b' '));
+            in_window += 1;
+        } else {
+            let length = left.min(longest_copy_at(in_window));
+            into.push(Item::CopyOfThePrevious(length));
+            in_window += length;
+        }
+    }
+}
+
+fn packed(items: &[Item]) -> Vec<u8> {
+    let mut stream = vec![0x01, 0x00, 0x00];
+    let mut items = items.iter().peekable();
+    while items.peek().is_some() {
+        let flag_at = stream.len();
+        stream.push(0);
+        for bit in 0..8 {
+            let Some(item) = items.next() else {
+                break;
+            };
+            match item {
+                Item::Literal(byte) => stream.push(*byte),
+                Item::CopyOfThePrevious(length) => {
+                    stream[flag_at] |= 1 << bit;
+                    stream.extend_from_slice(&u16::try_from(length - 3).unwrap().to_le_bytes());
+                }
+                Item::NextWindow => {
+                    stream.extend_from_slice(&[0, 0]);
+                    break;
+                }
+            }
+        }
+    }
+    stream
+}
+
+fn stream_of_windows_and_a_tail(windows: usize) -> Vec<u8> {
+    let mut items = Vec::new();
+    window_items(
+        b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\n",
+        &mut items,
+    );
+    for _ in 1..windows {
+        items.push(Item::NextWindow);
+        window_items(b"", &mut items);
+    }
+    items.push(Item::NextWindow);
+    items.push(Item::Literal(b'\n'));
+    packed(&items)
+}
+
+fn project_of_stream(codepage: u16, stream: &[u8]) -> Vec<u8> {
+    let module = Module {
+        name: "Module1".to_owned(),
+        source: Vec::new(),
+    };
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_in_codepage("VBAProject", codepage, &[module])),
+            ),
+            Node::stream("Module1", stream),
+        ],
+    )])
+}
+
+#[test]
+fn a_vba_project_is_matched_whatever_its_module_sources_decompress_to_within_the_module_size_limit()
+{
+    const REQUIREMENT: &str = "A VBA Project Is Matched Whatever Its Module Sources Decompress To Within The Module Size Limit";
+    let matched = matched_by_module_patterns("ole2-vba-within-module-size");
+    let spaces = source_of_spaces_decompressing_to_megabytes();
+    let once = project_naming_one_module_stream(&spaces, 1);
     assert!(
         once.len() < EXPANDING_SPACES / 100,
         "{REQUIREMENT}: a tiny stream that decompresses to megabytes"
     );
-    let within = matched(&once, &["--alert-exceeds-max"]);
-    assert!(
-        within.contains(&"Test.Normalised.UNOFFICIAL".to_owned()),
-        "{REQUIREMENT}: within the limits: {within:?}"
-    );
+    for limit in ["--max-file-size", "--max-scan-size"] {
+        assert_eq!(
+            matched(&once, &[limit, "4194304", "--alert-exceeds-max"]),
+            [HELLO],
+            "{REQUIREMENT}: a source decompressing past {limit} whose text fits it"
+        );
+    }
     assert_eq!(
         matched(
-            &once,
-            &["--max-file-size", "4194304", "--alert-exceeds-max"]
-        ),
-        [MAX_FILE_SIZE],
-        "{REQUIREMENT}: one module record past the file-size limit"
-    );
-    assert_eq!(
-        matched(
-            &once,
-            &["--max-scan-size", "4194304", "--alert-exceeds-max"]
-        ),
-        [MAX_SCAN_SIZE],
-        "{REQUIREMENT}: one module record past what remains of the scan-size limit"
-    );
-    assert_eq!(
-        matched(
-            &project_naming_one_module_stream(&source, 64),
+            &project_naming_one_module_stream(&spaces, 64),
             &["--alert-exceeds-max"]
         ),
+        [HELLO],
+        "{REQUIREMENT}: 64 records naming one stream, decompressing to 512 MiB in all"
+    );
+
+    let within_a_gibibyte = project_of_stream(
+        US_ASCII,
+        &stream_of_windows_and_a_tail(GIBIBYTE_OF_WINDOWS - 1),
+    );
+    assert_eq!(
+        matched(&within_a_gibibyte, &[]),
+        [HELLO],
+        "{REQUIREMENT}: a source decompressing to one window and one byte under 1 GiB"
+    );
+    let past_a_gibibyte =
+        project_of_stream(US_ASCII, &stream_of_windows_and_a_tail(GIBIBYTE_OF_WINDOWS));
+    assert_eq!(
+        matched(&past_a_gibibyte, &[]),
+        Vec::<String>::new(),
+        "{REQUIREMENT}: a source decompressing to one byte past 1 GiB"
+    );
+    assert_eq!(
+        matched(&past_a_gibibyte, &["--max-vba-module-size", "0"]),
+        [HELLO],
+        "{REQUIREMENT}: the same source with no module size limit"
+    );
+
+    let mut long_text = b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\n".to_vec();
+    long_text.extend(std::iter::repeat_n(b'x', 64 * 1024));
+    let long = project_naming_one_module_stream(&long_text, 1);
+    assert_eq!(
+        matched(&long, &["--max-file-size", "32768", "--alert-exceeds-max"]),
         [MAX_FILE_SIZE],
-        "{REQUIREMENT}: 64 records naming one stream pass the default file-size limit"
+        "{REQUIREMENT}: a text past the file-size limit"
+    );
+    assert_eq!(
+        matched(&long, &["--max-scan-size", "32768", "--alert-exceeds-max"]),
+        [MAX_SCAN_SIZE],
+        "{REQUIREMENT}: a text past what remains of the scan-size limit"
+    );
+}
+
+#[test]
+fn a_vba_module_stream_decompressing_past_the_module_size_limit_gives_no_source() {
+    const REQUIREMENT: &str =
+        "A VBA Module Stream Decompressing Past The Module Size Limit Gives No Source";
+    let matched = matched_by_module_patterns("ole2-vba-past-module-size");
+    let on_a_window = source_of_three_windows(b"Dim a\r\n");
+    let mut off_a_window = source_of_three_windows(b"ab");
+    off_a_window.extend(std::iter::repeat_n(b' ', 100));
+    let one_byte_more = (3 * WINDOW + 101).to_string();
+    let decompressed_off_a_window = (3 * WINDOW + 100).to_string();
+    let one_byte_less = (3 * WINDOW + 99).to_string();
+    let one_window_and_one = (WINDOW + 1).to_string();
+
+    assert_eq!(
+        matched(&project_in_codepage(WINDOWS_1252, &off_a_window, 1), &[]),
+        [GOODBYE, HELLO],
+        "{REQUIREMENT}: within the default limit"
+    );
+    let off = project_in_codepage(US_ASCII, &off_a_window, 1);
+    assert_eq!(
+        matched(&off, &["--max-vba-module-size", &one_byte_more]),
+        [GOODBYE, HELLO],
+        "{REQUIREMENT}: a US-ASCII source whose conversion fits the limit"
+    );
+    assert_eq!(
+        matched(&off, &["--max-vba-module-size", &decompressed_off_a_window]),
+        [UNDECODABLE],
+        "{REQUIREMENT}: a US-ASCII source exactly at the limit, whose conversion needs one byte more"
+    );
+    assert_eq!(
+        matched(&off, &["--max-vba-module-size", &one_byte_less]),
+        Vec::<String>::new(),
+        "{REQUIREMENT}: a source one byte past the limit, not ending on a window"
+    );
+
+    let on = project_in_codepage(WINDOWS_1252, &on_a_window, 1);
+    assert_eq!(
+        matched(&on, &[]),
+        [GOODBYE, HELLO],
+        "{REQUIREMENT}: a source ending on a window, within the default limit"
+    );
+    assert_eq!(
+        matched(
+            &project_in_codepage(US_ASCII, &on_a_window, 1),
+            &["--max-vba-module-size", &one_window_and_one]
+        ),
+        [HELLO],
+        "{REQUIREMENT}: a US-ASCII source ending on a window keeps the windows within the limit"
+    );
+    assert_eq!(
+        matched(&on, &["--max-vba-module-size", &one_window_and_one]),
+        [UNDECODABLE],
+        "{REQUIREMENT}: a Windows-1252 window whose conversion needs twice its size plus one"
     );
 }

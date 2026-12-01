@@ -354,6 +354,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 most_files: self.settings.limits.most_files,
                 deepest_level: self.settings.limits.deepest_level,
                 most_decoded_script_bytes: self.settings.limits.most_decoded_script_bytes,
+                largest_vba_module: self.settings.limits.largest_vba_module,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
                 facts_wanted: self.settings.facts == Facts::Gathered,
                 current_kind: self.current().kind.unwrap_or(ObjectKind::Untyped),

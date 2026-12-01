@@ -15,9 +15,7 @@ use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
 use crate::ole2::header::{Header, header_of};
 use crate::ole2::project_text::{ProjectSegment, project_text};
-use crate::ole2::project_text_reading::{
-    CheckedText, LocatedSegment, ProjectTextReading, checked_text,
-};
+use crate::ole2::project_text_reading::{LocatedSegment, ProjectTextReading, checked_text};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
@@ -363,27 +361,30 @@ impl<'o> FolderPass<'o> {
                 },
             })
             .collect();
-        let most_decompressed = context.room_to_decode().unwrap_or(u64::MAX);
-        let segments = match checked_text(&self.sectors, located, most_decompressed)? {
-            CheckedText::Within(segments) => segments,
-            CheckedText::Past { needed } => {
-                let _refused = context.admit(needed);
-                return Ok(None);
-            }
-        };
+        let checked = checked_text(&self.sectors, located, context.largest_vba_module(), room)?;
         let sectors = Rc::clone(&self.sectors);
+        let segments = checked.segments;
         let reading: PullFactory<'o> = Box::new(move || {
             Box::new(ProjectTextReading::new(
                 Rc::clone(&sectors),
                 Rc::clone(&segments),
             ))
         });
-        Ok(Some(match pull_all(reading().as_mut(), room)? {
-            PulledWhole::Held(text) => PartBytes::Produced(text),
-            PulledWhole::Measured(length) => {
-                PartBytes::Regenerable(Box::new(Regenerated::new(reading, length)))
-            }
-        }))
+        let room_for_the_text = room.saturating_sub(checked.held_bytes);
+        if checked.length > room_for_the_text {
+            return Ok(Some(PartBytes::Regenerable(Box::new(Regenerated::new(
+                reading,
+                checked.length,
+            )))));
+        }
+        Ok(Some(
+            match pull_all(reading().as_mut(), room_for_the_text)? {
+                PulledWhole::Held(text) => PartBytes::Produced(text),
+                PulledWhole::Measured(length) => {
+                    PartBytes::Regenerable(Box::new(Regenerated::new(reading, length)))
+                }
+            },
+        ))
     }
 }
 

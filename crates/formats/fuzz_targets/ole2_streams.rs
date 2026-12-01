@@ -129,6 +129,11 @@ fuzz_target!(|input: &[u8]| {
         most_files: Some(u64::from(files % 64) + 1),
         deepest_level: u32::from(flags >> 3) % 8,
         most_decoded_script_bytes: Limits::default().most_decoded_script_bytes,
+        largest_vba_module: if flags & 1 == 1 {
+            Some(u64::from(file_steps).saturating_mul(4096).saturating_add(1))
+        } else {
+            Limits::default().largest_vba_module
+        },
     };
     let settings = ScanSettings {
         matching: if flags & 2 == 2 {

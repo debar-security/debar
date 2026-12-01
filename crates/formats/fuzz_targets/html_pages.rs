@@ -121,6 +121,7 @@ fuzz_target!(|input: &[u8]| {
         largest_scan: Some(1024 * (u64::from(scan_kilobytes) + 1)),
         deepest_level: u32::from(flags >> 4) % 4,
         most_decoded_script_bytes: Some(u64::from((flags >> 1) & 0x07) * 256),
+        largest_vba_module: Limits::default().largest_vba_module,
         ..Limits::default()
     };
     let settings = ScanSettings {

@@ -91,7 +91,7 @@ enum Request {
         matching: Matching,
         heuristic_precedence: bool,
         largest_object_for_regular_expressions: Option<u64>,
-        scan_limits: ScanLimits,
+        scan_limits: Box<ScanLimits>,
         unwanted: Unwanted,
         input: PathBuf,
         report: PathBuf,
@@ -129,7 +129,7 @@ fn main() -> ExitCode {
                 matching,
                 heuristic_precedence,
                 largest_object_for_regular_expressions,
-                scan_limits,
+                *scan_limits,
             ),
         )
         .map_err(|error| error.to_string()),
@@ -166,7 +166,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
                 matching,
                 heuristic_precedence,
                 largest_object_for_regular_expressions,
-                scan_limits,
+                scan_limits: Box::new(scan_limits),
                 unwanted: unwanted_from(rest)?,
                 input: PathBuf::from(input),
                 report: PathBuf::from(report),
@@ -253,6 +253,7 @@ fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString]
                     "--max-scan-size" => limits.largest_scan = limit,
                     "--max-file-size" => limits.largest_file = limit,
                     "--max-decoded-script-size" => limits.most_decoded_script_bytes = limit,
+                    "--max-vba-module-size" => limits.largest_vba_module = limit,
                     "--max-recursion" => {
                         let levels = match u32::try_from(number).ok()? {
                             0 => DEFAULT_RECURSION_LEVELS,

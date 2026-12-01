@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::rc::Rc;
 
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::ole2::codepages::{Codepage, ConversionCheck, Converter};
 use crate::ole2::compressed_container::{Decompressed, Decompression, StreamedContainer};
@@ -23,6 +23,7 @@ pub enum LocatedSegment {
 
 pub enum TextSegment {
     Text(Vec<u8>),
+    Held(Rc<[u8]>),
     Source(ConvertedModule),
 }
 
@@ -31,67 +32,53 @@ pub struct ConvertedModule {
     chain: StreamChain,
     offset: u32,
     converter: Converter,
+    kept: u64,
 }
 
-pub enum CheckedText {
-    Within(Rc<[TextSegment]>),
-    Past { needed: u64 },
+pub struct CheckedText {
+    pub segments: Rc<[TextSegment]>,
+    pub length: u64,
+    pub held_bytes: u64,
 }
 
 pub fn checked_text(
     sectors: &Rc<Sectors<'_>>,
     located: Vec<LocatedSegment>,
-    most_decompressed: u64,
+    largest_module: Option<u64>,
+    room_to_hold: u64,
 ) -> Result<CheckedText, InputError> {
-    let mut tally = Tally {
-        most: most_decompressed,
-        decompressed: 0,
+    let mut modules = Modules {
+        indices: BTreeMap::new(),
+        texts: Vec::new(),
+        held: BinaryHeap::new(),
+        held_bytes: 0,
+        most_held: room_to_hold.checked_div(2).unwrap_or(0),
+        largest_module: largest_module.unwrap_or(u64::MAX),
     };
-    let mut modules: BTreeMap<ModuleKey, Rc<CheckedModule>> = BTreeMap::new();
-    let mut segments = Vec::new();
+    let mut written = Vec::new();
     for segment in located {
-        let (chains, offset, codepage) = match segment {
-            LocatedSegment::Text(text) => {
-                segments.push(TextSegment::Text(text));
-                continue;
-            }
+        match segment {
+            LocatedSegment::Text(text) => written.push(Written::Text(text)),
             LocatedSegment::Source {
                 chains,
                 offset,
                 codepage,
-            } => (chains, offset, codepage),
-        };
-        let key = ModuleKey {
-            chains,
-            offset,
-            codepage: codepage.0,
-        };
-        let module = if let Some(module) = modules.get(&key) {
-            tally.decompress(module.decompressed);
-            Rc::clone(module)
-        } else {
-            let Some(module) = first_check(sectors, &key.chains, offset, codepage, &mut tally)?
-            else {
-                return Ok(tally.past());
-            };
-            let module = Rc::new(module);
-            modules.insert(key, Rc::clone(&module));
-            module
-        };
-        if tally.is_past() {
-            return Ok(tally.past());
-        }
-        match &module.text {
-            ModuleText::Nothing => {}
-            ModuleText::Undecodable => {
-                segments.push(TextSegment::Text(UNDECODABLE_SOURCE.to_vec()));
-            }
-            ModuleText::Converts(converted) => {
-                segments.push(TextSegment::Source(converted.clone()));
+            } => {
+                let key = ModuleKey {
+                    chains,
+                    offset,
+                    codepage: codepage.0,
+                };
+                written.push(Written::Module(modules.index_of(sectors, key, codepage)?));
             }
         }
     }
-    Ok(CheckedText::Within(segments.into()))
+    Ok(modules.text(written))
+}
+
+enum Written {
+    Text(Vec<u8>),
+    Module(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -101,82 +88,183 @@ struct ModuleKey {
     codepage: u16,
 }
 
-struct CheckedModule {
-    text: ModuleText,
-    decompressed: u64,
-}
-
 enum ModuleText {
     Nothing,
     Undecodable,
-    Converts(ConvertedModule),
+    Converts {
+        module: ConvertedModule,
+        length: u64,
+        held: Option<Rc<[u8]>>,
+    },
 }
 
-struct Tally {
-    most: u64,
-    decompressed: u64,
+struct Modules {
+    indices: BTreeMap<ModuleKey, usize>,
+    texts: Vec<ModuleText>,
+    held: BinaryHeap<(u64, usize)>,
+    held_bytes: u64,
+    most_held: u64,
+    largest_module: u64,
 }
 
-impl Tally {
-    const fn decompress(&mut self, bytes: u64) {
-        self.decompressed = self.decompressed.saturating_add(bytes);
+impl Modules {
+    fn index_of(
+        &mut self,
+        sectors: &Rc<Sectors<'_>>,
+        key: ModuleKey,
+        codepage: Codepage,
+    ) -> Result<usize, InputError> {
+        if let Some(index) = self.indices.get(&key) {
+            return Ok(*index);
+        }
+        let (text, normalised) = self.first_text(sectors, &key, codepage)?;
+        let index = self.texts.len();
+        self.texts.push(text);
+        self.indices.insert(key, index);
+        if let Some(normalised) = normalised {
+            self.offer_to_hold(index, normalised);
+        }
+        Ok(index)
     }
 
-    const fn room_to_decompress(&self) -> u64 {
-        self.most.saturating_sub(self.decompressed)
+    fn first_text(
+        &self,
+        sectors: &Rc<Sectors<'_>>,
+        key: &ModuleKey,
+        codepage: Codepage,
+    ) -> Result<(ModuleText, Option<Vec<u8>>), InputError> {
+        for chain in &key.chains {
+            let stream = ChainedStream::measured(Rc::clone(sectors), *chain)?;
+            let mut container = StreamedContainer::new(stream, Reading::First);
+            let check = checked(&mut container, key.offset, codepage, self.largest_module)?;
+            let converter = match check.verdict {
+                Verdict::NotDecompressed => continue,
+                Verdict::Undecodable => return Ok((ModuleText::Undecodable, None)),
+                Verdict::Converts(converter) => converter,
+            };
+            let module = ConvertedModule {
+                chain: *chain,
+                offset: key.offset,
+                converter,
+                kept: check.kept,
+            };
+            let normalised = self.normalised(sectors, &module)?;
+            return Ok((
+                ModuleText::Converts {
+                    module,
+                    length: normalised.length,
+                    held: None,
+                },
+                normalised.bytes,
+            ));
+        }
+        Ok((ModuleText::Nothing, None))
     }
 
-    const fn is_past(&self) -> bool {
-        self.decompressed > self.most
+    fn normalised(
+        &self,
+        sectors: &Rc<Sectors<'_>>,
+        module: &ConvertedModule,
+    ) -> Result<Normalised, InputError> {
+        let mut normalised = Normalised {
+            length: 0,
+            bytes: Some(Vec::new()),
+        };
+        let Some(mut reading) = ModuleReading::new(sectors, module)? else {
+            return Ok(normalised);
+        };
+        let mut piece = Vec::new();
+        while reading.pull(&mut piece)? {
+            normalised.length = normalised.length.saturating_add(piece.length());
+            normalised.bytes = normalised
+                .bytes
+                .take()
+                .filter(|_| normalised.length <= self.most_held)
+                .map(|mut bytes| {
+                    bytes.append(&mut piece);
+                    bytes
+                });
+            piece.clear();
+        }
+        Ok(normalised)
     }
 
-    fn past(&self) -> CheckedText {
-        CheckedText::Past {
-            needed: self.decompressed.max(self.most.saturating_add(1)),
+    fn offer_to_hold(&mut self, index: usize, normalised: Vec<u8>) {
+        let length = normalised.length();
+        while self.held_bytes.saturating_add(length) > self.most_held {
+            match self.held.peek() {
+                Some(&(largest, _)) if largest > length => {}
+                _ => break,
+            }
+            let Some((released, released_index)) = self.held.pop() else {
+                break;
+            };
+            if let Some(ModuleText::Converts { held, .. }) = self.texts.get_mut(released_index) {
+                *held = None;
+            }
+            self.held_bytes = self.held_bytes.saturating_sub(released);
+        }
+        if self.held_bytes.saturating_add(length) > self.most_held {
+            return;
+        }
+        if let Some(ModuleText::Converts { held, .. }) = self.texts.get_mut(index) {
+            *held = Some(normalised.into());
+            self.held.push((length, index));
+            self.held_bytes = self.held_bytes.saturating_add(length);
+        }
+    }
+
+    fn text(self, written: Vec<Written>) -> CheckedText {
+        let mut length = 0u64;
+        let mut segments = Vec::new();
+        for written in written {
+            let segment = match written {
+                Written::Text(text) => Some(TextSegment::Text(text)),
+                Written::Module(index) => match self.texts.get(index) {
+                    None | Some(ModuleText::Nothing) => None,
+                    Some(ModuleText::Undecodable) => {
+                        Some(TextSegment::Text(UNDECODABLE_SOURCE.to_vec()))
+                    }
+                    Some(ModuleText::Converts {
+                        held: Some(held), ..
+                    }) => Some(TextSegment::Held(Rc::clone(held))),
+                    Some(ModuleText::Converts {
+                        module,
+                        length: module_length,
+                        held: None,
+                    }) => {
+                        length = length.saturating_add(*module_length);
+                        Some(TextSegment::Source(module.clone()))
+                    }
+                },
+            };
+            match &segment {
+                Some(TextSegment::Text(text)) => length = length.saturating_add(text.length()),
+                Some(TextSegment::Held(held)) => length = length.saturating_add(held.length()),
+                Some(TextSegment::Source(_)) | None => {}
+            }
+            segments.extend(segment);
+        }
+        CheckedText {
+            segments: segments.into(),
+            length,
+            held_bytes: self.held_bytes,
         }
     }
 }
 
-fn first_check(
-    sectors: &Rc<Sectors<'_>>,
-    chains: &[StreamChain],
-    offset: u32,
-    codepage: Codepage,
-    tally: &mut Tally,
-) -> Result<Option<CheckedModule>, InputError> {
-    let mut decompressed = 0u64;
-    for chain in chains {
-        let stream = ChainedStream::measured(Rc::clone(sectors), *chain)?;
-        let mut container = StreamedContainer::new(stream, Reading::First);
-        let check = checked(&mut container, offset, codepage, tally.room_to_decompress())?;
-        tally.decompress(check.decompressed);
-        decompressed = decompressed.saturating_add(check.decompressed);
-        let text = match check.verdict {
-            Verdict::PastTheMost => return Ok(None),
-            Verdict::NotDecompressed => continue,
-            Verdict::Undecodable => ModuleText::Undecodable,
-            Verdict::Converts(converter) => ModuleText::Converts(ConvertedModule {
-                chain: *chain,
-                offset,
-                converter,
-            }),
-        };
-        return Ok(Some(CheckedModule { text, decompressed }));
-    }
-    Ok(Some(CheckedModule {
-        text: ModuleText::Nothing,
-        decompressed,
-    }))
+struct Normalised {
+    length: u64,
+    bytes: Option<Vec<u8>>,
 }
 
 struct Check {
     verdict: Verdict,
-    decompressed: u64,
+    kept: u64,
 }
 
 enum Verdict {
     NotDecompressed,
-    PastTheMost,
     Undecodable,
     Converts(Converter),
 }
@@ -185,42 +273,59 @@ fn checked(
     container: &mut StreamedContainer<ChainedStream<'_>>,
     offset: u32,
     codepage: Codepage,
-    most_decompressed: u64,
+    largest_module: u64,
 ) -> Result<Check, InputError> {
-    let Some(mut decompression) = Decompression::from(u64::from(offset), most_decompressed) else {
-        return Ok(Check {
-            verdict: Verdict::NotDecompressed,
-            decompressed: 0,
-        });
+    const NOT_DECOMPRESSED: Check = Check {
+        verdict: Verdict::NotDecompressed,
+        kept: 0,
+    };
+    let Some(mut decompression) = Decompression::from(u64::from(offset), u64::MAX) else {
+        return Ok(NOT_DECOMPRESSED);
     };
     let mut check = ConversionCheck::new(codepage);
-    let mut produced = false;
-    let ended = loop {
+    let mut kept = 0u64;
+    let mut past_the_largest = false;
+    loop {
         match decompression.next(container)? {
-            Decompressed::Chunk(chunk) => {
-                produced |= !chunk.is_empty();
-                check.take(chunk);
+            Decompressed::Chunk(window) => {
+                if past_the_largest {
+                    continue;
+                }
+                let after = kept.saturating_add(window.length());
+                if after > largest_module {
+                    past_the_largest = true;
+                    decompression.keep_positions_only();
+                    continue;
+                }
+                check.take(window);
+                kept = after;
             }
             Decompressed::End(tail) => {
-                produced |= !tail.is_empty();
-                check.take(tail);
-                break None;
+                let after = kept.saturating_add(tail.length());
+                if past_the_largest || after > largest_module {
+                    if !tail.is_empty() {
+                        return Ok(NOT_DECOMPRESSED);
+                    }
+                } else {
+                    check.take(tail);
+                    kept = after;
+                }
+                break;
             }
-            Decompressed::Damaged => break Some(Verdict::NotDecompressed),
-            Decompressed::PastTheMost => break Some(Verdict::PastTheMost),
+            Decompressed::Damaged | Decompressed::PastTheMost => return Ok(NOT_DECOMPRESSED),
         }
-    };
-    let verdict = match ended {
-        Some(verdict) => verdict,
-        None if !produced => Verdict::NotDecompressed,
-        None => check
+    }
+    if kept == 0 {
+        return Ok(NOT_DECOMPRESSED);
+    }
+    let verdict = if check.allocates_within(largest_module) {
+        check
             .finish()
-            .map_or(Verdict::Undecodable, Verdict::Converts),
+            .map_or(Verdict::Undecodable, Verdict::Converts)
+    } else {
+        Verdict::Undecodable
     };
-    Ok(Check {
-        verdict,
-        decompressed: decompression.produced(),
-    })
+    Ok(Check { verdict, kept })
 }
 
 pub struct ProjectTextReading<'o> {
@@ -259,6 +364,10 @@ impl Pull for ProjectTextReading<'_> {
                     into.extend_from_slice(text);
                     return Ok(true);
                 }
+                TextSegment::Held(held) => {
+                    into.extend_from_slice(held);
+                    return Ok(true);
+                }
                 TextSegment::Source(module) => {
                     self.module = ModuleReading::new(&self.sectors, module)?;
                 }
@@ -273,6 +382,8 @@ struct ModuleReading<'o> {
     converter: Converter,
     normaliser: SourceNormaliser,
     converted: Vec<u8>,
+    kept: u64,
+    read: u64,
     ended: bool,
 }
 
@@ -291,6 +402,8 @@ impl<'o> ModuleReading<'o> {
             converter: module.converter.clone(),
             normaliser: SourceNormaliser::new(),
             converted: Vec::new(),
+            kept: module.kept,
+            read: 0,
             ended: false,
         }))
     }
@@ -300,14 +413,19 @@ impl<'o> ModuleReading<'o> {
             return Ok(false);
         }
         self.converted.clear();
-        match self.decompression.next(&mut self.container)? {
-            Decompressed::Chunk(chunk) => self.converter.convert(chunk, &mut self.converted),
+        let left = usize::try_from(self.kept.saturating_sub(self.read)).unwrap_or(usize::MAX);
+        let piece = match self.decompression.next(&mut self.container)? {
+            Decompressed::Chunk(window) => window,
             Decompressed::End(tail) => {
-                self.converter.convert(tail, &mut self.converted);
                 self.ended = true;
+                tail
             }
             Decompressed::Damaged | Decompressed::PastTheMost => return Ok(false),
-        }
+        };
+        let piece = piece.get(..left).unwrap_or(piece);
+        self.read = self.read.saturating_add(piece.length());
+        self.converter.convert(piece, &mut self.converted);
+        self.ended |= self.read >= self.kept;
         self.normaliser.take(&self.converted, into);
         if self.ended {
             self.normaliser.finish(into);
