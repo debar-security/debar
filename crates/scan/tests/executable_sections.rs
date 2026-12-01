@@ -146,6 +146,14 @@ fn section(name: &'static str, bytes: &[u8]) -> Listed {
 }
 
 fn image(listed: &[Listed], section_hashes_on: bool) -> Vec<u8> {
+    if section_hashes_on {
+        image_with(listed, &[EngineFeature::ExecutableSectionHashes])
+    } else {
+        image_with(listed, &[])
+    }
+}
+
+fn image_with(listed: &[Listed], features: &[EngineFeature]) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -155,8 +163,10 @@ fn image(listed: &[Listed], section_hashes_on: bool) -> Vec<u8> {
         most_found_at_offsets: 10,
     });
     builder.add_type_magic(MagicTable::Files, 0, b"MZ", ObjectKind::WindowsExecutable);
+    builder.add_type_magic(MagicTable::Files, 257, b"ustar", ObjectKind::PosixTar);
     for (kind, groups, executable) in [
         (ObjectKind::BinaryData, vec![GENERIC], false),
+        (ObjectKind::PosixTar, vec![GENERIC], false),
         (
             ObjectKind::WindowsExecutable,
             vec![GENERIC, EXECUTABLES],
@@ -180,9 +190,7 @@ fn image(listed: &[Listed], section_hashes_on: bool) -> Vec<u8> {
             },
         );
     }
-    if section_hashes_on {
-        builder.set_engine_features(&[EngineFeature::ExecutableSectionHashes]);
-    }
+    builder.set_engine_features(features);
     for entry in listed {
         builder
             .add_hash_signature(&HashSignature {
@@ -735,6 +743,68 @@ impl ObjectObserver for Cacheability {
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
         self.0.push(object.cacheable);
     }
+}
+
+#[derive(Default)]
+struct Finished(Vec<(u32, bool)>);
+
+impl ObjectObserver for Finished {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        self.0.push((object.depth, object.cacheable));
+    }
+}
+
+fn tar_holding(member: &[u8]) -> Vec<u8> {
+    let mut header = [0u8; 512];
+    header[..8].copy_from_slice(b"prog.exe");
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[124..136].copy_from_slice(format!("{:011o}\0", member.len()).as_bytes());
+    header[136..148].copy_from_slice(b"00000000000\0");
+    header[156] = b'0';
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    header[148..156].fill(b' ');
+    let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+    header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+    let mut tar = header.to_vec();
+    tar.extend_from_slice(member);
+    tar.resize(tar.len().div_ceil(512) * 512 + 1024, 0);
+    tar
+}
+
+#[test]
+fn a_tar_member_whose_sections_cannot_be_read_again_and_its_tar_are_each_reported_once_not_cacheable()
+ {
+    let program = Pe::new().bytes();
+    let tar = tar_holding(&program);
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        ..ScanSettings::default()
+    };
+    let scanned = |listed: &[Listed]| {
+        let compiled = image_with(
+            listed,
+            &[
+                EngineFeature::ExecutableSectionHashes,
+                EngineFeature::ArchiveTar,
+            ],
+        );
+        let image = Image::open(&compiled).unwrap();
+        let mut told = Finished::default();
+        let report = scan(&image, &UnreadableAgain(&tar), &settings, &mut told);
+        (report.completion, told.0)
+    };
+
+    let (completion, told) = scanned(&[]);
+    assert!(matches!(completion, Completion::Complete), "{completion:?}");
+    assert_eq!(told, [(1, true), (0, true)]);
+
+    let (completion, told) = scanned(&[section("Test.Section", &program[0x400..0x800])]);
+    assert!(
+        matches!(completion, Completion::Incomplete(_)),
+        "{completion:?}"
+    );
+    assert_eq!(told, [(1, false), (0, false)]);
 }
 
 #[test]

@@ -182,7 +182,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
-        Ok(self.popped_after(flow?))
+        self.popped_after(flow)
     }
 
     fn scan_view(
@@ -209,7 +209,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             Err(failure) => Err(failure),
         };
         let flow = self.stopped_if_the_work_was_spent(flow);
-        Ok(self.popped_after(flow?))
+        self.popped_after(flow)
     }
 
     fn refused_at_the_push(&mut self, length: u64) -> Result<Option<Child>, ScanFailure> {
@@ -226,13 +226,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         }))
     }
 
-    fn popped_after(&mut self, flow: Flow) -> Child {
+    fn popped_after(&mut self, flow: Result<Flow, ScanFailure>) -> Result<Child, ScanFailure> {
         let trusted = self.layers.pop().is_some_and(|popped| popped.trusted);
-        match flow {
+        Ok(match flow? {
             Flow::Abort => Child::Aborted,
             Flow::Continue if trusted => Child::Trusted,
             Flow::Continue => Child::Scanned,
-        }
+        })
     }
 
     fn object_steps(&mut self, given_kind: Option<ObjectKind>) -> Result<Flow, ScanFailure> {
