@@ -315,7 +315,7 @@ pub fn settings_table() -> [Setting; 18] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD),
             },
-            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it they are produced again when read. It never changes a result.",
+            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it they are produced again when read, which costs time, not detections. One known exception: a VBA project whose `dir` stream does not fit is left out, naming `held-bytes` among the limits reached.",
             bound: Bound::Resource {
                 bounds: "the memory one scan holds for produced content",
                 sizing: "peak memory per scan grows by up to this amount; a lower value costs processor time to produce content again",

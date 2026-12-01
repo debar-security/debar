@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use debar_formats::{
@@ -16,8 +21,10 @@ use debar_platform::filesystem::write_file_atomically;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_scan::{
     Completion, FormatModules, ObjectBytes, ScanFailure, ScanReport, ScanSettings, Unobserved,
-    scan, scan_with_modules,
+    Verdict, scan, scan_with_modules,
 };
+use flate2::write::{DeflateEncoder, GzEncoder};
+use flate2::{Compression, Crc};
 
 const RAW: SignatureGroup = SignatureGroup(0);
 const NORMALISED: SignatureGroup = SignatureGroup(1);
@@ -29,6 +36,10 @@ const IN_OWN_BYTES: &str = "Test.OwnBytes";
 const IN_NORMALISED_TEXT: &str = "Test.NormalisedText";
 const OUTPUTS_MAGIC: &[u8] = b"TOYC";
 const OUTPUTS_BEYOND_ONE_PER_BYTE: u64 = 5;
+const GZIP_MAGIC: &[u8] = &[0x1f, 0x8b, 0x08];
+const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
+const IN_A_MEMBER: &str = "Test.InAMember";
+const MEMBER_LINES: u32 = 20_000;
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -367,4 +378,152 @@ fn limits_reads_per_scanned_byte_bounds_the_bytes_one_scan_reads_from_the_file()
         "{REQUIREMENT}: {:?}",
         report.completion
     );
+}
+
+fn compressed_image() -> Vec<u8> {
+    let mut builder = builder_typing(GZIP_MAGIC, ObjectKind::Gzip);
+    builder.add_type_magic(MagicTable::Files, 0, ZIP_MAGIC, ObjectKind::Zip);
+    for kind in [
+        ObjectKind::Gzip,
+        ObjectKind::Zip,
+        ObjectKind::Text,
+        ObjectKind::BinaryData,
+    ] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: format!("{kind:?}"),
+                groups: vec![RAW],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: false,
+            },
+        );
+    }
+    add_body(&mut builder, RAW, IN_A_MEMBER, b"MEMBER-END-MARK");
+    builder.finish().unwrap()
+}
+
+fn member_contents() -> Vec<u8> {
+    let mut contents = Vec::new();
+    for line in 0..MEMBER_LINES {
+        contents.extend_from_slice(format!("line {line} of a member\n").as_bytes());
+    }
+    contents.extend_from_slice(b"MEMBER-END-MARK\n");
+    contents
+}
+
+fn gzip_file(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn zip_file_with_a_deflated_member(name: &str, contents: &[u8]) -> Vec<u8> {
+    const DEFLATED: u16 = 8;
+    const VERSION: u16 = 20;
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(contents).unwrap();
+    let deflated = encoder.finish().unwrap();
+    let mut crc = Crc::new();
+    crc.update(contents);
+    let compressed_size = u32::try_from(deflated.len()).unwrap();
+    let size = u32::try_from(contents.len()).unwrap();
+    let name_length = u16::try_from(name.len()).unwrap();
+    let common = |into: &mut Vec<u8>| {
+        into.extend_from_slice(&VERSION.to_le_bytes());
+        into.extend_from_slice(&0u16.to_le_bytes());
+        into.extend_from_slice(&DEFLATED.to_le_bytes());
+        into.extend_from_slice(&0u32.to_le_bytes());
+        into.extend_from_slice(&crc.sum().to_le_bytes());
+        into.extend_from_slice(&compressed_size.to_le_bytes());
+        into.extend_from_slice(&size.to_le_bytes());
+        into.extend_from_slice(&name_length.to_le_bytes());
+        into.extend_from_slice(&0u16.to_le_bytes());
+    };
+    let mut file = b"PK\x03\x04".to_vec();
+    common(&mut file);
+    file.extend_from_slice(name.as_bytes());
+    file.extend_from_slice(&deflated);
+    let central_directory_at = u32::try_from(file.len()).unwrap();
+    file.extend_from_slice(b"PK\x01\x02");
+    file.extend_from_slice(&VERSION.to_le_bytes());
+    common(&mut file);
+    file.extend_from_slice(&[0; 12]);
+    file.extend_from_slice(name.as_bytes());
+    let central_directory_size = u32::try_from(file.len()).unwrap() - central_directory_at;
+    file.extend_from_slice(b"PK\x05\x06");
+    file.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0]);
+    file.extend_from_slice(&central_directory_size.to_le_bytes());
+    file.extend_from_slice(&central_directory_at.to_le_bytes());
+    file.extend_from_slice(&0u16.to_le_bytes());
+    file
+}
+
+struct ScannedFromTheFile {
+    verdict: Verdict,
+    detections: Vec<String>,
+    bytes_read: u64,
+}
+
+fn scanned_from_the_file(
+    image: &Image<'_>,
+    test: &str,
+    contents: &[u8],
+    produced_bytes: Option<&str>,
+) -> ScannedFromTheFile {
+    let path = file_holding(test, contents);
+    let given: Vec<(&str, String)> = produced_bytes
+        .map(|value| ("memory.produced-bytes", value.to_owned()))
+        .into_iter()
+        .collect();
+    let settings = settings(&given);
+    let file = ScannedFile::open(&path, settings.read_allowance()).unwrap();
+    let report = scan(image, &file, &settings, &mut Unobserved);
+    let verdict = report.verdict;
+    ScannedFromTheFile {
+        verdict,
+        detections: complete(report),
+        bytes_read: file.bytes_read(),
+    }
+}
+
+#[test]
+fn memory_produced_bytes_leaves_detections_unchanged_in_content_produced_again() {
+    const REQUIREMENT: &str =
+        "memory.produced-bytes Leaves Detections Unchanged In Content Produced Again";
+    let image = compressed_image();
+    let image = Image::open(&image).unwrap();
+    let contents = member_contents();
+    for (test, file) in [
+        ("produced-bytes-gzip", gzip_file(&contents)),
+        (
+            "produced-bytes-zip",
+            zip_file_with_a_deflated_member("member.txt", &contents),
+        ),
+    ] {
+        let held = scanned_from_the_file(&image, test, &file, None);
+        let produced_again = scanned_from_the_file(&image, test, &file, Some("0B"));
+        assert_eq!(held.detections, [IN_A_MEMBER], "{REQUIREMENT}: {test}");
+        assert_eq!(
+            produced_again.detections, held.detections,
+            "{REQUIREMENT}: {test}"
+        );
+        assert_eq!(
+            produced_again.verdict, held.verdict,
+            "{REQUIREMENT}: {test}"
+        );
+        assert!(
+            produced_again.bytes_read > held.bytes_read,
+            "{REQUIREMENT}: {test} read {} bytes of the file at 0B and {} at the default",
+            produced_again.bytes_read,
+            held.bytes_read
+        );
+    }
 }
