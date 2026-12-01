@@ -490,13 +490,13 @@ fn inflated_stream<'o>(
     pending: &mut VecDeque<ModuleOutput<'o>>,
 ) -> Result<(), InputError> {
     let (cut, cutting_limit) = match (context.largest_file(), context.scan_bytes_left()) {
-        (Some(largest), Some(left)) if left < largest => (Some(left), Limit::LargestScan),
+        (Some(largest), Some(left)) if left <= largest => (Some(left), Limit::LargestScan),
         (Some(largest), _) => (Some(largest), Limit::LargestFile),
         (None, left) => (left, Limit::LargestScan),
     };
     let (inflation, extent) = inflate(&compressed, cut, context.room_to_produce())?;
     if extent == Extent::Cut {
-        context.reached_silently(cutting_limit);
+        context.reached(cutting_limit);
     }
     let bytes = match inflation {
         Inflation::Failed => return Ok(()),

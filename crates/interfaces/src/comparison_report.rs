@@ -269,6 +269,11 @@ const fn limit_name(limit: Limit) -> &'static str {
         Limit::LargestVbaModule => "vba-module-size",
         Limit::MostDecodedScriptBytes => "decoded-script-size",
         Limit::MostProducedBytesHeld => "held-bytes",
+        Limit::EmailLineFolds => "email-line-folds",
+        Limit::EmailHeaderBytes => "email-header-bytes",
+        Limit::EmailHeaders => "email-headers",
+        Limit::EmailMimeArguments => "email-mime-arguments",
+        Limit::EmailMimeParts => "email-mime-parts",
     }
 }
 

@@ -853,7 +853,12 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::DeepestLevel
             | Limit::LargestVbaModule
             | Limit::MostDecodedScriptBytes
-            | Limit::MostProducedBytesHeld => flow,
+            | Limit::MostProducedBytesHeld
+            | Limit::EmailLineFolds
+            | Limit::EmailHeaderBytes
+            | Limit::EmailHeaders
+            | Limit::EmailMimeArguments
+            | Limit::EmailMimeParts => flow,
         })
     }
 
@@ -1021,8 +1026,13 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestFile => Some(EngineAlert::FileSizeLimitExceeded),
         Limit::MostFiles => Some(EngineAlert::FileCountLimitExceeded),
         Limit::DeepestLevel => Some(EngineAlert::RecursionLimitExceeded),
-        Limit::LargestVbaModule | Limit::MostDecodedScriptBytes | Limit::MostProducedBytesHeld => {
-            None
-        }
+        Limit::LargestVbaModule
+        | Limit::MostDecodedScriptBytes
+        | Limit::MostProducedBytesHeld
+        | Limit::EmailLineFolds
+        | Limit::EmailHeaderBytes
+        | Limit::EmailHeaders
+        | Limit::EmailMimeArguments
+        | Limit::EmailMimeParts => None,
     }
 }

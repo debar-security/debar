@@ -1,3 +1,4 @@
+use crate::limits::Limit;
 use crate::mail::header_text::{
     field, first_token_and_rest, parameter_value, starts_with_ignoring_case,
     with_encoded_words_decoded, without_comments_or_as_is, without_trailing_unprintables,
@@ -107,6 +108,7 @@ pub struct PartHeaders {
     pub encodings: Vec<TransferEncoding>,
     disposition: Option<Vec<u8>>,
     parameters: Vec<Option<Vec<u8>>>,
+    pub limits_reached: Vec<Limit>,
 }
 
 impl PartHeaders {
@@ -119,6 +121,12 @@ impl PartHeaders {
 
     pub fn disposition(&self) -> &[u8] {
         self.disposition.as_deref().unwrap_or_default()
+    }
+
+    pub fn reached(&mut self, limit: Limit) {
+        if !self.limits_reached.contains(&limit) {
+            self.limits_reached.push(limit);
+        }
     }
 
     pub fn read_header_line(&mut self, line: &[u8]) -> HeaderLine {
@@ -179,6 +187,7 @@ impl PartHeaders {
         while let Some(parameter) = field(parameters_from, index, b";") {
             read = read.saturating_add(1);
             if read > MOST_PARAMETERS_READ {
+                self.reached(Limit::EmailMimeArguments);
                 break;
             }
             self.add_parameters(parameter);

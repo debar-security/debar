@@ -8,6 +8,11 @@ pub enum Limit {
     LargestVbaModule,
     MostDecodedScriptBytes,
     MostProducedBytesHeld,
+    EmailLineFolds,
+    EmailHeaderBytes,
+    EmailHeaders,
+    EmailMimeArguments,
+    EmailMimeParts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

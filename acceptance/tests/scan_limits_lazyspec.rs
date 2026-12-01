@@ -645,6 +645,7 @@ const EVERY_KIND_FILE_TYPES: &str = "\
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF
 0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
+0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
 ";
 const DECODED_PAST_THE_FILE_SIZE: usize = 300_000;
 const FILE_SIZE_UNDER_THE_DECODED: &str = "200000";
@@ -653,6 +654,13 @@ const DECLARED_BEYOND_EVERY_LIMIT: u32 = 0x7fff_ffff;
 const COMPRESSED_STREAM_HEADER: &[u8] = b"\x00\x00\x00\x00";
 const BEYOND_THE_HELD_PRODUCED_BYTES: usize = 17 * 1024 * 1024;
 const BEYOND_THE_HELD_OBJECT_STREAMS: usize = 9 * 1024 * 1024;
+const SCAN_SIZE_UNDER_THE_DECODED: &str = "250000";
+const INCOMPRESSIBLE_DIR_STREAM: usize = 6 * 1024 * 1024;
+const MOST_BLANK_LED_LINES_IN_A_ROW: usize = 256 * 1024;
+const MOST_HEADER_BYTES: usize = 256 * 1024;
+const MOST_CONTENT_HEADERS: usize = 1024;
+const MOST_CONTENT_TYPE_ARGUMENTS: usize = 255;
+const MOST_MIME_PARTS_KEPT: usize = 1024;
 
 fn every_kind_databases(test: &str) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
@@ -683,33 +691,189 @@ fn ole2_stream_declaring_beyond_every_limit() -> Vec<u8> {
     document
 }
 
-fn pdf_with_a_raw_object_stream_of(length: usize) -> Vec<u8> {
+fn object_stream_holding_a_script(length: usize) -> Vec<u8> {
     let mut held = b"7 0 << /S /JavaScript /JS (var x = 1;) >>".to_vec();
     held.resize(length, b' ');
+    held
+}
+
+fn pdf_with_a_raw_object_stream_of(length: usize) -> Vec<u8> {
+    pdf_with_an_object_stream("", &object_stream_holding_a_script(length))
+}
+
+fn pdf_with_a_flate_object_stream_decoding_to(length: usize) -> Vec<u8> {
+    pdf_with_an_object_stream(
+        " /Filter /FlateDecode",
+        &zlib_stream(&object_stream_holding_a_script(length)),
+    )
+}
+
+fn pdf_with_an_object_stream(filter: &str, data: &[u8]) -> Vec<u8> {
     let mut document = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n2 0 obj\n".to_vec();
     document.extend_from_slice(
         format!(
-            "<< /Type/ObjStm /N 1 /First 4 /Length {}>>\nstream\n",
-            held.len()
+            "<< /Type/ObjStm /N 1 /First 4{filter} /Length {}>>\nstream\n",
+            data.len()
         )
         .as_bytes(),
     );
-    document.extend_from_slice(&held);
+    document.extend_from_slice(data);
     document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
     document
+}
+
+fn incompressible(length: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+fn project_whose_dir_stream_outgrows_the_room_two_held_archives_leave() -> Vec<u8> {
+    let document = ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream("dir", &incompressible(INCOMPRESSIBLE_DIR_STREAM)),
+        ],
+    )]);
+    let inner = zip_archive(&[Member::deflated("document.doc", &document)]);
+    zip_archive(&[Member::deflated("inner.zip", &inner)])
+}
+
+const MAIL_HEAD: &str = "From: a@example.com\nTo: b@example.com\nSubject: s\n";
+const MAIL_BODY: &str = "\na plain body\n";
+const PLAIN_TEXT: &str = "Content-Type: text/plain";
+const FOLDED_HEADER_LINE: usize = 900;
+
+fn mail_ending_in_blank_led_lines() -> Vec<u8> {
+    format!(
+        "{MAIL_HEAD}{PLAIN_TEXT}\nX-Fold: v\n{}{MAIL_BODY}",
+        " a\n".repeat(MOST_BLANK_LED_LINES_IN_A_ROW)
+    )
+    .into_bytes()
+}
+
+fn mail_with_a_content_type_over_the_header_bytes() -> Vec<u8> {
+    let folded = format!("\t{}\n", "a".repeat(FOLDED_HEADER_LINE - 1));
+    let lines = MOST_HEADER_BYTES / FOLDED_HEADER_LINE + 1;
+    format!(
+        "{MAIL_HEAD}{PLAIN_TEXT}\n{}{MAIL_BODY}",
+        folded.repeat(lines)
+    )
+    .into_bytes()
+}
+
+fn mail_with_too_many_content_headers() -> Vec<u8> {
+    format!(
+        "{MAIL_HEAD}{}{MAIL_BODY}",
+        format!("{PLAIN_TEXT}\n").repeat(MOST_CONTENT_HEADERS + 1)
+    )
+    .into_bytes()
+}
+
+fn mail_with_too_many_content_type_arguments() -> Vec<u8> {
+    format!(
+        "{MAIL_HEAD}{PLAIN_TEXT}{}\n{MAIL_BODY}",
+        ";x".repeat(MOST_CONTENT_TYPE_ARGUMENTS + 1)
+    )
+    .into_bytes()
+}
+
+fn mail_keeping_too_many_mime_parts() -> Vec<u8> {
+    format!(
+        "{MAIL_HEAD}MIME-Version: 1.0\nContent-Type: multipart/parallel; boundary=\"BB\"\n\npre\n{}--BB--\n",
+        format!("--BB\n{PLAIN_TEXT}\n\na part\n").repeat(MOST_MIME_PARTS_KEPT)
+    )
+    .into_bytes()
+}
+
+type Scanned<'s> = dyn Fn(&[u8], &[&str]) -> (Vec<String>, Value) + 's;
+
+fn scanned_with_every_match(
+    directory: &Path,
+    image: &Path,
+    contents: &[u8],
+    options: &[&str],
+) -> (Vec<String>, Value) {
+    let mut all = vec!["--every-match"];
+    all.extend_from_slice(options);
+    let objects = objects_with(directory, image, &all, contents);
+    let every: Vec<String> = objects.iter().flat_map(detections).collect();
+    (every, objects[0]["limits"].clone())
+}
+
+fn the_compressed_ole2_stream_cut_alerts_when_asked(requirement: &str, scanned: &Scanned<'_>) {
+    let past_the_file_size = vec![b'A'; DECODED_PAST_THE_FILE_SIZE];
+    let compressed_stream = [COMPRESSED_STREAM_HEADER, &zlib_stream(&past_the_file_size)].concat();
+    let compressed_document = ole2_document(&[Node::stream("Compressed", &compressed_stream)]);
+    for (options, name, alert) in [
+        (
+            ["--max-file-size", FILE_SIZE_UNDER_THE_DECODED],
+            "file-size",
+            "Heuristics.Limits.Exceeded.MaxFileSize",
+        ),
+        (
+            ["--max-scan-size", SCAN_SIZE_UNDER_THE_DECODED],
+            "scan-size",
+            "Heuristics.Limits.Exceeded.MaxScanSize",
+        ),
+    ] {
+        let mut alerting = vec!["--alert-exceeds-max"];
+        alerting.extend_from_slice(&options);
+        assert_eq!(
+            scanned(&compressed_document, &alerting),
+            (vec![alert.to_owned()], serde_json::json!([name])),
+            "{requirement}: a compressed OLE2 stream cut by {name}, alerted when asked"
+        );
+        assert_eq!(
+            scanned(&compressed_document, &options),
+            (Vec::new(), serde_json::json!([name])),
+            "{requirement}: a compressed OLE2 stream cut by {name}, not alerted unasked"
+        );
+    }
+}
+
+fn the_mail_limits_are_named_without_an_alert(requirement: &str, scanned: &Scanned<'_>) {
+    for (mail, name) in [
+        (mail_ending_in_blank_led_lines(), "email-line-folds"),
+        (
+            mail_with_a_content_type_over_the_header_bytes(),
+            "email-header-bytes",
+        ),
+        (mail_with_too_many_content_headers(), "email-headers"),
+        (
+            mail_with_too_many_content_type_arguments(),
+            "email-mime-arguments",
+        ),
+        (mail_keeping_too_many_mime_parts(), "email-mime-parts"),
+    ] {
+        assert_eq!(
+            scanned(&mail, &[]),
+            (Vec::new(), serde_json::json!([name])),
+            "{requirement}: a mail message read up to its {name} limit"
+        );
+    }
 }
 
 #[test]
 fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
     const REQUIREMENT: &str = "Content A Limit Cuts Or Skips Is Named Among The Limits Reached";
     let (directory, compiled) = every_kind_databases("limits-named-when-content-is-cut");
+    let scanned = |contents: &[u8], options: &[&str]| {
+        scanned_with_every_match(&directory, &compiled.image, contents, options)
+    };
     let limits_reached = |contents: &[u8], options: &[&str]| {
-        let mut all = vec!["--every-match", "--alert-exceeds-max"];
-        all.extend_from_slice(options);
-        let objects = objects_with(&directory, &compiled.image, &all, contents);
-        let every: Vec<String> = objects.iter().flat_map(detections).collect();
+        let mut alerting = vec!["--alert-exceeds-max"];
+        alerting.extend_from_slice(options);
+        let (every, limits) = scanned(contents, &alerting);
         assert_eq!(every, Vec::<String>::new(), "{REQUIREMENT}: no limit alert");
-        objects[0]["limits"].clone()
+        limits
     };
     let past_the_file_size = vec![b'A'; DECODED_PAST_THE_FILE_SIZE];
 
@@ -720,15 +884,6 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
         ),
         serde_json::json!(["file-size"]),
         "{REQUIREMENT}: a ZIP member decoded past the file-size limit"
-    );
-    let compressed_stream = [COMPRESSED_STREAM_HEADER, &zlib_stream(&past_the_file_size)].concat();
-    assert_eq!(
-        limits_reached(
-            &ole2_document(&[Node::stream("Compressed", &compressed_stream)]),
-            &["--max-file-size", FILE_SIZE_UNDER_THE_DECODED],
-        ),
-        serde_json::json!(["file-size"]),
-        "{REQUIREMENT}: an OLE2 stream decoded past the file-size limit"
     );
     assert_eq!(
         limits_reached(&ole2_stream_declaring_beyond_every_limit(), &[]),
@@ -763,7 +918,15 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
     assert_eq!(
         limits_reached(&project_beyond_the_held_bytes, &[]),
         serde_json::json!(["held-bytes"]),
-        "{REQUIREMENT}: a VBA project too large to hold"
+        "{REQUIREMENT}: a VBA project whose dir stream decompresses past the held bytes"
+    );
+    assert_eq!(
+        limits_reached(
+            &project_whose_dir_stream_outgrows_the_room_two_held_archives_leave(),
+            &[]
+        ),
+        serde_json::json!(["held-bytes"]),
+        "{REQUIREMENT}: a VBA project whose dir stream itself does not fit the held bytes"
     );
     assert_eq!(
         limits_reached(
@@ -772,5 +935,16 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
         ),
         serde_json::json!(["held-bytes"]),
         "{REQUIREMENT}: a PDF object stream too large to hold"
+    );
+
+    the_compressed_ole2_stream_cut_alerts_when_asked(REQUIREMENT, &scanned);
+    the_mail_limits_are_named_without_an_alert(REQUIREMENT, &scanned);
+    assert_eq!(
+        limits_reached(
+            &pdf_with_a_flate_object_stream_decoding_to(BEYOND_THE_HELD_PRODUCED_BYTES),
+            &[]
+        ),
+        serde_json::json!(["held-bytes"]),
+        "{REQUIREMENT}: a PDF object stream decoding past the held bytes"
     );
 }
