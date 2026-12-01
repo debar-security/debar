@@ -19,6 +19,8 @@ Each kind of thing has one home. Look there, and put new material there.
 | Where requirements live | `lazyspec.md` |
 | Work set aside for later | `DEFERRED.md` |
 | Work to do, who holds it, and its state | GitHub issues on the "Debar" board, https://github.com/orgs/debar-security/projects/1 |
+| What an automated review checks, in priority order | `.gemini/styleguide.md`; the checks that block a merge are `.coderabbit/pre-merge-checks/` |
+| How to report a vulnerability | `SECURITY.md` |
 | How a task runs, step by step | `.claude/skills/<name>/SKILL.md`; the catalogue is `.claude/README.md` |
 | Everything about a reference scanner | `study/<format>/`, never committed |
 
@@ -63,7 +65,7 @@ Use these words in code, specifications and documents, and no second word for th
 Every task runs through the repository's skills; each `SKILL.md` carries its own steps and stop conditions, and any agent reads it by path (Claude also runs it as `/<name>`). `.claude/skills/work/SKILL.md` routes a task to its lane: `explore` (read-only), `fix` (a defect), `build` (net-new behaviour inside an agreed design), or a person's decision. `autofix` runs a lane unattended on the next Open issue.
 
 - **Work starts by claiming its issue.** No change starts until its GitHub issue is claimed: find it (the work in hand, open issues, open pull requests) or create one, then `./in-toolchain cargo xtask claim <issue>...` (with `GH_TOKEN` exported). One branch holds an issue at a time; exit 3 means someone else holds it: stop, report the holder, never take over their branch. Steps: `.claude/skills/claim/SKILL.md` (Claude: `/claim`).
-- **Handing work in follows `.claude/skills/pr/SKILL.md`** (Claude: `/pr`), for a pull request or a push to `main`: it closes the issues the branch holds.
+- **Handing work in follows `.claude/skills/pr/SKILL.md`** (Claude: `/pr`), always as a pull request: `main` takes no direct pushes, and a pull request merges only when its required checks pass. It closes the issues the branch holds.
 - One piece at a time, in the order in `architecture-overview/ROADMAP.md`.
 - A piece starts with its design agreed with a person and recorded in `architecture-overview/DECISIONS.md`.
 - Requirements are written through `/lazyspec`, each married to its test. Before finishing any task, run `/lazyspec-validate`.
@@ -127,5 +129,7 @@ What each check enforces:
 - **fuzz-targets**: `cargo check` of the fuzz workspace (`fuzz/`), its own workspace that the other checks do not build, so a change that stops a fuzz target compiling fails here and not only in CI's fuzz job. `cargo xtask fuzz` builds every target before running any, so a target that does not compile ends its log with the compiler's error.
 
 CI (`.github/workflows/checks.yml`) fetches the pinned databases, runs `./in-toolchain cargo xtask check` on amd64 and arm64, checks that both compiled the same image, and runs `cargo xtask miri` and `cargo xtask fuzz 30` for every push and pull request, so a change that passes locally passes there. No workflow here runs the reference scanner: the sibling comparison harness pulls `main`, compares it on its own schedule, and opens an issue in its own repository for a regression, which `.github/workflows/comparison-issues.yml` mirrors here (DECISIONS, 2026-11-30).
+
+**Review and scanning.** `main` takes changes only through a pull request whose required checks pass, with no bypass. Every pull request is also reviewed by two free services for open source, CodeRabbit (`.coderabbit.yaml`, `.coderabbit/`), whose failed pre-merge checks block the merge, and Gemini Code Assist (`.gemini/`), which comments; both review against `.gemini/styleguide.md`. `.github/workflows/code-scanning.yml` runs CodeQL on every pull request and daily, and checks the dependencies against the day's advisories; `.github/workflows/scorecard.yml` publishes the OpenSSF Scorecard. A vulnerability any of them finds is handled privately, as `SECURITY.md` says, never in a public issue (DECISIONS, 2026-12-01).
 
 **The image.** `toolchain.Dockerfile` defines it; `toolchain-image` holds the published image's digest, which `./in-toolchain` runs. To change the image, edit the Dockerfile (or `rust-toolchain-nightly`, the one nightly used for Miri, fuzzing and sanitizers), try it locally with `docker build -f toolchain.Dockerfile -t debar-toolchain:local .` and `DEBAR_TOOLCHAIN_IMAGE=debar-toolchain:local ./in-toolchain cargo xtask check`, then push: the `toolchain-image` workflow builds both architectures, publishes them to `ghcr.io/debar-security/debar-toolchain`, and prints the line to commit to `toolchain-image`. Keep the Rust version in the Dockerfile's base image and in `rust-toolchain.toml` the same.

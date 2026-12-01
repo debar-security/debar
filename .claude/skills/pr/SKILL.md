@@ -1,14 +1,14 @@
 ---
 name: pr
-description: "Debar: hand in the branch's claimed work, as a pull request or a push to main, closing its issues and moving them to In Review when ready. TRIGGER on every pull-request action (opening one, changing its title or body, marking it ready, merging it) and on landing claimed work on main, however the request is worded, or on /pr."
-argument-hint: '[draft | ready | land | <pull request number to update>]'
+description: "Debar: hand in the branch's claimed work as a pull request, closing its issues and moving them to In Review when ready. TRIGGER on every pull-request action (opening one, changing its title or body, marking it ready, merging it) and on landing claimed work on main, however the request is worded, or on /pr."
+argument-hint: '[draft | ready | merge | <pull request number to update>]'
 ---
 
 # Pull request
 
 A pull request delivers the issues its branch holds, and tells its reviewers what changed, how it was proven, and what they must decide, no more. Every pull-request action runs through this skill, each step in order, however the request is worded. Work from the branch's own worktree; never open, edit or push to a pull request on someone else's branch without their say-so.
 
-Work handed to an agent by whoever directs it may instead land on `main` directly (AGENTS.md, "Handing work to an agent"): steps 1 to 3 hold all the same, and step 5 says how.
+Work reaches `main` only through a pull request whose required checks pass: `main` refuses direct pushes, force-pushes and deletion, for everyone (DECISIONS, 2026-12-01).
 
 ## 1. Check the claim
 
@@ -63,7 +63,7 @@ Never in the body: the history of how the work went, a file-by-file list the dif
 
 Debar has no screens. Evidence is text: the command and its output, a measurement table, a harness count. Paste text as text, never as an image.
 
-## 5. Open it, or land it
+## 5. Open it
 
 ```bash
 git push -u origin HEAD
@@ -85,7 +85,7 @@ When it is ready for review, from the branch:
 
 It marks the branch's pull request ready, records its size on the board, and re-claims every issue the branch holds, which moves them to **In Review**; exit 3 means another branch took one of them (`claim` skill, step 4). An issue the branch claims later, while the pull request is ready, goes straight to In Review. `gh pr ready <n> --undo` and a re-claim move them back to In Progress. Merging closes the issues and the board moves them to **Done**.
 
-**Landing on `main` without a pull request**, when whoever directs the work asked for it: the commit message carries the `Closes #<n>` lines, and its body says what step 3 says. Rebase on `origin/main`, run the full check, push to `main`, then delete the claiming branch on GitHub (`git push origin --delete <branch>`). The push closes the issues and the board moves them to Done. Then stop: whoever directs the work watches CI.
+**Merging**, when whoever directs the work asks for it: once every required check has passed and no blocking review finding is open, `gh pr merge <n> --merge --delete-branch`. A failed automated review check is resolved in the code, or overridden only by a requested reviewer who is not the author; never by editing the check or the ruleset in the same pull request. The merge closes the issues and the board moves them to Done.
 
 ## 6. Update it
 

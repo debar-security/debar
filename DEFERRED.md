@@ -25,3 +25,7 @@ The first release is Linux only. Techniques tied to Linux stay inside the platfo
 ## YARA rules and further signature formats
 
 The next initiative after the first release: YARA rules beside the first format's signatures, in the same scan, each format's reference detections a floor, then further formats. The engine changes it needs (several formats in one image and scan, scan rules per format, a result model with format, source and matches, YARA's condition language and parsed facts) are audited on issue #62, and each is designed and recorded in DECISIONS before it is built.
+
+## Code owners and required approval
+
+While one person contributes, a pull request needs passing checks but no approval, since GitHub never lets an author approve their own. When outside contributors arrive, a `CODEOWNERS` file names who must approve changes to the protective files `.gemini/styleguide.md` lists, and the rulesets on `main` require one approval from a code owner, dismissed when new commits arrive (DECISIONS, 2026-12-01).

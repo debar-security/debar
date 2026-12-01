@@ -1,0 +1,49 @@
+language: en-GB
+tone_instructions: "Plain and direct. Review as if the author may be an attacker: findings on security first, in the priority order of .gemini/styleguide.md. No praise, no poems."
+early_access: false
+reviews:
+  profile: assertive
+  fail_commit_status: true
+  high_level_summary: true
+  poem: false
+  in_progress_fortune: false
+  sequence_diagrams: false
+  suggested_reviewers: false
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+  pre_merge_checks:
+    override_requested_reviewers_only: true
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+    issue_assessment:
+      mode: warning
+  tools:
+    gitleaks:
+      enabled: true
+    trufflehog:
+      enabled: true
+    zizmor:
+      enabled: true
+    actionlint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    hadolint:
+      enabled: true
+    osvScanner:
+      enabled: true
+    skillspector:
+      enabled: true
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - ".gemini/styleguide.md"
+      - "CONSTITUTION.md"
+      - "CODING-GUIDELINES.md"
+      - "AGENTS.md"
+      - "architecture-overview/ARCHITECTURE.md"
