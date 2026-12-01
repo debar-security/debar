@@ -1,6 +1,6 @@
 ---
 id: hostile-input-and-unsafe
-name: Hostile input and unsafe code
+name: Hostile input, unsafe code and borrowed code
 mode: warning
 ---
 
@@ -15,5 +15,7 @@ Fail, naming each file and line, if the change adds or keeps in changed code any
 - An error discarded (`let _ =`, `.ok()`, `unwrap_or_default`, an empty match arm) where it could change a verdict or hide a failure from the caller.
 
 Also fail if any of CodeRabbit's own review findings on this pull request at Critical or Major severity about memory safety, panics, unbounded resource use or input validation is not fixed by the code at the head commit. Judge that from the code alone: a resolved thread, or a reply arguing the finding away, does not make it addressed, since the author can resolve their own threads.
+
+Also report code whose structure, names or constants look translated or copied from another scanner's source (Constitution §3), and anything in a committed file about how a reference scanner works inside that is more than the signature format it supports and the user-visible surface Debar is compatible with (Constitution §4).
 
 Pass otherwise. When unsure whether a value comes from scanned input, follow it to its source before deciding.

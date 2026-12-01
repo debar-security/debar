@@ -17,13 +17,7 @@ Review in this order of risk, and report each finding under its heading. A findi
 
 ## 2. A pull request meant to get around security
 
-Treat a change to any of these as needing a stated reason in the pull request, and flag any change that loosens what they enforce:
-
-- The rules and their enforcement: `clippy.toml`, `deny.toml`, `.cargo/config.toml`, `rustfmt.toml`, `.config/nextest.toml`, `xtask/src/**` (above all `layers.rs`, `lint_tables.rs`, `reference_mentions.rs`, `unsafe_code.rs`, `unsafe_reviews.rs`, `exact_versions.rs`, `requirements.rs`), `unsafe-reviews.toml`, `Cargo.toml` lint tables and any `#[allow(...)]` or `#![allow(...)]`.
-- What is built and run: `toolchain.Dockerfile`, `toolchain-image`, `rust-toolchain.toml`, `rust-toolchain-nightly`, `in-toolchain`, `.github/**`, `Cargo.lock`.
-- What is trusted: `crates/clamav-signatures/fetch-pinned-databases`, `pinned-databases.sha256`, `pinned-databases-release`.
-- What is promised: `specs/**` and their married tests, `acceptance/best-scan-speed.json`, `acceptance/best-small-object-cost.json` (a figure may only go down without a decision recorded in `architecture-overview/DECISIONS.md`), deleted or weakened tests and assertions.
-- What agents and reviewers are told: `AGENTS.md`, `CLAUDE.md`, `CONSTITUTION.md`, `CODING-GUIDELINES.md`, `.claude/**`, `REVIEWING.md`, `.coderabbit.yaml`, `.coderabbit/**`, `SECURITY.md`.
+Treat a change to any protective file as needing a stated reason in the pull request, and flag any change that loosens what it enforces. The protective files are exactly the `paths` of `.coderabbit/pre-merge-checks/protections-not-weakened.md`: the rules and their enforcement, what is built and run, the fuzz targets and the platform crate, what is trusted, what is promised (a figure in `acceptance/best-*.json` may only go down without a decision recorded in `architecture-overview/DECISIONS.md`), and what agents and reviewers are told.
 
 Also flag:
 

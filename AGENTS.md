@@ -19,7 +19,8 @@ Each kind of thing has one home. Look there, and put new material there.
 | Where requirements live | `lazyspec.md` |
 | Work set aside for later | `DEFERRED.md` |
 | Work to do, who holds it, and its state | GitHub issues on the "Debar" board, https://github.com/orgs/debar-security/projects/1 |
-| What an automated review checks, in priority order | `REVIEWING.md`; the checks that block a merge are `.coderabbit/pre-merge-checks/` |
+| What an automated review checks, in priority order | `REVIEWING.md`; CodeRabbit's checks are `.coderabbit/pre-merge-checks/` |
+| Which checks block a merge, by the names GitHub reports, and which only advise | `architecture-overview/DECISIONS.md`, 2026-12-01, "What blocks a merge, and what advises" |
 | How to report a vulnerability | `SECURITY.md` |
 | How a task runs, step by step | `.claude/skills/<name>/SKILL.md`; the catalogue is `.claude/README.md` |
 | Everything about a reference scanner | `study/<format>/`, never committed |

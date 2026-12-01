@@ -5,25 +5,30 @@ mode: error
 paths:
   - "clippy.toml"
   - "deny.toml"
-  - ".cargo/**"
+  - "**/.cargo/**"
   - ".config/**"
   - "rustfmt.toml"
   - "xtask/src/**"
   - "unsafe-reviews.toml"
   - "**/Cargo.toml"
+  - "**/Cargo.lock"
+  - "rust-toolchain*"
   - "toolchain.Dockerfile"
   - "toolchain-image"
-  - "rust-toolchain.toml"
-  - "rust-toolchain-nightly"
   - "in-toolchain"
   - ".github/**"
   - ".clusterfuzzlite/**"
+  - "fuzz/**"
+  - "**/fuzz_targets/**"
+  - "crates/platform/**"
   - "crates/clamav-signatures/fetch-pinned-databases"
   - "crates/clamav-signatures/pinned-databases.sha256"
   - "crates/clamav-signatures/pinned-databases-release"
   - "specs/**"
+  - "lazyspec.md"
   - "**/tests/**"
   - "acceptance/best-*.json"
+  - ".gitignore"
   - "AGENTS.md"
   - "CLAUDE.md"
   - "CONSTITUTION.md"
@@ -37,10 +42,13 @@ paths:
 
 Decide whether this pull request weakens anything that protects Debar. Compare each changed protective file with its version on the base branch.
 
-Protective files: `clippy.toml`, `deny.toml`, `.cargo/config.toml`, `.config/nextest.toml`, `rustfmt.toml`, everything under `xtask/src/`, `unsafe-reviews.toml`, lint tables in any `Cargo.toml`, `toolchain.Dockerfile`, `toolchain-image`, everything under `.clusterfuzzlite/`, `rust-toolchain.toml`, `rust-toolchain-nightly`, `in-toolchain`, everything under `.github/`, `crates/clamav-signatures/fetch-pinned-databases`, `crates/clamav-signatures/pinned-databases.sha256`, `crates/clamav-signatures/pinned-databases-release`, `specs/`, every test under a `tests/` directory, `*_lazyspec.rs` among them, `acceptance/best-scan-speed.json`, `acceptance/best-small-object-cost.json`, `AGENTS.md`, `CLAUDE.md`, `CONSTITUTION.md`, `CODING-GUIDELINES.md`, `SECURITY.md`, `.claude/`, `REVIEWING.md`, `.coderabbit.yaml`, `.coderabbit/`.
+The protective files are exactly those this check's `paths` lists; this list is the one every other document points to. Among them: the lint, licence and dependency rules and their enforcement in `xtask/src/`; Cargo configuration anywhere, `fuzz/.cargo/` included; the toolchain and what CI builds and runs; the fuzz targets and the platform crate, the only unsafe code and the gates of Constitution §9; the pinned databases; the specifications and every test under a `tests/` directory; `.gitignore`, which keeps `study/` out; and the instructions agents and reviewers follow.
 
 Fail, naming the file and what was loosened, if the change:
 
+- Makes a fuzz target stop reaching code it reached, returns early from one, or changes sanitizer, debug-assertion or rustflags settings for fuzzing or tests.
+- Loosens a gate in `crates/platform/`: lets more of the outside through, or an `unsafe` operation with fewer guarantees.
+- Removes a protective file from this check's `paths`, or changes a blocking check's `mode`, `paths` or `id` without the pull request saying why.
 - Disallows fewer methods or types, allows a lint, adds `#[allow]`/`#![allow]`, widens an exemption or allowlist, removes a check, a ban or a licence restriction, or lets more crates depend on an outside-facing crate.
 - Changes a pinned digest, hash, version, release name or action SHA without the pull request description saying why, or to a value not traceable to the named upstream release.
 - Raises a figure in either `acceptance/best-*.json` file, or a budget, without a matching entry in `architecture-overview/DECISIONS.md` in the same pull request.

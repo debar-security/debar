@@ -7,7 +7,7 @@ paths:
   - "**/Cargo.lock"
   - "deny.toml"
   - "unsafe-reviews.toml"
-  - ".cargo/**"
+  - "**/.cargo/**"
   - "**/build.rs"
 ---
 
@@ -19,5 +19,7 @@ Fail, naming each item, if the change:
 - Adds a dependency with its own `unsafe` code without an entry for it in `unsafe-reviews.toml`.
 - Changes `Cargo.lock` in a way the `Cargo.toml` changes in the same pull request do not explain.
 - Adds or changes a `build.rs` or procedural macro that reads files, the environment or the network, or runs a process.
+
+- Adds or changes a Cargo `[source]` replacement, `[patch]` or `[replace]` table, or a registry, anywhere, `fuzz/` included.
 
 Pass otherwise.
