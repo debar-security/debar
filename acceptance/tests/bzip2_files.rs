@@ -10,10 +10,11 @@ use acceptance::largest_file::EXPRESSIONS_TO_THE_END;
 use acceptance::scan_speed::BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM;
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::{
-    comparison_report_objects, compile, lowercase_hex, peak_heap_bytes_to_scan, scratch_directory,
-    workspace_root, write_file,
+    comparison_report_objects, compile, lowercase_hex, peak_heap_bytes_to_scan, release_binaries,
+    scratch_directory, write_file,
 };
 use sha2::{Digest as _, Sha256};
+use std::process::Command;
 
 const FILE_TYPES: &str = "0:0:425a68:BZip:CL_TYPE_ANY:CL_TYPE_BZ\n";
 const BODIES: &str = "Test.Unused:0:*:4e45564552464f554e44\n";
@@ -23,8 +24,14 @@ const ARCHIVE_FILE_TYPES: &str = "\
 ";
 const MIB: usize = 1 << 20;
 const SCAN_MEMORY_BUDGET_BYTES: u64 = 32 * 1024 * 1024;
-const SCAN_SOURCE: &str = "crates/scan/src/scan.rs";
-const HELD_ROOM_DECLARATION: &str = "pub const MOST_PRODUCED_BYTES_HELD: u64 = ";
+const HELD_ROOM_SETTING: &str = "memory.produced-bytes = ";
+const SIZE_UNITS: [(&str, usize); 5] = [
+    ("TiB", 1 << 40),
+    ("GiB", 1 << 30),
+    ("MiB", 1 << 20),
+    ("KiB", 1 << 10),
+    ("B", 1),
+];
 
 fn contents_of_several_blocks() -> Vec<u8> {
     let mut contents = Vec::new();
@@ -66,16 +73,28 @@ fn a_written_bzip2_file_decodes_to_the_contents_it_was_written_from() {
 }
 
 fn most_produced_bytes_held() -> usize {
-    let source = std::fs::read_to_string(workspace_root().join(SCAN_SOURCE)).unwrap();
-    let declared = source
-        .split_once(HELD_ROOM_DECLARATION)
-        .and_then(|(_, rest)| rest.split_once(';'))
+    let listed = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("settings")
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    let listing = String::from_utf8(listed.stdout).unwrap();
+    let held_room = listing
+        .lines()
+        .find_map(|line| line.strip_prefix(HELD_ROOM_SETTING))
+        .and_then(|rest| rest.split('"').nth(1))
+        .unwrap();
+    let (unit, size_of_unit) = SIZE_UNITS
+        .into_iter()
+        .find(|(unit, _)| held_room.ends_with(unit))
+        .unwrap();
+    held_room
+        .strip_suffix(unit)
         .unwrap()
-        .0;
-    declared
-        .split('*')
-        .map(|factor| factor.trim().replace('_', "").parse::<usize>().unwrap())
-        .product()
+        .parse::<usize>()
+        .unwrap()
+        * size_of_unit
 }
 
 #[test]

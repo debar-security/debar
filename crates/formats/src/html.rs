@@ -27,9 +27,6 @@ use crate::module::{
 };
 use crate::object::Object;
 
-pub const LARGEST_PAGE_NORMALISED: u64 = 40 * 1024 * 1024;
-pub const LARGEST_PAGE_WITHOUT_TAGS: u64 = 8 * 1024 * 1024;
-
 pub struct HtmlPages;
 
 pub static HTML_PAGES: HtmlPages = HtmlPages;
@@ -48,13 +45,17 @@ impl FormatModule for HtmlPages {
     fn open<'o>(
         &self,
         object: Object<'o>,
-        _context: &mut ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        if object.length() > LARGEST_PAGE_NORMALISED {
+        if exceeds(object.length(), context.largest_page_normalised()) {
             return Ok(Box::new(PageViews::Finished));
         }
         Ok(Box::new(PageViews::Pending(object)))
     }
+}
+
+fn exceeds(length: u64, largest: Option<u64>) -> bool {
+    largest.is_some_and(|largest| length > largest)
 }
 
 enum PageViews<'o> {
@@ -122,7 +123,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     scripts,
                 } = *later;
                 *self = PageViews::ScriptsAsAPageNext(page.clone(), scripts);
-                if page.length() > LARGEST_PAGE_WITHOUT_TAGS {
+                if exceeds(page.length(), context.largest_page_without_tags()) {
                     return self.next(context);
                 }
                 Ok(Some(view_part(

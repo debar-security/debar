@@ -1,0 +1,367 @@
+use debar_scan::{
+    DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
+    DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN,
+    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN,
+    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
+};
+
+use crate::setting_values::{Amount, Kind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Limits,
+    Memory,
+    Matching,
+}
+
+impl Scope {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Limits => "limits",
+            Self::Memory => "memory",
+            Self::Matching => "matching",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingId {
+    FileSize,
+    ScanSize,
+    Files,
+    Depth,
+    ScanTime,
+    DecodedScriptSize,
+    VbaModuleSize,
+    RegularExpressionObjectSize,
+    NormalisedPageSize,
+    PageWithoutTagsSize,
+    NormalisedTextSize,
+    ModuleOutputs,
+    ReadsPerScannedByte,
+    ProducedBytes,
+    EveryMatch,
+    PotentiallyUnwanted,
+    HeuristicPrecedence,
+    RawOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    Resource {
+        bounds: &'static str,
+        sizing: &'static str,
+    },
+    NotABound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerRequest {
+    Allowed,
+    NotAllowed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applies {
+    Live,
+    AtRestart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Setting {
+    pub id: SettingId,
+    pub scope: Scope,
+    pub setting: &'static str,
+    pub kind: Kind,
+    pub does: &'static str,
+    pub bound: Bound,
+    pub per_request: PerRequest,
+    pub applies: Applies,
+}
+
+impl Setting {
+    #[must_use]
+    pub fn name(&self) -> String {
+        format!("{}.{}", self.scope.name(), self.setting)
+    }
+
+    #[must_use]
+    pub fn environment_variable(&self) -> String {
+        format!(
+            "{ENVIRONMENT_PREFIX}{}{SCOPE_SEPARATOR}{}",
+            environment_word(self.scope.name()),
+            environment_word(self.setting)
+        )
+    }
+}
+
+pub const ENVIRONMENT_PREFIX: &str = "DEBAR_";
+pub const SCOPE_SEPARATOR: &str = "__";
+
+fn environment_word(word: &str) -> String {
+    word.to_ascii_uppercase().replace('-', "_")
+}
+
+const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
+
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn settings_table() -> [Setting; 18] {
+    [
+        Setting {
+            id: SettingId::FileSize,
+            scope: Scope::Limits,
+            setting: "file-size",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_FILE),
+            },
+            does: "The largest file scanned, and the largest object extracted from one; a larger one is not scanned.",
+            bound: Bound::Resource {
+                bounds: "the bytes of one file or one extracted object",
+                sizing: SCAN_SPEED_SIZING,
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ScanSize,
+            scope: Scope::Limits,
+            setting: "scan-size",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_SCAN),
+            },
+            does: "The most bytes one scan covers, the file and every object extracted from it together; an object that does not fit what is left is skipped.",
+            bound: Bound::Resource {
+                bounds: "the bytes one scan covers",
+                sizing: SCAN_SPEED_SIZING,
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::Files,
+            scope: Scope::Limits,
+            setting: "files",
+            kind: Kind::Count {
+                unit: "objects",
+                default: Amount::Bounded(DEFAULT_MOST_FILES),
+            },
+            does: "The most objects one scan covers, the file itself among them; objects past it are not scanned.",
+            bound: Bound::Resource {
+                bounds: "the objects one scan covers",
+                sizing: "processor time grows with the objects scanned",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::Depth,
+            scope: Scope::Limits,
+            setting: "depth",
+            kind: Kind::Depth {
+                default: DEFAULT_DEEPEST_LEVEL,
+            },
+            does: "The deepest level an extracted object is scanned at, the file itself at level 0; objects nested deeper are not scanned.",
+            bound: Bound::Resource {
+                bounds: "how deeply extracted objects nest",
+                sizing: "each level holds one more object's state on the scanning thread's stack",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ScanTime,
+            scope: Scope::Limits,
+            setting: "scan-time",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_LONGEST_SCAN.milliseconds()),
+            },
+            does: "The work one scan may do, counted as work done and converted from this time by a fixed rate, never read from a clock; a scan that spends it stops and keeps what it found.",
+            bound: Bound::Resource {
+                bounds: "the processor work of one scan",
+                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::DecodedScriptSize,
+            scope: Scope::Limits,
+            setting: "decoded-script-size",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_MOST_DECODED_SCRIPT_BYTES),
+            },
+            does: "The most bytes decoding may add to one script of a web page.",
+            bound: Bound::Resource {
+                bounds: "the bytes decoding adds to one script",
+                sizing: "a decoded script is held in memory up to `memory.produced-bytes`, and regenerated beyond it",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::VbaModuleSize,
+            scope: Scope::Limits,
+            setting: "vba-module-size",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_VBA_MODULE),
+            },
+            does: "The most bytes one VBA module stream is decompressed into for its module; past it the module has no source, unless that source ends on a 4,096-byte window, when the windows within it are kept.",
+            bound: Bound::Resource {
+                bounds: "the bytes one VBA module stream is decompressed into",
+                sizing: "a module's source is held in memory up to `memory.produced-bytes`, and decompressed again beyond it; decompressing counts against `limits.scan-time`",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::RegularExpressionObjectSize,
+            scope: Scope::Limits,
+            setting: "regular-expression-object-size",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS),
+            },
+            does: "The largest object regular-expression signatures are matched in; in a larger object they are not.",
+            bound: Bound::Resource {
+                bounds: "the bytes regular expressions are matched over",
+                sizing: SCAN_SPEED_SIZING,
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::NormalisedPageSize,
+            scope: Scope::Limits,
+            setting: "normalised-page-size",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_PAGE_NORMALISED),
+            },
+            does: "The largest web page normalised; a larger page is not matched through its page without comments, its page without tags or its scripts.",
+            bound: Bound::Resource {
+                bounds: "the bytes of a web page that are normalised",
+                sizing: "normalised views are held in memory up to `memory.produced-bytes`, and regenerated beyond it",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::PageWithoutTagsSize,
+            scope: Scope::Limits,
+            setting: "page-without-tags-size",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
+            },
+            does: "The largest web page matched through its page without tags.",
+            bound: Bound::Resource {
+                bounds: "the bytes of a web page matched without its tags",
+                sizing: SCAN_SPEED_SIZING,
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::NormalisedTextSize,
+            scope: Scope::Limits,
+            setting: "normalised-text-size",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_TEXT_NORMALISED),
+            },
+            does: "The largest plain text or script matched through its normalised text.",
+            bound: Bound::Resource {
+                bounds: "the bytes of text that are normalised",
+                sizing: SCAN_SPEED_SIZING,
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ModuleOutputs,
+            scope: Scope::Limits,
+            setting: "module-outputs",
+            kind: Kind::BoundedCount {
+                unit: "outputs",
+                default: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
+            },
+            does: "The most views, entries and facts format modules may hand one scan beyond one for each byte they read, which no other limit counts; past it the scan fails.",
+            bound: Bound::Resource {
+                bounds: "the outputs format modules hand one scan",
+                sizing: "each output is held only while it is scanned; a scan failing here means a damaged or hostile file",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ReadsPerScannedByte,
+            scope: Scope::Limits,
+            setting: "reads-per-scanned-byte",
+            kind: Kind::BoundedCount {
+                unit: "reads",
+                default: DEFAULT_READS_OF_EACH_COUNTED_BYTE,
+            },
+            does: "How many times, on average, a scan may read each byte `limits.scan-size` allows; a scan that reads more ends incomplete. With `limits.scan-size` unbounded there is no such allowance.",
+            bound: Bound::Resource {
+                bounds: "the bytes one scan reads from the file",
+                sizing: "a scan reads at most this many times `limits.scan-size` from the file",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ProducedBytes,
+            scope: Scope::Memory,
+            setting: "produced-bytes",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD),
+            },
+            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it they are produced again when read, which costs time, not detections. A decoded or decompressed object produced again from the file, such as a gzip, bzip2 or ZIP member, counts those reads against `limits.reads-per-scanned-byte`, so a lower value can end a scan early, before a later match; the scan then ends incomplete, naming the bytes it was allowed to read, never silently. Normalised views are produced again from bytes read outside that allowance. Two known exceptions leave content out and name `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit; and a PDF object stream, undecoded or decoded again, that does not fit what is left of a fixed room of 8MiB per document, whatever this setting is. Until that fixed room is a setting, `held-bytes` also names it.",
+            bound: Bound::Resource {
+                bounds: "the memory one scan holds for produced content",
+                sizing: "peak memory per scan grows by up to this amount; besides it, the PDF module keeps a copy of each object stream decoded within this room for the rest of its document, outside this room, and the fixed 8MiB per document bounds only undecoded object streams and those decoded again; a lower value costs processor time to produce content again. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::EveryMatch,
+            scope: Scope::Matching,
+            setting: "every-match",
+            kind: Kind::Switch { default: false },
+            does: "Reports every detection in a file instead of stopping at the first strong one.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::PotentiallyUnwanted,
+            scope: Scope::Matching,
+            setting: "potentially-unwanted",
+            kind: Kind::Switch { default: false },
+            does: "Also reports signatures for potentially unwanted content.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::HeuristicPrecedence,
+            scope: Scope::Matching,
+            setting: "heuristic-precedence",
+            kind: Kind::Switch { default: false },
+            does: "Reports a potentially unwanted detection as a strong one, so it ends the scan when found.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::RawOnly,
+            scope: Scope::Matching,
+            setting: "raw-only",
+            kind: Kind::Switch { default: false },
+            does: "Types each object and matches its raw bytes once against the signatures for any kind, with no format module, no object found inside it and no other pass.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+    ]
+}

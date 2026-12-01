@@ -1,6 +1,6 @@
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -98,6 +98,49 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, FilesystemError> {
         path: path.to_path_buf(),
         reason,
     })
+}
+
+#[derive(Debug)]
+pub enum BoundedReadError {
+    Unreadable(FilesystemError),
+    LargerThan { path: PathBuf, most_bytes: u64 },
+}
+
+impl fmt::Display for BoundedReadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable(error) => write!(formatter, "{error}"),
+            Self::LargerThan { path, most_bytes } => write!(
+                formatter,
+                "{} is larger than the {most_bytes} bytes it may hold",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BoundedReadError {}
+
+pub fn read_file_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>, BoundedReadError> {
+    let unreadable = |reason| {
+        BoundedReadError::Unreadable(FilesystemError {
+            operation: Operation::Read,
+            path: path.to_path_buf(),
+            reason,
+        })
+    };
+    let file = File::open(path).map_err(unreadable)?;
+    let mut contents = Vec::new();
+    file.take(most_bytes.saturating_add(1))
+        .read_to_end(&mut contents)
+        .map_err(unreadable)?;
+    if u64::try_from(contents.len()).map_or(true, |length| length > most_bytes) {
+        return Err(BoundedReadError::LargerThan {
+            path: path.to_path_buf(),
+            most_bytes,
+        });
+    }
+    Ok(contents)
 }
 
 const READABLE_AND_WRITABLE_BY_ALL_BEFORE_THE_UMASK: u32 = 0o666;
