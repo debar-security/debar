@@ -1155,6 +1155,16 @@ Instructions per MiB allowed at twice the reference, before → now (Debar's rec
 
 **Why.** A false positive loses the trust the product depends on; an addition without proof is a guess that the reference's miss was a miss. Proof under the whole file's trust and context is the only reproduction that means the same detection.
 
+### 2026-12-01 — The comparison report hands over every object it reached
+
+**Decision.** `debar comparison-report --objects DIRECTORY` also writes the content of every object in its report into DIRECTORY, one file per distinct content, named by the lowercase SHA-256 the report gives it, so the comparison harness can have the reference scan alone any object below the top level that only Debar detected on (Constitution §1: a detection beyond the reference is never a false positive, and the harness proves each). Issue #68; the harness's side is its pull request 2, which hands the command an empty directory in `HARNESS_OBJECTS` and checks each file's SHA-256.
+
+- **An option, not the environment.** The harness's Debar command passes `--objects "$HARNESS_OBJECTS"` after `--image IMAGE`; reading `HARNESS_OBJECTS` in Debar would put the harness's name for it into the product and need the environment gate. The directory must exist; Debar does not create it.
+- **Every object the report lists, the top level included.** The harness reads the top level from its input, so that copy is spare; writing exactly what the report lists keeps the promise one sentence long. An object the report leaves out (an untyped layer, attributed to its nearest typed ancestor) is not written.
+- **One read per object.** Each object is hashed and written in the same pass, into a temporary file in the directory whose name is unique to the process and to the value (`.partial-PID-COUNT`, created with `create_new`, so a collision fails instead of clobbering), then flushed to disk and renamed to its SHA-256, which a `PlainFileName` can only hold as one plain path component; the same content found twice is written twice under one name. A temporary file that is never named is removed when it is dropped. The filesystem gate gains `FileNamedWhenWritten` for this. The flush is there to report a failed write, not for durability.
+- **A write that fails fails the command** (Constitution §15), with the path, and no report is written.
+- **No requirement.** `comparison-report` is a tool for comparison runs, not native mode's interface or a compatibility surface (2026-11-27, "`debar comparison-report`"), so what it does is not a promise `lazyspec.md` puts in `specs/`. Its tests are `acceptance/tests/comparison_report_objects.rs`, which marries nothing.
+
 ### 2026-12-01 — A part of a regenerated object is held while it is scanned
 
 **Decision.** When a module hands out a window of an object that is regenerated on demand (decoded content over the 16 MiB of produced bytes a scan holds), the scan core copies that window into held memory if it fits the room left for produced bytes, and counts it against that room while the part is scanned, as any produced part is. A window over the room is still read through. The bytes a signature sees are unchanged.
