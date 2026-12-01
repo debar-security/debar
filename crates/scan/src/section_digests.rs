@@ -43,40 +43,162 @@ impl WindowsToHash {
         object: &Object<'_>,
         most_hashed: Option<u64>,
     ) -> Result<(DigestsByWindow, Hashed), ScanFailure> {
-        let mut found = BTreeMap::new();
+        let (selected, how_far) = self.within(most_hashed);
+        let found = digests_in_one_pass(object, &selected)?;
+        Ok((DigestsByWindow(found), how_far))
+    }
+
+    fn within(&self, most_hashed: Option<u64>) -> (Vec<SelectedStart>, Hashed) {
+        let mut selected = Vec::new();
         let mut hashed_left = most_hashed;
         for (&start, lengths) in &self.lengths_by_start {
-            let ends: Vec<u32> = lengths
+            let fitting: Vec<u32> = lengths
                 .keys()
                 .copied()
-                .take_while(|end| hashed_left.is_none_or(|left| u64::from(*end) <= left))
+                .take_while(|length| hashed_left.is_none_or(|left| u64::from(*length) <= left))
                 .collect();
-            let Some(&longest) = ends.last() else {
-                return Ok((DigestsByWindow(found), Hashed::UpToTheLimit));
+            let Some(&longest) = fitting.last() else {
+                return (selected, Hashed::UpToTheLimit);
             };
-            let (offset, length) = (u64::from(start), u64::from(longest));
-            let bytes = object
-                .window(offset, length)
-                .ok_or(ScanFailure::PartOutsideItsObject {
-                    offset,
-                    length,
-                    object_length: object.length(),
-                })?;
             let need = lengths
                 .range(..=longest)
                 .map(|(_, need)| need)
                 .fold(DigestNeed::default(), |all, need| all.joined_with(*need));
-            let digests = prefix_digests(&bytes, need, &ends)?;
-            for (length, digests) in ends.iter().copied().zip(digests) {
-                found.insert(SectionWindow { start, length }, digests);
-            }
-            hashed_left = hashed_left.map(|left| left.saturating_sub(length));
-            if ends.len() < lengths.len() {
-                return Ok((DigestsByWindow(found), Hashed::UpToTheLimit));
+            hashed_left = hashed_left.map(|left| left.saturating_sub(u64::from(longest)));
+            let cut_short = fitting.len() < lengths.len();
+            selected.push(SelectedStart {
+                start,
+                ascending_lengths: fitting,
+                need,
+            });
+            if cut_short {
+                return (selected, Hashed::UpToTheLimit);
             }
         }
-        Ok((DigestsByWindow(found), Hashed::Every))
+        (selected, Hashed::Every)
     }
+}
+
+struct SelectedStart {
+    start: u32,
+    ascending_lengths: Vec<u32>,
+    need: DigestNeed,
+}
+
+impl SelectedStart {
+    fn end(&self) -> u64 {
+        self.ascending_lengths
+            .last()
+            .map_or(u64::from(self.start), |longest| {
+                u64::from(self.start).saturating_add(u64::from(*longest))
+            })
+    }
+}
+
+struct OpenStart<'s> {
+    selected: &'s SelectedStart,
+    digesting: DigestsInProgress,
+    digested_to: u64,
+    lengths_left: std::slice::Iter<'s, u32>,
+    next_end: Option<u64>,
+}
+
+impl<'s> OpenStart<'s> {
+    fn new(selected: &'s SelectedStart) -> Self {
+        let mut lengths_left = selected.ascending_lengths.iter();
+        let next_end = lengths_left
+            .next()
+            .map(|length| u64::from(selected.start).saturating_add(u64::from(*length)));
+        Self {
+            selected,
+            digesting: DigestsInProgress::new(selected.need),
+            digested_to: u64::from(selected.start),
+            lengths_left,
+            next_end,
+        }
+    }
+
+    fn feed(
+        &mut self,
+        chunk: &[u8],
+        chunk_at: u64,
+        found: &mut BTreeMap<SectionWindow, ObjectDigests>,
+    ) {
+        let chunk_end = chunk_at.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        while let Some(end) = self.next_end {
+            let stop = end.min(chunk_end);
+            let from = usize::try_from(self.digested_to.saturating_sub(chunk_at)).unwrap_or(0);
+            let to = usize::try_from(stop.saturating_sub(chunk_at)).unwrap_or(0);
+            self.digesting
+                .update(chunk.get(from..to).unwrap_or_default());
+            self.digested_to = stop;
+            if stop < end {
+                return;
+            }
+            let start = self.selected.start;
+            let length = u32::try_from(end.saturating_sub(u64::from(start))).unwrap_or(u32::MAX);
+            found.insert(
+                SectionWindow { start, length },
+                self.digesting.clone().finish(),
+            );
+            self.next_end = self
+                .lengths_left
+                .next()
+                .map(|length| u64::from(start).saturating_add(u64::from(*length)));
+        }
+    }
+}
+
+fn digests_in_one_pass(
+    object: &Object<'_>,
+    ascending_starts: &[SelectedStart],
+) -> Result<BTreeMap<SectionWindow, ObjectDigests>, ScanFailure> {
+    let mut found = BTreeMap::new();
+    let Some(first) = ascending_starts.first() else {
+        return Ok(found);
+    };
+    let from = u64::from(first.start);
+    let to = ascending_starts
+        .iter()
+        .map(SelectedStart::end)
+        .max()
+        .unwrap_or(from);
+    let length = to.saturating_sub(from);
+    let bytes = object
+        .window(from, length)
+        .ok_or(ScanFailure::PartOutsideItsObject {
+            offset: from,
+            length,
+            object_length: object.length(),
+        })?;
+    let mut waiting = ascending_starts.iter().peekable();
+    let mut open: Vec<OpenStart<'_>> = Vec::new();
+    let mut chunk_at = from;
+    read_in_chunks(&bytes, Reading::Again, |chunk| {
+        let chunk_end = chunk_at.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        while let Some(selected) = waiting.next_if(|selected| u64::from(selected.start) < chunk_end)
+        {
+            open.push(OpenStart::new(selected));
+        }
+        for start in &mut open {
+            start.feed(chunk, chunk_at, &mut found);
+        }
+        open.retain(|start| start.next_end.is_some());
+        chunk_at = chunk_end;
+        ChunkUse::Continue
+    })?;
+    let windows: usize = ascending_starts
+        .iter()
+        .map(|selected| selected.ascending_lengths.len())
+        .sum();
+    if found.len() != windows {
+        return Err(ScanFailure::Input(InputError::BeyondTheEnd {
+            offset: chunk_at,
+            wanted: to,
+            length: object.length(),
+        }));
+    }
+    Ok(found)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,41 +213,4 @@ impl DigestsByWindow {
     pub(crate) fn of(&self, window: SectionWindow) -> Option<&ObjectDigests> {
         self.0.get(&window)
     }
-}
-
-fn prefix_digests(
-    bytes: &dyn ObjectBytes,
-    need: DigestNeed,
-    ascending_ends: &[u32],
-) -> Result<Vec<ObjectDigests>, InputError> {
-    let mut digesting = DigestsInProgress::new(need);
-    let mut found = Vec::with_capacity(ascending_ends.len());
-    let mut ends_left = ascending_ends.iter().map(|end| u64::from(*end)).peekable();
-    let mut digested = 0u64;
-    read_in_chunks(bytes, Reading::Again, |chunk| {
-        let mut rest = chunk;
-        while let Some(&end) = ends_left.peek() {
-            let before_the_end =
-                usize::try_from(end.saturating_sub(digested)).unwrap_or(usize::MAX);
-            let Some((before, after)) = rest.split_at_checked(before_the_end) else {
-                break;
-            };
-            digesting.update(before);
-            digested = end;
-            rest = after;
-            found.push(digesting.clone().finish());
-            ends_left.next();
-        }
-        digesting.update(rest);
-        digested = digested.saturating_add(u64::try_from(rest.len()).unwrap_or(u64::MAX));
-        ChunkUse::Continue
-    })?;
-    if found.len() != ascending_ends.len() {
-        return Err(InputError::BeyondTheEnd {
-            offset: digested,
-            wanted: ascending_ends.last().map_or(0, |end| u64::from(*end)),
-            length: bytes.length(),
-        });
-    }
-    Ok(found)
 }

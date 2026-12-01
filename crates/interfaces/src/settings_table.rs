@@ -321,7 +321,7 @@ pub fn settings_table() -> [Setting; 19] {
             does: "How many times its own size a Windows program's sections may be hashed, for section-hash signatures; past it the remaining sections are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete. A real program hashes about its own size once. `unbounded` hashes every section.",
             bound: Bound::Resource {
                 bounds: "the bytes hashed for one object's sections",
-                sizing: "processor time grows with the bytes hashed; hashing reads the file again outside `limits.reads-per-scanned-byte` and is not counted by `limits.scan-time`",
+                sizing: "processor time grows with the bytes hashed; sections are read in one forward pass, so hashing costs one more read of the program, or one more decode of a program produced again from a compressed member, plus the digests; reading the scanned file itself is outside `limits.reads-per-scanned-byte`, and none of it is counted by `limits.scan-time`",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

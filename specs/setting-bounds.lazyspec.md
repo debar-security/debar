@@ -35,7 +35,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - Sections are hashed while the bytes hashed stay within this many times the program's size; past it the rest are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete.
 - `unbounded` hashes every section.
-- Hashing reads the file again outside `limits.reads-per-scanned-byte`.
+- Hashing reads the program in one forward pass, however its sections overlap.
+- Hashing a program that is the scanned file reads it outside `limits.reads-per-scanned-byte`.
+- A program produced again from a compressed member is decoded at most once more for hashing, its compressed bytes read like any other decode.
 
 ## memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member
 
