@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use debar_formats::Fact;
 use debar_image::ObjectKind;
 use debar_scan::{
@@ -7,6 +9,7 @@ use debar_scan::{
 
 const NONE_HELD: u64 = 0;
 const PRODUCED_SHORT_START: &str = "content produced again ended after ";
+const PDF_PRODUCER_WINDOW: u64 = 64 * 1024;
 const PRODUCED_SHORT_MIDDLE: &str = " of its ";
 const PRODUCED_SHORT_END: &str = " bytes";
 
@@ -52,34 +55,74 @@ fn dropped_only_what_could_not_be_held<'s>(
     held: &'s [Sighting],
     none_held: &[Sighting],
 ) -> Option<Vec<&'s Sighting>> {
-    let mut lost: Vec<&Sighting> = Vec::new();
+    let mut lost: Vec<usize> = Vec::new();
     let mut found = 0usize;
-    for sighting in held {
+    for (index, sighting) in held.iter().enumerate() {
         if none_held.get(found) == Some(sighting) {
             found = found.saturating_add(1);
-        } else if could_not_be_held(held, &lost, sighting) {
-            lost.push(sighting);
+        } else if could_not_be_held(held, &lost, index) {
+            lost.push(index);
         } else {
             return None;
         }
     }
+    let lost: Vec<&Sighting> = lost.iter().filter_map(|index| held.get(*index)).collect();
     (found == none_held.len() && !lost.is_empty()).then_some(lost)
 }
 
-fn could_not_be_held(held: &[Sighting], lost: &[&Sighting], sighting: &Sighting) -> bool {
-    let in_a_lost_part = lost
-        .iter()
-        .any(|part| is_a_part_of_a_pdf(part) && is_inside_the_object(part, sighting));
-    let a_triggered_pdf_part =
-        is_a_part_of_a_pdf(sighting) && a_script_was_seen_in_the_pdf_holding(held, sighting);
-    let a_fact_of_a_pdf_that_lost_a_part = is_a_fact_of_a_pdf(sighting)
-        && lost
-            .iter()
-            .any(|part| is_a_part_of_a_pdf(part) && is_the_pdf_holding(part, sighting));
+fn could_not_be_held(held: &[Sighting], lost: &[usize], index: usize) -> bool {
+    let Some(sighting) = held.get(index) else {
+        return false;
+    };
+    let lost_parts = || {
+        lost.iter()
+            .filter_map(|part| held.get(*part).map(|sighting| (*part, sighting)))
+            .filter(|(_, sighting)| is_a_part_of_a_pdf(sighting))
+    };
+    let in_a_lost_part = lost_parts().any(|(_, part)| is_inside_the_object(part, sighting));
+    let a_triggered_pdf_part = is_a_part_of_a_pdf(sighting)
+        && run_of_the_pdf_holding(held, index).is_some_and(|run| {
+            held.get(run).unwrap_or_default().iter().any(|other| {
+                matches!(other.sight, Sight::Fact(Fact::Script(_)))
+                    && is_the_pdf_holding(sighting, other)
+            })
+        });
+    let a_script_fact_of_a_pdf_that_lost_a_part =
+        matches!(sighting.sight, Sight::Fact(Fact::Script(_)))
+            && lost_parts().any(|(part_index, part)| {
+                is_the_pdf_holding(part, sighting)
+                    && run_of_the_pdf_holding(held, part_index)
+                        .is_some_and(|run| run.contains(&index))
+            });
     is_vba_project_text(sighting)
         || in_a_lost_part
         || a_triggered_pdf_part
-        || a_fact_of_a_pdf_that_lost_a_part
+        || a_script_fact_of_a_pdf_that_lost_a_part
+}
+
+fn run_of_the_pdf_holding(held: &[Sighting], part_index: usize) -> Option<Range<usize>> {
+    let part = held.get(part_index)?;
+    let pdf_depth = part.depth.checked_sub(1)?;
+    let holders_of_the_pdf = part.ancestors.get(1..)?;
+    let start = held.get(..part_index)?.iter().rposition(|sighting| {
+        matches!(sighting.sight, Sight::Matched { .. })
+            && sighting.depth == pdf_depth
+            && sighting.within == ObjectKind::Pdf
+            && sighting.ancestors == holders_of_the_pdf
+    })?;
+    let mut deeper_seen = false;
+    let mut end = held.len();
+    for (index, sighting) in held.iter().enumerate().skip(start.saturating_add(1)) {
+        let a_sibling = sighting.depth == pdf_depth
+            && deeper_seen
+            && matches!(sighting.sight, Sight::Matched { .. });
+        if sighting.depth < pdf_depth || a_sibling {
+            end = index;
+            break;
+        }
+        deeper_seen |= sighting.depth > pdf_depth;
+    }
+    Some(start..end)
 }
 
 fn stopped_on_a_pdf_stream_produced_short(
@@ -169,7 +212,10 @@ fn only_these_extra<T: PartialEq + Copy>(
 
 fn produced_short_length(failure: &str) -> Option<u64> {
     let rest = failure.strip_prefix(PRODUCED_SHORT_START)?;
-    let (_, rest) = rest.split_once(PRODUCED_SHORT_MIDDLE)?;
+    let (produced, rest) = rest.split_once(PRODUCED_SHORT_MIDDLE)?;
+    if produced.parse::<u64>().ok()? != PDF_PRODUCER_WINDOW {
+        return None;
+    }
     rest.strip_suffix(PRODUCED_SHORT_END)?.parse().ok()
 }
 
@@ -181,20 +227,10 @@ fn is_a_part_of_a_pdf(sighting: &Sighting) -> bool {
     sighting.ancestors.first() == Some(&ObjectKind::Pdf)
 }
 
-fn is_a_fact_of_a_pdf(sighting: &Sighting) -> bool {
-    sighting.within == ObjectKind::Pdf && matches!(sighting.sight, Sight::Fact(_))
-}
-
 fn is_the_pdf_holding(part: &Sighting, sighting: &Sighting) -> bool {
     sighting.within == ObjectKind::Pdf
         && sighting.depth.saturating_add(1) == part.depth
         && part.ancestors.get(1..) == Some(sighting.ancestors.as_slice())
-}
-
-fn a_script_was_seen_in_the_pdf_holding(held: &[Sighting], part: &Sighting) -> bool {
-    held.iter().any(|sighting| {
-        matches!(sighting.sight, Sight::Fact(Fact::Script(_))) && is_the_pdf_holding(part, sighting)
-    })
 }
 
 fn is_inside_the_object(object: &Sighting, sighting: &Sighting) -> bool {
@@ -280,8 +316,12 @@ mod tests {
     }
 
     fn produced_short() -> ScanEnding {
+        produced_short_after(65_536)
+    }
+
+    fn produced_short_after(produced: u64) -> ScanEnding {
         ScanEnding::Incomplete(format!(
-            "content produced again ended after 65536 of its {STREAM_LENGTH} bytes"
+            "content produced again ended after {produced} of its {STREAM_LENGTH} bytes"
         ))
     }
 
@@ -295,6 +335,28 @@ mod tests {
         assert!(a_known_defect_explains(
             &complete(vec![zip.clone(), pdf.clone(), script, fact.clone()]),
             &complete(vec![zip, pdf, fact]),
+        ));
+    }
+
+    #[test]
+    fn a_script_in_one_pdf_does_not_excuse_a_sibling_pdf_s_lost_part() {
+        let zip = matched(0, &[], ZIP, 7);
+        let with_a_script = matched(1, &[ZIP], PDF, 7);
+        let its_script = matched(2, &[PDF, ZIP], UNTYPED, 7);
+        let its_fact = script_fact(1, &[ZIP]);
+        let without_a_script = matched(1, &[ZIP], PDF, 8);
+        let its_stream = matched(2, &[PDF, ZIP], UNTYPED, 9);
+        let both_kept = vec![
+            zip.clone(),
+            with_a_script.clone(),
+            its_script.clone(),
+            its_fact.clone(),
+            without_a_script.clone(),
+        ];
+
+        assert!(!a_known_defect_explains(
+            &complete([both_kept.clone(), vec![its_stream]].concat()),
+            &complete(both_kept),
         ));
     }
 
@@ -381,6 +443,17 @@ mod tests {
         assert!(!a_known_defect_explains(
             &complete(vec![zip.clone(), pdf.clone(), stream, next_member]),
             &scanned(vec![zip, pdf], produced_short()),
+        ));
+    }
+
+    #[test]
+    fn a_stop_after_other_than_the_first_64_kib_is_not_a_known_defect() {
+        let pdf = matched(0, &[], PDF, 7);
+        let stream = matched(1, &[PDF], UNTYPED, STREAM_LENGTH);
+
+        assert!(!a_known_defect_explains(
+            &complete(vec![pdf.clone(), stream]),
+            &scanned(vec![pdf], produced_short_after(4096)),
         ));
     }
 
