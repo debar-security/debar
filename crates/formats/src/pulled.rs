@@ -85,6 +85,7 @@ pub struct Regenerated<'o> {
     factory: PullFactory<'o>,
     length: u64,
     reading: RefCell<Window<'o>>,
+    reading_again: RefCell<Option<Window<'o>>>,
 }
 
 struct Window<'o> {
@@ -101,6 +102,7 @@ impl<'o> Regenerated<'o> {
             factory,
             length,
             reading,
+            reading_again: RefCell::new(None),
         }
     }
 }
@@ -150,6 +152,24 @@ impl ObjectBytes for Regenerated<'_> {
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let mut window = self.reading.borrow_mut();
+        self.read_through(&mut window, offset, into)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let mut again = self.reading_again.borrow_mut();
+        let window = again.get_or_insert_with(|| Window::from_the_start(&self.factory));
+        self.read_through(window, offset, into)
+    }
+}
+
+impl<'o> Regenerated<'o> {
+    fn read_through(
+        &self,
+        window: &mut Window<'o>,
+        offset: u64,
+        into: &mut [u8],
+    ) -> Result<(), InputError> {
         let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
         let beyond = InputError::BeyondTheEnd {
             offset,
@@ -160,7 +180,6 @@ impl ObjectBytes for Regenerated<'_> {
         let Some(end) = end else {
             return Err(beyond);
         };
-        let mut window = self.reading.borrow_mut();
         if offset < window.start {
             *window = Window::from_the_start(&self.factory);
         }

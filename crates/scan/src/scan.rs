@@ -909,13 +909,16 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn finish_layer(&mut self) {
         let layer = self.layers.current();
-        self.observer.object_finished(&FinishedObject {
-            layer: layer.id,
-            parent: layer.parent,
-            depth: layer.depth,
-            kind: layer.kind,
-            cacheable: !layer.do_not_cache,
-            bytes: &layer.bytes,
+        let observer = &mut self.observer;
+        self.ledger.shared_work().uncharged_while(|| {
+            observer.object_finished(&FinishedObject {
+                layer: layer.id,
+                parent: layer.parent,
+                depth: layer.depth,
+                kind: layer.kind,
+                cacheable: !layer.do_not_cache,
+                bytes: &layer.bytes,
+            });
         });
     }
 

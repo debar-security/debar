@@ -112,7 +112,12 @@ pub fn dir_stream_naming_one_stream_at(stream_name: &str, offsets: &[u32]) -> Ve
         .iter()
         .map(|offset| (stream_name, *offset))
         .collect();
-    dir_records("VBAProject", WINDOWS_1252, &named)
+    dir_stream_naming_streams_at(&named)
+}
+
+#[must_use]
+pub fn dir_stream_naming_streams_at(streams_at: &[(&str, u32)]) -> Vec<u8> {
+    dir_records("VBAProject", WINDOWS_1252, streams_at)
 }
 
 fn dir_records(project_name: &str, codepage: u16, modules: &[(&str, u32)]) -> Vec<u8> {

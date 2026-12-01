@@ -11,6 +11,7 @@ use debar_image::{
     Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
     SignatureGroup, TypeFinding, TypingRules,
 };
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +34,7 @@ const INVERTED_CHILD: u8 = 0;
 const INVERTED_VIEW: u8 = 1;
 pub const REPEATED: u8 = b'R';
 pub const REGENERATED: u8 = b'G';
+pub const CHARGED: u8 = b'C';
 pub const STORED: u8 = b'S';
 pub const VIEW: u8 = b'V';
 pub const ENTRY: u8 = b'E';
@@ -152,14 +154,18 @@ impl<'o> PartSource<'o> for Records<'o> {
                     self.part(PartBytes::Window { offset, length }, None)
                 }
                 REGENERATED => {
-                    let length = self.number()?;
-                    let bytes = self.bytes(length)?;
+                    let bytes = self.counted_bytes()?;
                     PartBytes::Regenerable(Box::new(ReadsCounted {
                         bytes,
                         furthest_read: Cell::new(0),
                     }))
                     .into_part(None)
                 }
+                CHARGED => PartBytes::Regenerable(Box::new(ChargedOnEveryRead {
+                    bytes: self.counted_bytes()?,
+                    work: context.work(),
+                }))
+                .into_part(None),
                 VIEW => {
                     let offset = self.number()?;
                     let length = self.number()?;
@@ -236,6 +242,11 @@ impl<'o> Records<'o> {
         self.object.read_at(at, &mut bytes)?;
         self.at = end;
         Ok(bytes)
+    }
+
+    fn counted_bytes(&mut self) -> Result<Vec<u8>, ModuleError> {
+        let length = self.number()?;
+        self.bytes(length)
     }
 
     fn byte(&mut self) -> Result<u8, ModuleError> {
@@ -337,6 +348,25 @@ impl ObjectBytes for ReadsCounted {
         let end = offset.saturating_add(into.length());
         self.furthest_read.set(self.furthest_read.get().max(end));
         Ok(())
+    }
+}
+
+struct ChargedOnEveryRead {
+    bytes: Vec<u8>,
+    work: WorkMeter,
+}
+
+impl ObjectBytes for ChargedOnEveryRead {
+    fn length(&self) -> u64 {
+        self.bytes.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.work.charge(into.length());
+        if self.work.ran_out() {
+            return Err(InputError::WorkSpent);
+        }
+        self.bytes.as_slice().read_at(offset, into)
     }
 }
 
@@ -489,6 +519,11 @@ impl ContainerWriter {
 
     pub fn regenerated(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(REGENERATED);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    pub fn charged_on_every_read(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(CHARGED);
         self.number(bytes.length()).raw(bytes)
     }
 

@@ -16,9 +16,10 @@ const MOST_LENGTH_BITS: u32 = 12;
 const LENGTH_BIT_THRESHOLDS: [u64; 8] = [16, 32, 64, 128, 256, 512, 1024, 2048];
 const CONTAINER_BYTES_READ_AT_ONCE: usize = 64 * 1024;
 const PARTS_OF_A_WORK_UNIT: u64 = 512;
-const PARTS_FOR_A_POSITION: u64 = 2;
-const PARTS_FOR_A_TOKEN: u64 = 256;
+const PARTS_FOR_A_POSITION: u64 = 1;
+const PARTS_FOR_A_TOKEN: u64 = 128;
 const PARTS_CHARGED_AT_ONCE: u64 = PARTS_OF_A_WORK_UNIT * 4096;
+const PARTS_FOR_STARTING: u64 = PARTS_OF_A_WORK_UNIT;
 
 pub fn decompressed(
     container: &[u8],
@@ -131,7 +132,7 @@ impl Decompression {
             at: from.saturating_add(SKIPPED_BEFORE_THE_FIRST_FLAG),
             ring: [0u8; RING_BYTES],
             produced: 0,
-            parts_not_yet_charged: 0,
+            parts_not_yet_charged: PARTS_FOR_STARTING,
             work,
             after_a_token: true,
             output: Output::Bytes,
@@ -146,6 +147,7 @@ impl Decompression {
         &mut self,
         container: &mut dyn ContainerBytes,
     ) -> Result<Decompressed<'_>, InputError> {
+        self.stop_if_the_work_ran_out()?;
         while let Some(flags) = container.byte(self.at)? {
             self.at = self.at.saturating_add(1);
             for bit in 0..8 {
@@ -288,6 +290,13 @@ impl Decompression {
     }
 }
 
+impl Drop for Decompression {
+    fn drop(&mut self) {
+        self.work
+            .charge(self.parts_not_yet_charged.div_ceil(PARTS_OF_A_WORK_UNIT));
+    }
+}
+
 fn ring_slot(position: u64) -> usize {
     usize::try_from(position & RING_MASK).unwrap_or(0)
 }
@@ -377,7 +386,8 @@ mod tests {
     }
 
     #[test]
-    fn decompression_charges_half_a_unit_a_token_and_a_unit_for_each_256_positions() {
+    fn decompression_charges_a_unit_to_start_a_quarter_unit_a_token_and_a_unit_for_each_512_positions()
+     {
         let windows = 4096;
         let stream = after_windows_of_copies_only(windows, WRITTEN);
         let written = u64::try_from(WRITTEN.len()).unwrap();
@@ -387,7 +397,7 @@ mod tests {
 
         decompressed(&stream, usize::MAX, work.clone()).unwrap();
 
-        assert_eq!(work.spent(), (positions * 2 + tokens * 256).div_ceil(512));
+        assert_eq!(work.spent(), 1 + (positions + tokens * 128).div_ceil(512));
     }
 
     #[test]
@@ -399,6 +409,126 @@ mod tests {
 
         assert!(matches!(stopped, Err(InputError::WorkSpent)));
         assert!(work.spent() <= (1 << 20) + PARTS_CHARGED_AT_ONCE / PARTS_OF_A_WORK_UNIT);
+    }
+
+    const COPY_ACROSS_A_WINDOW: u64 = WINDOW_BYTES;
+    const COPIES_UNDER_ONE_BATCH: u64 = 239;
+    const UNITS_FOR_THE_COPIES: u64 = (COPIES_UNDER_ONE_BATCH
+        * (PARTS_FOR_A_TOKEN + COPY_ACROSS_A_WINDOW * PARTS_FOR_A_POSITION))
+        .div_ceil(PARTS_OF_A_WORK_UNIT);
+
+    fn longest_copies_under_one_batch() -> Vec<Token> {
+        let mut tokens = vec![Token::Literal(b'a')];
+        tokens.extend((0..COPIES_UNDER_ONE_BATCH).map(|_| Token::Copy {
+            length: COPY_ACROSS_A_WINDOW,
+            distance: 1,
+        }));
+        tokens
+    }
+
+    fn ending_in_a_copy_flag_with_no_token(tokens: &[Token]) -> Vec<u8> {
+        let mut stream = stream_of(tokens);
+        stream.push(0x01);
+        stream
+    }
+
+    fn copies_then_a_closed_window() -> Vec<Token> {
+        let mut tokens = longest_copies_under_one_batch();
+        tokens.push(Token::Copy {
+            length: WINDOW_BYTES - 1,
+            distance: 1,
+        });
+        tokens.extend([Token::Literal(b'b'), Token::Literal(b'c')]);
+        tokens
+    }
+
+    #[test]
+    fn a_stream_ending_in_a_copy_flag_with_no_token_is_charged_for_what_it_decompressed() {
+        let stream = ending_in_a_copy_flag_with_no_token(&longest_copies_under_one_batch());
+        let work = WorkMeter::unlimited();
+
+        let damaged = decompressed(&stream, usize::MAX, work.clone()).unwrap();
+
+        assert_eq!(damaged, None);
+        assert!(
+            work.spent() >= UNITS_FOR_THE_COPIES,
+            "{} units charged for {UNITS_FOR_THE_COPIES} decompressed",
+            work.spent()
+        );
+    }
+
+    #[test]
+    fn a_stream_ending_before_a_chunk_header_is_charged_for_what_it_decompressed() {
+        let mut tokens = longest_copies_under_one_batch();
+        tokens.push(Token::Copy {
+            length: WINDOW_BYTES - 1,
+            distance: 1,
+        });
+        tokens.push(Token::Literal(b'b'));
+        let mut stream = stream_of(&tokens);
+        stream.pop();
+        let work = WorkMeter::unlimited();
+
+        let damaged = decompressed(&stream, usize::MAX, work.clone()).unwrap();
+
+        assert_eq!(damaged, None);
+        assert!(
+            work.spent() >= UNITS_FOR_THE_COPIES,
+            "{} units charged for {UNITS_FOR_THE_COPIES} decompressed",
+            work.spent()
+        );
+    }
+
+    #[test]
+    fn a_stream_writing_past_the_most_written_is_charged_for_what_it_decompressed() {
+        let stream = stream_of(&copies_then_a_closed_window());
+        let work = WorkMeter::unlimited();
+
+        let refused = decompressed(&stream, 1, work.clone()).unwrap();
+
+        assert_eq!(refused, None);
+        assert!(
+            work.spent() >= UNITS_FOR_THE_COPIES,
+            "{} units charged for {UNITS_FOR_THE_COPIES} decompressed",
+            work.spent()
+        );
+    }
+
+    #[test]
+    fn a_decompression_left_after_a_window_is_charged_for_what_it_decompressed() {
+        let stream = stream_of(&copies_then_a_closed_window());
+        let work = WorkMeter::unlimited();
+        let mut decompression = Decompression::from(0, work.clone());
+
+        let first = decompression.next(&mut HeldContainer(&stream)).unwrap();
+        assert!(matches!(first, Decompressed::Chunk(_)));
+        drop(decompression);
+
+        assert!(
+            work.spent() >= UNITS_FOR_THE_COPIES,
+            "{} units charged for {UNITS_FOR_THE_COPIES} decompressed",
+            work.spent()
+        );
+    }
+
+    #[test]
+    fn damaged_streams_each_under_one_batch_run_out_the_work_budget() {
+        let stream = ending_in_a_copy_flag_with_no_token(&longest_copies_under_one_batch());
+        let allowed = 100 * UNITS_FOR_THE_COPIES;
+        let work = WorkMeter::allowing(allowed);
+
+        let ran_out_after = (0..1000).position(|_| {
+            matches!(
+                decompressed(&stream, usize::MAX, work.clone()),
+                Err(InputError::WorkSpent)
+            )
+        });
+
+        assert!(
+            matches!(ran_out_after, Some(99..=101)),
+            "ran out after {ran_out_after:?} decompressions, {} units spent",
+            work.spent()
+        );
     }
 
     fn cycling_positions_then_a_literal(windows_and_one_byte: u64) -> Vec<u8> {

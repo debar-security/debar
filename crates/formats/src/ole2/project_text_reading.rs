@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::rc::Rc;
 
@@ -16,7 +17,8 @@ const UNDECODABLE_SOURCE: &[u8] = b"\n<Error decoding module data>\n";
 pub enum LocatedSegment {
     Text(Vec<u8>),
     Source {
-        chains: Vec<StreamChain>,
+        stream_name: String,
+        chains: Rc<[StreamChain]>,
         offset: u32,
         codepage: Codepage,
     },
@@ -51,6 +53,7 @@ pub fn checked_text(
 ) -> Result<CheckedText, InputError> {
     let mut modules = Modules {
         work: work.clone(),
+        streams: BTreeMap::new(),
         indices: BTreeMap::new(),
         texts: Vec::new(),
         held: BinaryHeap::new(),
@@ -63,16 +66,19 @@ pub fn checked_text(
         match segment {
             LocatedSegment::Text(text) => written.push(Written::Text(text)),
             LocatedSegment::Source {
+                stream_name,
                 chains,
                 offset,
                 codepage,
             } => {
                 let key = ModuleKey {
-                    chains,
+                    stream_name,
                     offset,
                     codepage: codepage.0,
                 };
-                written.push(Written::Module(modules.index_of(sectors, key, codepage)?));
+                written.push(Written::Module(
+                    modules.index_of(sectors, key, &chains, codepage)?,
+                ));
             }
         }
     }
@@ -86,7 +92,7 @@ enum Written {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ModuleKey {
-    chains: Vec<StreamChain>,
+    stream_name: String,
     offset: u32,
     codepage: u16,
 }
@@ -101,8 +107,9 @@ enum ModuleText {
     },
 }
 
-struct Modules {
+struct Modules<'o> {
     work: WorkMeter,
+    streams: BTreeMap<StreamChain, ChainedStream<'o>>,
     indices: BTreeMap<ModuleKey, usize>,
     texts: Vec<ModuleText>,
     held: BinaryHeap<(u64, usize)>,
@@ -111,17 +118,18 @@ struct Modules {
     largest_module: u64,
 }
 
-impl Modules {
+impl<'o> Modules<'o> {
     fn index_of(
         &mut self,
-        sectors: &Rc<Sectors<'_>>,
+        sectors: &Rc<Sectors<'o>>,
         key: ModuleKey,
+        chains: &[StreamChain],
         codepage: Codepage,
     ) -> Result<usize, InputError> {
         if let Some(index) = self.indices.get(&key) {
             return Ok(*index);
         }
-        let (text, normalised) = self.first_text(sectors, &key, codepage)?;
+        let (text, normalised) = self.first_text(sectors, &key, chains, codepage)?;
         let index = self.texts.len();
         self.texts.push(text);
         self.indices.insert(key, index);
@@ -132,13 +140,14 @@ impl Modules {
     }
 
     fn first_text(
-        &self,
-        sectors: &Rc<Sectors<'_>>,
+        &mut self,
+        sectors: &Rc<Sectors<'o>>,
         key: &ModuleKey,
+        chains: &[StreamChain],
         codepage: Codepage,
     ) -> Result<(ModuleText, Option<Vec<u8>>), InputError> {
-        for chain in &key.chains {
-            let stream = ChainedStream::measured(Rc::clone(sectors), *chain)?;
+        for chain in chains {
+            let stream = measured(&mut self.streams, sectors, *chain)?;
             let mut container = StreamedContainer::new(stream, Reading::First);
             let check = checked(
                 &mut container,
@@ -260,6 +269,19 @@ impl Modules {
     }
 }
 
+fn measured<'s, 'o>(
+    streams: &'s mut BTreeMap<StreamChain, ChainedStream<'o>>,
+    sectors: &Rc<Sectors<'o>>,
+    chain: StreamChain,
+) -> Result<&'s ChainedStream<'o>, InputError> {
+    Ok(match streams.entry(chain) {
+        Entry::Occupied(measured) => measured.into_mut(),
+        Entry::Vacant(unmeasured) => {
+            unmeasured.insert(ChainedStream::measured(Rc::clone(sectors), chain)?)
+        }
+    })
+}
+
 struct Normalised {
     length: u64,
     bytes: Option<Vec<u8>>,
@@ -276,8 +298,8 @@ enum Verdict {
     Converts(Converter),
 }
 
-fn checked(
-    container: &mut StreamedContainer<ChainedStream<'_>>,
+fn checked<S: ObjectBytes>(
+    container: &mut StreamedContainer<S>,
     mut decompression: Decompression,
     codepage: Codepage,
     largest_module: u64,
