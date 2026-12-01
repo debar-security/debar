@@ -2,6 +2,7 @@
 RUSTUP_TOOLCHAIN="$(cat "$SRC/rust-toolchain-nightly")"
 export RUSTUP_TOOLCHAIN
 cd "$SRC/debar/fuzz"
+cargo metadata --locked --format-version 1 >/dev/null
 cargo fuzz build -O --debug-assertions
 targets="$(cargo fuzz list)"
 if [ -z "$targets" ]; then
