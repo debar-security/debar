@@ -1,3 +1,4 @@
+use debar_formats::executable_layout;
 use debar_image::Image;
 use debar_matching::{
     DigestNeed, DigestsInProgress, MatchedGroups, ObjectDigests, PatternOutcomes, PatternRequest,
@@ -20,7 +21,13 @@ pub(crate) fn match_own_bytes(
     matched_before: &MatchedGroups,
     work: &mut WorkMeter,
 ) -> Result<OwnBytesMatched, ScanFailure> {
-    let mut scan = PatternScan::reusing(image, request, || None, matched_before)?;
+    let kind = request.selection.kind();
+    let mut scan = PatternScan::reusing(
+        image,
+        request,
+        || executable_layout(kind, bytes),
+        matched_before,
+    )?;
     let mut digesting = (!digest_need.is_empty()).then(|| DigestsInProgress::new(digest_need));
     let mut digests_while_read = None;
     loop {

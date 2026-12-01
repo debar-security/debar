@@ -59,7 +59,7 @@ fn measure(image_path: &Path, files: &[PathBuf]) -> Result<String, Box<dyn std::
             context: ObjectContext::TOP_LEVEL,
             image_fuzzy_hash: None,
         };
-        let outcomes = scan_object(&image, request, || None, &object)?;
+        let outcomes = scan_object(&image, request, || Ok(None), &object)?;
         detections = detections
             .saturating_add(outcomes.detections.len())
             .saturating_add(outcomes.logical.detections().count());
