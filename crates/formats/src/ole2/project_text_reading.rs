@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BinaryHeap};
 use std::rc::Rc;
 
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::ole2::codepages::{Codepage, ConversionCheck, Converter};
@@ -46,8 +47,10 @@ pub fn checked_text(
     located: Vec<LocatedSegment>,
     largest_module: Option<u64>,
     room_to_hold: u64,
+    work: &WorkMeter,
 ) -> Result<CheckedText, InputError> {
     let mut modules = Modules {
+        work: work.clone(),
         indices: BTreeMap::new(),
         texts: Vec::new(),
         held: BinaryHeap::new(),
@@ -99,6 +102,7 @@ enum ModuleText {
 }
 
 struct Modules {
+    work: WorkMeter,
     indices: BTreeMap<ModuleKey, usize>,
     texts: Vec<ModuleText>,
     held: BinaryHeap<(u64, usize)>,
@@ -136,7 +140,12 @@ impl Modules {
         for chain in &key.chains {
             let stream = ChainedStream::measured(Rc::clone(sectors), *chain)?;
             let mut container = StreamedContainer::new(stream, Reading::First);
-            let check = checked(&mut container, key.offset, codepage, self.largest_module)?;
+            let check = checked(
+                &mut container,
+                Decompression::from(u64::from(key.offset), self.work.clone()),
+                codepage,
+                self.largest_module,
+            )?;
             let converter = match check.verdict {
                 Verdict::NotDecompressed => continue,
                 Verdict::Undecodable => return Ok((ModuleText::Undecodable, None)),
@@ -170,9 +179,7 @@ impl Modules {
             length: 0,
             bytes: Some(Vec::new()),
         };
-        let Some(mut reading) = ModuleReading::new(sectors, module)? else {
-            return Ok(normalised);
-        };
+        let mut reading = ModuleReading::new(sectors, module, &self.work)?;
         let mut piece = Vec::new();
         while reading.pull(&mut piece)? {
             normalised.length = normalised.length.saturating_add(piece.length());
@@ -271,16 +278,13 @@ enum Verdict {
 
 fn checked(
     container: &mut StreamedContainer<ChainedStream<'_>>,
-    offset: u32,
+    mut decompression: Decompression,
     codepage: Codepage,
     largest_module: u64,
 ) -> Result<Check, InputError> {
     const NOT_DECOMPRESSED: Check = Check {
         verdict: Verdict::NotDecompressed,
         kept: 0,
-    };
-    let Some(mut decompression) = Decompression::from(u64::from(offset), u64::MAX) else {
-        return Ok(NOT_DECOMPRESSED);
     };
     let mut check = ConversionCheck::new(codepage);
     let mut kept = 0u64;
@@ -312,7 +316,7 @@ fn checked(
                 }
                 break;
             }
-            Decompressed::Damaged | Decompressed::PastTheMost => return Ok(NOT_DECOMPRESSED),
+            Decompressed::Damaged => return Ok(NOT_DECOMPRESSED),
         }
     }
     if kept == 0 {
@@ -330,15 +334,21 @@ fn checked(
 
 pub struct ProjectTextReading<'o> {
     sectors: Rc<Sectors<'o>>,
+    work: WorkMeter,
     segments: Rc<[TextSegment]>,
     next: usize,
     module: Option<ModuleReading<'o>>,
 }
 
 impl<'o> ProjectTextReading<'o> {
-    pub fn new(sectors: Rc<Sectors<'o>>, segments: Rc<[TextSegment]>) -> Self {
+    pub const fn new(
+        sectors: Rc<Sectors<'o>>,
+        segments: Rc<[TextSegment]>,
+        work: WorkMeter,
+    ) -> Self {
         Self {
             sectors,
+            work,
             segments,
             next: 0,
             module: None,
@@ -369,7 +379,7 @@ impl Pull for ProjectTextReading<'_> {
                     return Ok(true);
                 }
                 TextSegment::Source(module) => {
-                    self.module = ModuleReading::new(&self.sectors, module)?;
+                    self.module = Some(ModuleReading::new(&self.sectors, module, &self.work)?);
                 }
             }
         }
@@ -391,21 +401,19 @@ impl<'o> ModuleReading<'o> {
     fn new(
         sectors: &Rc<Sectors<'o>>,
         module: &ConvertedModule,
-    ) -> Result<Option<Self>, InputError> {
-        let Some(decompression) = Decompression::from(u64::from(module.offset), u64::MAX) else {
-            return Ok(None);
-        };
+        work: &WorkMeter,
+    ) -> Result<Self, InputError> {
         let stream = ChainedStream::measured(Rc::clone(sectors), module.chain)?;
-        Ok(Some(Self {
+        Ok(Self {
             container: StreamedContainer::new(stream, Reading::Again),
-            decompression,
+            decompression: Decompression::from(u64::from(module.offset), work.clone()),
             converter: module.converter.clone(),
             normaliser: SourceNormaliser::new(),
             converted: Vec::new(),
             kept: module.kept,
             read: 0,
             ended: false,
-        }))
+        })
     }
 
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
@@ -420,7 +428,7 @@ impl<'o> ModuleReading<'o> {
                 self.ended = true;
                 tail
             }
-            Decompressed::Damaged | Decompressed::PastTheMost => return Ok(false),
+            Decompressed::Damaged => return Ok(false),
         };
         let piece = piece.get(..left).unwrap_or(piece);
         self.read = self.read.saturating_add(piece.length());

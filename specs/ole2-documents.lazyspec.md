@@ -58,3 +58,9 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 - A module stream whose decompressed source passes `limits.vba-module-size` gives its module no source, unless that source ends on a 4,096-byte window; then the windows within the limit are kept.
 - A source whose conversion to UTF-8 needs more than `limits.vba-module-size` is written as `<Error decoding module data>`. The conversion needs one byte more than the source in US-ASCII and UTF-8; in any other codepage twice the source plus one, or four times the source plus one when the converted text is more than twice the source.
+
+## Decompressing A VBA Project Counts Against The Scan Time Limit
+
+- Every position a module or `dir` stream is decompressed through counts against the scan time limit, each time it is decompressed, whether or not its bytes are written out.
+- A project whose decompression passes the scan time limit stops the scan as that limit does.
+- A `dir` stream is bounded by the bytes it is decompressed into, never by the positions it passes through.

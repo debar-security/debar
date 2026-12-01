@@ -13,7 +13,7 @@ use acceptance::ole2_document::{
 };
 use acceptance::vba_project::{
     Module, US_ASCII, WINDOWS_1252, compressed, dir_stream, dir_stream_in_codepage,
-    minimal_vba_project_stream,
+    dir_stream_naming_one_stream_at, minimal_vba_project_stream,
 };
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
@@ -560,6 +560,7 @@ const LENGTH_BIT_THRESHOLDS: [usize; 8] = [16, 32, 64, 128, 256, 512, 1024, 2048
 enum Item {
     Literal(u8),
     CopyOfThePrevious(usize),
+    CopyFromBack { length: usize, distance: usize },
     NextWindow,
 }
 
@@ -593,6 +594,7 @@ fn window_items(text: &[u8], into: &mut Vec<Item>) {
 
 fn packed(items: &[Item]) -> Vec<u8> {
     let mut stream = vec![0x01, 0x00, 0x00];
+    let mut produced = 0usize;
     let mut items = items.iter().peekable();
     while items.peek().is_some() {
         let flag_at = stream.len();
@@ -602,10 +604,21 @@ fn packed(items: &[Item]) -> Vec<u8> {
                 break;
             };
             match item {
-                Item::Literal(byte) => stream.push(*byte),
+                Item::Literal(byte) => {
+                    stream.push(*byte);
+                    produced += 1;
+                }
                 Item::CopyOfThePrevious(length) => {
                     stream[flag_at] |= 1 << bit;
                     stream.extend_from_slice(&u16::try_from(length - 3).unwrap().to_le_bytes());
+                    produced += length;
+                }
+                Item::CopyFromBack { length, distance } => {
+                    stream[flag_at] |= 1 << bit;
+                    let length_bits = longest_copy_at(produced % WINDOW).ilog2();
+                    let token = ((distance - 1) << length_bits) | (length - 3);
+                    stream.extend_from_slice(&u16::try_from(token).unwrap().to_le_bytes());
+                    produced += length;
                 }
                 Item::NextWindow => {
                     stream.extend_from_slice(&[0, 0]);
@@ -699,6 +712,19 @@ fn a_vba_project_is_matched_whatever_its_module_sources_decompress_to_within_the
         "{REQUIREMENT}: the same source with no module size limit"
     );
 
+    let cycling = project_of_stream(
+        US_ASCII,
+        &written_after_cycling(
+            4,
+            b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\nEnd Sub\r\n",
+        ),
+    );
+    assert_eq!(
+        matched(&cycling, &["--max-vba-module-size", "8192"]),
+        [HELLO],
+        "{REQUIREMENT}: a stream decompressed through 20 KiB of positions into 52 bytes, under a limit of 8 KiB"
+    );
+
     let mut long_text = b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\n".to_vec();
     long_text.extend(std::iter::repeat_n(b'x', 64 * 1024));
     let long = project_naming_one_module_stream(&long_text, 1);
@@ -767,5 +793,100 @@ fn a_vba_module_stream_decompressing_past_the_module_size_limit_gives_no_source(
         matched(&on, &["--max-vba-module-size", &one_window_and_one]),
         [UNDECODABLE],
         "{REQUIREMENT}: a Windows-1252 window whose conversion needs twice its size plus one"
+    );
+}
+
+fn written_after_cycling(windows: usize, written: &[u8]) -> Vec<u8> {
+    let mut items: Vec<Item> = (0..windows)
+        .map(|_| Item::CopyOfThePrevious(WINDOW))
+        .collect();
+    items.push(Item::CopyOfThePrevious(WINDOW - 3));
+    items.extend(written[..3].iter().map(|byte| Item::Literal(*byte)));
+    items.push(Item::CopyFromBack {
+        length: 3,
+        distance: 3,
+    });
+    items.extend(written[3..].iter().map(|byte| Item::Literal(*byte)));
+    packed(&items)
+}
+
+const MAX_SCAN_TIME: &str = "Heuristics.Limits.Exceeded.MaxScanTime";
+const COPY_GROUP_BYTES: usize = 17;
+const COPY_GROUPS: usize = 32_768;
+const OFFSETS_NAMED: usize = 24;
+
+fn stream_named_at_many_offsets() -> Vec<u8> {
+    let module_stream = packed(
+        &(0..COPY_GROUPS * 8)
+            .map(|_| Item::CopyOfThePrevious(WINDOW))
+            .collect::<Vec<_>>(),
+    );
+    let offsets: Vec<u32> = (0..OFFSETS_NAMED)
+        .map(|index| u32::try_from(index * COPY_GROUP_BYTES).unwrap())
+        .collect();
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_naming_one_stream_at("Module1", &offsets)),
+            ),
+            Node::stream("Module1", &module_stream),
+        ],
+    )])
+}
+
+#[test]
+fn decompressing_a_vba_project_counts_against_the_scan_time_limit() {
+    const REQUIREMENT: &str = "Decompressing A VBA Project Counts Against The Scan Time Limit";
+    let (directory, compiled) =
+        databases_with("ole2-vba-scan-time", &[("module.ndb", MODULE_PATTERNS)]);
+    let matched = |document: &[u8], options: &[&str]| {
+        let found = objects(&directory, &compiled.image, document, options);
+        let mut names = detections(&found[0]);
+        names.sort();
+        names.dedup();
+        names
+    };
+    let many_offsets = stream_named_at_many_offsets();
+    assert!(
+        many_offsets.len() < 1 << 20,
+        "{REQUIREMENT}: a stream of {} bytes",
+        many_offsets.len()
+    );
+
+    assert_eq!(
+        matched(
+            &many_offsets,
+            &["--max-scan-time", "1000", "--alert-exceeds-max"]
+        ),
+        [MAX_SCAN_TIME],
+        "{REQUIREMENT}: one stream named at {OFFSETS_NAMED} offsets, decompressing to nothing written out"
+    );
+    let records = dir_stream(
+        "VBAProject",
+        &[Module {
+            name: "Module1".to_owned(),
+            source: Vec::new(),
+        }],
+    );
+    let source = b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\nEnd Sub\r\n";
+    let cycling_dir = ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &written_after_cycling((16 << 20) / WINDOW + 1, &records),
+            ),
+            Node::stream("Module1", &compressed(source)),
+        ],
+    )]);
+    assert_eq!(
+        matched(&cycling_dir, &[]),
+        [HELLO],
+        "{REQUIREMENT}: a dir stream decompressed through 16 MiB of positions into {} bytes",
+        records.len()
     );
 }

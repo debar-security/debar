@@ -94,6 +94,16 @@ impl fmt::Display for ScanFailure {
 
 impl std::error::Error for ScanFailure {}
 
+impl ScanFailure {
+    pub(crate) const fn is_work_spent(&self) -> bool {
+        matches!(
+            self,
+            Self::Input(InputError::WorkSpent)
+                | Self::Patterns(PatternScanError::Input(InputError::WorkSpent))
+        )
+    }
+}
+
 impl From<InputError> for ScanFailure {
     fn from(error: InputError) -> Self {
         Self::Input(error)

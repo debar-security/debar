@@ -1,4 +1,5 @@
 use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
 
 use crate::limits::{Limit, Room};
 
@@ -15,6 +16,7 @@ pub struct ModuleContext {
     current_kind: ObjectKind,
     text_normalised_in_pieces_of: Option<u64>,
     last_part: Option<PartOutcome>,
+    work: WorkMeter,
     refusals: Vec<Limit>,
 }
 
@@ -41,7 +43,11 @@ pub enum PartOutcome {
 
 impl ModuleContext {
     #[must_use]
-    pub const fn new(object: ContextOfTheObject, last_part: Option<PartOutcome>) -> Self {
+    pub fn new(
+        object: ContextOfTheObject,
+        last_part: Option<PartOutcome>,
+        work: WorkMeter,
+    ) -> Self {
         Self {
             room: object.room,
             room_to_produce: object.room_to_produce,
@@ -54,6 +60,7 @@ impl ModuleContext {
             current_kind: object.current_kind,
             text_normalised_in_pieces_of: object.text_normalised_in_pieces_of,
             last_part,
+            work,
             refusals: Vec::new(),
         }
     }
@@ -136,6 +143,11 @@ impl ModuleContext {
     #[must_use]
     pub const fn text_normalised_in_pieces_of(&self) -> Option<u64> {
         self.text_normalised_in_pieces_of
+    }
+
+    #[must_use]
+    pub fn work(&self) -> WorkMeter {
+        self.work.clone()
     }
 
     #[must_use]

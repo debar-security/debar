@@ -1,48 +1,47 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use std::cell::Cell;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkMeter {
-    spent: u64,
+    spent: Rc<Cell<u64>>,
     allowed: Option<u64>,
 }
 
 impl WorkMeter {
     #[must_use]
-    pub const fn unlimited() -> Self {
+    pub fn unlimited() -> Self {
         Self {
-            spent: 0,
+            spent: Rc::new(Cell::new(0)),
             allowed: None,
         }
     }
 
     #[must_use]
-    pub const fn allowing(units: u64) -> Self {
+    pub fn allowing(units: u64) -> Self {
         Self {
-            spent: 0,
+            spent: Rc::new(Cell::new(0)),
             allowed: Some(units),
         }
     }
 
-    pub const fn charge(&mut self, units: u64) {
-        self.spent = self.spent.saturating_add(units);
+    pub fn charge(&self, units: u64) {
+        self.spent.set(self.spent.get().saturating_add(units));
     }
 
     #[must_use]
-    pub const fn spent(&self) -> u64 {
-        self.spent
+    pub fn spent(&self) -> u64 {
+        self.spent.get()
     }
 
     #[must_use]
-    pub const fn left(&self) -> Option<u64> {
-        match self.allowed {
-            Some(allowed) => Some(allowed.saturating_sub(self.spent)),
-            None => None,
-        }
+    pub fn left(&self) -> Option<u64> {
+        self.allowed
+            .map(|allowed| allowed.saturating_sub(self.spent.get()))
     }
 
     #[must_use]
-    pub const fn ran_out(&self) -> bool {
-        match self.allowed {
-            Some(allowed) => self.spent > allowed,
-            None => false,
-        }
+    pub fn ran_out(&self) -> bool {
+        self.allowed
+            .is_some_and(|allowed| self.spent.get() > allowed)
     }
 }

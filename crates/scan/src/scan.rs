@@ -12,6 +12,8 @@ use debar_matching::{
     whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
 };
 
+use debar_platform::input::InputError;
+
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
@@ -175,6 +177,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         }
         self.layers.push(arrival, bytes);
         let flow = self.object_steps(given_kind);
+        let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer();
         Ok(self.popped_after(flow?))
     }
@@ -202,6 +205,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             Ok(PassEnd::Aborted) => Ok(Flow::Abort),
             Err(failure) => Err(failure),
         };
+        let flow = self.stopped_if_the_work_was_spent(flow);
         Ok(self.popped_after(flow?))
     }
 
@@ -361,6 +365,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 text_normalised_in_pieces_of,
             },
             last_part,
+            self.ledger.shared_work(),
         ))
     }
 
@@ -373,8 +378,19 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(Flow::Continue)
     }
 
+    fn stopped_if_the_work_was_spent(
+        &mut self,
+        flow: Result<Flow, ScanFailure>,
+    ) -> Result<Flow, ScanFailure> {
+        match flow {
+            Err(failure) if failure.is_work_spent() => self.limit_reached(Limit::ScanTime),
+            flow => flow,
+        }
+    }
+
     fn module_stopped(&mut self, error: ModuleError) -> Result<Flow, ScanFailure> {
         match error {
+            ModuleError::Input(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
             ModuleError::Input(error) => Err(ScanFailure::Input(error)),
             ModuleError::Damaged { at } => {
                 self.record_fact(Fact::BrokenStructure { at });

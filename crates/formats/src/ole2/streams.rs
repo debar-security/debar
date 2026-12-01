@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, PartOutcome};
@@ -340,34 +341,24 @@ impl<'o> FolderPass<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, InputError> {
         let room = context.room_to_produce();
-        let held_room = usize::try_from(room).unwrap_or(usize::MAX);
-        let Some(compressed) = whole_stream(&self.sectors, dir, held_room)? else {
+        let work = context.work();
+        let Some(located) = self.located_project(dir, folder, room, &work)? else {
             return Ok(None);
         };
-        let Some(records) = decompressed(&compressed, 0, held_room) else {
-            return Ok(None);
-        };
-        let Some(segments) = project_text(&records) else {
-            return Ok(None);
-        };
-        let located = segments
-            .into_iter()
-            .map(|segment| match segment {
-                ProjectSegment::Text(text) => LocatedSegment::Text(text),
-                ProjectSegment::Source(source) => LocatedSegment::Source {
-                    chains: self.scan.streams_named(folder, &source.stream_name),
-                    offset: source.offset,
-                    codepage: source.codepage,
-                },
-            })
-            .collect();
-        let checked = checked_text(&self.sectors, located, context.largest_vba_module(), room)?;
+        let checked = checked_text(
+            &self.sectors,
+            located,
+            context.largest_vba_module(),
+            room,
+            &work,
+        )?;
         let sectors = Rc::clone(&self.sectors);
         let segments = checked.segments;
         let reading: PullFactory<'o> = Box::new(move || {
             Box::new(ProjectTextReading::new(
                 Rc::clone(&sectors),
                 Rc::clone(&segments),
+                work.clone(),
             ))
         });
         let room_for_the_text = room.saturating_sub(checked.held_bytes);
@@ -384,6 +375,38 @@ impl<'o> FolderPass<'o> {
                     PartBytes::Regenerable(Box::new(Regenerated::new(reading, length)))
                 }
             },
+        ))
+    }
+
+    fn located_project(
+        &self,
+        dir: StreamChain,
+        folder: FolderId,
+        room: u64,
+        work: &WorkMeter,
+    ) -> Result<Option<Vec<LocatedSegment>>, InputError> {
+        let held_room = usize::try_from(room).unwrap_or(usize::MAX);
+        let Some(compressed) = whole_stream(&self.sectors, dir, held_room)? else {
+            return Ok(None);
+        };
+        let Some(records) = decompressed(&compressed, held_room, work.clone())? else {
+            return Ok(None);
+        };
+        let Some(segments) = project_text(&records) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            segments
+                .into_iter()
+                .map(|segment| match segment {
+                    ProjectSegment::Text(text) => LocatedSegment::Text(text),
+                    ProjectSegment::Source(source) => LocatedSegment::Source {
+                        chains: self.scan.streams_named(folder, &source.stream_name),
+                        offset: source.offset,
+                        codepage: source.codepage,
+                    },
+                })
+                .collect(),
         ))
     }
 }

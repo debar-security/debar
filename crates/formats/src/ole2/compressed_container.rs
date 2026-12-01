@@ -1,3 +1,4 @@
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::pulled::Reading;
@@ -5,35 +6,42 @@ use crate::pulled::Reading;
 const WINDOW_BYTES: u64 = 4096;
 const RING_BYTES: usize = 4096;
 const RING_MASK: u64 = 4095;
+const POSITION_COUNTER_MASK: u64 = 0xffff_ffff;
 const SKIPPED_BEFORE_THE_FIRST_FLAG: u64 = 3;
 const CHUNK_HEADER_BYTES: u64 = 2;
 const COPY_TOKEN_BYTES: u64 = 2;
 const SHORTEST_COPY: u64 = 3;
+const SHORT_COPY: u64 = 32;
 const MOST_LENGTH_BITS: u32 = 12;
 const LENGTH_BIT_THRESHOLDS: [u64; 8] = [16, 32, 64, 128, 256, 512, 1024, 2048];
 const CONTAINER_BYTES_READ_AT_ONCE: usize = 64 * 1024;
+const PARTS_OF_A_WORK_UNIT: u64 = 512;
+const PARTS_FOR_A_POSITION: u64 = 2;
+const PARTS_FOR_A_TOKEN: u64 = 256;
+const PARTS_CHARGED_AT_ONCE: u64 = PARTS_OF_A_WORK_UNIT * 4096;
 
-pub fn decompressed(container: &[u8], from: usize, most_produced: usize) -> Option<Vec<u8>> {
+pub fn decompressed(
+    container: &[u8],
+    most_written: usize,
+    work: WorkMeter,
+) -> Result<Option<Vec<u8>>, InputError> {
     let mut bytes = HeldContainer(container);
-    let mut decompression = Decompression::from(
-        u64::try_from(from).ok()?,
-        u64::try_from(most_produced).unwrap_or(u64::MAX),
-    )?;
+    let mut decompression = Decompression::from(0, work);
     let mut output = Vec::new();
     loop {
-        match decompression.next(&mut bytes).ok()? {
-            Decompressed::Chunk(chunk) => output.extend_from_slice(chunk),
-            Decompressed::End(tail) => {
-                output.extend_from_slice(tail);
-                break;
-            }
-            Decompressed::Damaged | Decompressed::PastTheMost => return None,
+        let (piece, ended) = match decompression.next(&mut bytes)? {
+            Decompressed::Chunk(chunk) => (chunk, false),
+            Decompressed::End(tail) => (tail, true),
+            Decompressed::Damaged => return Ok(None),
+        };
+        if output.len().saturating_add(piece.len()) > most_written {
+            return Ok(None);
         }
-        if output.len() > most_produced {
-            return None;
+        output.extend_from_slice(piece);
+        if ended {
+            return Ok((!output.is_empty()).then_some(output));
         }
     }
-    (!output.is_empty() && output.len() <= most_produced).then_some(output)
 }
 
 pub trait ContainerBytes {
@@ -99,7 +107,8 @@ pub struct Decompression {
     at: u64,
     ring: [u8; RING_BYTES],
     produced: u64,
-    most_produced: u64,
+    parts_not_yet_charged: u64,
+    work: WorkMeter,
     after_a_token: bool,
     output: Output,
 }
@@ -114,19 +123,19 @@ pub enum Decompressed<'d> {
     Chunk(&'d [u8]),
     End(&'d [u8]),
     Damaged,
-    PastTheMost,
 }
 
 impl Decompression {
-    pub fn from(from: u64, most_produced: u64) -> Option<Self> {
-        Some(Self {
-            at: from.checked_add(SKIPPED_BEFORE_THE_FIRST_FLAG)?,
+    pub fn from(from: u64, work: WorkMeter) -> Self {
+        Self {
+            at: from.saturating_add(SKIPPED_BEFORE_THE_FIRST_FLAG),
             ring: [0u8; RING_BYTES],
             produced: 0,
-            most_produced,
+            parts_not_yet_charged: 0,
+            work,
             after_a_token: true,
             output: Output::Bytes,
-        })
+        }
     }
 
     pub const fn keep_positions_only(&mut self) {
@@ -149,9 +158,10 @@ impl Decompression {
                         return Ok(Decompressed::Damaged);
                     };
                     self.at = self.at.saturating_add(COPY_TOKEN_BYTES);
-                    self.copy(u16::from_le_bytes([low, high]), in_ring);
+                    let length = self.copy(u16::from_le_bytes([low, high]), in_ring);
+                    self.tokens_produced(1, length)?;
                 } else {
-                    if self.produced != 0 && in_ring == 0 && self.after_a_token {
+                    if self.closes_a_window(in_ring) {
                         if container
                             .byte(self.at.saturating_add(CHUNK_HEADER_BYTES - 1))?
                             .is_none()
@@ -169,20 +179,51 @@ impl Decompression {
                         {
                             *slot = byte;
                         }
-                        self.produced = self.produced.saturating_add(1);
+                        self.tokens_produced(1, 1)?;
                     }
-                }
-                if self.produced > self.most_produced {
-                    return Ok(Decompressed::PastTheMost);
                 }
                 self.after_a_token = true;
             }
         }
+        self.charge_what_is_not_yet_charged()?;
         let tail = ring_slot(self.produced);
         Ok(Decompressed::End(self.ring.get(..tail).unwrap_or_default()))
     }
 
-    fn copy(&mut self, token: u16, in_ring: u64) {
+    const fn closes_a_window(&self, in_ring: u64) -> bool {
+        self.produced & POSITION_COUNTER_MASK != 0 && in_ring == 0 && self.after_a_token
+    }
+
+    fn tokens_produced(&mut self, tokens: u64, positions: u64) -> Result<(), InputError> {
+        self.produced = self.produced.saturating_add(positions);
+        let parts = positions
+            .saturating_mul(PARTS_FOR_A_POSITION)
+            .saturating_add(tokens.saturating_mul(PARTS_FOR_A_TOKEN));
+        self.parts_not_yet_charged = self.parts_not_yet_charged.saturating_add(parts);
+        if self.parts_not_yet_charged >= PARTS_CHARGED_AT_ONCE {
+            self.work
+                .charge(self.parts_not_yet_charged / PARTS_OF_A_WORK_UNIT);
+            self.parts_not_yet_charged %= PARTS_OF_A_WORK_UNIT;
+            self.stop_if_the_work_ran_out()?;
+        }
+        Ok(())
+    }
+
+    fn charge_what_is_not_yet_charged(&mut self) -> Result<(), InputError> {
+        self.work
+            .charge(self.parts_not_yet_charged.div_ceil(PARTS_OF_A_WORK_UNIT));
+        self.parts_not_yet_charged = 0;
+        self.stop_if_the_work_ran_out()
+    }
+
+    fn stop_if_the_work_ran_out(&self) -> Result<(), InputError> {
+        if self.work.ran_out() {
+            return Err(InputError::WorkSpent);
+        }
+        Ok(())
+    }
+
+    fn copy(&mut self, token: u16, in_ring: u64) -> u64 {
         let length_bits = MOST_LENGTH_BITS.saturating_sub(
             u32::try_from(
                 LENGTH_BIT_THRESHOLDS
@@ -198,10 +239,23 @@ impl Decompression {
         if self.output == Output::Bytes {
             self.copy_in_ring(length, distance);
         }
-        self.produced = self.produced.saturating_add(length);
+        length
     }
 
     fn copy_in_ring(&mut self, length: u64, distance: u64) {
+        if length <= SHORT_COPY {
+            for at in self.produced..self.produced.saturating_add(length) {
+                let byte = self
+                    .ring
+                    .get(ring_slot(at.wrapping_sub(distance)))
+                    .copied()
+                    .unwrap_or(0);
+                if let Some(slot) = self.ring.get_mut(ring_slot(at)) {
+                    *slot = byte;
+                }
+            }
+            return;
+        }
         let ring_bytes = WINDOW_BYTES;
         let mut left = length;
         let mut at = self.produced;
@@ -224,11 +278,12 @@ impl Decompression {
                 .copy_within(from..from.saturating_add(step_bytes), to);
             at = at.saturating_add(step);
             left = left.saturating_sub(step);
-            let repeated_run = at.saturating_sub(self.produced).saturating_add(distance);
-            repeating_every = repeated_run
-                .min(ring_bytes)
+            let written = at.saturating_sub(self.produced).min(ring_bytes);
+            repeating_every = written
                 .checked_div(distance)
-                .map_or(distance, |repeats| repeats.saturating_mul(distance));
+                .map(|repeats| repeats.saturating_mul(distance))
+                .filter(|within_the_copy| *within_the_copy > 0)
+                .unwrap_or(distance);
         }
     }
 }
@@ -247,17 +302,135 @@ mod tests {
 
     use super::*;
 
-    const ONE_SPACE_THEN_A_COPY_OF_4095: [u8; 7] = [0x01, 0x00, 0xb0, 0x02, b' ', 0xfc, 0x0f];
+    enum Token {
+        Literal(u8),
+        Copy { length: u64, distance: u64 },
+    }
+
+    fn stream_of(tokens: &[Token]) -> Vec<u8> {
+        let mut stream = vec![0x01, 0x00, 0x00];
+        let mut produced = 0u64;
+        for group in tokens.chunks(8) {
+            let flag_at = stream.len();
+            stream.push(0);
+            for (bit, token) in group.iter().enumerate() {
+                match token {
+                    Token::Literal(byte) => {
+                        stream.push(*byte);
+                        produced += 1;
+                    }
+                    Token::Copy { length, distance } => {
+                        stream[flag_at] |= 1 << bit;
+                        let in_ring = produced & RING_MASK;
+                        let length_bits = 12
+                            - LENGTH_BIT_THRESHOLDS
+                                .iter()
+                                .filter(|threshold| in_ring > **threshold)
+                                .count();
+                        let token = ((distance - 1) << length_bits) | (length - SHORTEST_COPY);
+                        stream.extend_from_slice(&u16::try_from(token).unwrap().to_le_bytes());
+                        produced += length;
+                    }
+                }
+            }
+        }
+        stream
+    }
+
+    fn windows_of_copies_only(windows: u64) -> Vec<Token> {
+        (0..windows)
+            .map(|_| Token::Copy {
+                length: WINDOW_BYTES,
+                distance: 1,
+            })
+            .collect()
+    }
+
+    fn after_windows_of_copies_only(windows: u64, written: &[u8]) -> Vec<u8> {
+        let mut tokens = windows_of_copies_only(windows);
+        tokens.push(Token::Copy {
+            length: WINDOW_BYTES - 3,
+            distance: 1,
+        });
+        tokens.extend(written[..3].iter().map(|byte| Token::Literal(*byte)));
+        tokens.push(Token::Copy {
+            length: 3,
+            distance: 3,
+        });
+        tokens.extend(written[3..].iter().map(|byte| Token::Literal(*byte)));
+        stream_of(&tokens)
+    }
+
+    const WRITTEN: &[u8] = b"the bytes written out after the cycling";
 
     #[test]
-    fn decompression_stops_at_the_first_token_past_the_most_produced() {
-        let mut container = HeldContainer(&ONE_SPACE_THEN_A_COPY_OF_4095);
-        let mut decompression = Decompression::from(0, 100).unwrap();
+    fn the_bytes_written_out_are_bounded_not_the_positions_decompressed() {
+        let windows = (16 << 20) / WINDOW_BYTES + 1;
+        let stream = after_windows_of_copies_only(windows, WRITTEN);
+        assert!(stream.len() < 10_000);
 
-        let decompressed = decompression.next(&mut container).unwrap();
+        let whole = decompressed(&stream, WRITTEN.len(), WorkMeter::unlimited()).unwrap();
+        let one_byte_less = decompressed(&stream, WRITTEN.len() - 1, WorkMeter::unlimited());
 
-        assert!(matches!(decompressed, Decompressed::PastTheMost));
-        assert_eq!(decompression.produced, 4096);
+        assert_eq!(whole.as_deref(), Some(WRITTEN));
+        assert!(one_byte_less.unwrap().is_none());
+    }
+
+    #[test]
+    fn decompression_charges_half_a_unit_a_token_and_a_unit_for_each_256_positions() {
+        let windows = 4096;
+        let stream = after_windows_of_copies_only(windows, WRITTEN);
+        let written = u64::try_from(WRITTEN.len()).unwrap();
+        let positions = (windows + 1) * WINDOW_BYTES + written;
+        let tokens = windows + 1 + 1 + written;
+        let work = WorkMeter::unlimited();
+
+        decompressed(&stream, usize::MAX, work.clone()).unwrap();
+
+        assert_eq!(work.spent(), (positions * 2 + tokens * 256).div_ceil(512));
+    }
+
+    #[test]
+    fn decompression_stops_when_the_work_budget_runs_out() {
+        let stream = after_windows_of_copies_only(1 << 17, WRITTEN);
+        let work = WorkMeter::allowing(1 << 20);
+
+        let stopped = decompressed(&stream, usize::MAX, work.clone());
+
+        assert!(matches!(stopped, Err(InputError::WorkSpent)));
+        assert!(work.spent() <= (1 << 20) + PARTS_CHARGED_AT_ONCE / PARTS_OF_A_WORK_UNIT);
+    }
+
+    fn cycling_positions_then_a_literal(windows_and_one_byte: u64) -> Vec<u8> {
+        let mut tokens = vec![Token::Literal(b'a')];
+        tokens.extend((1..windows_and_one_byte).map(|_| Token::Copy {
+            length: WINDOW_BYTES,
+            distance: 1,
+        }));
+        tokens.push(Token::Copy {
+            length: WINDOW_BYTES - 1,
+            distance: 1,
+        });
+        tokens.push(Token::Literal(b'X'));
+        stream_of(&tokens)
+    }
+
+    #[test]
+    fn a_window_closes_on_the_position_counted_modulo_two_to_the_thirty_two() {
+        let at_two_to_the_thirty_two = cycling_positions_then_a_literal(1 << 20);
+        let at_one_window = cycling_positions_then_a_literal(1);
+        assert!(at_two_to_the_thirty_two.len() < 3 << 20);
+
+        let wrapped = decompressed(
+            &at_two_to_the_thirty_two,
+            usize::MAX,
+            WorkMeter::unlimited(),
+        )
+        .unwrap();
+        let closed = decompressed(&at_one_window, usize::MAX, WorkMeter::unlimited()).unwrap();
+
+        assert_eq!(wrapped.as_deref(), Some(b"X".as_slice()));
+        assert_eq!(closed, None);
     }
 
     fn copied_byte_by_byte(decompression: &mut Decompression, length: u64, distance: u64) {
@@ -279,14 +452,14 @@ mod tests {
             state
         };
         for _ in 0..20_000 {
-            let mut whole = Decompression::from(0, u64::MAX).unwrap();
+            let mut whole = Decompression::from(0, WorkMeter::unlimited());
             for slot in &mut whole.ring {
                 *slot = u8::try_from(next() & 0xff).unwrap();
             }
             whole.produced = next() % 100_000;
             let length = SHORTEST_COPY + next() % 4096;
             let distance = 1 + next() % 4096;
-            let mut by_byte = Decompression::from(0, u64::MAX).unwrap();
+            let mut by_byte = Decompression::from(0, WorkMeter::unlimited());
             by_byte.ring = whole.ring;
             by_byte.produced = whole.produced;
 
