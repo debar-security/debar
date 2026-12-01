@@ -5,6 +5,7 @@ use std::sync::{Mutex, PoisonError};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+use crate::windows_executable::{WindowsExecutable, WindowsSection};
 use crate::{
     Failure, Outcome, instructions_to_measure_scan, lowercase_hex, release_binaries,
     target_directory, workspace_root,
@@ -28,7 +29,7 @@ struct RunnerRates {
     instructions_per_nanosecond: f64,
 }
 
-pub const CALIBRATIONS: [Calibration; 7] = [
+pub const CALIBRATIONS: [Calibration; 8] = [
     Calibration {
         kind: "system",
         x86_64: RunnerRates {
@@ -104,6 +105,17 @@ pub const CALIBRATIONS: [Calibration; 7] = [
         aarch64: RunnerRates {
             reference_mebibytes_per_second: 0.898,
             instructions_per_nanosecond: 7.35,
+        },
+    },
+    Calibration {
+        kind: "pe",
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 0.557,
+            instructions_per_nanosecond: 9.22,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 0.613,
+            instructions_per_nanosecond: 6.46,
         },
     },
 ];
@@ -415,6 +427,54 @@ fn tar_header(name: &str, length: usize) -> [u8; TAR_BLOCK] {
     header
 }
 
+const PROGRAM_HEADERS_LENGTH: u32 = 0x200;
+const PROGRAM_FILE_ALIGNMENT: u32 = 0x200;
+const PROGRAM_SECTION_ALIGNMENT: u32 = 0x1000;
+const PROGRAM_SECTIONS: u32 = 3;
+
+fn windows_program(random: &mut SliceRandom, length: usize) -> Vec<u8> {
+    let blocks = u32::try_from(length)
+        .unwrap_or(u32::MAX)
+        .saturating_sub(PROGRAM_HEADERS_LENGTH)
+        / PROGRAM_FILE_ALIGNMENT;
+    let section_count = PROGRAM_SECTIONS.min(blocks);
+    let blocks_per_section = blocks.checked_div(section_count).unwrap_or(0);
+    let mut sections = Vec::new();
+    let mut raw_pointer = PROGRAM_HEADERS_LENGTH;
+    let mut virtual_address = PROGRAM_SECTION_ALIGNMENT;
+    for index in 1..=section_count {
+        let section_blocks = if index == section_count {
+            blocks.saturating_sub(blocks_per_section.saturating_mul(index.saturating_sub(1)))
+        } else {
+            blocks_per_section
+        };
+        let raw_size = section_blocks.saturating_mul(PROGRAM_FILE_ALIGNMENT);
+        sections.push(WindowsSection {
+            virtual_address,
+            virtual_size: raw_size,
+            raw_pointer,
+            raw_size,
+        });
+        raw_pointer = raw_pointer.saturating_add(raw_size);
+        virtual_address =
+            virtual_address.saturating_add(raw_size.next_multiple_of(PROGRAM_SECTION_ALIGNMENT));
+    }
+    let program = WindowsExecutable {
+        entry_point_address: PROGRAM_SECTION_ALIGNMENT,
+        section_alignment: PROGRAM_SECTION_ALIGNMENT,
+        file_alignment: PROGRAM_FILE_ALIGNMENT,
+        headers_size: PROGRAM_HEADERS_LENGTH,
+        sections,
+        length,
+    };
+    let mut bytes = program.bytes();
+    let headers_length = usize::try_from(PROGRAM_HEADERS_LENGTH).unwrap_or(usize::MAX);
+    if let Some(contents) = bytes.get_mut(headers_length.min(length)..) {
+        contents.copy_from_slice(&random.bytes(contents.len()));
+    }
+    bytes
+}
+
 pub(crate) fn slice_file(
     kind: &str,
     random: &mut SliceRandom,
@@ -427,13 +487,15 @@ pub(crate) fn slice_file(
         "pdf" => pdf_document(random, length),
         "ole2" => compound_document(random, length),
         "tar" => tar_archive(random, words, length),
+        "pe" => windows_program(random, length),
         _ => random.bytes(length),
     }
 }
 
 const SLICE_FILE_LENGTHS: [usize; 6] = [1 << 10, 1 << 14, 1 << 16, 1 << 18, 1 << 20, 1 << 21];
 const SLICE_FILES_PER_LENGTH: [usize; 6] = [16, 8, 4, 2, 1, 1];
-pub(crate) const GENERATED_SLICES: [&str; 6] = ["text", "html", "binary", "pdf", "ole2", "tar"];
+pub(crate) const GENERATED_SLICES: [&str; 7] =
+    ["text", "html", "binary", "pdf", "ole2", "tar", "pe"];
 const SLICE_SEED: u64 = 0x6465_6261_725f_736c;
 pub(crate) const SYSTEM_FILES: &str = "/usr/bin";
 const SYSTEM_SLICE_BYTES: u64 = 4 << 20;

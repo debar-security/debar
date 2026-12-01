@@ -22,3 +22,10 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - Where the reference scanner cannot read an executable's header, no signature placed at its entry point, a section or its end is detected.
 - That includes a signature for any kind of object placed before the end.
 - Signatures at an absolute offset or anywhere are still detected.
+
+## A Windows Executable Whose Section Is Listed By Its Size And Hash Is Detected
+
+- Each section with bytes in the file is hashed from its start rounded down to the file alignment, over its size rounded up to the file alignment and cut at the end of the file.
+- A section is detected when a section-hash signature lists that size, or any size, with the section's MD5, SHA-1 or SHA-256 hash.
+- A section that starts beyond the end of the file is not hashed, and the other sections still are.
+- Where the reference scanner cannot read an executable's header, no section is detected.

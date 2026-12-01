@@ -1,4 +1,4 @@
-use debar_matching::{DigestNeed, DigestsInProgress, ObjectDigests};
+use debar_matching::{DigestNeed, DigestsInProgress, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
 pub use debar_platform::input::ObjectBytes;
 
@@ -52,4 +52,24 @@ pub(crate) fn digests_of(
         ChunkUse::Continue
     })?;
     Ok(digesting.finish())
+}
+
+pub(crate) fn digests_within_the_work_left(
+    bytes: &dyn ObjectBytes,
+    need: DigestNeed,
+    work: &mut WorkMeter,
+) -> Result<Option<ObjectDigests>, InputError> {
+    let mut digesting = DigestsInProgress::new(need);
+    let read_through = read_in_chunks(bytes, |chunk| {
+        work.charge(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        if work.ran_out() {
+            return ChunkUse::Stop;
+        }
+        digesting.update(chunk);
+        ChunkUse::Continue
+    })?;
+    Ok(match read_through {
+        ReadThrough::ToTheEnd => Some(digesting.finish()),
+        ReadThrough::StoppedAt(_) => None,
+    })
 }

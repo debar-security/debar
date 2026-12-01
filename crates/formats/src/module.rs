@@ -1,6 +1,7 @@
 use std::fmt;
 
 use debar_image::ObjectKind;
+use debar_matching::ExecutableSection;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
@@ -73,6 +74,7 @@ pub enum ModuleOutput<'o> {
     Part(Part<'o>),
     Entry(ContainerEntry),
     Fact(Fact),
+    ExecutableSection(ExecutableSection),
 }
 
 pub struct Part<'o> {

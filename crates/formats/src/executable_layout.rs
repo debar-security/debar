@@ -2,6 +2,8 @@ mod elf;
 mod header_fields;
 mod windows_executable;
 
+pub(crate) use windows_executable::hashed_sections;
+
 use debar_image::ObjectKind;
 use debar_matching::ExecutableLayout;
 use debar_platform::input::{InputError, ObjectBytes};

@@ -4,19 +4,22 @@ use debar_formats::{
     Stage,
 };
 use debar_image::{
-    EngineAlert, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes, TypingRules,
+    EngineAlert, EngineFeature, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes,
+    TypingRules,
 };
 use debar_matching::{
-    GroupSelection, LogicalEvent, MatchedGroups, ObjectContext, PatternDetection, PatternRequest,
-    PatternSettings, Trust, TypeFound, container_entry_detections, whole_object_detections,
-    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
+    ExecutableSection, GroupSelection, LogicalEvent, MatchedGroups, ObjectContext,
+    PatternDetection, PatternRequest, PatternSettings, Trust, TypeFound,
+    container_entry_detections, executable_section_detections, executable_section_digest_need,
+    whole_object_detections, whole_object_digest_need, whole_object_trust,
+    whole_object_trust_digest_need,
 };
 
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
 use crate::ledger::Ledger;
-use crate::object_bytes::ObjectBytes;
+use crate::object_bytes::{ObjectBytes, digests_within_the_work_left};
 use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
@@ -317,6 +320,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                     self.container_entry(self.current_kind(), &entry)?
                 }
                 Ok(Some(ModuleOutput::Fact(fact))) => self.module_fact(fact)?,
+                Ok(Some(ModuleOutput::ExecutableSection(section))) => {
+                    self.executable_section(section)?
+                }
             };
             if flow == Flow::Abort {
                 return Ok(Flow::Abort);
@@ -444,6 +450,41 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn executable_section(&mut self, section: ExecutableSection) -> Result<Flow, ScanFailure> {
+        let length = u64::from(section.length);
+        let hashes = self.settings.hashes();
+        let need = executable_section_digest_need(self.image, length, hashes)?;
+        if need.is_empty() || !self.section_hashes_switched_on()? {
+            return Ok(Flow::Continue);
+        }
+        let offset = u64::from(section.start);
+        let object = &self.current().bytes;
+        let window = object
+            .window(offset, length)
+            .ok_or(ScanFailure::PartOutsideItsObject {
+                offset,
+                length,
+                object_length: object.length(),
+            })?;
+        let Some(digests) = digests_within_the_work_left(&window, need, self.ledger.work())? else {
+            self.limit_reached(Limit::ScanTime)?;
+            return Ok(Flow::Abort);
+        };
+        for detection in executable_section_detections(self.image, length, &digests, hashes)? {
+            if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn section_hashes_switched_on(&self) -> Result<bool, ScanFailure> {
+        Ok(self
+            .image
+            .engine_features()?
+            .is_some_and(|features| features.contains(EngineFeature::ExecutableSectionHashes)))
     }
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {

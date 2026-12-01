@@ -7,6 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
+use md5::Md5;
+use sha1::Sha1;
+use sha2::{Digest as _, Sha256};
+
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
     CompiledImage, comparison_report_with, compile, detections, lowercase_hex, scratch_directory,
@@ -259,4 +263,98 @@ fn no_placed_signature_is_detected_in_an_executable_whose_header_does_not_parse(
         .filter(|placed| ["0", "*"].contains(&placed.offset))
         .collect();
     assert_eq!(found, names(&still), "{REQUIREMENT}");
+}
+
+fn section_hash_databases(test: &str, executable: &[u8]) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let first = &executable[0x400..0x600];
+    let second_aligned = &executable[0x600..0x800];
+    let second_declared = &executable[0x610..0x790];
+    let md5_lines = format!(
+        "{}:{}:Test.FirstSection\n{}:{}:Test.DeclaredWindow\n*:{}:Test.AnySize:73\n",
+        first.len(),
+        lowercase_hex(&Md5::digest(first)),
+        second_declared.len(),
+        lowercase_hex(&Md5::digest(second_declared)),
+        lowercase_hex(&Md5::digest(second_aligned)),
+    );
+    let second_cut = &executable[0x600..0x700];
+    let sha256_line = format!(
+        "{}:{}:Test.AlignedSection\n{}:{}:Test.FirstSectionSha1\n{}:{}:Test.CutSection\n",
+        second_aligned.len(),
+        lowercase_hex(&Sha256::digest(second_aligned)),
+        first.len(),
+        lowercase_hex(&Sha1::digest(first)),
+        second_cut.len(),
+        lowercase_hex(&Sha256::digest(second_cut)),
+    );
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.mdb"), md5_lines.as_bytes()).unwrap();
+    write_file(&databases.join("local.msb"), sha256_line.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn with_filled_sections(mut contents: Vec<u8>) -> Vec<u8> {
+    for (at, byte) in contents.iter_mut().enumerate().skip(0x400) {
+        *byte = u8::try_from((at * 7 + at / 256) % 251).unwrap();
+    }
+    contents
+}
+
+#[test]
+fn a_windows_executable_whose_section_is_listed_by_its_size_and_hash_is_detected() {
+    const REQUIREMENT: &str =
+        "A Windows Executable Whose Section Is Listed By Its Size And Hash Is Detected";
+    let executable = with_filled_sections(windows_executable());
+    let (directory, compiled) = section_hash_databases("executable-section-hashes", &executable);
+
+    assert_eq!(
+        detected(&directory, &compiled.image, &executable),
+        [
+            "Test.AlignedSection.UNOFFICIAL",
+            "Test.AnySize.UNOFFICIAL",
+            "Test.FirstSection.UNOFFICIAL",
+            "Test.FirstSectionSha1.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}"
+    );
+
+    assert_eq!(
+        detected(&directory, &compiled.image, &executable[..0x700]),
+        [
+            "Test.CutSection.UNOFFICIAL",
+            "Test.FirstSection.UNOFFICIAL",
+            "Test.FirstSectionSha1.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}"
+    );
+
+    let mut with_a_missing_section = executable.clone();
+    let third_section_header = 0x80 + 24 + 0xe0 + 2 * 40;
+    with_a_missing_section[0x86..0x88].copy_from_slice(&3u16.to_le_bytes());
+    for (offset, value) in [(8, 0x200u32), (12, 0x8000_0000), (16, 0x200), (20, 0x4000)] {
+        let at = third_section_header + offset;
+        with_a_missing_section[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    assert_eq!(
+        detected(&directory, &compiled.image, &with_a_missing_section),
+        [
+            "Test.AlignedSection.UNOFFICIAL",
+            "Test.AnySize.UNOFFICIAL",
+            "Test.FirstSection.UNOFFICIAL",
+            "Test.FirstSectionSha1.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}"
+    );
+
+    let mut broken = executable;
+    broken[0x3c..0x40].copy_from_slice(&0x000f_fff0u32.to_le_bytes());
+    assert_eq!(
+        detected(&directory, &compiled.image, &broken),
+        Vec::<String>::new(),
+        "{REQUIREMENT}"
+    );
 }
