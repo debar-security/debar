@@ -67,7 +67,8 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - A page's script cut by the decoded-script limit names `decoded-script-size`.
 - A VBA project or PDF object stream left out because it would not fit the memory Debar holds for produced bytes names `held-bytes`.
 - None of these raises a limit alert.
-- A compressed OLE2 stream inflated past what remains of the scan-size limit, or else past the file-size limit, is cut to it and names `scan-size` or `file-size`; with limit alerts asked for, it is reported as that limit's alert.
+- A compressed OLE2 stream inflated past the file-size limit or what remains of the scan-size limit is cut; it names `scan-size` when the first 8,192-byte chunk it drops ends past what remains of the scan-size limit, and `file-size` otherwise.
+- With limit alerts asked for, that cut is reported as its limit's alert.
 - A mail message read only up to its 262,144 blank-led lines in a row, 262,144 header bytes, 1,024 content headers, 255 content-type arguments or 1,024 kept MIME parts names `email-line-folds`, `email-header-bytes`, `email-headers`, `email-mime-arguments` or `email-mime-parts`, and without limit alerts asked for raises no alert.
 
 ## A Scan's Time Limit Gives The Same Verdict At Any Machine Speed

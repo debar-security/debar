@@ -655,6 +655,7 @@ const COMPRESSED_STREAM_HEADER: &[u8] = b"\x00\x00\x00\x00";
 const BEYOND_THE_HELD_PRODUCED_BYTES: usize = 17 * 1024 * 1024;
 const BEYOND_THE_HELD_OBJECT_STREAMS: usize = 9 * 1024 * 1024;
 const SCAN_SIZE_UNDER_THE_DECODED: &str = "250000";
+const SCAN_SIZE_LEFT_INSIDE_THE_DROPPED_CHUNK: usize = 202_000;
 const INCOMPRESSIBLE_DIR_STREAM: usize = 6 * 1024 * 1024;
 const MOST_BLANK_LED_LINES_IN_A_ROW: usize = 256 * 1024;
 const MOST_HEADER_BYTES: usize = 256 * 1024;
@@ -812,14 +813,28 @@ fn the_compressed_ole2_stream_cut_alerts_when_asked(requirement: &str, scanned: 
     let past_the_file_size = vec![b'A'; DECODED_PAST_THE_FILE_SIZE];
     let compressed_stream = [COMPRESSED_STREAM_HEADER, &zlib_stream(&past_the_file_size)].concat();
     let compressed_document = ole2_document(&[Node::stream("Compressed", &compressed_stream)]);
+    let left_inside_the_dropped_chunk = compressed_document
+        .len()
+        .saturating_add(SCAN_SIZE_LEFT_INSIDE_THE_DROPPED_CHUNK)
+        .to_string();
     for (options, name, alert) in [
         (
-            ["--max-file-size", FILE_SIZE_UNDER_THE_DECODED],
+            vec!["--max-file-size", FILE_SIZE_UNDER_THE_DECODED],
             "file-size",
             "Heuristics.Limits.Exceeded.MaxFileSize",
         ),
         (
-            ["--max-scan-size", SCAN_SIZE_UNDER_THE_DECODED],
+            vec!["--max-scan-size", SCAN_SIZE_UNDER_THE_DECODED],
+            "scan-size",
+            "Heuristics.Limits.Exceeded.MaxScanSize",
+        ),
+        (
+            vec![
+                "--max-file-size",
+                FILE_SIZE_UNDER_THE_DECODED,
+                "--max-scan-size",
+                &left_inside_the_dropped_chunk,
+            ],
             "scan-size",
             "Heuristics.Limits.Exceeded.MaxScanSize",
         ),
@@ -829,12 +844,12 @@ fn the_compressed_ole2_stream_cut_alerts_when_asked(requirement: &str, scanned: 
         assert_eq!(
             scanned(&compressed_document, &alerting),
             (vec![alert.to_owned()], serde_json::json!([name])),
-            "{requirement}: a compressed OLE2 stream cut by {name}, alerted when asked"
+            "{requirement}: a compressed OLE2 stream cut under {options:?}, alerted when asked"
         );
         assert_eq!(
             scanned(&compressed_document, &options),
             (Vec::new(), serde_json::json!([name])),
-            "{requirement}: a compressed OLE2 stream cut by {name}, not alerted unasked"
+            "{requirement}: a compressed OLE2 stream cut under {options:?}, not alerted unasked"
         );
     }
 }

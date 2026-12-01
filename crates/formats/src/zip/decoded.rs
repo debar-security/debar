@@ -64,7 +64,12 @@ pub fn decode(
         return Ok((Decoded::Failed, Extent::Whole));
     }
     let (length, extent) = match (largest_file, whole_buffers_allowed) {
-        (Some(largest), Some(allowed)) if stream.produced > largest => (allowed, Extent::Cut),
+        (Some(largest), Some(allowed)) if stream.produced > largest => (
+            allowed,
+            Extent::Cut {
+                dropped_bytes_end_at: stream.produced,
+            },
+        ),
         _ => (stream.produced, Extent::Whole),
     };
     let decoded = match held {

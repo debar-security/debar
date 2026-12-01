@@ -50,5 +50,5 @@ impl Room {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Extent {
     Whole,
-    Cut,
+    Cut { dropped_bytes_end_at: u64 },
 }

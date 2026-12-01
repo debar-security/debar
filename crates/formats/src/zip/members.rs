@@ -176,7 +176,7 @@ impl<'o> Members<'o> {
             context.largest_file(),
             context.room_to_produce(),
         )?;
-        if extent == Extent::Cut {
+        if matches!(extent, Extent::Cut { .. }) {
             context.reached_silently(Limit::LargestFile);
         }
         let bytes = match decoded {
