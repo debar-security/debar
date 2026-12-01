@@ -166,9 +166,14 @@ fn scanned_by(
         &mut objects,
     );
     assert!(
-        matches!(report.completion, Completion::Complete),
-        "{:?}",
-        report.completion
+        match report.completion {
+            Completion::Complete => report.limits.is_empty(),
+            Completion::LimitReached => !report.limits.is_empty(),
+            Completion::Incomplete(_) => false,
+        },
+        "{:?} with limits {:?}",
+        report.completion,
+        report.limits
     );
     Scanned {
         report,

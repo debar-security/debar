@@ -1,17 +1,23 @@
+use std::rc::Rc;
+
 use debar_platform::input::InputError;
 
 use crate::context::ModuleContext;
+use crate::limits::Limit;
 use crate::module::PartBytes;
+use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::filter_chain::{Content, StreamWindow, measure};
+use crate::pdf::javascript::{ScriptPiece, ScriptWalk, gathered_scripts};
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_streams::{ObjectStreams, object_stream_layout};
 use crate::pdf::objects::{Home, Mark, ObjectTable, PdfObject, StreamBounds};
 use crate::pdf::page_text::{PageTextOf, page_text_of};
-use crate::pdf::pulled::{PullFactory, PulledWhole, Reading, Regenerated, WindowSource, pull_all};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::stream_length::{ObjectStreamText, declared_length};
+use crate::pdf::stream_length::declared_length;
+use crate::pulled::{Pull, PullFactory, PulledWhole, Reading, Regenerated, WindowSource, pull_all};
 
+const SCRIPT_BYTES_PER_PULL: u64 = 64 * 1024;
 const DUMPED_FOR: [Mark; 9] = [
     Mark::Contents,
     Mark::Flate,
@@ -89,7 +95,7 @@ impl<'o> Extraction<'_, 'o> {
         let measured = measure(
             &window,
             filters,
-            decoding_limit(context),
+            context.room_to_decode(),
             context.room_to_produce(),
         )?;
         if let Some(needed) = measured.verdict.needed_beyond_the_limit {
@@ -98,13 +104,20 @@ impl<'o> Extraction<'_, 'o> {
         if let (Some(layout), Some(content)) = (layout, measured.verdict.object_stream) {
             let held = match content {
                 Content::Nothing => None,
-                Content::Raw => self.held_window(&window),
+                Content::Raw if window.length > self.streams.room_left() => {
+                    context.reached_silently(Limit::MostProducedBytesHeld);
+                    None
+                }
+                Content::Raw => Some(self.held_window(&window)),
                 Content::Decoded { through, length } => match &measured.held {
                     Some(bytes) => Some(bytes.clone()),
                     None if length <= self.streams.room_left() => {
                         held_decoding(&window, filters.get(..through).unwrap_or_default())?
                     }
-                    None => None,
+                    None => {
+                        context.reached_silently(Limit::MostProducedBytesHeld);
+                        None
+                    }
                 },
             };
             if let Some(held) = held {
@@ -207,32 +220,44 @@ impl<'o> Extraction<'_, 'o> {
         length
     }
 
-    fn held_window(&self, window: &StreamWindow<'o>) -> Option<Vec<u8>> {
-        if window.length > self.streams.room_left() {
-            return None;
-        }
+    fn held_window(&self, window: &StreamWindow<'o>) -> Vec<u8> {
         let mut bytes = Vec::new();
         self.document.copy(window.offset, window.length, &mut bytes);
-        Some(bytes)
+        bytes
     }
 
     fn scripts(&mut self, object: &PdfObject, context: &mut ModuleContext) -> Extracted<'o> {
+        let room = context.room_to_produce();
         let mut admitted = |so_far: u64| context.admit(so_far).is_ok();
-        let scripts = match object.home {
-            Home::Document => crate::pdf::javascript::scripts_of(
-                self.document,
-                object.start,
-                object.size,
-                &mut admitted,
+        let (text, gathered) = match object.home {
+            Home::Document => (
+                ScriptText::Document(self.document.object().clone()),
+                gathered_scripts(
+                    self.document,
+                    object.start,
+                    object.size,
+                    room,
+                    &mut admitted,
+                ),
             ),
             Home::ObjectStream(stream) => {
-                let Some(text) = self.streams.object_stream(stream) else {
+                let Some(text) = self.streams.shared(stream) else {
                     return Extracted::Nothing;
                 };
-                crate::pdf::javascript::scripts_of(text, object.start, object.size, &mut admitted)
+                let gathered = gathered_scripts(
+                    text.as_slice(),
+                    object.start,
+                    object.size,
+                    room,
+                    &mut admitted,
+                );
+                (ScriptText::ObjectStream(text), gathered)
             }
         };
-        held_part(scripts, object, context)
+        match gathered.held {
+            Some(bytes) => held_part(bytes, object, context),
+            None => regenerated_scripts(&text, object, gathered.length, gathered.pieces),
+        }
     }
 
     fn whole_object(&mut self, object: &PdfObject, context: &mut ModuleContext) -> Extracted<'o> {
@@ -264,11 +289,18 @@ impl<'o> Extraction<'_, 'o> {
                 }
             }
             Home::ObjectStream(stream) => {
-                let mut bytes = Vec::new();
-                if let Some(text) = self.streams.object_stream(stream) {
-                    text.copy(object.start, object.size, &mut bytes);
+                let Some(text) = self.streams.shared(stream) else {
+                    return Extracted::Nothing;
+                };
+                let end = object
+                    .start
+                    .saturating_add(object.size)
+                    .min(Searchable::length(text.as_slice()));
+                let length = end.saturating_sub(object.start);
+                if length == 0 {
+                    return Extracted::Nothing;
                 }
-                held_part(bytes, object, context)
+                held_elsewhere(text, object.start, length, object)
             }
         }
     }
@@ -284,13 +316,6 @@ fn dumped(object: &PdfObject) -> bool {
         return false;
     }
     !marks.has(Mark::Image) || marks.has(Mark::Dct)
-}
-
-fn decoding_limit(context: &ModuleContext) -> Option<u64> {
-    match (context.scan_bytes_left(), context.largest_file()) {
-        (Some(left), Some(largest)) => Some(left.min(largest)),
-        (left, largest) => left.or(largest),
-    }
 }
 
 fn held_decoding(
@@ -348,6 +373,150 @@ fn regenerated_page_text<'o>(
 ) -> PageText<'o> {
     let decoding = window.regenerating(filters);
     PageText::Regenerated(Box::new(move || Box::new(PageTextOf::new(decoding()))))
+}
+
+fn held_elsewhere<'o>(
+    text: Rc<Vec<u8>>,
+    offset: u64,
+    length: u64,
+    object: &PdfObject,
+) -> Extracted<'o> {
+    let page_text = if object.marks.has(Mark::Contents) {
+        let reread = Object::shared(Rc::clone(&text));
+        PageText::Regenerated(Box::new(move || {
+            Box::new(PageTextOf::new(Box::new(WindowSource::new(
+                reread.clone(),
+                offset,
+                length,
+                Reading::Again,
+            ))))
+        }))
+    } else {
+        PageText::NotWanted
+    };
+    Extracted::Part {
+        bytes: PartBytes::HeldElsewhere {
+            bytes: text,
+            offset,
+            length,
+        },
+        page_text,
+    }
+}
+
+#[derive(Clone)]
+enum ScriptText<'o> {
+    Document(Object<'o>),
+    ObjectStream(Rc<Vec<u8>>),
+}
+
+fn regenerated_scripts<'o>(
+    text: &ScriptText<'o>,
+    object: &PdfObject,
+    length: u64,
+    pieces: u64,
+) -> Extracted<'o> {
+    if length == 0 {
+        return Extracted::Nothing;
+    }
+    let page_text = if object.marks.has(Mark::Contents) {
+        let scripts = scripts_pulled(text.clone(), object.start, object.size, pieces);
+        PageText::Regenerated(Box::new(move || Box::new(PageTextOf::new(scripts()))))
+    } else {
+        PageText::NotWanted
+    };
+    Extracted::Part {
+        bytes: PartBytes::Regenerable(Box::new(Regenerated::new(
+            scripts_pulled(text.clone(), object.start, object.size, pieces),
+            length,
+        ))),
+        page_text,
+    }
+}
+
+fn scripts_pulled(text: ScriptText<'_>, start: u64, size: u64, pieces: u64) -> PullFactory<'_> {
+    Box::new(move || {
+        let source = match &text {
+            ScriptText::Document(document) => {
+                ScriptSource::Document(DocumentBytes::reading_again(document.clone()))
+            }
+            ScriptText::ObjectStream(bytes) => ScriptSource::ObjectStream(Rc::clone(bytes)),
+        };
+        Box::new(ScriptsPull {
+            source,
+            walk: ScriptWalk::new(start, size),
+            pieces_left: pieces,
+            current: None,
+        })
+    })
+}
+
+enum ScriptSource<'o> {
+    Document(DocumentBytes<'o>),
+    ObjectStream(Rc<Vec<u8>>),
+}
+
+struct ScriptsPull<'o> {
+    source: ScriptSource<'o>,
+    walk: ScriptWalk,
+    pieces_left: u64,
+    current: Option<(ScriptPiece, u64)>,
+}
+
+impl Pull for ScriptsPull<'_> {
+    fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+        let pulled = match &self.source {
+            ScriptSource::Document(document) => {
+                let pulled = pull_scripts(
+                    document,
+                    &mut self.walk,
+                    &mut self.pieces_left,
+                    &mut self.current,
+                    into,
+                );
+                document.take_failure()?;
+                pulled
+            }
+            ScriptSource::ObjectStream(bytes) => pull_scripts(
+                bytes.as_slice(),
+                &mut self.walk,
+                &mut self.pieces_left,
+                &mut self.current,
+                into,
+            ),
+        };
+        Ok(pulled)
+    }
+}
+
+fn pull_scripts<T: Searchable + ?Sized>(
+    text: &T,
+    walk: &mut ScriptWalk,
+    pieces_left: &mut u64,
+    current: &mut Option<(ScriptPiece, u64)>,
+    into: &mut Vec<u8>,
+) -> bool {
+    loop {
+        if let Some((piece, written)) = current
+            && *written < piece.length()
+        {
+            let most = piece
+                .length()
+                .saturating_sub(*written)
+                .min(SCRIPT_BYTES_PER_PULL);
+            piece.write(text, *written, most, into);
+            *written = written.saturating_add(most);
+            return true;
+        }
+        if *pieces_left == 0 {
+            return false;
+        }
+        let Some(piece) = walk.next_piece(text) else {
+            return false;
+        };
+        *pieces_left = pieces_left.saturating_sub(1);
+        *current = Some((piece, 0));
+    }
 }
 
 fn held_part<'o>(bytes: Vec<u8>, object: &PdfObject, context: &ModuleContext) -> Extracted<'o> {

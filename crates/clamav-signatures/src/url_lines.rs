@@ -163,12 +163,13 @@ fn expression_rule(list: UrlList, mut pattern: Vec<u8>) -> Result<UrlRule, Malfo
     let never_matches = match fixed_tails(&pattern) {
         FixedTails::EndsTheParse => true,
         FixedTails::Tails(tails) => {
-            if tails.iter().any(|tail| tail.len() < SHORTEST_SUFFIX) {
+            if tails
+                .shortest
+                .is_some_and(|length| length < SHORTEST_SUFFIX)
+            {
                 return Err(MalformedUrlLine::PatternTooShort);
             }
-            tails
-                .iter()
-                .all(|tail| tail.iter().any(|byte| matches!(byte, b'{' | b'}')))
+            !tails.some_without_a_brace
         }
     };
     Ok(UrlRule {
@@ -183,7 +184,60 @@ fn expression_rule(list: UrlList, mut pattern: Vec<u8>) -> Result<UrlRule, Malfo
 
 enum FixedTails {
     EndsTheParse,
-    Tails(Vec<Vec<u8>>),
+    Tails(TailSummary),
+}
+
+#[derive(Clone, Copy)]
+struct TailSummary {
+    shortest: Option<usize>,
+    some_without_a_brace: bool,
+}
+
+impl TailSummary {
+    const NONE: Self = Self {
+        shortest: None,
+        some_without_a_brace: false,
+    };
+    const EMPTY_TAIL: Self = Self {
+        shortest: Some(0),
+        some_without_a_brace: true,
+    };
+
+    fn extended_by_one_of(self, members: &[u8]) -> Self {
+        Self {
+            shortest: if members.is_empty() {
+                None
+            } else {
+                self.shortest.map(|length| length.saturating_add(1))
+            },
+            some_without_a_brace: self.some_without_a_brace
+                && members.iter().any(|member| !is_brace(*member)),
+        }
+    }
+
+    fn extended_by_each_of(self, continuations: Self) -> Self {
+        Self {
+            shortest: self
+                .shortest
+                .zip(continuations.shortest)
+                .map(|(before, after)| before.saturating_add(after)),
+            some_without_a_brace: self.some_without_a_brace && continuations.some_without_a_brace,
+        }
+    }
+
+    fn or_any_of(self, other: Self) -> Self {
+        Self {
+            shortest: match (self.shortest, other.shortest) {
+                (Some(left), Some(right)) => Some(left.min(right)),
+                (left, right) => left.or(right),
+            },
+            some_without_a_brace: self.some_without_a_brace || other.some_without_a_brace,
+        }
+    }
+}
+
+fn is_brace(byte: u8) -> bool {
+    matches!(byte, b'{' | b'}')
 }
 
 enum Token {
@@ -202,46 +256,30 @@ fn fixed_tails(pattern: &[u8]) -> FixedTails {
     }
     let mut position = 0;
     let branches = branches_of(body, &mut position, 0);
-    let mut tails = Vec::new();
-    for branch in &branches {
-        tails.extend(branch_tails(branch, Vec::new(), 0));
-    }
-    FixedTails::Tails(tails)
+    FixedTails::Tails(
+        branches
+            .iter()
+            .map(|branch| branch_tails(branch, TailSummary::EMPTY_TAIL, 0))
+            .fold(TailSummary::NONE, TailSummary::or_any_of),
+    )
 }
 
-fn branch_tails(tokens: &[Token], after: Vec<u8>, depth: usize) -> Vec<Vec<u8>> {
-    let mut collected: Vec<Vec<u8>> = vec![after];
+fn branch_tails(tokens: &[Token], after: TailSummary, depth: usize) -> TailSummary {
+    let mut collected = after;
     for token in tokens.iter().rev() {
         match token {
-            Token::Fixed(byte) => {
-                for tail in &mut collected {
-                    tail.push(*byte);
-                }
-            }
+            Token::Fixed(byte) => collected = collected.extended_by_one_of(&[*byte]),
             Token::Class(members) if members.len() <= LARGEST_EXPANDED_CLASS => {
-                collected = collected
-                    .iter()
-                    .flat_map(|tail| {
-                        members.iter().map(move |member| {
-                            let mut extended = tail.clone();
-                            extended.push(*member);
-                            extended
-                        })
-                    })
-                    .collect();
+                collected = collected.extended_by_one_of(members);
             }
             Token::Group(branches) if depth < DEEPEST_GROUP => {
-                return collected
+                let continuations = branches
                     .iter()
-                    .flat_map(|tail| {
-                        branches
-                            .iter()
-                            .flat_map(|branch| {
-                                branch_tails(branch, tail.clone(), depth.saturating_add(1))
-                            })
-                            .collect::<Vec<_>>()
+                    .map(|branch| {
+                        branch_tails(branch, TailSummary::EMPTY_TAIL, depth.saturating_add(1))
                     })
-                    .collect();
+                    .fold(TailSummary::NONE, TailSummary::or_any_of);
+                return collected.extended_by_each_of(continuations);
             }
             Token::Class(_) | Token::Group(_) | Token::Stop => break,
         }

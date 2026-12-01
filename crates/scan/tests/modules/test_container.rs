@@ -11,7 +11,12 @@ use debar_image::{
     Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
     SignatureGroup, TypeFinding, TypingRules,
 };
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub static READS_GOING_BACK: AtomicU64 = AtomicU64::new(0);
 
 pub const TEST_CONTAINER: ObjectKind = ObjectKind::Xar;
 pub const FOUND_TEST_CONTAINER: ObjectKind = ObjectKind::SelfExtracting;
@@ -28,10 +33,14 @@ pub const INVERTED: u8 = b'N';
 const INVERTED_CHILD: u8 = 0;
 const INVERTED_VIEW: u8 = 1;
 pub const REPEATED: u8 = b'R';
+pub const REGENERATED: u8 = b'G';
+pub const CHARGED: u8 = b'C';
+pub const STORED: u8 = b'S';
 pub const VIEW: u8 = b'V';
 pub const ENTRY: u8 = b'E';
 pub const FACT: u8 = b'F';
 pub const ADMIT: u8 = b'A';
+pub const QUIET_LIMIT: u8 = b'Q';
 pub const END: u8 = b'.';
 
 pub struct TestContainer {
@@ -137,31 +146,43 @@ impl<'o> PartSource<'o> for Records<'o> {
                     };
                     bytes.into_part(None)
                 }
+                STORED => {
+                    let length = self.number()?;
+                    let offset = self.at;
+                    self.at = offset
+                        .checked_add(length)
+                        .ok_or(ModuleError::Damaged { at: record_at })?;
+                    self.part(PartBytes::Window { offset, length }, None)
+                }
+                REGENERATED => {
+                    let bytes = self.counted_bytes()?;
+                    PartBytes::Regenerable(Box::new(ReadsCounted {
+                        bytes,
+                        furthest_read: Cell::new(0),
+                    }))
+                    .into_part(None)
+                }
+                CHARGED => PartBytes::Regenerable(Box::new(ChargedOnEveryRead {
+                    bytes: self.counted_bytes()?,
+                    work: context.work(),
+                }))
+                .into_part(None),
                 VIEW => {
                     let offset = self.number()?;
                     let length = self.number()?;
                     self.part(PartBytes::Window { offset, length }, Some(VIEWED_AS))
                 }
-                ENTRY => {
-                    let name_length = u64::from(self.byte()?);
-                    let name = self.bytes(name_length)?;
-                    let size = self.number()?;
-                    let position = self.entries;
-                    self.entries = self.entries.saturating_add(1);
-                    ModuleOutput::Entry(ContainerEntry {
-                        name: Some(name),
-                        compressed_size: size,
-                        real_size: size,
-                        encrypted: false,
-                        position,
-                    })
-                }
+                ENTRY => self.entry()?,
                 FACT => {
                     let code = self.byte()?;
                     if !context.facts_wanted() {
                         continue;
                     }
                     ModuleOutput::Fact(fact_of(code))
+                }
+                QUIET_LIMIT => {
+                    context.reached_silently(Limit::LargestVbaModule);
+                    continue;
                 }
                 ADMIT => {
                     let needed = self.number()?;
@@ -213,6 +234,26 @@ impl<'o> Records<'o> {
         self.object.read_at(at, &mut bytes)?;
         self.at = end;
         Ok(bytes)
+    }
+
+    fn entry(&mut self) -> Result<ModuleOutput<'o>, ModuleError> {
+        let name_length = u64::from(self.byte()?);
+        let name = self.bytes(name_length)?;
+        let size = self.number()?;
+        let position = self.entries;
+        self.entries = self.entries.saturating_add(1);
+        Ok(ModuleOutput::Entry(ContainerEntry {
+            name: Some(name),
+            compressed_size: size,
+            real_size: size,
+            encrypted: false,
+            position,
+        }))
+    }
+
+    fn counted_bytes(&mut self) -> Result<Vec<u8>, ModuleError> {
+        let length = self.number()?;
+        self.bytes(length)
     }
 
     fn byte(&mut self) -> Result<u8, ModuleError> {
@@ -293,6 +334,46 @@ impl ObjectBytes for Repeated {
             unit_from = unit_after;
         }
         Ok(())
+    }
+}
+
+struct ReadsCounted {
+    bytes: Vec<u8>,
+    furthest_read: Cell<u64>,
+}
+
+impl ObjectBytes for ReadsCounted {
+    fn length(&self) -> u64 {
+        self.bytes.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.as_slice().read_at(offset, into)?;
+        if offset < self.furthest_read.get() {
+            READS_GOING_BACK.fetch_add(1, Ordering::Relaxed);
+        }
+        let end = offset.saturating_add(into.length());
+        self.furthest_read.set(self.furthest_read.get().max(end));
+        Ok(())
+    }
+}
+
+struct ChargedOnEveryRead {
+    bytes: Vec<u8>,
+    work: WorkMeter,
+}
+
+impl ObjectBytes for ChargedOnEveryRead {
+    fn length(&self) -> u64 {
+        self.bytes.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.work.charge(into.length());
+        if self.work.ran_out() {
+            return Err(InputError::WorkSpent);
+        }
+        self.bytes.as_slice().read_at(offset, into)
     }
 }
 
@@ -438,6 +519,21 @@ impl ContainerWriter {
         self.short(unit.len()).raw(unit).number(u64::from(times))
     }
 
+    pub fn stored(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(STORED);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    pub fn regenerated(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(REGENERATED);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    pub fn charged_on_every_read(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(CHARGED);
+        self.number(bytes.length()).raw(bytes)
+    }
+
     pub fn entry(mut self, name: &[u8], size: u32) -> Self {
         self.bytes.push(ENTRY);
         self.bytes.push(u8::try_from(name.len()).unwrap_or(u8::MAX));
@@ -446,6 +542,11 @@ impl ContainerWriter {
 
     pub fn fact(mut self, code: u8) -> Self {
         self.bytes.extend_from_slice(&[FACT, code]);
+        self
+    }
+
+    pub fn quiet_limit(mut self) -> Self {
+        self.bytes.push(QUIET_LIMIT);
         self
     }
 

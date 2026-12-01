@@ -7,14 +7,18 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use acceptance::ole2_document::{
     Layout, Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
 };
-use acceptance::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
+use acceptance::vba_project::{
+    Module, US_ASCII, WINDOWS_1252, compressed, dir_stream, dir_stream_in_codepage,
+    dir_stream_naming_one_stream_at, dir_stream_naming_streams_at, minimal_vba_project_stream,
+};
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
-    scratch_directory, write_file,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
+    run, scratch_directory, write_file,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -480,4 +484,882 @@ fn an_ole2_documents_vba_project_is_matched_as_its_project_text() {
         "{REQUIREMENT}"
     );
     assert_eq!(streams.len(), 6, "{REQUIREMENT}");
+}
+
+const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
+const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
+const EXPANDING_SPACES: usize = 8 << 20;
+const WINDOW: usize = 4096;
+const HELLO: &str = "Test.Hello.UNOFFICIAL";
+const GOODBYE: &str = "Test.Goodbye.UNOFFICIAL";
+const UNDECODABLE: &str = "Test.Undecodable.UNOFFICIAL";
+const MODULE_PATTERNS: &str = "\
+Test.Hello:0:*:6d7367626f78202248656c6c6f20576f726c6422
+Test.Goodbye:0:*:6d7367626f7820224730306462796522
+Test.Undecodable:0:*:3c4572726f72206465636f64696e67206d6f64756c6520646174613e
+";
+
+fn source_of_spaces_decompressing_to_megabytes() -> Vec<u8> {
+    let mut source = b"Sub AutoOpen()\r\n    MsgBox  \"Hello World\"\r\n\r\n".to_vec();
+    source.extend(std::iter::repeat_n(b' ', EXPANDING_SPACES));
+    source.extend_from_slice(b"\r\nEnd Sub\r\n");
+    source
+}
+
+fn project_naming_one_module_stream(source: &[u8], records: usize) -> Vec<u8> {
+    project_in_codepage(WINDOWS_1252, source, records)
+}
+
+fn project_in_codepage(codepage: u16, source: &[u8], records: usize) -> Vec<u8> {
+    let module = Module {
+        name: "Module1".to_owned(),
+        source: Vec::new(),
+    };
+    let modules = vec![module; records];
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_in_codepage("VBAProject", codepage, &modules)),
+            ),
+            Node::stream("Module1", &compressed(source)),
+        ],
+    )])
+}
+
+fn padded_to_a_window(text: &[u8], filler: &[u8]) -> Vec<u8> {
+    let mut window = text.to_vec();
+    window.extend(filler.iter().cycle().take(WINDOW - text.len()));
+    window
+}
+
+fn source_of_three_windows(filler: &[u8]) -> Vec<u8> {
+    [
+        padded_to_a_window(b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\n", filler),
+        padded_to_a_window(b"\r\n    MsgBox \"G00dbye\"\r\n", filler),
+        padded_to_a_window(b"\r\n", filler),
+    ]
+    .concat()
+}
+
+fn matched_by_module_patterns(test: &str) -> impl Fn(&[u8], &[&str]) -> Vec<String> {
+    let (directory, compiled) = databases_with(test, &[("module.ndb", MODULE_PATTERNS)]);
+    move |document: &[u8], options: &[&str]| {
+        let found = objects(&directory, &compiled.image, document, options);
+        let mut names = detections(&found[0]);
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+const GIBIBYTE_OF_WINDOWS: usize = 1 << 18;
+const LENGTH_BIT_THRESHOLDS: [usize; 8] = [16, 32, 64, 128, 256, 512, 1024, 2048];
+
+enum Item {
+    Literal(u8),
+    CopyOfThePrevious(usize),
+    CopyFromBack { length: usize, distance: usize },
+    NextWindow,
+}
+
+fn longest_copy_at(in_window: usize) -> usize {
+    let length_bits = 12
+        - LENGTH_BIT_THRESHOLDS
+            .iter()
+            .filter(|threshold| in_window > **threshold)
+            .count();
+    (1 << length_bits) + 2
+}
+
+fn window_items(text: &[u8], into: &mut Vec<Item>) {
+    let mut in_window = 0;
+    for byte in text.iter().chain(b" ") {
+        into.push(Item::Literal(*byte));
+        in_window += 1;
+    }
+    while in_window < WINDOW {
+        let left = WINDOW - in_window;
+        if left < 3 {
+            into.push(Item::Literal(b' '));
+            in_window += 1;
+        } else {
+            let length = left.min(longest_copy_at(in_window));
+            into.push(Item::CopyOfThePrevious(length));
+            in_window += length;
+        }
+    }
+}
+
+fn packed(items: &[Item]) -> Vec<u8> {
+    let mut stream = vec![0x01, 0x00, 0x00];
+    let mut produced = 0usize;
+    let mut items = items.iter().peekable();
+    while items.peek().is_some() {
+        let flag_at = stream.len();
+        stream.push(0);
+        for bit in 0..8 {
+            let Some(item) = items.next() else {
+                break;
+            };
+            match item {
+                Item::Literal(byte) => {
+                    stream.push(*byte);
+                    produced += 1;
+                }
+                Item::CopyOfThePrevious(length) => {
+                    stream[flag_at] |= 1 << bit;
+                    stream.extend_from_slice(&u16::try_from(length - 3).unwrap().to_le_bytes());
+                    produced += length;
+                }
+                Item::CopyFromBack { length, distance } => {
+                    stream[flag_at] |= 1 << bit;
+                    let length_bits = longest_copy_at(produced % WINDOW).ilog2();
+                    let token = ((distance - 1) << length_bits) | (length - 3);
+                    stream.extend_from_slice(&u16::try_from(token).unwrap().to_le_bytes());
+                    produced += length;
+                }
+                Item::NextWindow => {
+                    stream.extend_from_slice(&[0, 0]);
+                    break;
+                }
+            }
+        }
+    }
+    stream
+}
+
+fn stream_of_windows_and_a_tail(windows: usize) -> Vec<u8> {
+    let mut items = Vec::new();
+    window_items(
+        b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\n",
+        &mut items,
+    );
+    for _ in 1..windows {
+        items.push(Item::NextWindow);
+        window_items(b"", &mut items);
+    }
+    items.push(Item::NextWindow);
+    items.push(Item::Literal(b'\n'));
+    packed(&items)
+}
+
+fn project_of_stream(codepage: u16, stream: &[u8]) -> Vec<u8> {
+    let module = Module {
+        name: "Module1".to_owned(),
+        source: Vec::new(),
+    };
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_in_codepage("VBAProject", codepage, &[module])),
+            ),
+            Node::stream("Module1", stream),
+        ],
+    )])
+}
+
+#[test]
+fn a_vba_project_is_matched_whatever_its_module_sources_decompress_to_within_the_module_size_limit()
+{
+    const REQUIREMENT: &str = "A VBA Project Is Matched Whatever Its Module Sources Decompress To Within The Module Size Limit";
+    let matched = matched_by_module_patterns("ole2-vba-within-module-size");
+    let spaces = source_of_spaces_decompressing_to_megabytes();
+    let once = project_naming_one_module_stream(&spaces, 1);
+    assert!(
+        once.len() < EXPANDING_SPACES / 100,
+        "{REQUIREMENT}: a tiny stream that decompresses to megabytes"
+    );
+    for limit in ["--max-file-size", "--max-scan-size"] {
+        assert_eq!(
+            matched(&once, &[limit, "4194304", "--alert-exceeds-max"]),
+            [HELLO],
+            "{REQUIREMENT}: a source decompressing past {limit} whose text fits it"
+        );
+    }
+    assert_eq!(
+        matched(
+            &project_naming_one_module_stream(&spaces, 64),
+            &["--alert-exceeds-max"]
+        ),
+        [HELLO],
+        "{REQUIREMENT}: 64 records naming one stream, decompressing to 512 MiB in all"
+    );
+
+    let within_a_gibibyte = project_of_stream(
+        US_ASCII,
+        &stream_of_windows_and_a_tail(GIBIBYTE_OF_WINDOWS - 1),
+    );
+    assert_eq!(
+        matched(&within_a_gibibyte, &[]),
+        [HELLO],
+        "{REQUIREMENT}: a source decompressing to one window and one byte under 1 GiB"
+    );
+    let past_a_gibibyte =
+        project_of_stream(US_ASCII, &stream_of_windows_and_a_tail(GIBIBYTE_OF_WINDOWS));
+    assert_eq!(
+        matched(&past_a_gibibyte, &[]),
+        Vec::<String>::new(),
+        "{REQUIREMENT}: a source decompressing to one byte past 1 GiB"
+    );
+    assert_eq!(
+        matched(&past_a_gibibyte, &["--max-vba-module-size", "0"]),
+        [HELLO],
+        "{REQUIREMENT}: the same source with no module size limit"
+    );
+
+    let cycling = project_of_stream(
+        US_ASCII,
+        &written_after_cycling(
+            4,
+            b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\nEnd Sub\r\n",
+        ),
+    );
+    assert_eq!(
+        matched(&cycling, &["--max-vba-module-size", "8192"]),
+        [HELLO],
+        "{REQUIREMENT}: a stream decompressed through 20 KiB of positions into 52 bytes, under a limit of 8 KiB"
+    );
+
+    let mut long_text = b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\n".to_vec();
+    long_text.extend(std::iter::repeat_n(b'x', 64 * 1024));
+    let long = project_naming_one_module_stream(&long_text, 1);
+    assert_eq!(
+        matched(&long, &["--max-file-size", "32768", "--alert-exceeds-max"]),
+        [MAX_FILE_SIZE],
+        "{REQUIREMENT}: a text past the file-size limit"
+    );
+    assert_eq!(
+        matched(&long, &["--max-scan-size", "32768", "--alert-exceeds-max"]),
+        [MAX_SCAN_SIZE],
+        "{REQUIREMENT}: a text past what remains of the scan-size limit"
+    );
+}
+
+#[test]
+fn a_vba_module_stream_decompressing_past_the_module_size_limit_gives_no_source() {
+    const REQUIREMENT: &str =
+        "A VBA Module Stream Decompressing Past The Module Size Limit Gives No Source";
+    let matched = matched_by_module_patterns("ole2-vba-past-module-size");
+    let on_a_window = source_of_three_windows(b"Dim a\r\n");
+    let mut off_a_window = source_of_three_windows(b"ab");
+    off_a_window.extend(std::iter::repeat_n(b' ', 100));
+    let one_byte_more = (3 * WINDOW + 101).to_string();
+    let decompressed_off_a_window = (3 * WINDOW + 100).to_string();
+    let one_byte_less = (3 * WINDOW + 99).to_string();
+    let one_window_and_one = (WINDOW + 1).to_string();
+
+    assert_eq!(
+        matched(&project_in_codepage(WINDOWS_1252, &off_a_window, 1), &[]),
+        [GOODBYE, HELLO],
+        "{REQUIREMENT}: within the default limit"
+    );
+    let off = project_in_codepage(US_ASCII, &off_a_window, 1);
+    assert_eq!(
+        matched(&off, &["--max-vba-module-size", &one_byte_more]),
+        [GOODBYE, HELLO],
+        "{REQUIREMENT}: a US-ASCII source whose conversion fits the limit"
+    );
+    assert_eq!(
+        matched(&off, &["--max-vba-module-size", &decompressed_off_a_window]),
+        [UNDECODABLE],
+        "{REQUIREMENT}: a US-ASCII source exactly at the limit, whose conversion needs one byte more"
+    );
+    assert_eq!(
+        matched(&off, &["--max-vba-module-size", &one_byte_less]),
+        Vec::<String>::new(),
+        "{REQUIREMENT}: a source one byte past the limit, not ending on a window"
+    );
+
+    let on = project_in_codepage(WINDOWS_1252, &on_a_window, 1);
+    assert_eq!(
+        matched(&on, &[]),
+        [GOODBYE, HELLO],
+        "{REQUIREMENT}: a source ending on a window, within the default limit"
+    );
+    assert_eq!(
+        matched(
+            &project_in_codepage(US_ASCII, &on_a_window, 1),
+            &["--max-vba-module-size", &one_window_and_one]
+        ),
+        [HELLO],
+        "{REQUIREMENT}: a US-ASCII source ending on a window keeps the windows within the limit"
+    );
+    assert_eq!(
+        matched(&on, &["--max-vba-module-size", &one_window_and_one]),
+        [UNDECODABLE],
+        "{REQUIREMENT}: a Windows-1252 window whose conversion needs twice its size plus one"
+    );
+
+    let (directory, compiled) = databases_with(
+        "ole2-vba-module-size-limit",
+        &[("module.ndb", MODULE_PATTERNS)],
+    );
+    let limits_reached = |document: &[u8], options: &[&str]| {
+        let found = objects(&directory, &compiled.image, document, options);
+        (found[0]["limits"].clone(), detections(&found[0]))
+    };
+    let named = serde_json::json!(["vba-module-size"]);
+    for (cut, document, limit, what) in [
+        (true, &off, &one_byte_less, "no source"),
+        (
+            true,
+            &off,
+            &decompressed_off_a_window,
+            "the undecodable line",
+        ),
+        (
+            true,
+            &project_in_codepage(US_ASCII, &on_a_window, 1),
+            &one_window_and_one,
+            "the windows within the limit",
+        ),
+        (false, &off, &one_byte_more, "the whole source"),
+    ] {
+        for alerts in [&[][..], &["--alert-exceeds-max"][..]] {
+            let mut options = vec!["--max-vba-module-size", limit.as_str()];
+            options.extend_from_slice(alerts);
+            let (limits, detected) = limits_reached(document, &options);
+            let expected = if cut {
+                named.clone()
+            } else {
+                serde_json::json!([])
+            };
+            assert_eq!(
+                limits, expected,
+                "{REQUIREMENT}: a module cut to {what} under {options:?} is named among the limits reached"
+            );
+            assert!(
+                detected
+                    .iter()
+                    .all(|name| !name.starts_with("Heuristics.Limits")),
+                "{REQUIREMENT}: a module cut to {what} alerts nothing: {detected:?}"
+            );
+        }
+    }
+}
+
+fn written_after_cycling(windows: usize, written: &[u8]) -> Vec<u8> {
+    let mut items: Vec<Item> = (0..windows)
+        .map(|_| Item::CopyOfThePrevious(WINDOW))
+        .collect();
+    items.push(Item::CopyOfThePrevious(WINDOW - 3));
+    items.extend(written[..3].iter().map(|byte| Item::Literal(*byte)));
+    items.push(Item::CopyFromBack {
+        length: 3,
+        distance: 3,
+    });
+    items.extend(written[3..].iter().map(|byte| Item::Literal(*byte)));
+    packed(&items)
+}
+
+const MAX_SCAN_TIME: &str = "Heuristics.Limits.Exceeded.MaxScanTime";
+const COPY_GROUP_BYTES: usize = 17;
+const COPY_GROUPS: usize = 32_768;
+const OFFSETS_NAMED: usize = 24;
+
+fn stream_named_at_many_offsets() -> Vec<u8> {
+    let module_stream = packed(
+        &(0..COPY_GROUPS * 8)
+            .map(|_| Item::CopyOfThePrevious(WINDOW))
+            .collect::<Vec<_>>(),
+    );
+    let offsets: Vec<u32> = (0..OFFSETS_NAMED)
+        .map(|index| u32::try_from(index * COPY_GROUP_BYTES).unwrap())
+        .collect();
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_naming_one_stream_at("Module1", &offsets)),
+            ),
+            Node::stream("Module1", &module_stream),
+        ],
+    )])
+}
+
+#[test]
+fn decompressing_a_vba_project_counts_against_the_scan_time_limit() {
+    const REQUIREMENT: &str = "Decompressing A VBA Project Counts Against The Scan Time Limit";
+    let (directory, compiled) =
+        databases_with("ole2-vba-scan-time", &[("module.ndb", MODULE_PATTERNS)]);
+    let matched = |document: &[u8], options: &[&str]| {
+        let found = objects(&directory, &compiled.image, document, options);
+        let mut names = detections(&found[0]);
+        names.sort();
+        names.dedup();
+        names
+    };
+    let many_offsets = stream_named_at_many_offsets();
+    assert!(
+        many_offsets.len() < 1 << 20,
+        "{REQUIREMENT}: a stream of {} bytes",
+        many_offsets.len()
+    );
+
+    assert_eq!(
+        matched(
+            &many_offsets,
+            &["--max-scan-time", "1000", "--alert-exceeds-max"]
+        ),
+        [MAX_SCAN_TIME],
+        "{REQUIREMENT}: one stream named at {OFFSETS_NAMED} offsets, decompressing to nothing written out"
+    );
+    assert_eq!(
+        matched(
+            &damaged_streams_named_at_every_group(),
+            &["--max-scan-time", "10", "--alert-exceeds-max"]
+        ),
+        [MAX_SCAN_TIME],
+        "{REQUIREMENT}: {DAMAGED_STREAMS} streams of {DAMAGED_STREAM_COPIES} copies ending in a copy with no token, each named at every group"
+    );
+    let records = dir_stream(
+        "VBAProject",
+        &[Module {
+            name: "Module1".to_owned(),
+            source: Vec::new(),
+        }],
+    );
+    let source = b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\nEnd Sub\r\n";
+    let cycling_dir = ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &written_after_cycling((16 << 20) / WINDOW + 1, &records),
+            ),
+            Node::stream("Module1", &compressed(source)),
+        ],
+    )]);
+    assert_eq!(
+        matched(&cycling_dir, &[]),
+        [HELLO],
+        "{REQUIREMENT}: a dir stream decompressed through 16 MiB of positions into {} bytes",
+        records.len()
+    );
+}
+
+const DAMAGED_STREAMS: usize = 10;
+const DAMAGED_STREAM_COPIES: usize = 239;
+const GROUP_BYTES: usize = 17;
+
+const FIRST_GROUP_BYTES: usize = 16;
+
+const fn group_start(group: usize) -> usize {
+    match group {
+        0 => 0,
+        _ => FIRST_GROUP_BYTES + (group - 1) * GROUP_BYTES,
+    }
+}
+
+fn damaged_streams_named_at_every_group() -> Vec<u8> {
+    let mut items = vec![Item::Literal(b'a')];
+    items.extend((0..DAMAGED_STREAM_COPIES).map(|_| Item::CopyOfThePrevious(WINDOW)));
+    let mut damaged = packed(&items);
+    damaged.push(0x01);
+    let groups = (DAMAGED_STREAM_COPIES + 1) / 8;
+    let names: Vec<String> = (0..DAMAGED_STREAMS)
+        .map(|stream| format!("M{stream}"))
+        .collect();
+    let streams_at: Vec<(&str, u32)> = names
+        .iter()
+        .flat_map(|name| {
+            (0..groups)
+                .map(move |group| (name.as_str(), u32::try_from(group_start(group)).unwrap()))
+        })
+        .collect();
+    let mut children = vec![
+        Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+        Node::stream(
+            "dir",
+            &compressed(&dir_stream_naming_streams_at(&streams_at)),
+        ),
+    ];
+    children.extend(names.iter().map(|name| Node::stream(name, &damaged)));
+    ole2_document(&[Node::storage("VBA", children)])
+}
+
+const HELLO_SOURCE: &[u8] = b"Sub AutoOpen()\r\n    MsgBox \"Hello World\"\r\nEnd Sub\r\n";
+const SCANNED_CHUNK_BYTES: usize = 128 * 1024;
+
+fn hello_past_one_scanned_chunk() -> Vec<u8> {
+    let mut items = Vec::new();
+    window_items(HELLO_SOURCE, &mut items);
+    for _ in 0..2 * SCANNED_CHUNK_BYTES / WINDOW {
+        items.push(Item::NextWindow);
+        letters_window(&mut items);
+    }
+    items.push(Item::NextWindow);
+    items.push(Item::Literal(b'\n'));
+    packed(&items)
+}
+
+fn letters_window(into: &mut Vec<Item>) {
+    into.extend(LETTERS.iter().map(|letter| Item::Literal(*letter)));
+    into.push(Item::CopyFromBack {
+        length: WINDOW - LETTERS.len(),
+        distance: LETTERS.len(),
+    });
+}
+
+const CYCLING_COPIES: usize = (1 << 20) - (1 << 13);
+const READS_OF_A_PROJECT_IN_A_STORAGE_AT_THE_ROOT: u128 = 2;
+const LETTER_WINDOWS: usize = 4352;
+const LETTERS: &[u8] = b"abcdefgh";
+const WORK_UNITS_A_MILLISECOND: u128 = 31_590;
+const REFERENCE_PICOSECONDS_A_POSITION: u128 = 1_274;
+const REFERENCE_PICOSECONDS_A_TOKEN: u128 = 187_000;
+
+struct Decompressed {
+    positions: u128,
+    tokens: u128,
+}
+
+impl Decompressed {
+    const fn charged(&self) -> u128 {
+        (self.positions + self.tokens * 128).div_ceil(512)
+    }
+
+    const fn charged_from_its_start(&self) -> u128 {
+        self.charged() + 1
+    }
+
+    const fn reference_work_units(&self) -> u128 {
+        (self.positions * REFERENCE_PICOSECONDS_A_POSITION
+            + self.tokens * REFERENCE_PICOSECONDS_A_TOKEN)
+            * WORK_UNITS_A_MILLISECOND
+            / 1_000_000_000
+    }
+}
+
+struct CyclingThenLetters {
+    stream: Vec<u8>,
+    letters_offset: u32,
+    whole: Decompressed,
+    cycling: Decompressed,
+}
+
+fn cycling_then_windows_of_letters() -> CyclingThenLetters {
+    let cycling: Vec<Item> = (0..CYCLING_COPIES)
+        .map(|_| Item::CopyOfThePrevious(WINDOW))
+        .collect();
+    let mut stream = packed(&cycling);
+    stream.extend(packed(&[Item::NextWindow]).get(3..).unwrap());
+    let letters_offset = u32::try_from(stream.len() - 3).unwrap();
+    let mut letters = Vec::new();
+    for window in 0..LETTER_WINDOWS {
+        if window > 0 {
+            letters.push(Item::NextWindow);
+        }
+        letters_window(&mut letters);
+    }
+    letters.push(Item::NextWindow);
+    letters.push(Item::Literal(b'\n'));
+    stream.extend(packed(&letters).get(3..).unwrap());
+    let windows = u128::try_from(LETTER_WINDOWS).unwrap();
+    let cycling = Decompressed {
+        positions: u128::try_from(CYCLING_COPIES * WINDOW).unwrap(),
+        tokens: u128::try_from(CYCLING_COPIES).unwrap(),
+    };
+    let whole = Decompressed {
+        positions: cycling.positions + windows * u128::try_from(WINDOW).unwrap() + 1,
+        tokens: cycling.tokens + windows * 9 + 1,
+    };
+    CyclingThenLetters {
+        stream,
+        letters_offset,
+        whole,
+        cycling,
+    }
+}
+
+fn project_of_hello_and_one_stream_at(stream: &[u8], offset: u32) -> Vec<u8> {
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_naming_streams_at(&[
+                    ("Module2", 0),
+                    ("Module1", offset),
+                ])),
+            ),
+            Node::stream("Module2", &hello_past_one_scanned_chunk()),
+            Node::stream("Module1", stream),
+        ],
+    )])
+}
+
+fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
+    work_units_to_scan_with(image, &[], input)
+}
+
+fn work_units_to_scan_with(image: &Path, options: &[&str], input: &Path) -> u64 {
+    let measured = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("measure-scan")
+        .arg("--image")
+        .arg(image)
+        .args(options)
+        .arg(input))
+    .unwrap();
+    let measured: Value = serde_json::from_slice(&measured).unwrap();
+    assert_eq!(measured["cut_by_the_scan_time_limit"], 0, "{measured}");
+    measured["work_units"].as_u64().unwrap()
+}
+
+#[test]
+fn a_vba_projects_decompression_counts_for_less_than_the_reference_scanners_time() {
+    const REQUIREMENT: &str =
+        "A VBA Project's Decompression Counts For Less Than The Reference Scanner's Time";
+    let (directory, compiled) = databases_with(
+        "ole2-vba-reference-time",
+        &[("module.ndb", MODULE_PATTERNS)],
+    );
+    let (unmatched_directory, unmatched) = databases("ole2-vba-reference-time-unmatched");
+    let text = cycling_then_windows_of_letters();
+    let with_cycling = unmatched_directory.join("with-cycling");
+    let letters_only = unmatched_directory.join("letters-only");
+    write_file(
+        &with_cycling,
+        &project_of_hello_and_one_stream_at(&text.stream, 0),
+    )
+    .unwrap();
+    write_file(
+        &letters_only,
+        &project_of_hello_and_one_stream_at(&text.stream, text.letters_offset),
+    )
+    .unwrap();
+
+    let added = work_units_to_scan(&unmatched.image, &with_cycling)
+        - work_units_to_scan(&unmatched.image, &letters_only);
+    let decompressions = (u128::from(added) + text.cycling.charged() / 2) / text.cycling.charged();
+    let reads = READS_OF_A_PROJECT_IN_A_STORAGE_AT_THE_ROOT;
+    let charged = decompressions * text.whole.charged_from_its_start();
+    let reference = reads * text.whole.reference_work_units();
+
+    assert_eq!(
+        decompressions % reads,
+        0,
+        "{REQUIREMENT}: {decompressions} decompressions ({added} units added by the cycling) over {reads} reads of the project"
+    );
+    assert!(
+        decompressions / reads >= 3,
+        "{REQUIREMENT}: a project text of {LETTER_WINDOWS} windows, too large to hold, checked, measured and read in each of {reads} reads of the project, charged {decompressions} times"
+    );
+    assert!(
+        charged < reference,
+        "{REQUIREMENT}: {decompressions} decompressions charged {charged} units, the reference scanner's {reads} reads {reference}"
+    );
+
+    read_again_by_triggered_expressions(REQUIREMENT);
+
+    let matched = |document: &[u8], options: &[&str]| {
+        let found = objects(&directory, &compiled.image, document, options);
+        let mut names = detections(&found[0]);
+        names.sort();
+        names.dedup();
+        names
+    };
+    assert_eq!(
+        matched(
+            &heavy_project_the_reference_reads_in_99_seconds(),
+            &["--alert-exceeds-max"]
+        ),
+        [HELLO],
+        "{REQUIREMENT}: a project the reference scanner reads in about 99 s of its 120 s, matched within the default limit"
+    );
+}
+
+const HELD_LETTER_WINDOWS: usize = 256;
+const LITERAL_WINDOWS: usize = 512;
+
+fn literal_windows_charge(windows: usize) -> u128 {
+    let windows = u128::try_from(windows).unwrap();
+    let window = u128::try_from(WINDOW).unwrap();
+    let letters = u128::try_from(LETTERS.len()).unwrap();
+    let as_literals = Decompressed {
+        positions: windows * window,
+        tokens: windows * window,
+    };
+    let as_copies = Decompressed {
+        positions: windows * window,
+        tokens: windows * (letters + 1),
+    };
+    as_literals.charged() - as_copies.charged()
+}
+const LATE_EXPRESSION_COUNT: usize = 8;
+const LATE_EXPRESSIONS: &str = "\
+Test.Late1;Target:0;1;747269676d61726b;0/[a-h]+lateword/
+Test.Late2;Target:0;1;747269676d61726b;0/[a-h]{2,}lateword/
+Test.Late3;Target:0;1;747269676d61726b;0/[a-h]{3,}lateword/
+Test.Late4;Target:0;1;747269676d61726b;0/[a-h]{4,}lateword/
+Test.Late5;Target:0;1;747269676d61726b;0/[a-h]{5,}lateword/
+Test.Late6;Target:0;1;747269676d61726b;0/[a-h]{6,}lateword/
+Test.Late7;Target:0;1;747269676d61726b;0/[a-h]{7,}latewor[d]/
+Test.Early;Target:0;1;747269676d61726b;0/trigmark[0-9]+/
+";
+
+fn project_of_a_trigger_and_letters_ending_late(windows: usize) -> Vec<u8> {
+    project_of_a_trigger_and_letters_written_as(windows, 0, &["Module2", "Module1"])
+}
+
+fn project_of_a_trigger_and_letters_written_as(
+    windows: usize,
+    literal_windows: usize,
+    named: &[&str],
+) -> Vec<u8> {
+    let mut letters = Vec::new();
+    for window in 0..windows {
+        if window > 0 {
+            letters.push(Item::NextWindow);
+        }
+        if window < literal_windows {
+            letters.extend(
+                LETTERS
+                    .iter()
+                    .cycle()
+                    .take(WINDOW)
+                    .map(|letter| Item::Literal(*letter)),
+            );
+        } else {
+            letters_window(&mut letters);
+        }
+    }
+    letters.push(Item::NextWindow);
+    letters.extend(b"lateword\n".iter().map(|byte| Item::Literal(*byte)));
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_naming_streams_at(
+                    &named.iter().map(|name| (*name, 0)).collect::<Vec<_>>(),
+                )),
+            ),
+            Node::stream("Module2", &compressed(b"' trigmark42\r\n")),
+            Node::stream("Module1", &packed(&letters)),
+        ],
+    )])
+}
+
+fn read_again_by_triggered_expressions(requirement: &str) {
+    let (expressions_directory, expressions) = databases_with(
+        "ole2-vba-reference-time-expressions",
+        &[("expressions.ldb", LATE_EXPRESSIONS)],
+    );
+    let expressions_matched = |document: &[u8]| {
+        let found = objects(
+            &expressions_directory,
+            &expressions.image,
+            document,
+            &["--alert-exceeds-max"],
+        );
+        let mut names = detections(&found[0]);
+        names.sort();
+        names.dedup();
+        names
+    };
+    let held = expressions_matched(&project_of_a_trigger_and_letters_ending_late(
+        HELD_LETTER_WINDOWS,
+    ));
+    assert_eq!(
+        held.len(),
+        LATE_EXPRESSION_COUNT,
+        "{requirement}: every expression matches a project text small enough to hold: {held:?}"
+    );
+    assert_eq!(
+        expressions_matched(&project_of_a_trigger_and_letters_ending_late(
+            LETTER_WINDOWS
+        )),
+        held,
+        "{requirement}: a project text of {LETTER_WINDOWS} windows, too large to hold, read again by {LATE_EXPRESSION_COUNT} triggered expressions, each searching back from a late match"
+    );
+    let literals_added = |named: &[&str]| {
+        let as_literals = expressions_directory.join("as-literals");
+        let as_copies = expressions_directory.join("as-copies");
+        write_file(
+            &as_literals,
+            &project_of_a_trigger_and_letters_written_as(LETTER_WINDOWS, LITERAL_WINDOWS, named),
+        )
+        .unwrap();
+        write_file(
+            &as_copies,
+            &project_of_a_trigger_and_letters_written_as(LETTER_WINDOWS, 0, named),
+        )
+        .unwrap();
+        u128::from(work_units_to_scan_with(
+            &expressions.image,
+            &["--every-match"],
+            &as_literals,
+        )) - u128::from(work_units_to_scan_with(
+            &expressions.image,
+            &["--every-match"],
+            &as_copies,
+        ))
+    };
+    let decompressed_and_scanned = literals_added(&["Module2", "Module1"]);
+    let scanned_only = literals_added(&["Module2"]);
+    let one_decompression_of_the_literals = literal_windows_charge(LITERAL_WINDOWS);
+    let literals_added = decompressed_and_scanned - scanned_only;
+    let charged_decompressions = (literals_added + one_decompression_of_the_literals / 2)
+        / one_decompression_of_the_literals;
+    assert_eq!(
+        charged_decompressions,
+        2 * READS_OF_A_PROJECT_IN_A_STORAGE_AT_THE_ROOT,
+        "{requirement}: {literals_added} units added by writing {LITERAL_WINDOWS} windows as literals, in a project text read again by {LATE_EXPRESSION_COUNT} triggered expressions: charged as a check and a measurement in each read"
+    );
+}
+
+const HEAVY_GROUPS: usize = 143_360;
+const HEAVY_OFFSETS: usize = 8;
+
+fn heavy_project_the_reference_reads_in_99_seconds() -> Vec<u8> {
+    let copies: Vec<Item> = (0..HEAVY_GROUPS * 8)
+        .map(|_| Item::CopyOfThePrevious(WINDOW))
+        .collect();
+    let stream = packed(&copies);
+    let mut named = vec![("Module2", 0)];
+    named.extend(
+        (0..HEAVY_OFFSETS).map(|offset| ("Module1", u32::try_from(offset * GROUP_BYTES).unwrap())),
+    );
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream("dir", &compressed(&dir_stream_naming_streams_at(&named))),
+            Node::stream("Module2", &compressed(HELLO_SOURCE)),
+            Node::stream("Module1", &stream),
+        ],
+    )])
+}
+
+#[test]
+fn a_comparison_report_is_written_for_a_scan_stopped_while_reading_a_project_text() {
+    let (directory, compiled) = databases_with(
+        "ole2-vba-report-at-the-limit",
+        &[("module.ndb", MODULE_PATTERNS)],
+    );
+    let text = cycling_then_windows_of_letters();
+    let document = project_of_hello_and_one_stream_at(&text.stream, 0);
+
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &document,
+        &["--max-scan-time", "2000", "--alert-exceeds-max"],
+    );
+    let mut names = detections(&found[0]);
+    names.sort();
+
+    assert_eq!(names, [MAX_SCAN_TIME, HELLO]);
 }

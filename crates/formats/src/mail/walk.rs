@@ -110,6 +110,7 @@ pub struct Plan {
     pub folder: Vec<Output>,
     pub folder_scanned: bool,
     pub limit: Option<Limit>,
+    pub limits_reached_silently: Vec<Limit>,
 }
 
 #[derive(Clone)]
@@ -138,6 +139,7 @@ pub struct Walker<'r, 'o> {
     files: u64,
     at_once: Vec<Output>,
     folder: Vec<Output>,
+    limits_reached: Vec<Limit>,
 }
 
 impl<'r, 'o> Walker<'r, 'o> {
@@ -149,10 +151,30 @@ impl<'r, 'o> Walker<'r, 'o> {
             files: 0,
             at_once: Vec::new(),
             folder: Vec::new(),
+            limits_reached: Vec::new(),
+        }
+    }
+
+    fn reached(&mut self, limit: Limit) {
+        if !self.limits_reached.contains(&limit) {
+            self.limits_reached.push(limit);
+        }
+    }
+
+    fn note_the_limits_of(&mut self, message: &Message) {
+        for limit in &message.headers.limits_reached {
+            self.reached(*limit);
+        }
+    }
+
+    fn note_the_limits_of_the_lines(&mut self, lines: &StoredLines<'_>) {
+        if lines.ended_at_the_line_fold_limit() {
+            self.reached(Limit::EmailLineFolds);
         }
     }
 
     pub fn walk(mut self, message: Message, uudecoded: Vec<u64>) -> Result<Plan, InputError> {
+        self.note_the_limits_of(&message);
         self.folder
             .extend(uudecoded.into_iter().map(|from| Output::Uudecoded { from }));
         let has_body = self.has_lines(message.body)?;
@@ -181,6 +203,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             };
             let mut lines = StoredLines::new(self.object, span, Reading::First);
             while lines.next_line()?.is_some() {}
+            self.note_the_limits_of_the_lines(&lines);
             self.folder.extend(
                 lines
                     .take_uuencoded_blocks()
@@ -210,6 +233,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         let Some(inner) = read_inner_message(self.object, span, outer_has_markers)? else {
             return Ok(None);
         };
+        self.note_the_limits_of(&inner);
         if !self.has_lines(inner.body)? {
             return Ok(Some(Status::Done));
         }
@@ -228,6 +252,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             folder: self.folder,
             folder_scanned,
             limit,
+            limits_reached_silently: self.limits_reached,
         }
     }
 
@@ -344,6 +369,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             let Some(inner) = read_inner_message(self.object, body, outer_has_markers)? else {
                 return Ok(Status::Failed);
             };
+            self.note_the_limits_of(&inner);
             if inner.body.is_none() {
                 return Ok(Status::Failed);
             }
@@ -408,9 +434,12 @@ impl<'r, 'o> Walker<'r, 'o> {
                 break;
             };
             let part = Self::read_part(&mut lines, first, &boundary, &mut in_headers, body.to)?;
+            self.note_the_limits_of(&part);
             self.part_as_read(main, &mut section, subtype, part)?;
         }
+        self.note_the_limits_of_the_lines(&lines);
         if section.kept_too_many || section.kept.len() >= MOST_PARTS_KEPT {
+            self.reached(Limit::EmailMimeParts);
             return Ok(None);
         }
         let has_text = section.inherited.is_some() || section.own_text.is_some();
@@ -811,7 +840,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         Ok(exports.completed)
     }
 
-    fn text_of(&self, part: &Part) -> Result<Option<TextSegment>, InputError> {
+    fn text_of(&mut self, part: &Part) -> Result<Option<TextSegment>, InputError> {
         let Some(body) = part.message.body else {
             return Ok(None);
         };
@@ -827,7 +856,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         }))
     }
 
-    fn markers(&self, part: &Part) -> Result<FoundMarkers, InputError> {
+    fn markers(&mut self, part: &Part) -> Result<FoundMarkers, InputError> {
         let mut found = FoundMarkers::default();
         let Some(body) = part.message.body else {
             return Ok(found);
@@ -864,6 +893,9 @@ impl<'r, 'o> Walker<'r, 'o> {
                 found.yenc_data = Some(YencStart::AfterTheLastLine);
                 awaiting_yenc_data = true;
             }
+        }
+        if lines.ended_at_the_line_fold_limit() {
+            self.reached(Limit::EmailLineFolds);
         }
         Ok(found)
     }

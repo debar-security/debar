@@ -1,6 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::pdf::pulled::Pull;
+use crate::pulled::Pull;
 
 pub const READ_IN_BLOCKS_OF: usize = 8192;
 const NORMALISED_IN_BUFFERS_OF: usize = 8192;

@@ -1,6 +1,7 @@
 use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
 
-use crate::limits::{Limit, Room};
+use crate::limits::{Limit, Reached, Room};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleContext {
@@ -9,12 +10,14 @@ pub struct ModuleContext {
     most_files: Option<u64>,
     deepest_level: u32,
     most_decoded_script_bytes: Option<u64>,
+    largest_vba_module: Option<u64>,
     found_inside_another: bool,
     facts_wanted: bool,
     current_kind: ObjectKind,
     text_normalised_in_pieces_of: Option<u64>,
     last_part: Option<PartOutcome>,
-    refusals: Vec<Limit>,
+    work: WorkMeter,
+    refusals: Vec<Reached>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +27,7 @@ pub struct ContextOfTheObject {
     pub most_files: Option<u64>,
     pub deepest_level: u32,
     pub most_decoded_script_bytes: Option<u64>,
+    pub largest_vba_module: Option<u64>,
     pub found_inside_another: bool,
     pub facts_wanted: bool,
     pub current_kind: ObjectKind,
@@ -39,18 +43,24 @@ pub enum PartOutcome {
 
 impl ModuleContext {
     #[must_use]
-    pub const fn new(object: ContextOfTheObject, last_part: Option<PartOutcome>) -> Self {
+    pub fn new(
+        object: ContextOfTheObject,
+        last_part: Option<PartOutcome>,
+        work: WorkMeter,
+    ) -> Self {
         Self {
             room: object.room,
             room_to_produce: object.room_to_produce,
             most_files: object.most_files,
             deepest_level: object.deepest_level,
             most_decoded_script_bytes: object.most_decoded_script_bytes,
+            largest_vba_module: object.largest_vba_module,
             found_inside_another: object.found_inside_another,
             facts_wanted: object.facts_wanted,
             current_kind: object.current_kind,
             text_normalised_in_pieces_of: object.text_normalised_in_pieces_of,
             last_part,
+            work,
             refusals: Vec::new(),
         }
     }
@@ -60,8 +70,17 @@ impl ModuleContext {
         self.most_decoded_script_bytes
     }
 
+    #[must_use]
+    pub const fn largest_vba_module(&self) -> Option<u64> {
+        self.largest_vba_module
+    }
+
     pub fn reached(&mut self, limit: Limit) {
-        self.refusals.push(limit);
+        self.refusals.push(Reached::Alerting(limit));
+    }
+
+    pub fn reached_silently(&mut self, limit: Limit) {
+        self.refusals.push(Reached::Silently(limit));
     }
 
     #[must_use]
@@ -97,9 +116,17 @@ impl ModuleContext {
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
         let admitted = self.room.admit(needed);
         if let Err(limit) = admitted {
-            self.refusals.push(limit);
+            self.refusals.push(Reached::Alerting(limit));
         }
         admitted
+    }
+
+    #[must_use]
+    pub fn room_to_decode(&self) -> Option<u64> {
+        match (self.room.largest_file, self.room.scan_bytes_left) {
+            (Some(largest), Some(left)) => Some(largest.min(left)),
+            (largest, left) => largest.or(left),
+        }
     }
 
     #[must_use]
@@ -123,12 +150,17 @@ impl ModuleContext {
     }
 
     #[must_use]
+    pub fn work(&self) -> WorkMeter {
+        self.work.clone()
+    }
+
+    #[must_use]
     pub const fn last_part(&self) -> Option<PartOutcome> {
         self.last_part
     }
 
     #[must_use]
-    pub fn into_refusals(self) -> Vec<Limit> {
+    pub fn into_refusals(self) -> Vec<Reached> {
         self.refusals
     }
 }

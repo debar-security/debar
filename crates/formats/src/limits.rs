@@ -5,6 +5,20 @@ pub enum Limit {
     LargestScan,
     MostFiles,
     DeepestLevel,
+    LargestVbaModule,
+    MostDecodedScriptBytes,
+    MostProducedBytesHeld,
+    EmailLineFolds,
+    EmailHeaderBytes,
+    EmailHeaders,
+    EmailMimeArguments,
+    EmailMimeParts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reached {
+    Alerting(Limit),
+    Silently(Limit),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,4 +45,10 @@ impl Room {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extent {
+    Whole,
+    Cut { dropped_bytes_end_at: u64 },
 }

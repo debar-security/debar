@@ -1119,6 +1119,20 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 fed: length,
             });
         }
+        match self.match_plug_ins_on_the_whole(object, work) {
+            Ok(()) if !work.ran_out() => Ok(WholeObjectEnd::Complete(self.outcomes()?)),
+            Ok(()) | Err(PatternScanError::Input(InputError::WorkSpent)) => {
+                Ok(WholeObjectEnd::OutOfWork(self.cut_short()?))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn match_plug_ins_on_the_whole(
+        &mut self,
+        object: &dyn ObjectBytes,
+        work: &mut WorkMeter,
+    ) -> Result<(), PatternScanError> {
         let mut whole = WholeObject::of(object)?;
         let request = PlugInRequest {
             image: self.image,
@@ -1139,10 +1153,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 match_plug_ins(group.id, plug_ins, state, &request, &mut whole, work)?;
             }
             if work.ran_out() {
-                return Ok(WholeObjectEnd::OutOfWork(self.cut_short()?));
+                return Ok(());
             }
         }
-        Ok(WholeObjectEnd::Complete(self.outcomes()?))
+        Ok(())
     }
 
     pub fn cut_short(mut self) -> Result<PatternOutcomes, PatternScanError> {
