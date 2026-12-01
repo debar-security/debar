@@ -16,9 +16,11 @@ use debar_scan::{
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
 const MOST_RECURSION_LEVELS: u32 = 100;
 
-const USAGE: &str = "usage: debar comparison-report --image IMAGE [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
+const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
   Scans INPUT as one top-level object with the compiled IMAGE and writes REPORT in the\n\
   comparison harness's report schema, version 1. It is for comparison runs, not for users.\n\
+  --objects writes the content of every object in REPORT into DIRECTORY, which must exist, as\n\
+  a file named by the object's SHA-256.\n\
   The scan stops at its first strong detection unless --every-match is given.\n\
   --heuristic-precedence records a potentially unwanted detection as a strong one.\n\
   UNWANTED is --potentially-unwanted, which also reports potentially unwanted signatures,\n\
@@ -85,6 +87,7 @@ struct ScanLimits {
 enum Request {
     ComparisonReport {
         image: PathBuf,
+        objects: Option<PathBuf>,
         matching: Matching,
         heuristic_precedence: bool,
         largest_object_for_regular_expressions: Option<u64>,
@@ -109,6 +112,7 @@ fn main() -> ExitCode {
     let outcome = match request {
         Request::ComparisonReport {
             image,
+            objects,
             matching,
             heuristic_precedence,
             largest_object_for_regular_expressions,
@@ -120,6 +124,7 @@ fn main() -> ExitCode {
             &image,
             &input,
             &report,
+            objects.as_deref(),
             &unwanted.settings(
                 matching,
                 heuristic_precedence,
@@ -150,12 +155,14 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
         [command, flag, image, rest @ .., input, report]
             if command == "comparison-report" && flag == "--image" =>
         {
+            let (objects, rest) = objects_from(rest);
             let (matching, rest) = matching_from(rest);
             let (heuristic_precedence, rest) = heuristic_precedence_from(rest);
             let (largest_object_for_regular_expressions, rest) = regular_expression_limit(rest)?;
             let (scan_limits, rest) = scan_limits_from(rest)?;
             Some(Request::ComparisonReport {
                 image: PathBuf::from(image),
+                objects,
                 matching,
                 heuristic_precedence,
                 largest_object_for_regular_expressions,
@@ -183,6 +190,15 @@ fn threads_from(options: &[OsString]) -> Option<(ThreadCount, &[OsString])> {
             Some((ThreadCount::new(count.to_str()?.parse().ok()?)?, rest))
         }
         _ => Some((ThreadCount::ONE, options)),
+    }
+}
+
+fn objects_from(options: &[OsString]) -> (Option<PathBuf>, &[OsString]) {
+    match options {
+        [flag, directory, rest @ ..] if flag == "--objects" => {
+            (Some(PathBuf::from(directory)), rest)
+        }
+        _ => (None, options),
     }
 }
 
