@@ -352,7 +352,7 @@ fn a_vba_project_scanned_holding_no_produced_bytes_is_left_out_and_names_held_by
     let holding_none = scanned(Some("0B"));
     assert!(
         !detections(&holding_none).contains(&IN_THE_PROJECT_TEXT),
-        "#92: at memory.produced-bytes = 0B a VBA project's dir stream does not fit, so its project text is left out; when #92 makes the dir stream regenerable this flips, and the equality joins \"memory.produced-bytes Leaves Detections Unchanged In Content Produced Again\": {:?}",
+        "#92: at memory.produced-bytes = 0B a VBA project's dir stream does not fit, so its project text is left out; when #92 makes the dir stream regenerable this flips, and the equality joins \"memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member\": {:?}",
         holding_none.reported
     );
     assert!(

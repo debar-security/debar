@@ -29,7 +29,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - A scan reads at most this many times `limits.scan-size` from the file; one that would read more ends incomplete.
 
-## memory.produced-bytes Leaves Detections Unchanged In Content Produced Again
+## memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member
 
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.
 - At `0B` they are decoded again from the file when read, so the scan reads more of the file than at the default.

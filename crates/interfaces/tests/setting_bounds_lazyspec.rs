@@ -495,9 +495,9 @@ fn scanned_from_the_file(
 }
 
 #[test]
-fn memory_produced_bytes_leaves_detections_unchanged_in_content_produced_again() {
+fn memory_produced_bytes_leaves_detections_unchanged_in_a_decompressed_gzip_or_zip_member() {
     const REQUIREMENT: &str =
-        "memory.produced-bytes Leaves Detections Unchanged In Content Produced Again";
+        "memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member";
     let image = compressed_image();
     let image = Image::open(&image).unwrap();
     let contents = member_contents();

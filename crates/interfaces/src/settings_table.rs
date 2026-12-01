@@ -315,10 +315,10 @@ pub fn settings_table() -> [Setting; 18] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD),
             },
-            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it they are produced again when read, which costs time, not detections. One known exception: a VBA project whose `dir` stream does not fit is left out, naming `held-bytes` among the limits reached.",
+            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it they are produced again when read, which costs time, not detections. Two known exceptions leave content out and name `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit, and the objects of a PDF object stream that decodes to more than both this room and the fixed 8MiB held for object streams. Until that 8MiB is a setting, `held-bytes` also names it.",
             bound: Bound::Resource {
                 bounds: "the memory one scan holds for produced content",
-                sizing: "peak memory per scan grows by up to this amount; a lower value costs processor time to produce content again",
+                sizing: "peak memory per scan grows by up to this amount; a lower value costs processor time to produce content again. At `unbounded`, a window of a regenerated object can be held whole, bounded by `limits.file-size`",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
