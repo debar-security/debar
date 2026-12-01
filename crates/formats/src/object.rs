@@ -12,18 +12,18 @@ pub struct Object<'o> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
-    Read,
+    Positional,
     Regenerated,
 }
 
 impl<'o> Object<'o> {
     pub fn borrowed(bytes: &'o dyn ObjectBytes) -> Self {
-        Self::whole(Rc::new(bytes), Source::Read)
+        Self::whole(Rc::new(bytes), Source::Positional)
     }
 
     #[must_use]
     pub fn held(bytes: Vec<u8>) -> Self {
-        Self::whole(Rc::new(Held(bytes)), Source::Read)
+        Self::whole(Rc::new(Held(bytes)), Source::Positional)
     }
 
     #[must_use]
