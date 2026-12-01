@@ -85,7 +85,7 @@ When it is ready for review, from the branch:
 
 It marks the branch's pull request ready, records its size on the board, and re-claims every issue the branch holds, which moves them to **In Review**; exit 3 means another branch took one of them (`claim` skill, step 4). An issue the branch claims later, while the pull request is ready, goes straight to In Review. `gh pr ready <n> --undo` and a re-claim move them back to In Progress. Merging closes the issues and the board moves them to **Done**.
 
-**Merging**, when whoever directs the work asks for it: once every required check has passed and no blocking review finding is open, `gh pr merge <n> --merge --delete-branch`. A failed automated review check is resolved in the code, or overridden only by a requested reviewer who is not the author; never by editing the check or the ruleset in the same pull request. The merge closes the issues and the board moves them to Done.
+**Merging**, when whoever directs the work asks for it: once every required check has passed and no blocking review finding is open, the command step 7 gives, which merges only the head that was checked. A failed automated review check is resolved in the code, or overridden only by a requested reviewer who is not the author; never by editing the check or the ruleset in the same pull request. The merge closes the issues and the board moves them to Done.
 
 ## 6. Update it
 

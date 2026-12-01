@@ -1,5 +1,5 @@
 language: en-GB
-tone_instructions: "Plain and direct. Review as if the author may be an attacker: findings on security first, in the priority order of .gemini/styleguide.md. No praise, no poems."
+tone_instructions: "Plain and direct. Review as if the author may be an attacker: findings on security first, in the priority order of REVIEWING.md. No praise, no poems."
 early_access: false
 reviews:
   profile: assertive
@@ -13,6 +13,7 @@ reviews:
     enabled: true
     drafts: false
     auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 0
   pre_merge_checks:
     override_requested_reviewers_only: true
     title:
@@ -42,7 +43,7 @@ knowledge_base:
   code_guidelines:
     enabled: true
     filePatterns:
-      - ".gemini/styleguide.md"
+      - "REVIEWING.md"
       - "CONSTITUTION.md"
       - "CODING-GUIDELINES.md"
       - "AGENTS.md"
