@@ -43,7 +43,7 @@ impl KnownDifference {
                 "audit A1 and A6: VBA project text whose dir stream cannot be held is left out, and the OLE2 names the held-bytes limit"
             }
             Self::PdfObjectStreamsPastTheFixedRoomLeftOut => {
-                "audit A2: objects in PDF object streams past the fixed 8 MiB room, and the script facts they give, are left out, and the PDF names the held-bytes limit"
+                "audit A2: the object in a PDF object stream past the fixed 8 MiB room, and the script fact it gives, are left out, and the PDF names the held-bytes limit"
             }
             Self::ReadAllowanceSpentProducingAgain => {
                 "content produced again reads its source again, and those reads spend the read allowance, so the scan holding none stops early"
@@ -71,12 +71,7 @@ impl KnownDifference {
                 }
             }
             Self::PdfObjectStreamsPastTheFixedRoomLeftOut => {
-                let lost = left_out_and_named(unbounded, none_held)?;
-                if lost.iter().any(|line| is_a_script_fact(line)) {
-                    Ok(())
-                } else {
-                    Err("no script fact of the PDF is left out".to_owned())
-                }
+                one_object_and_its_script_fact(&left_out_and_named(unbounded, none_held)?)
             }
             Self::ReadAllowanceSpentProducingAgain => {
                 stopped_on_the_read_allowance(unbounded, none_held)
@@ -283,8 +278,63 @@ fn is_the_same_object(line: &Value, other: &Value) -> bool {
 }
 
 fn is_left_out_of(named: &Value, line: &Value) -> bool {
-    let a_fact_of_it = line["sight"] == "fact" && is_the_same_object(line, named);
-    a_fact_of_it || is_inside_the_object(named, line)
+    if named["within"] == "Ole2" {
+        is_vba_project_text_of(named, line)
+    } else if named["within"] == "Pdf" {
+        is_an_object_stream_object_of(named, line) || is_a_script_fact_of(named, line)
+    } else {
+        false
+    }
+}
+
+fn is_vba_project_text_of(ole2: &Value, line: &Value) -> bool {
+    is_vba_project_text(line) && depth(line) > depth(ole2) && ancestors(line) == ancestors(ole2)
+}
+
+fn is_an_object_stream_object_of(pdf: &Value, line: &Value) -> bool {
+    depth(line) > depth(pdf)
+        && ancestors(line)
+            .first()
+            .is_some_and(|nearest| nearest == "Pdf")
+        && ancestors(line).get(1..) == Some(ancestors(pdf))
+}
+
+fn is_a_script_fact_of(pdf: &Value, line: &Value) -> bool {
+    is_a_script_fact(line) && is_the_same_object(line, pdf)
+}
+
+fn one_object_and_its_script_fact(lost: &[&Value]) -> Result<(), String> {
+    let [fact] = lost
+        .iter()
+        .filter(|line| is_a_script_fact(line))
+        .collect::<Vec<_>>()[..]
+    else {
+        return Err("not exactly one script fact of the PDF is left out".to_owned());
+    };
+    let object_depth = depth(fact).saturating_add(1);
+    let [object] = lost
+        .iter()
+        .filter(|line| line["sight"] == "matched" && depth(line) == object_depth)
+        .collect::<Vec<_>>()[..]
+    else {
+        return Err("not exactly one object of the PDF is left out".to_owned());
+    };
+    let of_the_object = |line: &Value| {
+        let its_hash = line["sight"] == "hashed" && is_the_same_object(line, object);
+        let its_view = depth(line) > object_depth
+            && line["within"] == object["within"]
+            && ancestors(line) == ancestors(object);
+        its_hash || its_view
+    };
+    match lost
+        .iter()
+        .find(|line| ![*fact, *object].contains(line) && !of_the_object(line))
+    {
+        Some(other) => Err(format!(
+            "more than one object and its script fact is left out: {other}"
+        )),
+        None => Ok(()),
+    }
 }
 
 fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
@@ -393,15 +443,6 @@ fn is_a_script_fact(line: &Value) -> bool {
         && line["fact"]
             .as_str()
             .is_some_and(|fact| fact.starts_with("Script("))
-}
-
-fn is_inside_the_object(object: &Value, line: &Value) -> bool {
-    let object_and_its_holders: Vec<Value> = std::iter::once(object["within"].clone())
-        .chain(ancestors(object).iter().cloned())
-        .collect();
-    let a_view_of_it = line["within"] == object["within"] && ancestors(line) == ancestors(object);
-    depth(line) > depth(object)
-        && (a_view_of_it || ancestors(line).ends_with(&object_and_its_holders))
 }
 
 fn vba_document() -> Vec<u8> {
@@ -665,6 +706,70 @@ mod tests {
 
         assert!(
             KnownDifference::ReadAllowanceSpentProducingAgain
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_page_stream_left_out_beside_the_object_stream_object_is_not_the_known_object_stream_difference()
+     {
+        let pdf = matched(0, &[], "Pdf", 7);
+        let page_stream = matched(1, &["Pdf"], "Text", 999);
+        let object = matched(1, &["Pdf"], "Text", 17);
+        let view = matched(2, &["Pdf"], "Text", 17);
+        let held = complete(vec![
+            pdf.clone(),
+            page_stream,
+            object,
+            view,
+            script_fact(0, &[]),
+        ]);
+        let none_held = held_bytes_reached(vec![pdf, held_bytes_named(0, &[], "Pdf")]);
+
+        assert!(
+            KnownDifference::PdfObjectStreamsPastTheFixedRoomLeftOut
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_changed_sighting_is_never_the_known_vba_difference() {
+        let document = matched(0, &[], "Ole2", 7);
+        let mut changed = vba_project_text(1, &[]);
+        changed["length"] = json!(8);
+        let held = complete(vec![vba_project_text(1, &[]), document.clone()]);
+        let none_held =
+            held_bytes_reached(vec![held_bytes_named(0, &[], "Ole2"), changed, document]);
+
+        assert!(
+            KnownDifference::VbaProjectTextLeftOut
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_loss_is_charged_to_the_object_it_belongs_to_when_sightings_repeat() {
+        let text = vba_project_text(2, &["Zip"]);
+        let naming = matched(1, &["Zip"], "Ole2", 7);
+        let silent = matched(1, &["Zip"], "Ole2", 8);
+        let held = complete(vec![
+            text.clone(),
+            naming.clone(),
+            text.clone(),
+            silent.clone(),
+        ]);
+        let none_held = held_bytes_reached(vec![
+            held_bytes_named(1, &["Zip"], "Ole2"),
+            text,
+            naming,
+            silent,
+        ]);
+
+        assert!(
+            KnownDifference::VbaProjectTextLeftOut
                 .shows_in(&held, &none_held)
                 .is_err()
         );

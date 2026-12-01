@@ -123,7 +123,7 @@ enum Request {
     },
     MatchedContent {
         image: PathBuf,
-        given_settings: Vec<(String, String)>,
+        given_settings: Result<Vec<(String, String)>, String>,
         input: PathBuf,
     },
 }
@@ -175,11 +175,13 @@ fn main() -> ExitCode {
             image,
             given_settings,
             input,
-        } => most_produced_bytes_held(given_settings).and_then(|most_held| {
-            matched_content_lines(&image, &input, most_held)
-                .map(|lines| print!("{lines}"))
-                .map_err(|error| error.to_string())
-        }),
+        } => given_settings
+            .and_then(most_produced_bytes_held)
+            .and_then(|most_held| {
+                matched_content_lines(&image, &input, most_held)
+                    .map(|lines| print!("{lines}"))
+                    .map_err(|error| error.to_string())
+            }),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -255,13 +257,9 @@ fn settings_request_from(mut options: &[OsString]) -> Result<SettingsRequest, St
             ));
         } else if let Some(setting) = option.strip_prefix("--") {
             let Some((name, value)) = setting.split_once('=') else {
-                let example = options
-                    .first()
-                    .and_then(|next| next.to_str())
-                    .filter(|next| !next.starts_with("--"))
-                    .unwrap_or("VALUE");
-                return Err(format!(
-                    "{option} has no value; join the value to it with =, as in {option}={example}"
+                return Err(the_value_is_not_joined(
+                    option,
+                    options.first().and_then(|next| next.to_str()),
                 ));
             };
             given.command_line.push((name.to_owned(), value.to_owned()));
@@ -318,15 +316,25 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
 
 const PRODUCED_BYTES_SETTING: &str = "memory.produced-bytes";
 
-fn produced_bytes_from(options: &[OsString]) -> Option<Vec<(String, String)>> {
+fn produced_bytes_from(options: &[OsString]) -> Option<Result<Vec<(String, String)>, String>> {
     match options {
-        [] => Some(Vec::new()),
+        [] => Some(Ok(Vec::new())),
         [option] => {
             let (name, value) = option.to_str()?.strip_prefix("--")?.split_once('=')?;
-            (name == PRODUCED_BYTES_SETTING).then(|| vec![(name.to_owned(), value.to_owned())])
+            (name == PRODUCED_BYTES_SETTING).then(|| Ok(vec![(name.to_owned(), value.to_owned())]))
         }
+        [option, next] if option.to_str()?.strip_prefix("--")? == PRODUCED_BYTES_SETTING => Some(
+            Err(the_value_is_not_joined(option.to_str()?, next.to_str())),
+        ),
         _ => None,
     }
+}
+
+fn the_value_is_not_joined(option: &str, next: Option<&str>) -> String {
+    let example = next
+        .filter(|next| !next.starts_with("--"))
+        .unwrap_or("VALUE");
+    format!("{option} has no value; join the value to it with =, as in {option}={example}")
 }
 
 fn most_produced_bytes_held(given_settings: Vec<(String, String)>) -> Result<Option<u64>, String> {
