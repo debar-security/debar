@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
-      actions: read # reads the corpus and the build daily fuzzing kept
+      actions: read # reads the corpus daily fuzzing kept
     steps:
       - name: Build every fuzz target
         id: build
@@ -57,7 +57,6 @@ jobs:
         with:
           language: rust
           sanitizer: address
-          upload-build: true
       - name: Fuzz every target, growing the corpus
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         env:
