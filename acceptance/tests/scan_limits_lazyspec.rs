@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end};
+use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::tar_archive::{Entry, tar_archive};
+use acceptance::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
 use acceptance::{
     CompiledImage, comparison_report, comparison_report_objects, comparison_report_with, compile,
     detections, lowercase_hex, peak_heap_bytes_to_scan, release_binaries, run, scratch_directory,
@@ -438,6 +441,71 @@ fn at_most_one_limit_alert_is_reported_and_only_when_asked_for() {
         "{REQUIREMENT}"
     );
     assert_eq!(quiet, ["Test.Top.UNOFFICIAL"], "{REQUIREMENT}");
+
+    let (ole2_directory, ole2) = ole2_databases("limit-alert-not-raised");
+    let cut = |contents: &[u8], options: &[&str]| {
+        let mut all = vec![
+            "--every-match",
+            "--max-vba-module-size",
+            "10",
+            "--alert-exceeds-max",
+        ];
+        all.extend_from_slice(options);
+        let objects = objects_with(&ole2_directory, &ole2.image, &all, contents);
+        let every: Vec<String> = objects.iter().flat_map(detections).collect();
+        (every, objects[0]["limits"].clone())
+    };
+    let (alone, alone_limits) = cut(&project_with_one_module(), &[]);
+    assert_eq!(
+        alone,
+        Vec::<String>::new(),
+        "{REQUIREMENT}: a VBA module cut by its size limit, which the reference scanner does not alert on"
+    );
+    assert_eq!(
+        alone_limits,
+        serde_json::json!(["vba-module-size"]),
+        "{REQUIREMENT}: a limit the reference scanner does not alert on is reported among the limits reached"
+    );
+    let mut members = vec![Entry::file("document.doc", &project_with_one_module())];
+    let small = b"a small member".to_vec();
+    members.extend((0..20).map(|_| Entry::file("member.txt", &small)));
+    let (then_files, then_files_limits) = cut(&tar_archive(&members), &["--max-files", "8"]);
+    assert_eq!(
+        (then_files, then_files_limits),
+        (
+            vec!["Heuristics.Limits.Exceeded.MaxFiles".to_owned()],
+            serde_json::json!(["vba-module-size", "files"])
+        ),
+        "{REQUIREMENT}: a module cut first takes no alert, so the files limit reached after it is the one reported"
+    );
+}
+
+const OLE2_FILE_TYPES: &str = "0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR\n";
+
+fn ole2_databases(test: &str) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), OLE2_FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), DATABASE.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "ole2").unwrap();
+    (directory, compiled)
+}
+
+fn project_with_one_module() -> Vec<u8> {
+    let source = b"Sub AutoOpen()\r\n    MsgBox \"a source longer than its limit\"\r\nEnd Sub\r\n";
+    let module = Module {
+        name: "Module1".to_owned(),
+        source: Vec::new(),
+    };
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream("dir", &compressed(&dir_stream("VBAProject", &[module]))),
+            Node::stream("Module1", &compressed(source)),
+        ],
+    )])
 }
 
 const FIRST_MARK: &[u8] = b"FIRSTMARK";

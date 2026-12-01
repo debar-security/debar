@@ -54,8 +54,9 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## At Most One Limit Alert Is Reported, And Only When Asked For
 
-- With limit alerts asked for, the first limit reached is reported as a potentially unwanted detection named for that limit.
-- A second limit reached in the same scan reports nothing more.
+- With limit alerts asked for, the first limit reached that the reference scanner alerts on is reported as a potentially unwanted detection named for that limit.
+- A second such limit reached in the same scan reports nothing more.
+- A limit the reference scanner does not alert on is reported only among the limits reached, never as a detection.
 - Without limit alerts asked for, a limit reached reports nothing.
 
 ## A Scan's Time Limit Gives The Same Verdict At Any Machine Speed
