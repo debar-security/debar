@@ -70,6 +70,7 @@ pub(crate) struct ObjectPages<'o> {
     page_length: usize,
     most_pages: usize,
     pages: Vec<HeldPage>,
+    last_read: Option<u64>,
     failure: Option<InputError>,
 }
 
@@ -86,6 +87,7 @@ impl<'o> ObjectPages<'o> {
             page_length: page_length.max(1),
             most_pages: most_pages.max(1),
             pages: Vec::new(),
+            last_read: None,
             failure: None,
         }
     }
@@ -141,11 +143,7 @@ impl<'o> ObjectPages<'o> {
             }
             return Ok(());
         }
-        if self
-            .pages
-            .first()
-            .is_some_and(|most_recent| index < most_recent.index)
-        {
+        if self.last_read.is_some_and(|last_read| index < last_read) {
             return self.read_back_to(index);
         }
         self.read_page(index)
@@ -176,6 +174,7 @@ impl<'o> ObjectPages<'o> {
         .map_or_else(Vec::new, |page| page.bytes);
         reused.resize(length, 0);
         self.object.read_again_at(start, &mut reused)?;
+        self.last_read = Some(index);
         self.pages.insert(
             0,
             HeldPage {
@@ -336,6 +335,7 @@ mod tests {
         bytes: Vec<u8>,
         last_read_at: Cell<u64>,
         reads_going_back: Cell<u64>,
+        pages_read: Cell<u64>,
     }
 
     impl ObjectBytes for ReadsGoingBackCounted {
@@ -345,6 +345,7 @@ mod tests {
 
         fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
             self.bytes.as_slice().read_at(offset, into)?;
+            self.pages_read.set(self.pages_read.get() + 1);
             if offset < self.last_read_at.get() {
                 self.reads_going_back.set(self.reads_going_back.get() + 1);
             }
@@ -361,6 +362,7 @@ mod tests {
                 .collect(),
             last_read_at: Cell::new(0),
             reads_going_back: Cell::new(0),
+            pages_read: Cell::new(0),
         };
         let mut pages = ObjectPages::new(&object, PAGE, PAGES_HELD);
         let length = pages.length();
@@ -383,5 +385,31 @@ mod tests {
             "{} reads went back over {PAGES} pages",
             object.reads_going_back.get()
         );
+    }
+
+    #[test]
+    fn a_miss_above_the_page_last_read_reads_only_that_page() {
+        let object = ReadsGoingBackCounted {
+            bytes: vec![0; PAGE * PAGES],
+            last_read_at: Cell::new(0),
+            reads_going_back: Cell::new(0),
+            pages_read: Cell::new(0),
+        };
+        let mut pages = ObjectPages::new(&object, PAGE, PAGES_HELD);
+        let page_at = |index: usize| u64::try_from(index * PAGE).unwrap();
+
+        for index in [50, 10, 50] {
+            pages
+                .visit_forward(page_at(index), page_at(index) + 1, |_| {
+                    ControlFlow::Break(())
+                })
+                .unwrap();
+        }
+        let read_before = object.pages_read.get();
+        pages
+            .visit_forward(page_at(30), page_at(30) + 1, |_| ControlFlow::Break(()))
+            .unwrap();
+
+        assert_eq!(object.pages_read.get() - read_before, 1);
     }
 }

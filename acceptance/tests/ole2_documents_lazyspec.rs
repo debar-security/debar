@@ -1053,10 +1053,15 @@ fn project_of_hello_and_one_stream_at(stream: &[u8], offset: u32) -> Vec<u8> {
 }
 
 fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
+    work_units_to_scan_with(image, &[], input)
+}
+
+fn work_units_to_scan_with(image: &Path, options: &[&str], input: &Path) -> u64 {
     let measured = run(Command::new(&release_binaries().unwrap().debar)
         .arg("measure-scan")
         .arg("--image")
         .arg(image)
+        .args(options)
         .arg(input))
     .unwrap();
     let measured: Value = serde_json::from_slice(&measured).unwrap();
@@ -1108,6 +1113,99 @@ fn a_vba_projects_decompression_counts_for_less_than_the_reference_scanners_time
         "{REQUIREMENT}: {decompressions} decompressions charged {charged} units, the reference scanner's {reads} reads {reference}"
     );
 
+    read_again_by_triggered_expressions(REQUIREMENT);
+
+    let matched = |document: &[u8], options: &[&str]| {
+        let found = objects(&directory, &compiled.image, document, options);
+        let mut names = detections(&found[0]);
+        names.sort();
+        names.dedup();
+        names
+    };
+    assert_eq!(
+        matched(
+            &heavy_project_the_reference_reads_in_99_seconds(),
+            &["--alert-exceeds-max"]
+        ),
+        [HELLO],
+        "{REQUIREMENT}: a project the reference scanner reads in about 99 s of its 120 s, matched within the default limit"
+    );
+}
+
+const HELD_LETTER_WINDOWS: usize = 256;
+const LITERAL_WINDOWS: usize = 512;
+
+fn literal_windows_charge(windows: usize) -> u128 {
+    let windows = u128::try_from(windows).unwrap();
+    let window = u128::try_from(WINDOW).unwrap();
+    let letters = u128::try_from(LETTERS.len()).unwrap();
+    let as_literals = Decompressed {
+        positions: windows * window,
+        tokens: windows * window,
+    };
+    let as_copies = Decompressed {
+        positions: windows * window,
+        tokens: windows * (letters + 1),
+    };
+    as_literals.charged() - as_copies.charged()
+}
+const LATE_EXPRESSION_COUNT: usize = 8;
+const LATE_EXPRESSIONS: &str = "\
+Test.Late1;Target:0;1;747269676d61726b;0/[a-h]+lateword/
+Test.Late2;Target:0;1;747269676d61726b;0/[a-h]{2,}lateword/
+Test.Late3;Target:0;1;747269676d61726b;0/[a-h]{3,}lateword/
+Test.Late4;Target:0;1;747269676d61726b;0/[a-h]{4,}lateword/
+Test.Late5;Target:0;1;747269676d61726b;0/[a-h]{5,}lateword/
+Test.Late6;Target:0;1;747269676d61726b;0/[a-h]{6,}lateword/
+Test.Late7;Target:0;1;747269676d61726b;0/[a-h]{7,}latewor[d]/
+Test.Early;Target:0;1;747269676d61726b;0/trigmark[0-9]+/
+";
+
+fn project_of_a_trigger_and_letters_ending_late(windows: usize) -> Vec<u8> {
+    project_of_a_trigger_and_letters_written_as(windows, 0, &["Module2", "Module1"])
+}
+
+fn project_of_a_trigger_and_letters_written_as(
+    windows: usize,
+    literal_windows: usize,
+    named: &[&str],
+) -> Vec<u8> {
+    let mut letters = Vec::new();
+    for window in 0..windows {
+        if window > 0 {
+            letters.push(Item::NextWindow);
+        }
+        if window < literal_windows {
+            letters.extend(
+                LETTERS
+                    .iter()
+                    .cycle()
+                    .take(WINDOW)
+                    .map(|letter| Item::Literal(*letter)),
+            );
+        } else {
+            letters_window(&mut letters);
+        }
+    }
+    letters.push(Item::NextWindow);
+    letters.extend(b"lateword\n".iter().map(|byte| Item::Literal(*byte)));
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_naming_streams_at(
+                    &named.iter().map(|name| (*name, 0)).collect::<Vec<_>>(),
+                )),
+            ),
+            Node::stream("Module2", &compressed(b"' trigmark42\r\n")),
+            Node::stream("Module1", &packed(&letters)),
+        ],
+    )])
+}
+
+fn read_again_by_triggered_expressions(requirement: &str) {
     let (expressions_directory, expressions) = databases_with(
         "ole2-vba-reference-time-expressions",
         &[("expressions.ldb", LATE_EXPRESSIONS)],
@@ -1130,71 +1228,49 @@ fn a_vba_projects_decompression_counts_for_less_than_the_reference_scanners_time
     assert_eq!(
         held.len(),
         LATE_EXPRESSION_COUNT,
-        "{REQUIREMENT}: every expression matches a project text small enough to hold: {held:?}"
+        "{requirement}: every expression matches a project text small enough to hold: {held:?}"
     );
     assert_eq!(
         expressions_matched(&project_of_a_trigger_and_letters_ending_late(
             LETTER_WINDOWS
         )),
         held,
-        "{REQUIREMENT}: a project text of {LETTER_WINDOWS} windows, too large to hold, read again by {LATE_EXPRESSION_COUNT} triggered expressions, each searching back from a late match"
+        "{requirement}: a project text of {LETTER_WINDOWS} windows, too large to hold, read again by {LATE_EXPRESSION_COUNT} triggered expressions, each searching back from a late match"
     );
-
-    let matched = |document: &[u8], options: &[&str]| {
-        let found = objects(&directory, &compiled.image, document, options);
-        let mut names = detections(&found[0]);
-        names.sort();
-        names.dedup();
-        names
+    let literals_added = |named: &[&str]| {
+        let as_literals = expressions_directory.join("as-literals");
+        let as_copies = expressions_directory.join("as-copies");
+        write_file(
+            &as_literals,
+            &project_of_a_trigger_and_letters_written_as(LETTER_WINDOWS, LITERAL_WINDOWS, named),
+        )
+        .unwrap();
+        write_file(
+            &as_copies,
+            &project_of_a_trigger_and_letters_written_as(LETTER_WINDOWS, 0, named),
+        )
+        .unwrap();
+        u128::from(work_units_to_scan_with(
+            &expressions.image,
+            &["--every-match"],
+            &as_literals,
+        )) - u128::from(work_units_to_scan_with(
+            &expressions.image,
+            &["--every-match"],
+            &as_copies,
+        ))
     };
+    let decompressed_and_scanned = literals_added(&["Module2", "Module1"]);
+    let scanned_only = literals_added(&["Module2"]);
+    let one_decompression_of_the_literals = literal_windows_charge(LITERAL_WINDOWS);
+    let literals_added = decompressed_and_scanned - scanned_only;
+    let charged_decompressions = (literals_added + one_decompression_of_the_literals / 2)
+        / one_decompression_of_the_literals;
     assert_eq!(
-        matched(
-            &heavy_project_the_reference_reads_in_99_seconds(),
-            &["--alert-exceeds-max"]
-        ),
-        [HELLO],
-        "{REQUIREMENT}: a project the reference scanner reads in about 99 s of its 120 s, matched within the default limit"
+        charged_decompressions,
+        2 * READS_OF_A_PROJECT_IN_A_STORAGE_AT_THE_ROOT,
+        "{requirement}: {literals_added} units added by writing {LITERAL_WINDOWS} windows as literals, in a project text read again by {LATE_EXPRESSION_COUNT} triggered expressions: charged as a check and a measurement in each read"
     );
-}
-
-const HELD_LETTER_WINDOWS: usize = 256;
-const LATE_EXPRESSION_COUNT: usize = 8;
-const LATE_EXPRESSIONS: &str = "\
-Test.Late1;Target:0;1;747269676d61726b;0/[a-h]+lateword/
-Test.Late2;Target:0;1;747269676d61726b;0/[a-h]{2,}lateword/
-Test.Late3;Target:0;1;747269676d61726b;0/[a-h]{3,}lateword/
-Test.Late4;Target:0;1;747269676d61726b;0/[a-h]{4,}lateword/
-Test.Late5;Target:0;1;747269676d61726b;0/[a-h]{5,}lateword/
-Test.Late6;Target:0;1;747269676d61726b;0/[a-h]{6,}lateword/
-Test.Late7;Target:0;1;747269676d61726b;0/[a-h]{7,}latewor[d]/
-Test.Early;Target:0;1;747269676d61726b;0/trigmark[0-9]+/
-";
-
-fn project_of_a_trigger_and_letters_ending_late(windows: usize) -> Vec<u8> {
-    let mut letters = Vec::new();
-    for window in 0..windows {
-        if window > 0 {
-            letters.push(Item::NextWindow);
-        }
-        letters_window(&mut letters);
-    }
-    letters.push(Item::NextWindow);
-    letters.extend(b"lateword\n".iter().map(|byte| Item::Literal(*byte)));
-    ole2_document(&[Node::storage(
-        "VBA",
-        vec![
-            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
-            Node::stream(
-                "dir",
-                &compressed(&dir_stream_naming_streams_at(&[
-                    ("Module2", 0),
-                    ("Module1", 0),
-                ])),
-            ),
-            Node::stream("Module2", &compressed(b"' trigmark42\r\n")),
-            Node::stream("Module1", &packed(&letters)),
-        ],
-    )])
 }
 
 const HEAVY_GROUPS: usize = 143_360;
