@@ -61,13 +61,13 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## Decompressing A VBA Project Counts Against The Scan Time Limit
 
-- Every position a module or `dir` stream is decompressed through counts against the scan time limit, each time it is decompressed, whether or not its bytes are written out.
+- Every position a module or `dir` stream is decompressed through counts against the scan time limit each time it is checked or measured, whether or not its bytes are written out.
+- Reading a project text again counts only the positions a module stream passes after 4,096 since its last window was written out, and the tokens that pass them.
 - A decompression counts however it ends: at the stream's end, at damage, past a bound on what it writes out, or left part way.
 - A project whose decompression passes the scan time limit stops the scan as that limit does.
-- A project text too large to hold is read from its start at most six times in one read of its project; one more reading stops the scan as the scan time limit does.
 - A `dir` stream is bounded by the bytes it is decompressed into, never by the positions it passes through.
 
 ## A VBA Project's Decompression Counts For Less Than The Reference Scanner's Time
 
-- However many times one read of a project decompresses its modules (checking, measuring, holding, and reading a text too large to hold), what it counts against the scan time limit is less than the reference scanner's measured time to decompress that project once.
-- A project the reference scanner reads within its scan time limit is matched within the same limit.
+- What one read of a project counts against the scan time limit is less than the reference scanner's measured time to decompress that project once, however many times its text is read again, when its module streams write out every position they pass through.
+- Such a project, read by the reference scanner within its scan time limit, is matched within the same limit, however many triggered expressions read its text again.

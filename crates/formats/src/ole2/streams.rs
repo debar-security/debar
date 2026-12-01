@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
@@ -26,7 +25,6 @@ use crate::pulled::{PullFactory, PulledWhole, Regenerated, pull_all};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
-const MOST_READINGS_OF_A_PROJECT_TEXT: u32 = 6;
 
 pub struct DocumentStreams<'o> {
     document: Object<'o>,
@@ -356,14 +354,7 @@ impl<'o> FolderPass<'o> {
         )?;
         let sectors = Rc::clone(&self.sectors);
         let segments = checked.segments;
-        let readings = Cell::new(0u32);
         let reading: PullFactory<'o> = Box::new(move || {
-            if work.is_charging() {
-                readings.set(readings.get().saturating_add(1));
-                if readings.get() > MOST_READINGS_OF_A_PROJECT_TEXT {
-                    work.spend_the_rest();
-                }
-            }
             Box::new(ProjectTextReading::new(
                 Rc::clone(&sectors),
                 Rc::clone(&segments),

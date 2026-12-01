@@ -144,3 +144,34 @@ fn an_objects_directory_that_cannot_be_written_fails_the_command() {
     );
     assert!(!directory.join("report.jsonl").exists());
 }
+
+#[test]
+fn a_scan_stopped_by_its_time_limit_before_any_detection_names_the_limit_in_its_report() {
+    let (directory, compiled) = databases("comparison-report-limits");
+    let input = directory.join("input.tar");
+    let mut clean_and_long = CLEAN_MEMBER.repeat(16 * 1024);
+    clean_and_long.truncate(256 * 1024);
+    write_file(
+        &input,
+        &tar_archive(&[
+            Entry::file("long.txt", &clean_and_long),
+            Entry::file("detected.txt", DETECTED_MEMBER),
+        ]),
+    )
+    .unwrap();
+
+    let stopped = comparison_report_objects(
+        &compiled.image,
+        &["--every-match", "--max-scan-time", "1"],
+        &input,
+        &directory,
+    )
+    .unwrap();
+    let finished =
+        comparison_report_objects(&compiled.image, &["--every-match"], &input, &directory).unwrap();
+
+    assert_eq!(stopped[0]["verdict"], "nothing_found");
+    assert!(stopped.iter().all(|object| detections(object).is_empty()));
+    assert_eq!(stopped[0]["limits"], serde_json::json!(["scan-time"]));
+    assert_eq!(finished[0]["limits"], serde_json::json!([]));
+}

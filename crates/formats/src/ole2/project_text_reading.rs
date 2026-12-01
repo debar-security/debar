@@ -188,7 +188,11 @@ impl<'o> Modules<'o> {
             length: 0,
             bytes: Some(Vec::new()),
         };
-        let mut reading = ModuleReading::new(sectors, module, &self.work)?;
+        let mut reading = ModuleReading::new(
+            sectors,
+            module,
+            Decompression::from(u64::from(module.offset), self.work.clone()),
+        )?;
         let mut piece = Vec::new();
         while reading.pull(&mut piece)? {
             normalised.length = normalised.length.saturating_add(piece.length());
@@ -401,7 +405,11 @@ impl Pull for ProjectTextReading<'_> {
                     return Ok(true);
                 }
                 TextSegment::Source(module) => {
-                    self.module = Some(ModuleReading::new(&self.sectors, module, &self.work)?);
+                    self.module = Some(ModuleReading::new(
+                        &self.sectors,
+                        module,
+                        Decompression::reading_again(u64::from(module.offset), self.work.clone()),
+                    )?);
                 }
             }
         }
@@ -423,12 +431,12 @@ impl<'o> ModuleReading<'o> {
     fn new(
         sectors: &Rc<Sectors<'o>>,
         module: &ConvertedModule,
-        work: &WorkMeter,
+        decompression: Decompression,
     ) -> Result<Self, InputError> {
         let stream = ChainedStream::measured(Rc::clone(sectors), module.chain)?;
         Ok(Self {
             container: StreamedContainer::new(stream, Reading::Again),
-            decompression: Decompression::from(u64::from(module.offset), work.clone()),
+            decompression,
             converter: module.converter.clone(),
             normaliser: SourceNormaliser::new(),
             converted: Vec::new(),

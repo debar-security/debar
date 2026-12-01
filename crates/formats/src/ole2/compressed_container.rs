@@ -110,8 +110,16 @@ pub struct Decompression {
     produced: u64,
     parts_not_yet_charged: u64,
     work: WorkMeter,
+    charged: ChargedWork,
+    positions_since_a_window: u64,
     after_a_token: bool,
     output: Output,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChargedWork {
+    Everything,
+    WhatWritesNothingOut,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,12 +136,25 @@ pub enum Decompressed<'d> {
 
 impl Decompression {
     pub fn from(from: u64, work: WorkMeter) -> Self {
+        Self::charging(from, work, ChargedWork::Everything)
+    }
+
+    pub fn reading_again(from: u64, work: WorkMeter) -> Self {
+        Self::charging(from, work, ChargedWork::WhatWritesNothingOut)
+    }
+
+    fn charging(from: u64, work: WorkMeter, charged: ChargedWork) -> Self {
         Self {
             at: from.saturating_add(SKIPPED_BEFORE_THE_FIRST_FLAG),
             ring: [0u8; RING_BYTES],
             produced: 0,
-            parts_not_yet_charged: PARTS_FOR_STARTING,
+            parts_not_yet_charged: match charged {
+                ChargedWork::Everything => PARTS_FOR_STARTING,
+                ChargedWork::WhatWritesNothingOut => 0,
+            },
             work,
+            charged,
+            positions_since_a_window: 0,
             after_a_token: true,
             output: Output::Bytes,
         }
@@ -172,6 +193,7 @@ impl Decompression {
                         }
                         self.at = self.at.saturating_add(CHUNK_HEADER_BYTES);
                         self.after_a_token = false;
+                        self.positions_since_a_window = 0;
                         return Ok(Decompressed::Chunk(&self.ring));
                     }
                     if let Some(byte) = container.byte(self.at)? {
@@ -198,9 +220,11 @@ impl Decompression {
 
     fn tokens_produced(&mut self, tokens: u64, positions: u64) -> Result<(), InputError> {
         self.produced = self.produced.saturating_add(positions);
-        let parts = positions
+        let (charged_tokens, charged_positions) = self.charged_of(tokens, positions);
+        self.positions_since_a_window = self.positions_since_a_window.saturating_add(positions);
+        let parts = charged_positions
             .saturating_mul(PARTS_FOR_A_POSITION)
-            .saturating_add(tokens.saturating_mul(PARTS_FOR_A_TOKEN));
+            .saturating_add(charged_tokens.saturating_mul(PARTS_FOR_A_TOKEN));
         self.parts_not_yet_charged = self.parts_not_yet_charged.saturating_add(parts);
         if self.parts_not_yet_charged >= PARTS_CHARGED_AT_ONCE {
             self.work
@@ -209,6 +233,17 @@ impl Decompression {
             self.stop_if_the_work_ran_out()?;
         }
         Ok(())
+    }
+
+    fn charged_of(&self, tokens: u64, positions: u64) -> (u64, u64) {
+        match self.charged {
+            ChargedWork::Everything => (tokens, positions),
+            ChargedWork::WhatWritesNothingOut => {
+                let written_out_left = WINDOW_BYTES.saturating_sub(self.positions_since_a_window);
+                let charged_tokens = if written_out_left == 0 { tokens } else { 0 };
+                (charged_tokens, positions.saturating_sub(written_out_left))
+            }
+        }
     }
 
     fn charge_what_is_not_yet_charged(&mut self) -> Result<(), InputError> {
@@ -527,6 +562,62 @@ mod tests {
         assert!(
             matches!(ran_out_after, Some(99..=101)),
             "ran out after {ran_out_after:?} decompressions, {} units spent",
+            work.spent()
+        );
+    }
+
+    fn written_windows(windows: u64) -> Vec<Token> {
+        let mut tokens = Vec::new();
+        for _ in 0..windows {
+            tokens.push(Token::Literal(b'a'));
+            tokens.push(Token::Copy {
+                length: WINDOW_BYTES - 1,
+                distance: 1,
+            });
+        }
+        tokens.push(Token::Literal(b'b'));
+        tokens.push(Token::Literal(b'c'));
+        tokens
+    }
+
+    fn read_again(stream: &[u8], work: &WorkMeter) {
+        let mut decompression = Decompression::reading_again(0, work.clone());
+        let mut container = HeldContainer(stream);
+        while let Decompressed::Chunk(_) = decompression.next(&mut container).unwrap() {}
+    }
+
+    #[test]
+    fn reading_again_charges_nothing_for_a_stream_whose_positions_are_all_written_out() {
+        let stream = stream_of(&written_windows(64));
+        let work = WorkMeter::unlimited();
+
+        read_again(&stream, &work);
+
+        assert_eq!(work.spent(), 0);
+    }
+
+    #[test]
+    fn reading_again_charges_what_passes_a_window_without_writing_it_out() {
+        let cycling_copies = 4096;
+        let mut tokens = vec![Token::Literal(b'a')];
+        tokens.extend((0..cycling_copies).map(|_| Token::Copy {
+            length: WINDOW_BYTES,
+            distance: 1,
+        }));
+        tokens.extend(written_windows(1).into_iter().skip(1));
+        let stream = stream_of(&tokens);
+        let work = WorkMeter::unlimited();
+        let unwritten_positions = cycling_copies * WINDOW_BYTES;
+
+        read_again(&stream, &work);
+
+        let charged_tokens = cycling_copies;
+        let expected = (unwritten_positions * PARTS_FOR_A_POSITION
+            + charged_tokens * PARTS_FOR_A_TOKEN)
+            .div_ceil(PARTS_OF_A_WORK_UNIT);
+        assert!(
+            work.spent().abs_diff(expected) <= 1,
+            "{} units charged, {expected} expected",
             work.spent()
         );
     }

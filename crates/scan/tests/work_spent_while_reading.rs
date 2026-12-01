@@ -57,9 +57,9 @@ impl ObjectObserver for ReadAgainToTheEnd {
     }
 }
 
-fn container_with_a_part_charged_on_every_read() -> Vec<u8> {
+fn container_with_a_part_charged_on_every_read(body: &[u8]) -> Vec<u8> {
     let mut part = b"\x00\x00\x00\x00binary part ".to_vec();
-    part.extend_from_slice(PART_BODY);
+    part.extend_from_slice(body);
     part.resize(PART_LENGTH, 0);
     ContainerWriter::new()
         .charged_on_every_read(&part)
@@ -68,11 +68,15 @@ fn container_with_a_part_charged_on_every_read() -> Vec<u8> {
 }
 
 fn scanned(observer: &mut dyn ObjectObserver) -> ScanReport {
+    scanned_holding(PART_BODY, observer)
+}
+
+fn scanned_holding(body: &[u8], observer: &mut dyn ObjectObserver) -> ScanReport {
     let mut builder = test_container_image_builder().unwrap();
     add_body(&mut builder, "Test.Part", PART_BODY).unwrap();
     let image = builder.finish().unwrap();
     let image = Image::open(&image).unwrap();
-    let container = container_with_a_part_charged_on_every_read();
+    let container = container_with_a_part_charged_on_every_read(body);
     scan_with_modules(
         &image,
         &Held(&container),
@@ -129,4 +133,24 @@ fn reading_finished_objects_again_neither_fails_nor_moves_the_scan_time_limit() 
     assert_eq!(observed.work_spent, plain.work_spent);
     assert_eq!(observed.limits, plain.limits);
     assert_eq!(observed.reported, plain.reported);
+}
+
+#[test]
+fn a_part_whose_bytes_run_out_the_work_before_any_detection_reports_the_limit() {
+    let report = scanned_holding(b"nothing to find", &mut Unobserved);
+
+    assert!(
+        matches!(report.completion, Completion::Complete),
+        "{:?}",
+        report.completion
+    );
+    assert_eq!(report.reported, Vec::new());
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ScanTime),
+        "{:?}",
+        report.limits
+    );
 }

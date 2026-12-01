@@ -33,22 +33,11 @@ impl WorkMeter {
         }
     }
 
-    pub fn spend_the_rest(&self) {
-        if let Some(left) = self.left() {
-            self.charge(left.saturating_add(1));
-        }
-    }
-
     pub fn uncharged_while<T>(&self, work: impl FnOnce() -> T) -> T {
         let was_charging = self.charging.replace(false);
         let done = work();
         self.charging.set(was_charging);
         done
-    }
-
-    #[must_use]
-    pub fn is_charging(&self) -> bool {
-        self.charging.get()
     }
 
     #[must_use]
@@ -89,19 +78,5 @@ mod tests {
         assert!(!ran_out_while_uncharged);
         assert_eq!(work.spent(), 11);
         assert!(work.ran_out());
-    }
-
-    #[test]
-    fn spending_the_rest_runs_a_limited_meter_out_and_leaves_an_unlimited_one() {
-        let limited = WorkMeter::allowing(10);
-        let unlimited = WorkMeter::unlimited();
-        limited.charge(4);
-
-        limited.spend_the_rest();
-        unlimited.spend_the_rest();
-
-        assert!(limited.ran_out());
-        assert_eq!(limited.spent(), 11);
-        assert_eq!(unlimited.spent(), 0);
     }
 }

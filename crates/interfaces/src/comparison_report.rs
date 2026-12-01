@@ -8,8 +8,8 @@ use debar_platform::filesystem::{
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{ExpectedAccess, MappedFile, MappingError};
 use debar_scan::{
-    Completion, FinishedObject, LayerId, ObjectBytes, ObjectObserver, ScanFailure, ScanReport,
-    ScanSettings, Verdict, scan,
+    Completion, FinishedObject, LayerId, Limit, ObjectBytes, ObjectObserver, ScanFailure,
+    ScanReport, ScanSettings, Verdict, scan,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -236,6 +236,7 @@ fn report_lines(
             && let Some(fields) = line.as_object_mut()
         {
             fields.insert("verdict".to_owned(), verdict_name(scanned.verdict).into());
+            fields.insert("limits".to_owned(), limits_reached(scanned).into());
             fields.insert(
                 "scanner".to_owned(),
                 scanner(image).map_err(ComparisonReportError::Image)?,
@@ -245,6 +246,27 @@ fn report_lines(
         lines.push('\n');
     }
     Ok(lines)
+}
+
+fn limits_reached(scanned: &ScanReport) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for reached in &scanned.limits {
+        let name = limit_name(reached.limit);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+const fn limit_name(limit: Limit) -> &'static str {
+    match limit {
+        Limit::ScanTime => "scan-time",
+        Limit::LargestFile => "file-size",
+        Limit::LargestScan => "scan-size",
+        Limit::MostFiles => "files",
+        Limit::DeepestLevel => "recursion",
+    }
 }
 
 pub(crate) fn verdict_name(verdict: Verdict) -> &'static str {

@@ -141,6 +141,28 @@ impl<'o> ObjectPages<'o> {
             }
             return Ok(());
         }
+        if self
+            .pages
+            .first()
+            .is_some_and(|most_recent| index < most_recent.index)
+        {
+            return self.read_back_to(index);
+        }
+        self.read_page(index)
+    }
+
+    fn read_back_to(&mut self, index: u64) -> Result<(), InputError> {
+        let most_pages = u64::try_from(self.most_pages).unwrap_or(u64::MAX);
+        let first = index.saturating_sub(most_pages.saturating_sub(1));
+        for earlier in first..index {
+            if !self.pages.iter().any(|page| page.index == earlier) {
+                self.read_page(earlier)?;
+            }
+        }
+        self.read_page(index)
+    }
+
+    fn read_page(&mut self, index: u64) -> Result<(), InputError> {
         let start = index.saturating_mul(self.page_length_u64());
         let end = start
             .saturating_add(self.page_length_u64())
@@ -292,5 +314,74 @@ impl SubjectBytes for PagedSubject<'_, '_> {
             return None;
         }
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use std::cell::Cell;
+    use std::ops::ControlFlow;
+
+    use debar_platform::input::{InputError, ObjectBytes};
+
+    use super::ObjectPages;
+
+    const PAGE: usize = 1024;
+    const PAGES_HELD: usize = 32;
+    const PAGES: usize = 100;
+
+    struct ReadsGoingBackCounted {
+        bytes: Vec<u8>,
+        last_read_at: Cell<u64>,
+        reads_going_back: Cell<u64>,
+    }
+
+    impl ObjectBytes for ReadsGoingBackCounted {
+        fn length(&self) -> u64 {
+            ObjectBytes::length(self.bytes.as_slice())
+        }
+
+        fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            self.bytes.as_slice().read_at(offset, into)?;
+            if offset < self.last_read_at.get() {
+                self.reads_going_back.set(self.reads_going_back.get() + 1);
+            }
+            self.last_read_at.set(offset);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_backward_walk_goes_back_once_for_each_cache_of_pages_not_once_for_each_page() {
+        let object = ReadsGoingBackCounted {
+            bytes: (0..PAGE * PAGES)
+                .map(|at| u8::try_from(at % 251).unwrap())
+                .collect(),
+            last_read_at: Cell::new(0),
+            reads_going_back: Cell::new(0),
+        };
+        let mut pages = ObjectPages::new(&object, PAGE, PAGES_HELD);
+        let length = pages.length();
+        let mut walked: Vec<u8> = Vec::new();
+
+        pages
+            .visit_forward(0, length, |_| ControlFlow::Continue(()))
+            .unwrap();
+        pages
+            .visit_backward(0, length, |bytes| {
+                walked.extend(bytes.iter().rev().copied());
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+
+        walked.reverse();
+        assert_eq!(walked, object.bytes);
+        assert!(
+            object.reads_going_back.get() <= u64::try_from(PAGES / PAGES_HELD + 1).unwrap(),
+            "{} reads went back over {PAGES} pages",
+            object.reads_going_back.get()
+        );
     }
 }
