@@ -33,7 +33,7 @@ jobs:
       - name: Fuzz every target from the kept corpus
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         env:
-          REPORT_TIMEOUTS: \"true\"
+          REPORT_TIMEOUTS: "true"
         with:
           language: rust
           sanitizer: address
@@ -61,7 +61,7 @@ jobs:
       - name: Fuzz every target, growing the corpus
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         env:
-          REPORT_TIMEOUTS: \"true\"
+          REPORT_TIMEOUTS: "true"
         with:
           language: rust
           sanitizer: address
@@ -95,7 +95,7 @@ jobs:
       - name: Keep only the inputs that add coverage
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         env:
-          REPORT_TIMEOUTS: \"true\"
+          REPORT_TIMEOUTS: "true"
         with:
           language: rust
           sanitizer: address
