@@ -15,8 +15,8 @@ use debar_image::{
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, FinishedObject, Limit, Limits, Matching, ObjectBytes, ObjectObserver, ScanSettings,
-    ScanTime, Unobserved, Verdict, scan,
+    Completion, FinishedObject, LayerId, Limit, Limits, Matching, ObjectBytes, ObjectObserver,
+    ScanSettings, ScanTime, Unobserved, Verdict, scan,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -199,7 +199,10 @@ fn image_with(listed: &[Listed], features: &[EngineFeature]) -> Vec<u8> {
                 size: entry.size,
                 digest: entry.digest,
                 name: entry.name,
-                indicator: Indicator::Strong,
+                indicator: match entry.category {
+                    Category::Malware => Indicator::Strong,
+                    Category::PotentiallyUnwanted => Indicator::PotentiallyUnwanted,
+                },
             })
             .unwrap();
     }
@@ -746,12 +749,31 @@ impl ObjectObserver for Cacheability {
 }
 
 #[derive(Default)]
-struct Finished(Vec<(u32, bool)>);
+struct Finished(Vec<(LayerId, Option<LayerId>, u32, bool)>);
 
 impl ObjectObserver for Finished {
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
-        self.0.push((object.depth, object.cacheable));
+        self.0
+            .push((object.layer, object.parent, object.depth, object.cacheable));
     }
+}
+
+fn finished_depths_and_cacheability(
+    told: &[(LayerId, Option<LayerId>, u32, bool)],
+) -> Vec<(u32, bool)> {
+    told.iter()
+        .map(|(_, _, depth, cacheable)| (*depth, *cacheable))
+        .collect()
+}
+
+fn tar_image(listed: &[Listed]) -> Vec<u8> {
+    image_with(
+        listed,
+        &[
+            EngineFeature::ExecutableSectionHashes,
+            EngineFeature::ArchiveTar,
+        ],
+    )
 }
 
 fn tar_holding(member: &[u8]) -> Vec<u8> {
@@ -782,13 +804,7 @@ fn a_tar_member_whose_sections_cannot_be_read_again_and_its_tar_are_each_reporte
         ..ScanSettings::default()
     };
     let scanned = |listed: &[Listed]| {
-        let compiled = image_with(
-            listed,
-            &[
-                EngineFeature::ExecutableSectionHashes,
-                EngineFeature::ArchiveTar,
-            ],
-        );
+        let compiled = tar_image(listed);
         let image = Image::open(&compiled).unwrap();
         let mut told = Finished::default();
         let report = scan(&image, &UnreadableAgain(&tar), &settings, &mut told);
@@ -797,14 +813,64 @@ fn a_tar_member_whose_sections_cannot_be_read_again_and_its_tar_are_each_reporte
 
     let (completion, told) = scanned(&[]);
     assert!(matches!(completion, Completion::Complete), "{completion:?}");
-    assert_eq!(told, [(1, true), (0, true)]);
+    assert_eq!(
+        finished_depths_and_cacheability(&told),
+        [(1, true), (0, true)]
+    );
 
     let (completion, told) = scanned(&[section("Test.Section", &program[0x400..0x800])]);
     assert!(
         matches!(completion, Completion::Incomplete(_)),
         "{completion:?}"
     );
-    assert_eq!(told, [(1, false), (0, false)]);
+    assert_eq!(
+        finished_depths_and_cacheability(&told),
+        [(1, false), (0, false)]
+    );
+    let (member, tar) = (told[0], told[1]);
+    assert_eq!(member.1, Some(tar.0));
+    assert_eq!(tar.1, None);
+    assert_ne!(member.0, tar.0);
+}
+
+#[test]
+fn a_failed_tar_members_detections_found_before_the_failure_are_in_the_verdict_and_every_match() {
+    let program = Pe::new().bytes();
+    let tar = tar_holding(&program);
+    let whole_member = |name, category| Listed {
+        purpose: HashPurpose::WholeObjectDetection,
+        category,
+        ..section(name, &program)
+    };
+    let compiled = tar_image(&[
+        whole_member("Test.Member", Category::Malware),
+        Listed {
+            digest: sha256_of(&program),
+            ..whole_member("PUA.Test.Member", Category::PotentiallyUnwanted)
+        },
+        section("Test.Section", &program[0x400..0x800]),
+    ]);
+    let image = Image::open(&compiled).unwrap();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        potentially_unwanted: true,
+        ..ScanSettings::default()
+    };
+
+    let report = scan(&image, &UnreadableAgain(&tar), &settings, &mut Unobserved);
+
+    assert!(
+        matches!(report.completion, Completion::Incomplete(_)),
+        "{:?}",
+        report.completion
+    );
+    assert_eq!(report.verdict, Verdict::StrongIndicator);
+    let names: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    assert_eq!(names, ["Test.Member", "PUA.Test.Member"]);
 }
 
 #[test]

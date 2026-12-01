@@ -517,13 +517,15 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             return Ok(Flow::Continue);
         }
         let hashes = self.settings.hashes();
+        let windows: Vec<(u64, SectionWindow)> = sections
+            .iter()
+            .filter_map(|section| {
+                SectionWindow::of(*section).map(|window| (u64::from(section.length), window))
+            })
+            .collect();
         let mut to_hash = WindowsToHash::default();
-        for section in sections {
-            let Some(window) = SectionWindow::of(*section) else {
-                continue;
-            };
-            let need =
-                executable_section_digest_need(self.image, u64::from(section.length), hashes)?;
+        for &(length, window) in &windows {
+            let need = executable_section_digest_need(self.image, length, hashes)?;
             if !need.is_empty() {
                 to_hash.add(window, need);
             }
@@ -538,12 +540,10 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         if how_far == Hashed::UpToTheLimit {
             self.limit_reached_silently(Limit::SectionHashBytesPerObjectByte);
         }
-        for section in sections {
-            let Some(found) = SectionWindow::of(*section).and_then(|window| digests.of(window))
-            else {
+        for &(length, window) in &windows {
+            let Some(found) = digests.of(window) else {
                 continue;
             };
-            let length = u64::from(section.length);
             for detection in executable_section_detections(self.image, length, found, hashes)? {
                 if self.alert(detection.name, detection.indicator)? == Flow::Abort {
                     return Ok(Flow::Abort);
