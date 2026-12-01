@@ -15,7 +15,9 @@ use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
 use crate::ole2::header::{Header, header_of};
 use crate::ole2::project_text::{ProjectSegment, project_text};
-use crate::ole2::project_text_reading::{ProjectTextReading, TextSegment};
+use crate::ole2::project_text_reading::{
+    CheckedText, LocatedSegment, ProjectTextReading, checked_text,
+};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
@@ -304,7 +306,7 @@ impl<'o> Pass<'o> {
 impl<'o> FolderPass<'o> {
     fn next_stream_in_a_folder(
         &mut self,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<bool, InputError> {
         if context.last_part() == Some(PartOutcome::Refused(Limit::MostFiles)) {
@@ -337,7 +339,7 @@ impl<'o> FolderPass<'o> {
         &self,
         dir: StreamChain,
         folder: FolderId,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, InputError> {
         let room = context.room_to_produce();
         let held_room = usize::try_from(room).unwrap_or(usize::MAX);
@@ -350,17 +352,25 @@ impl<'o> FolderPass<'o> {
         let Some(segments) = project_text(&records) else {
             return Ok(None);
         };
-        let segments: Rc<[TextSegment]> = segments
+        let located = segments
             .into_iter()
             .map(|segment| match segment {
-                ProjectSegment::Text(text) => TextSegment::Text(text),
-                ProjectSegment::Source(source) => TextSegment::Source {
+                ProjectSegment::Text(text) => LocatedSegment::Text(text),
+                ProjectSegment::Source(source) => LocatedSegment::Source {
                     chains: self.scan.streams_named(folder, &source.stream_name),
                     offset: source.offset,
                     codepage: source.codepage,
                 },
             })
             .collect();
+        let most_decompressed = context.room_to_decode().unwrap_or(u64::MAX);
+        let segments = match checked_text(&self.sectors, located, most_decompressed)? {
+            CheckedText::Within(segments) => segments,
+            CheckedText::Past { needed } => {
+                let _refused = context.admit(needed);
+                return Ok(None);
+            }
+        };
         let sectors = Rc::clone(&self.sectors);
         let reading: PullFactory<'o> = Box::new(move || {
             Box::new(ProjectTextReading::new(

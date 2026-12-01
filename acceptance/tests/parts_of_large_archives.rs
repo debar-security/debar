@@ -38,6 +38,10 @@ const OLE2_FILLER_BYTES: usize = 5 * MIB;
 const LARGER_THAN_THE_ROOM_LEFT_IN_THE_OLE2_DOCUMENT: usize = 10 * MIB + MIB / 2;
 
 fn databases(test: &str) -> (PathBuf, CompiledImage) {
+    databases_with(test, "")
+}
+
+fn databases_with(test: &str, hashes: &str) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -50,7 +54,14 @@ fn databases(test: &str) -> (PathBuf, CompiledImage) {
     .iter()
     .map(|(name, body)| [name, ":0:*:", lowercase_hex(body).as_str(), "\n"].concat())
     .collect();
-    for (name, contents) in [("types.ftm", FILE_TYPES), ("local.ndb", bodies.as_str())] {
+    for (name, contents) in [
+        ("types.ftm", FILE_TYPES),
+        ("local.ndb", bodies.as_str()),
+        ("local.hsb", hashes),
+    ] {
+        if contents.is_empty() {
+            continue;
+        }
         write_file(&databases.join(name), contents.as_bytes()).unwrap();
     }
     let compiled = compile(&databases, &directory, "loose").unwrap();
@@ -58,7 +69,11 @@ fn databases(test: &str) -> (PathBuf, CompiledImage) {
 }
 
 fn objects(directory: &Path, image: &Path, contents: &[u8]) -> Vec<Value> {
-    let input = directory.join("input.tar.gz");
+    objects_named(directory, image, "input.tar.gz", contents)
+}
+
+fn objects_named(directory: &Path, image: &Path, name: &str, contents: &[u8]) -> Vec<Value> {
+    let input = directory.join(name);
     write_file(&input, contents).unwrap();
     comparison_report_objects(image, &["--every-match"], &input, directory).unwrap()
 }
@@ -137,10 +152,7 @@ fn detected_as<'v>(objects: &[&'v Value], name: &str) -> Vec<&'v Value> {
         .collect()
 }
 
-#[test]
-fn a_pdf_held_from_a_large_archive_still_scans_objects_and_scripts_larger_than_the_room_it_leaves()
-{
-    let (directory, compiled) = databases("held-pdf-past-the-room");
+fn pdf_with_parts_larger_than_the_room_left() -> (Vec<u8>, Vec<u8>) {
     let script = text_of(
         LARGER_THAN_THE_ROOM_LEFT_IN_THE_PDF,
         STREAM_SCRIPT_BODY,
@@ -180,6 +192,14 @@ fn a_pdf_held_from_a_large_archive_still_scans_objects_and_scripts_larger_than_t
         ],
         PDF_BYTES,
     );
+    (document, in_stream_object)
+}
+
+#[test]
+fn a_pdf_held_from_a_large_archive_still_scans_objects_and_scripts_larger_than_the_room_it_leaves()
+{
+    let (directory, compiled) = databases("held-pdf-past-the-room");
+    let (document, in_stream_object) = pdf_with_parts_larger_than_the_room_left();
 
     let found = objects(
         &directory,
@@ -204,20 +224,12 @@ fn a_pdf_held_from_a_large_archive_still_scans_objects_and_scripts_larger_than_t
     assert_eq!(detected_as(&inside, "Test.HeldDocumentScript").len(), 1);
 }
 
-#[test]
-fn an_ole2_document_held_from_a_large_archive_still_scans_project_text_larger_than_the_room_it_leaves()
- {
-    let (directory, compiled) = databases("held-ole2-past-the-room");
-    let source = text_of(
-        LARGER_THAN_THE_ROOM_LEFT_IN_THE_OLE2_DOCUMENT,
-        MODULE_BODY,
-        b"sub filler()\r\n' more words in a comment\r\nend sub\r\n",
-    );
+fn ole2_document_with_module_source(source: &[u8]) -> Vec<u8> {
     let module = Module {
         name: "Module1".to_owned(),
-        source: source.clone(),
+        source: source.to_vec(),
     };
-    let document = ole2_document(&[
+    ole2_document(&[
         Node::stream(
             "Filler",
             &text_of(OLE2_FILLER_BYTES, b"", b"filler stream words\n"),
@@ -227,10 +239,25 @@ fn an_ole2_document_held_from_a_large_archive_still_scans_project_text_larger_th
             vec![
                 Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
                 Node::stream("dir", &compressed(&dir_stream("VBAProject", &[module]))),
-                Node::stream("Module1", &compressed(&source)),
+                Node::stream("Module1", &compressed(source)),
             ],
         ),
-    ]);
+    ])
+}
+
+fn ole2_document_with_project_text_larger_than_the_room_left() -> Vec<u8> {
+    ole2_document_with_module_source(&text_of(
+        LARGER_THAN_THE_ROOM_LEFT_IN_THE_OLE2_DOCUMENT,
+        MODULE_BODY,
+        b"sub filler()\r\n' more words in a comment\r\nend sub\r\n",
+    ))
+}
+
+#[test]
+fn an_ole2_document_held_from_a_large_archive_still_scans_project_text_larger_than_the_room_it_leaves()
+ {
+    let (directory, compiled) = databases("held-ole2-past-the-room");
+    let document = ole2_document_with_project_text_larger_than_the_room_left();
 
     let found = objects(
         &directory,
@@ -247,4 +274,110 @@ fn an_ole2_document_held_from_a_large_archive_still_scans_project_text_larger_th
         project_texts_matched, 2,
         "a view's detection is reported on its document, once for each folder above the project"
     );
+}
+
+fn sha256_of_objects_detected_as(found: &[Value], kind: &str, names: &[&str]) -> Vec<String> {
+    let inside = below(found, the_object_holding(found, kind));
+    let mut hashes: Vec<String> = names
+        .iter()
+        .flat_map(|name| detected_as(&inside, name))
+        .map(|object| object["sha256"].as_str().unwrap().to_owned())
+        .collect();
+    hashes.sort();
+    hashes
+}
+
+#[test]
+fn a_pdfs_scripts_and_objects_regenerated_inside_a_large_archive_are_the_bytes_held_when_it_stands_alone()
+ {
+    let (directory, compiled) = databases("pdf-held-and-regenerated");
+    let (document, _) = pdf_with_parts_larger_than_the_room_left();
+    let names = [
+        "Test.HeldObject",
+        "Test.HeldStreamScript",
+        "Test.HeldDocumentScript",
+    ];
+
+    let alone = objects_named(&directory, &compiled.image, "document.pdf", &document);
+    let archived = objects(
+        &directory,
+        &compiled.image,
+        &gzip_of_a_tar_decoding_past_the_held_room("document.pdf", &document),
+    );
+
+    let held = sha256_of_objects_detected_as(&alone, "CL_TYPE_PDF", &names);
+    assert_eq!(held.len(), 5, "{held:?}");
+    assert_eq!(
+        sha256_of_objects_detected_as(&archived, "CL_TYPE_PDF", &names),
+        held
+    );
+}
+
+const COMPRESSION_CHUNK_BYTES: usize = 4096;
+const WHOLE_CHUNK_LINE: &[u8] = b"sub filler()\r\nheldmodulebodytext and more words\r\nend sub\r\n";
+
+const PROJECT_TEXT_HEADER: &[u8] = b"REM VBA project extracted from Microsoft Office document\n\n\
+REM PROJECTSYSKIND: Windows 32 bit\n\
+REM PROJECTLCID: 0x00000409\n\
+REM PROJECTLCIDINVOKE: 0x00000409\n\
+REM PROJECTCODEPAGE: 0x04e4\n\
+REM PROJECTNAME: VBAProject\n\
+REM PROJECTDOCSTRING: \n\
+REM PROJECTDOCSTRINGUNICODE: \n\
+REM PROJECTHELPFILEPATH: \n\
+REM PROJECTHELPFILEPATH2: \n\
+REM PROJECTHELPCONTEXT: 0x0000\n\
+REM PROJECTLIBFLAGS: 0x0000\n\
+REM PROJECTVERSION: 1545223467.18\n\
+REM PROJECTMODULES: 1\n\
+REM PROJECTCOOKIE: 0xffff\n\
+\n\nREM MODULENAME: Module1\
+\nREM MODULENAMEUNICODE: Module1\
+\nREM MODULESTREAMNAME: Module1\
+\nREM MODULESTREAMNAMEUNICODE: Module1\
+\nREM MODULEDOCSTRING: \
+\nREM MODULEDOCSTRINGUNICODE: \
+\nREM MODULEOFFSET: 0x00000000\
+\nREM MODULEHELPCONTEXT: 0x00000000\
+\nREM MODULECOOKIE: 0xffff\
+\nREM MODULETYPE: Procedural\
+\nREM ##################################################\n";
+
+#[test]
+fn an_ole2_project_text_regenerated_inside_a_large_archive_is_the_text_held_when_it_stands_alone() {
+    let block: Vec<u8> = WHOLE_CHUNK_LINE
+        .iter()
+        .cycle()
+        .take(COMPRESSION_CHUNK_BYTES)
+        .copied()
+        .collect();
+    let source = [
+        block.repeat(LARGER_THAN_THE_ROOM_LEFT_IN_THE_OLE2_DOCUMENT / COMPRESSION_CHUNK_BYTES),
+        b"end sub\r\n".to_vec(),
+    ]
+    .concat();
+    let document = ole2_document_with_module_source(&source);
+    let project_text = [PROJECT_TEXT_HEADER, &source].concat();
+    let hashes = format!(
+        "{}:{}:Test.ProjectText\n",
+        sha256(&project_text),
+        project_text.len()
+    );
+    let (directory, compiled) = databases_with("ole2-held-and-regenerated", &hashes);
+    let matched_as_the_text = |found: &[Value]| {
+        detections(the_object_holding(found, "CL_TYPE_MSOLE2"))
+            .iter()
+            .filter(|name| name.as_str() == "Test.ProjectText.UNOFFICIAL")
+            .count()
+    };
+
+    let alone = objects_named(&directory, &compiled.image, "document.doc", &document);
+    let archived = objects(
+        &directory,
+        &compiled.image,
+        &gzip_of_a_tar_decoding_past_the_held_room("document.doc", &document),
+    );
+
+    assert_eq!(matched_as_the_text(&alone), 2, "held");
+    assert_eq!(matched_as_the_text(&archived), 2, "regenerated");
 }

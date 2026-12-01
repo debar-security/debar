@@ -103,6 +103,14 @@ impl ModuleContext {
     }
 
     #[must_use]
+    pub fn room_to_decode(&self) -> Option<u64> {
+        match (self.room.largest_file, self.room.scan_bytes_left) {
+            (Some(largest), Some(left)) => Some(largest.min(left)),
+            (largest, left) => largest.or(left),
+        }
+    }
+
+    #[must_use]
     pub const fn room_to_produce(&self) -> u64 {
         self.room_to_produce
     }

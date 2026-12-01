@@ -1,7 +1,5 @@
 use std::rc::Rc;
 
-use debar_platform::input::{InputError, ObjectBytes};
-
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::objects::{Home, ObjectTable, object_id};
@@ -50,24 +48,6 @@ pub fn object_stream_layout<T: Searchable + ?Sized>(
 
 fn widened(value: i32) -> u64 {
     u64::from_le_bytes(i64::from(value).to_le_bytes())
-}
-
-pub struct SharedObjectStream(Rc<Vec<u8>>);
-
-impl SharedObjectStream {
-    pub fn new(content: Rc<Vec<u8>>) -> Self {
-        Self(content)
-    }
-}
-
-impl ObjectBytes for SharedObjectStream {
-    fn length(&self) -> u64 {
-        ObjectBytes::length(self.0.as_slice())
-    }
-
-    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        self.0.as_slice().read_at(offset, into)
-    }
 }
 
 #[derive(Debug, Default)]

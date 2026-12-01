@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::InputError;
 
 use crate::context::ModuleContext;
 use crate::module::PartBytes;
@@ -9,7 +9,7 @@ use crate::pdf::document::DocumentBytes;
 use crate::pdf::filter_chain::{Content, StreamWindow, measure};
 use crate::pdf::javascript::{ScriptPiece, ScriptWalk, gathered_scripts};
 use crate::pdf::names::DocumentSigns;
-use crate::pdf::object_streams::{ObjectStreams, SharedObjectStream, object_stream_layout};
+use crate::pdf::object_streams::{ObjectStreams, object_stream_layout};
 use crate::pdf::objects::{Home, Mark, ObjectTable, PdfObject, StreamBounds};
 use crate::pdf::page_text::{PageTextOf, page_text_of};
 use crate::pdf::searchable::Searchable;
@@ -94,7 +94,7 @@ impl<'o> Extraction<'_, 'o> {
         let measured = measure(
             &window,
             filters,
-            decoding_limit(context),
+            context.room_to_decode(),
             context.room_to_produce(),
         )?;
         if let Some(needed) = measured.verdict.needed_beyond_the_limit {
@@ -292,17 +292,10 @@ impl<'o> Extraction<'_, 'o> {
                     .saturating_add(object.size)
                     .min(Searchable::length(text.as_slice()));
                 let length = end.saturating_sub(object.start);
-                if length <= context.room_to_produce() {
-                    let mut bytes = Vec::new();
-                    text.as_slice().copy(object.start, length, &mut bytes);
-                    return held_part(bytes, object, context);
-                }
-                let Some(window) = Object::regenerable(Box::new(SharedObjectStream::new(text)))
-                    .window(object.start, length)
-                else {
+                if length == 0 {
                     return Extracted::Nothing;
-                };
-                regenerated_window(window, object)
+                }
+                held_elsewhere(text, object.start, length, object)
             }
         }
     }
@@ -318,13 +311,6 @@ fn dumped(object: &PdfObject) -> bool {
         return false;
     }
     !marks.has(Mark::Image) || marks.has(Mark::Dct)
-}
-
-fn decoding_limit(context: &ModuleContext) -> Option<u64> {
-    match (context.scan_bytes_left(), context.largest_file()) {
-        (Some(left), Some(largest)) => Some(left.min(largest)),
-        (left, largest) => left.or(largest),
-    }
 }
 
 fn held_decoding(
@@ -384,14 +370,18 @@ fn regenerated_page_text<'o>(
     PageText::Regenerated(Box::new(move || Box::new(PageTextOf::new(decoding()))))
 }
 
-fn regenerated_window<'o>(window: Object<'o>, object: &PdfObject) -> Extracted<'o> {
+fn held_elsewhere<'o>(
+    text: Rc<Vec<u8>>,
+    offset: u64,
+    length: u64,
+    object: &PdfObject,
+) -> Extracted<'o> {
     let page_text = if object.marks.has(Mark::Contents) {
-        let reread = window.clone();
-        let length = reread.length();
+        let reread = Object::shared(Rc::clone(&text));
         PageText::Regenerated(Box::new(move || {
             Box::new(PageTextOf::new(Box::new(WindowSource::new(
                 reread.clone(),
-                0,
+                offset,
                 length,
                 Reading::Again,
             ))))
@@ -400,7 +390,11 @@ fn regenerated_window<'o>(window: Object<'o>, object: &PdfObject) -> Extracted<'
         PageText::NotWanted
     };
     Extracted::Part {
-        bytes: PartBytes::Regenerable(Box::new(window)),
+        bytes: PartBytes::HeldElsewhere {
+            bytes: text,
+            offset,
+            length,
+        },
         page_text,
     }
 }

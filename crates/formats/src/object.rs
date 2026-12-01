@@ -27,6 +27,11 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
+    pub fn shared(bytes: Rc<Vec<u8>>) -> Self {
+        Self::whole(Rc::new(Shared(bytes)), Source::Positional)
+    }
+
+    #[must_use]
     pub fn regenerable(producer: Box<dyn ObjectBytes + 'o>) -> Self {
         Self::whole(Rc::from(producer), Source::Regenerated)
     }
@@ -102,6 +107,18 @@ impl Object<'_> {
 struct Held(Vec<u8>);
 
 impl ObjectBytes for Held {
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
+}
+
+struct Shared(Rc<Vec<u8>>);
+
+impl ObjectBytes for Shared {
     fn length(&self) -> u64 {
         self.0.as_slice().length()
     }

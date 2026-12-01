@@ -1,5 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::pulled::Reading;
+
 const RING_BYTES: usize = 4096;
 const RING_MASK: u64 = 4095;
 const SKIPPED_BEFORE_THE_FIRST_FLAG: u64 = 3;
@@ -24,7 +26,7 @@ pub fn decompressed(container: &[u8], from: usize, most_produced: usize) -> Opti
                 output.extend_from_slice(tail);
                 break;
             }
-            Decompressed::Damaged => return None,
+            Decompressed::Damaged | Decompressed::PastTheMost => return None,
         }
         if output.len() > most_produced {
             return None;
@@ -50,14 +52,16 @@ impl ContainerBytes for HeldContainer<'_> {
 
 pub struct StreamedContainer<S> {
     stream: S,
+    reading: Reading,
     read: Vec<u8>,
     read_from: u64,
 }
 
 impl<S: ObjectBytes> StreamedContainer<S> {
-    pub fn new(stream: S) -> Self {
+    pub fn new(stream: S, reading: Reading) -> Self {
         Self {
             stream,
+            reading,
             read: Vec::new(),
             read_from: 0,
         }
@@ -81,7 +85,10 @@ impl<S: ObjectBytes> ContainerBytes for StreamedContainer<S> {
             .unwrap_or(usize::MAX)
             .min(CONTAINER_BYTES_READ_AT_ONCE);
         self.read.resize(wanted, 0);
-        self.stream.read_at(at, &mut self.read)?;
+        match self.reading {
+            Reading::First => self.stream.read_at(at, &mut self.read)?,
+            Reading::Again => self.stream.read_again_at(at, &mut self.read)?,
+        }
         self.read_from = at;
         Ok(self.read.first().copied())
     }
@@ -99,6 +106,7 @@ pub enum Decompressed<'d> {
     Chunk(&'d [u8]),
     End(&'d [u8]),
     Damaged,
+    PastTheMost,
 }
 
 impl Decompression {
@@ -129,9 +137,6 @@ impl Decompression {
                     };
                     self.at = self.at.saturating_add(COPY_TOKEN_BYTES);
                     self.copy(u16::from_le_bytes([low, high]), in_ring);
-                    if self.produced > self.most_produced {
-                        return Ok(Decompressed::Damaged);
-                    }
                 } else {
                     if self.produced != 0 && in_ring == 0 && self.after_a_token {
                         if container
@@ -152,11 +157,18 @@ impl Decompression {
                         self.produced = self.produced.saturating_add(1);
                     }
                 }
+                if self.produced > self.most_produced {
+                    return Ok(Decompressed::PastTheMost);
+                }
                 self.after_a_token = true;
             }
         }
         let tail = ring_slot(self.produced);
         Ok(Decompressed::End(self.ring.get(..tail).unwrap_or_default()))
+    }
+
+    pub const fn produced(&self) -> u64 {
+        self.produced
     }
 
     fn copy(&mut self, token: u16, in_ring: u64) {
@@ -185,4 +197,24 @@ impl Decompression {
 
 fn ring_slot(position: u64) -> usize {
     usize::try_from(position & RING_MASK).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const ONE_SPACE_THEN_A_COPY_OF_4095: [u8; 7] = [0x01, 0x00, 0xb0, 0x02, b' ', 0xfc, 0x0f];
+
+    #[test]
+    fn decompression_stops_at_the_first_token_past_the_most_produced() {
+        let mut container = HeldContainer(&ONE_SPACE_THEN_A_COPY_OF_4095);
+        let mut decompression = Decompression::from(0, 100).unwrap();
+
+        let decompressed = decompression.next(&mut container).unwrap();
+
+        assert!(matches!(decompressed, Decompressed::PastTheMost));
+        assert_eq!(decompression.produced(), 4096);
+    }
 }

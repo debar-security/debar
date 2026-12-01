@@ -140,6 +140,7 @@ impl ConversionCheck {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct Converter {
     codepage: Codepage,
     position: u64,
@@ -232,5 +233,92 @@ fn windows_1252(byte: u8) -> Option<char> {
             .copied()
             .flatten(),
         _ => Some(char::from(byte)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn converted_in_pieces_of(bytes: &[u8], codepage: Codepage, piece: usize) -> Option<Vec<u8>> {
+        let mut check = ConversionCheck::new(codepage);
+        for chunk in bytes.chunks(piece) {
+            check.take(chunk);
+        }
+        let mut converter = check.finish()?;
+        let mut utf8 = Vec::new();
+        for chunk in bytes.chunks(piece) {
+            converter.convert(chunk, &mut utf8);
+        }
+        Some(utf8)
+    }
+
+    fn converts_alike_in_every_piece_size(
+        bytes: &[u8],
+        codepage: Codepage,
+        expected: Option<&[u8]>,
+    ) {
+        assert_eq!(to_utf8(bytes, codepage).as_deref(), expected, "whole");
+        for piece in 1..=bytes.len() {
+            assert_eq!(
+                converted_in_pieces_of(bytes, codepage, piece).as_deref(),
+                expected,
+                "in pieces of {piece}"
+            );
+        }
+    }
+
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn windows_1252_converts_alike_whole_and_in_pieces() {
+        converts_alike_in_every_piece_size(b"a\x80b\x9f", WINDOWS_1252, Some("a€bŸ".as_bytes()));
+        converts_alike_in_every_piece_size(b"ab\x81cd", WINDOWS_1252, None);
+    }
+
+    #[test]
+    fn latin_1_and_us_ascii_convert_alike_whole_and_in_pieces() {
+        converts_alike_in_every_piece_size(b"caf\xe9", LATIN_1, Some("café".as_bytes()));
+        converts_alike_in_every_piece_size(b"plain\x7f", US_ASCII, Some(b"plain\x7f"));
+    }
+
+    #[test]
+    fn utf_16_surrogate_pairs_split_across_pieces_convert_alike() {
+        let text = "a\u{1f600}b\u{10348}";
+        converts_alike_in_every_piece_size(
+            &utf16(text),
+            UTF_16_LITTLE_ENDIAN,
+            Some(text.as_bytes()),
+        );
+    }
+
+    #[test]
+    fn utf_16_unpaired_surrogates_and_odd_lengths_fail_alike_in_pieces() {
+        let mut unpaired_high = utf16("ab");
+        unpaired_high.extend_from_slice(&0xd83du16.to_le_bytes());
+        converts_alike_in_every_piece_size(&unpaired_high, UTF_16_LITTLE_ENDIAN, None);
+        let mut high_then_letter = 0xd83du16.to_le_bytes().to_vec();
+        high_then_letter.extend_from_slice(&utf16("a"));
+        converts_alike_in_every_piece_size(&high_then_letter, UTF_16_LITTLE_ENDIAN, None);
+        let mut lone_low = utf16("a");
+        lone_low.extend_from_slice(&0xde00u16.to_le_bytes());
+        converts_alike_in_every_piece_size(&lone_low, UTF_16_LITTLE_ENDIAN, None);
+        converts_alike_in_every_piece_size(b"a\0b", UTF_16_LITTLE_ENDIAN, None);
+    }
+
+    #[test]
+    fn utf_8_zeroes_only_an_unfinished_last_character_whole_and_in_pieces() {
+        converts_alike_in_every_piece_size(
+            "ok\u{e9}".as_bytes(),
+            UTF_8,
+            Some("ok\u{e9}".as_bytes()),
+        );
+        converts_alike_in_every_piece_size(b"ok\xe2\x82", UTF_8, Some(b"ok\0\0"));
+        converts_alike_in_every_piece_size(b"\xe2\x82\xac\xe2", UTF_8, Some(b"\xe2\x82\xac\0"));
+        converts_alike_in_every_piece_size(b"\x82\x82", UTF_8, Some(b"\0\0"));
     }
 }

@@ -418,6 +418,21 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 }
                 Ok((Object::held(produced), length))
             }
+            PartBytes::HeldElsewhere {
+                bytes,
+                offset,
+                length,
+            } => {
+                let held = Object::shared(bytes);
+                let window =
+                    held.window(offset, length)
+                        .ok_or(ScanFailure::PartOutsideItsObject {
+                            offset,
+                            length,
+                            object_length: held.length(),
+                        })?;
+                Ok((window, 0))
+            }
             PartBytes::Regenerable(producer) => Ok((Object::regenerable(producer), 0)),
         }
     }

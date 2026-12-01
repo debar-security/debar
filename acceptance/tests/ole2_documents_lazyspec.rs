@@ -481,3 +481,79 @@ fn an_ole2_documents_vba_project_is_matched_as_its_project_text() {
     );
     assert_eq!(streams.len(), 6, "{REQUIREMENT}");
 }
+
+const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
+const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
+const EXPANDING_SPACES: usize = 8 << 20;
+
+fn source_of_spaces_decompressing_to_megabytes() -> Vec<u8> {
+    let mut source = b"Sub AutoOpen()\r\n    MsgBox  \"Hello World\"\r\n\r\n".to_vec();
+    source.extend(std::iter::repeat_n(b' ', EXPANDING_SPACES));
+    source.extend_from_slice(b"\r\nEnd Sub\r\n");
+    source
+}
+
+fn project_naming_one_module_stream(source: &[u8], records: usize) -> Vec<u8> {
+    let module = Module {
+        name: "Module1".to_owned(),
+        source: source.to_vec(),
+    };
+    let modules = vec![module; records];
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream("dir", &compressed(&dir_stream("VBAProject", &modules))),
+            Node::stream("Module1", &compressed(source)),
+        ],
+    )])
+}
+
+#[test]
+fn a_vba_project_whose_module_sources_decompress_past_the_size_limits_is_not_matched() {
+    const REQUIREMENT: &str =
+        "A VBA Project Whose Module Sources Decompress Past The Size Limits Is Not Matched";
+    let patterns = "Test.Normalised:0:*:6d7367626f78202248656c6c6f20576f726c6422\n";
+    let (directory, compiled) =
+        databases_with("ole2-vba-decompressed-past", &[("text.ndb", patterns)]);
+    let source = source_of_spaces_decompressing_to_megabytes();
+    let matched = |document: &[u8], options: &[&str]| {
+        let found = objects(&directory, &compiled.image, document, options);
+        detections(&found[0])
+    };
+
+    let once = project_naming_one_module_stream(&source, 1);
+    assert!(
+        once.len() < EXPANDING_SPACES / 100,
+        "{REQUIREMENT}: a tiny stream that decompresses to megabytes"
+    );
+    let within = matched(&once, &["--alert-exceeds-max"]);
+    assert!(
+        within.contains(&"Test.Normalised.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT}: within the limits: {within:?}"
+    );
+    assert_eq!(
+        matched(
+            &once,
+            &["--max-file-size", "4194304", "--alert-exceeds-max"]
+        ),
+        [MAX_FILE_SIZE],
+        "{REQUIREMENT}: one module record past the file-size limit"
+    );
+    assert_eq!(
+        matched(
+            &once,
+            &["--max-scan-size", "4194304", "--alert-exceeds-max"]
+        ),
+        [MAX_SCAN_SIZE],
+        "{REQUIREMENT}: one module record past what remains of the scan-size limit"
+    );
+    assert_eq!(
+        matched(
+            &project_naming_one_module_stream(&source, 64),
+            &["--alert-exceeds-max"]
+        ),
+        [MAX_FILE_SIZE],
+        "{REQUIREMENT}: 64 records naming one stream pass the default file-size limit"
+    );
+}

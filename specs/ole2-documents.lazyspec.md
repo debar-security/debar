@@ -48,3 +48,8 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - A module's source is its compressed container decompressed, converted from the project's codepage to UTF-8, with letters outside strings lower-cased, runs of spaces and tabs made one space and lines continued with ` _` joined.
 - The text is matched as a script; its detections are reported on the document, and it is not an object of its own.
 - A project inside `k` nested storages is matched `k + 1` times.
+
+## A VBA Project Whose Module Sources Decompress Past The Size Limits Is Not Matched
+
+- The bytes counted are each module source as decompressed, once for every module record naming it.
+- When they pass the file-size limit or what remains of the scan-size limit, the project text is not matched, and that limit is the one reported.
