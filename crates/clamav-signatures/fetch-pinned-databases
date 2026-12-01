@@ -17,7 +17,7 @@ fi
 
 mkdir -p "$destination"
 while read -r _ file; do
-    curl --fail --location --silent --show-error --retry 3 \
+    curl --fail --location --silent --show-error --retry 5 --retry-all-errors \
         --output "$destination/$file" "$release/$file"
 done < "$part/pinned-databases.sha256"
 (cd "$destination" && check_sums "$part/pinned-databases.sha256")
