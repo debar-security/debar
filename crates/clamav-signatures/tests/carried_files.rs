@@ -361,6 +361,69 @@ fn url_rules_load_by_kind_into_the_monitored_and_allowed_lists() {
     assert!(rules[7].never_matches);
 }
 
+const CLASSES_IN_A_TAIL: usize = 60;
+
+fn allowed_expression_rule_never_matches(pattern: &str) -> bool {
+    let line = format!("X:{pattern}\n");
+    let compiled = compile_files(&[("local.wdb", line.as_bytes())]).unwrap();
+    assert_eq!(outcomes(&compiled, "local.wdb"), [LineOutcome::Compiled]);
+    let image = Image::open(&compiled.image).unwrap();
+    let rules: Vec<_> = image
+        .url_rules()
+        .unwrap()
+        .unwrap()
+        .rules()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rules.len(), 1);
+    rules[0].never_matches
+}
+
+#[test]
+fn a_url_pattern_ending_in_many_small_classes_is_judged_without_listing_every_tail() {
+    let classes = "[ab]".repeat(CLASSES_IN_A_TAIL);
+    assert!(!allowed_expression_rule_never_matches(&format!(
+        "x{classes}"
+    )));
+}
+
+#[test]
+fn a_url_pattern_whose_every_tail_holds_a_brace_never_matches_however_many_classes_end_it() {
+    let classes = "[{}]".repeat(CLASSES_IN_A_TAIL);
+    assert!(allowed_expression_rule_never_matches(&format!(
+        "x{classes}"
+    )));
+}
+
+#[test]
+fn a_url_pattern_with_one_tail_free_of_braces_can_match_however_many_classes_end_it() {
+    let classes = "[{a]".repeat(CLASSES_IN_A_TAIL);
+    assert!(!allowed_expression_rule_never_matches(&format!(
+        "x{classes}"
+    )));
+}
+
+#[test]
+fn a_url_pattern_ending_in_a_group_of_many_small_classes_is_judged_without_listing_every_tail() {
+    let classes = "[ab]".repeat(CLASSES_IN_A_TAIL);
+    assert!(!allowed_expression_rule_never_matches(&format!(
+        "x({classes}|c)"
+    )));
+}
+
+#[test]
+fn a_url_pattern_with_one_short_branch_after_many_classes_is_refused_as_too_short() {
+    let classes = "[ab]".repeat(CLASSES_IN_A_TAIL);
+    let line = format!("R:({classes}|.)\n");
+    assert!(matches!(
+        compile_files(&[("local.pdb", line.as_bytes())]),
+        Err(DatabaseError::MalformedUrlLine {
+            reason: MalformedUrlLine::PatternTooShort,
+            ..
+        })
+    ));
+}
+
 #[test]
 fn an_allowed_digest_loaded_first_shadows_the_same_digest_listed_later() {
     let compiled = compile_files(&[("local.gdb", b"S:W:abcd\nS:F:abcd\n")]).unwrap();
