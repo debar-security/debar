@@ -96,14 +96,29 @@ fn sight_fields(sight: &Sight) -> (&'static str, Value) {
         Sight::Matched {
             matched_as,
             length,
-            read,
-        } => (
-            "matched",
+            reads,
+        } => {
+            let reads: Vec<Value> = reads
+                .iter()
+                .map(|read| {
+                    json!({
+                        "offset": read.offset,
+                        "length": read.length,
+                        "sha256": lowercase_hex(&read.sha256),
+                    })
+                })
+                .collect();
+            (
+                "matched",
+                json!({ "matched_as": format!("{matched_as:?}"), "length": length, "reads": reads }),
+            )
+        }
+        Sight::Hashed(digests) => (
+            "hashed",
             json!({
-                "matched_as": format!("{matched_as:?}"),
-                "length": length,
-                "read_through": read.through,
-                "sha256": lowercase_hex(&read.sha256),
+                "md5": digests.md5.as_ref().map(|digest| lowercase_hex(digest)),
+                "sha1": digests.sha1.as_ref().map(|digest| lowercase_hex(digest)),
+                "sha256": digests.sha256.as_ref().map(|digest| lowercase_hex(digest)),
             }),
         ),
         Sight::Entry(entry) => (

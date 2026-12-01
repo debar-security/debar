@@ -169,7 +169,10 @@ impl ObjectBytes for Regenerated<'_> {
         let from = usize::try_from(offset.saturating_sub(window.start)).unwrap_or(usize::MAX);
         let to = from.saturating_add(into.len());
         let Some(held) = window.bytes.get(from..to) else {
-            return Err(beyond);
+            return Err(InputError::ProducedShort {
+                produced: window.end(),
+                length: self.length,
+            });
         };
         into.copy_from_slice(held);
         Ok(())

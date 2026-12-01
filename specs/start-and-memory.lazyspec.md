@@ -27,7 +27,9 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 ## What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held
 
 - Produced bytes are content Debar decompresses, decodes or normalises. A scan holds at most a set number of them at once (16 MiB by default) and produces the rest again each time it is read.
-- A file scanned holding no produced bytes and holding them without bound is seen alike by every signature, in the same order: the same objects and views handed to matching (the bytes matching reads, their depth, enclosing kinds and the kind they are matched as), the same container entries, the same facts, the same signature matches and the same limits reached.
+- A file scanned holding no produced bytes and holding them without bound is seen alike by every signature, in the same order: the same objects and views handed to matching (every read matching makes of them, their depth, enclosing kinds and the kind they are matched as), the same digests tested against hash signatures, the same container entries, the same facts, the same signature matches and the same limits reached.
 - Both scans report the same verdict, detections and limits, and finish alike: complete, or stopped by the same failure.
 - Both scans keep their time limit and limit on reading, so a scan that stops only because fewer produced bytes are held is seen differently.
-- Known exceptions, each a defect: VBA project text, PDF scripts and object-stream objects, and objects in PDF object streams past 8 MiB with the document facts they give are seen only when they can be held (#92); a PDF stream produced again past its first 64 KiB reads as empty, and the scan stops (#97).
+- Known exceptions, each a defect (#92): VBA project text is seen only when it can be held; in a PDF that holds a script, its parts that cannot be held are not seen, nor anything inside them; in a PDF whose object streams pass 8 MiB, the document facts those streams give are lost with them.
+- Known exception, a defect (#97): a PDF stream produced again ends after its first 64 KiB, and the scan stops, losing what follows within the PDFs that hold it.
+- Producing gzip, bzip2, ZIP and OLE2 content again reads its source again and can spend a scan's limit on reading only when fewer produced bytes are held; no test shows this yet (#100, #92).

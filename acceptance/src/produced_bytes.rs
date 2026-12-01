@@ -24,9 +24,9 @@ const TRAILER: &[u8] = b"trailer\n<</Root 1 0 R>>\n%%EOF\n";
 const MODULE_SOURCE: &[u8] = b"Attribute VB_Name = \"Module1\"\r\nSub AutoOpen()\r\n    MsgBox \"Hello World\"\r\nEnd Sub\r\n";
 const PRODUCERS_ONLY: &str = "https://github.com/debar-security/debar/issues/92";
 const PDF_STREAM_PRODUCED_AGAIN_EMPTY: &str = "https://github.com/debar-security/debar/issues/97";
-const EMPTY_READ_START: &str = "a read of ";
-const EMPTY_READ_FROM_THE_START: &str = " bytes at 0 reaches beyond the ";
-const EMPTY_READ_END: &str = " bytes of the object";
+const PRODUCED_SHORT_START: &str = "content produced again ended after ";
+const PRODUCED_SHORT_MIDDLE: &str = " of its ";
+const PRODUCED_SHORT_END: &str = " bytes";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnownDifference {
@@ -50,7 +50,7 @@ impl KnownDifference {
                 "audit A2 and A5: objects in PDF object streams past 8 MiB, and the document facts they give, are never seen unless the streams are held"
             }
             Self::PdfStreamProducedAgainEmpty => {
-                "a PDF stream produced again past its first 64 KiB reads as empty and the scan stops"
+                "a PDF stream produced again ends after its first 64 KiB, and the scan stops"
             }
         }
     }
@@ -67,21 +67,20 @@ impl KnownDifference {
 
     pub fn shows_in(self, unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
         match self {
-            Self::VbaProjectTextNotHeld => only_dropped(unbounded, none_held, is_vba_project_text),
-            Self::PdfPartsNotHeld => only_dropped(unbounded, none_held, is_part_of_a_pdf),
+            Self::VbaProjectTextNotHeld => {
+                only_dropped(unbounded, none_held, Lost::VbaProjectText).map(|_| ())
+            }
+            Self::PdfPartsNotHeld => only_dropped(unbounded, none_held, Lost::PdfParts).map(|_| ()),
             Self::PdfObjectStreamsPastEightMebibytes => {
-                only_dropped(unbounded, none_held, is_from_a_pdf_object_stream)?;
-                let lost_a_document_fact = unbounded
-                    .iter()
-                    .any(|line| is_a_fact_of_a_pdf(line) && !none_held.contains(line));
-                if lost_a_document_fact {
+                let lost = only_dropped(unbounded, none_held, Lost::PdfParts)?;
+                if lost.iter().any(|line| is_a_fact_of_a_pdf(line)) {
                     Ok(())
                 } else {
                     Err("no document fact is lost".to_owned())
                 }
             }
             Self::PdfStreamProducedAgainEmpty => {
-                stopped_on_an_empty_pdf_stream(unbounded, none_held)
+                stopped_on_a_pdf_stream_produced_short(unbounded, none_held)
             }
         }
     }
@@ -191,11 +190,17 @@ fn scanned(lines: &[Value]) -> Result<Scanned<'_>, String> {
     })
 }
 
-fn only_dropped(
-    unbounded: &[Value],
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lost {
+    VbaProjectText,
+    PdfParts,
+}
+
+fn only_dropped<'v>(
+    unbounded: &'v [Value],
     none_held: &[Value],
-    explained: fn(&Value) -> bool,
-) -> Result<(), String> {
+    known: Lost,
+) -> Result<Vec<&'v Value>, String> {
     let (held, none) = (scanned(unbounded)?, scanned(none_held)?);
     if held.ending != none.ending {
         return Err(format!(
@@ -203,58 +208,45 @@ fn only_dropped(
             held.ending, none.ending
         ));
     }
-    let dropped = dropped_while_alike(held.seen, none.seen, explained)?;
-    let Some(left) = held.seen.get(dropped.found_through..) else {
-        return Err("the walk ran past the end".to_owned());
-    };
-    if dropped.found < none.seen.len() {
-        return Err(format!(
-            "seen only with none held: {}",
-            none.seen.get(dropped.found).unwrap_or(&Value::Null)
-        ));
-    }
-    if let Some(other) = left.iter().find(|line| !explained(line)) {
-        return Err(format!("missing for another cause: {other}"));
-    }
-    let lost: Vec<&Value> = dropped.lines.into_iter().chain(left).collect();
-    if lost.is_empty() {
-        return Err("nothing differs".to_owned());
-    }
-    report_differs_only_by(held.report, none.report, &lost)
-}
-
-struct Dropped<'v> {
-    lines: Vec<&'v Value>,
-    found: usize,
-    found_through: usize,
-}
-
-fn dropped_while_alike<'v>(
-    held: &'v [Value],
-    none_held: &[Value],
-    explained: fn(&Value) -> bool,
-) -> Result<Dropped<'v>, String> {
-    let mut dropped = Dropped {
-        lines: Vec::new(),
-        found: 0,
-        found_through: 0,
-    };
-    for (index, line) in held.iter().enumerate() {
-        if dropped.found == none_held.len() {
-            break;
-        }
-        if none_held.get(dropped.found) == Some(line) {
-            dropped.found = dropped.found.saturating_add(1);
-        } else if explained(line) {
-            dropped.lines.push(line);
+    let mut lost: Vec<&Value> = Vec::new();
+    let mut found = 0usize;
+    for (index, line) in held.seen.iter().enumerate() {
+        if none.seen.get(found) == Some(line) {
+            found = found.saturating_add(1);
+        } else if could_not_be_held(known, held.seen, &lost, line) {
+            lost.push(line);
         } else {
             return Err(format!(
                 "line {index} held without bound is missing for another cause: {line}"
             ));
         }
-        dropped.found_through = index.saturating_add(1);
     }
-    Ok(dropped)
+    if let Some(left) = none.seen.get(found) {
+        return Err(format!("seen only with none held: {left}"));
+    }
+    if lost.is_empty() {
+        return Err("nothing differs".to_owned());
+    }
+    report_differs_only_by(held.report, none.report, &lost)?;
+    Ok(lost)
+}
+
+fn could_not_be_held(known: Lost, held: &[Value], lost: &[&Value], line: &Value) -> bool {
+    match known {
+        Lost::VbaProjectText => line["kind"] == "Script" && line["within"] == "Ole2",
+        Lost::PdfParts => {
+            let in_a_lost_part = lost
+                .iter()
+                .any(|part| is_a_part_of_a_pdf(part) && is_inside_the_object(part, line));
+            let a_triggered_part =
+                is_a_part_of_a_pdf(line) && a_script_was_seen_in_the_pdf_holding(held, line);
+            let a_fact_of_a_pdf_that_lost_a_part = is_a_fact_of_a_pdf(line)
+                && lost
+                    .iter()
+                    .any(|part| is_a_part_of_a_pdf(part) && is_the_pdf_holding(part, line));
+            in_a_lost_part || a_triggered_part || a_fact_of_a_pdf_that_lost_a_part
+        }
+    }
 }
 
 fn report_differs_only_by(held: &Value, none_held: &Value, lost: &[&Value]) -> Result<(), String> {
@@ -288,18 +280,27 @@ fn report_differs_only_by(held: &Value, none_held: &Value, lost: &[&Value]) -> R
             ));
         }
     }
-    let reports_alike_but_verdict = names(held, "reported") == names(none_held, "reported")
-        && names(held, "limits") == names(none_held, "limits");
-    if reports_alike_but_verdict && held["verdict"] != none_held["verdict"] {
-        return Err(format!("the verdict differs alone: {held} {none_held}"));
+    let every_name_lost =
+        names(none_held, "reported").is_empty() && !names(held, "reported").is_empty();
+    let the_verdict_left = held["verdict"] == none_held["verdict"]
+        || (every_name_lost
+            && none_held["verdict"] == "NothingFound"
+            && (held["verdict"] == "StrongIndicator" || held["verdict"] == "PotentiallyUnwanted"));
+    if !the_verdict_left {
+        return Err(format!(
+            "the verdict differs from what the lost names leave: {held} {none_held}"
+        ));
     }
     Ok(())
 }
 
-fn stopped_on_an_empty_pdf_stream(unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
+fn stopped_on_a_pdf_stream_produced_short(
+    unbounded: &[Value],
+    none_held: &[Value],
+) -> Result<(), String> {
     let (held, none) = (scanned(unbounded)?, scanned(none_held)?);
     let failure = none.ending["failure"].as_str().unwrap_or_default();
-    let Some(stream_length) = empty_read_length(failure) else {
+    let Some(stream_length) = produced_short_length(failure) else {
         return Err(format!(
             "the scan with none held ended otherwise: {}",
             none.ending
@@ -317,7 +318,7 @@ fn stopped_on_an_empty_pdf_stream(unbounded: &[Value], none_held: &[Value]) -> R
     };
     if stream["sight"] != "matched"
         || stream["length"] != stream_length
-        || !is_part_of_a_pdf(stream)
+        || !is_a_part_of_a_pdf(stream)
     {
         return Err(format!(
             "the scan did not stop on a part of a PDF of that length: {stream}"
@@ -325,7 +326,7 @@ fn stopped_on_an_empty_pdf_stream(unbounded: &[Value], none_held: &[Value]) -> R
     }
     if let Some(outside) = after
         .iter()
-        .find(|line| !is_inside_the_pdf_holding(stream, line))
+        .find(|line| !is_inside_the_outermost_pdf_holding(stream, line))
     {
         return Err(format!(
             "the stop also hides what is not in that PDF: {outside}"
@@ -335,21 +336,21 @@ fn stopped_on_an_empty_pdf_stream(unbounded: &[Value], none_held: &[Value]) -> R
     report_differs_only_by(held.report, none.report, &lost)
 }
 
-fn empty_read_length(failure: &str) -> Option<u64> {
-    let rest = failure.strip_prefix(EMPTY_READ_START)?;
-    let (_, rest) = rest.split_once(EMPTY_READ_FROM_THE_START)?;
-    rest.strip_suffix(EMPTY_READ_END)?.parse().ok()
+fn produced_short_length(failure: &str) -> Option<u64> {
+    let rest = failure.strip_prefix(PRODUCED_SHORT_START)?;
+    let (_, rest) = rest.split_once(PRODUCED_SHORT_MIDDLE)?;
+    rest.strip_suffix(PRODUCED_SHORT_END)?.parse().ok()
 }
 
 fn ancestors(line: &Value) -> &[Value] {
     line["ancestors"].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn is_vba_project_text(line: &Value) -> bool {
-    line["kind"] == "Script" && line["within"] == "Ole2"
+fn depth(line: &Value) -> u64 {
+    line["depth"].as_u64().unwrap_or_default()
 }
 
-fn is_part_of_a_pdf(line: &Value) -> bool {
+fn is_a_part_of_a_pdf(line: &Value) -> bool {
     ancestors(line)
         .first()
         .is_some_and(|nearest| nearest == "Pdf")
@@ -359,14 +360,46 @@ fn is_a_fact_of_a_pdf(line: &Value) -> bool {
     line["within"] == "Pdf" && line["sight"] == "fact"
 }
 
-fn is_from_a_pdf_object_stream(line: &Value) -> bool {
-    is_part_of_a_pdf(line) || is_a_fact_of_a_pdf(line)
+fn is_the_pdf_holding(part: &Value, line: &Value) -> bool {
+    line["within"] == "Pdf"
+        && depth(line).saturating_add(1) == depth(part)
+        && ancestors(part).get(1..) == Some(ancestors(line))
 }
 
-fn is_inside_the_pdf_holding(part: &Value, line: &Value) -> bool {
-    let holding_the_pdf = ancestors(part).get(1..).unwrap_or_default();
-    let is_the_pdf_itself = line["within"] == "Pdf" && ancestors(line) == holding_the_pdf;
-    is_the_pdf_itself || ancestors(line).ends_with(ancestors(part))
+fn a_script_was_seen_in_the_pdf_holding(held: &[Value], part: &Value) -> bool {
+    held.iter().any(|line| {
+        line["sight"] == "fact"
+            && line["fact"]
+                .as_str()
+                .is_some_and(|fact| fact.starts_with("Script("))
+            && is_the_pdf_holding(part, line)
+    })
+}
+
+fn is_inside_the_object(object: &Value, line: &Value) -> bool {
+    let object_and_its_holders: Vec<Value> = std::iter::once(object["within"].clone())
+        .chain(ancestors(object).iter().cloned())
+        .collect();
+    let a_view_of_it = line["within"] == object["within"] && ancestors(line) == ancestors(object);
+    depth(line) > depth(object)
+        && (a_view_of_it || ancestors(line).ends_with(&object_and_its_holders))
+}
+
+fn is_inside_the_outermost_pdf_holding(part: &Value, line: &Value) -> bool {
+    let pdfs_around_the_part = ancestors(part)
+        .iter()
+        .take_while(|kind| *kind == "Pdf")
+        .count();
+    let Some(outermost_and_its_holders) = pdfs_around_the_part
+        .checked_sub(1)
+        .and_then(|outermost| ancestors(part).get(outermost..))
+    else {
+        return false;
+    };
+    let holders_of_the_outermost = outermost_and_its_holders.get(1..).unwrap_or_default();
+    let is_the_outermost_itself =
+        line["within"] == "Pdf" && ancestors(line) == holders_of_the_outermost;
+    is_the_outermost_itself || ancestors(line).ends_with(outermost_and_its_holders)
 }
 
 fn vba_document() -> Vec<u8> {
@@ -445,23 +478,32 @@ mod tests {
 
     use super::KnownDifference;
 
-    fn matched(depth: u32, ancestors: &[&str], within: &str, sha256: &str) -> Value {
-        json!({ "depth": depth, "ancestors": ancestors, "within": within, "kind": within, "sight": "matched", "matched_as": within, "length": 7, "sha256": sha256 })
+    fn matched(depth: u32, ancestors: &[&str], within: &str, length: u64) -> Value {
+        json!({ "depth": depth, "ancestors": ancestors, "within": within, "kind": within, "sight": "matched", "matched_as": within, "length": length, "reads": [{ "offset": 0, "length": length, "sha256": depth.to_string() }] })
     }
 
-    fn ended(mut seen: Vec<Value>) -> Vec<Value> {
+    fn script_fact(depth: u32, ancestors: &[&str]) -> Value {
+        json!({ "depth": depth, "ancestors": ancestors, "within": "Pdf", "kind": "Pdf", "sight": "fact", "fact": "Script(JavaScript)" })
+    }
+
+    fn ended(mut seen: Vec<Value>, ending: Value) -> Vec<Value> {
         seen.push(json!({ "verdict": "NothingFound", "reported": [], "limits": [] }));
-        seen.push(json!({ "ending": "complete" }));
+        seen.push(ending);
         seen
     }
 
+    fn complete(seen: Vec<Value>) -> Vec<Value> {
+        ended(seen, json!({ "ending": "complete" }))
+    }
+
     #[test]
-    fn a_part_of_a_pdf_inside_a_zip_dropped_with_none_held_is_the_known_pdf_difference() {
-        let zip = matched(0, &[], "Zip", "a");
-        let pdf = matched(1, &["Zip"], "Pdf", "b");
-        let script = matched(2, &["Pdf", "Zip"], "Untyped", "c");
-        let held = ended(vec![zip.clone(), pdf.clone(), script]);
-        let none_held = ended(vec![zip, pdf]);
+    fn a_script_part_of_a_pdf_inside_a_zip_dropped_with_none_held_is_the_known_pdf_difference() {
+        let zip = matched(0, &[], "Zip", 7);
+        let pdf = matched(1, &["Zip"], "Pdf", 7);
+        let script = matched(2, &["Pdf", "Zip"], "Untyped", 7);
+        let fact = script_fact(1, &["Zip"]);
+        let held = complete(vec![zip.clone(), pdf.clone(), script, fact.clone()]);
+        let none_held = complete(vec![zip, pdf, fact]);
 
         assert!(
             KnownDifference::PdfPartsNotHeld
@@ -473,14 +515,70 @@ mod tests {
     #[test]
     fn a_zip_member_inside_a_pdf_attachment_dropped_with_none_held_is_not_the_known_pdf_difference()
     {
-        let pdf = matched(0, &[], "Pdf", "a");
-        let attachment = matched(1, &["Pdf"], "Zip", "b");
-        let member = matched(2, &["Zip", "Pdf"], "Untyped", "c");
-        let held = ended(vec![pdf.clone(), attachment.clone(), member]);
-        let none_held = ended(vec![pdf, attachment]);
+        let pdf = matched(0, &[], "Pdf", 7);
+        let attachment = matched(1, &["Pdf"], "Zip", 7);
+        let member = matched(2, &["Zip", "Pdf"], "Untyped", 7);
+        let fact = script_fact(0, &[]);
+        let held = complete(vec![pdf.clone(), attachment.clone(), member, fact.clone()]);
+        let none_held = complete(vec![pdf, attachment, fact]);
 
         assert!(
             KnownDifference::PdfPartsNotHeld
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_part_of_a_pdf_without_a_script_dropped_with_none_held_is_not_the_known_pdf_difference() {
+        let pdf = matched(0, &[], "Pdf", 7);
+        let stream = matched(1, &["Pdf"], "Untyped", 7);
+        let held = complete(vec![pdf.clone(), stream]);
+        let none_held = complete(vec![pdf]);
+
+        assert!(
+            KnownDifference::PdfPartsNotHeld
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_stop_on_a_stream_of_a_pdf_inside_a_pdf_may_lose_the_rest_of_both() {
+        let outer = matched(0, &[], "Pdf", 7);
+        let inner = matched(1, &["Pdf"], "Pdf", 7);
+        let stream = matched(2, &["Pdf", "Pdf"], "Untyped", 70_000);
+        let later_in_the_outer = matched(1, &["Pdf"], "Untyped", 7);
+        let held = complete(vec![
+            outer.clone(),
+            inner.clone(),
+            stream,
+            later_in_the_outer,
+        ]);
+        let none_held = ended(
+            vec![outer, inner],
+            json!({ "ending": "incomplete", "failure": "content produced again ended after 65536 of its 70000 bytes" }),
+        );
+
+        assert!(
+            KnownDifference::PdfStreamProducedAgainEmpty
+                .shows_in(&held, &none_held)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_stop_on_any_other_short_read_is_not_the_known_pdf_stream_difference() {
+        let pdf = matched(0, &[], "Pdf", 7);
+        let stream = matched(1, &["Pdf"], "Untyped", 70_000);
+        let held = complete(vec![pdf.clone(), stream]);
+        let none_held = ended(
+            vec![pdf],
+            json!({ "ending": "incomplete", "failure": "a read of 131072 bytes at 0 reaches beyond the 70000 bytes of the object" }),
+        );
+
+        assert!(
+            KnownDifference::PdfStreamProducedAgainEmpty
                 .shows_in(&held, &none_held)
                 .is_err()
         );

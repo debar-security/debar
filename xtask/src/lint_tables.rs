@@ -24,7 +24,7 @@ pub const FORBIDDEN_OUTSIDE_THE_EXEMPTIONS: [(&str, &str); 3] = [
     ("clippy", "disallowed_types"),
 ];
 
-pub const LINT_EXEMPTIONS: [LintExemption; 3] = [
+pub const LINT_EXEMPTIONS: [LintExemption; 4] = [
     LintExemption {
         member: "debar-platform",
         lints: &[
@@ -51,6 +51,10 @@ pub const LINT_EXEMPTIONS: [LintExemption; 3] = [
     },
     LintExemption {
         member: "acceptance",
+        lints: OUTSIDE_THE_PRODUCT_EXEMPTIONS,
+    },
+    LintExemption {
+        member: "debar-fuzz",
         lints: OUTSIDE_THE_PRODUCT_EXEMPTIONS,
     },
 ];

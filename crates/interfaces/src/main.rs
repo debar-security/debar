@@ -44,8 +44,8 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
        debar matched-content --image IMAGE [--produced-bytes-held BYTES] INPUT\n\
   Scans INPUT for every detection, gathering facts, under the default limits, and prints as one\n\
   JSON line each everything a signature sees, in order: each object and view handed to matching\n\
-  (with how far matching read it and the SHA-256 of what it read), container entry, fact,\n\
-  signature match and limit reached, each with its depth, the kinds holding it and its kind; then\n\
+  (with every run of bytes matching read and its SHA-256), the digests hash signatures were\n\
+  tested with, container entry, fact, signature match and limit reached, each with its depth, the kinds holding it and its kind; then\n\
   the verdict, reported names and limits, and how the scan ended. BYTES is the most produced\n\
   bytes the scan holds at once (default 16777216), or unbounded. It is for checking that what is\n\
   held never changes what a signature sees, not for users.";

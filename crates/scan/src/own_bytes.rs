@@ -7,18 +7,10 @@ use debar_matching::{
 
 use crate::object_bytes::{ChunkUse, ObjectBytes, ReadThrough, read_in_chunks};
 use crate::report::ScanFailure;
-use crate::sightings::{ContentRead, ReadWatched};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Watching {
-    TheRead,
-    Nothing,
-}
 
 pub(crate) struct OwnBytesMatched {
     pub(crate) outcomes: PatternOutcomes,
     pub(crate) digests_while_read: Option<ObjectDigests>,
-    pub(crate) read_watched: Option<ContentRead>,
 }
 
 pub(crate) fn match_own_bytes(
@@ -28,7 +20,6 @@ pub(crate) fn match_own_bytes(
     digest_need: DigestNeed,
     matched_before: &MatchedGroups,
     work: &mut WorkMeter,
-    watching: Watching,
 ) -> Result<OwnBytesMatched, ScanFailure> {
     let kind = request.selection.kind();
     let mut scan = PatternScan::reusing(
@@ -39,24 +30,13 @@ pub(crate) fn match_own_bytes(
     )?;
     let mut digesting = (!digest_need.is_empty()).then(|| DigestsInProgress::new(digest_need));
     let mut digests_while_read = None;
-    let mut watched = (watching == Watching::TheRead).then(ReadWatched::new);
-    let mut first_read = true;
     loop {
         if scan.needs_the_bytes() || digesting.is_some() {
-            let watching_this_read = if first_read { watched.as_mut() } else { None };
-            first_read = false;
-            let read_through = feed_the_object(
-                &mut scan,
-                bytes,
-                digesting.as_mut(),
-                watching_this_read,
-                work,
-            )?;
+            let read_through = feed_the_object(&mut scan, bytes, digesting.as_mut(), work)?;
             if work.ran_out() {
                 return Ok(OwnBytesMatched {
                     outcomes: scan.cut_short()?,
                     digests_while_read: None,
-                    read_watched: watched.map(ReadWatched::finish),
                 });
             }
             if let (Some(digesting), ReadThrough::ToTheEnd) = (digesting.take(), read_through) {
@@ -70,7 +50,6 @@ pub(crate) fn match_own_bytes(
                 return Ok(OwnBytesMatched {
                     outcomes,
                     digests_while_read,
-                    read_watched: watched.map(ReadWatched::finish),
                 });
             }
             ScanEnd::SecondPassNeeded(second) => scan = *second,
@@ -83,7 +62,6 @@ pub(crate) fn match_own_bytes(
                 return Ok(OwnBytesMatched {
                     outcomes,
                     digests_while_read,
-                    read_watched: watched.map(ReadWatched::finish),
                 });
             }
         }
@@ -94,7 +72,6 @@ fn feed_the_object(
     scan: &mut PatternScan<'_, '_, '_>,
     bytes: &dyn ObjectBytes,
     mut digesting: Option<&mut DigestsInProgress>,
-    mut watched: Option<&mut ReadWatched>,
     work: &mut WorkMeter,
 ) -> Result<ReadThrough, ScanFailure> {
     let mut refused: Option<PatternScanError> = None;
@@ -105,9 +82,6 @@ fn feed_the_object(
         }
         if let Some(digesting) = digesting.as_deref_mut() {
             digesting.update(chunk);
-        }
-        if let Some(watched) = watched.as_deref_mut() {
-            watched.update(chunk);
         }
         match scan.feed(chunk) {
             Ok(ScanProgress::Continue) => ChunkUse::Continue,

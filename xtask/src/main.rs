@@ -31,6 +31,9 @@ const WORKFLOWS: &str = ".github/workflows";
 const MIRI_CRATES: [&str; 1] = ["debar-platform"];
 const MIRI_FLAGS_FOR_THE_FILESYSTEM_GATE: &str = "-Zmiri-disable-isolation";
 const FUZZ_DIRECTORY: &str = "fuzz";
+const FUZZ_MANIFEST: &str = "fuzz/Cargo.toml";
+const FUZZ_PACKAGE: &str = "debar-fuzz";
+const FUZZ_LIBRARY_ROOT: &str = "src/lib.rs";
 const FUZZ_SECONDS_PER_TARGET: u32 = 60;
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
@@ -111,6 +114,18 @@ impl Check {
             Self::FuzzTargets => {
                 let fuzz = root.join(FUZZ_DIRECTORY);
                 run_command(&fuzz, "cargo", &["check", "--bins", "--locked"])?;
+                run_command(
+                    &fuzz,
+                    "rustfmt",
+                    &["--check", "--edition", "2024", FUZZ_LIBRARY_ROOT],
+                )?;
+                run_command(
+                    &fuzz,
+                    "cargo",
+                    &[
+                        "clippy", "--lib", "--tests", "--locked", "--", "-D", "warnings",
+                    ],
+                )?;
                 run_command(&fuzz, "cargo", &["test", "--lib", "--locked"])
             }
         }
@@ -407,6 +422,13 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
             })
         })
         .collect::<Result<Vec<_>, Failure>>()?;
+    let members = members
+        .into_iter()
+        .chain(std::iter::once(MemberManifest {
+            text: read_text(root, FUZZ_MANIFEST)?,
+            name: FUZZ_PACKAGE.to_owned(),
+        }))
+        .collect::<Vec<_>>();
     let mut findings = lint_table_findings(&read_text(root, WORKSPACE_MANIFEST)?, &members)?;
     findings.extend(clippy_configurations_outside_the_root(&tracked_paths(
         root,

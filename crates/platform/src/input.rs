@@ -33,6 +33,10 @@ pub enum InputError {
     AllowanceSpent {
         allowance: u64,
     },
+    ProducedShort {
+        produced: u64,
+        length: u64,
+    },
 }
 
 impl fmt::Display for InputError {
@@ -64,6 +68,10 @@ impl fmt::Display for InputError {
             } => write!(
                 formatter,
                 "the scanned file changed while it was scanned: it was {length_when_opened} bytes when opened and ended at {ended_at}"
+            ),
+            Self::ProducedShort { produced, length } => write!(
+                formatter,
+                "content produced again ended after {produced} of its {length} bytes"
             ),
             Self::BeyondTheEnd {
                 offset,

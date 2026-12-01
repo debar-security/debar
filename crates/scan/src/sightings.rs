@@ -1,7 +1,9 @@
 use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
-use debar_matching::{DigestNeed, DigestsInProgress};
-use debar_platform::input::ObjectBytes;
+use std::cell::RefCell;
+
+use debar_matching::{DigestNeed, DigestsInProgress, ObjectDigests};
+use debar_platform::input::{InputError, ObjectBytes};
 
 const SHA256_ONLY: DigestNeed = DigestNeed {
     md5: false,
@@ -23,8 +25,9 @@ pub enum Sight {
     Matched {
         matched_as: ObjectKind,
         length: u64,
-        read: ContentRead,
+        reads: Vec<ContentRead>,
     },
+    Hashed(ObjectDigests),
     Entry(EntrySeen),
     Fact(Fact),
     Alert(String),
@@ -33,7 +36,8 @@ pub enum Sight {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentRead {
-    pub through: u64,
+    pub offset: u64,
+    pub length: u64,
     pub sha256: [u8; 32],
 }
 
@@ -48,29 +52,75 @@ pub struct EntrySeen {
     pub position: u64,
 }
 
-pub(crate) struct ReadWatched {
-    digesting: DigestsInProgress,
-    through: u64,
+pub(crate) struct ReadsWatched<'b> {
+    bytes: &'b dyn ObjectBytes,
+    runs: Option<RefCell<Vec<ReadRun>>>,
 }
 
-impl ReadWatched {
-    pub(crate) fn new() -> Self {
+struct ReadRun {
+    offset: u64,
+    length: u64,
+    digesting: DigestsInProgress,
+}
+
+impl<'b> ReadsWatched<'b> {
+    pub(crate) fn new(bytes: &'b dyn ObjectBytes, watching: bool) -> Self {
         Self {
-            digesting: DigestsInProgress::new(SHA256_ONLY),
-            through: 0,
+            bytes,
+            runs: watching.then(|| RefCell::new(Vec::new())),
         }
     }
 
-    pub(crate) fn update(&mut self, chunk: &[u8]) {
-        self.digesting.update(chunk);
-        self.through = self.through.saturating_add(chunk.length());
+    pub(crate) fn finish(self) -> Option<Vec<ContentRead>> {
+        let runs = self.runs?.into_inner();
+        Some(
+            runs.into_iter()
+                .map(|run| ContentRead {
+                    offset: run.offset,
+                    length: run.length,
+                    sha256: run.digesting.finish().sha256.unwrap_or_default(),
+                })
+                .collect(),
+        )
     }
 
-    pub(crate) fn finish(self) -> ContentRead {
-        ContentRead {
-            through: self.through,
-            sha256: self.digesting.finish().sha256.unwrap_or_default(),
+    fn watched(&self, offset: u64, read: &[u8]) {
+        let Some(runs) = &self.runs else {
+            return;
+        };
+        let mut runs = runs.borrow_mut();
+        let continues = runs
+            .last()
+            .is_some_and(|run| run.offset.saturating_add(run.length) == offset);
+        if !continues {
+            runs.push(ReadRun {
+                offset,
+                length: 0,
+                digesting: DigestsInProgress::new(SHA256_ONLY),
+            });
         }
+        if let Some(run) = runs.last_mut() {
+            run.digesting.update(read);
+            run.length = run.length.saturating_add(read.length());
+        }
+    }
+}
+
+impl ObjectBytes for ReadsWatched<'_> {
+    fn length(&self) -> u64 {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_at(offset, into)?;
+        self.watched(offset, into);
+        Ok(())
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_again_at(offset, into)?;
+        self.watched(offset, into);
+        Ok(())
     }
 }
 

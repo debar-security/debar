@@ -17,12 +17,12 @@ use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
 use crate::ledger::Ledger;
 use crate::object_bytes::ObjectBytes;
-use crate::own_bytes::{Watching, match_own_bytes};
+use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
-use crate::sightings::{EntrySeen, Sight, Sighting};
+use crate::sightings::{EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
@@ -640,24 +640,20 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             retyped: self.current().arrival == Arrival::Retyped,
         };
         let missing_digests = self.current().digests.missing_from(digest_need);
+        let watched = ReadsWatched::new(&bytes, self.observer.records_sightings());
         let matched = match_own_bytes(
             self.image,
-            &bytes,
+            &watched,
             self.pattern_request(selection, length, context),
             missing_digests,
             matched_before,
             self.ledger.work(),
-            if self.observer.records_sightings() {
-                Watching::TheRead
-            } else {
-                Watching::Nothing
-            },
         )?;
-        if let Some(read) = matched.read_watched.clone() {
+        if let Some(reads) = watched.finish() {
             self.sighted(Sight::Matched {
                 matched_as: selection.kind(),
                 length,
-                read,
+                reads,
             });
         }
         if self.ledger.scan_time_spent() {
@@ -678,6 +674,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             }
         }
         let digests = self.current_mut().digests(digest_need)?;
+        if self.observer.records_sightings() && !digest_need.is_empty() {
+            self.sighted(Sight::Hashed(digests));
+        }
         for detection in whole_object_detections(self.image, length, &digests, hashes)? {
             if self.alert(detection.name, detection.indicator)? == Flow::Abort {
                 return Ok(PassEnd::Aborted);
