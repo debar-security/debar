@@ -219,6 +219,18 @@ fn limits_normalised_page_size_bounds_the_web_pages_that_are_normalised() {
             "{REQUIREMENT}: {value}"
         );
     }
+    assert_eq!(
+        detections(
+            &image,
+            PAGE,
+            &[
+                (setting, bytes(PAGE.len())),
+                ("limits.page-without-tags-size", bytes(PAGE.len() - 1)),
+            ]
+        ),
+        vec![WITHOUT_COMMENTS],
+        "{REQUIREMENT}: a page of exactly it, past limits.page-without-tags-size"
+    );
 }
 
 #[test]
@@ -234,6 +246,20 @@ fn limits_page_without_tags_size_bounds_the_web_pages_matched_through_their_page
             detections(&image, PAGE, &[(setting, value.clone())]),
             expected,
             "{REQUIREMENT}: {value}"
+        );
+    }
+    for value in [bytes(PAGE.len()), bytes(PAGE.len() - 1)] {
+        assert_eq!(
+            detections(
+                &image,
+                PAGE,
+                &[
+                    (setting, value.clone()),
+                    ("limits.normalised-page-size", bytes(PAGE.len() - 1)),
+                ]
+            ),
+            Vec::<&str>::new(),
+            "{REQUIREMENT}: {value}, past limits.normalised-page-size"
         );
     }
 }
@@ -425,39 +451,57 @@ fn gzip_file(contents: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
-fn zip_file_with_a_deflated_member(name: &str, contents: &[u8]) -> Vec<u8> {
+fn zip_file_with_a_member_sized_only_in_its_central_directory(
+    name: &str,
+    contents: &[u8],
+) -> Vec<u8> {
     const DEFLATED: u16 = 8;
     const VERSION: u16 = 20;
+    const SIZES_IN_A_DATA_DESCRIPTOR: u16 = 0x0008;
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(contents).unwrap();
     let deflated = encoder.finish().unwrap();
     let mut crc = Crc::new();
     crc.update(contents);
-    let compressed_size = u32::try_from(deflated.len()).unwrap();
-    let size = u32::try_from(contents.len()).unwrap();
-    let name_length = u16::try_from(name.len()).unwrap();
-    let common = |into: &mut Vec<u8>| {
+    let sizes = |into: &mut Vec<u8>| {
+        into.extend_from_slice(&crc.sum().to_le_bytes());
+        into.extend_from_slice(&u32::try_from(deflated.len()).unwrap().to_le_bytes());
+        into.extend_from_slice(&u32::try_from(contents.len()).unwrap().to_le_bytes());
+    };
+    let header_start = |into: &mut Vec<u8>| {
         into.extend_from_slice(&VERSION.to_le_bytes());
-        into.extend_from_slice(&0u16.to_le_bytes());
+        into.extend_from_slice(&SIZES_IN_A_DATA_DESCRIPTOR.to_le_bytes());
         into.extend_from_slice(&DEFLATED.to_le_bytes());
         into.extend_from_slice(&0u32.to_le_bytes());
-        into.extend_from_slice(&crc.sum().to_le_bytes());
-        into.extend_from_slice(&compressed_size.to_le_bytes());
-        into.extend_from_slice(&size.to_le_bytes());
-        into.extend_from_slice(&name_length.to_le_bytes());
+    };
+    let name_and_extra_lengths = |into: &mut Vec<u8>| {
+        into.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
         into.extend_from_slice(&0u16.to_le_bytes());
     };
+
     let mut file = b"PK\x03\x04".to_vec();
-    common(&mut file);
+    header_start(&mut file);
+    file.extend_from_slice(&[0; 12]);
+    name_and_extra_lengths(&mut file);
     file.extend_from_slice(name.as_bytes());
     file.extend_from_slice(&deflated);
+    file.extend_from_slice(b"PK\x07\x08");
+    sizes(&mut file);
+
     let central_directory_at = u32::try_from(file.len()).unwrap();
     file.extend_from_slice(b"PK\x01\x02");
     file.extend_from_slice(&VERSION.to_le_bytes());
-    common(&mut file);
-    file.extend_from_slice(&[0; 12]);
+    header_start(&mut file);
+    sizes(&mut file);
+    name_and_extra_lengths(&mut file);
+    file.extend_from_slice(&0u16.to_le_bytes());
+    file.extend_from_slice(&0u16.to_le_bytes());
+    file.extend_from_slice(&0u16.to_le_bytes());
+    file.extend_from_slice(&0u32.to_le_bytes());
+    file.extend_from_slice(&0u32.to_le_bytes());
     file.extend_from_slice(name.as_bytes());
     let central_directory_size = u32::try_from(file.len()).unwrap() - central_directory_at;
+
     file.extend_from_slice(b"PK\x05\x06");
     file.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0]);
     file.extend_from_slice(&central_directory_size.to_le_bytes());
@@ -505,7 +549,7 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_decompressed_gzip_or_z
         ("produced-bytes-gzip", gzip_file(&contents)),
         (
             "produced-bytes-zip",
-            zip_file_with_a_deflated_member("member.txt", &contents),
+            zip_file_with_a_member_sized_only_in_its_central_directory("member.txt", &contents),
         ),
     ] {
         let held = scanned_from_the_file(&image, test, &file, None);

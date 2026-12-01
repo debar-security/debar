@@ -10,12 +10,14 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## limits.normalised-page-size Bounds The Web Pages That Are Normalised
 
-- A page larger than it is not matched through its page without comments or its page without tags; a page of exactly it is.
+- A page larger than it is not matched through its page without comments or its page without tags.
+- A page of exactly it is matched through its page without comments, and through its page without tags when `limits.page-without-tags-size` also allows it.
 - `unbounded` normalises a page of any size.
 
 ## limits.page-without-tags-size Bounds The Web Pages Matched Through Their Page Without Tags
 
-- A page larger than it is matched through its page without comments and not through its page without tags; a page of exactly it is matched through both.
+- A page larger than it is not matched through its page without tags, and is matched through its page without comments when `limits.normalised-page-size` allows it.
+- A page of exactly it is matched through both when `limits.normalised-page-size` allows it, and through neither when it does not.
 
 ## limits.normalised-text-size Bounds The Text Matched Through Its Normalised Text
 
