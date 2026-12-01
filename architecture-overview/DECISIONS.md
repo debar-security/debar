@@ -1379,6 +1379,6 @@ The rest follows from these.
 - **Targets join by being listed** in `fuzz/Cargo.toml`: `.clusterfuzzlite/build.sh` copies whatever `cargo fuzz list` names.
 - **Built as `cargo xtask fuzz` builds**: with the nightly `rust-toolchain-nightly` pins, in release mode with debug assertions, so an overflow on hostile input is a crash.
 - **Pinned, with one gap.** The builder image is pinned by digest and the actions by commit, but the actions themselves run Google's `clusterfuzzlite-*:v1` images by tag, which no workflow can pin. Google is trusted for them as it is for the builder. The digest is that day's image: Google deletes older ones within weeks, so a build that cannot fetch it is fixed by moving the pin to a current one.
-- **Crash inputs are public for now.** ClusterFuzzLite keeps each crashing input as a workflow artifact, which anyone signed in can download from a public repository. Before the first release nobody runs Debar, so that is accepted (SECURITY.md); #99 makes a release impossible while it holds.
+- **Crash inputs are public for now.** ClusterFuzzLite keeps each crashing input as a workflow artifact, which anyone signed in can download from a public repository. Before the first release nobody runs Debar, so that is accepted (SECURITY.md); nothing yet stops a release while it holds, which is #99.
 
 **Why.** Debar parses files written by attackers, and 30 seconds per target per push finds only shallow crashes.
