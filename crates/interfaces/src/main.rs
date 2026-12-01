@@ -320,7 +320,12 @@ fn produced_bytes_from(options: &[OsString]) -> Option<Result<Vec<(String, Strin
     match options {
         [] => Some(Ok(Vec::new())),
         [option] => {
-            let (name, value) = option.to_str()?.strip_prefix("--")?.split_once('=')?;
+            let option = option.to_str()?;
+            let setting = option.strip_prefix("--")?;
+            let Some((name, value)) = setting.split_once('=') else {
+                return (setting == PRODUCED_BYTES_SETTING)
+                    .then(|| Err(the_value_is_not_joined(option, None)));
+            };
             (name == PRODUCED_BYTES_SETTING).then(|| Ok(vec![(name.to_owned(), value.to_owned())]))
         }
         [option, next] if option.to_str()?.strip_prefix("--")? == PRODUCED_BYTES_SETTING => Some(

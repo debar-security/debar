@@ -99,7 +99,10 @@ fn is_vba_project_text_of(ole2: &Sighting, sighting: &Sighting) -> bool {
 }
 
 fn is_an_object_stream_object_of(pdf: &Sighting, sighting: &Sighting) -> bool {
-    sighting.depth > pdf.depth
+    matches!(
+        sighting.sight,
+        Sight::Matched { .. } | Sight::Hashed(_) | Sight::Alert(_)
+    ) && sighting.depth > pdf.depth
         && sighting.ancestors.first() == Some(&ObjectKind::Pdf)
         && sighting.ancestors.get(1..) == Some(pdf.ancestors.as_slice())
 }
@@ -461,5 +464,33 @@ mod tests {
         none_held.reported = vec!["Test.Other".to_owned()];
 
         assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn a_fact_of_a_part_left_out_where_a_pdf_names_the_held_bytes_limit_is_not_a_known_defect() {
+        let pdf = matched(0, &[], PDF, 7);
+        let part = matched(1, &[PDF], TEXT, 17);
+        let its_fact = Sighting {
+            sight: Sight::Fact(Fact::ExternalLink),
+            ..part.clone()
+        };
+
+        assert!(!a_known_defect_explains(
+            &complete(vec![pdf.clone(), part, its_fact, script_fact(0, &[])]),
+            &held_bytes_reached(vec![pdf, held_bytes_named(0, &[], PDF)]),
+        ));
+    }
+
+    #[test]
+    fn any_part_of_a_pdf_that_names_the_held_bytes_limit_may_be_left_out_since_kinds_cannot_tell_an_object_stream_object_apart()
+     {
+        let pdf = matched(0, &[], PDF, 7);
+        let page_stream = matched(1, &[PDF], TEXT, 999);
+        let object = matched(1, &[PDF], TEXT, 17);
+
+        assert!(a_known_defect_explains(
+            &complete(vec![pdf.clone(), page_stream, object, script_fact(0, &[])]),
+            &held_bytes_reached(vec![pdf, held_bytes_named(0, &[], PDF)]),
+        ));
     }
 }
