@@ -587,6 +587,37 @@ mod tests {
     }
 
     #[test]
+    fn a_script_in_a_later_sibling_pdf_does_not_excuse_an_earlier_pdf_s_lost_part() {
+        let zip = matched(0, &[], "Zip", 7);
+        let without_a_script = matched(1, &["Zip"], "Pdf", 8);
+        let its_stream = matched(2, &["Pdf", "Zip"], "Untyped", 9);
+        let with_a_script = matched(1, &["Zip"], "Pdf", 7);
+        let its_script = matched(2, &["Pdf", "Zip"], "Untyped", 7);
+        let its_fact = script_fact(1, &["Zip"]);
+        let held = complete(vec![
+            zip.clone(),
+            without_a_script.clone(),
+            its_stream,
+            with_a_script.clone(),
+            its_script.clone(),
+            its_fact.clone(),
+        ]);
+        let none_held = complete(vec![
+            zip,
+            without_a_script,
+            with_a_script,
+            its_script,
+            its_fact,
+        ]);
+
+        assert!(
+            KnownDifference::PdfPartsNotHeld
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn a_zip_member_inside_a_pdf_attachment_dropped_with_none_held_is_not_the_known_pdf_difference()
     {
         let pdf = matched(0, &[], "Pdf", 7);

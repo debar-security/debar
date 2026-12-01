@@ -361,6 +361,34 @@ mod tests {
     }
 
     #[test]
+    fn a_script_in_a_later_sibling_pdf_does_not_excuse_an_earlier_pdf_s_lost_part() {
+        let zip = matched(0, &[], ZIP, 7);
+        let without_a_script = matched(1, &[ZIP], PDF, 8);
+        let its_stream = matched(2, &[PDF, ZIP], UNTYPED, 9);
+        let with_a_script = matched(1, &[ZIP], PDF, 7);
+        let its_script = matched(2, &[PDF, ZIP], UNTYPED, 7);
+        let its_fact = script_fact(1, &[ZIP]);
+
+        assert!(!a_known_defect_explains(
+            &complete(vec![
+                zip.clone(),
+                without_a_script.clone(),
+                its_stream,
+                with_a_script.clone(),
+                its_script.clone(),
+                its_fact.clone(),
+            ]),
+            &complete(vec![
+                zip,
+                without_a_script,
+                with_a_script,
+                its_script,
+                its_fact
+            ]),
+        ));
+    }
+
+    #[test]
     fn a_zip_member_inside_a_pdf_attachment_dropped_with_none_held_is_not_a_known_defect() {
         let pdf = matched(0, &[], PDF, 7);
         let attachment = matched(1, &[PDF], ZIP, 7);
