@@ -519,10 +519,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         let hashes = self.settings.hashes();
         let mut to_hash = WindowsToHash::default();
         for section in sections {
+            let Some(window) = SectionWindow::of(*section) else {
+                continue;
+            };
             let need =
                 executable_section_digest_need(self.image, u64::from(section.length), hashes)?;
             if !need.is_empty() {
-                to_hash.add(SectionWindow::of(*section), need);
+                to_hash.add(window, need);
             }
         }
         let object = &self.current().bytes;
@@ -536,7 +539,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             self.limit_reached_silently(Limit::SectionHashBytesPerObjectByte);
         }
         for section in sections {
-            let Some(found) = digests.of(SectionWindow::of(*section)) else {
+            let Some(found) = SectionWindow::of(*section).and_then(|window| digests.of(window))
+            else {
                 continue;
             };
             let length = u64::from(section.length);
