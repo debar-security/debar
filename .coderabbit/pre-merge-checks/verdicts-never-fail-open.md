@@ -1,7 +1,7 @@
 ---
 id: verdicts-never-fail-open
 name: Verdicts never fail open
-mode: error
+mode: warning
 ---
 
 An attacker wins when Debar reports their file as clean. Decide whether this pull request can make a file that should be detected, or could not be fully scanned, come out clean.

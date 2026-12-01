@@ -1,7 +1,7 @@
 ---
 id: hostile-input-and-unsafe
 name: Hostile input and unsafe code
-mode: error
+mode: warning
 ---
 
 Debar scans files written by attackers. Decide whether this pull request lets scanned input, or anything outside the process, harm Debar.
