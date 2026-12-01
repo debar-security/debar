@@ -17,12 +17,12 @@ use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
 use crate::ledger::Ledger;
 use crate::object_bytes::ObjectBytes;
-use crate::own_bytes::match_own_bytes;
+use crate::own_bytes::{Watching, match_own_bytes};
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
-use crate::sightings::{ContentDigest, EntrySeen, Sight, Sighting};
+use crate::sightings::{EntrySeen, Sight, Sighting};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
@@ -635,13 +635,6 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         let hashes = self.settings.hashes();
         let digest_need = whole_object_digest_need(self.image, length, hashes)?;
         let ancestors = self.layers.ancestor_kinds();
-        if self.observer.records_sightings() {
-            self.sighted(Sight::Matched {
-                matched_as: selection.kind(),
-                length,
-                content: ContentDigest::read_again(&bytes),
-            });
-        }
         let context = ObjectContext {
             ancestors: &ancestors,
             retyped: self.current().arrival == Arrival::Retyped,
@@ -654,7 +647,19 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             missing_digests,
             matched_before,
             self.ledger.work(),
+            if self.observer.records_sightings() {
+                Watching::TheRead
+            } else {
+                Watching::Nothing
+            },
         )?;
+        if let Some(read) = matched.read_watched.clone() {
+            self.sighted(Sight::Matched {
+                matched_as: selection.kind(),
+                length,
+                read,
+            });
+        }
         if self.ledger.scan_time_spent() {
             return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
         }

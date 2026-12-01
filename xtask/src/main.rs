@@ -108,11 +108,11 @@ impl Check {
             Self::Requirements => check_requirements(root),
             Self::UnsafeCode => check_unsafe_code(root),
             Self::Workflows => run_command(root, "zizmor", &[WORKFLOWS]),
-            Self::FuzzTargets => run_command(
-                &root.join(FUZZ_DIRECTORY),
-                "cargo",
-                &["check", "--bins", "--locked"],
-            ),
+            Self::FuzzTargets => {
+                let fuzz = root.join(FUZZ_DIRECTORY);
+                run_command(&fuzz, "cargo", &["check", "--bins", "--locked"])?;
+                run_command(&fuzz, "cargo", &["test", "--lib", "--locked"])
+            }
         }
     }
 }

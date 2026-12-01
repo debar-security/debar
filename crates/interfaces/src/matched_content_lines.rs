@@ -4,14 +4,11 @@ use std::path::Path;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{MappedFile, MappingError};
 use debar_scan::{
-    ContentDigest, Facts, Limits, Matching, ScanEnding, ScanSettings, Sight, Sighting, Unobserved,
-    matched_content, scan,
+    Facts, Limits, Matching, ScanEnding, ScanSettings, Sight, Sighting, matched_content, scan,
 };
 use serde_json::{Map, Value, json};
 
 use crate::comparison_report::{ReadyImageError, lowercase_hex, ready_image};
-
-const UNBOUNDED_READING: u64 = u64::MAX;
 
 #[derive(Debug)]
 pub enum MatchedContentError {
@@ -43,21 +40,31 @@ pub fn matched_content_lines(
         matching: Matching::EveryMatch,
         facts: Facts::Gathered,
         limits: Limits {
-            longest_scan: None,
             most_produced_bytes_held,
             ..Limits::default()
         },
         ..ScanSettings::default()
     };
-    let file = ScannedFile::open(input, UNBOUNDED_READING).map_err(MatchedContentError::Input)?;
-    let matched = matched_content(&mut Unobserved, |observer| {
-        scan(&image, &file, &settings, observer)
-    });
+    let file =
+        ScannedFile::open(input, settings.read_allowance()).map_err(MatchedContentError::Input)?;
+    let matched = matched_content(|observer| scan(&image, &file, &settings, observer));
     let mut lines = String::new();
     for sighting in &matched.seen {
         lines.push_str(&sighting_line(sighting).to_string());
         lines.push('\n');
     }
+    let limits: Vec<String> = matched
+        .limits
+        .iter()
+        .map(|limit| format!("{limit:?}"))
+        .collect();
+    let report = json!({
+        "verdict": format!("{:?}", matched.verdict),
+        "reported": matched.reported,
+        "limits": limits,
+    });
+    lines.push_str(&report.to_string());
+    lines.push('\n');
     let ending = match matched.ending {
         ScanEnding::Complete => json!({ "ending": "complete" }),
         ScanEnding::Incomplete(failure) => json!({ "ending": "incomplete", "failure": failure }),
@@ -89,18 +96,15 @@ fn sight_fields(sight: &Sight) -> (&'static str, Value) {
         Sight::Matched {
             matched_as,
             length,
-            content: ContentDigest::Sha256(sha256),
+            read,
         } => (
             "matched",
-            json!({ "matched_as": format!("{matched_as:?}"), "length": length, "sha256": lowercase_hex(sha256) }),
-        ),
-        Sight::Matched {
-            matched_as,
-            length,
-            content: ContentDigest::Unreadable(reason),
-        } => (
-            "matched",
-            json!({ "matched_as": format!("{matched_as:?}"), "length": length, "unreadable": reason }),
+            json!({
+                "matched_as": format!("{matched_as:?}"),
+                "length": length,
+                "read_through": read.through,
+                "sha256": lowercase_hex(&read.sha256),
+            }),
         ),
         Sight::Entry(entry) => (
             "entry",

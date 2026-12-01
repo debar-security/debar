@@ -1,10 +1,15 @@
-use crate::report::{Completion, LayerId, ScanReport};
+use debar_formats::Limit;
+
+use crate::report::{Completion, ScanReport, Verdict};
 use crate::scan::{FinishedObject, ObjectObserver};
 use crate::sightings::Sighting;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchedContent {
     pub seen: Vec<Sighting>,
+    pub verdict: Verdict,
+    pub reported: Vec<String>,
+    pub limits: Vec<Limit>,
     pub ending: ScanEnding,
 }
 
@@ -15,16 +20,21 @@ pub enum ScanEnding {
 }
 
 pub fn matched_content(
-    also_observing: &mut dyn ObjectObserver,
     scanning: impl FnOnce(&mut dyn ObjectObserver) -> ScanReport,
 ) -> MatchedContent {
-    let mut recorder = SightingRecorder {
-        seen: Vec::new(),
-        also_observing,
-    };
+    let mut recorder = SightingRecorder { seen: Vec::new() };
     let report = scanning(&mut recorder);
+    let mut reported: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|reported| reported.name)
+        .collect();
+    reported.sort();
     MatchedContent {
         seen: recorder.seen,
+        verdict: report.verdict,
+        reported,
+        limits: report.limits.iter().map(|event| event.limit).collect(),
         ending: match report.completion {
             Completion::Complete => ScanEnding::Complete,
             Completion::Incomplete(failure) => ScanEnding::Incomplete(failure.to_string()),
@@ -42,29 +52,25 @@ impl MatchedContent {
             (here != there).then(|| format!("sighting {index} differs: {here:?} against {there:?}"))
         });
         differing.or_else(|| {
-            (self.ending != other.ending).then(|| {
-                format!(
-                    "the scans end differently: {:?} against {:?}",
-                    self.ending, other.ending
-                )
-            })
+            let report = (&self.verdict, &self.reported, &self.limits, &self.ending);
+            let other_report = (
+                &other.verdict,
+                &other.reported,
+                &other.limits,
+                &other.ending,
+            );
+            (report != other_report)
+                .then(|| format!("the reports differ: {report:?} against {other_report:?}"))
         })
     }
 }
 
-struct SightingRecorder<'a> {
+struct SightingRecorder {
     seen: Vec<Sighting>,
-    also_observing: &'a mut dyn ObjectObserver,
 }
 
-impl ObjectObserver for SightingRecorder<'_> {
-    fn object_finished(&mut self, object: &FinishedObject<'_>) {
-        self.also_observing.object_finished(object);
-    }
-
-    fn view_pushed(&mut self, view: LayerId, of: LayerId) {
-        self.also_observing.view_pushed(view, of);
-    }
+impl ObjectObserver for SightingRecorder {
+    fn object_finished(&mut self, _object: &FinishedObject<'_>) {}
 
     fn records_sightings(&self) -> bool {
         true

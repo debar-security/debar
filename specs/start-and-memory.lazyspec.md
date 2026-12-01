@@ -27,7 +27,7 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 ## What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held
 
 - Produced bytes are content Debar decompresses, decodes or normalises. A scan holds at most a set number of them at once (16 MiB by default) and produces the rest again each time it is read.
-- A file scanned holding no produced bytes and holding them without bound is seen alike by every signature, in the same order: the same objects and views handed to matching (their bytes, depth, enclosing kinds and the kind they are matched as), the same container entries, the same facts, the same signature matches and the same limits reached.
-- Both scans finish alike: complete, or stopped by the same failure.
-- This holds for scans without a time limit or a limit on reading; holding fewer produced bytes may make a scan slower.
-- Known exceptions, each a defect: VBA project text, PDF scripts and object-stream objects, and PDF object streams past 8 MiB are seen only when they can be held (#92); a PDF stream produced again past what is held reads as empty, and the scan stops (#97).
+- A file scanned holding no produced bytes and holding them without bound is seen alike by every signature, in the same order: the same objects and views handed to matching (the bytes matching reads, their depth, enclosing kinds and the kind they are matched as), the same container entries, the same facts, the same signature matches and the same limits reached.
+- Both scans report the same verdict, detections and limits, and finish alike: complete, or stopped by the same failure.
+- Both scans keep their time limit and limit on reading, so a scan that stops only because fewer produced bytes are held is seen differently.
+- Known exceptions, each a defect: VBA project text, PDF scripts and object-stream objects, and objects in PDF object streams past 8 MiB with the document facts they give are seen only when they can be held (#92); a PDF stream produced again past its first 64 KiB reads as empty, and the scan stops (#97).

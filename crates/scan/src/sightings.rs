@@ -1,9 +1,7 @@
 use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, DigestsInProgress};
-use debar_platform::input::{InputError, ObjectBytes};
-
-use crate::object_bytes::CHUNK_LENGTH;
+use debar_platform::input::ObjectBytes;
 
 const SHA256_ONLY: DigestNeed = DigestNeed {
     md5: false,
@@ -25,12 +23,18 @@ pub enum Sight {
     Matched {
         matched_as: ObjectKind,
         length: u64,
-        content: ContentDigest,
+        read: ContentRead,
     },
     Entry(EntrySeen),
     Fact(Fact),
     Alert(String),
     Limit(Limit),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentRead {
+    pub through: u64,
+    pub sha256: [u8; 32],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,10 +48,30 @@ pub struct EntrySeen {
     pub position: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ContentDigest {
-    Sha256([u8; 32]),
-    Unreadable(String),
+pub(crate) struct ReadWatched {
+    digesting: DigestsInProgress,
+    through: u64,
+}
+
+impl ReadWatched {
+    pub(crate) fn new() -> Self {
+        Self {
+            digesting: DigestsInProgress::new(SHA256_ONLY),
+            through: 0,
+        }
+    }
+
+    pub(crate) fn update(&mut self, chunk: &[u8]) {
+        self.digesting.update(chunk);
+        self.through = self.through.saturating_add(chunk.length());
+    }
+
+    pub(crate) fn finish(self) -> ContentRead {
+        ContentRead {
+            through: self.through,
+            sha256: self.digesting.finish().sha256.unwrap_or_default(),
+        }
+    }
 }
 
 impl EntrySeen {
@@ -62,35 +86,4 @@ impl EntrySeen {
             position: entry.position,
         }
     }
-}
-
-impl ContentDigest {
-    pub(crate) fn read_again(bytes: &dyn ObjectBytes) -> Self {
-        match sha256_read_again(bytes) {
-            Ok(sha256) => Self::Sha256(sha256),
-            Err(error) => Self::Unreadable(error.to_string()),
-        }
-    }
-}
-
-fn sha256_read_again(bytes: &dyn ObjectBytes) -> Result<[u8; 32], InputError> {
-    let mut digesting = DigestsInProgress::new(SHA256_ONLY);
-    let length = bytes.length();
-    let chunk_length = usize::try_from(length)
-        .unwrap_or(CHUNK_LENGTH)
-        .min(CHUNK_LENGTH);
-    let mut chunk = vec![0u8; chunk_length];
-    let mut offset = 0u64;
-    while offset < length {
-        let wanted = length
-            .saturating_sub(offset)
-            .min(u64::try_from(chunk_length).unwrap_or(u64::MAX));
-        let filled = chunk
-            .get_mut(..usize::try_from(wanted).unwrap_or(chunk_length))
-            .unwrap_or_default();
-        bytes.read_again_at(offset, filled)?;
-        digesting.update(filled);
-        offset = offset.saturating_add(wanted);
-    }
-    Ok(digesting.finish().sha256.unwrap_or_default())
 }

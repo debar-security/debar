@@ -31,5 +31,5 @@ pub use settings::{
     DEFAULT_LARGEST_SCAN, DEFAULT_MOST_FILES, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits,
     Matching, ObjectSteps, ScanSettings,
 };
-pub use sightings::{ContentDigest, EntrySeen, Sight, Sighting};
+pub use sightings::{ContentRead, EntrySeen, Sight, Sighting};
 pub use typing::{TypingError, kind_after_full_scan, kind_from_first_bytes};
