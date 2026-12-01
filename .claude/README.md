@@ -42,7 +42,7 @@ They need `GH_TOKEN` exported (`export GH_TOKEN="$(gh auth token)"`, with the `p
 
 ## The board
 
-The "Debar" project, https://github.com/users/mkhanal/projects/2, linked to this repository and to the comparison harness's.
+The "Debar" project, https://github.com/orgs/debar-security/projects/1, linked to this repository and to the comparison harness's.
 
 - **Status**: Open (not yet claimed), In Progress (held by the branch in **Branch** or an open pull request), In Review (pull request ready), Done (merged or closed). The board's workflows set Open when an item is added and Done when it closes or its pull request merges.
 - **Classification**: Theme, Kind, Area, Impact and Why it matters, chosen by [`skills/claim/work-classification.md`](./skills/claim/work-classification.md); **Lines changed** and **Files changed** for pull requests.

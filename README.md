@@ -4,6 +4,8 @@ A file scanner that finds malware using existing signature databases, built to s
 
 What it is and what it promises: [PRODUCT.md](./PRODUCT.md).
 
+How fast it scans next to other scanners, with the machines, the test files, the numbers and how to repeat them: [debar-benchmarks](https://github.com/debar-security/debar-benchmarks).
+
 ## Working in this repository
 
 - [AGENTS.md](./AGENTS.md): where everything is and how work proceeds.

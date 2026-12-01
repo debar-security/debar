@@ -2,23 +2,26 @@
 
 Numbered hard requirements. They bind all code, specifications, study notes and releases.
 
-## 1. Same Signatures, Same Detections
+## 1. Same Signatures, Every Detection The Reference Makes
 
-For each supported signature format, Debar loads every database file unchanged. The reference scanner is the program the signatures were written for, at the one version pinned in that format's study folder. For the same file, databases and settings:
+For each supported signature format, Debar loads every database file unchanged. The reference scanner is the program the signatures were written for, at the one version pinned in that format's study folder. Its detections are a floor Debar always meets, never a ceiling. For the same file, databases and settings:
 
-- **The verdict is the same.**
-- **Asked for every detection**, Debar reports the same set of signature names the reference scanner reports. The order they are found in and how often one repeats are not part of the result.
-- **Asked for one detection**, the name Debar reports is one the reference scanner reports for that file when asked for every detection, and of the same class (strong or potentially unwanted).
+- **Whatever the reference detects, Debar detects**, with a verdict of the same class (strong or potentially unwanted).
+- **Asked for every detection**, Debar reports every signature name the reference scanner reports. The order they are found in and how often one repeats are not part of the result.
+- **Asked for one detection**, when the reference reports one, the name Debar reports is one the reference reports for that file when asked for every detection, and of the same class.
+- **The reference's misses are not kept.** Where the reference fails to detect because of a defect, or because of a limit that exists for its own design's resources and that Debar can lift or widen without risk, Debar may detect more (§2). Each kind of detection Debar makes beyond the reference's is recorded with its cause in that format's study folder.
+- **A detection beyond the reference is never a false positive.** That is the aim, and proof serves it: each kind of detection Debar makes beyond the reference's is admitted only once the comparison harness has proved it, and a kind not admitted is a defect. The proof is the reference making the same detection, under the same signature name and class, with the same trust and context the detection has in the whole file: no object containing it is one the databases mark as trusted, and every condition the signature places on its container or host holds. A view, such as a page without its tags, is not a file, and is proved through the reference handling the whole file with its limits raised through its own options, or through the object that produces the view. A kind that comes from a reference defect no option lifts is admitted only by a person's decision recorded with its evidence, kind by kind, and even then each detection of that kind is proved on its own: the content it was found in is shown to be in the file by an extraction independent of Debar, and the reference makes the detection on that content with the same trust and context.
+- **This proof binds signature formats that have a reference scanner.** Sources without one, such as hash and indicator feeds (ROADMAP piece 12), are bound by a proof rule of their own, written when that piece starts.
 
 Native mode also offers every detection on request.
 
-## 2. Match What A Signature Can Observe
+## 2. Observe At Least What The Reference Observes
 
-Signatures were written and tested against what their reference scanner hands to matching: extracted content, normalised text, hashes, file types, container facts and offsets. Debar produces the same, even where the reference's behaviour looks wrong.
+Signatures were written and tested against what their reference scanner hands to matching: extracted content, normalised text, hashes, file types, container facts and offsets. Debar hands matching at least the same, even where the reference's behaviour looks wrong, so that every detection the reference makes, Debar makes.
 
-Everything a signature cannot observe is Debar's to do better: failures, memory use, speed, error handling and internal structure.
-
-A difference in what a signature can observe is a defect, unless a person has decided to keep it and it is recorded in that format's study folder with the evidence that no detection depends on it.
+- **Debar may hand matching more.** Where the reference hands matching less than a file holds, because of a defect or a limit set for its own design's resources, Debar may also match what it leaves out: content it skips, views it does not make, objects it does not reach. What Debar adds comes beside what the reference produces, never in its place.
+- Everything a signature cannot observe is Debar's to do better: failures, memory use, speed, error handling and internal structure.
+- A difference that loses something the reference hands to matching is a defect, unless a person has decided to keep it and it is recorded in that format's study folder with the evidence that no detection depends on it.
 
 ## 3. Debar's Code Is Its Own
 
@@ -109,6 +112,24 @@ Debar is memory safe. No input, image, setting, schedule or other process can ma
 - In the platform layer, each unsafe operation lives in one small type whose public interface is safe. The facts it relies on are carried by types (ownership, lifetimes, immutability), never by a caller's care. Each block performs one unsafe operation and states the facts it relies on in a `// SAFETY:` line, and is run under Miri where Miri can run and fuzzed where outside data reaches it.
 - Memory shared with the outside, such as a mapped file, is accepted only in a form no other party can change or shorten while it is mapped.
 - A dependency's own unsafe code is accepted only when it has been reviewed and the review recorded.
+
+## 19. Whole Solutions, Never Patchwork
+
+A change solves its problem where the problem starts, as one piece of Debar's design, so that a reader finds one story in the code and not a fix layered over it.
+
+- **Patchwork is not done.** That means a special case for the input that showed the problem, a workaround or fallback where a fault shows instead of where it starts, a flag or branch added beside code that is not understood, and unfinished or unchecked work bolted on instead of rebuilt to the design.
+- When the design itself is what is wrong, the design is changed, recorded in [architecture-overview/DECISIONS.md](./architecture-overview/DECISIONS.md), and the code follows it.
+- **A patch is allowed only when no whole solution exists.** It is then recorded in `architecture-overview/DECISIONS.md` with why no whole solution exists and what would remove it, and it is removed when that happens.
+
+## 20. Limits Are Settings
+
+Every bound Debar sets on its own work, on time, memory, sizes, counts or depth, is a configuration option with a default, so the people running Debar choose it for their files and machines.
+
+- A bound is fixed in code only when making it configurable would itself risk security. It is then recorded in [architecture-overview/DECISIONS.md](./architecture-overview/DECISIONS.md) with that risk.
+- A size that reproduces what a signature observes, such as the length of a reference scanner's buffer, is behaviour (§2), not a limit.
+- However many settings this makes, each has a name, a default and a requirement saying what it bounds.
+- A setting's name is scoped, `<scope>.<setting>`, so settings that work together share a scope and read together, and it is the same name in every place it is set or shown.
+- Every setting is documented in Debar's published documentation with what it does and its default. A setting that bounds a resource is also documented with what it bounds and its measured effect on memory, disk and processor, so people can size Debar to the machine they have.
 
 ## Specifications
 

@@ -6,7 +6,7 @@
 
 # Web pages
 
-What signatures for web pages, and signatures for any kind of file, see of a file typed as HTML, as a user of the supported signature format observes it: two views of the page, one without its comments and one without its tags.
+What signatures see of a file typed as HTML, as a user of the supported signature format observes it: three views of the page, one without its comments, one without its tags, and one holding its normalised scripts.
 
 ## A Web Page Is Matched Through Its Page Without Comments And Its Page Without Tags
 
@@ -40,7 +40,7 @@ What signatures for web pages, and signatures for any kind of file, see of a fil
 
 - A file typed as HTML of more than 40 MiB is reported with no detection, whatever signatures its bytes hold.
 
-## A Page Of More Than 8 MiB Is Matched Only Through Its Page Without Comments
+## A Page Of More Than 8 MiB Is Not Matched Through Its Page Without Tags
 
 - A file typed as HTML of more than 8 MiB is not matched through its page without tags.
 
@@ -51,3 +51,23 @@ What signatures for web pages, and signatures for any kind of file, see of a fil
 ## Without Every Match, A Detection In The Page Without Comments Ends The Page's Matching
 
 - Without every match, a page whose page without comments holds a detection is not matched through its page without tags.
+
+## A Web Page's Scripts Are Matched As A Page And Then As Text
+
+- After the page without tags, the page's normalised scripts are matched by signatures for web pages and signatures for any kind of file, then by signatures for text and signatures for any kind of file.
+- Signatures for text do not see the page without comments or the page without tags.
+- A page of more than 8 MiB still has its scripts matched.
+
+## A Page's Scripts Are Written As The Supported Format Normalises Them
+
+- Every `<script>` element, whatever its language, is written as `<script>`, its tokens and `</script>`, and scripts are separated by a newline.
+- Whitespace and comments are left out, a space is kept only between two letters or digits, and everything is lowercased.
+- Strings are written in double quotes with their escapes decoded, and a string added to a string is written as one.
+- Names declared by `var`, as a function or as a parameter are written `n000`, `n001` and on, numbered afresh in each script.
+- `eval` and `unescape` of a string are replaced by what they decode to.
+
+## Decoding Adds At Most The Decoded-Script Limit To A Page's Script
+
+- Text decoded from `eval`, `dF` and unpacking is taken into one script up to `--max-decoded-script-size` bytes, 16 MiB by default.
+- Decoded text beyond the limit is left out of the page's scripts.
+- A limit of 0 takes in all of it.

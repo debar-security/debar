@@ -221,7 +221,7 @@ pub enum WholeObjectEnd {
 pub fn scan_object(
     image: &Image<'_>,
     request: PatternRequest<'_>,
-    executable_layout: impl FnOnce() -> Option<ExecutableLayout>,
+    executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
     object: &[u8],
 ) -> Result<PatternOutcomes, PatternScanError> {
     let mut scan = PatternScan::new(image, request, executable_layout)?;
@@ -901,7 +901,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     pub fn new(
         image: &'i Image<'m>,
         request: PatternRequest<'r>,
-        executable_layout: impl FnOnce() -> Option<ExecutableLayout>,
+        executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
     ) -> Result<Self, PatternScanError> {
         Self::reusing(image, request, executable_layout, &MatchedGroups::default())
     }
@@ -910,7 +910,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     pub fn reusing(
         image: &'i Image<'m>,
         request: PatternRequest<'r>,
-        executable_layout: impl FnOnce() -> Option<ExecutableLayout>,
+        executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
         matched_before: &MatchedGroups,
     ) -> Result<Self, PatternScanError> {
         let selected = selected_groups(image, request.selection)?;
@@ -958,7 +958,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .max()
             .unwrap_or(0);
         let executable_layout = match selected.layout {
-            LayoutNeed::Executable => executable_layout(),
+            LayoutNeed::Executable => executable_layout()?,
             LayoutNeed::NotExecutable | LayoutNeed::NeverResolved => None,
         };
         Ok(Self {

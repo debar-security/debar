@@ -1,14 +1,15 @@
 # Debar
 
-Debar is a file scanner that finds malware using existing signature databases. Someone already running the scanner those signatures were written for can switch to Debar and keep their databases, commands, configuration and integrations.
+Debar is a file scanner that finds malware using existing signature databases, in several formats at once. It is a superset of the scanners those formats were written for: someone running one or more of them can switch to Debar, keep their databases, rules, commands, configuration and integrations, and get at least every detection each of them gives, from one scan.
 
 It is its own program, written in Rust to its own design.
 
 ## Supported signature formats
 
 - ClamAV signature databases.
+- Next: YARA rules, then others.
 
-A signature format is a part that plugs into the engine. Others can be added beside the first.
+A signature format is a part that plugs into the engine, and every supported format's signatures run in the same scan over the same objects, each detection saying which format and source it came from. Nothing in the engine is shaped by any one format (Constitution §11), so each format added makes the scanner stronger, never narrower.
 
 ## Signature sources
 
@@ -19,12 +20,15 @@ Choosing sources is part of the roadmap, not the first release.
 ## Compatible interfaces
 
 - ClamAV's: the parameters of its commands, its daemon's socket protocol, and its configuration files.
+- Next: YARA's.
 
-A compatible interface is also a part. It covers what a user of that scanner sees, not the code behind it.
+A compatible interface is a package of its own, outside the engine, installed only by those who want it. It links Debar's native library and translates one scanner's commands, protocol and configuration onto native mode, in the same process. It covers what a user of that scanner sees, not the code behind it, and it may provide that scanner's program names. The engine and native mode carry no other scanner's surface.
+
+How exact a package is follows who depends on it: exact where programs read the result (a daemon's socket protocol and replies, a command's exit codes and result lines), compatible where configuration changes behaviour, and the commonly used options where people type commands. An option a package does not support fails with a clear message, never silently.
 
 ## Aims
 
-1. **A drop-in replacement.** For each supported format, Debar works with every signature and handles every case the format's own scanner handles.
+1. **A drop-in replacement, and a superset.** For each supported format, Debar works with every signature and handles every case the format's own scanner handles, and one Debar does the work of all of them together.
 2. **A much smaller footprint.** It uses far less memory and other system resources than that scanner.
 3. **Near-instant start.** It is ready to scan almost as soon as it starts.
 4. **Faster scanning.** It scans the same files far faster than that scanner: at least twice as fast on every kind of file, aiming for fifty times.
@@ -36,26 +40,27 @@ The second, third and fourth aims are budgets every change is tested against (Co
 - **The same signatures.** Every database file of a supported format loads unchanged.
 - **An updater.** It fetches the format's published databases, verifies them and applies incremental updates.
 - **Live updates.** New signatures take effect while scans continue, with no downtime.
-- **The same detections.** Whatever the format's own scanner flags, Debar flags, under the same signature name.
+- **At least the same detections.** Whatever the format's own scanner flags, Debar flags, under the same signature name. What that scanner misses only because of its own defects or resource limits, Debar does not miss.
 - **The same interface, in compatibility mode.** The commands, parameters, network protocol and configuration files a user of that scanner already relies on work unchanged, under Debar's program names.
 
 ## Two modes
 
-- **Compatibility mode** behaves at its interface as the scanner being replaced does, for people switching.
+- **Compatibility mode** behaves at its interface as the scanner being replaced does, for people switching. It is that scanner's compatibility package, over native mode.
 - **Native mode** offers the same functions through Debar's own contract, free to be clearer and faster. Scanning a file streamed over HTTP is part of it.
 
 Native mode also tells a caller what a file holds, not only whether it is known malware:
 
 - **Findings beside the verdict.** Macros, scripts and programs, encrypted content, PDF scripts and launch actions, links to outside content, and content that disagrees with the file's name, each reported as a finding. They come from facts Debar's parsers produce anyway, and cost nothing when not asked for. Which files to accept stays the caller's rule.
 - **Hostile files answered plainly.** Archive bombs, nesting too deep, expansion past a limit and scans over their time budget are refused with a finding naming what was exceeded, and never exhaust the scanner.
-- **The whole file reached.** Parts other scanners can miss, such as entries stored in ZIP64 form and files attached inside a PDF, are scanned too. Compatibility mode does not do this, so its detections stay those of the scanner being replaced.
-- **A confined scanner.** Scanning runs where it cannot reach the network or start programs, keeps nothing after answering, asks a caller to retry when saturated, refuses a sender that stalls, and continues the caller's trace.
+- **The whole file reached.** Parts other scanners can miss, such as entries stored in ZIP64 form and files attached inside a PDF, are scanned too, in both modes, so compatibility mode never misses what native mode finds.
+- **A confined scanner.** The engine has no code that starts a program or opens a network socket while scanning, and Debar ships hardened deployment setups (a systemd unit and a container profile) that deny both at the operating system, so a parser bug cannot be turned into either. It keeps nothing after answering, asks a caller to retry when saturated, refuses a sender that stalls, and continues the caller's trace.
+- **Results as they complete.** `debar scan` writes one result per file as it finishes, as JSON Lines or in a form for a terminal; the daemon and the library give the same per-file results. Acting on a detection (alerting, quarantining, moving, notifying) is done by whatever reads that stream, in its own process with its own privileges. The scanner never starts programs.
 
 Both are faces of one engine.
 
 ## Where Debar differs on purpose
 
-Whatever a signature cannot observe is Debar's to do better: memory held, time taken, limits enforced, and files that make other scanners fail. Whatever a signature can observe matches the scanner the signature was written for, because that is what the signature was tested against. The rule is Constitution §2.
+Whatever a signature cannot observe is Debar's to do better: memory held, time taken, limits enforced, and files that make other scanners fail. Whatever the scanner a signature was written for hands to matching, Debar hands it too, because that is what the signature was tested against; where that scanner hands matching less than the file holds, because of its own defects or limits, Debar may hand it more. The rules are Constitution §1 and §2.
 
 ## First release
 

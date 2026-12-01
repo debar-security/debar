@@ -6,7 +6,7 @@ argument-hint: '<the work, in a sentence> | <issue number>'
 
 # Claim
 
-Every change starts from a GitHub issue that this work holds and nobody else does. An issue is held by the branch recorded in its **Branch** field on the board (the "Debar" project, https://github.com/users/mkhanal/projects/2, shown **In Progress**), or by an open pull request that closes it. It holds until that branch is deleted or the pull request is merged or closed.
+Every change starts from a GitHub issue that this work holds and nobody else does. An issue is held by the branch recorded in its **Branch** field on the board (the "Debar" project, https://github.com/orgs/debar-security/projects/1, shown **In Progress**), or by an open pull request that closes it. It holds until that branch is deleted or the pull request is merged or closed.
 
 One branch may hold any number of issues: related work goes together in one branch and one worktree, or is spread over several, whichever fits. The only rule is that an issue is held by one branch at a time.
 
@@ -29,13 +29,13 @@ A new issue is the last resort. The same need filed twice splits the work and it
 **The current work first.** List the issues this branch already holds, read each one's body, and reread the task in hand:
 
 ```bash
-gh project item-list 2 --owner mkhanal --format json --limit 1000 \
+gh project item-list 1 --owner debar-security --format json --limit 1000 \
   | jq --arg b "$(git branch --show-current)" '[.items[] | select(.branch == $b) | .content.url]'
 ```
 
 If the need is part of that work (a case, a symptom or a step of what the branch already delivers), it needs no issue. When it widens what "done" means, add it to that issue's done-when (`gh issue edit <n> --body-file`) or comment on it.
 
-**Then everyone else's.** Search open issues, open pull requests and recently closed issues in both repositories on the board (`mkhanal/debar`, and for harness work the comparison harness's repository, the board's other one; pass `--repo` to `gh`) with two or three phrasings of the outcome, in domain words, and read each candidate's body, not just its title:
+**Then everyone else's.** Search open issues, open pull requests and recently closed issues in both repositories on the board (`debar-security/debar`, and for harness work the comparison harness's repository, the board's other one; pass `--repo` to `gh`) with two or three phrasings of the outcome, in domain words, and read each candidate's body, not just its title:
 
 ```bash
 gh issue list --state open --search "<words>" --limit 20 --json number,title,url,assignees

@@ -1,7 +1,8 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::html::output::Output;
-use crate::html::page_normaliser::{PageNormaliser, View, is_whitespace};
+use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
+use crate::html::script_normaliser::Script;
 use crate::object::Object;
 
 const LONGEST_CHUNK: usize = 8191;
@@ -18,23 +19,43 @@ pub struct PageInChunks<'o> {
     raw: Vec<u8>,
     chunk: Vec<u8>,
     normaliser: PageNormaliser,
+    open_script: Option<OpenScript>,
+    scripts: Output,
+    decoding_allowance: Option<u64>,
     finished: bool,
 }
 
+struct OpenScript {
+    script: Script,
+    text_started: bool,
+}
+
 impl<'o> PageInChunks<'o> {
-    pub fn new(page: Object<'o>, without_comments: Output, without_tags: Output) -> Self {
+    pub fn new(
+        page: Object<'o>,
+        without_comments: Output,
+        without_tags: Output,
+        scripts: Output,
+        decoding_allowance: Option<u64>,
+    ) -> Self {
         Self {
             page,
             next_chunk_at: 0,
             raw: Vec::new(),
             chunk: Vec::new(),
             normaliser: PageNormaliser::new(without_comments, without_tags),
+            open_script: None,
+            scripts,
+            decoding_allowance,
             finished: false,
         }
     }
 
     pub fn output(&mut self, view: View) -> &mut Output {
-        self.normaliser.output(view)
+        match self.normaliser.output(view) {
+            Some(output) => output,
+            None => &mut self.scripts,
+        }
     }
 
     pub const fn is_finished(&self) -> bool {
@@ -47,33 +68,83 @@ impl<'o> PageInChunks<'o> {
         }
         if !self.read_a_chunk(reread)? {
             self.normaliser.finish();
+            self.finish_the_open_script();
             self.finished = true;
             return Ok(true);
         }
+        let mut script_text_from = self
+            .open_script
+            .as_ref()
+            .filter(|open| open.text_started)
+            .map(|_| 0usize);
         let leading_whitespace = self
             .chunk
             .iter()
             .take_while(|&&byte| is_whitespace(byte))
             .count();
-        let mut rest = self.chunk.get(leading_whitespace..).unwrap_or_default();
-        while let Some((&byte, after)) = rest.split_first() {
+        let mut at = leading_whitespace;
+        while let Some(&byte) = self.chunk.get(at) {
+            let rest = self.chunk.get(at..).unwrap_or_default();
             let plain_text = self.normaliser.normalise_plain_text(rest);
             if plain_text > 0 {
-                rest = rest.get(plain_text..).unwrap_or_default();
+                let edges = self.normaliser.take_script_edges();
+                self.follow_script_edges(edges, at, &mut script_text_from);
+                at = at.saturating_add(plain_text);
                 continue;
             }
-            rest = after;
             if self.normaliser.reads_data_uri_bytes_as_they_are() {
                 self.normaliser.normalise_byte(byte);
-                continue;
+            } else {
+                match byte {
+                    b'\r' => {}
+                    b'\n' => self.normaliser.normalise_byte(b' '),
+                    _ => self.normaliser.normalise_byte(byte),
+                }
             }
-            match byte {
-                b'\r' => {}
-                b'\n' => self.normaliser.normalise_byte(b' '),
-                _ => self.normaliser.normalise_byte(byte),
-            }
+            let edges = self.normaliser.take_script_edges();
+            self.follow_script_edges(edges, at, &mut script_text_from);
+            at = at.saturating_add(1);
+        }
+        if let (Some(from), Some(open)) = (script_text_from, self.open_script.as_mut()) {
+            open.script.read(self.chunk.get(from..).unwrap_or_default());
         }
         Ok(true)
+    }
+
+    fn follow_script_edges(
+        &mut self,
+        edges: ScriptEdges,
+        at: usize,
+        script_text_from: &mut Option<usize>,
+    ) {
+        if edges.opened && self.open_script.is_none() {
+            self.open_script = Some(OpenScript {
+                script: Script::new(self.decoding_allowance),
+                text_started: false,
+            });
+        }
+        if edges.text_starts
+            && let Some(open) = self.open_script.as_mut()
+            && !open.text_started
+        {
+            open.text_started = true;
+            *script_text_from = Some(at);
+        }
+        if edges.closed {
+            if let (Some(from), Some(open)) = (script_text_from.take(), self.open_script.as_mut()) {
+                open.script
+                    .read(self.chunk.get(from..=at).unwrap_or_default());
+            }
+            self.finish_the_open_script();
+        }
+    }
+
+    fn finish_the_open_script(&mut self) {
+        if let Some(open) = self.open_script.take() {
+            let written_before = self.scripts.length() > 0;
+            let written = open.script.finish(written_before);
+            self.scripts.write_all(&written);
+        }
     }
 
     fn read_a_chunk(&mut self, reread: Reread) -> Result<bool, InputError> {
