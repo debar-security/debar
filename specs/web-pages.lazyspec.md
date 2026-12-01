@@ -36,13 +36,13 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 
 - A hash signature listing the hash and size of the page without comments, or of the page without tags, is reported on the page.
 
-## A Page Of More Than 40 MiB Is Not Matched At All
+## A Page Larger Than limits.normalised-page-size, 40 MiB By Default, Is Not Matched At All
 
-- A file typed as HTML of more than 40 MiB is reported with no detection, whatever signatures its bytes hold.
+- With the default settings, a file typed as HTML of more than 40 MiB is reported with no detection, whatever signatures its bytes hold.
 
-## A Page Of More Than 8 MiB Is Not Matched Through Its Page Without Tags
+## A Page Larger Than limits.page-without-tags-size, 8 MiB By Default, Is Not Matched Through Its Page Without Tags
 
-- A file typed as HTML of more than 8 MiB is not matched through its page without tags.
+- With the default settings, a file typed as HTML of more than 8 MiB is not matched through its page without tags.
 
 ## Text Found To Be A Web Page Is Matched Through Its Views
 

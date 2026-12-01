@@ -31,8 +31,6 @@ use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
-pub const MOST_PRODUCED_BYTES_HELD: u64 = 16 * 1024 * 1024;
-pub const MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
 
 pub struct FinishedObject<'o> {
     pub layer: LayerId,
@@ -85,7 +83,7 @@ pub fn scan_with_modules(
         facts: Vec::new(),
         produced_held: 0,
         uncounted_outputs: 0,
-        uncounted_outputs_allowed: MOST_UNCOUNTED_MODULE_OUTPUTS,
+        uncounted_outputs_allowed: settings.limits.most_uncounted_module_outputs,
         observer,
     };
     let completion = match scan.scan_top_level() {
@@ -362,10 +360,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(ModuleContext::new(
             ContextOfTheObject {
                 room: self.ledger.room(),
-                room_to_produce: MOST_PRODUCED_BYTES_HELD.saturating_sub(self.produced_held),
+                room_to_produce: self.room_to_produce(),
                 most_files: self.settings.limits.most_files,
-                deepest_level: self.settings.limits.deepest_level,
+                deepest_level: self.settings.limits.deepest_level.level(),
                 most_decoded_script_bytes: self.settings.limits.most_decoded_script_bytes,
+                largest_page_normalised: self.settings.limits.largest_page_normalised,
+                largest_page_without_tags: self.settings.limits.largest_page_without_tags,
+                largest_text_normalised: self.settings.limits.largest_text_normalised,
                 largest_vba_module: self.settings.limits.largest_vba_module,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
                 facts_wanted: self.settings.facts == Facts::Gathered,
@@ -375,6 +376,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             last_part,
             self.ledger.shared_work(),
         ))
+    }
+
+    fn room_to_produce(&self) -> u64 {
+        self.settings
+            .limits
+            .most_produced_bytes_held
+            .map_or(u64::MAX, |most| most.saturating_sub(self.produced_held))
     }
 
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {
@@ -441,7 +449,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             }
             PartBytes::Produced(produced) => {
                 let length = ObjectBytes::length(produced.as_slice());
-                let room = MOST_PRODUCED_BYTES_HELD.saturating_sub(self.produced_held);
+                let room = self.room_to_produce();
                 if length > room {
                     return Err(ScanFailure::ProducedBeyondRoom { length, room });
                 }
@@ -468,7 +476,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn held_if_it_fits(&self, window: Object<'o>) -> Result<(Object<'o>, u64), ScanFailure> {
         let length = window.length();
-        let room = MOST_PRODUCED_BYTES_HELD.saturating_sub(self.produced_held);
+        let room = self.room_to_produce();
         let Some(fitting) = usize::try_from(length).ok().filter(|_| length <= room) else {
             return Ok((window, 0));
         };
@@ -525,7 +533,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             .map(|per_byte| per_byte.saturating_mul(object.length()));
         let (digests, how_far) = to_hash.digests(object, most_hashed)?;
         if how_far == Hashed::UpToTheLimit {
-            self.limit_reached_silently(Limit::SectionHashBytes);
+            self.limit_reached_silently(Limit::SectionHashBytesPerObjectByte);
         }
         for section in sections {
             let Some(found) = digests.of(SectionWindow::of(*section)) else {
@@ -905,7 +913,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::LargestVbaModule
             | Limit::MostDecodedScriptBytes
             | Limit::MostProducedBytesHeld
-            | Limit::SectionHashBytes
+            | Limit::SectionHashBytesPerObjectByte
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders
@@ -1081,7 +1089,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
-        | Limit::SectionHashBytes
+        | Limit::SectionHashBytesPerObjectByte
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
         | Limit::EmailHeaders

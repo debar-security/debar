@@ -10,6 +10,9 @@ pub struct ModuleContext {
     most_files: Option<u64>,
     deepest_level: u32,
     most_decoded_script_bytes: Option<u64>,
+    largest_page_normalised: Option<u64>,
+    largest_page_without_tags: Option<u64>,
+    largest_text_normalised: Option<u64>,
     largest_vba_module: Option<u64>,
     found_inside_another: bool,
     facts_wanted: bool,
@@ -27,6 +30,9 @@ pub struct ContextOfTheObject {
     pub most_files: Option<u64>,
     pub deepest_level: u32,
     pub most_decoded_script_bytes: Option<u64>,
+    pub largest_page_normalised: Option<u64>,
+    pub largest_page_without_tags: Option<u64>,
+    pub largest_text_normalised: Option<u64>,
     pub largest_vba_module: Option<u64>,
     pub found_inside_another: bool,
     pub facts_wanted: bool,
@@ -54,6 +60,9 @@ impl ModuleContext {
             most_files: object.most_files,
             deepest_level: object.deepest_level,
             most_decoded_script_bytes: object.most_decoded_script_bytes,
+            largest_page_normalised: object.largest_page_normalised,
+            largest_page_without_tags: object.largest_page_without_tags,
+            largest_text_normalised: object.largest_text_normalised,
             largest_vba_module: object.largest_vba_module,
             found_inside_another: object.found_inside_another,
             facts_wanted: object.facts_wanted,
@@ -68,6 +77,21 @@ impl ModuleContext {
     #[must_use]
     pub const fn most_decoded_script_bytes(&self) -> Option<u64> {
         self.most_decoded_script_bytes
+    }
+
+    #[must_use]
+    pub const fn largest_page_normalised(&self) -> Option<u64> {
+        self.largest_page_normalised
+    }
+
+    #[must_use]
+    pub const fn largest_page_without_tags(&self) -> Option<u64> {
+        self.largest_page_without_tags
+    }
+
+    #[must_use]
+    pub const fn largest_text_normalised(&self) -> Option<u64> {
+        self.largest_text_normalised
     }
 
     #[must_use]

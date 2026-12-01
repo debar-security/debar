@@ -20,13 +20,16 @@ pub use report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
 pub use scan::{
-    FinishedObject, LARGEST_OBJECT_LEFT_UNSCANNED, MOST_PRODUCED_BYTES_HELD,
-    MOST_UNCOUNTED_MODULE_OUTPUTS, ObjectObserver, Unobserved, scan, scan_with_modules,
+    FinishedObject, LARGEST_OBJECT_LEFT_UNSCANNED, ObjectObserver, Unobserved, scan,
+    scan_with_modules,
 };
 pub use scan_time::{DEFAULT_LONGEST_SCAN, ScanTime};
 pub use settings::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
-    DEFAULT_LARGEST_SCAN, DEFAULT_MOST_FILES, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, Facts,
-    Limits, Matching, ObjectSteps, ScanSettings,
+    DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN,
+    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
+    DEFAULT_MOST_FILES, DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
+    DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, DeepestLevel, Facts, Limits, Matching, ObjectSteps,
+    ScanSettings,
 };
 pub use typing::{TypingError, kind_after_full_scan, kind_from_first_bytes};

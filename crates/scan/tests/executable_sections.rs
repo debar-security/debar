@@ -628,7 +628,7 @@ fn section_hashing_stops_at_its_limit_reports_it_and_keeps_what_it_found() {
         report
             .limits
             .iter()
-            .any(|reached| reached.limit == Limit::SectionHashBytes)
+            .any(|reached| reached.limit == Limit::SectionHashBytesPerObjectByte)
     );
     let names: Vec<String> = report
         .reported

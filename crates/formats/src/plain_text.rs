@@ -10,8 +10,6 @@ use crate::module::{
 use crate::object::Object;
 use crate::plain_text::normalised_text::{NormalisedText, PieceLength, Regenerated, normalise};
 
-pub const LARGEST_TEXT_NORMALISED: u64 = 20 * 1024 * 1024;
-
 pub struct PlainText;
 
 pub static PLAIN_TEXT: PlainText = PlainText;
@@ -99,7 +97,10 @@ impl<'o> PartSource<'o> for TextView<'o> {
             }
             TextView::Finished => return Ok(None),
         };
-        if object.length() > LARGEST_TEXT_NORMALISED {
+        if context
+            .largest_text_normalised()
+            .is_some_and(|largest| object.length() > largest)
+        {
             return self.next(context);
         }
         let Some(piece) = context

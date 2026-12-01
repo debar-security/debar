@@ -31,6 +31,7 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - Where the reference scanner cannot read an executable's header, no section is detected.
 - A section over 1 GiB is not hashed.
 - Hashing sections adds nothing to the work the scan time limit counts.
-- Sections are hashed until the bytes hashed for one object would pass the section-hash limit, by default four times the object's size.
-- Reaching the section-hash limit names `section-hash-bytes` among the limits reached and raises no limit alert.
-- Sections hashed before the section-hash limit was reached are still looked up.
+- Sections are hashed until the bytes hashed for one object would pass `limits.section-hash-bytes-per-object-byte` times the object's size, 4 by default.
+- Reaching that limit names `section-hash-bytes-per-object-byte` among the limits reached and raises no limit alert.
+- Sections hashed before that limit was reached are still looked up.
+- Hashing reads the file again outside `limits.reads-per-scanned-byte`.

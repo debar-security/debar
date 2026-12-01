@@ -160,12 +160,15 @@ dependencies = [
 name = "debar-interfaces"
 version = "0.0.0"
 dependencies = [
+ "debar-formats",
  "debar-image",
  "debar-matching",
  "debar-platform",
  "debar-scan",
+ "flate2",
  "serde_json",
  "sha2",
+ "toml",
 ]
 
 [[package]]

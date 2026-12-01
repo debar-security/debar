@@ -17,6 +17,11 @@ debar-platform.workspace = true
 debar-scan.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+debar-formats.workspace = true
+flate2.workspace = true
 
 [lints]
 workspace = true

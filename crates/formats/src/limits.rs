@@ -8,7 +8,7 @@ pub enum Limit {
     LargestVbaModule,
     MostDecodedScriptBytes,
     MostProducedBytesHeld,
-    SectionHashBytes,
+    SectionHashBytesPerObjectByte,
     EmailLineFolds,
     EmailHeaderBytes,
     EmailHeaders,

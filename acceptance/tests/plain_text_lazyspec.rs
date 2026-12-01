@@ -136,8 +136,9 @@ fn whitespace_starts_afresh_every_131_072_bytes_plus_the_longest_part_of_a_signa
 }
 
 #[test]
-fn text_of_more_than_20_mib_is_not_normalised() {
-    const REQUIREMENT: &str = "Text Of More Than 20 MiB Is Not Normalised";
+fn text_larger_than_the_normalised_text_size_is_not_normalised() {
+    const REQUIREMENT: &str =
+        "Text Larger Than limits.normalised-text-size, 20 MiB By Default, Is Not Normalised";
     let (directory, compiled) = databases("plain-text-largest", &[]);
     let text_of = |length: usize| {
         let mut text = b"Some   hello world ".to_vec();

@@ -531,7 +531,7 @@ fn sections_are_hashed_within_the_section_hash_limit(requirement: &str) {
         ),
         (
             vec!["Test.FirstLongSection.UNOFFICIAL".to_owned()],
-            serde_json::json!(["section-hash-bytes"])
+            serde_json::json!(["section-hash-bytes-per-object-byte"])
         ),
         "{requirement}"
     );
