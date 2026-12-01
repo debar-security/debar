@@ -34,4 +34,3 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - Sections are hashed until the bytes hashed for one object would pass `limits.section-hash-bytes-per-object-byte` times the object's size, 4 by default.
 - Reaching that limit names `section-hash-bytes-per-object-byte` among the limits reached and raises no limit alert.
 - Sections hashed before that limit was reached are still looked up.
-- Hashing reads the file again outside `limits.reads-per-scanned-byte`.

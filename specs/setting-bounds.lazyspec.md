@@ -31,6 +31,12 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - A scan reads at most this many times `limits.scan-size` from the file; one that would read more ends incomplete.
 
+## limits.section-hash-bytes-per-object-byte Bounds The Bytes Hashed For One Windows Program's Sections
+
+- Sections are hashed while the bytes hashed stay within this many times the program's size; past it the rest are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete.
+- `unbounded` hashes every section.
+- Hashing reads the file again outside `limits.reads-per-scanned-byte`.
+
 ## memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member
 
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.

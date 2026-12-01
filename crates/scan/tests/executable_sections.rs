@@ -661,3 +661,48 @@ fn section_hashing_without_its_limit_hashes_every_section() {
 
     assert_eq!(found.names.len(), SECTIONS as usize);
 }
+
+#[test]
+fn a_shorter_window_that_fits_the_section_hash_limit_is_hashed_and_a_longer_one_at_its_start_is_not()
+ {
+    const LENGTH: u32 = 0x4000;
+    let mut pe = Pe::new();
+    pe.length = LENGTH as usize;
+    let at = |virtual_address: u32, raw_pointer: u32, raw_size: u32| Section {
+        virtual_address,
+        virtual_size: raw_size,
+        raw_pointer,
+        raw_size,
+    };
+    pe.sections = vec![
+        at(0x1000, 0x200, 0x3000),
+        at(0x10_000, 0x400, 0x200),
+        at(0x20_000, 0x400, 0x3c00),
+    ];
+    let object = pe.bytes();
+    let listed = [
+        section("Test.Earlier", &object[0x200..0x3200]),
+        section("Test.Shorter", &object[0x400..0x600]),
+        section("Test.Longer", &object[0x400..0x4000]),
+    ];
+    let compiled = image(&listed, true);
+    let image = Image::open(&compiled).unwrap();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        limits: Limits {
+            section_hash_bytes_per_object_byte: Some(1),
+            ..Limits::default()
+        },
+        ..ScanSettings::default()
+    };
+
+    let report = scan(&image, &object.as_slice(), &settings, &mut Unobserved);
+
+    assert!(matches!(report.completion, Completion::LimitReached));
+    let names: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    assert_eq!(names, ["Test.Earlier", "Test.Shorter"]);
+}

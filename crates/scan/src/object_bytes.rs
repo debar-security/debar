@@ -9,6 +9,12 @@ pub(crate) enum ChunkUse {
     Stop,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Reading {
+    Counted,
+    Again,
+}
+
 pub(crate) enum ReadThrough {
     ToTheEnd,
     StoppedAt(u64),
@@ -16,6 +22,7 @@ pub(crate) enum ReadThrough {
 
 pub(crate) fn read_in_chunks(
     bytes: &dyn ObjectBytes,
+    reading: Reading,
     mut use_chunk: impl FnMut(&[u8]) -> ChunkUse,
 ) -> Result<ReadThrough, InputError> {
     let length = bytes.length();
@@ -33,7 +40,10 @@ pub(crate) fn read_in_chunks(
         let filled = chunk
             .get_mut(..usize::try_from(wanted).unwrap_or(CHUNK_LENGTH))
             .unwrap_or_default();
-        bytes.read_at(offset, filled)?;
+        match reading {
+            Reading::Counted => bytes.read_at(offset, filled)?,
+            Reading::Again => bytes.read_again_at(offset, filled)?,
+        }
         offset = offset.saturating_add(wanted);
         if let ChunkUse::Stop = use_chunk(filled) {
             return Ok(ReadThrough::StoppedAt(offset));
@@ -47,7 +57,7 @@ pub(crate) fn digests_of(
     need: DigestNeed,
 ) -> Result<ObjectDigests, InputError> {
     let mut digesting = DigestsInProgress::new(need);
-    read_in_chunks(bytes, |chunk| {
+    read_in_chunks(bytes, Reading::Counted, |chunk| {
         digesting.update(chunk);
         ChunkUse::Continue
     })?;

@@ -7,7 +7,7 @@ use debar_matching::{
 
 use debar_platform::input::InputError;
 
-use crate::object_bytes::{ChunkUse, ObjectBytes, ReadThrough, read_in_chunks};
+use crate::object_bytes::{ChunkUse, ObjectBytes, ReadThrough, Reading, read_in_chunks};
 use crate::report::ScanFailure;
 
 pub(crate) struct OwnBytesMatched {
@@ -85,7 +85,7 @@ fn feed_the_object(
     work: &mut WorkMeter,
 ) -> Result<Fed, ScanFailure> {
     let mut refused: Option<PatternScanError> = None;
-    let read_through = read_in_chunks(bytes, |chunk| {
+    let read_through = read_in_chunks(bytes, Reading::Counted, |chunk| {
         work.charge(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
         if work.ran_out() {
             return ChunkUse::Stop;

@@ -4,7 +4,7 @@ use debar_formats::Object;
 use debar_matching::{DigestNeed, DigestsInProgress, ExecutableSection, ObjectDigests};
 use debar_platform::input::InputError;
 
-use crate::object_bytes::{ChunkUse, ObjectBytes, read_in_chunks};
+use crate::object_bytes::{ChunkUse, ObjectBytes, Reading, read_in_chunks};
 use crate::report::ScanFailure;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,7 +102,7 @@ fn prefix_digests(
     let mut found = Vec::with_capacity(ascending_ends.len());
     let mut ends_left = ascending_ends.iter().map(|end| u64::from(*end)).peekable();
     let mut digested = 0u64;
-    read_in_chunks(bytes, |chunk| {
+    read_in_chunks(bytes, Reading::Again, |chunk| {
         let mut rest = chunk;
         while let Some(&end) = ends_left.peek() {
             let before_the_end =

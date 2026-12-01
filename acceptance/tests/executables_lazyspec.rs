@@ -536,10 +536,17 @@ fn sections_are_hashed_within_the_section_hash_limit(requirement: &str) {
         "{requirement}"
     );
 
-    let real = with_filled_sections(windows_executable());
-    let (directory, compiled) = section_hash_databases("executable-section-hash-limit", &real);
+    let program_shaped = with_filled_sections(windows_executable());
+    let (directory, compiled) =
+        section_hash_databases("executable-section-hash-limit", &program_shaped);
     assert_eq!(
-        reported_for(&directory, &compiled.image, &real, &["--every-match"]).1,
+        reported_for(
+            &directory,
+            &compiled.image,
+            &program_shaped,
+            &["--every-match"]
+        )
+        .1,
         serde_json::json!([]),
         "{requirement}"
     );
