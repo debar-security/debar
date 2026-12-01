@@ -36,10 +36,10 @@ pub use object::Object;
 
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use gzip::{GZIP_FILES, GzipFiles};
-pub use html::{HTML_PAGES, HtmlPages, LARGEST_PAGE_NORMALISED, LARGEST_PAGE_WITHOUT_TAGS};
+pub use html::{HTML_PAGES, HtmlPages};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
-pub use plain_text::{LARGEST_TEXT_NORMALISED, PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
+pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 

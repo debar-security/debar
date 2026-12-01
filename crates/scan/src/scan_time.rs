@@ -14,6 +14,11 @@ impl ScanTime {
         Self { milliseconds }
     }
 
+    #[must_use]
+    pub const fn milliseconds(self) -> u64 {
+        self.milliseconds
+    }
+
     const fn work_allowed(self) -> u64 {
         self.milliseconds.saturating_mul(WORK_PER_MILLISECOND)
     }

@@ -164,6 +164,7 @@ dependencies = [
  "debar-scan",
  "serde_json",
  "sha2",
+ "toml",
 ]
 
 [[package]]

@@ -4,9 +4,12 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use debar_interfaces::{measure_scan, write_comparison_report};
+use debar_interfaces::{
+    EffectiveSettings, GivenSettings, Listing, measure_scan, settings_listing,
+    write_comparison_report,
+};
 use debar_matching::UnwantedCategories;
-use debar_platform::command_line::arguments;
+use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, Facts, Limits, Matching, ObjectSteps,
@@ -15,6 +18,12 @@ use debar_scan::{
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
 const MOST_RECURSION_LEVELS: u32 = 100;
+
+const SETTINGS_REFUSED: u8 = 4;
+const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--describe] [--SCOPE.SETTING=VALUE]...\n\
+  Prints every setting's effective value and where it came from, as a settings file. A setting\n\
+  is taken from the command line, then the DEBAR_SCOPE__SETTING environment variable, then the\n\
+  settings file, then its default. --describe also prints what each setting does.";
 
 const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
   Scans INPUT as one top-level object with the compiled IMAGE and writes REPORT in the\n\
@@ -91,7 +100,7 @@ enum Request {
         matching: Matching,
         heuristic_precedence: bool,
         largest_object_for_regular_expressions: Option<u64>,
-        scan_limits: ScanLimits,
+        scan_limits: Box<ScanLimits>,
         unwanted: Unwanted,
         input: PathBuf,
         report: PathBuf,
@@ -105,6 +114,11 @@ enum Request {
 
 fn main() -> ExitCode {
     let arguments = arguments();
+    if let Some((command, options)) = arguments.split_first()
+        && command == "settings"
+    {
+        return print_settings(options);
+    }
     let Some(request) = request_from(&arguments) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -129,7 +143,7 @@ fn main() -> ExitCode {
                 matching,
                 heuristic_precedence,
                 largest_object_for_regular_expressions,
-                scan_limits,
+                *scan_limits,
             ),
         )
         .map_err(|error| error.to_string()),
@@ -150,6 +164,52 @@ fn main() -> ExitCode {
     }
 }
 
+fn print_settings(options: &[OsString]) -> ExitCode {
+    let Some((listing, given)) = settings_request_from(options) else {
+        eprintln!("{SETTINGS_USAGE}");
+        return ExitCode::from(SETTINGS_REFUSED);
+    };
+    match EffectiveSettings::from_given(&given) {
+        Ok(effective) => {
+            print!("{}", settings_listing(&effective, listing));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("debar: {error}");
+            ExitCode::from(SETTINGS_REFUSED)
+        }
+    }
+}
+
+fn settings_request_from(mut options: &[OsString]) -> Option<(Listing, GivenSettings)> {
+    let mut listing = Listing::Values;
+    let mut given = GivenSettings {
+        settings_file: None,
+        environment: environment_variables(),
+        command_line: Vec::new(),
+    };
+    loop {
+        match options {
+            [] => return Some((listing, given)),
+            [flag, file, rest @ ..]
+                if flag == "--settings-file" && given.settings_file.is_none() =>
+            {
+                given.settings_file = Some(PathBuf::from(file));
+                options = rest;
+            }
+            [flag, rest @ ..] if flag == "--describe" => {
+                listing = Listing::Described;
+                options = rest;
+            }
+            [option, rest @ ..] => {
+                let (name, value) = option.to_str()?.strip_prefix("--")?.split_once('=')?;
+                given.command_line.push((name.to_owned(), value.to_owned()));
+                options = rest;
+            }
+        }
+    }
+}
+
 fn request_from(arguments: &[OsString]) -> Option<Request> {
     match arguments {
         [command, flag, image, rest @ .., input, report]
@@ -166,7 +226,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
                 matching,
                 heuristic_precedence,
                 largest_object_for_regular_expressions,
-                scan_limits,
+                scan_limits: Box::new(scan_limits),
                 unwanted: unwanted_from(rest)?,
                 input: PathBuf::from(input),
                 report: PathBuf::from(report),
