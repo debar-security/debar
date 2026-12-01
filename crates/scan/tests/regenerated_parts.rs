@@ -64,9 +64,14 @@ fn reads_going_back_in_a_regenerated_container_of(parts: usize) -> u64 {
         &mut Unobserved,
     );
     assert!(
-        matches!(report.completion, Completion::Complete),
-        "{:?}",
-        report.completion
+        match report.completion {
+            Completion::Complete => report.limits.is_empty(),
+            Completion::LimitReached => !report.limits.is_empty(),
+            Completion::Incomplete(_) => false,
+        },
+        "{:?} with limits {:?}",
+        report.completion,
+        report.limits
     );
     assert!(
         report.reported.len() > parts,

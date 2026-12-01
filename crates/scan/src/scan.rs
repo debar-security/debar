@@ -85,7 +85,8 @@ pub fn scan_with_modules(
         observer,
     };
     let completion = match scan.scan_top_level() {
-        Ok(Flow::Continue | Flow::Abort) => Completion::Complete,
+        Ok(Flow::Continue | Flow::Abort) if scan.limits.is_empty() => Completion::Complete,
+        Ok(Flow::Continue | Flow::Abort) => Completion::LimitReached,
         Err(failure) => Completion::Incomplete(failure),
     };
     scan.report(completion)

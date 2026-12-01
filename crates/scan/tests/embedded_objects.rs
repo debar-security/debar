@@ -311,9 +311,14 @@ fn scanned_with(image: &[u8], object: &[u8], settings: &ScanSettings<'_>) -> Sca
     let mut objects = Objects::default();
     let report = scan(&image, &Held(object), settings, &mut objects);
     assert!(
-        matches!(report.completion, Completion::Complete),
-        "{:?}",
-        report.completion
+        match report.completion {
+            Completion::Complete => report.limits.is_empty(),
+            Completion::LimitReached => !report.limits.is_empty(),
+            Completion::Incomplete(_) => false,
+        },
+        "{:?} with limits {:?}",
+        report.completion,
+        report.limits
     );
     objects.0.sort_by_key(|object| object.id);
     Scanned {

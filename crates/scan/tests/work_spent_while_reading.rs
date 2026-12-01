@@ -98,7 +98,7 @@ fn a_part_whose_bytes_run_out_the_work_keeps_the_detections_found_before() {
     let report = scanned(&mut Unobserved);
 
     assert!(
-        matches!(report.completion, Completion::Complete),
+        matches!(report.completion, Completion::LimitReached),
         "{:?}",
         report.completion
     );
@@ -140,7 +140,7 @@ fn a_part_whose_bytes_run_out_the_work_before_any_detection_reports_the_limit() 
     let report = scanned_holding(b"nothing to find", &mut Unobserved);
 
     assert!(
-        matches!(report.completion, Completion::Complete),
+        matches!(report.completion, Completion::LimitReached),
         "{:?}",
         report.completion
     );

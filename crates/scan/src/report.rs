@@ -140,6 +140,7 @@ impl From<TypingError> for ScanFailure {
 #[derive(Debug)]
 pub enum Completion {
     Complete,
+    LimitReached,
     Incomplete(ScanFailure),
 }
 

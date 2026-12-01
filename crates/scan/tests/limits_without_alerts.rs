@@ -8,8 +8,8 @@ use debar_formats::FormatModule;
 use debar_image::Image;
 use debar_platform::input::InputError;
 use debar_scan::{
-    FinishedObject, FormatModules, LayerId, Limit, ObjectBytes, ObjectObserver, ScanReport,
-    ScanSettings, scan_with_modules,
+    Completion, FinishedObject, FormatModules, LayerId, Limit, ObjectBytes, ObjectObserver,
+    ScanReport, ScanSettings, scan_with_modules,
 };
 use test_container::{ContainerWriter, TEST_CONTAINER_MODULE, test_container_image_builder};
 
@@ -69,6 +69,11 @@ fn a_limit_reached_without_an_alert_is_recorded_and_keeps_the_layers_above_it_ou
     let (report, cacheability) = scanned(&outer);
 
     assert_eq!(report.reported, Vec::new());
+    assert!(
+        matches!(report.completion, Completion::LimitReached),
+        "{:?}",
+        report.completion
+    );
     assert_eq!(
         report
             .limits
@@ -95,4 +100,19 @@ fn a_limit_reached_without_an_alert_is_recorded_and_keeps_the_layers_above_it_ou
         );
     }
     assert!(above.len() >= 2, "{above:?}");
+}
+
+#[test]
+fn a_scan_that_reaches_no_limit_is_complete() {
+    let clean_part = b"\x00\x00\x00\x00a clean part".to_vec();
+    let container = ContainerWriter::new().stored(&clean_part).end().finish();
+
+    let (report, _) = scanned(&container);
+
+    assert_eq!(report.limits, Vec::new());
+    assert!(
+        matches!(report.completion, Completion::Complete),
+        "{:?}",
+        report.completion
+    );
 }
