@@ -13,8 +13,10 @@ use debar_image::{
     SignatureGroup, TypingRules,
 };
 use debar_matching::{DigestNeed, ObjectDigests};
+use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, Limit, Limits, Matching, ScanSettings, ScanTime, Unobserved, Verdict, scan,
+    Completion, FinishedObject, Limit, Limits, Matching, ObjectBytes, ObjectObserver, ScanSettings,
+    ScanTime, Unobserved, Verdict, scan,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -705,4 +707,59 @@ fn a_shorter_window_that_fits_the_section_hash_limit_is_hashed_and_a_longer_one_
         .map(|found| found.name)
         .collect();
     assert_eq!(names, ["Test.Earlier", "Test.Shorter"]);
+}
+
+struct UnreadableAgain<'b>(&'b [u8]);
+
+impl ObjectBytes for UnreadableAgain<'_> {
+    fn length(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_ref().read_at(offset, into)
+    }
+
+    fn read_again_at(&self, offset: u64, _into: &mut [u8]) -> Result<(), InputError> {
+        Err(InputError::Unreadable {
+            offset,
+            reason: std::io::Error::other("unreadable the second time"),
+        })
+    }
+}
+
+#[derive(Default)]
+struct Cacheability(Vec<bool>);
+
+impl ObjectObserver for Cacheability {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        self.0.push(object.cacheable);
+    }
+}
+
+#[test]
+fn an_object_whose_sections_cannot_be_read_again_is_not_cacheable() {
+    let object = Pe::new().bytes();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        ..ScanSettings::default()
+    };
+    let scanned = |listed: &[Listed]| {
+        let compiled = image(listed, true);
+        let image = Image::open(&compiled).unwrap();
+        let mut told = Cacheability::default();
+        let report = scan(&image, &UnreadableAgain(&object), &settings, &mut told);
+        (report.completion, told.0)
+    };
+
+    let (completion, told) = scanned(&[]);
+    assert!(matches!(completion, Completion::Complete), "{completion:?}");
+    assert_eq!(told, [true]);
+
+    let (completion, told) = scanned(&[section("Test.Section", &object[0x400..0x800])]);
+    assert!(
+        matches!(completion, Completion::Incomplete(_)),
+        "{completion:?}"
+    );
+    assert_eq!(told, [false]);
 }

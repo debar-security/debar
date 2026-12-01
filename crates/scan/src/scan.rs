@@ -146,7 +146,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
 impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     fn scan_top_level(&mut self) -> Result<Flow, ScanFailure> {
         let flow = self.top_level_steps();
-        self.finish_layer();
+        self.finish_layer_after(&flow);
         flow
     }
 
@@ -181,7 +181,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         self.layers.push(arrival, bytes);
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
-        self.finish_layer();
+        self.finish_layer_after(&flow);
         Ok(self.popped_after(flow?))
     }
 
@@ -991,6 +991,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             .describe(kind)
             .map_err(TypingError::Kinds)?
             .ok_or(ScanFailure::KindNotDescribed(kind))
+    }
+
+    fn finish_layer_after(&mut self, flow: &Result<Flow, ScanFailure>) {
+        if flow.is_err() {
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        }
+        self.finish_layer();
     }
 
     fn finish_layer(&mut self) {
