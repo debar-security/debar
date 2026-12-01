@@ -1,8 +1,11 @@
-use debar_image::Image;
+use debar_formats::executable_layout;
+use debar_image::{Image, ObjectKind};
 use debar_matching::{
-    DigestNeed, DigestsInProgress, MatchedGroups, ObjectDigests, PatternOutcomes, PatternRequest,
-    PatternScan, PatternScanError, ScanEnd, ScanProgress, WholeObjectEnd, WorkMeter,
+    DigestNeed, DigestsInProgress, GroupSelection, MatchedGroups, ObjectDigests, PatternOutcomes,
+    PatternRequest, PatternScan, PatternScanError, ScanEnd, ScanProgress, WholeObjectEnd,
+    WorkMeter,
 };
+use debar_platform::input::InputError;
 
 use crate::object_bytes::{ChunkUse, ObjectBytes, ReadThrough, read_in_chunks};
 use crate::report::ScanFailure;
@@ -20,7 +23,22 @@ pub(crate) fn match_own_bytes(
     matched_before: &MatchedGroups,
     work: &mut WorkMeter,
 ) -> Result<OwnBytesMatched, ScanFailure> {
-    let mut scan = PatternScan::reusing(image, request, || None, matched_before)?;
+    let kind = selected_kind(request.selection);
+    let mut layout_unread: Option<InputError> = None;
+    let mut scan = PatternScan::reusing(
+        image,
+        request,
+        || {
+            executable_layout(kind, bytes).unwrap_or_else(|error| {
+                layout_unread = Some(error);
+                None
+            })
+        },
+        matched_before,
+    )?;
+    if let Some(error) = layout_unread {
+        return Err(error.into());
+    }
     let mut digesting = (!digest_need.is_empty()).then(|| DigestsInProgress::new(digest_need));
     let mut digests_while_read = None;
     loop {
@@ -58,6 +76,15 @@ pub(crate) fn match_own_bytes(
                 });
             }
         }
+    }
+}
+
+const fn selected_kind(selection: GroupSelection) -> ObjectKind {
+    match selection {
+        GroupSelection::ForKind(kind)
+        | GroupSelection::ForKindRecognisingTypes(kind)
+        | GroupSelection::TypeRecognitionOnly(kind)
+        | GroupSelection::TypeRecognitionAtEveryOffset(kind) => kind,
     }
 }
 

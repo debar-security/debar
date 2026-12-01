@@ -139,6 +139,7 @@ name = "debar-formats"
 version = "0.0.0"
 dependencies = [
  "debar-image",
+ "debar-matching",
  "debar-platform",
  "flate2",
  "memchr",
