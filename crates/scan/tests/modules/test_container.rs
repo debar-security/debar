@@ -40,6 +40,7 @@ pub const VIEW: u8 = b'V';
 pub const ENTRY: u8 = b'E';
 pub const FACT: u8 = b'F';
 pub const ADMIT: u8 = b'A';
+pub const QUIET_LIMIT: u8 = b'Q';
 pub const END: u8 = b'.';
 
 pub struct TestContainer {
@@ -171,26 +172,17 @@ impl<'o> PartSource<'o> for Records<'o> {
                     let length = self.number()?;
                     self.part(PartBytes::Window { offset, length }, Some(VIEWED_AS))
                 }
-                ENTRY => {
-                    let name_length = u64::from(self.byte()?);
-                    let name = self.bytes(name_length)?;
-                    let size = self.number()?;
-                    let position = self.entries;
-                    self.entries = self.entries.saturating_add(1);
-                    ModuleOutput::Entry(ContainerEntry {
-                        name: Some(name),
-                        compressed_size: size,
-                        real_size: size,
-                        encrypted: false,
-                        position,
-                    })
-                }
+                ENTRY => self.entry()?,
                 FACT => {
                     let code = self.byte()?;
                     if !context.facts_wanted() {
                         continue;
                     }
                     ModuleOutput::Fact(fact_of(code))
+                }
+                QUIET_LIMIT => {
+                    context.reached(Limit::LargestVbaModule);
+                    continue;
                 }
                 ADMIT => {
                     let needed = self.number()?;
@@ -242,6 +234,21 @@ impl<'o> Records<'o> {
         self.object.read_at(at, &mut bytes)?;
         self.at = end;
         Ok(bytes)
+    }
+
+    fn entry(&mut self) -> Result<ModuleOutput<'o>, ModuleError> {
+        let name_length = u64::from(self.byte()?);
+        let name = self.bytes(name_length)?;
+        let size = self.number()?;
+        let position = self.entries;
+        self.entries = self.entries.saturating_add(1);
+        Ok(ModuleOutput::Entry(ContainerEntry {
+            name: Some(name),
+            compressed_size: size,
+            real_size: size,
+            encrypted: false,
+            position,
+        }))
     }
 
     fn counted_bytes(&mut self) -> Result<Vec<u8>, ModuleError> {
@@ -535,6 +542,11 @@ impl ContainerWriter {
 
     pub fn fact(mut self, code: u8) -> Self {
         self.bytes.extend_from_slice(&[FACT, code]);
+        self
+    }
+
+    pub fn quiet_limit(mut self) -> Self {
+        self.bytes.push(QUIET_LIMIT);
         self
     }
 

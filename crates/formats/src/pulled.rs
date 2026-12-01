@@ -136,11 +136,13 @@ impl<'o> Window<'o> {
             .saturating_add(u64::try_from(dropped).unwrap_or(u64::MAX));
     }
 
-    fn reach(&mut self, end: u64) -> Result<(), InputError> {
+    fn reach(&mut self, offset: u64, end: u64) -> Result<(), InputError> {
+        self.forget_before(offset);
         while self.end() < end && !self.finished {
             if !self.source.pull(&mut self.bytes)? {
                 self.finished = true;
             }
+            self.forget_before(offset);
         }
         Ok(())
     }
@@ -183,8 +185,7 @@ impl<'o> Regenerated<'o> {
         if offset < window.start {
             *window = Window::from_the_start(&self.factory);
         }
-        window.forget_before(offset);
-        window.reach(end)?;
+        window.reach(offset, end)?;
         let from = usize::try_from(offset.saturating_sub(window.start)).unwrap_or(usize::MAX);
         let to = from.saturating_add(into.len());
         let Some(held) = window.bytes.get(from..to) else {
@@ -192,5 +193,67 @@ impl<'o> Regenerated<'o> {
         };
         into.copy_from_slice(held);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use debar_platform::input::{InputError, ObjectBytes};
+
+    use super::{Pull, PullFactory, Regenerated};
+
+    const PIECE: usize = 64 * 1024;
+    const PIECES: usize = 512;
+
+    struct Counting {
+        pieces_left: usize,
+        next_byte: u8,
+    }
+
+    impl Pull for Counting {
+        fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+            if self.pieces_left == 0 {
+                return Ok(false);
+            }
+            self.pieces_left -= 1;
+            for _ in 0..PIECE {
+                into.push(self.next_byte);
+                self.next_byte = self.next_byte.wrapping_add(1);
+            }
+            Ok(true)
+        }
+    }
+
+    fn regenerated() -> Regenerated<'static> {
+        let factory: PullFactory<'static> = Box::new(|| {
+            Box::new(Counting {
+                pieces_left: PIECES,
+                next_byte: 0,
+            })
+        });
+        Regenerated::new(factory, u64::try_from(PIECE * PIECES).unwrap())
+    }
+
+    #[test]
+    fn a_far_read_and_a_rewind_hold_a_bounded_window_not_the_bytes_between() {
+        let object = regenerated();
+        let far = u64::try_from(PIECE * PIECES - 1).unwrap();
+        let most_held = 4 * PIECE;
+        let mut byte = [0u8];
+
+        object.read_at(far, &mut byte).unwrap();
+        let after_the_far_read = object.reading.borrow().bytes.capacity();
+        object.read_at(1, &mut byte).unwrap();
+        object.read_at(far, &mut byte).unwrap();
+        let after_a_rewind = object.reading.borrow().bytes.capacity();
+
+        assert_eq!(byte[0], u8::try_from(far % 256).unwrap());
+        assert!(
+            after_the_far_read <= most_held && after_a_rewind <= most_held,
+            "held {after_the_far_read} bytes after a far read and {after_a_rewind} after a rewind, for {} bytes",
+            PIECE * PIECES
+        );
     }
 }
