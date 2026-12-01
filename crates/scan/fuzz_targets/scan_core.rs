@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 use cap::Cap;
 use debar_formats::FormatModule;
-use debar_fuzz::matched_alike_whatever_the_room;
+use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::Image;
 use debar_scan::{
     Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver, ScanSettings, ScanTime,
@@ -102,7 +102,15 @@ fuzz_target!(|input: &[u8]| {
     ALLOCATOR
         .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
         .unwrap();
-    matched_alike_whatever_the_room(&settings, &mut bounds, |settings, observer| {
+    let report = scan_with_modules(
+        &image,
+        &object.as_slice(),
+        &settings,
+        FormatModules::new(MODULES),
+        &mut bounds,
+    );
+    drop(report);
+    seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
         scan_with_modules(
             &image,
             &object.as_slice(),

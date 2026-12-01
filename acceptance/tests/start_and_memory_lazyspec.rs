@@ -2,8 +2,8 @@
 #![allow(clippy::unwrap_used)]
 
 use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end};
-use acceptance::memory_room::{
-    NO_ROOM, UNBOUNDED_ROOM, first_difference, matched_content, room_corpus,
+use acceptance::produced_bytes::{
+    NONE_HELD, UNBOUNDED, first_difference, produced_bytes_corpus, seen_by_signatures,
 };
 use acceptance::{
     instructions_to_scan_one_small_file, median_seconds_to_scan_one_small_file, memory_once_ready,
@@ -80,35 +80,41 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
 }
 
 #[test]
-fn what_is_matched_does_not_depend_on_the_memory_room() {
-    const REQUIREMENT: &str = "What Is Matched Does Not Depend On The Memory Room";
+fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
+    const REQUIREMENT: &str =
+        "What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held";
     let official = official_image().unwrap();
-    let directory = scratch_directory("memory-room").unwrap();
-    let corpus = room_corpus(&directory).unwrap();
+    let directory = scratch_directory("produced-bytes-held").unwrap();
+    let corpus = produced_bytes_corpus(&directory).unwrap();
 
     let mut failures = Vec::new();
     for file in &corpus {
-        let unbounded = matched_content(&official.image, &file.path, UNBOUNDED_ROOM).unwrap();
-        let no_room = matched_content(&official.image, &file.path, NO_ROOM).unwrap();
-        let difference = first_difference(&unbounded, &no_room);
+        let unbounded = seen_by_signatures(&official.image, &file.path, UNBOUNDED).unwrap();
+        let none_held = seen_by_signatures(&official.image, &file.path, NONE_HELD).unwrap();
         let name = file.path.display();
-        match (difference, file.known_difference) {
-            (None, None) => {}
-            (Some(difference), None) => failures.push(format!("{name}: {difference}")),
-            (Some(difference), Some(known)) => println!(
-                "{name}: expected failure until {}, {}: {difference}",
-                known.issues().join(" and "),
-                known.explanation()
-            ),
-            (None, Some(known)) => failures.push(format!(
-                "{name} is now matched alike whatever the room: remove its expected failure ({}) from acceptance/src/memory_room.rs and its tolerance from fuzz/src/room_oracle.rs",
-                known.explanation()
-            )),
+        match file.known_difference {
+            None => {
+                if let Some(difference) = first_difference(&unbounded, &none_held) {
+                    failures.push(format!("{name}: {difference}"));
+                }
+            }
+            Some(known) => match known.shows_in(&unbounded, &none_held) {
+                Ok(()) => println!(
+                    "{name}: expected failure until {}, {}",
+                    known.issue(),
+                    known.explanation()
+                ),
+                Err(otherwise) => failures.push(format!(
+                    "{name} no longer shows only its expected failure ({}, {}): {otherwise}. If it is now seen alike, remove its mark from acceptance/src/produced_bytes.rs and the matching tolerance from fuzz/src/produced_bytes_oracle.rs",
+                    known.explanation(),
+                    known.issue()
+                )),
+            },
         }
     }
 
     println!(
-        "{} files scanned with the room unbounded and with no room",
+        "{} files scanned holding produced bytes without bound and holding none",
         corpus.len()
     );
     assert!(

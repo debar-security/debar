@@ -24,8 +24,10 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 
 - It is measured as the peak heap while scanning a file of 100 MiB whose regular expressions are matched over the whole of it, less the peak heap when the file is too small to be scanned.
 
-## What Is Matched Does Not Depend On The Memory Room
+## What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held
 
-- The memory room is how many produced bytes (decompressed, decoded or normalised content) a scan holds at once; content beyond it is regenerated each time it is read.
-- A file scanned with the room unbounded and with no room hands matching the same objects and views, in the same order: the same bytes, at the same depth, inside the same kinds, matched as the same kind.
+- Produced bytes are content Debar decompresses, decodes or normalises. A scan holds at most a set number of them at once (16 MiB by default) and produces the rest again each time it is read.
+- A file scanned holding no produced bytes and holding them without bound is seen alike by every signature, in the same order: the same objects and views handed to matching (their bytes, depth, enclosing kinds and the kind they are matched as), the same container entries, the same facts, the same signature matches and the same limits reached.
 - Both scans finish alike: complete, or stopped by the same failure.
+- This holds for scans without a time limit or a limit on reading; holding fewer produced bytes may make a scan slower.
+- Known exceptions, each a defect: VBA project text, PDF scripts and object-stream objects, and PDF object streams past 8 MiB are seen only when they can be held (#92); a PDF stream produced again past what is held reads as empty, and the scan stops (#97).

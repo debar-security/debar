@@ -4,11 +4,14 @@ use std::path::Path;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{MappedFile, MappingError};
 use debar_scan::{
-    ContentDigest, Limits, Matching, ScanEnding, ScanSettings, Unobserved, matched_content, scan,
+    ContentDigest, Facts, Limits, Matching, ScanEnding, ScanSettings, Sight, Sighting, Unobserved,
+    matched_content, scan,
 };
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::comparison_report::{ReadyImageError, lowercase_hex, ready_image};
+
+const UNBOUNDED_READING: u64 = u64::MAX;
 
 #[derive(Debug)]
 pub enum MatchedContentError {
@@ -21,7 +24,7 @@ impl fmt::Display for MatchedContentError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Mapping(error) => write!(formatter, "cannot map the image: {error}"),
-            Self::Image(error) => write!(formatter, "cannot use the image: {error:?}"),
+            Self::Image(error) => write!(formatter, "cannot use the image: {error}"),
             Self::Input(error) => write!(formatter, "{error}"),
         }
     }
@@ -38,40 +41,21 @@ pub fn matched_content_lines(
     let image = ready_image(&mapped).map_err(MatchedContentError::Image)?;
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
+        facts: Facts::Gathered,
         limits: Limits {
+            longest_scan: None,
             most_produced_bytes_held,
             ..Limits::default()
         },
         ..ScanSettings::default()
     };
-    let file =
-        ScannedFile::open(input, settings.read_allowance()).map_err(MatchedContentError::Input)?;
+    let file = ScannedFile::open(input, UNBOUNDED_READING).map_err(MatchedContentError::Input)?;
     let matched = matched_content(&mut Unobserved, |observer| {
         scan(&image, &file, &settings, observer)
     });
     let mut lines = String::new();
-    for handed in matched.handed {
-        let (sha256, unreadable) = match handed.content {
-            ContentDigest::Sha256(sha256) => (Some(lowercase_hex(&sha256)), None),
-            ContentDigest::Unreadable(reason) => (None, Some(reason)),
-        };
-        let ancestors: Vec<String> = handed
-            .ancestors
-            .iter()
-            .map(|kind| format!("{kind:?}"))
-            .collect();
-        lines.push_str(
-            &json!({
-                "depth": handed.depth,
-                "ancestors": ancestors,
-                "within": format!("{:?}", handed.within),
-                "matched_as": format!("{:?}", handed.matched_as),
-                "length": handed.length,
-                "sha256": sha256,
-                "unreadable": unreadable,
-            })
-            .to_string(),
-        );
+    for sighting in &matched.seen {
+        lines.push_str(&sighting_line(sighting).to_string());
         lines.push('\n');
     }
     let ending = match matched.ending {
@@ -81,4 +65,64 @@ pub fn matched_content_lines(
     lines.push_str(&ending.to_string());
     lines.push('\n');
     Ok(lines)
+}
+
+fn sighting_line(sighting: &Sighting) -> Value {
+    let ancestors: Vec<String> = sighting
+        .ancestors
+        .iter()
+        .map(|kind| format!("{kind:?}"))
+        .collect();
+    let mut line = Map::new();
+    line.insert("depth".to_owned(), sighting.depth.into());
+    line.insert("ancestors".to_owned(), ancestors.into());
+    line.insert("within".to_owned(), format!("{:?}", sighting.within).into());
+    line.insert("kind".to_owned(), format!("{:?}", sighting.kind).into());
+    let (sight, fields) = sight_fields(&sighting.sight);
+    line.insert("sight".to_owned(), sight.into());
+    line.extend(into_map(fields));
+    Value::Object(line)
+}
+
+fn sight_fields(sight: &Sight) -> (&'static str, Value) {
+    match sight {
+        Sight::Matched {
+            matched_as,
+            length,
+            content: ContentDigest::Sha256(sha256),
+        } => (
+            "matched",
+            json!({ "matched_as": format!("{matched_as:?}"), "length": length, "sha256": lowercase_hex(sha256) }),
+        ),
+        Sight::Matched {
+            matched_as,
+            length,
+            content: ContentDigest::Unreadable(reason),
+        } => (
+            "matched",
+            json!({ "matched_as": format!("{matched_as:?}"), "length": length, "unreadable": reason }),
+        ),
+        Sight::Entry(entry) => (
+            "entry",
+            json!({
+                "container": format!("{:?}", entry.container),
+                "container_size": entry.container_size,
+                "name": entry.name.as_deref().map(lowercase_hex),
+                "compressed_size": entry.compressed_size,
+                "real_size": entry.real_size,
+                "encrypted": entry.encrypted,
+                "position": entry.position,
+            }),
+        ),
+        Sight::Fact(fact) => ("fact", json!({ "fact": format!("{fact:?}") })),
+        Sight::Alert(name) => ("alert", json!({ "name": name })),
+        Sight::Limit(limit) => ("limit", json!({ "limit": format!("{limit:?}") })),
+    }
+}
+
+fn into_map(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
 }

@@ -82,6 +82,15 @@ pub enum ReadyImageError {
     Image(ImageError),
 }
 
+impl fmt::Display for ReadyImageError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mapping(error) => write!(formatter, "{error}"),
+            Self::Image(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
 pub fn ready_image(mapped: &MappedFile) -> Result<Image<'_>, ReadyImageError> {
     mapped
         .advise(0..mapped.bytes().len(), ExpectedAccess::Random)

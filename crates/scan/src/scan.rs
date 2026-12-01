@@ -22,6 +22,7 @@ use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
+use crate::sightings::{ContentDigest, EntrySeen, Sight, Sighting};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
@@ -36,23 +37,19 @@ pub struct FinishedObject<'o> {
     pub bytes: &'o dyn ObjectBytes,
 }
 
-pub struct MatchedObject<'o> {
-    pub depth: u32,
-    pub ancestors: &'o [ObjectKind],
-    pub within: ObjectKind,
-    pub matched_as: ObjectKind,
-    pub bytes: &'o dyn ObjectBytes,
-}
-
 pub trait ObjectObserver {
     fn object_finished(&mut self, object: &FinishedObject<'_>);
 
-    fn object_matched(&mut self, object: &MatchedObject<'_>) {
-        let _ = object;
-    }
-
     fn view_pushed(&mut self, view: LayerId, of: LayerId) {
         let _ = (view, of);
+    }
+
+    fn records_sightings(&self) -> bool {
+        false
+    }
+
+    fn sighted(&mut self, sighting: Sighting) {
+        let _ = sighting;
     }
 }
 
@@ -455,6 +452,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             encrypted: entry.encrypted,
             position: entry.position,
         };
+        if self.observer.records_sightings() {
+            self.sighted(Sight::Entry(EntrySeen::of(&tested)));
+        }
         let every_match = self.settings.matching == Matching::EveryMatch;
         for detection in container_entry_detections(self.image, &tested, every_match)? {
             if self.alert(detection.name, detection.indicator)? == Flow::Abort {
@@ -476,6 +476,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn record_fact(&mut self, fact: Fact) {
+        if self.observer.records_sightings() {
+            self.sighted(Sight::Fact(fact));
+        }
         let found = ObjectFact {
             layer: self.current().id,
             fact,
@@ -632,13 +635,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         let hashes = self.settings.hashes();
         let digest_need = whole_object_digest_need(self.image, length, hashes)?;
         let ancestors = self.layers.ancestor_kinds();
-        self.observer.object_matched(&MatchedObject {
-            depth: self.current().depth,
-            ancestors: &ancestors,
-            within: self.layers.nearest_object_kind(),
-            matched_as: selection.kind(),
-            bytes: &bytes,
-        });
+        if self.observer.records_sightings() {
+            self.sighted(Sight::Matched {
+                matched_as: selection.kind(),
+                length,
+                content: ContentDigest::read_again(&bytes),
+            });
+        }
         let context = ObjectContext {
             ancestors: &ancestors,
             retyped: self.current().arrival == Arrival::Retyped,
@@ -744,6 +747,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn alert(&mut self, name: String, indicator: Indicator) -> Result<Flow, ScanFailure> {
+        if self.observer.records_sightings() {
+            self.sighted(Sight::Alert(name.clone()));
+        }
         let alerting = match indicator {
             Indicator::Weak => return Ok(Flow::Continue),
             Indicator::Strong => Alerting::Strong,
@@ -801,6 +807,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn limit_reached(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+        if self.observer.records_sightings() {
+            self.sighted(Sight::Limit(limit));
+        }
         let reached = LimitEvent {
             limit,
             layer: self.current().id,
@@ -926,6 +935,17 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             facts: self.facts,
             work_spent: self.ledger.work_spent(),
         }
+    }
+
+    fn sighted(&mut self, sight: Sight) {
+        let sighting = Sighting {
+            depth: self.current().depth,
+            ancestors: self.layers.ancestor_kinds(),
+            within: self.layers.nearest_object_kind(),
+            kind: self.current_kind(),
+            sight,
+        };
+        self.observer.sighted(sighting);
     }
 
     fn current(&self) -> &Layer<'o> {

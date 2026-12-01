@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
 
-mod room_oracle;
+mod produced_bytes_oracle;
 
-pub use room_oracle::matched_alike_whatever_the_room;
+pub use produced_bytes_oracle::seen_alike_however_many_produced_bytes_are_held;

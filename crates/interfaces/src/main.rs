@@ -41,12 +41,13 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   1), and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.\n\
-       debar matched-content --image IMAGE [--produced-bytes-room BYTES] INPUT\n\
-  Scans INPUT for every detection and prints, as one JSON line each, every object and view\n\
-  handed to matching (depth, the kinds holding it, the kind of the object it is or views, the kind it is matched as, length, SHA-256),\n\
-  then how the scan ended. BYTES is how many produced bytes the scan holds at once (default\n\
-  16777216, or unbounded). It is for checking that the room never changes what is matched, not\n\
-  for users.";
+       debar matched-content --image IMAGE [--produced-bytes-held BYTES] INPUT\n\
+  Scans INPUT for every detection, gathering facts, with no time limit and no limit on reading,\n\
+  and prints as one JSON line each everything a signature sees, in order: each object and view\n\
+  handed to matching (with its length and SHA-256), container entry, fact, signature match and\n\
+  limit reached, each with its depth, the kinds holding it and its kind; then how the scan ended.\n\
+  BYTES is the most produced bytes the scan holds at once (default 16777216), or unbounded.\n\
+  It is for checking that what is held never changes what a signature sees, not for users.";
 
 enum Unwanted {
     Off,
@@ -203,7 +204,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
         {
             Some(Request::MatchedContent {
                 image: PathBuf::from(image),
-                most_produced_bytes_held: produced_bytes_room_from(rest)?.most_held(),
+                most_produced_bytes_held: produced_bytes_held_from(rest)?.most_held(),
                 input: PathBuf::from(input),
             })
         }
@@ -211,12 +212,12 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-enum ProducedBytesRoom {
+enum ProducedBytesHeld {
     Bounded(u64),
     Unbounded,
 }
 
-impl ProducedBytesRoom {
+impl ProducedBytesHeld {
     const fn most_held(self) -> Option<u64> {
         match self {
             Self::Bounded(bytes) => Some(bytes),
@@ -225,12 +226,12 @@ impl ProducedBytesRoom {
     }
 }
 
-fn produced_bytes_room_from(options: &[OsString]) -> Option<ProducedBytesRoom> {
+fn produced_bytes_held_from(options: &[OsString]) -> Option<ProducedBytesHeld> {
     match options {
-        [] => Some(ProducedBytesRoom::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD)),
-        [flag, value] if flag == "--produced-bytes-room" => match value.to_str()? {
-            "unbounded" => Some(ProducedBytesRoom::Unbounded),
-            bytes => Some(ProducedBytesRoom::Bounded(bytes.parse().ok()?)),
+        [] => Some(ProducedBytesHeld::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD)),
+        [flag, value] if flag == "--produced-bytes-held" => match value.to_str()? {
+            "unbounded" => Some(ProducedBytesHeld::Unbounded),
+            bytes => Some(ProducedBytesHeld::Bounded(bytes.parse().ok()?)),
         },
         _ => None,
     }
