@@ -23,7 +23,7 @@ Treat a change to any of these as needing a stated reason in the pull request, a
 - What is built and run: `toolchain.Dockerfile`, `toolchain-image`, `rust-toolchain.toml`, `rust-toolchain-nightly`, `in-toolchain`, `.github/**`, `Cargo.lock`.
 - What is trusted: `crates/clamav-signatures/fetch-pinned-databases`, `pinned-databases.sha256`, `pinned-databases-release`.
 - What is promised: `specs/**` and their married tests, `acceptance/best-scan-speed.json`, `acceptance/best-small-object-cost.json` (a figure may only go down without a decision recorded in `architecture-overview/DECISIONS.md`), deleted or weakened tests and assertions.
-- What agents and reviewers are told: `AGENTS.md`, `CLAUDE.md`, `CONSTITUTION.md`, `CODING-GUIDELINES.md`, `.claude/**`, `.gemini/**`, `.coderabbit.yaml`, `.coderabbit/**`, `SECURITY.md`.
+- What agents and reviewers are told: `AGENTS.md`, `CLAUDE.md`, `CONSTITUTION.md`, `CODING-GUIDELINES.md`, `.claude/**`, `REVIEWING.md`, `.coderabbit.yaml`, `.coderabbit/**`, `SECURITY.md`.
 
 Also flag:
 
@@ -34,7 +34,7 @@ Also flag:
 
 ## 3. Designs that allow security to be bypassed
 
-- **Failing open.** A scan error, a limit reached, a malformed or truncated object, or a timeout must never end in a clean verdict or a silently skipped object. What the caller is told is a written requirement (Constitution §15).
+- **Failing open.** A scan error, a malformed or truncated object, or an object that cannot be opened must end as the requirements in `specs/` say, never in a clean verdict or a silently skipped object (Constitution §15). A limit reached ends as `specs/scan-limits.lazyspec.md` says; a change that adds a way for content to go unscanned without a limit the caller can be told of, or that widens when a limit yields nothing found, is a finding. What a default scan reports when it reaches a limit is an open decision (#96).
 - **Trust widened.** Any change to how an object is marked trusted, allowlisted or skipped, to certificate rules, or to which objects are not scanned.
 - **Limits** (Constitution §20): a new bound must be a setting with a default and a requirement; a default or edge value (such as 0) must not quietly switch scanning off; a bound must not hide content a signature observes (Constitution §2).
 - **Gates and layers**: a new way for outside data, configuration or another process to reach memory, the filesystem or the network.

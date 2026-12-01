@@ -28,4 +28,4 @@ The next initiative after the first release: YARA rules beside the first format'
 
 ## Code owners and required approval
 
-While one person contributes, a pull request needs passing checks but no approval, since GitHub never lets an author approve their own. When outside contributors arrive, a `CODEOWNERS` file names who must approve changes to the protective files `.gemini/styleguide.md` lists, and the rulesets on `main` require one approval from a code owner, dismissed when new commits arrive (DECISIONS, 2026-12-01).
+While one person contributes, a pull request needs passing checks but no approval, since GitHub never lets an author approve their own. When outside contributors arrive, a `CODEOWNERS` file names who must approve changes to the protective files `REVIEWING.md` lists, and the rulesets on `main` require one approval from a code owner, dismissed when new commits arrive (DECISIONS, 2026-12-01).
