@@ -65,7 +65,7 @@ fuzz_target!(|data: &[u8]| {
             image_fuzzy_hash: None,
         };
         let layout = layout.clone();
-        let mut scan = PatternScan::new(&image, request, || Some(layout)).expect("the scan starts");
+        let mut scan = PatternScan::new(&image, request, || Ok(Some(layout))).expect("the scan starts");
         for chunk in object.chunks(7) {
             scan.feed(chunk).expect("a chunk is accepted");
         }

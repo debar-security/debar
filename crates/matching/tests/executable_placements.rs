@@ -129,7 +129,7 @@ fn detected(
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut scan = PatternScan::new(&image, request, || layout).unwrap();
+    let mut scan = PatternScan::new(&image, request, || Ok(layout)).unwrap();
     scan.feed(object).unwrap();
     !scan
         .finish()
@@ -336,7 +336,7 @@ fn without_an_executable_layout_only_absolute_and_unplaced_signatures_match() {
             context: ObjectContext::TOP_LEVEL,
             image_fuzzy_hash: None,
         };
-        let mut scan = PatternScan::new(&image, request, || layout).unwrap();
+        let mut scan = PatternScan::new(&image, request, || Ok(layout)).unwrap();
         scan.feed(&object).unwrap();
         let mut names: Vec<String> = scan
             .finish()
@@ -378,7 +378,7 @@ fn the_executable_layout_is_asked_for_only_for_an_executable_kind() {
         };
         let scan = PatternScan::new(&image, request, || {
             asked.set(asked.get() + 1);
-            None
+            Ok(None)
         })
         .unwrap();
         drop(scan);

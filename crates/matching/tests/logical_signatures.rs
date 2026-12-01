@@ -322,7 +322,7 @@ fn detected_with(
         context,
         image_fuzzy_hash: None,
     };
-    scan_object(image, request, || None, object)
+    scan_object(image, request, || Ok(None), object)
         .unwrap()
         .logical
         .detections()
@@ -405,7 +405,7 @@ fn every_split_of_an_object_into_chunks_gives_the_same_logical_detections() {
                 context: ObjectContext::TOP_LEVEL,
                 image_fuzzy_hash: None,
             };
-            let mut scan = PatternScan::new(&image, request, || None).unwrap();
+            let mut scan = PatternScan::new(&image, request, || Ok(None)).unwrap();
             let outcomes = loop {
                 for piece in object.chunks(chunk) {
                     scan.feed(piece).unwrap();
@@ -557,7 +557,7 @@ fn a_handler_type_asks_for_a_rescan_instead_of_a_detection_unless_already_retype
             },
             image_fuzzy_hash: None,
         };
-        scan_object(&image, request, || None, b"..ABCD..")
+        scan_object(&image, request, || Ok(None), b"..ABCD..")
             .unwrap()
             .logical
     };

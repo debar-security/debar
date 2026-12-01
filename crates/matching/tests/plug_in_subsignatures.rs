@@ -136,7 +136,7 @@ fn detected_with(
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash,
     };
-    scan_object(&image, request, || None, object)
+    scan_object(&image, request, || Ok(None), object)
         .unwrap()
         .logical
         .detections()
@@ -657,7 +657,7 @@ fn a_logical_signature_that_triggers_a_program_reports_the_trigger_and_no_detect
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let findings = scan_object(&image, request, || None, object)
+    let findings = scan_object(&image, request, || Ok(None), object)
         .unwrap()
         .logical;
     assert_eq!(findings.detections().count(), 0);
@@ -806,7 +806,7 @@ fn detected_inside(
         },
         image_fuzzy_hash: None,
     };
-    scan_object(&image, request, || None, object)
+    scan_object(&image, request, || Ok(None), object)
         .unwrap()
         .logical
         .detections()
