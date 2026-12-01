@@ -13,7 +13,9 @@ use debar_image::{
     SignatureGroup, TypingRules,
 };
 use debar_matching::{DigestNeed, ObjectDigests};
-use debar_scan::{Completion, Limits, Matching, ScanSettings, ScanTime, Unobserved, Verdict, scan};
+use debar_scan::{
+    Completion, Limit, Limits, Matching, ScanSettings, ScanTime, Unobserved, Verdict, scan,
+};
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const EXECUTABLES: SignatureGroup = SignatureGroup(1);
@@ -445,7 +447,7 @@ fn hashing_a_section_spends_none_of_the_scan_time() {
 
 #[test]
 fn a_listed_section_after_many_long_listed_sections_is_detected_past_the_scan_time_limit() {
-    const PADDING_SECTIONS: u32 = 24;
+    const PADDING_SECTIONS: u32 = 3;
     const LENGTH: u32 = 0x4000;
     let mut pe = Pe::new();
     pe.length = LENGTH as usize;
@@ -584,4 +586,78 @@ fn sections_sharing_a_start_are_each_hashed_over_their_own_length() {
             "Test.PastAChunk"
         ]
     );
+}
+
+fn named(index: u32) -> &'static str {
+    Box::leak(format!("Test.Section{index}").into_boxed_str())
+}
+
+fn overlapping_sections(count: u32, length: u32) -> Pe {
+    let mut pe = Pe::new();
+    pe.length = length as usize;
+    pe.sections = (1..=count)
+        .map(|index| Section {
+            virtual_address: 0x1000 * index,
+            virtual_size: length - 0x200 * index,
+            raw_pointer: 0x200 * index,
+            raw_size: length - 0x200 * index,
+        })
+        .collect();
+    pe
+}
+
+#[test]
+fn section_hashing_stops_at_its_limit_reports_it_and_keeps_what_it_found() {
+    const SECTIONS: u32 = 24;
+    const LENGTH: u32 = 0x4000;
+    let object = overlapping_sections(SECTIONS, LENGTH).bytes();
+    let listed: Vec<Listed> = (1..=SECTIONS)
+        .map(|index| section(named(index), &object[(0x200 * index) as usize..]))
+        .collect();
+    let compiled = image(&listed, true);
+    let image = Image::open(&compiled).unwrap();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        ..ScanSettings::default()
+    };
+
+    let report = scan(&image, &object.as_slice(), &settings, &mut Unobserved);
+
+    assert!(matches!(report.completion, Completion::LimitReached));
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::SectionHashBytes)
+    );
+    let names: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    assert!(names.contains(&"Test.Section1".to_owned()), "{names:?}");
+    assert!(names.len() < SECTIONS as usize, "{names:?}");
+}
+
+#[test]
+fn section_hashing_without_its_limit_hashes_every_section() {
+    const SECTIONS: u32 = 24;
+    const LENGTH: u32 = 0x4000;
+    let object = overlapping_sections(SECTIONS, LENGTH).bytes();
+    let listed: Vec<Listed> = (1..=SECTIONS)
+        .map(|index| section(named(index), &object[(0x200 * index) as usize..]))
+        .collect();
+    let unlimited = Limits {
+        section_hash_bytes_per_object_byte: None,
+        ..Limits::default()
+    };
+
+    let found = scanned_within(
+        &image(&listed, true),
+        &object,
+        Matching::EveryMatch,
+        unlimited,
+    );
+
+    assert_eq!(found.names.len(), SECTIONS as usize);
 }

@@ -158,6 +158,7 @@ fuzz_target!(|input: &[u8]| {
         deepest_level: u32::from(flags >> 3) % 8,
         most_decoded_script_bytes: Limits::default().most_decoded_script_bytes,
         largest_vba_module: Limits::default().largest_vba_module,
+        section_hash_bytes_per_object_byte: Limits::default().section_hash_bytes_per_object_byte,
     };
     let settings = ScanSettings {
         matching: if flags & 2 == 2 {

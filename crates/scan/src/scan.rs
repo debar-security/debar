@@ -26,7 +26,7 @@ use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
-use crate::section_digests::{SectionWindow, WindowsToHash};
+use crate::section_digests::{Hashed, SectionWindow, WindowsToHash};
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
@@ -517,7 +517,16 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 to_hash.add(SectionWindow::of(*section), need);
             }
         }
-        let digests = to_hash.digests(&self.current().bytes)?;
+        let object = &self.current().bytes;
+        let most_hashed = self
+            .settings
+            .limits
+            .section_hash_bytes_per_object_byte
+            .map(|per_byte| per_byte.saturating_mul(object.length()));
+        let (digests, how_far) = to_hash.digests(object, most_hashed)?;
+        if how_far == Hashed::UpToTheLimit {
+            self.limit_reached_silently(Limit::SectionHashBytes);
+        }
         for section in sections {
             let Some(found) = digests.of(SectionWindow::of(*section)) else {
                 continue;
@@ -896,6 +905,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::LargestVbaModule
             | Limit::MostDecodedScriptBytes
             | Limit::MostProducedBytesHeld
+            | Limit::SectionHashBytes
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders
@@ -1071,6 +1081,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
+        | Limit::SectionHashBytes
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
         | Limit::EmailHeaders

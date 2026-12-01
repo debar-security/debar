@@ -25,10 +25,30 @@ pub struct Calibration {
     aarch64: RunnerRates,
 }
 
+#[derive(Clone, Copy)]
 struct RunnerRates {
     reference_mebibytes_per_second: f64,
     instructions_per_nanosecond: f64,
 }
+
+impl RunnerRates {
+    const fn estimated_at(self, time_ratio: f64) -> Self {
+        Self {
+            reference_mebibytes_per_second: self.reference_mebibytes_per_second * time_ratio,
+            instructions_per_nanosecond: self.instructions_per_nanosecond,
+        }
+    }
+}
+
+pub const BINARY_TO_WINDOWS_PROGRAM_TIME: f64 = 0.063;
+const BINARY_X86_64: RunnerRates = RunnerRates {
+    reference_mebibytes_per_second: 7.4,
+    instructions_per_nanosecond: 9.22,
+};
+const BINARY_AARCH64: RunnerRates = RunnerRates {
+    reference_mebibytes_per_second: 8.14,
+    instructions_per_nanosecond: 6.46,
+};
 
 pub const CALIBRATIONS: [Calibration; 9] = [
     Calibration {
@@ -66,14 +86,8 @@ pub const CALIBRATIONS: [Calibration; 9] = [
     },
     Calibration {
         kind: "binary",
-        x86_64: RunnerRates {
-            reference_mebibytes_per_second: 7.4,
-            instructions_per_nanosecond: 9.22,
-        },
-        aarch64: RunnerRates {
-            reference_mebibytes_per_second: 8.14,
-            instructions_per_nanosecond: 6.46,
-        },
+        x86_64: BINARY_X86_64,
+        aarch64: BINARY_AARCH64,
     },
     Calibration {
         kind: "pdf",
@@ -110,14 +124,8 @@ pub const CALIBRATIONS: [Calibration; 9] = [
     },
     Calibration {
         kind: "pe",
-        x86_64: RunnerRates {
-            reference_mebibytes_per_second: 0.466,
-            instructions_per_nanosecond: 9.22,
-        },
-        aarch64: RunnerRates {
-            reference_mebibytes_per_second: 0.512,
-            instructions_per_nanosecond: 6.46,
-        },
+        x86_64: BINARY_X86_64.estimated_at(BINARY_TO_WINDOWS_PROGRAM_TIME),
+        aarch64: BINARY_AARCH64.estimated_at(BINARY_TO_WINDOWS_PROGRAM_TIME),
     },
     Calibration {
         kind: "bzip2",
@@ -216,6 +224,8 @@ pub(crate) fn measurement_key(image: &Path, measuring_source: &[u8]) -> Outcome<
     let mut hasher = Sha256::new();
     hasher.update(fs::read(&release_binaries()?.debar)?);
     hasher.update(include_bytes!("scan_speed.rs"));
+    hasher.update(include_bytes!("windows_executable.rs"));
+    hasher.update(include_bytes!("bzip2_files.rs"));
     hasher.update(measuring_source);
     hasher.update(crate::STRING_ROUTINES_FIXED_ON_X86_64);
     hasher.update(image.as_os_str().as_encoded_bytes());

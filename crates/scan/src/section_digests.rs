@@ -38,11 +38,21 @@ impl WindowsToHash {
         *wanted = wanted.joined_with(need);
     }
 
-    pub(crate) fn digests(&self, object: &Object<'_>) -> Result<DigestsByWindow, ScanFailure> {
+    pub(crate) fn digests(
+        &self,
+        object: &Object<'_>,
+        most_hashed: Option<u64>,
+    ) -> Result<(DigestsByWindow, Hashed), ScanFailure> {
         let mut found = BTreeMap::new();
+        let mut hashed_left = most_hashed;
         for (&start, lengths) in &self.lengths_by_start {
-            let Some(&longest) = lengths.keys().next_back() else {
-                continue;
+            let ends: Vec<u32> = lengths
+                .keys()
+                .copied()
+                .take_while(|end| hashed_left.is_none_or(|left| u64::from(*end) <= left))
+                .collect();
+            let Some(&longest) = ends.last() else {
+                return Ok((DigestsByWindow(found), Hashed::UpToTheLimit));
             };
             let (offset, length) = (u64::from(start), u64::from(longest));
             let bytes = object
@@ -53,16 +63,26 @@ impl WindowsToHash {
                     object_length: object.length(),
                 })?;
             let need = lengths
-                .values()
+                .range(..=longest)
+                .map(|(_, need)| need)
                 .fold(DigestNeed::default(), |all, need| all.joined_with(*need));
-            let ends: Vec<u32> = lengths.keys().copied().collect();
             let digests = prefix_digests(&bytes, need, &ends)?;
-            for (length, digests) in ends.into_iter().zip(digests) {
+            for (length, digests) in ends.iter().copied().zip(digests) {
                 found.insert(SectionWindow { start, length }, digests);
             }
+            hashed_left = hashed_left.map(|left| left.saturating_sub(length));
+            if ends.len() < lengths.len() {
+                return Ok((DigestsByWindow(found), Hashed::UpToTheLimit));
+            }
         }
-        Ok(DigestsByWindow(found))
+        Ok((DigestsByWindow(found), Hashed::Every))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hashed {
+    Every,
+    UpToTheLimit,
 }
 
 pub(crate) struct DigestsByWindow(BTreeMap<SectionWindow, ObjectDigests>);
@@ -100,5 +120,12 @@ fn prefix_digests(
         digested = digested.saturating_add(u64::try_from(rest.len()).unwrap_or(u64::MAX));
         ChunkUse::Continue
     })?;
+    if found.len() != ascending_ends.len() {
+        return Err(InputError::BeyondTheEnd {
+            offset: digested,
+            wanted: ascending_ends.last().map_or(0, |end| u64::from(*end)),
+            length: bytes.length(),
+        });
+    }
     Ok(found)
 }

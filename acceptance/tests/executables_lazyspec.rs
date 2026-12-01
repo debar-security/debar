@@ -7,9 +7,11 @@
 )]
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use md5::Md5;
+use serde_json::Value;
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
@@ -302,11 +304,11 @@ fn section_hash_databases(test: &str, executable: &[u8]) -> (PathBuf, CompiledIm
     (directory, compiled)
 }
 
-const LONG_SECTIONS: u32 = 24;
 const LONG_SECTIONS_FILE_LENGTH: u32 = 0x4000;
+const ONE_GIBIBYTE: u32 = 1 << 30;
 
-fn with_many_long_sections_then_a_listed_one() -> Vec<u8> {
-    let sections = (1..=LONG_SECTIONS)
+fn with_long_sections_then_a_listed_one(long_sections: u32) -> Vec<u8> {
+    let sections = (1..=long_sections)
         .map(|index| WindowsSection {
             virtual_address: 0x1000 * index,
             virtual_size: LONG_SECTIONS_FILE_LENGTH - 0x200 * index,
@@ -329,19 +331,28 @@ fn with_many_long_sections_then_a_listed_one() -> Vec<u8> {
         length: LONG_SECTIONS_FILE_LENGTH as usize,
     };
     let mut contents = executable.bytes();
-    let table_end = 0x80 + 24 + 0xe0 + 40 * (LONG_SECTIONS as usize + 1);
+    let table_end = 0x80 + 24 + 0xe0 + 40 * (long_sections as usize + 1);
     for (at, byte) in contents.iter_mut().enumerate().skip(table_end) {
         *byte = u8::try_from((at * 7 + at / 256) % 251).unwrap();
     }
     contents
 }
 
-fn long_section_databases(executable: &[u8]) -> (PathBuf, CompiledImage) {
-    let directory = scratch_directory("executable-long-section-hashes").unwrap();
+fn long_section_databases(executable: &[u8], long_sections: u32) -> (PathBuf, CompiledImage) {
+    let directory =
+        scratch_directory(&format!("executable-long-sections-{long_sections}")).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
     let mut lines = String::new();
-    for index in 1..=LONG_SECTIONS {
+    let first = &executable[0x200..];
+    writeln!(
+        lines,
+        "{}:{}:Test.FirstLongSection",
+        first.len(),
+        lowercase_hex(&Md5::digest(first))
+    )
+    .unwrap();
+    for index in 2..=long_sections {
         writeln!(
             lines,
             "{}:{}:Test.LongSection",
@@ -362,6 +373,61 @@ fn long_section_databases(executable: &[u8]) -> (PathBuf, CompiledImage) {
     write_file(&databases.join("local.mdb"), lines.as_bytes()).unwrap();
     let compiled = compile(&databases, &directory, "loose").unwrap();
     (directory, compiled)
+}
+
+fn reported(
+    directory: &Path,
+    image: &Path,
+    input: &Path,
+    options: &[&str],
+) -> (Vec<String>, Value) {
+    let report = comparison_report_with(image, options, input, directory).unwrap();
+    let mut names = detections(&report);
+    names.sort();
+    names.dedup();
+    (names, report["limits"].clone())
+}
+
+fn reported_for(
+    directory: &Path,
+    image: &Path,
+    contents: &[u8],
+    options: &[&str],
+) -> (Vec<String>, Value) {
+    let input = directory.join("input");
+    write_file(&input, contents).unwrap();
+    reported(directory, image, &input, options)
+}
+
+fn a_section_just_over_one_gibibyte(directory: &Path) -> (PathBuf, Vec<u8>) {
+    let longest = ONE_GIBIBYTE + 0x200;
+    let executable = WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: 0x200,
+        sections: vec![
+            WindowsSection {
+                virtual_address: 0x1000,
+                virtual_size: 0x200,
+                raw_pointer: 0x200,
+                raw_size: 0x200,
+            },
+            WindowsSection {
+                virtual_address: 0x2000,
+                virtual_size: longest,
+                raw_pointer: 0x400,
+                raw_size: longest,
+            },
+        ],
+        length: 0x400,
+    };
+    let headers = executable.bytes();
+    let input = directory.join("over-one-gibibyte");
+    let mut file = std::fs::File::create(&input).unwrap();
+    file.write_all(&headers).unwrap();
+    file.set_len(0x400 + u64::from(longest)).unwrap();
+    (input, headers)
 }
 
 fn with_filled_sections(mut contents: Vec<u8>) -> Vec<u8> {
@@ -425,13 +491,18 @@ fn a_windows_executable_whose_section_is_listed_by_its_size_and_hash_is_detected
         "{REQUIREMENT}"
     );
 
-    let long_sections = with_many_long_sections_then_a_listed_one();
-    let (directory, compiled) = long_section_databases(&long_sections);
+    sections_are_hashed_within_the_section_hash_limit(REQUIREMENT);
+    a_section_over_one_gibibyte_is_not_hashed(REQUIREMENT);
+}
+
+fn sections_are_hashed_within_the_section_hash_limit(requirement: &str) {
+    let past_the_scan_time = with_long_sections_then_a_listed_one(3);
+    let (directory, compiled) = long_section_databases(&past_the_scan_time, 3);
     assert_eq!(
-        detected_with(
+        reported_for(
             &directory,
             &compiled.image,
-            &long_sections,
+            &past_the_scan_time,
             &[
                 "--every-match",
                 "--max-scan-time",
@@ -439,7 +510,68 @@ fn a_windows_executable_whose_section_is_listed_by_its_size_and_hash_is_detected
                 "--alert-exceeds-max"
             ]
         ),
-        ["Test.LastSection.UNOFFICIAL"],
-        "{REQUIREMENT}"
+        (
+            vec![
+                "Test.FirstLongSection.UNOFFICIAL".to_owned(),
+                "Test.LastSection.UNOFFICIAL".to_owned()
+            ],
+            serde_json::json!([])
+        ),
+        "{requirement}"
+    );
+
+    let past_the_section_hash_limit = with_long_sections_then_a_listed_one(24);
+    let (directory, compiled) = long_section_databases(&past_the_section_hash_limit, 24);
+    assert_eq!(
+        reported_for(
+            &directory,
+            &compiled.image,
+            &past_the_section_hash_limit,
+            &["--every-match", "--alert-exceeds-max"]
+        ),
+        (
+            vec!["Test.FirstLongSection.UNOFFICIAL".to_owned()],
+            serde_json::json!(["section-hash-bytes"])
+        ),
+        "{requirement}"
+    );
+
+    let real = with_filled_sections(windows_executable());
+    let (directory, compiled) = section_hash_databases("executable-section-hash-limit", &real);
+    assert_eq!(
+        reported_for(&directory, &compiled.image, &real, &["--every-match"]).1,
+        serde_json::json!([]),
+        "{requirement}"
+    );
+}
+
+fn a_section_over_one_gibibyte_is_not_hashed(requirement: &str) {
+    let directory = scratch_directory("executable-section-over-one-gibibyte").unwrap();
+    let (input, headers) = a_section_just_over_one_gibibyte(&directory);
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let lines = format!(
+        "512:{}:Test.FirstSection\n1073742336:4c6cf0640d6a0c61c2f74cfb7e0821ca:Test.OverOneGibibyte\n",
+        lowercase_hex(&Md5::digest(&headers[0x200..0x400]))
+    );
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.mdb"), lines.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    assert_eq!(
+        reported(
+            &directory,
+            &compiled.image,
+            &input,
+            &[
+                "--every-match",
+                "--max-file-size",
+                "0",
+                "--max-scan-size",
+                "0"
+            ]
+        )
+        .0,
+        ["Test.FirstSection.UNOFFICIAL"],
+        "{requirement}"
     );
 }

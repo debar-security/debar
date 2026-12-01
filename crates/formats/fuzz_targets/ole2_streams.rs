@@ -134,6 +134,7 @@ fuzz_target!(|input: &[u8]| {
         } else {
             Limits::default().largest_vba_module
         },
+        section_hash_bytes_per_object_byte: Limits::default().section_hash_bytes_per_object_byte,
     };
     let settings = ScanSettings {
         matching: if flags & 2 == 2 {

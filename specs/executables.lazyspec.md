@@ -29,4 +29,8 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - A section is detected when a section-hash signature lists that size, or any size, with the section's MD5, SHA-1 or SHA-256 hash.
 - A section that starts beyond the end of the file is not hashed, and the other sections still are.
 - Where the reference scanner cannot read an executable's header, no section is detected.
-- Hashing sections adds nothing to the work the scan time limit counts, so every section is hashed and looked up however long hashing takes.
+- A section over 1 GiB is not hashed.
+- Hashing sections adds nothing to the work the scan time limit counts.
+- Sections are hashed until the bytes hashed for one object would pass the section-hash limit, by default four times the object's size.
+- Reaching the section-hash limit names `section-hash-bytes` among the limits reached and raises no limit alert.
+- Sections hashed before the section-hash limit was reached are still looked up.
