@@ -1,6 +1,4 @@
-use std::ops::Range;
-
-use debar_formats::Fact;
+use debar_formats::Limit;
 use debar_image::ObjectKind;
 use debar_scan::{
     DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits, MatchedContent, Matching, ObjectObserver,
@@ -8,10 +6,8 @@ use debar_scan::{
 };
 
 const NONE_HELD: u64 = 0;
-const PRODUCED_SHORT_START: &str = "content produced again ended after ";
-const PDF_PRODUCER_WINDOW: u64 = 64 * 1024;
-const PRODUCED_SHORT_MIDDLE: &str = " of its ";
-const PRODUCED_SHORT_END: &str = " bytes";
+const ALLOWANCE_SPENT_START: &str = "scanning read more than the ";
+const ALLOWANCE_SPENT_END: &str = " bytes this scan is allowed to read";
 
 pub fn seen_alike_however_many_produced_bytes_are_held(
     settings: &ScanSettings<'_>,
@@ -42,123 +38,104 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
 
 fn a_known_defect_explains(held: &MatchedContent, none_held: &MatchedContent) -> bool {
     if let ScanEnding::Incomplete(failure) = &none_held.ending
-        && let Some(stream_length) = produced_short_length(failure)
+        && is_the_read_allowance_spent(failure)
     {
-        return stopped_on_a_pdf_stream_produced_short(held, none_held, stream_length);
+        return stopped_on_the_read_allowance(held, none_held);
     }
-    held.ending == none_held.ending
-        && dropped_only_what_could_not_be_held(&held.seen, &none_held.seen)
-            .is_some_and(|lost| report_differs_only_by(held, none_held, &lost))
+    left_out_and_named(held, none_held)
 }
 
-fn dropped_only_what_could_not_be_held<'s>(
-    held: &'s [Sighting],
-    none_held: &[Sighting],
-) -> Option<Vec<&'s Sighting>> {
+fn left_out_and_named(held: &MatchedContent, none_held: &MatchedContent) -> bool {
+    let ends_on_the_limit =
+        held.ending == ScanEnding::Complete && none_held.ending == ScanEnding::LimitReached;
+    if held.ending != none_held.ending && !ends_on_the_limit {
+        return false;
+    }
+    let mut named: Vec<(&Sighting, usize)> = Vec::new();
     let mut lost: Vec<usize> = Vec::new();
     let mut found = 0usize;
-    for (index, sighting) in held.iter().enumerate() {
-        if none_held.get(found) == Some(sighting) {
+    for (index, sighting) in held.seen.iter().enumerate() {
+        while let Some(next) = none_held.seen.get(found)
+            && next != sighting
+            && is_the_held_bytes_limit(next)
+        {
+            named.push((next, index));
             found = found.saturating_add(1);
-        } else if could_not_be_held(held, &lost, index) {
-            lost.push(index);
+        }
+        if none_held.seen.get(found) == Some(sighting) {
+            found = found.saturating_add(1);
         } else {
-            return None;
+            lost.push(index);
         }
     }
-    let lost: Vec<&Sighting> = lost.iter().filter_map(|index| held.get(*index)).collect();
-    (found == none_held.len() && !lost.is_empty()).then_some(lost)
-}
-
-fn could_not_be_held(held: &[Sighting], lost: &[usize], index: usize) -> bool {
-    let Some(sighting) = held.get(index) else {
-        return false;
-    };
-    let lost_parts = || {
-        lost.iter()
-            .filter_map(|part| held.get(*part).map(|sighting| (*part, sighting)))
-            .filter(|(_, sighting)| is_a_part_of_a_pdf(sighting))
-    };
-    let in_a_lost_part = lost_parts().any(|(_, part)| is_inside_the_object(part, sighting));
-    let a_triggered_pdf_part = is_a_part_of_a_pdf(sighting)
-        && run_of_the_pdf_holding(held, index).is_some_and(|run| {
-            held.get(run).unwrap_or_default().iter().any(|other| {
-                matches!(other.sight, Sight::Fact(Fact::Script(_)))
-                    && is_the_pdf_holding(sighting, other)
+    for left in none_held.seen.get(found..).unwrap_or_default() {
+        if !is_the_held_bytes_limit(left) {
+            return false;
+        }
+        named.push((left, held.seen.len()));
+    }
+    let left_out_of_a_named_object = |index: usize| {
+        named.iter().any(|(limit, named_before)| {
+            held.seen.get(index).is_some_and(|sighting| {
+                is_left_out_of(limit, sighting)
+                    && in_the_same_object(&held.seen, limit, *named_before, index)
             })
-        });
-    let a_script_fact_of_a_pdf_that_lost_a_part =
-        matches!(sighting.sight, Sight::Fact(Fact::Script(_)))
-            && lost_parts().any(|(part_index, part)| {
-                is_the_pdf_holding(part, sighting)
-                    && run_of_the_pdf_holding(held, part_index)
-                        .is_some_and(|run| run.contains(&index))
-            });
-    is_vba_project_text(sighting)
-        || in_a_lost_part
-        || a_triggered_pdf_part
-        || a_script_fact_of_a_pdf_that_lost_a_part
-}
-
-fn run_of_the_pdf_holding(held: &[Sighting], part_index: usize) -> Option<Range<usize>> {
-    let part = held.get(part_index)?;
-    let pdf_depth = part.depth.checked_sub(1)?;
-    let holders_of_the_pdf = part.ancestors.get(1..)?;
-    let start = held.get(..part_index)?.iter().rposition(|sighting| {
-        matches!(sighting.sight, Sight::Matched { .. })
-            && sighting.depth == pdf_depth
-            && sighting.within == ObjectKind::Pdf
-            && sighting.ancestors == holders_of_the_pdf
-    })?;
-    let mut deeper_seen = false;
-    let mut end = held.len();
-    for (index, sighting) in held.iter().enumerate().skip(start.saturating_add(1)) {
-        let a_sibling = sighting.depth == pdf_depth
-            && deeper_seen
-            && matches!(sighting.sight, Sight::Matched { .. });
-        if sighting.depth < pdf_depth || a_sibling {
-            end = index;
-            break;
-        }
-        deeper_seen |= sighting.depth > pdf_depth;
-    }
-    Some(start..end)
-}
-
-fn stopped_on_a_pdf_stream_produced_short(
-    held: &MatchedContent,
-    none_held: &MatchedContent,
-    stream_length: u64,
-) -> bool {
-    let stopped_at = none_held.seen.len();
-    if held.ending != ScanEnding::Complete
-        || held.seen.get(..stopped_at) != Some(none_held.seen.as_slice())
-    {
+        })
+    };
+    if lost.is_empty() || !lost.iter().all(|index| left_out_of_a_named_object(*index)) {
         return false;
     }
-    let Some((stream, after)) = held
+    let lost: Vec<&Sighting> = lost
+        .iter()
+        .filter_map(|index| held.seen.get(*index))
+        .collect();
+    report_differs_only_by(held, none_held, &lost, !named.is_empty())
+}
+
+fn is_left_out_of(limit: &Sighting, sighting: &Sighting) -> bool {
+    let a_fact_of_it =
+        matches!(sighting.sight, Sight::Fact(_)) && is_the_same_object(sighting, limit);
+    a_fact_of_it || is_inside_the_object(limit, sighting)
+}
+
+fn in_the_same_object(
+    held: &[Sighting],
+    limit: &Sighting,
+    named_before: usize,
+    lost: usize,
+) -> bool {
+    let between = if lost >= named_before {
+        held.get(named_before..lost)
+    } else {
+        held.get(lost.saturating_add(1)..named_before)
+    };
+    between.is_some_and(|between| {
+        !between.iter().any(|sighting| {
+            sighting.depth < limit.depth
+                || (matches!(sighting.sight, Sight::Matched { .. })
+                    && is_the_same_object(sighting, limit))
+        })
+    })
+}
+
+fn stopped_on_the_read_allowance(held: &MatchedContent, none_held: &MatchedContent) -> bool {
+    let stopped_at = none_held.seen.len();
+    let lost: Vec<&Sighting> = held
         .seen
         .get(stopped_at..)
-        .and_then(<[Sighting]>::split_first)
-    else {
-        return false;
-    };
-    let a_pdf_part_of_that_length = matches!(
-        stream.sight,
-        Sight::Matched { length, .. } if length == stream_length
-    ) && is_a_part_of_a_pdf(stream);
-    let lost: Vec<&Sighting> = std::iter::once(stream).chain(after).collect();
-    a_pdf_part_of_that_length
-        && after
-            .iter()
-            .all(|sighting| is_inside_the_outermost_pdf_holding(stream, sighting))
-        && report_differs_only_by(held, none_held, &lost)
+        .unwrap_or_default()
+        .iter()
+        .collect();
+    !matches!(held.ending, ScanEnding::Incomplete(_))
+        && held.seen.get(..stopped_at) == Some(none_held.seen.as_slice())
+        && report_differs_only_by(held, none_held, &lost, false)
 }
 
 fn report_differs_only_by(
     held: &MatchedContent,
     none_held: &MatchedContent,
     lost: &[&Sighting],
+    held_bytes_named: bool,
 ) -> bool {
     let mut lost_alerts = Vec::new();
     let mut lost_limits = Vec::new();
@@ -169,6 +146,16 @@ fn report_differs_only_by(
             Sight::Matched { .. } | Sight::Hashed(_) | Sight::Entry(_) | Sight::Fact(_) => {}
         }
     }
+    let none_held_limits: Vec<Limit> = none_held
+        .limits
+        .iter()
+        .copied()
+        .filter(|limit| {
+            !(held_bytes_named
+                && *limit == Limit::MostProducedBytesHeld
+                && !held.limits.contains(limit))
+        })
+        .collect();
     let reported_explained = only_these_extra(
         held.reported.iter().map(String::as_str),
         &none_held
@@ -179,7 +166,7 @@ fn report_differs_only_by(
         &lost_alerts,
     );
     let limits_explained =
-        only_these_extra(held.limits.iter().copied(), &none_held.limits, &lost_limits);
+        only_these_extra(held.limits.iter().copied(), &none_held_limits, &lost_limits);
     reported_explained && limits_explained && the_verdict_the_lost_names_leave(held, none_held)
 }
 
@@ -210,27 +197,21 @@ fn only_these_extra<T: PartialEq + Copy>(
     not_yet_found.is_empty()
 }
 
-fn produced_short_length(failure: &str) -> Option<u64> {
-    let rest = failure.strip_prefix(PRODUCED_SHORT_START)?;
-    let (produced, rest) = rest.split_once(PRODUCED_SHORT_MIDDLE)?;
-    if produced.parse::<u64>().ok()? != PDF_PRODUCER_WINDOW {
-        return None;
-    }
-    rest.strip_suffix(PRODUCED_SHORT_END)?.parse().ok()
+fn is_the_read_allowance_spent(failure: &str) -> bool {
+    failure
+        .strip_prefix(ALLOWANCE_SPENT_START)
+        .and_then(|rest| rest.strip_suffix(ALLOWANCE_SPENT_END))
+        .is_some_and(|allowance| allowance.parse::<u64>().is_ok())
 }
 
-fn is_vba_project_text(sighting: &Sighting) -> bool {
-    sighting.kind == ObjectKind::Script && sighting.within == ObjectKind::Ole2
+fn is_the_held_bytes_limit(sighting: &Sighting) -> bool {
+    sighting.sight == Sight::Limit(Limit::MostProducedBytesHeld)
 }
 
-fn is_a_part_of_a_pdf(sighting: &Sighting) -> bool {
-    sighting.ancestors.first() == Some(&ObjectKind::Pdf)
-}
-
-fn is_the_pdf_holding(part: &Sighting, sighting: &Sighting) -> bool {
-    sighting.within == ObjectKind::Pdf
-        && sighting.depth.saturating_add(1) == part.depth
-        && part.ancestors.get(1..) == Some(sighting.ancestors.as_slice())
+fn is_the_same_object(sighting: &Sighting, other: &Sighting) -> bool {
+    sighting.within == other.within
+        && sighting.depth == other.depth
+        && sighting.ancestors == other.ancestors
 }
 
 fn is_inside_the_object(object: &Sighting, sighting: &Sighting) -> bool {
@@ -242,36 +223,19 @@ fn is_inside_the_object(object: &Sighting, sighting: &Sighting) -> bool {
         && (a_view_of_it || sighting.ancestors.ends_with(&object_and_its_holders))
 }
 
-fn is_inside_the_outermost_pdf_holding(part: &Sighting, sighting: &Sighting) -> bool {
-    let pdfs_around_the_part = part
-        .ancestors
-        .iter()
-        .take_while(|kind| **kind == ObjectKind::Pdf)
-        .count();
-    let Some(outermost_and_its_holders) = pdfs_around_the_part
-        .checked_sub(1)
-        .and_then(|outermost| part.ancestors.get(outermost..))
-    else {
-        return false;
-    };
-    let holders_of_the_outermost = outermost_and_its_holders.get(1..).unwrap_or_default();
-    let is_the_outermost_itself =
-        sighting.within == ObjectKind::Pdf && sighting.ancestors == holders_of_the_outermost;
-    is_the_outermost_itself || sighting.ancestors.ends_with(outermost_and_its_holders)
-}
-
 #[cfg(test)]
 mod tests {
-    use debar_formats::{Fact, ScriptLanguage};
+    use debar_formats::{Fact, Limit, ScriptLanguage};
     use debar_image::ObjectKind;
     use debar_scan::{ContentRead, MatchedContent, ScanEnding, Sight, Sighting, Verdict};
 
     use super::a_known_defect_explains;
 
+    const OLE2: ObjectKind = ObjectKind::Ole2;
     const PDF: ObjectKind = ObjectKind::Pdf;
     const ZIP: ObjectKind = ObjectKind::Zip;
-    const UNTYPED: ObjectKind = ObjectKind::Untyped;
-    const STREAM_LENGTH: u64 = 70_000;
+    const TEXT: ObjectKind = ObjectKind::Text;
+    const BZIP2: ObjectKind = ObjectKind::Bzip2;
 
     fn matched(depth: u32, ancestors: &[ObjectKind], within: ObjectKind, length: u64) -> Sighting {
         Sighting {
@@ -291,6 +255,13 @@ mod tests {
         }
     }
 
+    fn vba_project_text() -> Sighting {
+        Sighting {
+            kind: ObjectKind::Script,
+            ..matched(1, &[], OLE2, 7)
+        }
+    }
+
     fn script_fact(depth: u32, ancestors: &[ObjectKind]) -> Sighting {
         Sighting {
             depth,
@@ -298,6 +269,16 @@ mod tests {
             within: PDF,
             kind: PDF,
             sight: Sight::Fact(Fact::Script(ScriptLanguage::JavaScript)),
+        }
+    }
+
+    fn held_bytes_named(depth: u32, ancestors: &[ObjectKind], within: ObjectKind) -> Sighting {
+        Sighting {
+            depth,
+            ancestors: ancestors.to_vec(),
+            within,
+            kind: within,
+            sight: Sight::Limit(Limit::MostProducedBytesHeld),
         }
     }
 
@@ -315,203 +296,140 @@ mod tests {
         scanned(seen, ScanEnding::Complete)
     }
 
-    fn produced_short() -> ScanEnding {
-        produced_short_after(65_536)
+    fn held_bytes_reached(seen: Vec<Sighting>) -> MatchedContent {
+        MatchedContent {
+            limits: vec![Limit::MostProducedBytesHeld],
+            ..scanned(seen, ScanEnding::LimitReached)
+        }
     }
 
-    fn produced_short_after(produced: u64) -> ScanEnding {
-        ScanEnding::Incomplete(format!(
-            "content produced again ended after {produced} of its {STREAM_LENGTH} bytes"
-        ))
+    fn read_allowance_spent(seen: Vec<Sighting>) -> MatchedContent {
+        scanned(
+            seen,
+            ScanEnding::Incomplete(
+                "scanning read more than the 3355443200 bytes this scan is allowed to read"
+                    .to_owned(),
+            ),
+        )
     }
 
     #[test]
-    fn a_script_part_of_a_pdf_inside_a_zip_dropped_with_none_held_is_a_known_defect() {
-        let zip = matched(0, &[], ZIP, 7);
-        let pdf = matched(1, &[ZIP], PDF, 7);
-        let script = matched(2, &[PDF, ZIP], UNTYPED, 7);
-        let fact = script_fact(1, &[ZIP]);
+    fn vba_project_text_left_out_where_the_ole2_names_the_held_bytes_limit_is_a_known_defect() {
+        let stream = matched(1, &[OLE2], ObjectKind::BinaryData, 7);
+        let document = matched(0, &[], OLE2, 7);
 
         assert!(a_known_defect_explains(
-            &complete(vec![zip.clone(), pdf.clone(), script, fact.clone()]),
-            &complete(vec![zip, pdf, fact]),
+            &complete(vec![vba_project_text(), stream.clone(), document.clone()]),
+            &held_bytes_reached(vec![held_bytes_named(0, &[], OLE2), stream, document]),
         ));
     }
 
     #[test]
-    fn a_script_in_one_pdf_does_not_excuse_a_sibling_pdf_s_lost_part() {
-        let zip = matched(0, &[], ZIP, 7);
-        let with_a_script = matched(1, &[ZIP], PDF, 7);
-        let its_script = matched(2, &[PDF, ZIP], UNTYPED, 7);
-        let its_fact = script_fact(1, &[ZIP]);
-        let without_a_script = matched(1, &[ZIP], PDF, 8);
-        let its_stream = matched(2, &[PDF, ZIP], UNTYPED, 9);
-        let both_kept = vec![
-            zip.clone(),
-            with_a_script.clone(),
-            its_script.clone(),
-            its_fact.clone(),
-            without_a_script.clone(),
-        ];
+    fn content_left_out_where_nothing_names_the_held_bytes_limit_is_not_a_known_defect() {
+        let document = matched(0, &[], OLE2, 7);
 
         assert!(!a_known_defect_explains(
-            &complete([both_kept.clone(), vec![its_stream]].concat()),
-            &complete(both_kept),
+            &complete(vec![vba_project_text(), document.clone()]),
+            &complete(vec![document]),
         ));
     }
 
     #[test]
-    fn a_script_in_a_later_sibling_pdf_does_not_excuse_an_earlier_pdf_s_lost_part() {
+    fn a_pdf_object_and_script_fact_left_out_where_the_pdf_names_the_held_bytes_limit_is_a_known_defect()
+     {
+        let pdf = matched(0, &[], PDF, 7);
+        let stream = matched(1, &[PDF], TEXT, 64);
+        let object = matched(1, &[PDF], TEXT, 17);
+        let view = matched(2, &[PDF], TEXT, 17);
+
+        assert!(a_known_defect_explains(
+            &complete(vec![
+                pdf.clone(),
+                stream.clone(),
+                object,
+                view,
+                script_fact(0, &[]),
+            ]),
+            &held_bytes_reached(vec![pdf, held_bytes_named(0, &[], PDF), stream]),
+        ));
+    }
+
+    #[test]
+    fn a_limit_named_by_one_pdf_does_not_excuse_what_a_sibling_pdf_leaves_out() {
         let zip = matched(0, &[], ZIP, 7);
-        let without_a_script = matched(1, &[ZIP], PDF, 8);
-        let its_stream = matched(2, &[PDF, ZIP], UNTYPED, 9);
-        let with_a_script = matched(1, &[ZIP], PDF, 7);
-        let its_script = matched(2, &[PDF, ZIP], UNTYPED, 7);
-        let its_fact = script_fact(1, &[ZIP]);
+        let naming = matched(1, &[ZIP], PDF, 7);
+        let sibling = matched(1, &[ZIP], PDF, 8);
+        let its_object = matched(2, &[PDF, ZIP], TEXT, 9);
 
         assert!(!a_known_defect_explains(
             &complete(vec![
                 zip.clone(),
-                without_a_script.clone(),
-                its_stream,
-                with_a_script.clone(),
-                its_script.clone(),
-                its_fact.clone(),
+                naming.clone(),
+                sibling.clone(),
+                its_object,
+                script_fact(1, &[ZIP]),
             ]),
-            &complete(vec![
-                zip,
-                without_a_script,
-                with_a_script,
-                its_script,
-                its_fact
-            ]),
+            &held_bytes_reached(vec![zip, naming, held_bytes_named(1, &[ZIP], PDF), sibling]),
         ));
     }
 
     #[test]
-    fn a_zip_member_inside_a_pdf_attachment_dropped_with_none_held_is_not_a_known_defect() {
+    fn a_zip_member_left_out_where_a_pdf_names_the_held_bytes_limit_is_not_a_known_defect() {
         let pdf = matched(0, &[], PDF, 7);
-        let attachment = matched(1, &[PDF], ZIP, 7);
-        let member = matched(2, &[ZIP, PDF], UNTYPED, 7);
+        let member = matched(1, &[ZIP], TEXT, 7);
 
         assert!(!a_known_defect_explains(
-            &complete(vec![pdf.clone(), attachment.clone(), member]),
-            &complete(vec![pdf, attachment]),
+            &complete(vec![pdf.clone(), member]),
+            &held_bytes_reached(vec![pdf, held_bytes_named(0, &[], PDF)]),
         ));
     }
 
     #[test]
-    fn a_part_of_a_pdf_without_a_script_dropped_with_none_held_is_not_a_known_defect() {
-        let pdf = matched(0, &[], PDF, 7);
-        let stream = matched(1, &[PDF], UNTYPED, 7);
-
-        assert!(!a_known_defect_explains(
-            &complete(vec![pdf.clone(), stream]),
-            &complete(vec![pdf]),
-        ));
-    }
-
-    #[test]
-    fn what_lies_inside_a_dropped_pdf_part_is_dropped_with_it() {
-        let pdf = matched(0, &[], PDF, 7);
-        let part = matched(1, &[PDF], ZIP, 7);
-        let member = matched(2, &[ZIP, PDF], UNTYPED, 7);
-        let fact = script_fact(0, &[]);
+    fn a_stop_on_the_read_allowance_that_sees_the_same_up_to_it_is_a_known_defect() {
+        let archive = matched(0, &[], BZIP2, 7);
+        let member = matched(1, &[BZIP2], TEXT, 7);
 
         assert!(a_known_defect_explains(
-            &complete(vec![pdf.clone(), part, member, fact.clone()]),
-            &complete(vec![pdf, fact]),
+            &complete(vec![archive.clone(), member]),
+            &read_allowance_spent(vec![archive]),
         ));
     }
 
     #[test]
-    fn a_view_of_a_dropped_pdf_part_is_dropped_with_it() {
-        let pdf = matched(0, &[], PDF, 7);
-        let script = matched(1, &[PDF], UNTYPED, 7);
-        let view = Sighting {
-            depth: 2,
-            kind: ObjectKind::Text,
-            ..script.clone()
-        };
-        let fact = script_fact(0, &[]);
-
-        assert!(a_known_defect_explains(
-            &complete(vec![pdf.clone(), script, view, fact.clone()]),
-            &complete(vec![pdf, fact]),
-        ));
-    }
-
-    #[test]
-    fn a_stop_on_a_stream_of_a_pdf_inside_a_pdf_may_lose_the_rest_of_both() {
-        let outer = matched(0, &[], PDF, 7);
-        let inner = matched(1, &[PDF], PDF, 7);
-        let stream = matched(2, &[PDF, PDF], UNTYPED, STREAM_LENGTH);
-        let later_in_the_outer = matched(1, &[PDF], UNTYPED, 7);
-        let outer_fact = script_fact(0, &[]);
-
-        assert!(a_known_defect_explains(
-            &complete(vec![
-                outer.clone(),
-                inner.clone(),
-                stream,
-                later_in_the_outer,
-                outer_fact,
-            ]),
-            &scanned(vec![outer, inner], produced_short()),
-        ));
-    }
-
-    #[test]
-    fn a_stop_that_loses_what_follows_the_pdf_is_not_a_known_defect() {
-        let zip = matched(0, &[], ZIP, 7);
-        let pdf = matched(1, &[ZIP], PDF, 7);
-        let stream = matched(2, &[PDF, ZIP], UNTYPED, STREAM_LENGTH);
-        let next_member = matched(1, &[ZIP], UNTYPED, 7);
+    fn a_stop_on_the_read_allowance_after_the_scans_part_is_not_a_known_defect() {
+        let archive = matched(0, &[], BZIP2, 7);
 
         assert!(!a_known_defect_explains(
-            &complete(vec![zip.clone(), pdf.clone(), stream, next_member]),
-            &scanned(vec![zip, pdf], produced_short()),
+            &complete(vec![archive.clone(), matched(1, &[BZIP2], TEXT, 7)]),
+            &read_allowance_spent(vec![archive, matched(1, &[BZIP2], TEXT, 8)]),
         ));
     }
 
     #[test]
-    fn a_stop_after_other_than_the_first_64_kib_is_not_a_known_defect() {
-        let pdf = matched(0, &[], PDF, 7);
-        let stream = matched(1, &[PDF], UNTYPED, STREAM_LENGTH);
+    fn a_stop_on_any_other_failure_is_not_a_known_defect() {
+        let archive = matched(0, &[], BZIP2, 7);
+        let short_read = ScanEnding::Incomplete(
+            "a read of 131072 bytes at 0 reaches beyond the 70000 bytes of the object".to_owned(),
+        );
 
         assert!(!a_known_defect_explains(
-            &complete(vec![pdf.clone(), stream]),
-            &scanned(vec![pdf], produced_short_after(4096)),
-        ));
-    }
-
-    #[test]
-    fn a_stop_on_any_other_short_read_is_not_a_known_defect() {
-        let pdf = matched(0, &[], PDF, 7);
-        let stream = matched(1, &[PDF], UNTYPED, STREAM_LENGTH);
-        let short_read = ScanEnding::Incomplete(format!(
-            "a read of 131072 bytes at 0 reaches beyond the {STREAM_LENGTH} bytes of the object"
-        ));
-
-        assert!(!a_known_defect_explains(
-            &complete(vec![pdf.clone(), stream]),
-            &scanned(vec![pdf], short_read),
+            &complete(vec![archive.clone(), matched(1, &[BZIP2], TEXT, 70_000)]),
+            &scanned(vec![archive], short_read),
         ));
     }
 
     #[test]
     fn a_verdict_lost_with_some_names_still_reported_is_not_a_known_defect() {
-        let pdf = matched(0, &[], PDF, 7);
-        let script = matched(1, &[PDF], UNTYPED, 7);
+        let archive = matched(0, &[], BZIP2, 7);
+        let member = matched(1, &[BZIP2], TEXT, 7);
         let alert = Sighting {
-            sight: Sight::Alert("Test.Script".to_owned()),
-            ..script.clone()
+            sight: Sight::Alert("Test.Member".to_owned()),
+            ..member.clone()
         };
-        let fact = script_fact(0, &[]);
-        let mut held = complete(vec![pdf.clone(), script, alert, fact.clone()]);
+        let mut held = complete(vec![archive.clone(), member, alert]);
         held.verdict = Verdict::StrongIndicator;
-        held.reported = vec!["Test.Other".to_owned(), "Test.Script".to_owned()];
-        let mut none_held = complete(vec![pdf, fact]);
+        held.reported = vec!["Test.Other".to_owned(), "Test.Member".to_owned()];
+        let mut none_held = read_allowance_spent(vec![archive]);
         none_held.reported = vec!["Test.Other".to_owned()];
 
         assert!(!a_known_defect_explains(&held, &none_held));
