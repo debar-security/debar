@@ -42,6 +42,7 @@ pub struct CheckedText {
     pub segments: Rc<[TextSegment]>,
     pub length: u64,
     pub held_bytes: u64,
+    pub cut_by_the_module_size: bool,
 }
 
 pub fn checked_text(
@@ -60,6 +61,7 @@ pub fn checked_text(
         held_bytes: 0,
         most_held: room_to_hold.checked_div(2).unwrap_or(0),
         largest_module: largest_module.unwrap_or(u64::MAX),
+        cut_by_the_module_size: false,
     };
     let mut written = Vec::new();
     for segment in located {
@@ -116,6 +118,7 @@ struct Modules<'o> {
     held_bytes: u64,
     most_held: u64,
     largest_module: u64,
+    cut_by_the_module_size: bool,
 }
 
 impl<'o> Modules<'o> {
@@ -155,6 +158,7 @@ impl<'o> Modules<'o> {
                 codepage,
                 self.largest_module,
             )?;
+            self.cut_by_the_module_size |= check.cut_by_the_module_size;
             let converter = match check.verdict {
                 Verdict::NotDecompressed => continue,
                 Verdict::Undecodable => return Ok((ModuleText::Undecodable, None)),
@@ -269,6 +273,7 @@ impl<'o> Modules<'o> {
             segments: segments.into(),
             length,
             held_bytes: self.held_bytes,
+            cut_by_the_module_size: self.cut_by_the_module_size,
         }
     }
 }
@@ -294,6 +299,7 @@ struct Normalised {
 struct Check {
     verdict: Verdict,
     kept: u64,
+    cut_by_the_module_size: bool,
 }
 
 enum Verdict {
@@ -311,6 +317,12 @@ fn checked<S: ObjectBytes>(
     const NOT_DECOMPRESSED: Check = Check {
         verdict: Verdict::NotDecompressed,
         kept: 0,
+        cut_by_the_module_size: false,
+    };
+    const CUT_TO_NOTHING: Check = Check {
+        verdict: Verdict::NotDecompressed,
+        kept: 0,
+        cut_by_the_module_size: true,
     };
     let mut check = ConversionCheck::new(codepage);
     let mut kept = 0u64;
@@ -334,7 +346,7 @@ fn checked<S: ObjectBytes>(
                 let after = kept.saturating_add(tail.length());
                 if past_the_largest || after > largest_module {
                     if !tail.is_empty() {
-                        return Ok(NOT_DECOMPRESSED);
+                        return Ok(CUT_TO_NOTHING);
                     }
                 } else {
                     check.take(tail);
@@ -346,16 +358,25 @@ fn checked<S: ObjectBytes>(
         }
     }
     if kept == 0 {
-        return Ok(NOT_DECOMPRESSED);
+        return Ok(if past_the_largest {
+            CUT_TO_NOTHING
+        } else {
+            NOT_DECOMPRESSED
+        });
     }
-    let verdict = if check.allocates_within(largest_module) {
+    let converts_within = check.allocates_within(largest_module);
+    let verdict = if converts_within {
         check
             .finish()
             .map_or(Verdict::Undecodable, Verdict::Converts)
     } else {
         Verdict::Undecodable
     };
-    Ok(Check { verdict, kept })
+    Ok(Check {
+        verdict,
+        kept,
+        cut_by_the_module_size: past_the_largest || !converts_within,
+    })
 }
 
 pub struct ProjectTextReading<'o> {

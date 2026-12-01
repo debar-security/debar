@@ -795,6 +795,53 @@ fn a_vba_module_stream_decompressing_past_the_module_size_limit_gives_no_source(
         [UNDECODABLE],
         "{REQUIREMENT}: a Windows-1252 window whose conversion needs twice its size plus one"
     );
+
+    let (directory, compiled) = databases_with(
+        "ole2-vba-module-size-limit",
+        &[("module.ndb", MODULE_PATTERNS)],
+    );
+    let limits_reached = |document: &[u8], options: &[&str]| {
+        let found = objects(&directory, &compiled.image, document, options);
+        (found[0]["limits"].clone(), detections(&found[0]))
+    };
+    let named = serde_json::json!(["vba-module-size"]);
+    for (cut, document, limit, what) in [
+        (true, &off, &one_byte_less, "no source"),
+        (
+            true,
+            &off,
+            &decompressed_off_a_window,
+            "the undecodable line",
+        ),
+        (
+            true,
+            &project_in_codepage(US_ASCII, &on_a_window, 1),
+            &one_window_and_one,
+            "the windows within the limit",
+        ),
+        (false, &off, &one_byte_more, "the whole source"),
+    ] {
+        for alerts in [&[][..], &["--alert-exceeds-max"][..]] {
+            let mut options = vec!["--max-vba-module-size", limit.as_str()];
+            options.extend_from_slice(alerts);
+            let (limits, detected) = limits_reached(document, &options);
+            let expected = if cut {
+                named.clone()
+            } else {
+                serde_json::json!([])
+            };
+            assert_eq!(
+                limits, expected,
+                "{REQUIREMENT}: a module cut to {what} under {options:?} is named among the limits reached"
+            );
+            assert!(
+                detected
+                    .iter()
+                    .all(|name| !name.starts_with("Heuristics.Limits")),
+                "{REQUIREMENT}: a module cut to {what} alerts nothing: {detected:?}"
+            );
+        }
+    }
 }
 
 fn written_after_cycling(windows: usize, written: &[u8]) -> Vec<u8> {

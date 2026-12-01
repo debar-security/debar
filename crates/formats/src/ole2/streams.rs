@@ -352,6 +352,9 @@ impl<'o> FolderPass<'o> {
             room,
             &work,
         )?;
+        if checked.cut_by_the_module_size {
+            context.reached(Limit::LargestVbaModule);
+        }
         let sectors = Rc::clone(&self.sectors);
         let segments = checked.segments;
         let reading: PullFactory<'o> = Box::new(move || {

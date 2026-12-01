@@ -833,18 +833,23 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         let flow = self.alert_the_limit(limit)?;
         Ok(match limit {
             Limit::ScanTime => Flow::Abort,
-            Limit::LargestFile | Limit::LargestScan | Limit::MostFiles | Limit::DeepestLevel => {
-                flow
-            }
+            Limit::LargestFile
+            | Limit::LargestScan
+            | Limit::MostFiles
+            | Limit::DeepestLevel
+            | Limit::LargestVbaModule => flow,
         })
     }
 
     fn alert_the_limit(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+        let Some(alert) = exceeded(limit) else {
+            return Ok(Flow::Continue);
+        };
         if !self.settings.alert_on_limits || self.limit_alerted {
             return Ok(Flow::Continue);
         }
         self.limit_alerted = true;
-        let Some(name) = self.image.engine_alert_name(exceeded(limit))? else {
+        let Some(name) = self.image.engine_alert_name(alert)? else {
             return Ok(Flow::Continue);
         };
         self.alert(name.text, name.indicator)
@@ -993,12 +998,13 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
     }
 }
 
-const fn exceeded(limit: Limit) -> EngineAlert {
+const fn exceeded(limit: Limit) -> Option<EngineAlert> {
     match limit {
-        Limit::ScanTime => EngineAlert::ScanTimeLimitExceeded,
-        Limit::LargestScan => EngineAlert::ScanSizeLimitExceeded,
-        Limit::LargestFile => EngineAlert::FileSizeLimitExceeded,
-        Limit::MostFiles => EngineAlert::FileCountLimitExceeded,
-        Limit::DeepestLevel => EngineAlert::RecursionLimitExceeded,
+        Limit::ScanTime => Some(EngineAlert::ScanTimeLimitExceeded),
+        Limit::LargestScan => Some(EngineAlert::ScanSizeLimitExceeded),
+        Limit::LargestFile => Some(EngineAlert::FileSizeLimitExceeded),
+        Limit::MostFiles => Some(EngineAlert::FileCountLimitExceeded),
+        Limit::DeepestLevel => Some(EngineAlert::RecursionLimitExceeded),
+        Limit::LargestVbaModule => None,
     }
 }

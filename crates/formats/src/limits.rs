@@ -5,6 +5,7 @@ pub enum Limit {
     LargestScan,
     MostFiles,
     DeepestLevel,
+    LargestVbaModule,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
