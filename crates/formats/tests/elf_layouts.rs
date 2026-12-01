@@ -340,7 +340,16 @@ fn a_header_cut_short_or_of_an_unknown_class_fails() {
 
 #[test]
 fn any_byte_order_but_little_endian_is_read_as_big_endian() {
-    let mut elf = Elf::new(Width::Bits32, Order::Big).bytes();
-    elf[5] = 0;
-    assert_eq!(layout_of(&elf).unwrap().entry_point, 0x100);
+    for width in [Width::Bits32, Width::Bits64] {
+        for unknown_order in [0, 3, 7, 255] {
+            let mut elf = Elf::new(width, Order::Big).bytes();
+            elf[5] = unknown_order;
+            let layout = layout_of(&elf).unwrap();
+            assert_eq!(layout.entry_point, 0x100);
+            assert_eq!(
+                layout.sections.get(1).map(|section| section.start),
+                Some(0x180)
+            );
+        }
+    }
 }

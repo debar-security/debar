@@ -59,7 +59,7 @@ fuzz_target!(|data: &[u8]| {
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: (choice & 2 == 0).then_some(0x0102_0304_0506_0708),
     };
-    let _ = scan_object(&image, request, || None, object);
+    let _ = scan_object(&image, request, || Ok(None), object);
     let entry = ContainerEntry {
         container: ObjectKind::Zip,
         container_size: u64::from(choice),

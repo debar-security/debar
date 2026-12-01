@@ -14,35 +14,34 @@ impl<'b> HeaderFields<'b> {
         Self { bytes, order }
     }
 
-    pub fn u16_at(&self, at: usize) -> u16 {
-        let field = self.field::<2>(at);
-        match self.order {
+    pub fn u16_at(&self, at: usize) -> Option<u16> {
+        let field = self.field::<2>(at)?;
+        Some(match self.order {
             ByteOrder::Little => u16::from_le_bytes(field),
             ByteOrder::Big => u16::from_be_bytes(field),
-        }
+        })
     }
 
-    pub fn u32_at(&self, at: usize) -> u32 {
-        let field = self.field::<4>(at);
-        match self.order {
+    pub fn u32_at(&self, at: usize) -> Option<u32> {
+        let field = self.field::<4>(at)?;
+        Some(match self.order {
             ByteOrder::Little => u32::from_le_bytes(field),
             ByteOrder::Big => u32::from_be_bytes(field),
-        }
+        })
     }
 
-    pub fn u64_at(&self, at: usize) -> u64 {
-        let field = self.field::<8>(at);
-        match self.order {
+    pub fn u64_at(&self, at: usize) -> Option<u64> {
+        let field = self.field::<8>(at)?;
+        Some(match self.order {
             ByteOrder::Little => u64::from_le_bytes(field),
             ByteOrder::Big => u64::from_be_bytes(field),
-        }
+        })
     }
 
-    fn field<const WIDTH: usize>(&self, at: usize) -> [u8; WIDTH] {
+    fn field<const WIDTH: usize>(&self, at: usize) -> Option<[u8; WIDTH]> {
         at.checked_add(WIDTH)
             .and_then(|end| self.bytes.get(at..end))
             .and_then(|found| <[u8; WIDTH]>::try_from(found).ok())
-            .unwrap_or([0; WIDTH])
     }
 }
 

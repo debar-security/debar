@@ -42,9 +42,10 @@ struct Headers {
     section_alignment: u32,
     file_alignment: u32,
     header_bytes: u32,
-    section_table: Vec<u8>,
+    section_table: Vec<SectionHeader>,
 }
 
+#[derive(Clone, Copy)]
 struct SectionHeader {
     virtual_address: u32,
     virtual_size: u32,
@@ -92,7 +93,10 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     let Some(pointer) = read_within(object, NEW_HEADER_POINTER_AT, 4)? else {
         return Ok(None);
     };
-    let new_header_at = u64::from(HeaderFields::of(&pointer, ByteOrder::Little).u32_at(0));
+    let Some(new_header_at) = HeaderFields::of(&pointer, ByteOrder::Little).u32_at(0) else {
+        return Ok(None);
+    };
+    let new_header_at = u64::from(new_header_at);
     if new_header_at == 0 {
         return Ok(None);
     }
@@ -102,9 +106,9 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     if !file_header.starts_with(NEW_HEADER_MAGIC) {
         return Ok(None);
     }
-    let file_fields = HeaderFields::of(&file_header, ByteOrder::Little);
-    let section_count = file_fields.u16_at(SECTION_COUNT_AT);
-    let optional_header_bytes = u64::from(file_fields.u16_at(OPTIONAL_HEADER_BYTES_AT));
+    let Some((section_count, optional_header_bytes)) = file_header_fields(&file_header) else {
+        return Ok(None);
+    };
     if section_count == 0 || optional_header_bytes < PE32.fixed_bytes {
         return Ok(None);
     }
@@ -112,8 +116,11 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     let Some(optional_header) = read_within(object, optional_header_at, PE32.fixed_bytes)? else {
         return Ok(None);
     };
-    let optional_fields = HeaderFields::of(&optional_header, ByteOrder::Little);
-    let shape = if optional_fields.u16_at(0) == PE32_PLUS_MAGIC {
+    let Some(optional_magic) = HeaderFields::of(&optional_header, ByteOrder::Little).u16_at(0)
+    else {
+        return Ok(None);
+    };
+    let shape = if optional_magic == PE32_PLUS_MAGIC {
         &PE32_PLUS
     } else {
         &PE32
@@ -121,10 +128,10 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     let Some(fixed) = read_within(object, optional_header_at, shape.fixed_bytes)? else {
         return Ok(None);
     };
-    let fixed_fields = HeaderFields::of(&fixed, ByteOrder::Little);
-    let data_directories = fixed_fields
-        .u32_at(shape.data_directory_count_at)
-        .min(MOST_DATA_DIRECTORIES);
+    let Some(optional) = optional_header_fields(&fixed, shape) else {
+        return Ok(None);
+    };
+    let data_directories = optional.data_directory_count.min(MOST_DATA_DIRECTORIES);
     let least_optional_header_bytes = shape
         .fixed_bytes
         .saturating_add(DATA_DIRECTORY_BYTES.saturating_mul(u64::from(data_directories)));
@@ -136,30 +143,67 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     let Some(section_table) = read_within(object, section_table_at, section_table_bytes)? else {
         return Ok(None);
     };
+    let Some(parsed_headers) = parse_section_headers(&section_table) else {
+        return Ok(None);
+    };
     Ok(Some(Headers {
-        entry_point_address: fixed_fields.u32_at(ENTRY_POINT_AT),
-        section_alignment: fixed_fields.u32_at(SECTION_ALIGNMENT_AT),
-        file_alignment: fixed_fields.u32_at(FILE_ALIGNMENT_AT),
-        header_bytes: fixed_fields.u32_at(HEADERS_BYTES_AT),
-        section_table,
+        entry_point_address: optional.entry_point_address,
+        section_alignment: optional.section_alignment,
+        file_alignment: optional.file_alignment,
+        header_bytes: optional.header_bytes,
+        section_table: parsed_headers,
     }))
 }
 
-fn section_headers(headers: &Headers) -> impl Iterator<Item = SectionHeader> + '_ {
-    headers
-        .section_table
+struct OptionalHeaderFields {
+    data_directory_count: u32,
+    entry_point_address: u32,
+    section_alignment: u32,
+    file_alignment: u32,
+    header_bytes: u32,
+}
+
+fn file_header_fields(file_header: &[u8]) -> Option<(u16, u64)> {
+    let fields = HeaderFields::of(file_header, ByteOrder::Little);
+    Some((
+        fields.u16_at(SECTION_COUNT_AT)?,
+        u64::from(fields.u16_at(OPTIONAL_HEADER_BYTES_AT)?),
+    ))
+}
+
+fn optional_header_fields(
+    fixed: &[u8],
+    shape: &OptionalHeaderShape,
+) -> Option<OptionalHeaderFields> {
+    let fields = HeaderFields::of(fixed, ByteOrder::Little);
+    Some(OptionalHeaderFields {
+        data_directory_count: fields.u32_at(shape.data_directory_count_at)?,
+        entry_point_address: fields.u32_at(ENTRY_POINT_AT)?,
+        section_alignment: fields.u32_at(SECTION_ALIGNMENT_AT)?,
+        file_alignment: fields.u32_at(FILE_ALIGNMENT_AT)?,
+        header_bytes: fields.u32_at(HEADERS_BYTES_AT)?,
+    })
+}
+
+fn parse_section_headers(section_table: &[u8]) -> Option<Vec<SectionHeader>> {
+    section_table
         .as_chunks::<SECTION_HEADER_BYTES>()
         .0
         .iter()
         .map(|entry| {
             let fields = HeaderFields::of(entry, ByteOrder::Little);
-            SectionHeader {
-                virtual_size: fields.u32_at(8),
-                virtual_address: fields.u32_at(12),
-                raw_bytes: fields.u32_at(16),
-                raw_pointer: fields.u32_at(20),
-            }
+            Some(SectionHeader {
+                virtual_size: fields.u32_at(8)?,
+                virtual_address: fields.u32_at(12)?,
+                raw_bytes: fields.u32_at(16)?,
+                raw_pointer: fields.u32_at(20)?,
+            })
         })
+        .collect()
+}
+
+fn section_headers(headers: &Headers) -> impl Iterator<Item = SectionHeader> + '_ {
+    headers.section_table.iter().copied()
 }
 
 fn file_alignment(headers: &Headers) -> u32 {

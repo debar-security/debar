@@ -250,7 +250,7 @@ fn matching_again_with_the_groups_an_earlier_pass_matched_gives_what_matching_th
             };
             let first_request = request(first_selection, every_match, &object);
             let first = matched(
-                PatternScan::new(&image, first_request, || None).unwrap(),
+                PatternScan::new(&image, first_request, || Ok(None)).unwrap(),
                 &object,
             );
             let again = request(
@@ -259,9 +259,12 @@ fn matching_again_with_the_groups_an_earlier_pass_matched_gives_what_matching_th
                 &object,
             );
 
-            let alone = matched(PatternScan::new(&image, again, || None).unwrap(), &object);
+            let alone = matched(
+                PatternScan::new(&image, again, || Ok(None)).unwrap(),
+                &object,
+            );
             let reusing = matched(
-                PatternScan::reusing(&image, again, || None, &first.matched_groups).unwrap(),
+                PatternScan::reusing(&image, again, || Ok(None), &first.matched_groups).unwrap(),
                 &object,
             );
 
@@ -291,16 +294,19 @@ fn groups_matched_for_another_object_length_are_matched_again() {
                     true,
                     shorter,
                 ),
-                || None,
+                || Ok(None),
             )
             .unwrap(),
             shorter,
         );
         let again = request(GroupSelection::ForKind(ObjectKind::Other), true, &object);
 
-        let alone = matched(PatternScan::new(&image, again, || None).unwrap(), &object);
+        let alone = matched(
+            PatternScan::new(&image, again, || Ok(None)).unwrap(),
+            &object,
+        );
         let reusing = matched(
-            PatternScan::reusing(&image, again, || None, &first.matched_groups).unwrap(),
+            PatternScan::reusing(&image, again, || Ok(None), &first.matched_groups).unwrap(),
             &object,
         );
 
@@ -316,9 +322,12 @@ fn nothing_matched_before_reuses_nothing() {
     let object = random_object(&mut random);
     let again = request(GroupSelection::ForKind(ObjectKind::Other), true, &object);
 
-    let alone = matched(PatternScan::new(&image, again, || None).unwrap(), &object);
+    let alone = matched(
+        PatternScan::new(&image, again, || Ok(None)).unwrap(),
+        &object,
+    );
     let reusing = matched(
-        PatternScan::reusing(&image, again, || None, &MatchedGroups::default()).unwrap(),
+        PatternScan::reusing(&image, again, || Ok(None), &MatchedGroups::default()).unwrap(),
         &object,
     );
 

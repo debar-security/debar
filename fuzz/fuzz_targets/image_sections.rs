@@ -310,14 +310,14 @@ fuzz_target!(|data: &[u8]| {
         image_fuzzy_hash: None,
     };
     let layout = || {
-        Some(ExecutableLayout {
+        Ok(Some(ExecutableLayout {
             entry_point: 3,
             sections: vec![ExecutableSection {
                 start: 4,
                 length: 9,
             }],
             version_information: Vec::new(),
-        })
+        }))
     };
     if let Ok(mut scan) = PatternScan::new(&image, request, layout) {
         for chunk in OBJECT.chunks(5) {

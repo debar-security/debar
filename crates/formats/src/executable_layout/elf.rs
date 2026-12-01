@@ -118,22 +118,27 @@ fn file_header(object: &dyn ObjectBytes) -> Result<Option<FileHeader>, InputErro
     let Some(whole) = read_within(object, 0, shape.header_bytes)? else {
         return Ok(None);
     };
-    let fields = HeaderFields::of(&whole, order);
+    Ok(parse_file_header(&whole, class, order))
+}
+
+fn parse_file_header(whole: &[u8], class: Class, order: ByteOrder) -> Option<FileHeader> {
+    let shape = class.shape();
+    let fields = HeaderFields::of(whole, order);
     let word = |at: usize| match class {
-        Class::Bits32 => u64::from(fields.u32_at(at)),
+        Class::Bits32 => fields.u32_at(at).map(u64::from),
         Class::Bits64 => fields.u64_at(at),
     };
-    Ok(Some(FileHeader {
+    Some(FileHeader {
         class,
         order,
-        entry: word(shape.entry_at),
-        program_headers_at: word(shape.program_headers_at),
-        section_headers_at: word(shape.section_headers_at),
-        program_header_bytes: fields.u16_at(shape.program_header_bytes_at),
-        program_header_count: fields.u16_at(shape.program_header_count_at),
-        section_header_bytes: fields.u16_at(shape.section_header_bytes_at),
-        section_count: fields.u16_at(shape.section_count_at),
-    }))
+        entry: word(shape.entry_at)?,
+        program_headers_at: word(shape.program_headers_at)?,
+        section_headers_at: word(shape.section_headers_at)?,
+        program_header_bytes: fields.u16_at(shape.program_header_bytes_at)?,
+        program_header_count: fields.u16_at(shape.program_header_count_at)?,
+        section_header_bytes: fields.u16_at(shape.section_header_bytes_at)?,
+        section_count: fields.u16_at(shape.section_count_at)?,
+    })
 }
 
 fn entry_point(object: &dyn ObjectBytes, header: &FileHeader) -> Result<Option<u32>, InputError> {
@@ -158,10 +163,10 @@ fn entry_point(object: &dyn ObjectBytes, header: &FileHeader) -> Result<Option<u
         let Some(entry) = read_within(object, at, u64::from(shape.program_header_bytes))? else {
             return Ok(None);
         };
-        segments.push(segment(
-            &HeaderFields::of(&entry, header.order),
-            header.class,
-        ));
+        let Some(parsed) = segment(&HeaderFields::of(&entry, header.order), header.class) else {
+            return Ok(None);
+        };
+        segments.push(parsed);
     }
     let mask = shape.address_mask;
     let holding = segments.iter().find(|segment| {
@@ -185,19 +190,19 @@ struct Segment {
     memory_bytes: u64,
 }
 
-fn segment(fields: &HeaderFields<'_>, class: Class) -> Segment {
-    match class {
+fn segment(fields: &HeaderFields<'_>, class: Class) -> Option<Segment> {
+    Some(match class {
         Class::Bits32 => Segment {
-            offset: u64::from(fields.u32_at(4)),
-            address: u64::from(fields.u32_at(8)),
-            memory_bytes: u64::from(fields.u32_at(20)),
+            offset: u64::from(fields.u32_at(4)?),
+            address: u64::from(fields.u32_at(8)?),
+            memory_bytes: u64::from(fields.u32_at(20)?),
         },
         Class::Bits64 => Segment {
-            offset: fields.u64_at(8),
-            address: fields.u64_at(16),
-            memory_bytes: fields.u64_at(40),
+            offset: fields.u64_at(8)?,
+            address: fields.u64_at(16)?,
+            memory_bytes: fields.u64_at(40)?,
         },
-    }
+    })
 }
 
 fn sections(
@@ -223,9 +228,8 @@ fn sections(
             return Ok(None);
         };
         let fields = HeaderFields::of(&entry, header.order);
-        let (offset, size) = match header.class {
-            Class::Bits32 => (u64::from(fields.u32_at(16)), u64::from(fields.u32_at(20))),
-            Class::Bits64 => (fields.u64_at(24), fields.u64_at(32)),
+        let Some((offset, size)) = section_extent(&fields, header.class) else {
+            return Ok(None);
         };
         sections.push(ExecutableSection {
             start: low_32_bits(offset),
@@ -233,6 +237,13 @@ fn sections(
         });
     }
     Ok(Some(sections))
+}
+
+fn section_extent(fields: &HeaderFields<'_>, class: Class) -> Option<(u64, u64)> {
+    match class {
+        Class::Bits32 => Some((u64::from(fields.u32_at(16)?), u64::from(fields.u32_at(20)?))),
+        Class::Bits64 => Some((fields.u64_at(24)?, fields.u64_at(32)?)),
+    }
 }
 
 fn table_offsets(header: &FileHeader, first: u64, entry_bytes: u16) -> impl Iterator<Item = u64> {
