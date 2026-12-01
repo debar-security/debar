@@ -211,3 +211,10 @@ path = "../crates/formats/fuzz_targets/tar_archives.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "executable_layouts"
+path = "../crates/formats/fuzz_targets/executable_layouts.rs"
+test = false
+doc = false
+bench = false

@@ -46,7 +46,8 @@ pub enum GroupSelection {
 }
 
 impl GroupSelection {
-    const fn kind(self) -> ObjectKind {
+    #[must_use]
+    pub const fn kind(self) -> ObjectKind {
         match self {
             Self::ForKind(kind)
             | Self::ForKindRecognisingTypes(kind)
@@ -220,7 +221,7 @@ pub enum WholeObjectEnd {
 pub fn scan_object(
     image: &Image<'_>,
     request: PatternRequest<'_>,
-    executable_layout: impl FnOnce() -> Option<ExecutableLayout>,
+    executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
     object: &[u8],
 ) -> Result<PatternOutcomes, PatternScanError> {
     let mut scan = PatternScan::new(image, request, executable_layout)?;
@@ -900,7 +901,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     pub fn new(
         image: &'i Image<'m>,
         request: PatternRequest<'r>,
-        executable_layout: impl FnOnce() -> Option<ExecutableLayout>,
+        executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
     ) -> Result<Self, PatternScanError> {
         Self::reusing(image, request, executable_layout, &MatchedGroups::default())
     }
@@ -909,7 +910,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     pub fn reusing(
         image: &'i Image<'m>,
         request: PatternRequest<'r>,
-        executable_layout: impl FnOnce() -> Option<ExecutableLayout>,
+        executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
         matched_before: &MatchedGroups,
     ) -> Result<Self, PatternScanError> {
         let selected = selected_groups(image, request.selection)?;
@@ -957,7 +958,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .max()
             .unwrap_or(0);
         let executable_layout = match selected.layout {
-            LayoutNeed::Executable => executable_layout(),
+            LayoutNeed::Executable => executable_layout()?,
             LayoutNeed::NotExecutable | LayoutNeed::NeverResolved => None,
         };
         Ok(Self {
@@ -1118,6 +1119,20 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 fed: length,
             });
         }
+        match self.match_plug_ins_on_the_whole(object, work) {
+            Ok(()) if !work.ran_out() => Ok(WholeObjectEnd::Complete(self.outcomes()?)),
+            Ok(()) | Err(PatternScanError::Input(InputError::WorkSpent)) => {
+                Ok(WholeObjectEnd::OutOfWork(self.cut_short()?))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn match_plug_ins_on_the_whole(
+        &mut self,
+        object: &dyn ObjectBytes,
+        work: &mut WorkMeter,
+    ) -> Result<(), PatternScanError> {
         let mut whole = WholeObject::of(object)?;
         let request = PlugInRequest {
             image: self.image,
@@ -1138,10 +1153,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 match_plug_ins(group.id, plug_ins, state, &request, &mut whole, work)?;
             }
             if work.ran_out() {
-                return Ok(WholeObjectEnd::OutOfWork(self.cut_short()?));
+                return Ok(());
             }
         }
-        Ok(WholeObjectEnd::Complete(self.outcomes()?))
+        Ok(())
     }
 
     pub fn cut_short(mut self) -> Result<PatternOutcomes, PatternScanError> {

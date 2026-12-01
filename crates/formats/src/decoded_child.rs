@@ -67,7 +67,7 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         let mut stream = S::from_the_start(&self.source);
         let gathered = gather(
             &mut stream,
-            first_check_past(room_for_the_child(context)),
+            first_check_past(context.room_to_decode()),
             context.room_to_produce(),
         )?;
         let length = gathered.length();
@@ -89,13 +89,6 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
                 PartBytes::Regenerable(Box::new(Regenerated::<S>::new(self.source.clone(), length)))
             }
         }))
-    }
-}
-
-fn room_for_the_child(context: &ModuleContext) -> Option<u64> {
-    match (context.largest_file(), context.scan_bytes_left()) {
-        (Some(largest), Some(left)) => Some(largest.min(left)),
-        (largest, left) => largest.or(left),
     }
 }
 

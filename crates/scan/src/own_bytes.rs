@@ -1,8 +1,11 @@
+use debar_formats::executable_layout;
 use debar_image::Image;
 use debar_matching::{
     DigestNeed, DigestsInProgress, MatchedGroups, ObjectDigests, PatternOutcomes, PatternRequest,
     PatternScan, PatternScanError, ScanEnd, ScanProgress, WholeObjectEnd, WorkMeter,
 };
+
+use debar_platform::input::InputError;
 
 use crate::object_bytes::{ChunkUse, ObjectBytes, ReadThrough, read_in_chunks};
 use crate::report::ScanFailure;
@@ -20,18 +23,27 @@ pub(crate) fn match_own_bytes(
     matched_before: &MatchedGroups,
     work: &mut WorkMeter,
 ) -> Result<OwnBytesMatched, ScanFailure> {
-    let mut scan = PatternScan::reusing(image, request, || None, matched_before)?;
+    let kind = request.selection.kind();
+    let mut scan = PatternScan::reusing(
+        image,
+        request,
+        || executable_layout(kind, bytes),
+        matched_before,
+    )?;
     let mut digesting = (!digest_need.is_empty()).then(|| DigestsInProgress::new(digest_need));
     let mut digests_while_read = None;
     loop {
         if scan.needs_the_bytes() || digesting.is_some() {
-            let read_through = feed_the_object(&mut scan, bytes, digesting.as_mut(), work)?;
-            if work.ran_out() {
-                return Ok(OwnBytesMatched {
-                    outcomes: scan.cut_short()?,
-                    digests_while_read: None,
-                });
-            }
+            let fed = feed_the_object(&mut scan, bytes, digesting.as_mut(), work)?;
+            let read_through = match fed {
+                Fed::ReadThrough(read_through) if !work.ran_out() => read_through,
+                Fed::ReadThrough(_) | Fed::OutOfWork => {
+                    return Ok(OwnBytesMatched {
+                        outcomes: scan.cut_short()?,
+                        digests_while_read: None,
+                    });
+                }
+            };
             if let (Some(digesting), ReadThrough::ToTheEnd) = (digesting.take(), read_through) {
                 digests_while_read = Some(digesting.finish());
             }
@@ -61,12 +73,17 @@ pub(crate) fn match_own_bytes(
     }
 }
 
+enum Fed {
+    ReadThrough(ReadThrough),
+    OutOfWork,
+}
+
 fn feed_the_object(
     scan: &mut PatternScan<'_, '_, '_>,
     bytes: &dyn ObjectBytes,
     mut digesting: Option<&mut DigestsInProgress>,
     work: &mut WorkMeter,
-) -> Result<ReadThrough, ScanFailure> {
+) -> Result<Fed, ScanFailure> {
     let mut refused: Option<PatternScanError> = None;
     let read_through = read_in_chunks(bytes, |chunk| {
         work.charge(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
@@ -84,7 +101,12 @@ fn feed_the_object(
                 ChunkUse::Stop
             }
         }
-    })?;
+    });
+    let read_through = match read_through {
+        Ok(read_through) => read_through,
+        Err(InputError::WorkSpent) => return Ok(Fed::OutOfWork),
+        Err(error) => return Err(error.into()),
+    };
     if let Some(error) = refused {
         return Err(error.into());
     }
@@ -94,5 +116,5 @@ fn feed_the_object(
         let rest = bytes.length().saturating_sub(offset);
         scan.skip(usize::try_from(rest).unwrap_or(usize::MAX))?;
     }
-    Ok(read_through)
+    Ok(Fed::ReadThrough(read_through))
 }

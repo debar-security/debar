@@ -70,3 +70,6 @@ multiple_unsafe_ops_per_block = "deny"
 unnecessary_safety_comment = "deny"
 disallowed_methods = "forbid"
 disallowed_types = "forbid"
+
+[profile.release]
+codegen-units = 1

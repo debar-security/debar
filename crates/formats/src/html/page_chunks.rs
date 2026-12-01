@@ -22,6 +22,7 @@ pub struct PageInChunks<'o> {
     open_script: Option<OpenScript>,
     scripts: Output,
     decoding_allowance: Option<u64>,
+    a_script_was_cut_by_the_decoding_allowance: bool,
     finished: bool,
 }
 
@@ -47,6 +48,7 @@ impl<'o> PageInChunks<'o> {
             open_script: None,
             scripts,
             decoding_allowance,
+            a_script_was_cut_by_the_decoding_allowance: false,
             finished: false,
         }
     }
@@ -56,6 +58,10 @@ impl<'o> PageInChunks<'o> {
             Some(output) => output,
             None => &mut self.scripts,
         }
+    }
+
+    pub const fn a_script_was_cut_by_the_decoding_allowance(&self) -> bool {
+        self.a_script_was_cut_by_the_decoding_allowance
     }
 
     pub const fn is_finished(&self) -> bool {
@@ -142,8 +148,10 @@ impl<'o> PageInChunks<'o> {
     fn finish_the_open_script(&mut self) {
         if let Some(open) = self.open_script.take() {
             let written_before = self.scripts.length() > 0;
-            let written = open.script.finish(written_before);
-            self.scripts.write_all(&written);
+            let finished = open.script.finish(written_before);
+            self.a_script_was_cut_by_the_decoding_allowance |=
+                finished.cut_by_the_decoding_allowance;
+            self.scripts.write_all(&finished.written);
         }
     }
 

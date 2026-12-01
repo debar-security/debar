@@ -3,7 +3,7 @@ use debar_platform::input::InputError;
 use crate::object::Object;
 use crate::pdf::filters::{StageOutcome, StageReport, pipeline};
 use crate::pdf::objects::Filter;
-use crate::pdf::pulled::{Pull, PullFactory, PulledWhole, Reading, WindowSource, pull_all};
+use crate::pulled::{Pull, PullFactory, PulledWhole, Reading, WindowSource, pull_all};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Content {

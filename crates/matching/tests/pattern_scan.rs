@@ -355,7 +355,7 @@ fn engine_detections(
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut scan = PatternScan::new(image, request, || None).unwrap();
+    let mut scan = PatternScan::new(image, request, || Ok(None)).unwrap();
     let mut rest = object;
     let mut sizes = chunks.iter().cycle();
     while !rest.is_empty() {
@@ -643,7 +643,7 @@ fn a_type_recognition_pattern_is_found_at_every_offset_it_matches() {
         image_fuzzy_hash: None,
     };
 
-    let outcomes = scan_object(&image, request, || None, object).unwrap();
+    let outcomes = scan_object(&image, request, || Ok(None), object).unwrap();
 
     let offsets: Vec<u64> = outcomes
         .types_found

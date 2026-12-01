@@ -1,9 +1,9 @@
 use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
     DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN,
-    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
-    DEFAULT_MOST_FILES, DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
-    DEFAULT_READS_OF_EACH_COUNTED_BYTE,
+    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN,
+    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
 };
 
 use crate::setting_values::{Amount, Kind};
@@ -34,6 +34,7 @@ pub enum SettingId {
     Depth,
     ScanTime,
     DecodedScriptSize,
+    VbaModuleSize,
     RegularExpressionObjectSize,
     NormalisedPageSize,
     PageWithoutTagsSize,
@@ -107,7 +108,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 17] {
+pub fn settings_table() -> [Setting; 18] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -196,6 +197,21 @@ pub fn settings_table() -> [Setting; 17] {
             bound: Bound::Resource {
                 bounds: "the bytes decoding adds to one script",
                 sizing: "a decoded script is held in memory up to `memory.produced-bytes`, and regenerated beyond it",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::VbaModuleSize,
+            scope: Scope::Limits,
+            setting: "vba-module-size",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_VBA_MODULE),
+            },
+            does: "The most bytes one VBA module stream is decompressed into for its module; past it the module has no source, unless that source ends on a 4,096-byte window, when the windows within it are kept.",
+            bound: Bound::Resource {
+                bounds: "the bytes one VBA module stream is decompressed into",
+                sizing: "a module's source is held in memory up to `memory.produced-bytes`, and decompressed again beyond it; decompressing counts against `limits.scan-time`",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

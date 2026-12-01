@@ -163,8 +163,9 @@ impl ObjectBytes for Held<'_> {
 fn complete(report: ScanReport) -> Vec<String> {
     assert!(
         matches!(report.completion, Completion::Complete),
-        "{:?}",
-        report.completion
+        "{:?}, limits reached {:?}",
+        report.completion,
+        report.limits
     );
     let mut names: Vec<String> = report
         .reported
@@ -329,7 +330,8 @@ fn limits_reads_per_scanned_byte_bounds_the_bytes_one_scan_reads_from_the_file()
     let image = text_image();
     let image = Image::open(&image).unwrap();
     let path = file_holding("reads-per-scanned-byte", TEXT);
-    let scan_size = bytes(TEXT.len());
+    let room_for_the_file_and_its_normalised_text = 2 * TEXT.len();
+    let scan_size = bytes(room_for_the_file_and_its_normalised_text);
     for reads in [1u64, 3, 8] {
         let settings = settings(&[
             ("limits.scan-size", scan_size.clone()),
@@ -337,7 +339,7 @@ fn limits_reads_per_scanned_byte_bounds_the_bytes_one_scan_reads_from_the_file()
         ]);
         assert_eq!(
             settings.read_allowance(),
-            reads * u64::try_from(TEXT.len()).unwrap(),
+            reads * u64::try_from(room_for_the_file_and_its_normalised_text).unwrap(),
             "{REQUIREMENT}"
         );
     }

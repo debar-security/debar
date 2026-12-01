@@ -317,6 +317,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::DecodedScriptSize, Value::Amount(amount)) => {
             limits.most_decoded_script_bytes = amount.limit();
         }
+        (SettingId::VbaModuleSize, Value::Amount(amount)) => {
+            limits.largest_vba_module = amount.limit();
+        }
         (SettingId::RegularExpressionObjectSize, Value::Amount(amount)) => {
             scan.largest_object_for_regular_expressions = amount.limit();
         }
@@ -361,6 +364,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::Depth
             | SettingId::ScanTime
             | SettingId::DecodedScriptSize
+            | SettingId::VbaModuleSize
             | SettingId::RegularExpressionObjectSize
             | SettingId::NormalisedPageSize
             | SettingId::PageWithoutTagsSize

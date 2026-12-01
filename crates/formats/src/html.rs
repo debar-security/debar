@@ -21,6 +21,7 @@ use crate::context::{ModuleContext, PartOutcome};
 use crate::html::output::Output;
 use crate::html::page_chunks::{PageInChunks, Reread};
 use crate::html::page_normaliser::View;
+use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
@@ -96,6 +97,9 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     context.room_to_produce(),
                     context.most_decoded_script_bytes(),
                 )?;
+                if views.a_script_was_cut_by_the_decoding_allowance {
+                    context.reached_silently(Limit::MostDecodedScriptBytes);
+                }
                 let part = view_part(
                     &page,
                     View::WithoutComments,
@@ -190,6 +194,7 @@ struct PageNormalised {
     without_comments: NormalisedView,
     without_tags: NormalisedView,
     scripts: NormalisedView,
+    a_script_was_cut_by_the_decoding_allowance: bool,
 }
 
 fn normalise(
@@ -229,6 +234,8 @@ fn normalise(
         }
     }
     Ok(PageNormalised {
+        a_script_was_cut_by_the_decoding_allowance: chunks
+            .a_script_was_cut_by_the_decoding_allowance(),
         without_comments: finished_view(chunks.output(View::WithoutComments)),
         without_tags: finished_view(chunks.output(View::WithoutTags)),
         scripts: finished_view(chunks.output(View::Scripts)),

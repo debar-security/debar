@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+pub mod bzip2_files;
 pub mod coded_streams;
 pub mod largest_file;
 pub mod ole2_document;
@@ -17,6 +18,7 @@ pub mod scan_speed;
 pub mod small_object_cost;
 pub mod tar_archive;
 pub mod vba_project;
+pub mod windows_executable;
 pub mod zip_archive;
 
 pub const PINNED_DATABASES: [&str; 3] = ["bytecode.cvd", "daily.cvd", "main.cvd"];

@@ -6,6 +6,7 @@ mod compressed_bits;
 mod context;
 mod decoded_child;
 mod decoding;
+mod executable_layout;
 mod facts;
 mod gzip;
 mod html;
@@ -18,15 +19,17 @@ mod ole2;
 mod pdf;
 mod plain_text;
 mod prefix_codes;
+mod pulled;
 mod regenerated;
 mod tar;
 mod zip;
 
 pub use context::{ContextOfTheObject, ModuleContext, PartOutcome};
+pub use executable_layout::executable_layout;
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
-pub use limits::{Limit, Room};
+pub use limits::{Limit, Reached, Room};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ModuleOutput, Part,

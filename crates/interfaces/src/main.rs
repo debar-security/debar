@@ -46,9 +46,9 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   default 16777216) (0 switches each off),\n\
   --max-recursion LEVELS (0 is the default of 17, at most 100), or --alert-exceeds-max, which\n\
   reports the first limit reached as a potentially unwanted detection.\n\
-       debar measure-scan --image IMAGE [--threads COUNT] PATH...\n\
+       debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
-  1), and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
+  1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.";
 
@@ -109,6 +109,7 @@ enum Request {
     MeasureScan {
         image: PathBuf,
         threads: ThreadCount,
+        matching: Matching,
         inputs: Vec<PathBuf>,
     },
 }
@@ -151,8 +152,9 @@ fn main() -> ExitCode {
         Request::MeasureScan {
             image,
             threads,
+            matching,
             inputs,
-        } => measure_scan(&image, threads, &inputs)
+        } => measure_scan(&image, threads, matching, &inputs)
             .map(|measurement| println!("{measurement}"))
             .map_err(|error| error.to_string()),
     };
@@ -269,10 +271,12 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
             })
         }
         [command, flag, image, rest @ ..] if command == "measure-scan" && flag == "--image" => {
-            let (threads, inputs) = threads_from(rest)?;
+            let (threads, rest) = threads_from(rest)?;
+            let (matching, inputs) = matching_from(rest);
             (!inputs.is_empty()).then(|| Request::MeasureScan {
                 image: PathBuf::from(image),
                 threads,
+                matching,
                 inputs: inputs.iter().map(PathBuf::from).collect(),
             })
         }
@@ -349,6 +353,7 @@ fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString]
                     "--max-scan-size" => limits.largest_scan = limit,
                     "--max-file-size" => limits.largest_file = limit,
                     "--max-decoded-script-size" => limits.most_decoded_script_bytes = limit,
+                    "--max-vba-module-size" => limits.largest_vba_module = limit,
                     "--max-recursion" => {
                         let levels = match u32::try_from(number).ok()? {
                             0 => DEFAULT_RECURSION_LEVELS,

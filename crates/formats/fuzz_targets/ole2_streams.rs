@@ -128,6 +128,11 @@ fuzz_target!(|input: &[u8]| {
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
         most_files: Some(u64::from(files % 64) + 1),
         deepest_level: DeepestLevel::new(u32::from(flags >> 3) % 8).unwrap(),
+        largest_vba_module: if flags & 1 == 1 {
+            Some(u64::from(file_steps).saturating_mul(4096).saturating_add(1))
+        } else {
+            Limits::default().largest_vba_module
+        },
         ..Limits::default()
     };
     let settings = ScanSettings {

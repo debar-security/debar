@@ -8,6 +8,7 @@ pub const DEFAULT_LARGEST_SCAN: u64 = 400 * MEBIBYTE;
 pub const DEFAULT_MOST_FILES: u64 = 10_000;
 pub const DEFAULT_DEEPEST_LEVEL: DeepestLevel = DeepestLevel(16);
 pub const DEFAULT_MOST_DECODED_SCRIPT_BYTES: u64 = 16 * MEBIBYTE;
+pub const DEFAULT_LARGEST_VBA_MODULE: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS: u64 = 100 * MEBIBYTE;
 pub const DEFAULT_LARGEST_PAGE_NORMALISED: u64 = 40 * MEBIBYTE;
 pub const DEFAULT_LARGEST_PAGE_WITHOUT_TAGS: u64 = 8 * MEBIBYTE;
@@ -71,6 +72,7 @@ pub struct Limits {
     pub most_produced_bytes_held: Option<u64>,
     pub most_uncounted_module_outputs: u64,
     pub reads_of_each_counted_byte: u64,
+    pub largest_vba_module: Option<u64>,
 }
 
 impl Default for Limits {
@@ -88,6 +90,7 @@ impl Default for Limits {
             most_produced_bytes_held: Some(DEFAULT_MOST_PRODUCED_BYTES_HELD),
             most_uncounted_module_outputs: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             reads_of_each_counted_byte: DEFAULT_READS_OF_EACH_COUNTED_BYTE,
+            largest_vba_module: Some(DEFAULT_LARGEST_VBA_MODULE),
         }
     }
 }

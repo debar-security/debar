@@ -7,7 +7,7 @@ use debar_platform::mapped_file::{MappedFile, MappingError};
 use debar_platform::stopwatch::Stopwatch;
 use debar_platform::threads::{ThreadCount, ThreadsError, each_in_parallel};
 use debar_scan::{
-    Completion, Limit, ScanFailure, ScanReport, ScanSettings, Unobserved, Verdict, scan,
+    Completion, Limit, Matching, ScanFailure, ScanReport, ScanSettings, Unobserved, Verdict, scan,
 };
 use serde_json::{Value, json};
 
@@ -41,6 +41,7 @@ impl std::error::Error for ScanMeasurementError {}
 pub fn measure_scan(
     image_path: &Path,
     threads: ThreadCount,
+    matching: Matching,
     inputs: &[PathBuf],
 ) -> Result<Value, ScanMeasurementError> {
     let mapped = MappedFile::open(image_path).map_err(ScanMeasurementError::Mapping)?;
@@ -49,7 +50,10 @@ pub fn measure_scan(
     for input in inputs {
         files.extend(regular_files_under(input).map_err(ScanMeasurementError::Listing)?);
     }
-    let settings = ScanSettings::default();
+    let settings = ScanSettings {
+        matching,
+        ..ScanSettings::default()
+    };
     let stopwatch = Stopwatch::start();
     let scans = each_in_parallel(&files, threads, |path| {
         let file = ScannedFile::open(path, settings.read_allowance())
