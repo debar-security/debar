@@ -447,7 +447,7 @@ const SLICE_FILE_LENGTHS: [usize; 6] = [1 << 10, 1 << 14, 1 << 16, 1 << 18, 1 <<
 const SLICE_FILES_PER_LENGTH: [usize; 6] = [16, 8, 4, 2, 1, 1];
 pub(crate) const GENERATED_SLICES: [&str; 6] = ["text", "html", "binary", "pdf", "ole2", "tar"];
 const BZIP2_SLICE: &str = "bzip2";
-const DECODED_PAST_THE_HELD_ROOM: usize = 17 << 20;
+pub const BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM: usize = 17 << 20;
 const SLICE_SEED: u64 = 0x6465_6261_725f_736c;
 pub(crate) const SYSTEM_FILES: &str = "/usr/bin";
 const SYSTEM_SLICE_BYTES: u64 = 4 << 20;
@@ -488,7 +488,7 @@ fn bzip2_slice(
         .iter()
         .zip(SLICE_FILES_PER_LENGTH)
         .flat_map(|(length, count)| std::iter::repeat_n(*length, count))
-        .chain([DECODED_PAST_THE_HELD_ROOM]);
+        .chain([BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM]);
     for (index, length) in decoded_lengths.enumerate() {
         let path = directory.join(format!("{BZIP2_SLICE}-{length:08}-{index:02}"));
         fs::write(&path, bzip2_file(&tar_archive(random, words, length)))?;
