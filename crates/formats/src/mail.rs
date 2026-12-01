@@ -75,7 +75,13 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
             match &mut self.state {
-                State::Unread => self.state = self.planned(context)?,
+                State::Unread => {
+                    let plan = self.planned(context)?;
+                    for limit in plan.iter().flat_map(|plan| &plan.limits_reached_silently) {
+                        context.reached_silently(*limit);
+                    }
+                    self.state = plan_outputs(plan);
+                }
                 State::Yielding { outputs, limit } => {
                     let Some(output) = outputs.pop_front() else {
                         if let Some(limit) = limit.take() {
@@ -97,7 +103,10 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
     }
 }
 
-fn plan_outputs(plan: Plan) -> State {
+fn plan_outputs(plan: Option<Plan>) -> State {
+    let Some(plan) = plan else {
+        return State::Finished;
+    };
     let mut outputs: VecDeque<Output> = plan.at_once.into();
     if plan.folder_scanned {
         outputs.extend(plan.folder);
@@ -109,12 +118,11 @@ fn plan_outputs(plan: Plan) -> State {
 }
 
 impl<'o> MessageParts<'o> {
-    fn planned(&self, context: &ModuleContext) -> Result<State, ModuleError> {
-        let message = match open_message_file(&self.object)? {
-            Opened::Nothing => return Ok(State::Finished),
+    fn planned(&self, context: &ModuleContext) -> Result<Option<Plan>, ModuleError> {
+        let mut message = match open_message_file(&self.object)? {
+            Opened::Nothing => return Ok(None),
             Opened::Mailbox(separators) => {
-                let plan = self.walker(context).walk_mailbox(&separators)?;
-                return Ok(plan_outputs(plan));
+                return Ok(Some(self.walker(context).walk_mailbox(&separators)?));
             }
             Opened::Message(message) => message,
         };
@@ -122,10 +130,12 @@ impl<'o> MessageParts<'o> {
         if let Some(body) = message.body {
             let mut lines = StoredLines::new(&self.object, body, Reading::First);
             while lines.next_line()?.is_some() {}
+            if lines.ended_at_the_line_fold_limit() {
+                message.headers.reached(Limit::EmailLineFolds);
+            }
             uuencoded = lines.take_uuencoded_blocks();
         }
-        let plan = self.walker(context).walk(message, uuencoded)?;
-        Ok(plan_outputs(plan))
+        Ok(Some(self.walker(context).walk(message, uuencoded)?))
     }
 
     fn walker<'w>(&'w self, context: &ModuleContext) -> Walker<'w, 'o> {

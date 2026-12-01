@@ -4,6 +4,11 @@ use crate::html::script_tokeniser::{Lexeme, PLUS, Tokeniser};
 use crate::html::script_tokens::{ScopeId, ScriptText, Token};
 use crate::html::script_writer::write_tokens;
 
+pub struct FinishedScript {
+    pub written: Vec<u8>,
+    pub cut_by_the_decoding_allowance: bool,
+}
+
 pub struct Script {
     pub tokeniser: Tokeniser,
     pub tokens: Vec<Token>,
@@ -11,6 +16,7 @@ pub struct Script {
     pub scopes: Scopes,
     pub current: ScopeId,
     pub decoding_allowance: Option<u64>,
+    pub cut_by_the_decoding_allowance: bool,
 }
 
 impl Script {
@@ -22,6 +28,7 @@ impl Script {
             scopes: Scopes::new(),
             current: GLOBAL,
             decoding_allowance,
+            cut_by_the_decoding_allowance: false,
         }
     }
 
@@ -31,14 +38,17 @@ impl Script {
         self.tokens = tokens;
     }
 
-    pub fn finish(mut self, written_before: bool) -> Vec<u8> {
+    pub fn finish(mut self, written_before: bool) -> FinishedScript {
         if let Some(quote) = self.tokeniser.open_quote() {
             self.read(&[quote]);
         }
         self.close_open_parentheses();
         self.fold_unescape_calls();
         self.decode();
-        write_tokens(&self.tokens, &self.text, &self.scopes, written_before)
+        FinishedScript {
+            written: write_tokens(&self.tokens, &self.text, &self.scopes, written_before),
+            cut_by_the_decoding_allowance: self.cut_by_the_decoding_allowance,
+        }
     }
 
     pub fn tokenise(&mut self, piece: &[u8], into: &mut Vec<Token>) {

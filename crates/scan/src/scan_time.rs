@@ -14,12 +14,17 @@ impl ScanTime {
         Self { milliseconds }
     }
 
+    #[must_use]
+    pub const fn milliseconds(self) -> u64 {
+        self.milliseconds
+    }
+
     const fn work_allowed(self) -> u64 {
         self.milliseconds.saturating_mul(WORK_PER_MILLISECOND)
     }
 }
 
-pub(crate) const fn work_meter_for(longest_scan: Option<ScanTime>) -> WorkMeter {
+pub(crate) fn work_meter_for(longest_scan: Option<ScanTime>) -> WorkMeter {
     match longest_scan {
         Some(longest) => WorkMeter::allowing(longest.work_allowed()),
         None => WorkMeter::unlimited(),

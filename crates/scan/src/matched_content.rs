@@ -16,6 +16,7 @@ pub struct MatchedContent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScanEnding {
     Complete,
+    LimitReached,
     Incomplete(String),
 }
 
@@ -37,6 +38,7 @@ pub fn matched_content(
         limits: report.limits.iter().map(|event| event.limit).collect(),
         ending: match report.completion {
             Completion::Complete => ScanEnding::Complete,
+            Completion::LimitReached => ScanEnding::LimitReached,
             Completion::Incomplete(failure) => ScanEnding::Incomplete(failure.to_string()),
         },
     }

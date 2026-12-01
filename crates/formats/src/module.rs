@@ -1,4 +1,5 @@
 use std::fmt;
+use std::rc::Rc;
 
 use debar_image::ObjectKind;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -81,8 +82,16 @@ pub struct Part<'o> {
 }
 
 pub enum PartBytes<'o> {
-    Window { offset: u64, length: u64 },
+    Window {
+        offset: u64,
+        length: u64,
+    },
     Produced(Vec<u8>),
+    HeldElsewhere {
+        bytes: Rc<Vec<u8>>,
+        offset: u64,
+        length: u64,
+    },
     Regenerable(Box<dyn ObjectBytes + 'o>),
 }
 

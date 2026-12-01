@@ -14,7 +14,7 @@ use crate::zip_archive::{Member, zip_archive};
 use crate::{Outcome, pinned_databases, release_binaries, run, write_file};
 
 pub const UNBOUNDED: &str = "unbounded";
-pub const NONE_HELD: &str = "0";
+pub const NONE_HELD: &str = "0B";
 
 const MEBIBYTE: usize = 1024 * 1024;
 const OBJECT_STREAM_BYTES: usize = 63 * 1024;
@@ -149,8 +149,7 @@ pub fn seen_by_signatures(image: &Path, input: &Path, held: &str) -> Outcome<Vec
         .arg("matched-content")
         .arg("--image")
         .arg(image)
-        .arg("--produced-bytes-held")
-        .arg(held)
+        .arg(format!("--memory.produced-bytes={held}"))
         .arg(input))?;
     String::from_utf8_lossy(&output)
         .lines()

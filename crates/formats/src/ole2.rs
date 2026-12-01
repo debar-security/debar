@@ -6,6 +6,7 @@ mod folders;
 mod header;
 mod normalised_source;
 mod project_text;
+mod project_text_reading;
 mod sectors;
 mod stream_bytes;
 mod streams;

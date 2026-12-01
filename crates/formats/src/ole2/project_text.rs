@@ -1,12 +1,8 @@
-use debar_platform::input::InputError;
-
 use crate::ole2::codepages::{Codepage, LATIN_1, UTF_16_LITTLE_ENDIAN, to_utf8};
 use crate::ole2::directory::decoded_name;
-use crate::ole2::normalised_source::normalised;
 
 const BANNER: &[u8] = b"REM VBA project extracted from Microsoft Office document\n\n";
 const UNDECODABLE_STRING: &[u8] = b"<error decoding string>";
-const UNDECODABLE_SOURCE: &[u8] = b"\n<Error decoding module data>\n";
 const MODULE_SOURCE_RULE: &[u8] = b"\nREM ##################################################\n";
 const RECORD_HEADER_BYTES: usize = 6;
 const ID_BYTES: usize = 2;
@@ -52,20 +48,29 @@ const SYSKIND_NAMES: [&str; 4] = [
     "Windows 64 bit",
 ];
 
-pub trait ModuleSources {
-    fn source(&mut self, stream_name: &str, offset: u32) -> Result<Option<Vec<u8>>, InputError>;
+pub enum ProjectSegment {
+    Text(Vec<u8>),
+    Source(ModuleSource),
 }
 
-pub fn project_text(
-    dir: &[u8],
-    sources: &mut dyn ModuleSources,
-) -> Result<Option<Vec<u8>>, InputError> {
+pub struct ModuleSource {
+    pub stream_name: String,
+    pub offset: u32,
+    pub codepage: Codepage,
+}
+
+pub fn project_text(dir: &[u8]) -> Option<Vec<ProjectSegment>> {
     let mut writer = Writer {
         records: Records { bytes: dir, at: 0 },
         text: BANNER.to_vec(),
+        segments: Vec::new(),
         codepage: LATIN_1,
     };
-    Ok(writer.project(sources)?.then_some(writer.text))
+    if !writer.project() {
+        return None;
+    }
+    writer.end_the_text();
+    Some(writer.segments)
 }
 
 struct Records<'d> {
@@ -125,14 +130,22 @@ impl<'d> Records<'d> {
 struct Writer<'d> {
     records: Records<'d>,
     text: Vec<u8>,
+    segments: Vec<ProjectSegment>,
     codepage: Codepage,
 }
 
 impl<'d> Writer<'d> {
-    fn project(&mut self, sources: &mut dyn ModuleSources) -> Result<bool, InputError> {
+    fn end_the_text(&mut self) {
+        if !self.text.is_empty() {
+            self.segments
+                .push(ProjectSegment::Text(std::mem::take(&mut self.text)));
+        }
+    }
+
+    fn project(&mut self) -> bool {
         while self.records.remaining() > 0 {
             let Some(record) = self.records.next() else {
-                return Ok(false);
+                return false;
             };
             let written = match record.id {
                 SYSKIND => self.syskind(record.data),
@@ -152,15 +165,15 @@ impl<'d> Writer<'d> {
                 VERSION => self.version(record.data),
                 MODULES => self.decimal_line(b"REM PROJECTMODULES: ", record.data),
                 COOKIE => self.hex_line(b"REM PROJECTCOOKIE: ", record.data, 2, 4),
-                MODULE_NAME => self.module(record.data, sources)?,
-                TERMINATOR => return Ok(true),
+                MODULE_NAME => self.module(record.data),
+                TERMINATOR => return true,
                 _ => true,
             };
             if !written {
-                return Ok(false);
+                return false;
             }
         }
-        Ok(true)
+        true
     }
 
     fn syskind(&mut self, data: &[u8]) -> bool {
@@ -284,15 +297,11 @@ impl<'d> Writer<'d> {
         true
     }
 
-    fn module(
-        &mut self,
-        name: &'d [u8],
-        sources: &mut dyn ModuleSources,
-    ) -> Result<bool, InputError> {
+    fn module(&mut self, name: &'d [u8]) -> bool {
         self.text.extend_from_slice(b"\n\nREM MODULENAME: ");
         let name_text = self.converted(name, self.codepage);
         let Some(unicode) = self.sub_record(MODULE_NAME_UNICODE) else {
-            return Ok(false);
+            return false;
         };
         self.paired_unicode(
             b"\nREM MODULENAMEUNICODE: ",
@@ -301,12 +310,12 @@ impl<'d> Writer<'d> {
             b"\nREM WARNING: MODULENAME and MODULENAMEUNICODE differ",
         );
         let Some(stream_name) = self.sub_record(MODULE_STREAM_NAME) else {
-            return Ok(false);
+            return false;
         };
         self.text.extend_from_slice(b"\nREM MODULESTREAMNAME: ");
         let stream_name_text = self.converted(stream_name, self.codepage);
         let Some(stream_unicode) = self.sub_record(MODULE_STREAM_NAME_UNICODE) else {
-            return Ok(false);
+            return false;
         };
         let Some(lookup) = self
             .records
@@ -317,7 +326,7 @@ impl<'d> Writer<'d> {
                 decoded_name(bytes, size)
             })
         else {
-            return Ok(false);
+            return false;
         };
         self.paired_unicode(
             b"\nREM MODULESTREAMNAMEUNICODE: ",
@@ -326,12 +335,12 @@ impl<'d> Writer<'d> {
             b"\nREM WARNING: MODULESTREAMNAME and MODULESTREAMNAMEUNICODE differ",
         );
         let Some(docstring) = self.sub_record(MODULE_DOCSTRING) else {
-            return Ok(false);
+            return false;
         };
         self.text.extend_from_slice(b"\nREM MODULEDOCSTRING: ");
         let docstring_text = self.converted(docstring, self.codepage);
         let Some(docstring_unicode) = self.sub_record(MODULE_DOCSTRING_UNICODE) else {
-            return Ok(false);
+            return false;
         };
         self.paired_unicode(
             b"\nREM MODULEDOCSTRINGUNICODE: ",
@@ -340,12 +349,12 @@ impl<'d> Writer<'d> {
             b"\nREM WARNING: MODULEDOCSTRING and MODULEDOCSTRINGUNICODE differ",
         );
         let Some(offset) = self.sub_record(MODULE_OFFSET).and_then(exact_u32) else {
-            return Ok(false);
+            return false;
         };
         self.text
             .extend_from_slice(format!("\nREM MODULEOFFSET: 0x{offset:08x}").as_bytes());
         let Some(help) = self.sub_record(MODULE_HELP_CONTEXT).and_then(exact_u32) else {
-            return Ok(false);
+            return false;
         };
         self.text
             .extend_from_slice(format!("\nREM MODULEHELPCONTEXT: 0x{help:08x}").as_bytes());
@@ -353,20 +362,20 @@ impl<'d> Writer<'d> {
             .sub_record(MODULE_COOKIE)
             .and_then(|data| exact_number(data, 2))
         else {
-            return Ok(false);
+            return false;
         };
         self.text
             .extend_from_slice(format!("\nREM MODULECOOKIE: 0x{cookie:04x}").as_bytes());
         if !self.module_type() || !self.module_flags_and_end() {
-            return Ok(false);
+            return false;
         }
-        if let Some(source) = sources.source(&lookup, offset)? {
-            match to_utf8(&source, self.codepage) {
-                Some(converted) => self.text.extend_from_slice(&normalised(&converted)),
-                None => self.text.extend_from_slice(UNDECODABLE_SOURCE),
-            }
-        }
-        Ok(true)
+        self.end_the_text();
+        self.segments.push(ProjectSegment::Source(ModuleSource {
+            stream_name: lookup,
+            offset,
+            codepage: self.codepage,
+        }));
+        true
     }
 
     fn module_type(&mut self) -> bool {

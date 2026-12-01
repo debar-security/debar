@@ -11,7 +11,7 @@ use std::rc::Rc;
 use debar_platform::input::InputError;
 
 use crate::pdf::objects::Filter;
-use crate::pdf::pulled::Pull;
+use crate::pulled::Pull;
 
 pub const DECODED_IN_STEPS_OF: u64 = 256 * 1024;
 const MOST_OUTPUT_PER_STEP: usize = 64 * 1024;
@@ -88,6 +88,7 @@ struct FilterStage<'a> {
     upstream: Box<dyn Pull + 'a>,
     decoder: Box<dyn Decoder>,
     pending: Vec<u8>,
+    decoded_in_this_step: Vec<u8>,
     upstream_finished: bool,
     produced: u64,
     report: Rc<Cell<StageReport>>,
@@ -119,7 +120,6 @@ impl FilterStage<'_> {
 
 impl Pull for FilterStage<'_> {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
-        let before = into.len();
         loop {
             if let Some(outcome) = self.decoder.finished() {
                 self.finish(outcome)?;
@@ -128,12 +128,18 @@ impl Pull for FilterStage<'_> {
             if self.pending.is_empty() {
                 self.refill()?;
             }
+            self.decoded_in_this_step.clear();
             let consumed = self
                 .decoder
-                .decode(&self.pending, self.upstream_finished, into)
+                .decode(
+                    &self.pending,
+                    self.upstream_finished,
+                    &mut self.decoded_in_this_step,
+                )
                 .min(self.pending.len());
             self.pending.drain(..consumed);
-            let appended = into.len().saturating_sub(before);
+            into.extend_from_slice(&self.decoded_in_this_step);
+            let appended = self.decoded_in_this_step.len();
             if appended > 0 {
                 self.produced = self
                     .produced
@@ -170,6 +176,7 @@ pub fn pipeline<'a>(
             upstream: output,
             decoder: decoder(*filter, limit),
             pending: Vec::new(),
+            decoded_in_this_step: Vec::new(),
             upstream_finished: false,
             produced: 0,
             report,
@@ -199,5 +206,37 @@ impl Decoder for Settled {
 
     fn finished(&self) -> Option<StageOutcome> {
         Some(self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use std::io::Write as _;
+
+    use flate2::Compression;
+    use flate2::write::ZlibEncoder;
+
+    use super::pipeline;
+    use crate::object::Object;
+    use crate::pdf::objects::Filter;
+    use crate::pulled::{Reading, WindowSource};
+
+    #[test]
+    fn a_stage_pulled_into_bytes_already_held_decodes_the_whole_stream() {
+        let decoded = vec![b'a'; 300 * 1024];
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&decoded).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let length = u64::try_from(compressed.len()).unwrap();
+        let source = WindowSource::new(Object::held(compressed), 0, length, Reading::First);
+        let mut stage = pipeline(Box::new(source), &[Filter::Flate], None).output;
+        let already_held = 100 * 1024;
+        let mut into = vec![0u8; already_held];
+
+        while stage.pull(&mut into).unwrap() {}
+
+        assert_eq!(into.len() - already_held, decoded.len());
     }
 }

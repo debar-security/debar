@@ -54,9 +54,22 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## At Most One Limit Alert Is Reported, And Only When Asked For
 
-- With limit alerts asked for, the first limit reached is reported as a potentially unwanted detection named for that limit.
-- A second limit reached in the same scan reports nothing more.
+- With limit alerts asked for, the first limit reached that the reference scanner alerts on is reported as a potentially unwanted detection named for that limit.
+- A second such limit reached in the same scan reports nothing more.
+- A limit the reference scanner does not alert on is reported only among the limits reached, never as a detection.
 - Without limit alerts asked for, a limit reached reports nothing.
+
+## Content A Limit Cuts Or Skips Is Named Among The Limits Reached
+
+- A ZIP member decoded past the file-size limit and cut to it names `file-size`.
+- An OLE2 stream declaring more than both the file-size limit and what remains of the scan-size limit is skipped and names `file-size`.
+- An OLE2 document whose own length uses up the scan-size limit has none of its streams scanned and names `scan-size`.
+- A page's script cut by the decoded-script limit names `decoded-script-size`.
+- A VBA project or PDF object stream left out because it would not fit the memory Debar holds for produced bytes names `held-bytes`.
+- None of these raises a limit alert.
+- A compressed OLE2 stream inflated past the file-size limit or what remains of the scan-size limit is cut; it names `scan-size` when the first 8,192-byte chunk it drops ends past what remains of the scan-size limit, and `file-size` otherwise.
+- With limit alerts asked for, that cut is reported as its limit's alert.
+- A mail message read only up to its 262,144 blank-led lines in a row, 262,144 header bytes, 1,024 content headers, 255 content-type arguments or 1,024 kept MIME parts names `email-line-folds`, `email-header-bytes`, `email-headers`, `email-mime-arguments` or `email-mime-parts`, and without limit alerts asked for raises no alert.
 
 ## A Scan's Time Limit Gives The Same Verdict At Any Machine Speed
 

@@ -101,6 +101,9 @@ impl Script {
         let kept = usize::try_from(left)
             .unwrap_or(usize::MAX)
             .min(decoded.len());
+        if kept < decoded.len() {
+            self.cut_by_the_decoding_allowance = true;
+        }
         decoded.truncate(kept);
         self.decoding_allowance =
             Some(left.saturating_sub(u64::try_from(kept).unwrap_or(u64::MAX)));

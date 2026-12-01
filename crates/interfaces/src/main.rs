@@ -4,17 +4,27 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use debar_interfaces::{matched_content_lines, measure_scan, write_comparison_report};
+use debar_interfaces::{
+    EffectiveSettings, GivenSettings, Listing, matched_content_lines, measure_scan,
+    settings_listing, write_comparison_report,
+};
 use debar_matching::UnwantedCategories;
-use debar_platform::command_line::arguments;
+use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
-    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts,
-    Limits, Matching, ObjectSteps, ScanSettings, ScanTime,
+    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
+    ObjectSteps, ScanSettings, ScanTime,
 };
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
 const MOST_RECURSION_LEVELS: u32 = 100;
+
+const SETTINGS_REFUSED: u8 = 4;
+const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--describe] [--help] [--SCOPE.SETTING=VALUE]...\n\
+  Prints every setting's effective value and where it came from, as a settings file. A setting\n\
+  is taken from the command line, then the DEBAR_SCOPE__SETTING environment variable, then the\n\
+  settings file, then its default. --describe also prints what each setting does. --help prints\n\
+  this text.";
 
 const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
   Scans INPUT as one top-level object with the compiled IMAGE and writes REPORT in the\n\
@@ -36,19 +46,20 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   default 16777216) (0 switches each off),\n\
   --max-recursion LEVELS (0 is the default of 17, at most 100), or --alert-exceeds-max, which\n\
   reports the first limit reached as a potentially unwanted detection.\n\
-       debar measure-scan --image IMAGE [--threads COUNT] PATH...\n\
+       debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
-  1), and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
+  1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.\n\
-       debar matched-content --image IMAGE [--produced-bytes-held BYTES] INPUT\n\
+       debar matched-content --image IMAGE [--memory.produced-bytes=VALUE] INPUT\n\
   Scans INPUT for every detection, gathering facts, under the default limits, and prints as one\n\
   JSON line each everything a signature sees, in order: each object and view handed to matching\n\
   (with every run of bytes matching read and its SHA-256), the digests hash signatures were\n\
   tested with, container entry, fact, signature match and limit reached, each with its depth, the kinds holding it and its kind; then\n\
-  the verdict, reported names and limits, and how the scan ended. BYTES is the most produced\n\
-  bytes the scan holds at once (default 16777216), or unbounded. It is for checking that what is\n\
-  held never changes what a signature sees, not for users.";
+  the verdict, reported names and limits, and how the scan ended. VALUE is the setting\n\
+  memory.produced-bytes, the most produced bytes the scan holds at once, written as debar settings\n\
+  takes it (a size such as 0B or 16MiB, or unbounded; default 16MiB). It is for checking that\n\
+  what is held never changes what a signature sees, not for users.";
 
 enum Unwanted {
     Off,
@@ -99,7 +110,7 @@ enum Request {
         matching: Matching,
         heuristic_precedence: bool,
         largest_object_for_regular_expressions: Option<u64>,
-        scan_limits: ScanLimits,
+        scan_limits: Box<ScanLimits>,
         unwanted: Unwanted,
         input: PathBuf,
         report: PathBuf,
@@ -107,17 +118,23 @@ enum Request {
     MeasureScan {
         image: PathBuf,
         threads: ThreadCount,
+        matching: Matching,
         inputs: Vec<PathBuf>,
     },
     MatchedContent {
         image: PathBuf,
-        most_produced_bytes_held: Option<u64>,
+        given_settings: Vec<(String, String)>,
         input: PathBuf,
     },
 }
 
 fn main() -> ExitCode {
     let arguments = arguments();
+    if let Some((command, options)) = arguments.split_first()
+        && command == "settings"
+    {
+        return print_settings(options);
+    }
     let Some(request) = request_from(&arguments) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -142,30 +159,114 @@ fn main() -> ExitCode {
                 matching,
                 heuristic_precedence,
                 largest_object_for_regular_expressions,
-                scan_limits,
+                *scan_limits,
             ),
         )
         .map_err(|error| error.to_string()),
         Request::MeasureScan {
             image,
             threads,
+            matching,
             inputs,
-        } => measure_scan(&image, threads, &inputs)
+        } => measure_scan(&image, threads, matching, &inputs)
             .map(|measurement| println!("{measurement}"))
             .map_err(|error| error.to_string()),
         Request::MatchedContent {
             image,
-            most_produced_bytes_held,
+            given_settings,
             input,
-        } => matched_content_lines(&image, &input, most_produced_bytes_held)
-            .map(|lines| print!("{lines}"))
-            .map_err(|error| error.to_string()),
+        } => most_produced_bytes_held(given_settings).and_then(|most_held| {
+            matched_content_lines(&image, &input, most_held)
+                .map(|lines| print!("{lines}"))
+                .map_err(|error| error.to_string())
+        }),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("debar: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_settings(options: &[OsString]) -> ExitCode {
+    let (listing, given) = match settings_request_from(options) {
+        Ok(SettingsRequest::Help) => {
+            println!("{SETTINGS_USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(SettingsRequest::List(listing, given)) => (listing, given),
+        Err(refusal) => {
+            eprintln!("debar: {refusal}\n{SETTINGS_USAGE}");
+            return ExitCode::from(SETTINGS_REFUSED);
+        }
+    };
+    match EffectiveSettings::from_given(&given) {
+        Ok(effective) => {
+            print!("{}", settings_listing(&effective, listing));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("debar: {error}");
+            ExitCode::from(SETTINGS_REFUSED)
+        }
+    }
+}
+
+enum SettingsRequest {
+    Help,
+    List(Listing, GivenSettings),
+}
+
+const SETTINGS_FILE_OPTION: &str = "--settings-file";
+
+fn settings_request_from(mut options: &[OsString]) -> Result<SettingsRequest, String> {
+    let mut listing = Listing::Values;
+    let mut given = GivenSettings {
+        settings_file: None,
+        environment: environment_variables(),
+        command_line: Vec::new(),
+    };
+    loop {
+        let Some((option, rest)) = options.split_first() else {
+            return Ok(SettingsRequest::List(listing, given));
+        };
+        let option = option
+            .to_str()
+            .ok_or_else(|| format!("the option {} is not UTF-8 text", option.to_string_lossy()))?;
+        options = rest;
+        if option == "--help" {
+            return Ok(SettingsRequest::Help);
+        } else if option == "--describe" {
+            listing = Listing::Described;
+        } else if option == SETTINGS_FILE_OPTION {
+            if given.settings_file.is_some() {
+                return Err(format!("{SETTINGS_FILE_OPTION} is given more than once"));
+            }
+            let Some((file, rest)) = options.split_first() else {
+                return Err(format!("{SETTINGS_FILE_OPTION} has no file after it"));
+            };
+            given.settings_file = Some(PathBuf::from(file));
+            options = rest;
+        } else if option.starts_with(&format!("{SETTINGS_FILE_OPTION}=")) {
+            return Err(format!(
+                "{SETTINGS_FILE_OPTION} takes its file as the next argument: {SETTINGS_FILE_OPTION} FILE"
+            ));
+        } else if let Some(setting) = option.strip_prefix("--") {
+            let Some((name, value)) = setting.split_once('=') else {
+                let example = options
+                    .first()
+                    .and_then(|next| next.to_str())
+                    .filter(|next| !next.starts_with("--"))
+                    .unwrap_or("VALUE");
+                return Err(format!(
+                    "{option} has no value; join the value to it with =, as in {option}={example}"
+                ));
+            };
+            given.command_line.push((name.to_owned(), value.to_owned()));
+        } else {
+            return Err(format!("{option} is not an option of debar settings"));
         }
     }
 }
@@ -186,17 +287,19 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
                 matching,
                 heuristic_precedence,
                 largest_object_for_regular_expressions,
-                scan_limits,
+                scan_limits: Box::new(scan_limits),
                 unwanted: unwanted_from(rest)?,
                 input: PathBuf::from(input),
                 report: PathBuf::from(report),
             })
         }
         [command, flag, image, rest @ ..] if command == "measure-scan" && flag == "--image" => {
-            let (threads, inputs) = threads_from(rest)?;
+            let (threads, rest) = threads_from(rest)?;
+            let (matching, inputs) = matching_from(rest);
             (!inputs.is_empty()).then(|| Request::MeasureScan {
                 image: PathBuf::from(image),
                 threads,
+                matching,
                 inputs: inputs.iter().map(PathBuf::from).collect(),
             })
         }
@@ -205,7 +308,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
         {
             Some(Request::MatchedContent {
                 image: PathBuf::from(image),
-                most_produced_bytes_held: produced_bytes_held_from(rest)?.most_held(),
+                given_settings: produced_bytes_from(rest)?,
                 input: PathBuf::from(input),
             })
         }
@@ -213,29 +316,28 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-enum ProducedBytesHeld {
-    Bounded(u64),
-    Unbounded,
-}
+const PRODUCED_BYTES_SETTING: &str = "memory.produced-bytes";
 
-impl ProducedBytesHeld {
-    const fn most_held(self) -> Option<u64> {
-        match self {
-            Self::Bounded(bytes) => Some(bytes),
-            Self::Unbounded => None,
-        }
-    }
-}
-
-fn produced_bytes_held_from(options: &[OsString]) -> Option<ProducedBytesHeld> {
+fn produced_bytes_from(options: &[OsString]) -> Option<Vec<(String, String)>> {
     match options {
-        [] => Some(ProducedBytesHeld::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD)),
-        [flag, value] if flag == "--produced-bytes-held" => match value.to_str()? {
-            "unbounded" => Some(ProducedBytesHeld::Unbounded),
-            bytes => Some(ProducedBytesHeld::Bounded(bytes.parse().ok()?)),
-        },
+        [] => Some(Vec::new()),
+        [option] => {
+            let (name, value) = option.to_str()?.strip_prefix("--")?.split_once('=')?;
+            (name == PRODUCED_BYTES_SETTING).then(|| vec![(name.to_owned(), value.to_owned())])
+        }
         _ => None,
     }
+}
+
+fn most_produced_bytes_held(given_settings: Vec<(String, String)>) -> Result<Option<u64>, String> {
+    let given = GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: given_settings,
+    };
+    EffectiveSettings::from_given(&given)
+        .map(|effective| effective.scan_settings().limits.most_produced_bytes_held)
+        .map_err(|error| error.to_string())
 }
 
 fn threads_from(options: &[OsString]) -> Option<(ThreadCount, &[OsString])> {
@@ -307,12 +409,13 @@ fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString]
                     "--max-scan-size" => limits.largest_scan = limit,
                     "--max-file-size" => limits.largest_file = limit,
                     "--max-decoded-script-size" => limits.most_decoded_script_bytes = limit,
+                    "--max-vba-module-size" => limits.largest_vba_module = limit,
                     "--max-recursion" => {
                         let levels = match u32::try_from(number).ok()? {
                             0 => DEFAULT_RECURSION_LEVELS,
                             levels => levels.min(MOST_RECURSION_LEVELS),
                         };
-                        limits.deepest_level = levels.saturating_sub(1);
+                        limits.deepest_level = DeepestLevel::new(levels.saturating_sub(1))?;
                     }
                     _ => return None,
                 }

@@ -237,8 +237,9 @@ fn padded_page_signatures() -> [String; 2] {
 }
 
 #[test]
-fn a_page_of_more_than_40_mib_is_not_matched_at_all() {
-    const REQUIREMENT: &str = "A Page Of More Than 40 MiB Is Not Matched At All";
+fn a_page_larger_than_the_normalised_page_size_is_not_matched_at_all() {
+    const REQUIREMENT: &str =
+        "A Page Larger Than limits.normalised-page-size, 40 MiB By Default, Is Not Matched At All";
     let (directory, compiled) = pattern_databases(
         "web-pages-largest",
         TYPED_FROM_FIRST_BYTES,
@@ -260,9 +261,8 @@ fn a_page_of_more_than_40_mib_is_not_matched_at_all() {
 }
 
 #[test]
-fn a_page_of_more_than_8_mib_is_not_matched_through_its_page_without_tags() {
-    const REQUIREMENT: &str =
-        "A Page Of More Than 8 MiB Is Not Matched Through Its Page Without Tags";
+fn a_page_larger_than_the_page_without_tags_size_is_not_matched_through_its_page_without_tags() {
+    const REQUIREMENT: &str = "A Page Larger Than limits.page-without-tags-size, 8 MiB By Default, Is Not Matched Through Its Page Without Tags";
     let (directory, compiled) = pattern_databases(
         "web-pages-without-tags-largest",
         TYPED_FROM_FIRST_BYTES,

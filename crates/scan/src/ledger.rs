@@ -12,7 +12,7 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
-    pub(crate) const fn new(limits: Limits) -> Self {
+    pub(crate) fn new(limits: Limits) -> Self {
         Self {
             limits,
             files: 0,
@@ -22,7 +22,7 @@ impl Ledger {
     }
 
     pub(crate) fn admits_a_level_below(&self, depth: u32) -> Result<(), Limit> {
-        if depth >= self.limits.deepest_level {
+        if depth >= self.limits.deepest_level.level() {
             return Err(Limit::DeepestLevel);
         }
         Ok(())
@@ -43,11 +43,15 @@ impl Ledger {
         &mut self.work
     }
 
-    pub(crate) const fn scan_time_spent(&self) -> bool {
+    pub(crate) fn shared_work(&self) -> WorkMeter {
+        self.work.clone()
+    }
+
+    pub(crate) fn scan_time_spent(&self) -> bool {
         self.work.ran_out()
     }
 
-    pub(crate) const fn work_spent(&self) -> u64 {
+    pub(crate) fn work_spent(&self) -> u64 {
         self.work.spent()
     }
 

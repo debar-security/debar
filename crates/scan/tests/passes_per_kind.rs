@@ -227,9 +227,14 @@ fn scanned(image: &[u8], object: &[u8], matching: Matching) -> Scanned {
     };
     let report = scan(&image, &Held(object), &settings, &mut Unobserved);
     assert!(
-        matches!(report.completion, Completion::Complete),
-        "{:?}",
-        report.completion
+        match report.completion {
+            Completion::Complete => report.limits.is_empty(),
+            Completion::LimitReached => !report.limits.is_empty(),
+            Completion::Incomplete(_) => false,
+        },
+        "{:?} with limits {:?}",
+        report.completion,
+        report.limits
     );
     Scanned {
         verdict: report.verdict,

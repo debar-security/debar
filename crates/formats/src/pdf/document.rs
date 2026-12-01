@@ -32,6 +32,12 @@ impl<'o> DocumentBytes<'o> {
         }
     }
 
+    pub fn reading_again(document: Object<'o>) -> Self {
+        let again = Self::new(document);
+        again.first_unread_page.set(u64::MAX);
+        again
+    }
+
     pub fn object(&self) -> &Object<'o> {
         &self.document
     }

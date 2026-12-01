@@ -67,6 +67,7 @@ pub fn matched_content_lines(
     lines.push('\n');
     let ending = match matched.ending {
         ScanEnding::Complete => json!({ "ending": "complete" }),
+        ScanEnding::LimitReached => json!({ "ending": "limit-reached" }),
         ScanEnding::Incomplete(failure) => json!({ "ending": "incomplete", "failure": failure }),
     };
     lines.push_str(&ending.to_string());

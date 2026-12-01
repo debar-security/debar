@@ -48,3 +48,27 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - A module's source is its compressed container decompressed, converted from the project's codepage to UTF-8, with letters outside strings lower-cased, runs of spaces and tabs made one space and lines continued with ` _` joined.
 - The text is matched as a script; its detections are reported on the document, and it is not an object of its own.
 - A project inside `k` nested storages is matched `k + 1` times.
+
+## A VBA Project Is Matched Whatever Its Module Sources Decompress To Within The Module Size Limit
+
+- `limits.vba-module-size`, 1 GiB by default, bounds the bytes one module stream is decompressed into for one module.
+- The file-size limit and what remains of the scan-size limit apply to the project text as written, after conversion and normalisation. Past either, the text is not matched and that limit is the one reported.
+
+## A VBA Module Stream Decompressing Past The Module Size Limit Gives No Source
+
+- A module stream whose decompressed source passes `limits.vba-module-size` gives its module no source, unless that source ends on a 4,096-byte window; then the windows within the limit are kept.
+- A module cut by `limits.vba-module-size` names `vba-module-size` among the limits reached and raises no limit alert.
+- A source whose conversion to UTF-8 needs more than `limits.vba-module-size` is written as `<Error decoding module data>`. The conversion needs one byte more than the source in US-ASCII and UTF-8; in any other codepage twice the source plus one, or four times the source plus one when the converted text is more than twice the source.
+
+## Decompressing A VBA Project Counts Against The Scan Time Limit
+
+- Every position a module or `dir` stream is decompressed through counts against the scan time limit each time it is checked or measured, whether or not its bytes are written out.
+- Reading a project text again counts only the positions a module stream passes after 4,096 since its last window was written out, and the tokens that pass them.
+- A decompression counts however it ends: at the stream's end, at damage, past a bound on what it writes out, or left part way.
+- A project whose decompression passes the scan time limit stops the scan as that limit does.
+- A `dir` stream is bounded by the bytes it is decompressed into, never by the positions it passes through.
+
+## A VBA Project's Decompression Counts For Less Than The Reference Scanner's Time
+
+- What one read of a project counts against the scan time limit is less than the reference scanner's measured time to decompress that project once, however many times its text is read again, when its module streams write out every position they pass through.
+- Such a project, read by the reference scanner within its scan time limit, is matched within the same limit, however many triggered expressions read its text again.

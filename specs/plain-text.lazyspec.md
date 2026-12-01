@@ -23,9 +23,9 @@ What signatures for text, and signatures for any kind of file, see of a text fil
 
 - The run of whitespace in progress ends after every 131,072 bytes of text, plus the length of the longest part of any signature for text, so a run across that point is written as two spaces.
 
-## Text Of More Than 20 MiB Is Not Normalised
+## Text Larger Than limits.normalised-text-size, 20 MiB By Default, Is Not Normalised
 
-- A text file of more than 20 MiB is matched only through its own bytes.
+- With the default settings, a text file of more than 20 MiB is matched only through its own bytes.
 
 ## Text Found To Be A Web Page Is Not Matched Through Normalised Text
 

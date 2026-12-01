@@ -198,6 +198,10 @@ impl<'o> StoredLines<'o> {
         Ok(self.peeked.as_ref())
     }
 
+    pub const fn ended_at_the_line_fold_limit(&self) -> bool {
+        self.ended
+    }
+
     pub fn take_uuencoded_blocks(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.uuencoded_blocks)
     }

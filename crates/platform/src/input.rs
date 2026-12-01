@@ -37,6 +37,7 @@ pub enum InputError {
         produced: u64,
         length: u64,
     },
+    WorkSpent,
 }
 
 impl fmt::Display for InputError {
@@ -84,6 +85,10 @@ impl fmt::Display for InputError {
             Self::AllowanceSpent { allowance } => write!(
                 formatter,
                 "scanning read more than the {allowance} bytes this scan is allowed to read"
+            ),
+            Self::WorkSpent => write!(
+                formatter,
+                "the scan's work budget ran out while an object's bytes were being produced"
             ),
         }
     }

@@ -21,13 +21,11 @@ use crate::context::{ModuleContext, PartOutcome};
 use crate::html::output::Output;
 use crate::html::page_chunks::{PageInChunks, Reread};
 use crate::html::page_normaliser::View;
+use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
 use crate::object::Object;
-
-pub const LARGEST_PAGE_NORMALISED: u64 = 40 * 1024 * 1024;
-pub const LARGEST_PAGE_WITHOUT_TAGS: u64 = 8 * 1024 * 1024;
 
 pub struct HtmlPages;
 
@@ -47,13 +45,17 @@ impl FormatModule for HtmlPages {
     fn open<'o>(
         &self,
         object: Object<'o>,
-        _context: &mut ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        if object.length() > LARGEST_PAGE_NORMALISED {
+        if exceeds(object.length(), context.largest_page_normalised()) {
             return Ok(Box::new(PageViews::Finished));
         }
         Ok(Box::new(PageViews::Pending(object)))
     }
+}
+
+fn exceeds(length: u64, largest: Option<u64>) -> bool {
+    largest.is_some_and(|largest| length > largest)
 }
 
 enum PageViews<'o> {
@@ -95,6 +97,9 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     context.room_to_produce(),
                     context.most_decoded_script_bytes(),
                 )?;
+                if views.a_script_was_cut_by_the_decoding_allowance {
+                    context.reached_silently(Limit::MostDecodedScriptBytes);
+                }
                 let part = view_part(
                     &page,
                     View::WithoutComments,
@@ -118,7 +123,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     scripts,
                 } = *later;
                 *self = PageViews::ScriptsAsAPageNext(page.clone(), scripts);
-                if page.length() > LARGEST_PAGE_WITHOUT_TAGS {
+                if exceeds(page.length(), context.largest_page_without_tags()) {
                     return self.next(context);
                 }
                 Ok(Some(view_part(
@@ -189,6 +194,7 @@ struct PageNormalised {
     without_comments: NormalisedView,
     without_tags: NormalisedView,
     scripts: NormalisedView,
+    a_script_was_cut_by_the_decoding_allowance: bool,
 }
 
 fn normalise(
@@ -228,6 +234,8 @@ fn normalise(
         }
     }
     Ok(PageNormalised {
+        a_script_was_cut_by_the_decoding_allowance: chunks
+            .a_script_was_cut_by_the_decoding_allowance(),
         without_comments: finished_view(chunks.output(View::WithoutComments)),
         without_tags: finished_view(chunks.output(View::WithoutTags)),
         scripts: finished_view(chunks.output(View::Scripts)),

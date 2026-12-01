@@ -5,42 +5,132 @@ const JAVASCRIPT_NAME: &[u8] = b"/JavaScript";
 const SCRIPT_KEY: &[u8] = b"/JS";
 const SHORTEST_HEX_STRING: i64 = 3;
 
-pub fn scripts_of<T: Searchable + ?Sized>(
+pub struct GatheredScripts {
+    pub held: Option<Vec<u8>>,
+    pub length: u64,
+    pub pieces: u64,
+}
+
+pub fn gathered_scripts<T: Searchable + ?Sized>(
     text: &T,
     start: u64,
     size: u64,
+    most_held: u64,
     admitted: &mut dyn FnMut(u64) -> bool,
-) -> Vec<u8> {
-    let mut written = Vec::new();
-    let mut at = start;
-    let mut left = i64::try_from(size).unwrap_or(i64::MAX);
-    while let Some(name) = text.find(JAVASCRIPT_NAME, at, at.saturating_add(left.unsigned_abs())) {
-        left = left.saturating_sub(distance(at, name).saturating_add(11));
-        at = name.saturating_add(11);
-        let (script, ended_at) = script_string(text, at, left);
-        left = left.saturating_sub(distance(at, ended_at));
-        at = ended_at;
-        if let Some(script) = script {
-            let script = script.split(|byte| *byte == 0).next().unwrap_or_default();
-            write(&mut written, script, admitted);
-            if left > 0 {
-                trailing(text, at, left, &mut written, admitted);
-            }
+) -> GatheredScripts {
+    let mut walk = ScriptWalk::new(start, size);
+    let mut gathered = GatheredScripts {
+        held: Some(Vec::new()),
+        length: 0,
+        pieces: 0,
+    };
+    let mut admitting = true;
+    while let Some(piece) = walk.next_piece(text) {
+        admitting = admitted(gathered.length) && admitting;
+        if !admitting {
+            continue;
         }
-        if left <= 0 {
-            break;
+        gathered.length = gathered.length.saturating_add(piece.length());
+        gathered.pieces = gathered.pieces.saturating_add(1);
+        if gathered.length > most_held {
+            gathered.held = None;
+        }
+        if let Some(bytes) = &mut gathered.held {
+            piece.write(text, 0, u64::MAX, bytes);
         }
     }
-    written
+    gathered
 }
 
-fn trailing<T: Searchable + ?Sized>(
-    text: &T,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptPiece {
+    Copied { from: u64, length: u64 },
+    HexDecoded { from: u64, pairs: u64 },
+}
+
+impl ScriptPiece {
+    pub const fn length(self) -> u64 {
+        match self {
+            Self::Copied { length, .. } => length,
+            Self::HexDecoded { pairs, .. } => pairs,
+        }
+    }
+
+    pub fn write<T: Searchable + ?Sized>(
+        self,
+        text: &T,
+        offset: u64,
+        most: u64,
+        into: &mut Vec<u8>,
+    ) {
+        let wanted = self.length().saturating_sub(offset).min(most);
+        match self {
+            Self::Copied { from, .. } => text.copy(from.saturating_add(offset), wanted, into),
+            Self::HexDecoded { from, .. } => {
+                for pair in offset..offset.saturating_add(wanted) {
+                    let at = from.saturating_add(pair.saturating_mul(2));
+                    let decoded =
+                        hex_pair(text.byte_or_nul(at), text.byte_or_nul(at.saturating_add(1)));
+                    into.push(decoded.unwrap_or(0));
+                }
+            }
+        }
+    }
+}
+
+pub struct ScriptWalk {
     at: u64,
     left: i64,
-    written: &mut Vec<u8>,
-    admitted: &mut dyn FnMut(u64) -> bool,
-) {
+    trailing: Option<ScriptPiece>,
+    ended: bool,
+}
+
+impl ScriptWalk {
+    pub fn new(start: u64, size: u64) -> Self {
+        Self {
+            at: start,
+            left: i64::try_from(size).unwrap_or(i64::MAX),
+            trailing: None,
+            ended: false,
+        }
+    }
+
+    pub fn next_piece<T: Searchable + ?Sized>(&mut self, text: &T) -> Option<ScriptPiece> {
+        if let Some(trailing) = self.trailing.take() {
+            return Some(trailing);
+        }
+        while !self.ended {
+            let name = text.find(
+                JAVASCRIPT_NAME,
+                self.at,
+                self.at.saturating_add(self.left.unsigned_abs()),
+            );
+            let Some(name) = name else {
+                self.ended = true;
+                break;
+            };
+            self.left = self
+                .left
+                .saturating_sub(distance(self.at, name).saturating_add(11));
+            self.at = name.saturating_add(11);
+            let (script, ended_at) = script_string(text, self.at, self.left);
+            self.left = self.left.saturating_sub(distance(self.at, ended_at));
+            self.at = ended_at;
+            if script.is_some() && self.left > 0 {
+                self.trailing = trailing(text, self.at, self.left);
+            }
+            if self.left <= 0 {
+                self.ended = true;
+            }
+            if script.is_some() {
+                return script;
+            }
+        }
+        None
+    }
+}
+
+fn trailing<T: Searchable + ?Sized>(text: &T, at: u64, left: i64) -> Option<ScriptPiece> {
     let span = left.unsigned_abs();
     let mut end =
         next_object(text, at, span).unwrap_or_else(|| at.saturating_add(span).saturating_sub(1));
@@ -52,18 +142,16 @@ fn trailing<T: Searchable + ?Sized>(
     while end > at && text.byte(end.saturating_sub(1)) == Some(b' ') {
         end = end.saturating_sub(1);
     }
-    if end > at {
+    (end > at).then(|| {
         let from = at.saturating_sub(1);
-        let mut bytes = Vec::new();
-        text.copy(from, end.saturating_sub(from), &mut bytes);
-        write(written, &bytes, admitted);
-    }
+        copied(text, from, end)
+    })
 }
 
-fn write(written: &mut Vec<u8>, bytes: &[u8], admitted: &mut dyn FnMut(u64) -> bool) {
-    let so_far = u64::try_from(written.len()).unwrap_or(u64::MAX);
-    if admitted(so_far) {
-        written.extend_from_slice(bytes);
+fn copied<T: Searchable + ?Sized>(text: &T, from: u64, end: u64) -> ScriptPiece {
+    ScriptPiece::Copied {
+        from,
+        length: end.min(text.length()).saturating_sub(from),
     }
 }
 
@@ -75,7 +163,7 @@ fn script_string<T: Searchable + ?Sized>(
     text: &T,
     from: u64,
     length: i64,
-) -> (Option<Vec<u8>>, u64) {
+) -> (Option<ScriptPiece>, u64) {
     let Some(value) = dictionary_value(text, from, length, SCRIPT_KEY) else {
         return (None, from);
     };
@@ -84,10 +172,10 @@ fn script_string<T: Searchable + ?Sized>(
     }
     match text.byte(value.at) {
         Some(b'(') => literal_string(text, value.at, value.left)
-            .map_or((None, from), |(bytes, end)| (Some(bytes), end)),
+            .map_or((None, from), |(script, end)| (Some(script), end)),
         Some(b'<') if value.left >= SHORTEST_HEX_STRING => {
             match hex_string_close(text, value.at, value.left) {
-                Some((start, close)) => (hex_bytes(text, start, close), close),
+                Some((start, close)) => (hex_script(text, start, close), close),
                 None => (None, from),
             }
         }
@@ -99,7 +187,7 @@ fn literal_string<T: Searchable + ?Sized>(
     text: &T,
     open: u64,
     length: i64,
-) -> Option<(Vec<u8>, u64)> {
+) -> Option<(ScriptPiece, u64)> {
     let start = open.checked_add(1)?;
     let mut at = start;
     let mut left = length.checked_sub(1)?;
@@ -122,9 +210,11 @@ fn literal_string<T: Searchable + ?Sized>(
     }
     let end = at;
     let content_end = at.checked_sub(1)?;
-    let mut bytes = Vec::new();
-    text.copy(start, content_end.saturating_sub(start), &mut bytes);
-    Some((bytes, end))
+    let before_a_nul = text
+        .find_byte(0, start, content_end)
+        .unwrap_or(content_end)
+        .max(start);
+    Some((copied(text, start, before_a_nul), end))
 }
 
 fn hex_string_close<T: Searchable + ?Sized>(
@@ -147,13 +237,20 @@ fn hex_string_close<T: Searchable + ?Sized>(
     Some((start, close))
 }
 
-fn hex_bytes<T: Searchable + ?Sized>(text: &T, start: u64, close: u64) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
+fn hex_script<T: Searchable + ?Sized>(text: &T, start: u64, close: u64) -> Option<ScriptPiece> {
+    let mut pairs_before_a_nul = None;
+    let mut pairs = 0u64;
     let mut at = start;
     while at < close {
         let value = hex_pair(text.byte_or_nul(at), text.byte_or_nul(at.saturating_add(1)))?;
-        bytes.push(value);
+        if value == 0 && pairs_before_a_nul.is_none() {
+            pairs_before_a_nul = Some(pairs);
+        }
+        pairs = pairs.saturating_add(1);
         at = at.saturating_add(2);
     }
-    Some(bytes)
+    Some(ScriptPiece::HexDecoded {
+        from: start,
+        pairs: pairs_before_a_nul.unwrap_or(pairs),
+    })
 }
