@@ -6,6 +6,7 @@ use flate2::{Decompress, FlushDecompress};
 use crate::bzip2_stream::Bzip2;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoding::{Decoding, Filled};
+use crate::limits::Extent;
 use crate::object::Object;
 use crate::zip::deflate64::Deflate64;
 use crate::zip::imploded::{Imploded, ImplodedShape};
@@ -33,7 +34,7 @@ pub fn decode(
     compressed: &Object<'_>,
     largest_file: Option<u64>,
     most_held: u64,
-) -> Result<Decoded, InputError> {
+) -> Result<(Decoded, Extent), InputError> {
     let whole_buffers_allowed = largest_file.map(|largest| {
         largest
             .checked_div(OUTPUT_BUFFER_BYTES)
@@ -60,19 +61,20 @@ pub fn decode(
         }
     }
     if stream.failed {
-        return Ok(Decoded::Failed);
+        return Ok((Decoded::Failed, Extent::Whole));
     }
-    let length = match (largest_file, whole_buffers_allowed) {
-        (Some(largest), Some(allowed)) if stream.produced > largest => allowed,
-        _ => stream.produced,
+    let (length, extent) = match (largest_file, whole_buffers_allowed) {
+        (Some(largest), Some(allowed)) if stream.produced > largest => (allowed, Extent::Cut),
+        _ => (stream.produced, Extent::Whole),
     };
-    Ok(match held {
+    let decoded = match held {
         Some(mut bytes) => {
             bytes.truncate(usize::try_from(length).unwrap_or(usize::MAX));
             Decoded::Held(bytes)
         }
         None => Decoded::Measured(length),
-    })
+    };
+    Ok((decoded, extent))
 }
 
 pub struct Regenerated<'o> {

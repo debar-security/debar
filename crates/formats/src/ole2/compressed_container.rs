@@ -21,11 +21,18 @@ const PARTS_FOR_A_TOKEN: u64 = 128;
 const PARTS_CHARGED_AT_ONCE: u64 = PARTS_OF_A_WORK_UNIT * 4096;
 const PARTS_FOR_STARTING: u64 = PARTS_OF_A_WORK_UNIT;
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Records {
+    Written(Vec<u8>),
+    Unreadable,
+    BeyondTheMostWritten,
+}
+
 pub fn decompressed(
     container: &[u8],
     most_written: usize,
     work: WorkMeter,
-) -> Result<Option<Vec<u8>>, InputError> {
+) -> Result<Records, InputError> {
     let mut bytes = HeldContainer(container);
     let mut decompression = Decompression::from(0, work);
     let mut output = Vec::new();
@@ -33,14 +40,18 @@ pub fn decompressed(
         let (piece, ended) = match decompression.next(&mut bytes)? {
             Decompressed::Chunk(chunk) => (chunk, false),
             Decompressed::End(tail) => (tail, true),
-            Decompressed::Damaged => return Ok(None),
+            Decompressed::Damaged => return Ok(Records::Unreadable),
         };
         if output.len().saturating_add(piece.len()) > most_written {
-            return Ok(None);
+            return Ok(Records::BeyondTheMostWritten);
         }
         output.extend_from_slice(piece);
         if ended {
-            return Ok((!output.is_empty()).then_some(output));
+            return Ok(if output.is_empty() {
+                Records::Unreadable
+            } else {
+                Records::Written(output)
+            });
         }
     }
 }
@@ -416,8 +427,8 @@ mod tests {
         let whole = decompressed(&stream, WRITTEN.len(), WorkMeter::unlimited()).unwrap();
         let one_byte_less = decompressed(&stream, WRITTEN.len() - 1, WorkMeter::unlimited());
 
-        assert_eq!(whole.as_deref(), Some(WRITTEN));
-        assert!(one_byte_less.unwrap().is_none());
+        assert_eq!(whole, Records::Written(WRITTEN.to_vec()));
+        assert_eq!(one_byte_less.unwrap(), Records::BeyondTheMostWritten);
     }
 
     #[test]
@@ -484,7 +495,7 @@ mod tests {
 
         let damaged = decompressed(&stream, usize::MAX, work.clone()).unwrap();
 
-        assert_eq!(damaged, None);
+        assert_eq!(damaged, Records::Unreadable);
         assert!(
             work.spent() >= UNITS_FOR_THE_COPIES,
             "{} units charged for {UNITS_FOR_THE_COPIES} decompressed",
@@ -506,7 +517,7 @@ mod tests {
 
         let damaged = decompressed(&stream, usize::MAX, work.clone()).unwrap();
 
-        assert_eq!(damaged, None);
+        assert_eq!(damaged, Records::Unreadable);
         assert!(
             work.spent() >= UNITS_FOR_THE_COPIES,
             "{} units charged for {UNITS_FOR_THE_COPIES} decompressed",
@@ -521,7 +532,7 @@ mod tests {
 
         let refused = decompressed(&stream, 1, work.clone()).unwrap();
 
-        assert_eq!(refused, None);
+        assert_eq!(refused, Records::BeyondTheMostWritten);
         assert!(
             work.spent() >= UNITS_FOR_THE_COPIES,
             "{} units charged for {UNITS_FOR_THE_COPIES} decompressed",
@@ -650,8 +661,8 @@ mod tests {
         .unwrap();
         let closed = decompressed(&at_one_window, usize::MAX, WorkMeter::unlimited()).unwrap();
 
-        assert_eq!(wrapped.as_deref(), Some(b"X".as_slice()));
-        assert_eq!(closed, None);
+        assert_eq!(wrapped, Records::Written(b"X".to_vec()));
+        assert_eq!(closed, Records::Unreadable);
     }
 
     fn copied_byte_by_byte(decompression: &mut Decompression, length: u64, distance: u64) {

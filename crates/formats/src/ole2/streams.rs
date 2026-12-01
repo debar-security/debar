@@ -7,10 +7,10 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact, MacroLanguage};
-use crate::limits::Limit;
+use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
-use crate::ole2::compressed_container::decompressed;
+use crate::ole2::compressed_container::{Records, decompressed};
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
@@ -110,6 +110,7 @@ impl<'o> DocumentStreams<'o> {
             Header::Rejected { at } => return Err(ModuleError::Damaged { at }),
         };
         if context.scan_bytes_left() == Some(0) {
+            context.reached_silently(Limit::LargestScan);
             return Ok(Phase::Finished);
         }
         let sectors = Rc::new(Sectors::new(self.document.clone(), geometry));
@@ -249,7 +250,7 @@ impl<'o> Pass<'o> {
     fn stream_as_read(
         &self,
         chain: StreamChain,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), InputError> {
         let stream = ChainedStream::measured(Rc::clone(&self.sectors), chain)?;
@@ -294,6 +295,7 @@ impl<'o> Pass<'o> {
             .is_none_or(|largest| declared <= largest)
             || declared <= self.scan_budget;
         if !fits {
+            context.reached_silently(Limit::LargestFile);
             return Admission::Skipped;
         }
         self.counted = self.counted.saturating_add(1);
@@ -342,8 +344,13 @@ impl<'o> FolderPass<'o> {
     ) -> Result<Option<PartBytes<'o>>, InputError> {
         let room = context.room_to_produce();
         let work = context.work();
-        let Some(located) = self.located_project(dir, folder, room, &work)? else {
-            return Ok(None);
+        let located = match self.located_project(dir, folder, room, &work)? {
+            ProjectLocation::Located(located) => located,
+            ProjectLocation::NotFound => return Ok(None),
+            ProjectLocation::BeyondTheHeldBytes => {
+                context.reached_silently(Limit::MostProducedBytesHeld);
+                return Ok(None);
+            }
         };
         let checked = checked_text(
             &self.sectors,
@@ -353,7 +360,7 @@ impl<'o> FolderPass<'o> {
             &work,
         )?;
         if checked.cut_by_the_module_size {
-            context.reached(Limit::LargestVbaModule);
+            context.reached_silently(Limit::LargestVbaModule);
         }
         let sectors = Rc::clone(&self.sectors);
         let segments = checked.segments;
@@ -387,19 +394,21 @@ impl<'o> FolderPass<'o> {
         folder: FolderId,
         room: u64,
         work: &WorkMeter,
-    ) -> Result<Option<Vec<LocatedSegment>>, InputError> {
+    ) -> Result<ProjectLocation, InputError> {
         let held_room = usize::try_from(room).unwrap_or(usize::MAX);
         let Some(compressed) = whole_stream(&self.sectors, dir, held_room)? else {
-            return Ok(None);
+            return Ok(ProjectLocation::BeyondTheHeldBytes);
         };
-        let Some(records) = decompressed(&compressed, held_room, work.clone())? else {
-            return Ok(None);
+        let records = match decompressed(&compressed, held_room, work.clone())? {
+            Records::Written(records) => records,
+            Records::Unreadable => return Ok(ProjectLocation::NotFound),
+            Records::BeyondTheMostWritten => return Ok(ProjectLocation::BeyondTheHeldBytes),
         };
         let Some(segments) = project_text(&records) else {
-            return Ok(None);
+            return Ok(ProjectLocation::NotFound);
         };
         let mut streams_named: BTreeMap<String, Rc<[StreamChain]>> = BTreeMap::new();
-        Ok(Some(
+        Ok(ProjectLocation::Located(
             segments
                 .into_iter()
                 .map(|segment| match segment {
@@ -423,6 +432,12 @@ impl<'o> FolderPass<'o> {
                 .collect(),
         ))
     }
+}
+
+enum ProjectLocation {
+    Located(Vec<LocatedSegment>),
+    NotFound,
+    BeyondTheHeldBytes,
 }
 
 fn whole_stream(
@@ -471,14 +486,19 @@ fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<bool
 
 fn inflated_stream<'o>(
     compressed: Object<'o>,
-    context: &ModuleContext,
+    context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
 ) -> Result<(), InputError> {
-    let cut = match (context.largest_file(), context.scan_bytes_left()) {
-        (Some(largest), Some(left)) => Some(largest.min(left)),
-        (largest, left) => largest.or(left),
+    let (cut, cutting_limit) = match (context.largest_file(), context.scan_bytes_left()) {
+        (Some(largest), Some(left)) if left < largest => (Some(left), Limit::LargestScan),
+        (Some(largest), _) => (Some(largest), Limit::LargestFile),
+        (None, left) => (left, Limit::LargestScan),
     };
-    let bytes = match inflate(&compressed, cut, context.room_to_produce())? {
+    let (inflation, extent) = inflate(&compressed, cut, context.room_to_produce())?;
+    if extent == Extent::Cut {
+        context.reached_silently(cutting_limit);
+    }
+    let bytes = match inflation {
         Inflation::Failed => return Ok(()),
         Inflation::Held(bytes) => PartBytes::Produced(bytes),
         Inflation::Measured(length) => {

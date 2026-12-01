@@ -4,7 +4,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::context::ModuleContext;
 use crate::facts::{EncryptedContent, Fact};
-use crate::limits::Limit;
+use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
 use crate::zip::catalogue::{Catalogue, Indexed};
@@ -118,7 +118,7 @@ impl<'o> PartSource<'o> for Members<'o> {
 }
 
 impl<'o> Members<'o> {
-    fn extract(&mut self, record: Record, context: &ModuleContext) -> Result<u64, ModuleError> {
+    fn extract(&mut self, record: Record, context: &mut ModuleContext) -> Result<u64, ModuleError> {
         if record.compressed_size == 0 || record.end() > self.object.length() {
             return Ok(0);
         }
@@ -136,12 +136,12 @@ impl<'o> Members<'o> {
         };
         let method = match record.method {
             STORED if record.compressed_size >= record.real_size => {
-                self.stored(&record, context);
+                self.stored(&record);
                 return Ok(1);
             }
             STORED => {
                 if self.decoded(Method::Deflate, data, context)? {
-                    self.stored(&record, context);
+                    self.stored(&record);
                 }
                 return Ok(2);
             }
@@ -157,15 +157,10 @@ impl<'o> Members<'o> {
         Ok(u64::from(self.decoded(method, data, context)?))
     }
 
-    fn stored(&mut self, record: &Record, context: &ModuleContext) {
-        let length = context
-            .largest_file()
-            .map_or(record.compressed_size, |largest| {
-                record.compressed_size.min(largest)
-            });
+    fn stored(&mut self, record: &Record) {
         self.member(PartBytes::Window {
             offset: record.data_offset(),
-            length,
+            length: record.compressed_size,
         });
     }
 
@@ -173,14 +168,18 @@ impl<'o> Members<'o> {
         &mut self,
         method: Method,
         data: Object<'o>,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
-        let bytes = match decode(
+        let (decoded, extent) = decode(
             method,
             &data,
             context.largest_file(),
             context.room_to_produce(),
-        )? {
+        )?;
+        if extent == Extent::Cut {
+            context.reached_silently(Limit::LargestFile);
+        }
+        let bytes = match decoded {
             Decoded::Failed => return Ok(false),
             Decoded::Held(bytes) => PartBytes::Produced(bytes),
             Decoded::Measured(length) => {

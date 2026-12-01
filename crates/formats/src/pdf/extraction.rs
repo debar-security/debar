@@ -3,6 +3,7 @@ use std::rc::Rc;
 use debar_platform::input::InputError;
 
 use crate::context::ModuleContext;
+use crate::limits::Limit;
 use crate::module::PartBytes;
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
@@ -103,13 +104,20 @@ impl<'o> Extraction<'_, 'o> {
         if let (Some(layout), Some(content)) = (layout, measured.verdict.object_stream) {
             let held = match content {
                 Content::Nothing => None,
-                Content::Raw => self.held_window(&window),
+                Content::Raw if window.length > self.streams.room_left() => {
+                    context.reached_silently(Limit::MostProducedBytesHeld);
+                    None
+                }
+                Content::Raw => Some(self.held_window(&window)),
                 Content::Decoded { through, length } => match &measured.held {
                     Some(bytes) => Some(bytes.clone()),
                     None if length <= self.streams.room_left() => {
                         held_decoding(&window, filters.get(..through).unwrap_or_default())?
                     }
-                    None => None,
+                    None => {
+                        context.reached_silently(Limit::MostProducedBytesHeld);
+                        None
+                    }
                 },
             };
             if let Some(held) = held {
@@ -212,13 +220,10 @@ impl<'o> Extraction<'_, 'o> {
         length
     }
 
-    fn held_window(&self, window: &StreamWindow<'o>) -> Option<Vec<u8>> {
-        if window.length > self.streams.room_left() {
-            return None;
-        }
+    fn held_window(&self, window: &StreamWindow<'o>) -> Vec<u8> {
         let mut bytes = Vec::new();
         self.document.copy(window.offset, window.length, &mut bytes);
-        Some(bytes)
+        bytes
     }
 
     fn scripts(&mut self, object: &PdfObject, context: &mut ModuleContext) -> Extracted<'o> {

@@ -1,7 +1,7 @@
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 
-use crate::limits::{Limit, Room};
+use crate::limits::{Limit, Reached, Room};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleContext {
@@ -17,7 +17,7 @@ pub struct ModuleContext {
     text_normalised_in_pieces_of: Option<u64>,
     last_part: Option<PartOutcome>,
     work: WorkMeter,
-    refusals: Vec<Limit>,
+    refusals: Vec<Reached>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,11 @@ impl ModuleContext {
     }
 
     pub fn reached(&mut self, limit: Limit) {
-        self.refusals.push(limit);
+        self.refusals.push(Reached::Alerting(limit));
+    }
+
+    pub fn reached_silently(&mut self, limit: Limit) {
+        self.refusals.push(Reached::Silently(limit));
     }
 
     #[must_use]
@@ -112,7 +116,7 @@ impl ModuleContext {
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
         let admitted = self.room.admit(needed);
         if let Err(limit) = admitted {
-            self.refusals.push(limit);
+            self.refusals.push(Reached::Alerting(limit));
         }
         admitted
     }
@@ -156,7 +160,7 @@ impl ModuleContext {
     }
 
     #[must_use]
-    pub fn into_refusals(self) -> Vec<Limit> {
+    pub fn into_refusals(self) -> Vec<Reached> {
         self.refusals
     }
 }

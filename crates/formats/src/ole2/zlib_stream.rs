@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::{Decompress, FlushDecompress};
 
+use crate::limits::Extent;
 use crate::object::Object;
 
 const COMPRESSED_READ_BYTES: usize = 16 * 1024;
@@ -21,7 +22,7 @@ pub fn inflate(
     compressed: &Object<'_>,
     largest_file: Option<u64>,
     most_held: u64,
-) -> Result<Inflation, InputError> {
+) -> Result<(Inflation, Extent), InputError> {
     let whole_buffers_allowed = largest_file.map(|largest| {
         largest
             .checked_div(OUTPUT_BUFFER_BYTES)
@@ -48,19 +49,20 @@ pub fn inflate(
         }
     }
     if stream.failed && stream.produced == 0 {
-        return Ok(Inflation::Failed);
+        return Ok((Inflation::Failed, Extent::Whole));
     }
-    let length = match (largest_file, whole_buffers_allowed) {
-        (Some(largest), Some(allowed)) if stream.produced > largest => allowed,
-        _ => stream.produced,
+    let (length, extent) = match (largest_file, whole_buffers_allowed) {
+        (Some(largest), Some(allowed)) if stream.produced > largest => (allowed, Extent::Cut),
+        _ => (stream.produced, Extent::Whole),
     };
-    Ok(match held {
+    let decoded = match held {
         Some(mut bytes) => {
             bytes.truncate(usize::try_from(length).unwrap_or(usize::MAX));
             Inflation::Held(bytes)
         }
         None => Inflation::Measured(length),
-    })
+    };
+    Ok((decoded, extent))
 }
 
 pub struct Inflated<'o> {

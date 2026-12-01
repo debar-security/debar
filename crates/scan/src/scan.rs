@@ -1,7 +1,7 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, ContextOfTheObject, Fact, FormatModule, HeaderCheck, Limit,
     ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
-    Stage,
+    Reached, Stage,
 };
 use debar_image::{
     EngineAlert, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes, TypingRules,
@@ -371,8 +371,12 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {
-        for limit in context.into_refusals() {
-            if self.limit_reached(limit)? == Flow::Abort {
+        for reached in context.into_refusals() {
+            let flow = match reached {
+                Reached::Alerting(limit) => self.limit_reached(limit)?,
+                Reached::Silently(limit) => self.limit_reached_silently(limit),
+            };
+            if flow == Flow::Abort {
                 return Ok(Flow::Abort);
             }
         }
@@ -822,7 +826,12 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(trusted_from.is_some())
     }
 
-    fn limit_reached(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+    fn limit_reached_silently(&mut self, limit: Limit) -> Flow {
+        self.record_the_limit(limit);
+        Flow::Continue
+    }
+
+    fn record_the_limit(&mut self, limit: Limit) {
         let reached = LimitEvent {
             limit,
             layer: self.current().id,
@@ -831,6 +840,10 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             self.limits.push(reached);
         }
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
+    }
+
+    fn limit_reached(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+        self.record_the_limit(limit);
         let flow = self.alert_the_limit(limit)?;
         Ok(match limit {
             Limit::ScanTime => Flow::Abort,
@@ -838,7 +851,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::LargestScan
             | Limit::MostFiles
             | Limit::DeepestLevel
-            | Limit::LargestVbaModule => flow,
+            | Limit::LargestVbaModule
+            | Limit::MostDecodedScriptBytes
+            | Limit::MostProducedBytesHeld => flow,
         })
     }
 
@@ -1006,6 +1021,8 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestFile => Some(EngineAlert::FileSizeLimitExceeded),
         Limit::MostFiles => Some(EngineAlert::FileCountLimitExceeded),
         Limit::DeepestLevel => Some(EngineAlert::RecursionLimitExceeded),
-        Limit::LargestVbaModule => None,
+        Limit::LargestVbaModule | Limit::MostDecodedScriptBytes | Limit::MostProducedBytesHeld => {
+            None
+        }
     }
 }

@@ -6,6 +6,14 @@ pub enum Limit {
     MostFiles,
     DeepestLevel,
     LargestVbaModule,
+    MostDecodedScriptBytes,
+    MostProducedBytesHeld,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reached {
+    Alerting(Limit),
+    Silently(Limit),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,4 +40,10 @@ impl Room {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extent {
+    Whole,
+    Cut,
 }

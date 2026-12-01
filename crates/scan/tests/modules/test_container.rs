@@ -181,7 +181,7 @@ impl<'o> PartSource<'o> for Records<'o> {
                     ModuleOutput::Fact(fact_of(code))
                 }
                 QUIET_LIMIT => {
-                    context.reached(Limit::LargestVbaModule);
+                    context.reached_silently(Limit::LargestVbaModule);
                     continue;
                 }
                 ADMIT => {

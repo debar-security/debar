@@ -7,9 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end};
-use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::ole2_document::{
+    Node, directory_entry_offset, ole2_document, ole2_document_with_layout,
+};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report, comparison_report_objects, comparison_report_with, compile,
     detections, lowercase_hex, peak_heap_bytes_to_scan, release_binaries, run, scratch_directory,
@@ -634,5 +637,140 @@ fn a_scan_that_would_exceed_its_time_limit_stops_keeps_what_it_found_and_alerts_
         detections(&switched_off),
         ["Test.First.UNOFFICIAL", "Test.Last.UNOFFICIAL"],
         "{REQUIREMENT}"
+    );
+}
+
+const EVERY_KIND_FILE_TYPES: &str = "\
+0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF
+0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
+";
+const DECODED_PAST_THE_FILE_SIZE: usize = 300_000;
+const FILE_SIZE_UNDER_THE_DECODED: &str = "200000";
+const DECLARED_SIZE_AT: usize = 120;
+const DECLARED_BEYOND_EVERY_LIMIT: u32 = 0x7fff_ffff;
+const COMPRESSED_STREAM_HEADER: &[u8] = b"\x00\x00\x00\x00";
+const BEYOND_THE_HELD_PRODUCED_BYTES: usize = 17 * 1024 * 1024;
+const BEYOND_THE_HELD_OBJECT_STREAMS: usize = 9 * 1024 * 1024;
+
+fn every_kind_databases(test: &str) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("types.ftm"),
+        EVERY_KIND_FILE_TYPES.as_bytes(),
+    )
+    .unwrap();
+    write_file(&databases.join("local.ndb"), DATABASE.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "every-kind").unwrap();
+    (directory, compiled)
+}
+
+fn zlib_stream(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn ole2_stream_declaring_beyond_every_limit() -> Vec<u8> {
+    let (mut document, layout) =
+        ole2_document_with_layout(&[Node::stream("Big", b"a stream declaring more")]);
+    let declared = DECLARED_BEYOND_EVERY_LIMIT.to_le_bytes();
+    let at = directory_entry_offset(layout, 1).saturating_add(DECLARED_SIZE_AT);
+    document[at..at.saturating_add(declared.len())].copy_from_slice(&declared);
+    document
+}
+
+fn pdf_with_a_raw_object_stream_of(length: usize) -> Vec<u8> {
+    let mut held = b"7 0 << /S /JavaScript /JS (var x = 1;) >>".to_vec();
+    held.resize(length, b' ');
+    let mut document = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n2 0 obj\n".to_vec();
+    document.extend_from_slice(
+        format!(
+            "<< /Type/ObjStm /N 1 /First 4 /Length {}>>\nstream\n",
+            held.len()
+        )
+        .as_bytes(),
+    );
+    document.extend_from_slice(&held);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    document
+}
+
+#[test]
+fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
+    const REQUIREMENT: &str = "Content A Limit Cuts Or Skips Is Named Among The Limits Reached";
+    let (directory, compiled) = every_kind_databases("limits-named-when-content-is-cut");
+    let limits_reached = |contents: &[u8], options: &[&str]| {
+        let mut all = vec!["--every-match", "--alert-exceeds-max"];
+        all.extend_from_slice(options);
+        let objects = objects_with(&directory, &compiled.image, &all, contents);
+        let every: Vec<String> = objects.iter().flat_map(detections).collect();
+        assert_eq!(every, Vec::<String>::new(), "{REQUIREMENT}: no limit alert");
+        objects[0]["limits"].clone()
+    };
+    let past_the_file_size = vec![b'A'; DECODED_PAST_THE_FILE_SIZE];
+
+    assert_eq!(
+        limits_reached(
+            &zip_archive(&[Member::deflated("member.txt", &past_the_file_size)]),
+            &["--max-file-size", FILE_SIZE_UNDER_THE_DECODED],
+        ),
+        serde_json::json!(["file-size"]),
+        "{REQUIREMENT}: a ZIP member decoded past the file-size limit"
+    );
+    let compressed_stream = [COMPRESSED_STREAM_HEADER, &zlib_stream(&past_the_file_size)].concat();
+    assert_eq!(
+        limits_reached(
+            &ole2_document(&[Node::stream("Compressed", &compressed_stream)]),
+            &["--max-file-size", FILE_SIZE_UNDER_THE_DECODED],
+        ),
+        serde_json::json!(["file-size"]),
+        "{REQUIREMENT}: an OLE2 stream decoded past the file-size limit"
+    );
+    assert_eq!(
+        limits_reached(&ole2_stream_declaring_beyond_every_limit(), &[]),
+        serde_json::json!(["file-size"]),
+        "{REQUIREMENT}: an OLE2 stream declaring more than every limit"
+    );
+    let plain_document = ole2_document(&[Node::stream("Plain", b"a plain stream")]);
+    let its_length = plain_document.len().to_string();
+    assert_eq!(
+        limits_reached(&plain_document, &["--max-scan-size", &its_length]),
+        serde_json::json!(["scan-size"]),
+        "{REQUIREMENT}: an OLE2 document using up the scan-size limit"
+    );
+    assert_eq!(
+        limits_reached(
+            b"<html><script>eval(\"x=1;y=2;\");</script></html>",
+            &["--max-decoded-script-size", "4"],
+        ),
+        serde_json::json!(["decoded-script-size"]),
+        "{REQUIREMENT}: a page's script cut by the decoded-script limit"
+    );
+    let project_beyond_the_held_bytes = ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&vec![0u8; BEYOND_THE_HELD_PRODUCED_BYTES]),
+            ),
+        ],
+    )]);
+    assert_eq!(
+        limits_reached(&project_beyond_the_held_bytes, &[]),
+        serde_json::json!(["held-bytes"]),
+        "{REQUIREMENT}: a VBA project too large to hold"
+    );
+    assert_eq!(
+        limits_reached(
+            &pdf_with_a_raw_object_stream_of(BEYOND_THE_HELD_OBJECT_STREAMS),
+            &[]
+        ),
+        serde_json::json!(["held-bytes"]),
+        "{REQUIREMENT}: a PDF object stream too large to hold"
     );
 }

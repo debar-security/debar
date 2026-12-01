@@ -267,6 +267,8 @@ const fn limit_name(limit: Limit) -> &'static str {
         Limit::MostFiles => "files",
         Limit::DeepestLevel => "recursion",
         Limit::LargestVbaModule => "vba-module-size",
+        Limit::MostDecodedScriptBytes => "decoded-script-size",
+        Limit::MostProducedBytesHeld => "held-bytes",
     }
 }
 

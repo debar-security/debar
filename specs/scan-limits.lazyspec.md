@@ -59,6 +59,15 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - A limit the reference scanner does not alert on is reported only among the limits reached, never as a detection.
 - Without limit alerts asked for, a limit reached reports nothing.
 
+## Content A Limit Cuts Or Skips Is Named Among The Limits Reached
+
+- A ZIP member or OLE2 stream decoded past the file-size limit and cut to it names `file-size`.
+- An OLE2 stream declaring more than both the file-size limit and what remains of the scan-size limit is skipped and names `file-size`.
+- An OLE2 document whose own length uses up the scan-size limit has none of its streams scanned and names `scan-size`.
+- A page's script cut by the decoded-script limit names `decoded-script-size`.
+- A VBA project or PDF object stream left out because it would not fit the memory Debar holds for produced bytes names `held-bytes`.
+- None of these raises a limit alert.
+
 ## A Scan's Time Limit Gives The Same Verdict At Any Machine Speed
 
 - The scan time limit is counted in the work a scan does, never on a clock.

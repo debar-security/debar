@@ -158,11 +158,20 @@ impl<'o> Modules<'o> {
                 codepage,
                 self.largest_module,
             )?;
-            self.cut_by_the_module_size |= check.cut_by_the_module_size;
             let converter = match check.verdict {
+                Verdict::NotDecompressed if check.cut_by_the_module_size => {
+                    self.cut_by_the_module_size = true;
+                    continue;
+                }
                 Verdict::NotDecompressed => continue,
-                Verdict::Undecodable => return Ok((ModuleText::Undecodable, None)),
-                Verdict::Converts(converter) => converter,
+                Verdict::Undecodable => {
+                    self.cut_by_the_module_size |= check.cut_by_the_module_size;
+                    return Ok((ModuleText::Undecodable, None));
+                }
+                Verdict::Converts(converter) => {
+                    self.cut_by_the_module_size |= check.cut_by_the_module_size;
+                    converter
+                }
             };
             let module = ConvertedModule {
                 chain: *chain,
