@@ -30,8 +30,10 @@ jobs:
           language: rust
           sanitizer: address
           github-token: ${{ github.token }}
-      - name: Fuzz the targets the change reaches
+      - name: Fuzz every target from the kept corpus
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        env:
+          REPORT_TIMEOUTS: \"true\"
         with:
           language: rust
           sanitizer: address
@@ -58,6 +60,8 @@ jobs:
           upload-build: true
       - name: Fuzz every target, growing the corpus
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        env:
+          REPORT_TIMEOUTS: \"true\"
         with:
           language: rust
           sanitizer: address
@@ -67,7 +71,7 @@ jobs:
           output-sarif: true
           github-token: ${{ github.token }}
       - name: Report the last fuzzed target's crash to code scanning
-        if: always() && steps.build.outcome == 'success'
+        if: always() && steps.build.outcome == 'success' && hashFiles('cifuzz-sarif/results.sarif') != ''
         uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           sarif_file: cifuzz-sarif/results.sarif
@@ -90,6 +94,8 @@ jobs:
           sanitizer: address
       - name: Keep only the inputs that add coverage
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        env:
+          REPORT_TIMEOUTS: \"true\"
         with:
           language: rust
           sanitizer: address
