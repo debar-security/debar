@@ -14,11 +14,13 @@ use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
 use crate::ole2::header::{Header, header_of};
-use crate::ole2::project_text::{ModuleSources, project_text};
+use crate::ole2::project_text::{ProjectSegment, project_text};
+use crate::ole2::project_text_reading::{ProjectTextReading, TextSegment};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
 use crate::ole2::zlib_stream::{Inflated, Inflation, inflate};
+use crate::pulled::{PullFactory, PulledWhole, Regenerated, pull_all};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
@@ -316,9 +318,9 @@ impl<'o> FolderPass<'o> {
                     return Ok(true);
                 }
                 FolderOutput::ProjectText { dir, folder } => {
-                    if let Some(text) = self.project_text(dir, folder, context)? {
+                    if let Some(bytes) = self.project_text(dir, folder, context)? {
                         pending.push_back(ModuleOutput::Part(Part {
-                            bytes: PartBytes::Produced(text),
+                            bytes,
                             role: PartRole::View {
                                 matched_as: ObjectKind::Script,
                             },
@@ -336,44 +338,42 @@ impl<'o> FolderPass<'o> {
         dir: StreamChain,
         folder: FolderId,
         context: &ModuleContext,
-    ) -> Result<Option<Vec<u8>>, InputError> {
-        let room = usize::try_from(context.room_to_produce()).unwrap_or(usize::MAX);
-        let Some(compressed) = whole_stream(&self.sectors, dir, room)? else {
+    ) -> Result<Option<PartBytes<'o>>, InputError> {
+        let room = context.room_to_produce();
+        let held_room = usize::try_from(room).unwrap_or(usize::MAX);
+        let Some(compressed) = whole_stream(&self.sectors, dir, held_room)? else {
             return Ok(None);
         };
-        let Some(records) = decompressed(&compressed, 0, room) else {
+        let Some(records) = decompressed(&compressed, 0, held_room) else {
             return Ok(None);
         };
-        let mut sources = FolderSources {
-            sectors: &self.sectors,
-            scan: &self.scan,
-            folder,
-            room,
+        let Some(segments) = project_text(&records) else {
+            return Ok(None);
         };
-        let text = project_text(&records, &mut sources)?;
-        Ok(text.filter(|text| text.len() <= room))
-    }
-}
-
-struct FolderSources<'s, 'o> {
-    sectors: &'s Rc<Sectors<'o>>,
-    scan: &'s FolderScan,
-    folder: FolderId,
-    room: usize,
-}
-
-impl ModuleSources for FolderSources<'_, '_> {
-    fn source(&mut self, stream_name: &str, offset: u32) -> Result<Option<Vec<u8>>, InputError> {
-        let from = usize::try_from(offset).unwrap_or(usize::MAX);
-        for chain in self.scan.streams_named(self.folder, stream_name) {
-            let Some(stored) = whole_stream(self.sectors, chain, self.room)? else {
-                continue;
-            };
-            if let Some(source) = decompressed(&stored, from, self.room) {
-                return Ok(Some(source));
+        let segments: Rc<[TextSegment]> = segments
+            .into_iter()
+            .map(|segment| match segment {
+                ProjectSegment::Text(text) => TextSegment::Text(text),
+                ProjectSegment::Source(source) => TextSegment::Source {
+                    chains: self.scan.streams_named(folder, &source.stream_name),
+                    offset: source.offset,
+                    codepage: source.codepage,
+                },
+            })
+            .collect();
+        let sectors = Rc::clone(&self.sectors);
+        let reading: PullFactory<'o> = Box::new(move || {
+            Box::new(ProjectTextReading::new(
+                Rc::clone(&sectors),
+                Rc::clone(&segments),
+            ))
+        });
+        Ok(Some(match pull_all(reading().as_mut(), room)? {
+            PulledWhole::Held(text) => PartBytes::Produced(text),
+            PulledWhole::Measured(length) => {
+                PartBytes::Regenerable(Box::new(Regenerated::new(reading, length)))
             }
-        }
-        Ok(None)
+        }))
     }
 }
 

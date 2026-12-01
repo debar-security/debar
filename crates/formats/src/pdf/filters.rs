@@ -11,7 +11,7 @@ use std::rc::Rc;
 use debar_platform::input::InputError;
 
 use crate::pdf::objects::Filter;
-use crate::pdf::pulled::Pull;
+use crate::pulled::Pull;
 
 pub const DECODED_IN_STEPS_OF: u64 = 256 * 1024;
 const MOST_OUTPUT_PER_STEP: usize = 64 * 1024;

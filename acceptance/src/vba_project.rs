@@ -78,6 +78,9 @@ fn longest_match(chunk: &[u8], position: usize, farthest: usize, longest: usize)
         if length > best.1 {
             best = (distance, length);
         }
+        if best.1 == longest {
+            break;
+        }
     }
     best
 }

@@ -18,6 +18,7 @@ mod ole2;
 mod pdf;
 mod plain_text;
 mod prefix_codes;
+mod pulled;
 mod regenerated;
 mod tar;
 mod zip;
