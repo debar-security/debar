@@ -1,7 +1,7 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, ContextOfTheObject, Fact, FormatModule, HeaderCheck, Limit,
     ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
-    Stage,
+    Reached, Stage,
 };
 use debar_image::{
     EngineAlert, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes, TypingRules,
@@ -11,6 +11,8 @@ use debar_matching::{
     PatternSettings, Trust, TypeFound, container_entry_detections, whole_object_detections,
     whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
 };
+
+use debar_platform::input::InputError;
 
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
@@ -83,7 +85,8 @@ pub fn scan_with_modules(
         observer,
     };
     let completion = match scan.scan_top_level() {
-        Ok(Flow::Continue | Flow::Abort) => Completion::Complete,
+        Ok(Flow::Continue | Flow::Abort) if scan.limits.is_empty() => Completion::Complete,
+        Ok(Flow::Continue | Flow::Abort) => Completion::LimitReached,
         Err(failure) => Completion::Incomplete(failure),
     };
     scan.report(completion)
@@ -175,6 +178,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         }
         self.layers.push(arrival, bytes);
         let flow = self.object_steps(given_kind);
+        let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer();
         Ok(self.popped_after(flow?))
     }
@@ -202,6 +206,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             Ok(PassEnd::Aborted) => Ok(Flow::Abort),
             Err(failure) => Err(failure),
         };
+        let flow = self.stopped_if_the_work_was_spent(flow);
         Ok(self.popped_after(flow?))
     }
 
@@ -354,26 +359,43 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 most_files: self.settings.limits.most_files,
                 deepest_level: self.settings.limits.deepest_level,
                 most_decoded_script_bytes: self.settings.limits.most_decoded_script_bytes,
+                largest_vba_module: self.settings.limits.largest_vba_module,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
                 facts_wanted: self.settings.facts == Facts::Gathered,
                 current_kind: self.current().kind.unwrap_or(ObjectKind::Untyped),
                 text_normalised_in_pieces_of,
             },
             last_part,
+            self.ledger.shared_work(),
         ))
     }
 
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {
-        for limit in context.into_refusals() {
-            if self.limit_reached(limit)? == Flow::Abort {
+        for reached in context.into_refusals() {
+            let flow = match reached {
+                Reached::Alerting(limit) => self.limit_reached(limit)?,
+                Reached::Silently(limit) => self.limit_reached_silently(limit),
+            };
+            if flow == Flow::Abort {
                 return Ok(Flow::Abort);
             }
         }
         Ok(Flow::Continue)
     }
 
+    fn stopped_if_the_work_was_spent(
+        &mut self,
+        flow: Result<Flow, ScanFailure>,
+    ) -> Result<Flow, ScanFailure> {
+        match flow {
+            Err(failure) if failure.is_work_spent() => self.limit_reached(Limit::ScanTime),
+            flow => flow,
+        }
+    }
+
     fn module_stopped(&mut self, error: ModuleError) -> Result<Flow, ScanFailure> {
         match error {
+            ModuleError::Input(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
             ModuleError::Input(error) => Err(ScanFailure::Input(error)),
             ModuleError::Damaged { at } => {
                 self.record_fact(Fact::BrokenStructure { at });
@@ -405,6 +427,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                             length,
                             object_length: object.length(),
                         })?;
+                if object.is_regenerated() {
+                    return self.held_if_it_fits(window);
+                }
                 Ok((window, 0))
             }
             PartBytes::Produced(produced) => {
@@ -415,8 +440,34 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 }
                 Ok((Object::held(produced), length))
             }
+            PartBytes::HeldElsewhere {
+                bytes,
+                offset,
+                length,
+            } => {
+                let held = Object::shared(bytes);
+                let window =
+                    held.window(offset, length)
+                        .ok_or(ScanFailure::PartOutsideItsObject {
+                            offset,
+                            length,
+                            object_length: held.length(),
+                        })?;
+                Ok((window, 0))
+            }
             PartBytes::Regenerable(producer) => Ok((Object::regenerable(producer), 0)),
         }
+    }
+
+    fn held_if_it_fits(&self, window: Object<'o>) -> Result<(Object<'o>, u64), ScanFailure> {
+        let length = window.length();
+        let room = MOST_PRODUCED_BYTES_HELD.saturating_sub(self.produced_held);
+        let Some(fitting) = usize::try_from(length).ok().filter(|_| length <= room) else {
+            return Ok((window, 0));
+        };
+        let mut held = vec![0u8; fitting];
+        window.read_at(0, &mut held)?;
+        Ok((Object::held(held), length))
     }
 
     fn current_kind(&self) -> ObjectKind {
@@ -775,7 +826,12 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(trusted_from.is_some())
     }
 
-    fn limit_reached(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+    fn limit_reached_silently(&mut self, limit: Limit) -> Flow {
+        self.record_the_limit(limit);
+        Flow::Continue
+    }
+
+    fn record_the_limit(&mut self, limit: Limit) {
         let reached = LimitEvent {
             limit,
             layer: self.current().id,
@@ -784,21 +840,37 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             self.limits.push(reached);
         }
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
+    }
+
+    fn limit_reached(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+        self.record_the_limit(limit);
         let flow = self.alert_the_limit(limit)?;
         Ok(match limit {
             Limit::ScanTime => Flow::Abort,
-            Limit::LargestFile | Limit::LargestScan | Limit::MostFiles | Limit::DeepestLevel => {
-                flow
-            }
+            Limit::LargestFile
+            | Limit::LargestScan
+            | Limit::MostFiles
+            | Limit::DeepestLevel
+            | Limit::LargestVbaModule
+            | Limit::MostDecodedScriptBytes
+            | Limit::MostProducedBytesHeld
+            | Limit::EmailLineFolds
+            | Limit::EmailHeaderBytes
+            | Limit::EmailHeaders
+            | Limit::EmailMimeArguments
+            | Limit::EmailMimeParts => flow,
         })
     }
 
     fn alert_the_limit(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+        let Some(alert) = exceeded(limit) else {
+            return Ok(Flow::Continue);
+        };
         if !self.settings.alert_on_limits || self.limit_alerted {
             return Ok(Flow::Continue);
         }
         self.limit_alerted = true;
-        let Some(name) = self.image.engine_alert_name(exceeded(limit))? else {
+        let Some(name) = self.image.engine_alert_name(alert)? else {
             return Ok(Flow::Continue);
         };
         self.alert(name.text, name.indicator)
@@ -863,13 +935,16 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn finish_layer(&mut self) {
         let layer = self.layers.current();
-        self.observer.object_finished(&FinishedObject {
-            layer: layer.id,
-            parent: layer.parent,
-            depth: layer.depth,
-            kind: layer.kind,
-            cacheable: !layer.do_not_cache,
-            bytes: &layer.bytes,
+        let observer = &mut self.observer;
+        self.ledger.shared_work().uncharged_while(|| {
+            observer.object_finished(&FinishedObject {
+                layer: layer.id,
+                parent: layer.parent,
+                depth: layer.depth,
+                kind: layer.kind,
+                cacheable: !layer.do_not_cache,
+                bytes: &layer.bytes,
+            });
         });
     }
 
@@ -944,12 +1019,20 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
     }
 }
 
-const fn exceeded(limit: Limit) -> EngineAlert {
+const fn exceeded(limit: Limit) -> Option<EngineAlert> {
     match limit {
-        Limit::ScanTime => EngineAlert::ScanTimeLimitExceeded,
-        Limit::LargestScan => EngineAlert::ScanSizeLimitExceeded,
-        Limit::LargestFile => EngineAlert::FileSizeLimitExceeded,
-        Limit::MostFiles => EngineAlert::FileCountLimitExceeded,
-        Limit::DeepestLevel => EngineAlert::RecursionLimitExceeded,
+        Limit::ScanTime => Some(EngineAlert::ScanTimeLimitExceeded),
+        Limit::LargestScan => Some(EngineAlert::ScanSizeLimitExceeded),
+        Limit::LargestFile => Some(EngineAlert::FileSizeLimitExceeded),
+        Limit::MostFiles => Some(EngineAlert::FileCountLimitExceeded),
+        Limit::DeepestLevel => Some(EngineAlert::RecursionLimitExceeded),
+        Limit::LargestVbaModule
+        | Limit::MostDecodedScriptBytes
+        | Limit::MostProducedBytesHeld
+        | Limit::EmailLineFolds
+        | Limit::EmailHeaderBytes
+        | Limit::EmailHeaders
+        | Limit::EmailMimeArguments
+        | Limit::EmailMimeParts => None,
     }
 }

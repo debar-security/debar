@@ -5,32 +5,50 @@ use debar_platform::input::{InputError, ObjectBytes};
 #[derive(Clone)]
 pub struct Object<'o> {
     whole: Rc<dyn ObjectBytes + 'o>,
+    source: Source,
     start: u64,
     length: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Positional,
+    Regenerated,
+}
+
 impl<'o> Object<'o> {
     pub fn borrowed(bytes: &'o dyn ObjectBytes) -> Self {
-        Self::whole(Rc::new(bytes))
+        Self::whole(Rc::new(bytes), Source::Positional)
     }
 
     #[must_use]
     pub fn held(bytes: Vec<u8>) -> Self {
-        Self::whole(Rc::new(Held(bytes)))
+        Self::whole(Rc::new(Held(bytes)), Source::Positional)
+    }
+
+    #[must_use]
+    pub fn shared(bytes: Rc<Vec<u8>>) -> Self {
+        Self::whole(Rc::new(Shared(bytes)), Source::Positional)
     }
 
     #[must_use]
     pub fn regenerable(producer: Box<dyn ObjectBytes + 'o>) -> Self {
-        Self::whole(Rc::from(producer))
+        Self::whole(Rc::from(producer), Source::Regenerated)
     }
 
-    fn whole(whole: Rc<dyn ObjectBytes + 'o>) -> Self {
+    fn whole(whole: Rc<dyn ObjectBytes + 'o>, source: Source) -> Self {
         let length = whole.length();
         Self {
             whole,
+            source,
             start: 0,
             length,
         }
+    }
+
+    #[must_use]
+    pub fn is_regenerated(&self) -> bool {
+        self.source == Source::Regenerated
     }
 
     #[must_use]
@@ -40,6 +58,7 @@ impl<'o> Object<'o> {
         }
         Some(Self {
             whole: Rc::clone(&self.whole),
+            source: self.source,
             start: self.start.checked_add(offset)?,
             length,
         })
@@ -88,6 +107,18 @@ impl Object<'_> {
 struct Held(Vec<u8>);
 
 impl ObjectBytes for Held {
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
+}
+
+struct Shared(Rc<Vec<u8>>);
+
+impl ObjectBytes for Shared {
     fn length(&self) -> u64 {
         self.0.as_slice().length()
     }

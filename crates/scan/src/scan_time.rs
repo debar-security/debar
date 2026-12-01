@@ -19,7 +19,7 @@ impl ScanTime {
     }
 }
 
-pub(crate) const fn work_meter_for(longest_scan: Option<ScanTime>) -> WorkMeter {
+pub(crate) fn work_meter_for(longest_scan: Option<ScanTime>) -> WorkMeter {
     match longest_scan {
         Some(longest) => WorkMeter::allowing(longest.work_allowed()),
         None => WorkMeter::unlimited(),

@@ -5,8 +5,9 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::ole2::sectors::{MiniSector, Sector, Sectors, Span};
 use crate::ole2::visited::Visited;
+use crate::pulled::Reading;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StreamChain {
     pub start: i32,
     pub declared_size: u32,
@@ -42,6 +43,16 @@ impl ObjectBytes for ChainedStream<'_> {
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.read(offset, into, Reading::First)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.read(offset, into, Reading::Again)
+    }
+}
+
+impl ChainedStream<'_> {
+    fn read(&self, offset: u64, into: &mut [u8], reading: Reading) -> Result<(), InputError> {
         let wanted = into.length();
         let beyond_the_end = InputError::BeyondTheEnd {
             offset,
@@ -77,14 +88,18 @@ impl ObjectBytes for ChainedStream<'_> {
             let Some(rest) = into.get_mut(filled..) else {
                 break;
             };
-            filled = filled.saturating_add(self.copy_from_unit(unit, at, rest)?);
+            filled = filled.saturating_add(self.copy_from_unit(unit, at, rest, reading)?);
         }
         Ok(())
     }
-}
 
-impl ChainedStream<'_> {
-    fn copy_from_unit(&self, unit: Unit, at: u64, into: &mut [u8]) -> Result<usize, InputError> {
+    fn copy_from_unit(
+        &self,
+        unit: Unit,
+        at: u64,
+        into: &mut [u8],
+        reading: Reading,
+    ) -> Result<usize, InputError> {
         let within = at.saturating_sub(unit.stream_offset);
         let available = unit.taken.saturating_sub(within);
         let copied = usize::try_from(available)
@@ -99,9 +114,12 @@ impl ChainedStream<'_> {
             .min(copied);
         let (stored, zeros) = into.split_at_mut(from_the_document);
         if !stored.is_empty() {
-            self.sectors
-                .document()
-                .read_at(unit.span.offset.saturating_add(within), stored)?;
+            let document = self.sectors.document();
+            let from = unit.span.offset.saturating_add(within);
+            match reading {
+                Reading::First => document.read_at(from, stored)?,
+                Reading::Again => document.read_again_at(from, stored)?,
+            }
         }
         zeros.fill(0);
         Ok(copied)

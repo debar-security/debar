@@ -1,24 +1,27 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact, MacroLanguage};
-use crate::limits::Limit;
+use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
-use crate::ole2::compressed_container::decompressed;
+use crate::ole2::compressed_container::{Records, decompressed};
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
 use crate::ole2::header::{Header, header_of};
-use crate::ole2::project_text::{ModuleSources, project_text};
+use crate::ole2::project_text::{ProjectSegment, project_text};
+use crate::ole2::project_text_reading::{LocatedSegment, ProjectTextReading, checked_text};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
 use crate::ole2::zlib_stream::{Inflated, Inflation, inflate};
+use crate::pulled::{PullFactory, PulledWhole, Regenerated, pull_all};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
@@ -107,6 +110,7 @@ impl<'o> DocumentStreams<'o> {
             Header::Rejected { at } => return Err(ModuleError::Damaged { at }),
         };
         if context.scan_bytes_left() == Some(0) {
+            context.reached_silently(Limit::LargestScan);
             return Ok(Phase::Finished);
         }
         let sectors = Rc::new(Sectors::new(self.document.clone(), geometry));
@@ -246,7 +250,7 @@ impl<'o> Pass<'o> {
     fn stream_as_read(
         &self,
         chain: StreamChain,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), InputError> {
         let stream = ChainedStream::measured(Rc::clone(&self.sectors), chain)?;
@@ -291,6 +295,7 @@ impl<'o> Pass<'o> {
             .is_none_or(|largest| declared <= largest)
             || declared <= self.scan_budget;
         if !fits {
+            context.reached_silently(Limit::LargestFile);
             return Admission::Skipped;
         }
         self.counted = self.counted.saturating_add(1);
@@ -302,7 +307,7 @@ impl<'o> Pass<'o> {
 impl<'o> FolderPass<'o> {
     fn next_stream_in_a_folder(
         &mut self,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<bool, InputError> {
         if context.last_part() == Some(PartOutcome::Refused(Limit::MostFiles)) {
@@ -316,9 +321,9 @@ impl<'o> FolderPass<'o> {
                     return Ok(true);
                 }
                 FolderOutput::ProjectText { dir, folder } => {
-                    if let Some(text) = self.project_text(dir, folder, context)? {
+                    if let Some(bytes) = self.project_text(dir, folder, context)? {
                         pending.push_back(ModuleOutput::Part(Part {
-                            bytes: PartBytes::Produced(text),
+                            bytes,
                             role: PartRole::View {
                                 matched_as: ObjectKind::Script,
                             },
@@ -335,46 +340,104 @@ impl<'o> FolderPass<'o> {
         &self,
         dir: StreamChain,
         folder: FolderId,
-        context: &ModuleContext,
-    ) -> Result<Option<Vec<u8>>, InputError> {
-        let room = usize::try_from(context.room_to_produce()).unwrap_or(usize::MAX);
-        let Some(compressed) = whole_stream(&self.sectors, dir, room)? else {
-            return Ok(None);
-        };
-        let Some(records) = decompressed(&compressed, 0, room) else {
-            return Ok(None);
-        };
-        let mut sources = FolderSources {
-            sectors: &self.sectors,
-            scan: &self.scan,
-            folder,
-            room,
-        };
-        let text = project_text(&records, &mut sources)?;
-        Ok(text.filter(|text| text.len() <= room))
-    }
-}
-
-struct FolderSources<'s, 'o> {
-    sectors: &'s Rc<Sectors<'o>>,
-    scan: &'s FolderScan,
-    folder: FolderId,
-    room: usize,
-}
-
-impl ModuleSources for FolderSources<'_, '_> {
-    fn source(&mut self, stream_name: &str, offset: u32) -> Result<Option<Vec<u8>>, InputError> {
-        let from = usize::try_from(offset).unwrap_or(usize::MAX);
-        for chain in self.scan.streams_named(self.folder, stream_name) {
-            let Some(stored) = whole_stream(self.sectors, chain, self.room)? else {
-                continue;
-            };
-            if let Some(source) = decompressed(&stored, from, self.room) {
-                return Ok(Some(source));
+        context: &mut ModuleContext,
+    ) -> Result<Option<PartBytes<'o>>, InputError> {
+        let room = context.room_to_produce();
+        let work = context.work();
+        let located = match self.located_project(dir, folder, room, &work)? {
+            ProjectLocation::Located(located) => located,
+            ProjectLocation::NotFound => return Ok(None),
+            ProjectLocation::BeyondTheHeldBytes => {
+                context.reached_silently(Limit::MostProducedBytesHeld);
+                return Ok(None);
             }
+        };
+        let checked = checked_text(
+            &self.sectors,
+            located,
+            context.largest_vba_module(),
+            room,
+            &work,
+        )?;
+        if checked.cut_by_the_module_size {
+            context.reached_silently(Limit::LargestVbaModule);
         }
-        Ok(None)
+        let sectors = Rc::clone(&self.sectors);
+        let segments = checked.segments;
+        let reading: PullFactory<'o> = Box::new(move || {
+            Box::new(ProjectTextReading::new(
+                Rc::clone(&sectors),
+                Rc::clone(&segments),
+                work.clone(),
+            ))
+        });
+        let room_for_the_text = room.saturating_sub(checked.held_bytes);
+        if checked.length > room_for_the_text {
+            return Ok(Some(PartBytes::Regenerable(Box::new(Regenerated::new(
+                reading,
+                checked.length,
+            )))));
+        }
+        Ok(Some(
+            match pull_all(reading().as_mut(), room_for_the_text)? {
+                PulledWhole::Held(text) => PartBytes::Produced(text),
+                PulledWhole::Measured(length) => {
+                    PartBytes::Regenerable(Box::new(Regenerated::new(reading, length)))
+                }
+            },
+        ))
     }
+
+    fn located_project(
+        &self,
+        dir: StreamChain,
+        folder: FolderId,
+        room: u64,
+        work: &WorkMeter,
+    ) -> Result<ProjectLocation, InputError> {
+        let held_room = usize::try_from(room).unwrap_or(usize::MAX);
+        let Some(compressed) = whole_stream(&self.sectors, dir, held_room)? else {
+            return Ok(ProjectLocation::BeyondTheHeldBytes);
+        };
+        let records = match decompressed(&compressed, held_room, work.clone())? {
+            Records::Written(records) => records,
+            Records::Unreadable => return Ok(ProjectLocation::NotFound),
+            Records::BeyondTheMostWritten => return Ok(ProjectLocation::BeyondTheHeldBytes),
+        };
+        let Some(segments) = project_text(&records) else {
+            return Ok(ProjectLocation::NotFound);
+        };
+        let mut streams_named: BTreeMap<String, Rc<[StreamChain]>> = BTreeMap::new();
+        Ok(ProjectLocation::Located(
+            segments
+                .into_iter()
+                .map(|segment| match segment {
+                    ProjectSegment::Text(text) => LocatedSegment::Text(text),
+                    ProjectSegment::Source(source) => {
+                        let chains = Rc::clone(
+                            streams_named
+                                .entry(source.stream_name.clone())
+                                .or_insert_with(|| {
+                                    self.scan.streams_named(folder, &source.stream_name).into()
+                                }),
+                        );
+                        LocatedSegment::Source {
+                            stream_name: source.stream_name,
+                            chains,
+                            offset: source.offset,
+                            codepage: source.codepage,
+                        }
+                    }
+                })
+                .collect(),
+        ))
+    }
+}
+
+enum ProjectLocation {
+    Located(Vec<LocatedSegment>),
+    NotFound,
+    BeyondTheHeldBytes,
 }
 
 fn whole_stream(
@@ -423,14 +486,26 @@ fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<bool
 
 fn inflated_stream<'o>(
     compressed: Object<'o>,
-    context: &ModuleContext,
+    context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
 ) -> Result<(), InputError> {
-    let cut = match (context.largest_file(), context.scan_bytes_left()) {
+    let left = context.scan_bytes_left();
+    let cut = match (context.largest_file(), left) {
         (Some(largest), Some(left)) => Some(largest.min(left)),
         (largest, left) => largest.or(left),
     };
-    let bytes = match inflate(&compressed, cut, context.room_to_produce())? {
+    let (inflation, extent) = inflate(&compressed, cut, context.room_to_produce())?;
+    if let Extent::Cut {
+        dropped_bytes_end_at,
+    } = extent
+    {
+        context.reached(if left.is_some_and(|left| dropped_bytes_end_at > left) {
+            Limit::LargestScan
+        } else {
+            Limit::LargestFile
+        });
+    }
+    let bytes = match inflation {
         Inflation::Failed => return Ok(()),
         Inflation::Held(bytes) => PartBytes::Produced(bytes),
         Inflation::Measured(length) => {

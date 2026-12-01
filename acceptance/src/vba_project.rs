@@ -3,7 +3,8 @@ const CONTAINER_SIGNATURE: u8 = 0x01;
 const CHUNK_SIGNATURE_AND_FLAG: u16 = 0b1011 << 12;
 const SHORTEST_COPY: usize = 3;
 const TOKENS_PER_FLAG_BYTE: usize = 8;
-const WINDOWS_1252: u16 = 1252;
+pub const WINDOWS_1252: u16 = 1252;
+pub const US_ASCII: u16 = 20127;
 const MINIMAL_PERFORMANCE_CACHE: [u8; 7] = [0xcc, 0x61, 0xff, 0xff, 0x00, 0x00, 0x00];
 
 #[must_use]
@@ -78,6 +79,9 @@ fn longest_match(chunk: &[u8], position: usize, farthest: usize, longest: usize)
         if length > best.1 {
             best = (distance, length);
         }
+        if best.1 == longest {
+            break;
+        }
     }
     best
 }
@@ -90,11 +94,38 @@ pub struct Module {
 
 #[must_use]
 pub fn dir_stream(project_name: &str, modules: &[Module]) -> Vec<u8> {
+    dir_stream_in_codepage(project_name, WINDOWS_1252, modules)
+}
+
+#[must_use]
+pub fn dir_stream_in_codepage(project_name: &str, codepage: u16, modules: &[Module]) -> Vec<u8> {
+    let named: Vec<(&str, u32)> = modules
+        .iter()
+        .map(|module| (module.name.as_str(), 0))
+        .collect();
+    dir_records(project_name, codepage, &named)
+}
+
+#[must_use]
+pub fn dir_stream_naming_one_stream_at(stream_name: &str, offsets: &[u32]) -> Vec<u8> {
+    let named: Vec<(&str, u32)> = offsets
+        .iter()
+        .map(|offset| (stream_name, *offset))
+        .collect();
+    dir_stream_naming_streams_at(&named)
+}
+
+#[must_use]
+pub fn dir_stream_naming_streams_at(streams_at: &[(&str, u32)]) -> Vec<u8> {
+    dir_records("VBAProject", WINDOWS_1252, streams_at)
+}
+
+fn dir_records(project_name: &str, codepage: u16, modules: &[(&str, u32)]) -> Vec<u8> {
     let mut records = Vec::new();
     record(&mut records, 0x0001, &1u32.to_le_bytes());
     record(&mut records, 0x0002, &0x409u32.to_le_bytes());
     record(&mut records, 0x0014, &0x409u32.to_le_bytes());
-    record(&mut records, 0x0003, &WINDOWS_1252.to_le_bytes());
+    record(&mut records, 0x0003, &codepage.to_le_bytes());
     record(&mut records, 0x0004, project_name.as_bytes());
     record(&mut records, 0x0005, b"");
     record(&mut records, 0x0040, b"");
@@ -110,19 +141,15 @@ pub fn dir_stream(project_name: &str, modules: &[Module]) -> Vec<u8> {
         &u16::try_from(modules.len()).unwrap_or(0).to_le_bytes(),
     );
     record(&mut records, 0x0013, &0xffffu16.to_le_bytes());
-    for module in modules {
-        let unicode: Vec<u8> = module
-            .name
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        record(&mut records, 0x0019, module.name.as_bytes());
+    for (name, offset) in modules {
+        let unicode: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        record(&mut records, 0x0019, name.as_bytes());
         record(&mut records, 0x0047, &unicode);
-        record(&mut records, 0x001a, module.name.as_bytes());
+        record(&mut records, 0x001a, name.as_bytes());
         record(&mut records, 0x0032, &unicode);
         record(&mut records, 0x001c, b"");
         record(&mut records, 0x0048, b"");
-        record(&mut records, 0x0031, &0u32.to_le_bytes());
+        record(&mut records, 0x0031, &offset.to_le_bytes());
         record(&mut records, 0x001e, &0u32.to_le_bytes());
         record(&mut records, 0x002c, &0xffffu16.to_le_bytes());
         record(&mut records, 0x0021, b"");

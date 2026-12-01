@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::objects::{Home, ObjectTable, object_id};
@@ -50,17 +52,21 @@ fn widened(value: i32) -> u64 {
 
 #[derive(Debug, Default)]
 pub struct ObjectStreams {
-    held: Vec<Vec<u8>>,
+    held: Vec<Rc<Vec<u8>>>,
     held_bytes: u64,
 }
 
 impl ObjectStreamText for ObjectStreams {
     fn object_stream(&self, stream: usize) -> Option<&[u8]> {
-        self.held.get(stream).map(Vec::as_slice)
+        self.held.get(stream).map(|held| held.as_slice())
     }
 }
 
 impl ObjectStreams {
+    pub fn shared(&self, stream: usize) -> Option<Rc<Vec<u8>>> {
+        self.held.get(stream).map(Rc::clone)
+    }
+
     pub fn room_left(&self) -> u64 {
         MOST_OBJECT_STREAM_BYTES_HELD.saturating_sub(self.held_bytes)
     }
@@ -77,7 +83,7 @@ impl ObjectStreams {
             .held_bytes
             .saturating_add(u64::try_from(content.len()).unwrap_or(u64::MAX));
         objects_within(&content, layout, stream, table, signs);
-        self.held.push(content);
+        self.held.push(Rc::new(content));
     }
 }
 
@@ -88,7 +94,7 @@ fn objects_within(
     table: &mut ObjectTable,
     signs: &mut DocumentSigns,
 ) {
-    let length = content.length();
+    let length = Searchable::length(content);
     if layout.first == 0 || length == 0 || layout.count == 0 || layout.first >= length {
         return;
     }
@@ -125,7 +131,7 @@ fn next_in_stream(
     pair: &mut u64,
     found: &mut u64,
 ) -> Option<InStream> {
-    let length = content.length();
+    let length = Searchable::length(content);
     let mut at = *pair;
     let number = read_count(content, at, length.saturating_sub(at))?;
     at = digits_end(content, at);
@@ -158,7 +164,7 @@ fn next_in_stream(
 }
 
 fn digits_end(content: &[u8], from: u64) -> u64 {
-    let length = content.length();
+    let length = Searchable::length(content);
     let mut at = from;
     while at < length && is_digit(content.byte_or_nul(at)) {
         at = at.saturating_add(1);

@@ -1,5 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::limits::Limit;
 use crate::mail::boundaries::is_boundary_start;
 use crate::mail::header_text::{field, without_comments_or_as_is, without_trailing_unprintables};
 use crate::mail::headers::{HeaderLine, MediaType, PartHeaders, content_header};
@@ -212,6 +213,7 @@ impl TopHeaders {
             return Ok(HeaderStep::Going);
         }
         if self.storing.ends_at_too_many_blank_led_lines(line) {
+            self.headers.reached(Limit::EmailLineFolds);
             return Ok(HeaderStep::Ended(self.take().finished()));
         }
         if self.after_a_blank_continuation {
@@ -266,6 +268,7 @@ impl TopHeaders {
         if !line.is_empty() {
             self.header_bytes = self.header_bytes.saturating_add(line.len());
             if self.header_bytes > MOST_HEADER_BYTES {
+                self.headers.reached(Limit::EmailHeaderBytes);
                 return Ok(HeaderStep::Ended(self.take().finished()));
             }
         }
@@ -279,6 +282,7 @@ impl TopHeaders {
         if !unfinished {
             self.headers_read = self.headers_read.saturating_add(1);
             if self.headers_read > MOST_HEADERS {
+                self.headers.reached(Limit::EmailHeaders);
                 return Ok(HeaderStep::Ended(self.take().finished()));
             }
             let header = self.pending.clone();
@@ -295,6 +299,7 @@ impl TopHeaders {
             let header = std::mem::take(&mut self.pending);
             self.headers_read = self.headers_read.saturating_add(1);
             if self.headers_read > MOST_HEADERS {
+                self.headers.reached(Limit::EmailHeaders);
                 return Some(HeaderStep::Ended(self.take().finished()));
             }
             if self.headers.read_header_line(&header) == HeaderLine::Unread {
@@ -370,6 +375,7 @@ pub fn read_inner_message(
             continue;
         }
         if storing.ends_at_too_many_blank_led_lines(text) {
+            headers.reached(Limit::EmailLineFolds);
             break;
         }
         if !in_headers {
@@ -415,6 +421,7 @@ pub fn read_inner_message(
             text.to_vec()
         };
         if pending_length > MOST_HEADER_BYTES {
+            headers.reached(Limit::EmailHeaderBytes);
             break;
         }
         if is_folded_into(text, lines.peek()?) {
@@ -426,6 +433,7 @@ pub fn read_inner_message(
         let header = without_comments_or_as_is(&collected);
         headers_read = headers_read.saturating_add(1);
         if headers_read > MOST_HEADERS {
+            headers.reached(Limit::EmailHeaders);
             break;
         }
         if headers.read_header_line(&header) == HeaderLine::Unread {
@@ -433,6 +441,9 @@ pub fn read_inner_message(
             continue;
         }
         pending = None;
+    }
+    if lines.ended_at_the_line_fold_limit() {
+        headers.reached(Limit::EmailLineFolds);
     }
     Ok(found_a_header.then_some(Message {
         headers,
