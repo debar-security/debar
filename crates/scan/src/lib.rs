@@ -9,6 +9,7 @@ mod own_bytes;
 mod report;
 mod scan;
 mod scan_time;
+mod section_digests;
 mod settings;
 mod typing;
 

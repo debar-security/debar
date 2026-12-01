@@ -9,6 +9,7 @@ use debar_formats::{
     WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
 use libfuzzer_sys::fuzz_target;
 
 #[global_allocator]
@@ -30,12 +31,14 @@ fn context() -> ModuleContext {
             most_files: None,
             deepest_level: 16,
             most_decoded_script_bytes: None,
+            largest_vba_module: None,
             found_inside_another: false,
             facts_wanted: false,
             current_kind: ObjectKind::WindowsExecutable,
             text_normalised_in_pieces_of: None,
         },
         None,
+        WorkMeter::unlimited(),
     )
 }
 
@@ -44,17 +47,19 @@ fn hashed_sections_stay_inside(object: &[u8]) {
     let mut sections = WINDOWS_EXECUTABLE_SECTIONS
         .open(Object::borrowed(&object), &mut context)
         .unwrap();
-    let mut count = 0usize;
-    while let Some(output) = sections.next(&mut context).unwrap() {
-        let ModuleOutput::ExecutableSection(section) = output else {
-            panic!("only sections are given");
-        };
-        count += 1;
-        assert!(count <= MOST_SECTIONS);
+    let Some(output) = sections.next(&mut context).unwrap() else {
+        panic!("the section table is given");
+    };
+    let ModuleOutput::ExecutableSections(table) = output else {
+        panic!("only sections are given");
+    };
+    assert!(table.len() <= MOST_SECTIONS);
+    for section in table {
         assert!(section.length != 0);
         let end = u64::from(section.start) + u64::from(section.length);
         assert!(end <= object.len() as u64);
     }
+    assert!(sections.next(&mut context).unwrap().is_none());
 }
 
 fuzz_target!(|input: &[u8]| {

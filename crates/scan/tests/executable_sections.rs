@@ -13,7 +13,7 @@ use debar_image::{
     SignatureGroup, TypingRules,
 };
 use debar_matching::{DigestNeed, ObjectDigests};
-use debar_scan::{Completion, Matching, ScanSettings, Unobserved, Verdict, scan};
+use debar_scan::{Completion, Limits, Matching, ScanSettings, ScanTime, Unobserved, Verdict, scan};
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const EXECUTABLES: SignatureGroup = SignatureGroup(1);
@@ -125,6 +125,7 @@ fn sha256_of(bytes: &[u8]) -> Digest {
 
 struct Listed {
     purpose: HashPurpose,
+    category: Category,
     size: HashedSize,
     digest: Digest,
     name: &'static str,
@@ -133,6 +134,7 @@ struct Listed {
 fn section(name: &'static str, bytes: &[u8]) -> Listed {
     Listed {
         purpose: HashPurpose::ExecutableSectionDetection,
+        category: Category::Malware,
         size: HashedSize::Exactly(bytes.len() as u32),
         digest: md5_of(bytes),
         name,
@@ -181,7 +183,7 @@ fn image(listed: &[Listed], section_hashes_on: bool) -> Vec<u8> {
         builder
             .add_hash_signature(&HashSignature {
                 purpose: entry.purpose,
-                category: Category::Malware,
+                category: entry.category,
                 size: entry.size,
                 digest: entry.digest,
                 name: entry.name,
@@ -199,12 +201,25 @@ struct Scanned {
 }
 
 fn scanned(image: &[u8], object: &[u8], matching: Matching) -> Scanned {
-    let image = Image::open(image).unwrap();
     let settings = ScanSettings {
         matching,
         ..ScanSettings::default()
     };
-    let report = scan(&image, &object, &settings, &mut Unobserved);
+    scanned_with(image, object, &settings)
+}
+
+fn scanned_within(image: &[u8], object: &[u8], matching: Matching, limits: Limits) -> Scanned {
+    let settings = ScanSettings {
+        matching,
+        limits,
+        ..ScanSettings::default()
+    };
+    scanned_with(image, object, &settings)
+}
+
+fn scanned_with(image: &[u8], object: &[u8], settings: &ScanSettings<'_>) -> Scanned {
+    let image = Image::open(image).unwrap();
+    let report = scan(&image, &object, settings, &mut Unobserved);
     assert!(
         matches!(report.completion, Completion::Complete),
         "{:?}",
@@ -360,21 +375,25 @@ fn a_section_starting_beyond_the_end_leaves_the_others_hashed() {
 }
 
 #[test]
-fn a_section_with_no_bytes_in_the_file_is_never_looked_up() {
+fn a_section_with_no_bytes_in_the_file_is_never_hashed_even_for_an_any_size_entry() {
     let mut pe = Pe::new();
-    pe.sections.push(Section {
-        virtual_address: 0x3000,
-        virtual_size: 0x200,
-        raw_pointer: 0x400,
-        raw_size: 0,
-    });
+    pe.sections[1].raw_size = 0;
     let object = pe.bytes();
-    let empty = Listed {
-        size: HashedSize::Exactly(0),
-        ..section("Test.Empty", &[])
+    let empty_at_any_size = Listed {
+        size: HashedSize::Any,
+        ..section("Test.EmptyAnySize", &[])
     };
 
-    assert_eq!(every_name(&[empty], &object), NOTHING);
+    assert_eq!(
+        every_name(
+            &[
+                section("Test.First", &object[0x200..0x400]),
+                empty_at_any_size
+            ],
+            &object
+        ),
+        ["Test.First"]
+    );
 }
 
 #[test]
@@ -402,7 +421,7 @@ fn no_section_is_hashed_when_the_entry_point_cannot_be_placed() {
 }
 
 #[test]
-fn a_section_is_hashed_only_when_an_entry_of_its_size_is_listed() {
+fn hashing_a_section_spends_none_of_the_scan_time() {
     let object = Pe::new().bytes();
     let unlisted_size = Listed {
         size: HashedSize::Exactly(0x123),
@@ -421,5 +440,148 @@ fn a_section_is_hashed_only_when_an_entry_of_its_size_is_listed() {
     let with = scanned(&image(&[listed_size], true), &object, Matching::EveryMatch);
 
     assert_eq!(with.names, NOTHING);
-    assert_eq!(with.work_spent - without.work_spent, 0x400);
+    assert_eq!(with.work_spent, without.work_spent);
+}
+
+#[test]
+fn a_listed_section_after_many_long_listed_sections_is_detected_past_the_scan_time_limit() {
+    const PADDING_SECTIONS: u32 = 24;
+    const LENGTH: u32 = 0x4000;
+    let mut pe = Pe::new();
+    pe.length = LENGTH as usize;
+    pe.sections = (1..=PADDING_SECTIONS)
+        .map(|index| Section {
+            virtual_address: 0x1000 * index,
+            virtual_size: LENGTH - 0x200 * index,
+            raw_pointer: 0x200 * index,
+            raw_size: LENGTH - 0x200 * index,
+        })
+        .chain([Section {
+            virtual_address: 0x10_0000,
+            virtual_size: 0x200,
+            raw_pointer: LENGTH - 0x200,
+            raw_size: 0x200,
+        }])
+        .collect();
+    let object = pe.bytes();
+    let mut listed: Vec<Listed> = (1..=PADDING_SECTIONS)
+        .map(|index| Listed {
+            digest: md5_of(b"no section of this file"),
+            ..section("Test.Padding", &object[(0x200 * index) as usize..])
+        })
+        .collect();
+    listed.push(section("Test.Real", &object[(LENGTH - 0x200) as usize..]));
+    let one_millisecond = Limits {
+        longest_scan: Some(ScanTime::from_milliseconds(1)),
+        ..Limits::default()
+    };
+
+    let found = scanned_within(
+        &image(&listed, true),
+        &object,
+        Matching::EveryMatch,
+        one_millisecond,
+    );
+
+    assert_eq!(found.names, ["Test.Real"]);
+}
+
+#[test]
+fn potentially_unwanted_section_entries_are_looked_up_only_when_asked_for() {
+    let object = Pe::new().bytes();
+    let listed = [
+        Listed {
+            category: Category::PotentiallyUnwanted,
+            ..section("Test.Unwanted", &object[0x200..0x400])
+        },
+        Listed {
+            category: Category::PotentiallyUnwanted,
+            ..section("Test.UnwantedSecond", &object[0x400..0x800])
+        },
+    ];
+    let image = image(&listed, true);
+    let asking = |potentially_unwanted| ScanSettings {
+        matching: Matching::EveryMatch,
+        potentially_unwanted,
+        ..ScanSettings::default()
+    };
+
+    assert_eq!(scanned_with(&image, &object, &asking(false)).names, NOTHING);
+    assert_eq!(
+        scanned_with(&image, &object, &asking(true)).names,
+        ["Test.Unwanted", "Test.UnwantedSecond"]
+    );
+}
+
+#[test]
+fn every_hashed_window_takes_the_fallback_file_alignment_when_any_section_falls_back() {
+    let mut pe = Pe::new();
+    pe.file_alignment = 0x1000;
+    pe.sections = vec![
+        Section {
+            virtual_address: 0x1000,
+            virtual_size: 0x1000,
+            raw_pointer: 0x400,
+            raw_size: 0x200,
+        },
+        Section {
+            virtual_address: 0x2000,
+            virtual_size: 0x1000,
+            raw_pointer: 0x600,
+            raw_size: 0x200,
+        },
+    ];
+    let object = pe.bytes();
+
+    assert_eq!(
+        every_name(
+            &[
+                section("Test.Fallback", &object[0x400..0x600]),
+                section("Test.NoFallback", &object[0..0x800]),
+            ],
+            &object
+        ),
+        ["Test.Fallback"]
+    );
+}
+
+#[test]
+fn sections_sharing_a_start_are_each_hashed_over_their_own_length() {
+    const LENGTH: u32 = 0x3_0200;
+    let mut pe = Pe::new();
+    pe.length = LENGTH as usize;
+    let sharing_a_start = |index: u32, raw_size: u32| Section {
+        virtual_address: 0x1000 * index,
+        virtual_size: raw_size,
+        raw_pointer: 0x200,
+        raw_size,
+    };
+    pe.sections = vec![
+        sharing_a_start(1, LENGTH - 0x200),
+        sharing_a_start(0x40, 0x200),
+        sharing_a_start(0x41, 0x2_0000),
+        sharing_a_start(0x60, 0x200),
+        sharing_a_start(0x61, 0x2_0200),
+    ];
+    let object = pe.bytes();
+    let at = |end: u32| &object[0x200..end as usize];
+
+    assert_eq!(
+        every_name(
+            &[
+                section("Test.Short", at(0x400)),
+                section("Test.AtAChunk", at(0x2_0200)),
+                section("Test.PastAChunk", at(0x2_0400)),
+                section("Test.Whole", at(LENGTH)),
+            ],
+            &object
+        ),
+        [
+            "Test.Whole",
+            "Test.Short",
+            "Test.AtAChunk",
+            "Test.Short",
+            "Test.PastAChunk"
+        ]
+    );
 }

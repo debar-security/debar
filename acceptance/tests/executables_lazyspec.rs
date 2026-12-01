@@ -2,9 +2,11 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions
 )]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use md5::Md5;
@@ -160,10 +162,13 @@ fn databases(test: &str) -> (PathBuf, CompiledImage) {
 }
 
 fn detected(directory: &Path, image: &Path, contents: &[u8]) -> Vec<String> {
+    detected_with(directory, image, contents, &["--every-match"])
+}
+
+fn detected_with(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) -> Vec<String> {
     let input = directory.join("input");
     write_file(&input, contents).unwrap();
-    let mut names =
-        detections(&comparison_report_with(image, &["--every-match"], &input, directory).unwrap());
+    let mut names = detections(&comparison_report_with(image, options, &input, directory).unwrap());
     names.sort();
     names.dedup();
     names
@@ -297,6 +302,68 @@ fn section_hash_databases(test: &str, executable: &[u8]) -> (PathBuf, CompiledIm
     (directory, compiled)
 }
 
+const LONG_SECTIONS: u32 = 24;
+const LONG_SECTIONS_FILE_LENGTH: u32 = 0x4000;
+
+fn with_many_long_sections_then_a_listed_one() -> Vec<u8> {
+    let sections = (1..=LONG_SECTIONS)
+        .map(|index| WindowsSection {
+            virtual_address: 0x1000 * index,
+            virtual_size: LONG_SECTIONS_FILE_LENGTH - 0x200 * index,
+            raw_pointer: 0x200 * index,
+            raw_size: LONG_SECTIONS_FILE_LENGTH - 0x200 * index,
+        })
+        .chain([WindowsSection {
+            virtual_address: 0x10_0000,
+            virtual_size: 0x200,
+            raw_pointer: LONG_SECTIONS_FILE_LENGTH - 0x200,
+            raw_size: 0x200,
+        }])
+        .collect();
+    let executable = WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: 0x200,
+        sections,
+        length: LONG_SECTIONS_FILE_LENGTH as usize,
+    };
+    let mut contents = executable.bytes();
+    let table_end = 0x80 + 24 + 0xe0 + 40 * (LONG_SECTIONS as usize + 1);
+    for (at, byte) in contents.iter_mut().enumerate().skip(table_end) {
+        *byte = u8::try_from((at * 7 + at / 256) % 251).unwrap();
+    }
+    contents
+}
+
+fn long_section_databases(executable: &[u8]) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory("executable-long-section-hashes").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let mut lines = String::new();
+    for index in 1..=LONG_SECTIONS {
+        writeln!(
+            lines,
+            "{}:{}:Test.LongSection",
+            LONG_SECTIONS_FILE_LENGTH - 0x200 * index,
+            lowercase_hex(&Md5::digest(b"no section of this file")),
+        )
+        .unwrap();
+    }
+    let last = &executable[(LONG_SECTIONS_FILE_LENGTH - 0x200) as usize..];
+    writeln!(
+        lines,
+        "{}:{}:Test.LastSection",
+        last.len(),
+        lowercase_hex(&Md5::digest(last))
+    )
+    .unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.mdb"), lines.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
 fn with_filled_sections(mut contents: Vec<u8>) -> Vec<u8> {
     for (at, byte) in contents.iter_mut().enumerate().skip(0x400) {
         *byte = u8::try_from((at * 7 + at / 256) % 251).unwrap();
@@ -355,6 +422,24 @@ fn a_windows_executable_whose_section_is_listed_by_its_size_and_hash_is_detected
     assert_eq!(
         detected(&directory, &compiled.image, &broken),
         Vec::<String>::new(),
+        "{REQUIREMENT}"
+    );
+
+    let long_sections = with_many_long_sections_then_a_listed_one();
+    let (directory, compiled) = long_section_databases(&long_sections);
+    assert_eq!(
+        detected_with(
+            &directory,
+            &compiled.image,
+            &long_sections,
+            &[
+                "--every-match",
+                "--max-scan-time",
+                "1",
+                "--alert-exceeds-max"
+            ]
+        ),
+        ["Test.LastSection.UNOFFICIAL"],
         "{REQUIREMENT}"
     );
 }

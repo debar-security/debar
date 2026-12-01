@@ -111,11 +111,11 @@ pub const CALIBRATIONS: [Calibration; 9] = [
     Calibration {
         kind: "pe",
         x86_64: RunnerRates {
-            reference_mebibytes_per_second: 0.557,
+            reference_mebibytes_per_second: 0.466,
             instructions_per_nanosecond: 9.22,
         },
         aarch64: RunnerRates {
-            reference_mebibytes_per_second: 0.613,
+            reference_mebibytes_per_second: 0.512,
             instructions_per_nanosecond: 6.46,
         },
     },

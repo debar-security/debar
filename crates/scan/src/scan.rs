@@ -21,11 +21,12 @@ use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
 use crate::ledger::Ledger;
-use crate::object_bytes::{ObjectBytes, digests_within_the_work_left};
+use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
+use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
@@ -325,8 +326,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                     self.container_entry(self.current_kind(), &entry)?
                 }
                 Ok(Some(ModuleOutput::Fact(fact))) => self.module_fact(fact)?,
-                Ok(Some(ModuleOutput::ExecutableSection(section))) => {
-                    self.executable_section(section)?
+                Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
+                    self.executable_sections(&sections)?
                 }
             };
             if flow == Flow::Abort {
@@ -503,29 +504,29 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(Flow::Continue)
     }
 
-    fn executable_section(&mut self, section: ExecutableSection) -> Result<Flow, ScanFailure> {
-        let length = u64::from(section.length);
-        let hashes = self.settings.hashes();
-        let need = executable_section_digest_need(self.image, length, hashes)?;
-        if need.is_empty() || !self.section_hashes_switched_on()? {
+    fn executable_sections(&mut self, sections: &[ExecutableSection]) -> Result<Flow, ScanFailure> {
+        if !self.section_hashes_switched_on()? {
             return Ok(Flow::Continue);
         }
-        let offset = u64::from(section.start);
-        let object = &self.current().bytes;
-        let window = object
-            .window(offset, length)
-            .ok_or(ScanFailure::PartOutsideItsObject {
-                offset,
-                length,
-                object_length: object.length(),
-            })?;
-        let Some(digests) = digests_within_the_work_left(&window, need, self.ledger.work())? else {
-            self.limit_reached(Limit::ScanTime)?;
-            return Ok(Flow::Abort);
-        };
-        for detection in executable_section_detections(self.image, length, &digests, hashes)? {
-            if self.alert(detection.name, detection.indicator)? == Flow::Abort {
-                return Ok(Flow::Abort);
+        let hashes = self.settings.hashes();
+        let mut to_hash = WindowsToHash::default();
+        for section in sections {
+            let need =
+                executable_section_digest_need(self.image, u64::from(section.length), hashes)?;
+            if !need.is_empty() {
+                to_hash.add(SectionWindow::of(*section), need);
+            }
+        }
+        let digests = to_hash.digests(&self.current().bytes)?;
+        for section in sections {
+            let Some(found) = digests.of(SectionWindow::of(*section)) else {
+                continue;
+            };
+            let length = u64::from(section.length);
+            for detection in executable_section_detections(self.image, length, found, hashes)? {
+                if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                    return Ok(Flow::Abort);
+                }
             }
         }
         Ok(Flow::Continue)

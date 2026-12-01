@@ -14,6 +14,15 @@ impl DigestNeed {
     pub fn is_empty(self) -> bool {
         !(self.md5 || self.sha1 || self.sha256)
     }
+
+    #[must_use]
+    pub const fn joined_with(self, other: Self) -> Self {
+        Self {
+            md5: self.md5 || other.md5,
+            sha1: self.sha1 || other.sha1,
+            sha256: self.sha256 || other.sha256,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -75,7 +75,7 @@ pub enum ModuleOutput<'o> {
     Part(Part<'o>),
     Entry(ContainerEntry),
     Fact(Fact),
-    ExecutableSection(ExecutableSection),
+    ExecutableSections(Vec<ExecutableSection>),
 }
 
 pub struct Part<'o> {

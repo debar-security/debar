@@ -1,5 +1,3 @@
-use std::vec;
-
 use debar_image::ObjectKind;
 use debar_matching::ExecutableSection;
 
@@ -28,17 +26,17 @@ impl FormatModule for WindowsExecutableSections {
         object: Object<'o>,
         _context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Ok(Box::new(Sections(hashed_sections(&object)?.into_iter())))
+        Ok(Box::new(Sections(Some(hashed_sections(&object)?))))
     }
 }
 
-struct Sections(vec::IntoIter<ExecutableSection>);
+struct Sections(Option<Vec<ExecutableSection>>);
 
 impl<'o> PartSource<'o> for Sections {
     fn next(
         &mut self,
         _context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        Ok(self.0.next().map(ModuleOutput::ExecutableSection))
+        Ok(self.0.take().map(ModuleOutput::ExecutableSections))
     }
 }
