@@ -413,8 +413,13 @@ fn is_the_same_pass_cut_short(whole: &Value, cut_short: &Value) -> bool {
         Some((last, before)) => {
             whole_reads.get(..before.len()) == Some(before)
                 && whole_reads.get(before.len()).is_some_and(|run| {
-                    run["offset"] == last["offset"]
-                        && last["length"].as_u64() <= run["length"].as_u64()
+                    let the_same_run = run == last;
+                    let strictly_shorter = run["offset"] == last["offset"]
+                        && matches!(
+                            (last["length"].as_u64(), run["length"].as_u64()),
+                            (Some(cut), Some(whole)) if cut < whole
+                        );
+                    the_same_run || strictly_shorter
                 })
         }
     };
@@ -1006,5 +1011,47 @@ mod tests {
                 .shows_in(&held, &none_held)
                 .is_err()
         );
+    }
+
+    fn a_pass_read_in(runs: &[(u64, u64, &str)]) -> Value {
+        let mut pass = matched(1, &["Bzip2"], "Text", 7);
+        pass["reads"] = runs
+            .iter()
+            .map(|(offset, length, sha256)| json!({ "offset": offset, "length": length, "sha256": sha256 }))
+            .collect();
+        pass
+    }
+
+    fn stopped_in(whole: &Value, cut_short: &Value) -> Result<(), String> {
+        let archive = matched(0, &[], "Bzip2", 7);
+        let held = complete(vec![archive.clone(), whole.clone()]);
+        let none_held = read_allowance_spent(vec![archive, cut_short.clone()]);
+        KnownDifference::ReadAllowanceSpentProducingAgain.shows_in(&held, &none_held)
+    }
+
+    #[test]
+    fn a_stopped_pass_whose_whole_run_reads_other_bytes_is_not_the_known_read_allowance_difference()
+    {
+        let whole = a_pass_read_in(&[(0, 7, "the bytes held")]);
+        let cut_short = a_pass_read_in(&[(0, 7, "other bytes")]);
+
+        assert!(stopped_in(&whole, &cut_short).is_err());
+    }
+
+    #[test]
+    fn a_stopped_pass_whose_last_run_is_cut_short_is_the_known_read_allowance_difference() {
+        let whole = a_pass_read_in(&[(0, 3, "first"), (3, 4, "second")]);
+        let cut_short = a_pass_read_in(&[(0, 3, "first"), (3, 2, "second, cut short")]);
+
+        assert_eq!(stopped_in(&whole, &cut_short), Ok(()));
+    }
+
+    #[test]
+    fn a_stopped_pass_whose_last_run_has_no_length_is_not_the_known_read_allowance_difference() {
+        let whole = a_pass_read_in(&[(0, 7, "the bytes held")]);
+        let mut cut_short = a_pass_read_in(&[(0, 7, "the bytes held")]);
+        cut_short["reads"][0]["length"] = Value::Null;
+
+        assert!(stopped_in(&whole, &cut_short).is_err());
     }
 }
