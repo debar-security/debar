@@ -112,8 +112,10 @@ fn the_fuzz_crate_outside_the_workspace_copying_its_lints_is_accepted() {
 
 #[test]
 fn the_fuzz_crate_allowing_the_gate_lints_is_reported() {
-    let fuzz = FUZZ_COPYING_THE_WORKSPACE_LINTS
-        .replace(r#"disallowed_methods = "forbid""#, r#"disallowed_methods = "allow""#);
+    let fuzz = FUZZ_COPYING_THE_WORKSPACE_LINTS.replace(
+        r#"disallowed_methods = "forbid""#,
+        r#"disallowed_methods = "allow""#,
+    );
     let members = [manifest("debar-fuzz", &fuzz)];
 
     let findings = lint_table_findings(WORKSPACE_FORBIDDING_UNSAFE, &members).unwrap();
