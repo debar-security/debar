@@ -8,6 +8,7 @@ mod run_length;
 use std::cell::Cell;
 use std::rc::Rc;
 
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::pdf::objects::Filter;
@@ -92,6 +93,7 @@ struct FilterStage<'a> {
     upstream_finished: bool,
     produced: u64,
     report: Rc<Cell<StageReport>>,
+    work: WorkMeter,
 }
 
 impl FilterStage<'_> {
@@ -138,8 +140,12 @@ impl Pull for FilterStage<'_> {
                 )
                 .min(self.pending.len());
             self.pending.drain(..consumed);
-            into.extend_from_slice(&self.decoded_in_this_step);
             let appended = self.decoded_in_this_step.len();
+            self.work.charge_bytes_within_the_budget(
+                ByteWork::Decoded,
+                u64::try_from(appended).unwrap_or(u64::MAX),
+            )?;
+            into.extend_from_slice(&self.decoded_in_this_step);
             if appended > 0 {
                 self.produced = self
                     .produced
@@ -166,6 +172,7 @@ pub fn pipeline<'a>(
     source: Box<dyn Pull + 'a>,
     filters: &[Filter],
     limit: Option<u64>,
+    work: &WorkMeter,
 ) -> Pipeline<'a> {
     let mut output = source;
     let mut reports = Vec::with_capacity(filters.len());
@@ -180,6 +187,7 @@ pub fn pipeline<'a>(
             upstream_finished: false,
             produced: 0,
             report,
+            work: work.clone(),
         });
     }
     Pipeline { output, reports }
@@ -230,8 +238,19 @@ mod tests {
         encoder.write_all(&decoded).unwrap();
         let compressed = encoder.finish().unwrap();
         let length = u64::try_from(compressed.len()).unwrap();
-        let source = WindowSource::new(Object::held(compressed), 0, length, Reading::First);
-        let mut stage = pipeline(Box::new(source), &[Filter::Flate], None).output;
+        let source = WindowSource::new(
+            Object::held(compressed, debar_matching::WorkMeter::unlimited()),
+            0,
+            length,
+            Reading::First,
+        );
+        let mut stage = pipeline(
+            Box::new(source),
+            &[Filter::Flate],
+            None,
+            &debar_matching::WorkMeter::unlimited(),
+        )
+        .output;
         let already_held = 100 * 1024;
         let mut into = vec![0u8; already_held];
 

@@ -1,10 +1,39 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use debar_platform::input::InputError;
+
+const PARTS_OF_A_UNIT: u64 = 1024;
+const BYTES_READ_FOR_A_UNIT: u64 = 1024;
+const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
+const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
+const PARTS_FOR_A_BYTE_READ: u64 = PARTS_OF_A_UNIT / BYTES_READ_FOR_A_UNIT;
+const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT;
+const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteWork {
+    Read,
+    Decoded,
+    Digested,
+}
+
+impl ByteWork {
+    const fn parts_for_a_byte(self) -> u64 {
+        match self {
+            Self::Read => PARTS_FOR_A_BYTE_READ,
+            Self::Decoded => PARTS_FOR_A_BYTE_DECODED,
+            Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkMeter {
-    spent: Rc<Cell<u64>>,
+    spent_parts: Rc<Cell<u64>>,
     allowed: Option<u64>,
+    allowed_parts: Option<u64>,
+    room_past_the_allowance: Rc<Cell<u64>>,
     charging: Rc<Cell<bool>>,
 }
 
@@ -21,16 +50,66 @@ impl WorkMeter {
 
     fn of(allowed: Option<u64>) -> Self {
         Self {
-            spent: Rc::new(Cell::new(0)),
+            spent_parts: Rc::new(Cell::new(0)),
             allowed,
+            allowed_parts: allowed.map(|units| units.saturating_mul(PARTS_OF_A_UNIT)),
+            room_past_the_allowance: Rc::new(Cell::new(0)),
             charging: Rc::new(Cell::new(true)),
         }
     }
 
     pub fn charge(&self, units: u64) {
-        if self.charging.get() {
-            self.spent.set(self.spent.get().saturating_add(units));
+        self.charge_parts(units.saturating_mul(PARTS_OF_A_UNIT));
+    }
+
+    pub fn charge_bytes(&self, work: ByteWork, bytes: u64) {
+        self.charge_parts(bytes.saturating_mul(work.parts_for_a_byte()));
+    }
+
+    #[inline]
+    pub fn charge_bytes_within_the_budget(
+        &self,
+        work: ByteWork,
+        bytes: u64,
+    ) -> Result<(), InputError> {
+        if !self.charging.get() {
+            return Ok(());
         }
+        let spent = self
+            .spent_parts
+            .get()
+            .saturating_add(bytes.saturating_mul(work.parts_for_a_byte()));
+        self.spent_parts.set(spent);
+        if self.spent_past_the_allowance(spent) {
+            return Err(InputError::WorkSpent);
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn spent_past_the_allowance(&self, spent: u64) -> bool {
+        self.allowed_parts.is_some_and(|allowed| {
+            spent > allowed.saturating_add(self.room_past_the_allowance.get())
+        })
+    }
+
+    fn charge_parts(&self, parts: u64) {
+        if self.charging.get() {
+            self.spent_parts
+                .set(self.spent_parts.get().saturating_add(parts));
+        }
+    }
+
+    pub fn with_room_for<T>(&self, room: &[(ByteWork, u64)], work: impl FnOnce() -> T) -> T {
+        let parts = room.iter().fold(0u64, |parts, (kind, bytes)| {
+            parts.saturating_add(bytes.saturating_mul(kind.parts_for_a_byte()))
+        });
+        let room_before = self.room_past_the_allowance.get();
+        self.room_past_the_allowance
+            .set(room_before.saturating_add(parts));
+        let done = work();
+        self.room_past_the_allowance.set(room_before);
+        done
     }
 
     pub fn uncharged_while<T>(&self, work: impl FnOnce() -> T) -> T {
@@ -42,27 +121,25 @@ impl WorkMeter {
 
     #[must_use]
     pub fn spent(&self) -> u64 {
-        self.spent.get()
+        self.spent_parts.get() / PARTS_OF_A_UNIT
     }
 
     #[must_use]
     pub fn left(&self) -> Option<u64> {
         self.allowed
-            .map(|allowed| allowed.saturating_sub(self.spent.get()))
+            .map(|allowed| allowed.saturating_sub(self.spent()))
     }
 
     #[must_use]
     pub fn ran_out(&self) -> bool {
-        self.charging.get()
-            && self
-                .allowed
-                .is_some_and(|allowed| self.spent.get() > allowed)
+        self.charging.get() && self.spent_past_the_allowance(self.spent_parts.get())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::WorkMeter;
+    use super::{ByteWork, WorkMeter};
+    use debar_platform::input::InputError;
 
     #[test]
     fn work_done_while_uncharged_is_not_charged_and_never_runs_out() {
@@ -78,5 +155,50 @@ mod tests {
         assert!(!ran_out_while_uncharged);
         assert_eq!(work.spent(), 11);
         assert!(work.ran_out());
+    }
+
+    #[test]
+    fn bytes_are_charged_in_fractions_of_a_unit_that_add_up() {
+        let work = WorkMeter::allowing(3);
+        for _ in 0..1024 {
+            work.charge_bytes(ByteWork::Read, 1);
+        }
+        work.charge_bytes(ByteWork::Decoded, 256);
+        work.charge_bytes(ByteWork::Digested, 255);
+
+        assert_eq!(work.spent(), 2);
+        assert!(!work.ran_out());
+    }
+
+    #[test]
+    fn work_given_room_past_the_allowance_runs_out_only_past_that_room() {
+        let work = WorkMeter::allowing(1);
+        let shared = work.clone();
+
+        let (within_the_room, past_the_room) =
+            work.with_room_for(&[(ByteWork::Digested, 512)], || {
+                shared.charge_bytes(ByteWork::Digested, 768);
+                let within = shared.ran_out();
+                shared.charge_bytes(ByteWork::Digested, 1);
+                (within, shared.ran_out())
+            });
+
+        assert!(!within_the_room);
+        assert!(past_the_room);
+        assert!(work.ran_out());
+    }
+
+    #[test]
+    fn work_past_the_budget_stops_with_the_work_spent() {
+        let work = WorkMeter::allowing(1);
+
+        assert!(
+            work.charge_bytes_within_the_budget(ByteWork::Decoded, 256)
+                .is_ok()
+        );
+        assert!(matches!(
+            work.charge_bytes_within_the_budget(ByteWork::Decoded, 1),
+            Err(InputError::WorkSpent)
+        ));
     }
 }

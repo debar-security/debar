@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn regenerated_views_read_as_the_held_views_do() {
-        let page = Object::held(page());
+        let page = Object::held(page(), debar_matching::WorkMeter::unlimited());
         let held_views = normalise(&page, u64::MAX, None).unwrap();
         let measured_views = normalise(&page, 10, None).unwrap();
         for (view, held_view, measured) in [
@@ -433,7 +433,10 @@ mod tests {
 
     #[test]
     fn the_page_without_tags_is_held_only_when_both_views_fit_the_room() {
-        let page = Object::held(b"<html><b>some words</b> and more words".to_vec());
+        let page = Object::held(
+            b"<html><b>some words</b> and more words".to_vec(),
+            debar_matching::WorkMeter::unlimited(),
+        );
         let views = normalise(&page, 40, None).unwrap();
         assert!(matches!(views.without_comments, NormalisedView::Held(_)));
         assert!(matches!(views.without_tags, NormalisedView::Measured(_)));

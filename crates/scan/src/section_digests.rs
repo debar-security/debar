@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use debar_formats::Object;
-use debar_matching::{DigestNeed, DigestsInProgress, ExecutableSection, ObjectDigests};
+use debar_matching::{DigestNeed, DigestsInProgress, ExecutableSection, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
 
-use crate::object_bytes::{ChunkUse, ObjectBytes, Reading, read_in_chunks};
+use crate::object_bytes::{ChunkUse, ObjectBytes, ReadThrough, Reading, read_in_chunks};
 use crate::report::ScanFailure;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,43 +39,19 @@ impl WindowsToHash {
         *wanted = wanted.joined_with(need);
     }
 
-    pub(crate) fn digests(
-        &self,
-        object: &Object<'_>,
-        hashed_left: &mut Option<u64>,
-    ) -> Result<(DigestsByWindow, Hashed), ScanFailure> {
-        let (selected, how_far) = self.within(hashed_left);
-        let found = digests_in_one_pass(object, &selected)?;
-        Ok((DigestsByWindow(found), how_far))
-    }
-
-    fn within(&self, hashed_left: &mut Option<u64>) -> (Vec<SelectedStart>, Hashed) {
-        let mut selected = Vec::new();
-        for (&start, lengths) in &self.lengths_by_start {
-            let fitting: Vec<NonZeroU32> = lengths
-                .keys()
-                .copied()
-                .take_while(|length| hashed_left.is_none_or(|left| u64::from(length.get()) <= left))
-                .collect();
-            let Some(&longest) = fitting.last() else {
-                return (selected, Hashed::UpToTheLimit);
-            };
-            let need = lengths
-                .range(..=longest)
-                .map(|(_, need)| need)
-                .fold(DigestNeed::default(), |all, need| all.joined_with(*need));
-            *hashed_left = hashed_left.map(|left| left.saturating_sub(u64::from(longest.get())));
-            let cut_short = fitting.len() < lengths.len();
-            selected.push(SelectedStart {
+    pub(crate) fn digests(&self, object: &Object<'_>) -> Result<HashedWindows, ScanFailure> {
+        let selected: Vec<SelectedStart> = self
+            .lengths_by_start
+            .iter()
+            .map(|(&start, lengths)| SelectedStart {
                 start,
-                ascending_lengths: fitting,
-                need,
-            });
-            if cut_short {
-                return (selected, Hashed::UpToTheLimit);
-            }
-        }
-        (selected, Hashed::Every)
+                ascending_lengths: lengths.keys().copied().collect(),
+                need: lengths
+                    .values()
+                    .fold(DigestNeed::default(), |all, need| all.joined_with(*need)),
+            })
+            .collect();
+        digests_in_one_pass(object, &selected)
     }
 }
 
@@ -104,12 +80,12 @@ struct OpenStart<'s> {
 }
 
 impl<'s> OpenStart<'s> {
-    fn new(selected: &'s SelectedStart) -> Self {
+    fn new(selected: &'s SelectedStart, work: WorkMeter) -> Self {
         let mut lengths_left = selected.ascending_lengths.iter();
         let next_length = lengths_left.next().copied();
         Self {
             selected,
-            digesting: DigestsInProgress::new(selected.need),
+            digesting: DigestsInProgress::new(selected.need, work),
             digested_to: u64::from(selected.start),
             lengths_left,
             next_length,
@@ -154,10 +130,13 @@ impl<'s> OpenStart<'s> {
 fn digests_in_one_pass(
     object: &Object<'_>,
     ascending_starts: &[SelectedStart],
-) -> Result<BTreeMap<SectionWindow, ObjectDigests>, ScanFailure> {
+) -> Result<HashedWindows, ScanFailure> {
     let mut found = BTreeMap::new();
     let Some(first) = ascending_starts.first() else {
-        return Ok(found);
+        return Ok(HashedWindows {
+            digests: DigestsByWindow(found),
+            hashed: Hashed::Every,
+        });
     };
     let from = u64::from(first.start);
     let to = ascending_starts
@@ -177,11 +156,12 @@ fn digests_in_one_pass(
     let mut open: Vec<OpenStart<'_>> = Vec::new();
     let mut chunk_at = from;
     let mut failed = None;
-    read_in_chunks(&bytes, Reading::Again, |chunk| {
+    let work = object.work();
+    let read = read_in_chunks(&bytes, Reading::Again, |chunk| {
         let chunk_end = chunk_at.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
         while let Some(selected) = waiting.next_if(|selected| u64::from(selected.start) < chunk_end)
         {
-            open.push(OpenStart::new(selected));
+            open.push(OpenStart::new(selected, work.clone()));
         }
         for start in &mut open {
             if let Err(error) = start.feed(chunk, chunk_at, &mut found) {
@@ -191,10 +171,23 @@ fn digests_in_one_pass(
         }
         open.retain(|start| start.next_length.is_some());
         chunk_at = chunk_end;
+        if work.ran_out() {
+            return ChunkUse::Stop;
+        }
         ChunkUse::Continue
-    })?;
+    });
     if let Some(error) = failed {
         return Err(ScanFailure::Input(error));
+    }
+    match read {
+        Err(InputError::WorkSpent) | Ok(ReadThrough::StoppedAt(_)) => {
+            return Ok(HashedWindows {
+                digests: DigestsByWindow(found),
+                hashed: Hashed::UntilTheWorkRanOut,
+            });
+        }
+        Err(error) => return Err(ScanFailure::Input(error)),
+        Ok(ReadThrough::ToTheEnd) => {}
     }
     let windows: usize = ascending_starts
         .iter()
@@ -207,13 +200,21 @@ fn digests_in_one_pass(
             length: object.length(),
         }));
     }
-    Ok(found)
+    Ok(HashedWindows {
+        digests: DigestsByWindow(found),
+        hashed: Hashed::Every,
+    })
+}
+
+pub(crate) struct HashedWindows {
+    pub(crate) digests: DigestsByWindow,
+    pub(crate) hashed: Hashed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hashed {
     Every,
-    UpToTheLimit,
+    UntilTheWorkRanOut,
 }
 
 pub(crate) struct DigestsByWindow(BTreeMap<SectionWindow, ObjectDigests>);

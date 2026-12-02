@@ -8,7 +8,7 @@ use debar_image::{
     TypingRules,
 };
 use debar_matching::{
-    ExecutableSection, GroupSelection, LogicalEvent, MatchedGroups, ObjectContext,
+    ByteWork, ExecutableSection, GroupSelection, LogicalEvent, MatchedGroups, ObjectContext,
     PatternDetection, PatternRequest, PatternSettings, Trust, TypeFound,
     container_entry_detections, executable_section_detections, executable_section_digest_need,
     whole_object_detections, whole_object_digest_need, whole_object_trust,
@@ -32,6 +32,7 @@ use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
+const MOST_DIGESTS_OF_A_WINDOW: u64 = 3;
 
 pub struct FinishedObject<'o> {
     pub layer: LayerId,
@@ -80,12 +81,14 @@ pub fn scan_with_modules(
     modules: FormatModules<'_>,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
+    let ledger = Ledger::new(settings.limits);
+    let layers = Layers::with_top_level(object, ledger.shared_work());
     let mut scan = Scan {
         image,
         settings,
         modules,
-        ledger: Ledger::new(settings.limits),
-        layers: Layers::with_top_level(object),
+        ledger,
+        layers,
         reported: Vec::new(),
         limits: Vec::new(),
         limit_alerted: false,
@@ -155,6 +158,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
 impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     fn scan_top_level(&mut self) -> Result<Flow, ScanFailure> {
         let flow = self.top_level_steps();
+        let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
         flow
     }
@@ -465,14 +469,14 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 if length > room {
                     return Err(ScanFailure::ProducedBeyondRoom { length, room });
                 }
-                Ok((Object::held(produced), length))
+                Ok((Object::held(produced, self.ledger.shared_work()), length))
             }
             PartBytes::HeldElsewhere {
                 bytes,
                 offset,
                 length,
             } => {
-                let held = Object::shared(bytes);
+                let held = Object::shared(bytes, self.ledger.shared_work());
                 let window =
                     held.window(offset, length)
                         .ok_or(ScanFailure::PartOutsideItsObject {
@@ -482,7 +486,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                         })?;
                 Ok((window, 0))
             }
-            PartBytes::Regenerable(producer) => Ok((Object::regenerable(producer), 0)),
+            PartBytes::Regenerable(producer) => {
+                Ok((Object::regenerable(producer, self.ledger.shared_work()), 0))
+            }
         }
     }
 
@@ -494,7 +500,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         };
         let mut held = vec![0u8; fitting];
         window.read_at(0, &mut held)?;
-        Ok((Object::held(held), length))
+        Ok((Object::held(held, self.ledger.shared_work()), length))
     }
 
     fn current_kind(&self) -> ObjectKind {
@@ -545,28 +551,34 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 to_hash.add(window, need);
             }
         }
+        if self.ledger.scan_time_spent() {
+            return self.limit_reached(Limit::ScanTime);
+        }
         let layer = self.current();
         let hashed_before = layer.section_bytes_hashed;
-        let mut hashed_left =
-            self.settings
-                .limits
-                .section_hash_bytes_per_object_byte
-                .map(|per_byte| {
-                    per_byte
-                        .saturating_mul(layer.bytes.length())
-                        .saturating_sub(hashed_before)
-                });
-        let left_before = hashed_left;
-        let (digests, how_far) = to_hash.digests(&layer.bytes, &mut hashed_left)?;
-        if let (Some(before), Some(after)) = (left_before, hashed_left) {
-            self.current_mut().section_bytes_hashed =
-                hashed_before.saturating_add(before.saturating_sub(after));
-        }
-        if how_far == Hashed::UpToTheLimit {
-            self.limit_reached_silently(Limit::SectionHashBytesPerObjectByte);
-        }
+        let room_bytes = self
+            .settings
+            .limits
+            .section_hash_bytes_per_object_byte
+            .saturating_mul(layer.bytes.length())
+            .saturating_sub(hashed_before);
+        let room = [
+            (ByteWork::Read, room_bytes),
+            (ByteWork::Decoded, room_bytes),
+            (
+                ByteWork::Digested,
+                room_bytes.saturating_mul(MOST_DIGESTS_OF_A_WINDOW),
+            ),
+        ];
+        let work = self.ledger.shared_work();
+        let hashed_windows = work.with_room_for(&room, || to_hash.digests(&layer.bytes))?;
+        let hashed_now = windows
+            .iter()
+            .filter(|(_, window)| hashed_windows.digests.of(*window).is_some())
+            .fold(0u64, |bytes, (length, _)| bytes.saturating_add(*length));
+        self.current_mut().section_bytes_hashed = hashed_before.saturating_add(hashed_now);
         for &(length, window) in &windows {
-            let Some(found) = digests.of(window) else {
+            let Some(found) = hashed_windows.digests.of(window) else {
                 continue;
             };
             for detection in executable_section_detections(self.image, length, found, hashes)? {
@@ -574,6 +586,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                     return Ok(Flow::Abort);
                 }
             }
+        }
+        if hashed_windows.hashed == Hashed::UntilTheWorkRanOut || self.ledger.scan_time_spent() {
+            return self.limit_reached(Limit::ScanTime);
         }
         Ok(Flow::Continue)
     }
@@ -981,7 +996,6 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::LargestVbaModule
             | Limit::MostDecodedScriptBytes
             | Limit::MostProducedBytesHeld
-            | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
@@ -1086,7 +1100,12 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn report(self, completion: Completion) -> ScanReport {
         let top_level = self.layers.top_level();
-        let verdict = top_level.verdict();
+        let verdict = match (top_level.verdict(), &completion) {
+            (Verdict::NothingFound, Completion::LimitReached | Completion::Incomplete(_)) => {
+                Verdict::NotWhollyScanned
+            }
+            (verdict, _) => verdict,
+        };
         let mut reported = self.reported;
         let deferred = top_level
             .evidence
@@ -1179,7 +1198,6 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
-        | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes

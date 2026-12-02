@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
 
 use crate::context::ModuleContext;
@@ -300,7 +301,7 @@ impl<'o> Extraction<'_, 'o> {
                 if length == 0 {
                     return Extracted::Nothing;
                 }
-                held_elsewhere(text, object.start, length, object)
+                held_elsewhere(text, object.start, length, object, context.work())
             }
         }
     }
@@ -380,9 +381,10 @@ fn held_elsewhere<'o>(
     offset: u64,
     length: u64,
     object: &PdfObject,
+    work: WorkMeter,
 ) -> Extracted<'o> {
     let page_text = if object.marks.has(Mark::Contents) {
-        let reread = Object::shared(Rc::clone(&text));
+        let reread = Object::shared(Rc::clone(&text), work);
         PageText::Regenerated(Box::new(move || {
             Box::new(PageTextOf::new(Box::new(WindowSource::new(
                 reread.clone(),

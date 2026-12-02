@@ -553,9 +553,12 @@ fn report_differs_only_by(
     let (held_names, none_held_names) = (names(held, "reported"), names(none_held, "reported"));
     let some_name_lost = none_held_names.len() < held_names.len();
     let every_name_lost = none_held_names.is_empty() && !held_names.is_empty();
+    let none_held_found_nothing =
+        none_held["verdict"] == "NothingFound" || none_held["verdict"] == "NotWhollyScanned";
     let the_verdict_left = held["verdict"] == none_held["verdict"]
+        || (held["verdict"] == "NothingFound" && none_held_found_nothing)
         || (every_name_lost
-            && none_held["verdict"] == "NothingFound"
+            && none_held_found_nothing
             && (held["verdict"] == "StrongIndicator" || held["verdict"] == "PotentiallyUnwanted"))
         || (some_name_lost
             && !none_held_names.is_empty()

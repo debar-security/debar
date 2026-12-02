@@ -444,6 +444,17 @@ fn at_most_one_limit_alert_is_reported_and_only_when_asked_for() {
         "{REQUIREMENT}"
     );
     assert_eq!(quiet, ["Test.Top.UNOFFICIAL"], "{REQUIREMENT}");
+    let quiet_objects = objects_with(
+        &directory,
+        &compiled.image,
+        &["--every-match", "--max-files", "1"],
+        &contents,
+    );
+    assert_eq!(
+        quiet_objects[0]["limits"],
+        serde_json::json!(["files"]),
+        "{REQUIREMENT}: a limit reached without an alert is still named"
+    );
 
     let (ole2_directory, ole2) = ole2_databases("limit-alert-not-raised");
     let cut = |contents: &[u8], options: &[&str]| {
@@ -624,6 +635,11 @@ fn a_scan_that_would_exceed_its_time_limit_stops_keeps_what_it_found_and_alerts_
         "{REQUIREMENT}"
     );
     assert_eq!(quiet["verdict"], "strong_indicator", "{REQUIREMENT}");
+    assert_eq!(
+        quiet["limits"],
+        serde_json::json!(["scan-time"]),
+        "{REQUIREMENT}"
+    );
     assert_eq!(
         detections(&alerted),
         [
@@ -961,5 +977,164 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
         ),
         serde_json::json!(["held-bytes"]),
         "{REQUIREMENT}: a PDF object stream decoding past the held bytes"
+    );
+}
+
+const GZIP_FILE_TYPES: &str = "0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n";
+const DECODED_BEYOND_THE_HELD_ROOM: usize = 64 * 1024 * 1024;
+const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
+const BYTES_DIGESTED_FOR_A_WORK_UNIT: u64 = 256;
+const BYTES_READ_FOR_A_WORK_UNIT: u64 = 1024;
+const ONE_MILLISECOND_OF_WORK: &str = "1";
+
+fn gzip_databases(test: &str, hashes: Option<String>) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), GZIP_FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), MARKS_DATABASE.as_bytes()).unwrap();
+    if let Some(hashes) = hashes {
+        write_file(&databases.join("local.hsb"), hashes.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "gzip").unwrap();
+    (directory, compiled)
+}
+
+fn gzip_of(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn zeros_ending_in_the_last_mark() -> Vec<u8> {
+    let mut contents = vec![0u8; DECODED_BEYOND_THE_HELD_ROOM];
+    contents[DECODED_BEYOND_THE_HELD_ROOM.saturating_sub(LAST_MARK.len())..]
+        .copy_from_slice(LAST_MARK);
+    contents
+}
+
+fn bytes_as_u64(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap()
+}
+
+#[test]
+fn every_stage_that_works_on_scanned_content_counts_against_the_scan_time_limit() {
+    const REQUIREMENT: &str =
+        "Every Stage That Works On Scanned Content Counts Against The Scan Time Limit";
+    let decoded = zeros_ending_in_the_last_mark();
+    let decoded_bytes = bytes_as_u64(decoded.len());
+    let (directory, compiled) = gzip_databases("every-stage-counts", None);
+    let raw = directory.join("raw");
+    write_file(&raw, &decoded).unwrap();
+    let compressed = directory.join("compressed");
+    write_file(&compressed, &gzip_of(&decoded)).unwrap();
+
+    let raw_work = work_units_to_scan(&compiled.image, &raw);
+    let compressed_work = work_units_to_scan(&compiled.image, &compressed);
+    let one_decode = decoded_bytes / BYTES_DECODED_FOR_A_WORK_UNIT;
+    assert!(
+        compressed_work >= raw_work + 2 * one_decode,
+        "{REQUIREMENT}: decoded beyond the held room, the member is decoded to measure it and again to match it: {raw_work} raw, {compressed_work} compressed"
+    );
+
+    let digest_line = |size: usize| format!("{}:{size}:Test.Listed\n", "0".repeat(64));
+    let (hashed_directory, hashing) = gzip_databases(
+        "every-stage-counts-digests",
+        Some(digest_line(decoded.len())),
+    );
+    let (_, not_hashing) = gzip_databases(
+        "every-stage-counts-no-digests",
+        Some(digest_line(decoded.len() + 1)),
+    );
+    let hashed_raw = hashed_directory.join("raw");
+    write_file(&hashed_raw, &decoded).unwrap();
+    let digest_work = work_units_to_scan(&hashing.image, &hashed_raw)
+        - work_units_to_scan(&not_hashing.image, &hashed_raw);
+    let one_digest = decoded_bytes / BYTES_DIGESTED_FOR_A_WORK_UNIT;
+    assert!(
+        digest_work >= one_digest
+            && digest_work <= one_digest + decoded_bytes / BYTES_READ_FOR_A_WORK_UNIT + 1,
+        "{REQUIREMENT}: one SHA-256 of {decoded_bytes} bytes counted {digest_work}"
+    );
+
+    let scanned = |milliseconds: &str| {
+        let objects = comparison_report_objects(
+            &compiled.image,
+            &["--every-match", "--max-scan-time", milliseconds],
+            &compressed,
+            &directory,
+        )
+        .unwrap();
+        let mut found: Vec<String> = objects.iter().flat_map(detections).collect();
+        found.dedup();
+        (found, objects[0]["limits"].clone())
+    };
+    assert_eq!(
+        scanned(ONE_MILLISECOND_OF_WORK),
+        (Vec::<String>::new(), serde_json::json!(["scan-time"])),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        scanned("0"),
+        (
+            vec!["Test.Last.UNOFFICIAL".to_owned()],
+            serde_json::json!([])
+        ),
+        "{REQUIREMENT}"
+    );
+}
+
+fn native_report(image: &Path, input: &Path, scan_time: &str) -> (Value, Value) {
+    let output = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("matched-content")
+        .arg("--image")
+        .arg(image)
+        .arg(format!("--limits.scan-time={scan_time}"))
+        .arg(input))
+    .unwrap();
+    let lines: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut from_the_end = lines.into_iter().rev();
+    let ending = from_the_end.next().unwrap();
+    let report = from_the_end.next().unwrap();
+    (report, ending)
+}
+
+#[test]
+fn a_scan_that_leaves_content_unscanned_is_never_reported_as_nothing_found() {
+    const REQUIREMENT: &str =
+        "A Scan That Leaves Content Unscanned Is Never Reported As Nothing Found";
+    let (directory, compiled) = gzip_databases("never-nothing-found", None);
+    let input = directory.join("zeros");
+    write_file(&input, &gzip_of(&vec![0u8; DECODED_BEYOND_THE_HELD_ROOM])).unwrap();
+
+    let (stopped, stopped_ending) = native_report(&compiled.image, &input, "1ms");
+    assert_eq!(stopped["verdict"], "NotWhollyScanned", "{REQUIREMENT}");
+    assert_eq!(
+        stopped["limits"],
+        serde_json::json!(["ScanTime"]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(stopped_ending["ending"], "limit-reached", "{REQUIREMENT}");
+
+    let (whole, whole_ending) = native_report(&compiled.image, &input, "unbounded");
+    assert_eq!(whole["verdict"], "NothingFound", "{REQUIREMENT}");
+    assert_eq!(whole_ending["ending"], "complete", "{REQUIREMENT}");
+
+    let reference = comparison_report_with(
+        &compiled.image,
+        &["--max-scan-time", ONE_MILLISECOND_OF_WORK],
+        &input,
+        &directory,
+    )
+    .unwrap();
+    assert_eq!(reference["verdict"], "nothing_found", "{REQUIREMENT}");
+    assert_eq!(
+        reference["limits"],
+        serde_json::json!(["scan-time"]),
+        "{REQUIREMENT}"
     );
 }

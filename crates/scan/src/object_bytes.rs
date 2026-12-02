@@ -1,4 +1,4 @@
-use debar_matching::{DigestNeed, DigestsInProgress, ObjectDigests};
+use debar_matching::{DigestNeed, DigestsInProgress, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
 pub use debar_platform::input::ObjectBytes;
 
@@ -55,8 +55,9 @@ pub(crate) fn read_in_chunks(
 pub(crate) fn digests_of(
     bytes: &dyn ObjectBytes,
     need: DigestNeed,
+    work: WorkMeter,
 ) -> Result<ObjectDigests, InputError> {
-    let mut digesting = DigestsInProgress::new(need);
+    let mut digesting = DigestsInProgress::new(need, work);
     read_in_chunks(bytes, Reading::Counted, |chunk| {
         digesting.update(chunk);
         ChunkUse::Continue

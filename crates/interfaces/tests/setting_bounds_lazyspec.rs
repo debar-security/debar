@@ -705,69 +705,86 @@ fn section_name(index: u32) -> String {
     format!("Test.Section{index}")
 }
 
+const WIDE: Layout = Layout {
+    length: 0x40_0000,
+    sections: 64,
+    spacing: 0x200,
+};
+const WORK_UNITS_A_MILLISECOND: u64 = 31_590;
+
+fn scan_time_reached_after_matching(program: &[u8]) -> String {
+    let unlisted = WIDE.image(program, 0);
+    let unlisted = Image::open(&unlisted).unwrap();
+    let report = scan(
+        &unlisted,
+        &Held(program),
+        &settings(&[("limits.scan-time", "unbounded".to_owned())]),
+        &mut Unobserved,
+    );
+    format!("{}ms", report.work_spent / WORK_UNITS_A_MILLISECOND + 1)
+}
+
 #[test]
-fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_windows_programs_sections()
+fn limits_section_hash_bytes_per_object_byte_bounds_how_far_section_hashing_runs_past_the_scan_time_limit()
  {
-    const REQUIREMENT: &str = "limits.section-hash-bytes-per-object-byte Bounds The Bytes Hashed For One Windows Program's Sections";
-    let program = OVERLAPPING.program();
-    let image = OVERLAPPING.image(&program, OVERLAPPING.sections);
-    let image = Image::open(&image).unwrap();
-    let every_section = usize::try_from(OVERLAPPING.sections).unwrap();
+    const REQUIREMENT: &str = "limits.section-hash-bytes-per-object-byte Bounds How Far Section Hashing Runs Past The Scan Time Limit";
+    let program = WIDE.program();
+    let listed = WIDE.image(&program, WIDE.sections);
+    let image = Image::open(&listed).unwrap();
+    let every_section = usize::try_from(WIDE.sections).unwrap();
+    let scan_time = scan_time_reached_after_matching(&program);
     let scanned = |per_object_byte: &str| {
-        scan(
+        let report = scan(
             &image,
             &Held(&program),
-            &settings(&[(
-                "limits.section-hash-bytes-per-object-byte",
-                per_object_byte.to_owned(),
-            )]),
+            &settings(&[
+                ("limits.scan-time", scan_time.clone()),
+                (
+                    "limits.section-hash-bytes-per-object-byte",
+                    per_object_byte.to_owned(),
+                ),
+            ]),
             &mut Unobserved,
-        )
-    };
-
-    for (per_object_byte, most_hashed) in [("1", 1usize), ("4", 4)] {
-        let report = scanned(per_object_byte);
-        assert!(
-            matches!(report.completion, Completion::LimitReached)
-                && report
-                    .limits
-                    .iter()
-                    .any(|reached| reached.limit == Limit::SectionHashBytesPerObjectByte),
-            "{REQUIREMENT}: {:?} {:?}",
-            report.completion,
-            report.limits
         );
+        let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
         let found: Vec<String> = report
             .reported
             .into_iter()
             .map(|found| found.name)
             .collect();
-        let hashed: usize = (1..=OVERLAPPING.sections)
-            .filter(|index| found.contains(&section_name(*index)))
-            .map(|index| usize::try_from(OVERLAPPING.section_length(index)).unwrap())
-            .sum();
-        assert!(
-            !found.is_empty()
-                && found.len() < every_section
-                && hashed <= most_hashed * usize::try_from(OVERLAPPING.length).unwrap(),
-            "{REQUIREMENT}: {found:?}"
-        );
-    }
+        (found, limits)
+    };
 
-    assert_eq!(
-        complete(scanned("unbounded")).len(),
-        every_section,
-        "{REQUIREMENT}"
+    let (without_room, limits) = scanned("0");
+    assert!(
+        without_room.len() < every_section && limits == [Limit::ScanTime],
+        "{REQUIREMENT}: {without_room:?} {limits:?}"
+    );
+    let room_for_every_section = WIDE.sections.to_string();
+    let (with_room, limits) = scanned(&room_for_every_section);
+    assert!(
+        with_room.len() == every_section && limits == [Limit::ScanTime],
+        "{REQUIREMENT}: {with_room:?} {limits:?}"
     );
 
+    let refused = EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: vec![(
+            "limits.section-hash-bytes-per-object-byte".to_owned(),
+            "unbounded".to_owned(),
+        )],
+    });
+    assert!(refused.is_err(), "{REQUIREMENT}");
+
+    let program = OVERLAPPING.program();
+    let image = OVERLAPPING.image(&program, OVERLAPPING.sections);
+    let image = Image::open(&image).unwrap();
+    let every_section = usize::try_from(OVERLAPPING.sections).unwrap();
     a_section_over_one_gibibyte_is_still_skipped_and_named(&image, REQUIREMENT);
 
     let path = file_holding("section-hash-bytes-per-object-byte", &program);
     let low_allowance = settings(&[
-        (
-            "limits.section-hash-bytes-per-object-byte",
-            "unbounded".to_owned(),
-        ),
         (
             "limits.scan-size",
             bytes(usize::try_from(OVERLAPPING.length).unwrap()),
@@ -781,13 +798,7 @@ fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_win
     let spread = SPREAD.program();
     let compressed = gzip_file(&spread);
     let gzip = file_holding("section-hashes-in-one-pass", &compressed);
-    let produced_again = settings(&[
-        ("memory.produced-bytes", "0B".to_owned()),
-        (
-            "limits.section-hash-bytes-per-object-byte",
-            "unbounded".to_owned(),
-        ),
-    ]);
+    let produced_again = settings(&[("memory.produced-bytes", "0B".to_owned())]);
     let read_from_the_file = |listed: u32| {
         let compiled = SPREAD.image(&spread, listed);
         let image = Image::open(&compiled).unwrap();
@@ -818,10 +829,6 @@ fn a_section_over_one_gibibyte_is_still_skipped_and_named(image: &Image<'_>, req
         image,
         &over_one_gibibyte,
         &settings(&[
-            (
-                "limits.section-hash-bytes-per-object-byte",
-                "unbounded".to_owned(),
-            ),
             ("limits.file-size", "unbounded".to_owned()),
             ("limits.scan-size", "unbounded".to_owned()),
         ]),
@@ -841,24 +848,23 @@ fn a_section_over_one_gibibyte_is_still_skipped_and_named(image: &Image<'_>, req
 }
 
 #[test]
-fn section_hashing_of_a_program_produced_again_from_a_gzip_member_spends_no_scan_time() {
+fn section_hashing_of_a_program_produced_again_from_a_gzip_member_counts_its_decode() {
     let program = OVERLAPPING.program();
-    let image = OVERLAPPING.image(&program, OVERLAPPING.sections);
-    let image = Image::open(&image).unwrap();
     let gzip = gzip_file(&program);
-    let settings = settings(&[
-        ("memory.produced-bytes", "0B".to_owned()),
-        ("limits.scan-time", "1ms".to_owned()),
-        (
-            "limits.section-hash-bytes-per-object-byte",
-            "unbounded".to_owned(),
-        ),
-    ]);
+    let settings = settings(&[("memory.produced-bytes", "0B".to_owned())]);
+    let work_with = |listed: u32| {
+        let image = OVERLAPPING.image(&program, listed);
+        let image = Image::open(&image).unwrap();
+        let report = scan(&image, &Held(&gzip), &settings, &mut Unobserved);
+        report.work_spent
+    };
 
-    let report = scan(&image, &Held(&gzip), &settings, &mut Unobserved);
+    let without_hashing = work_with(0);
+    let with_hashing = work_with(OVERLAPPING.sections);
 
-    assert_eq!(
-        complete(report).len(),
-        usize::try_from(OVERLAPPING.sections).unwrap()
+    let one_decode = u64::try_from(program.len()).unwrap() / 256;
+    assert!(
+        with_hashing >= without_hashing + one_decode,
+        "{without_hashing} without hashing, {with_hashing} with"
     );
 }

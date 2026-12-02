@@ -34,4 +34,4 @@ pub use pattern_scan::{
     PatternScanError, PatternSettings, ScanEnd, ScanProgress, TypeFound, WholeObjectEnd,
     scan_object,
 };
-pub use work_meter::WorkMeter;
+pub use work_meter::{ByteWork, WorkMeter};

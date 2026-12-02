@@ -226,6 +226,8 @@ impl<'o> Stream<'o> {
                 .input_used
                 .saturating_add(usize::try_from(consumed).unwrap_or(usize::MAX));
             written = written.saturating_add(usize::try_from(made).unwrap_or(usize::MAX));
+            self.compressed
+                .charge_decoded(usize::try_from(made).unwrap_or(usize::MAX))?;
             match outcome {
                 Ok(flate2::Status::Ok) => {}
                 Ok(flate2::Status::BufError) if consumed > 0 || made > 0 => {}

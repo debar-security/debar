@@ -277,7 +277,7 @@ mod tests {
     const PIECE_OF_THE_PINNED_DATABASES: u64 = 132_132;
 
     fn normalised(raw: &[u8], piece: u64, most_held: u64) -> Vec<u8> {
-        let object = Object::held(raw.to_vec());
+        let object = Object::held(raw.to_vec(), debar_matching::WorkMeter::unlimited());
         let piece = PieceLength::of_raw_bytes(piece).unwrap();
         match normalise(&object, piece, most_held).unwrap() {
             NormalisedText::Held(bytes) => bytes,
@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn regenerated_text_can_be_read_again_from_an_earlier_offset() {
         let raw = b"Some TEXT\twith\t\tTABS ".repeat(20_000);
-        let object = Object::held(raw.clone());
+        let object = Object::held(raw.clone(), debar_matching::WorkMeter::unlimited());
         let piece = PieceLength::of_raw_bytes(PIECE_OF_THE_PINNED_DATABASES).unwrap();
         let held = normalised(&raw, PIECE_OF_THE_PINNED_DATABASES, u64::MAX);
         let regenerated = Regenerated::new(object, piece, held.as_slice().length());

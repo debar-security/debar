@@ -278,7 +278,6 @@ const fn limit_name(limit: Limit) -> &'static str {
         Limit::LargestVbaModule => "vba-module-size",
         Limit::MostDecodedScriptBytes => "decoded-script-size",
         Limit::MostProducedBytesHeld => "held-bytes",
-        Limit::SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
         Limit::LargestHashedSection => "largest-hashed-section",
         Limit::EmailLineFolds => "email-line-folds",
         Limit::EmailHeaderBytes => "email-header-bytes",
@@ -290,7 +289,7 @@ const fn limit_name(limit: Limit) -> &'static str {
 
 pub(crate) fn verdict_name(verdict: Verdict) -> &'static str {
     match verdict {
-        Verdict::NothingFound => "nothing_found",
+        Verdict::NothingFound | Verdict::NotWhollyScanned => "nothing_found",
         Verdict::Trusted => "trusted",
         Verdict::StrongIndicator => "strong_indicator",
         Verdict::PotentiallyUnwanted => "potentially_unwanted",

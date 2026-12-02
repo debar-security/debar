@@ -1,6 +1,6 @@
 use debar_formats::Object;
 use debar_image::ObjectKind;
-use debar_matching::{DigestNeed, ObjectDigests};
+use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::evidence::Evidence;
@@ -58,7 +58,9 @@ impl<'o> Layer<'o> {
     pub(crate) fn digests(&mut self, need: DigestNeed) -> Result<ObjectDigests, InputError> {
         let missing = self.digests.missing_from(need);
         if !missing.is_empty() {
-            self.digests = self.digests.joined_with(digests_of(&self.bytes, missing)?);
+            self.digests =
+                self.digests
+                    .joined_with(digests_of(&self.bytes, missing, self.bytes.work())?);
         }
         Ok(self.digests)
     }
@@ -76,9 +78,14 @@ pub(crate) struct Layers<'o> {
 }
 
 impl<'o> Layers<'o> {
-    pub(crate) fn with_top_level(bytes: &'o dyn ObjectBytes) -> Self {
+    pub(crate) fn with_top_level(bytes: &'o dyn ObjectBytes, work: WorkMeter) -> Self {
         Self {
-            top_level: Layer::new(LayerId(0), None, Arrival::TopLevel, Object::borrowed(bytes)),
+            top_level: Layer::new(
+                LayerId(0),
+                None,
+                Arrival::TopLevel,
+                Object::borrowed(bytes, work),
+            ),
             nested: Vec::new(),
             pushed: 0,
         }

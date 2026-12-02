@@ -51,7 +51,7 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.\n\
-       debar matched-content --image IMAGE [--memory.produced-bytes=VALUE] INPUT\n\
+       debar matched-content --image IMAGE [--memory.produced-bytes=VALUE] [--limits.scan-time=VALUE] INPUT\n\
   Scans INPUT for every detection, gathering facts, under the default limits, and prints as one\n\
   JSON line each everything a signature sees, in order: each object and view handed to matching\n\
   (with every run of bytes matching read and its SHA-256), the digests hash signatures were\n\
@@ -176,9 +176,9 @@ fn main() -> ExitCode {
             given_settings,
             input,
         } => given_settings
-            .and_then(most_produced_bytes_held)
-            .and_then(|most_held| {
-                matched_content_lines(&image, &input, most_held)
+            .and_then(matched_content_limits)
+            .and_then(|limits| {
+                matched_content_lines(&image, &input, limits)
                     .map(|lines| print!("{lines}"))
                     .map_err(|error| error.to_string())
             }),
@@ -306,7 +306,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
         {
             Some(Request::MatchedContent {
                 image: PathBuf::from(image),
-                given_settings: produced_bytes_from(rest)?,
+                given_settings: matched_content_settings_from(rest)?,
                 input: PathBuf::from(input),
             })
         }
@@ -314,25 +314,30 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-const PRODUCED_BYTES_SETTING: &str = "memory.produced-bytes";
+const MATCHED_CONTENT_SETTINGS: [&str; 2] = ["memory.produced-bytes", "limits.scan-time"];
 
-fn produced_bytes_from(options: &[OsString]) -> Option<Result<Vec<(String, String)>, String>> {
-    match options {
-        [] => Some(Ok(Vec::new())),
-        [option] => {
-            let option = option.to_str()?;
-            let setting = option.strip_prefix("--")?;
-            let Some((name, value)) = setting.split_once('=') else {
-                return (setting == PRODUCED_BYTES_SETTING)
-                    .then(|| Err(the_value_is_not_joined(option, None)));
-            };
-            (name == PRODUCED_BYTES_SETTING).then(|| Ok(vec![(name.to_owned(), value.to_owned())]))
+fn matched_content_settings_from(
+    mut options: &[OsString],
+) -> Option<Result<Vec<(String, String)>, String>> {
+    let mut given = Vec::new();
+    while let Some((option, rest)) = options.split_first() {
+        let option = option.to_str()?;
+        let setting = option.strip_prefix("--")?;
+        match setting.split_once('=') {
+            Some((name, value)) if MATCHED_CONTENT_SETTINGS.contains(&name) => {
+                given.push((name.to_owned(), value.to_owned()));
+            }
+            None if MATCHED_CONTENT_SETTINGS.contains(&setting) => {
+                return Some(Err(the_value_is_not_joined(
+                    option,
+                    rest.first().and_then(|next| next.to_str()),
+                )));
+            }
+            Some(_) | None => return None,
         }
-        [option, next] if option.to_str()?.strip_prefix("--")? == PRODUCED_BYTES_SETTING => Some(
-            Err(the_value_is_not_joined(option.to_str()?, next.to_str())),
-        ),
-        _ => None,
+        options = rest;
     }
+    Some(Ok(given))
 }
 
 fn the_value_is_not_joined(option: &str, next: Option<&str>) -> String {
@@ -342,14 +347,14 @@ fn the_value_is_not_joined(option: &str, next: Option<&str>) -> String {
     format!("{option} has no value; join the value to it with =, as in {option}={example}")
 }
 
-fn most_produced_bytes_held(given_settings: Vec<(String, String)>) -> Result<Option<u64>, String> {
+fn matched_content_limits(given_settings: Vec<(String, String)>) -> Result<Limits, String> {
     let given = GivenSettings {
         settings_file: None,
         environment: Vec::new(),
         command_line: given_settings,
     };
     EffectiveSettings::from_given(&given)
-        .map(|effective| effective.scan_settings().limits.most_produced_bytes_held)
+        .map(|effective| effective.scan_settings().limits)
         .map_err(|error| error.to_string())
 }
 

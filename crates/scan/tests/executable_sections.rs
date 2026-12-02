@@ -511,30 +511,6 @@ fn no_section_is_hashed_when_the_entry_point_cannot_be_placed() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn hashing_a_section_spends_none_of_the_scan_time() -> Outcome {
-    let object = Pe::new().bytes()?;
-    let unlisted_size = Listed {
-        size: HashedSize::Exactly(0x123),
-        ..section("Test.Elsewhere", part(&object, 0x400..0x800)?)?
-    };
-    let listed_size = Listed {
-        digest: md5_of(b"another section")?,
-        ..section("Test.Elsewhere", part(&object, 0x400..0x800)?)?
-    };
-
-    let without = scanned(
-        &image(&[unlisted_size], true)?,
-        &object,
-        Matching::EveryMatch,
-    )?;
-    let with = scanned(&image(&[listed_size], true)?, &object, Matching::EveryMatch)?;
-
-    assert_eq!(with.names, NOTHING);
-    assert_eq!(with.work_spent, without.work_spent);
-    Ok(())
-}
-
 fn section_running_to(length: u32, index: u32) -> Outcome<Section> {
     let size = length.checked_sub(padded_start(index)?).ok_or(OVERFLOW)?;
     Ok(Section {
@@ -546,8 +522,8 @@ fn section_running_to(length: u32, index: u32) -> Outcome<Section> {
 }
 
 #[test]
-fn a_listed_section_after_many_long_listed_sections_is_detected_past_the_scan_time_limit() -> Outcome
-{
+fn a_listed_section_after_many_long_listed_sections_is_detected_within_a_one_millisecond_scan_time_limit()
+-> Outcome {
     const PADDING_SECTIONS: u32 = 3;
     const LENGTH: u32 = 0x4000;
     const LAST_START: u32 = LENGTH - 0x200;
@@ -715,46 +691,129 @@ fn overlapping_listed(object: &[u8], count: u32) -> Outcome<Vec<Listed>> {
         .collect()
 }
 
-#[test]
-fn section_hashing_stops_at_its_limit_reports_it_and_keeps_what_it_found() -> Outcome {
-    const SECTIONS: u32 = 24;
-    const LENGTH: u32 = 0x4000;
-    let object = overlapping_sections(SECTIONS, LENGTH)?.bytes()?;
-    let listed = overlapping_listed(&object, SECTIONS)?;
-    let compiled = image(&listed, true)?;
+const STAGGERED_SECTIONS: u32 = 256;
+const STAGGERED_LENGTH: u32 = 0x4_0000;
+const STAGGERED_WINDOW: u32 = 0x2_0000;
+const WORK_UNITS_A_MILLISECOND: u64 = 31_590;
+
+fn staggered_sections() -> Outcome<(Vec<u8>, Vec<Listed>)> {
+    let mut pe = Pe::new();
+    pe.length = usize::try_from(STAGGERED_LENGTH)?;
+    pe.sections = (1..=STAGGERED_SECTIONS)
+        .map(|index| {
+            Ok(Section {
+                virtual_address: virtual_address_of(index)?,
+                virtual_size: STAGGERED_WINDOW,
+                raw_pointer: padded_start(index)?,
+                raw_size: STAGGERED_WINDOW,
+            })
+        })
+        .collect::<Outcome<_>>()?;
+    let object = pe.bytes()?;
+    let listed = (1..=STAGGERED_SECTIONS)
+        .map(|index| {
+            let start = usize::try_from(padded_start(index)?)?;
+            let end = plus(start, usize::try_from(STAGGERED_WINDOW)?)?;
+            section(named(index), part(&object, start..end)?)
+        })
+        .collect::<Outcome<_>>()?;
+    Ok((object, listed))
+}
+
+fn work_spent_scanning(image: &[u8], object: &[u8]) -> Outcome<u64> {
+    let unlimited = Limits {
+        longest_scan: None,
+        ..Limits::default()
+    };
+    Ok(scanned_within(image, object, Matching::EveryMatch, unlimited)?.work_spent)
+}
+
+fn a_scan_time_limit_reached_while_hashing(object: &[u8], listed: &[Listed]) -> Outcome<ScanTime> {
+    let before_hashing = work_spent_scanning(&image(listed, false)?, object)?;
+    let with_hashing = work_spent_scanning(&image(listed, true)?, object)?;
+    let milliseconds = before_hashing
+        .checked_div(WORK_UNITS_A_MILLISECOND)
+        .ok_or(OVERFLOW)?
+        .checked_add(1)
+        .ok_or(OVERFLOW)?;
+    let allowed = milliseconds
+        .checked_mul(WORK_UNITS_A_MILLISECOND)
+        .ok_or(OVERFLOW)?;
+    assert!(
+        allowed < with_hashing,
+        "hashing must pass the limit: {before_hashing} {allowed} {with_hashing}"
+    );
+    Ok(ScanTime::from_milliseconds(milliseconds))
+}
+
+fn scanned_reaching_the_time_limit(
+    object: &[u8],
+    listed: &[Listed],
+    section_hash_bytes_per_object_byte: u64,
+) -> Outcome<(Vec<String>, Vec<Limit>, Completion)> {
+    let compiled = image(listed, true)?;
     let image = Image::open(&compiled)?;
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
+        limits: Limits {
+            longest_scan: Some(a_scan_time_limit_reached_while_hashing(object, listed)?),
+            section_hash_bytes_per_object_byte,
+            ..Limits::default()
+        },
         ..ScanSettings::default()
     };
-
-    let report = scan(&image, &object.as_slice(), &settings, &mut Unobserved);
-
-    assert!(matches!(report.completion, Completion::LimitReached));
-    assert!(
+    let report = scan(&image, &object, &settings, &mut Unobserved);
+    Ok((
         report
-            .limits
-            .iter()
-            .any(|reached| reached.limit == Limit::SectionHashBytesPerObjectByte)
-    );
-    let names: Vec<String> = report
-        .reported
-        .into_iter()
-        .map(|found| found.name)
-        .collect();
+            .reported
+            .into_iter()
+            .map(|found| found.name)
+            .collect(),
+        report.limits.iter().map(|reached| reached.limit).collect(),
+        report.completion,
+    ))
+}
+
+#[test]
+fn section_hashing_past_its_room_beyond_the_scan_time_limit_stops_names_it_and_keeps_what_it_found()
+-> Outcome {
+    let (object, listed) = staggered_sections()?;
+
+    let (names, limits, completion) = scanned_reaching_the_time_limit(&object, &listed, 0)?;
+
+    assert!(matches!(completion, Completion::LimitReached));
+    assert_eq!(limits, [Limit::ScanTime]);
     assert!(names.contains(&"Test.Section1".to_owned()), "{names:?}");
-    assert!(names.len() < usize::try_from(SECTIONS)?, "{names:?}");
+    assert!(
+        names.len() < usize::try_from(STAGGERED_SECTIONS)?,
+        "{names:?}"
+    );
     Ok(())
 }
 
 #[test]
-fn section_hashing_without_its_limit_hashes_every_section() -> Outcome {
+fn section_hashing_started_within_the_scan_time_limit_runs_on_past_it_by_its_room() -> Outcome {
+    let (object, listed) = staggered_sections()?;
+    let room_for_every_section = u64::from(STAGGERED_SECTIONS);
+
+    let (names, limits, completion) =
+        scanned_reaching_the_time_limit(&object, &listed, room_for_every_section)?;
+
+    assert!(matches!(completion, Completion::LimitReached));
+    assert_eq!(limits, [Limit::ScanTime]);
+    assert_eq!(names.len(), usize::try_from(STAGGERED_SECTIONS)?);
+    Ok(())
+}
+
+#[test]
+fn section_hashing_without_a_scan_time_limit_hashes_every_section() -> Outcome {
     const SECTIONS: u32 = 24;
     const LENGTH: u32 = 0x4000;
     let object = overlapping_sections(SECTIONS, LENGTH)?.bytes()?;
     let listed = overlapping_listed(&object, SECTIONS)?;
     let unlimited = Limits {
-        section_hash_bytes_per_object_byte: None,
+        longest_scan: None,
+        section_hash_bytes_per_object_byte: 0,
         ..Limits::default()
     };
 
@@ -770,48 +829,17 @@ fn section_hashing_without_its_limit_hashes_every_section() -> Outcome {
 }
 
 #[test]
-fn a_shorter_window_that_fits_the_section_hash_limit_is_hashed_and_a_longer_one_at_its_start_is_not()
--> Outcome {
-    const LENGTH: usize = 0x4000;
-    let mut pe = Pe::new();
-    pe.length = LENGTH;
-    let at = |virtual_address: u32, raw_pointer: u32, raw_size: u32| Section {
-        virtual_address,
-        virtual_size: raw_size,
-        raw_pointer,
-        raw_size,
-    };
-    pe.sections = vec![
-        at(0x1000, 0x200, 0x3000),
-        at(0x10_000, 0x400, 0x200),
-        at(0x20_000, 0x400, 0x3c00),
-    ];
-    let object = pe.bytes()?;
-    let listed = [
-        section("Test.Earlier", part(&object, 0x200..0x3200)?)?,
-        section("Test.Shorter", part(&object, 0x400..0x600)?)?,
-        section("Test.Longer", part(&object, 0x400..LENGTH)?)?,
-    ];
-    let compiled = image(&listed, true)?;
-    let image = Image::open(&compiled)?;
-    let settings = ScanSettings {
-        matching: Matching::EveryMatch,
-        limits: Limits {
-            section_hash_bytes_per_object_byte: Some(1),
-            ..Limits::default()
-        },
-        ..ScanSettings::default()
-    };
+fn hashing_sections_counts_against_the_scan_time_limit() -> Outcome {
+    let (object, listed) = staggered_sections()?;
+    let hashed_bytes = u64::from(STAGGERED_SECTIONS) * u64::from(STAGGERED_WINDOW);
 
-    let report = scan(&image, &object.as_slice(), &settings, &mut Unobserved);
+    let without = work_spent_scanning(&image(&listed, false)?, &object)?;
+    let with = work_spent_scanning(&image(&listed, true)?, &object)?;
 
-    assert!(matches!(report.completion, Completion::LimitReached));
-    let names: Vec<String> = report
-        .reported
-        .into_iter()
-        .map(|found| found.name)
-        .collect();
-    assert_eq!(names, ["Test.Earlier", "Test.Shorter"]);
+    assert!(
+        with >= without + hashed_bytes / 256,
+        "{without} {with} {hashed_bytes}"
+    );
     Ok(())
 }
 
@@ -1125,14 +1153,14 @@ impl<'o> PartSource<'o> for ListsLeft {
 }
 
 #[test]
-fn the_section_hash_limit_is_shared_by_every_section_list_of_one_object() -> Outcome {
+fn every_section_list_of_one_object_is_hashed_while_the_scan_time_limit_allows() -> Outcome {
     let object = Pe::new().bytes()?;
     let compiled = image(&[section("Test.Wide", part(&object, 0x200..0x800)?)?], true)?;
     let image = Image::open(&compiled)?;
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
         limits: Limits {
-            section_hash_bytes_per_object_byte: Some(1),
+            section_hash_bytes_per_object_byte: 0,
             ..Limits::default()
         },
         ..ScanSettings::default()
@@ -1147,16 +1175,16 @@ fn the_section_hash_limit_is_shared_by_every_section_list_of_one_object() -> Out
     );
 
     assert!(
-        matches!(report.completion, Completion::LimitReached),
+        matches!(report.completion, Completion::Complete),
         "{:?}",
         report.completion
     );
-    assert!(
-        report
-            .limits
-            .iter()
-            .any(|reached| reached.limit == Limit::SectionHashBytesPerObjectByte)
-    );
+    let names: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    assert_eq!(names, ["Test.Wide", "Test.Wide"]);
     Ok(())
 }
 

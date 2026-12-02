@@ -30,7 +30,8 @@ pub(crate) fn match_own_bytes(
         || executable_layout(kind, bytes),
         matched_before,
     )?;
-    let mut digesting = (!digest_need.is_empty()).then(|| DigestsInProgress::new(digest_need));
+    let mut digesting =
+        (!digest_need.is_empty()).then(|| DigestsInProgress::new(digest_need, work.clone()));
     let mut digests_while_read = None;
     loop {
         if scan.needs_the_bytes() || digesting.is_some() {

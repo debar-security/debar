@@ -2,6 +2,8 @@ use md5::Md5;
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
+use crate::work_meter::{ByteWork, WorkMeter};
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DigestNeed {
     pub md5: bool,
@@ -36,7 +38,7 @@ impl ObjectDigests {
     #[inline(never)]
     #[must_use]
     pub fn of(bytes: &[u8], need: DigestNeed) -> Self {
-        let mut digesting = DigestsInProgress::new(need);
+        let mut digesting = DigestsInProgress::new(need, WorkMeter::unlimited());
         digesting.update(bytes);
         digesting.finish()
     }
@@ -60,24 +62,35 @@ impl ObjectDigests {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct DigestsInProgress {
     md5: Option<Md5>,
     sha1: Option<Sha1>,
     sha256: Option<Sha256>,
+    digests_taken: u64,
+    work: WorkMeter,
 }
 
 impl DigestsInProgress {
     #[must_use]
-    pub fn new(need: DigestNeed) -> Self {
+    pub fn new(need: DigestNeed, work: WorkMeter) -> Self {
         Self {
             md5: need.md5.then(Md5::new),
             sha1: need.sha1.then(Sha1::new),
             sha256: need.sha256.then(Sha256::new),
+            digests_taken: [need.md5, need.sha1, need.sha256]
+                .into_iter()
+                .map(u64::from)
+                .sum(),
+            work,
         }
     }
 
     pub fn update(&mut self, bytes: &[u8]) {
+        let digested = u64::try_from(bytes.len())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(self.digests_taken);
+        self.work.charge_bytes(ByteWork::Digested, digested);
         if let Some(md5) = &mut self.md5 {
             md5.update(bytes);
         }

@@ -172,9 +172,14 @@ fn the_verdict_the_lost_names_leave(
     let a_strong_alert_kept = none_held.seen.iter().any(strong);
     let some_name_lost = none_held.reported.len() < held.reported.len();
     let every_name_lost = none_held.reported.is_empty() && !held.reported.is_empty();
+    let none_held_found_nothing = matches!(
+        none_held.verdict,
+        Verdict::NothingFound | Verdict::NotWhollyScanned
+    );
     held.verdict == none_held.verdict
+        || (held.verdict == Verdict::NothingFound && none_held_found_nothing)
         || (every_name_lost
-            && none_held.verdict == Verdict::NothingFound
+            && none_held_found_nothing
             && matches!(
                 held.verdict,
                 Verdict::StrongIndicator | Verdict::PotentiallyUnwanted

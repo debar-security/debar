@@ -2,7 +2,7 @@ use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
 use std::cell::RefCell;
 
-use debar_matching::{DigestNeed, DigestsInProgress, ObjectDigests};
+use debar_matching::{DigestNeed, DigestsInProgress, ObjectDigests, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::report::LayerId;
@@ -121,7 +121,7 @@ impl<'b> ReadsWatched<'b> {
             runs.push(ReadRun {
                 offset,
                 length: 0,
-                digesting: DigestsInProgress::new(SHA256_ONLY),
+                digesting: DigestsInProgress::new(SHA256_ONLY, WorkMeter::unlimited()),
             });
         }
         if let Some(run) = runs.last_mut() {
