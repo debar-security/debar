@@ -22,6 +22,7 @@ mod prefix_codes;
 mod pulled;
 mod regenerated;
 mod tar;
+mod windows_executable_sections;
 mod zip;
 
 pub use context::{ContextOfTheObject, ModuleContext, PartOutcome};
@@ -44,6 +45,7 @@ pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use tar::{TAR_ARCHIVES, TarArchives};
+pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 
 pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
@@ -57,4 +59,5 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &MAIL_MESSAGES,
     &PLAIN_TEXT,
     &SCRIPT_TEXT,
+    &WINDOWS_EXECUTABLE_SECTIONS,
 ];

@@ -21,6 +21,7 @@ const SECTION_HEADER_BYTES: usize = 40;
 const SECTION_TABLE_ENTRY_BYTES: u64 = 40;
 const FALLBACK_FILE_ALIGNMENT: u32 = 0x200;
 const SIGN_BIT: u32 = 0x8000_0000;
+const LARGEST_HASHED_SECTION: u32 = 1 << 30;
 
 struct OptionalHeaderShape {
     fixed_bytes: u64,
@@ -60,27 +61,70 @@ struct PlacedSection {
     length: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SectionsBeyondTheEnd {
+    KeptEmpty,
+    Removed,
+}
+
 pub fn layout(object: &dyn ObjectBytes) -> Result<Option<ExecutableLayout>, InputError> {
+    let Some((entry_point, sections)) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
+        return Ok(None);
+    };
+    Ok(Some(ExecutableLayout {
+        entry_point,
+        sections: sections.iter().map(PlacedSection::in_the_file).collect(),
+        version_information: Vec::new(),
+    }))
+}
+
+pub struct HashedSections {
+    pub sections: Vec<ExecutableSection>,
+    pub one_over_the_largest_skipped: bool,
+}
+
+pub fn hashed_sections(object: &dyn ObjectBytes) -> Result<HashedSections, InputError> {
+    let Some((_, placed)) = parsed(object, SectionsBeyondTheEnd::Removed)? else {
+        return Ok(HashedSections {
+            sections: Vec::new(),
+            one_over_the_largest_skipped: false,
+        });
+    };
+    Ok(HashedSections {
+        sections: placed
+            .iter()
+            .filter(|section| section.length != 0 && section.length <= LARGEST_HASHED_SECTION)
+            .map(PlacedSection::in_the_file)
+            .collect(),
+        one_over_the_largest_skipped: placed
+            .iter()
+            .any(|section| section.length > LARGEST_HASHED_SECTION),
+    })
+}
+
+fn parsed(
+    object: &dyn ObjectBytes,
+    beyond_the_end: SectionsBeyondTheEnd,
+) -> Result<Option<(u32, Vec<PlacedSection>)>, InputError> {
     let Some(headers) = headers(object)? else {
         return Ok(None);
     };
-    let Some(sections) = placed_sections(&headers, object.length()) else {
+    let Some(sections) = placed_sections(&headers, object.length(), beyond_the_end) else {
         return Ok(None);
     };
     let Some(entry_point) = entry_point(&headers, &sections, object.length()) else {
         return Ok(None);
     };
-    Ok(Some(ExecutableLayout {
-        entry_point,
-        sections: sections
-            .iter()
-            .map(|section| ExecutableSection {
-                start: section.start,
-                length: section.length,
-            })
-            .collect(),
-        version_information: Vec::new(),
-    }))
+    Ok(Some((entry_point, sections)))
+}
+
+impl PlacedSection {
+    const fn in_the_file(&self) -> ExecutableSection {
+        ExecutableSection {
+            start: self.start,
+            length: self.length,
+        }
+    }
 }
 
 fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
@@ -223,18 +267,38 @@ fn file_alignment(headers: &Headers) -> u32 {
     }
 }
 
-fn placed_sections(headers: &Headers, object_length: u64) -> Option<Vec<PlacedSection>> {
+fn placed_sections(
+    headers: &Headers,
+    object_length: u64,
+    beyond_the_end: SectionsBeyondTheEnd,
+) -> Option<Vec<PlacedSection>> {
     let file_alignment = file_alignment(headers);
-    section_headers(headers)
-        .map(|header| {
-            placed_section(
-                &header,
-                headers.section_alignment,
-                file_alignment,
-                object_length,
-            )
-        })
-        .collect()
+    let mut sections_left = section_headers(headers).count();
+    let mut placed = Vec::with_capacity(sections_left);
+    for header in section_headers(headers) {
+        if beyond_the_end == SectionsBeyondTheEnd::Removed
+            && starts_beyond_the_end(&header, file_alignment, object_length)
+        {
+            if sections_left == 1 {
+                return None;
+            }
+            sections_left = sections_left.saturating_sub(1);
+            continue;
+        }
+        placed.push(placed_section(
+            &header,
+            headers.section_alignment,
+            file_alignment,
+            object_length,
+        )?);
+    }
+    Some(placed)
+}
+
+fn starts_beyond_the_end(header: &SectionHeader, file_alignment: u32, object_length: u64) -> bool {
+    aligned_up(header.raw_bytes, file_alignment) != 0
+        && (u64::from(aligned_down(header.raw_pointer, file_alignment)) >= object_length
+            || u64::from(header.raw_pointer) >= object_length)
 }
 
 fn placed_section(
@@ -247,7 +311,7 @@ fn placed_section(
     let mut length = aligned_up(header.raw_bytes, file_alignment);
     let mut declared_length = header.raw_bytes;
     if length != 0 {
-        if u64::from(start) >= object_length || u64::from(header.raw_pointer) >= object_length {
+        if starts_beyond_the_end(header, file_alignment, object_length) {
             length = 0;
             declared_length = 0;
         } else {

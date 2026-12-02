@@ -4,6 +4,7 @@ use debar_scan::{
     DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN,
     DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
+    DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
 };
 
 use crate::setting_values::{Amount, Kind};
@@ -41,6 +42,7 @@ pub enum SettingId {
     NormalisedTextSize,
     ModuleOutputs,
     ReadsPerScannedByte,
+    SectionHashBytesPerObjectByte,
     ProducedBytes,
     EveryMatch,
     PotentiallyUnwanted,
@@ -108,7 +110,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 18] {
+pub fn settings_table() -> [Setting; 19] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -304,6 +306,22 @@ pub fn settings_table() -> [Setting; 18] {
             bound: Bound::Resource {
                 bounds: "the bytes one scan reads from the file",
                 sizing: "a scan reads at most this many times `limits.scan-size` from the file",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::SectionHashBytesPerObjectByte,
+            scope: Scope::Limits,
+            setting: "section-hash-bytes-per-object-byte",
+            kind: Kind::Count {
+                unit: "bytes per object byte",
+                default: Amount::Bounded(DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE),
+            },
+            does: "How many times its own size a Windows program's sections may be hashed, for section-hash signatures; past it the remaining sections are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete. A real program hashes about its own size once. `unbounded` removes this per-object budget; a section over 1 GiB is still not hashed, and `largest-hashed-section` is still named.",
+            bound: Bound::Resource {
+                bounds: "the bytes hashed for one object's sections",
+                sizing: "processor time grows with the bytes hashed; sections are read in one forward pass, so hashing costs one more read of the program, or one more decode of a program produced again from a compressed member, plus the digests; reading the scanned file itself is outside `limits.reads-per-scanned-byte`, and none of it is counted by `limits.scan-time`",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

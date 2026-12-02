@@ -12,16 +12,18 @@ use debar_formats::{
     Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
 };
 use debar_image::{
-    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
-    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TextNormalisation, TypingRules,
+    ByteSet, Category, Digest, EngineFeature, HashPurpose, HashSignature, HashedSize, Image,
+    ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OwnBytes,
+    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    SignatureGroup, TextNormalisation, TypingRules,
 };
 use debar_interfaces::{EffectiveSettings, GivenSettings};
+use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::filesystem::write_file_atomically;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_scan::{
-    Completion, FormatModules, ObjectBytes, ScanFailure, ScanReport, ScanSettings, Unobserved,
-    Verdict, scan, scan_with_modules,
+    Completion, FormatModules, Limit, ObjectBytes, ScanFailure, ScanReport, ScanSettings,
+    Unobserved, Verdict, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder};
 use flate2::{Compression, Crc};
@@ -570,4 +572,293 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_decompressed_gzip_or_z
             held.bytes_read
         );
     }
+}
+
+const ONE_GIBIBYTE: u32 = 1 << 30;
+
+struct HeadersThenZeros {
+    headers: Vec<u8>,
+    length: u64,
+}
+
+impl ObjectBytes for HeadersThenZeros {
+    fn length(&self) -> u64 {
+        self.length
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        for (at, byte) in (offset..).zip(into.iter_mut()) {
+            *byte = usize::try_from(at)
+                .ok()
+                .and_then(|at| self.headers.get(at))
+                .copied()
+                .unwrap_or(0);
+        }
+        Ok(())
+    }
+}
+
+fn with_a_section_over_one_gibibyte() -> HeadersThenZeros {
+    let one_section = Layout {
+        length: 0x4000,
+        sections: 1,
+        spacing: 0x200,
+    };
+    let mut headers = one_section.program();
+    let section_length = (ONE_GIBIBYTE + 0x200).to_le_bytes();
+    let table = NEW_HEADER_AT + 24 + 0xe0;
+    headers[table + 8..table + 12].copy_from_slice(&section_length);
+    headers[table + 16..table + 20].copy_from_slice(&section_length);
+    headers.truncate(0x200);
+    HeadersThenZeros {
+        headers,
+        length: 0x200 + u64::from(ONE_GIBIBYTE + 0x200),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    length: u32,
+    sections: u32,
+    spacing: u32,
+}
+
+const OVERLAPPING: Layout = Layout {
+    length: 0x4000,
+    sections: 24,
+    spacing: 0x200,
+};
+const SPREAD: Layout = Layout {
+    length: 0x10_0000,
+    sections: 7,
+    spacing: 0x2_0000,
+};
+const NEW_HEADER_AT: usize = 0x80;
+
+impl Layout {
+    fn section_length(self, index: u32) -> u32 {
+        self.length - self.spacing * index
+    }
+
+    fn program(self) -> Vec<u8> {
+        let mut program: Vec<u8> = (0..self.length)
+            .map(|at| u8::try_from((at * 7 + at / 256 + at / 65_536) % 251).unwrap())
+            .collect();
+        let table = NEW_HEADER_AT + 24 + 0xe0;
+        program[..table + 40 * usize::try_from(self.sections).unwrap()].fill(0);
+        let mut put =
+            |at: usize, field: &[u8]| program[at..at + field.len()].copy_from_slice(field);
+        put(0, b"MZ");
+        put(0x3c, &u32::try_from(NEW_HEADER_AT).unwrap().to_le_bytes());
+        put(NEW_HEADER_AT, b"PE\0\0");
+        put(
+            NEW_HEADER_AT + 6,
+            &u16::try_from(self.sections).unwrap().to_le_bytes(),
+        );
+        put(NEW_HEADER_AT + 20, &0xe0u16.to_le_bytes());
+        let optional = NEW_HEADER_AT + 24;
+        put(optional, &0x10bu16.to_le_bytes());
+        put(optional + 16, &0x1010u32.to_le_bytes());
+        put(optional + 32, &0x1000u32.to_le_bytes());
+        put(optional + 36, &0x200u32.to_le_bytes());
+        put(optional + 60, &0x200u32.to_le_bytes());
+        put(optional + 92, &16u32.to_le_bytes());
+        for index in 1..=self.sections {
+            let at = table + 40 * (usize::try_from(index).unwrap() - 1);
+            let length = self.section_length(index);
+            put(at + 8, &length.to_le_bytes());
+            put(at + 12, &(0x1000 * index).to_le_bytes());
+            put(at + 16, &length.to_le_bytes());
+            put(at + 20, &(self.spacing * index).to_le_bytes());
+        }
+        program
+    }
+
+    fn image(self, program: &[u8], listed: u32) -> Vec<u8> {
+        let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
+        builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
+        describe(&mut builder, ObjectKind::WindowsExecutable, vec![RAW]);
+        describe(&mut builder, ObjectKind::Gzip, vec![RAW]);
+        builder.set_engine_features(&[EngineFeature::ExecutableSectionHashes]);
+        let md5 = DigestNeed {
+            md5: true,
+            ..DigestNeed::default()
+        };
+        for index in 1..=listed {
+            let window = &program[usize::try_from(self.spacing * index).unwrap()..];
+            builder
+                .add_hash_signature(&HashSignature {
+                    purpose: HashPurpose::ExecutableSectionDetection,
+                    category: Category::Malware,
+                    size: HashedSize::Exactly(u32::try_from(window.len()).unwrap()),
+                    digest: Digest::Md5(ObjectDigests::of(window, md5).md5.unwrap()),
+                    name: &section_name(index),
+                    indicator: Indicator::Strong,
+                })
+                .unwrap();
+        }
+        builder.finish().unwrap()
+    }
+}
+
+fn section_name(index: u32) -> String {
+    format!("Test.Section{index}")
+}
+
+#[test]
+fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_windows_programs_sections()
+ {
+    const REQUIREMENT: &str = "limits.section-hash-bytes-per-object-byte Bounds The Bytes Hashed For One Windows Program's Sections";
+    let program = OVERLAPPING.program();
+    let image = OVERLAPPING.image(&program, OVERLAPPING.sections);
+    let image = Image::open(&image).unwrap();
+    let every_section = usize::try_from(OVERLAPPING.sections).unwrap();
+    let scanned = |per_object_byte: &str| {
+        scan(
+            &image,
+            &Held(&program),
+            &settings(&[(
+                "limits.section-hash-bytes-per-object-byte",
+                per_object_byte.to_owned(),
+            )]),
+            &mut Unobserved,
+        )
+    };
+
+    for (per_object_byte, most_hashed) in [("1", 1usize), ("4", 4)] {
+        let report = scanned(per_object_byte);
+        assert!(
+            matches!(report.completion, Completion::LimitReached)
+                && report
+                    .limits
+                    .iter()
+                    .any(|reached| reached.limit == Limit::SectionHashBytesPerObjectByte),
+            "{REQUIREMENT}: {:?} {:?}",
+            report.completion,
+            report.limits
+        );
+        let found: Vec<String> = report
+            .reported
+            .into_iter()
+            .map(|found| found.name)
+            .collect();
+        let hashed: usize = (1..=OVERLAPPING.sections)
+            .filter(|index| found.contains(&section_name(*index)))
+            .map(|index| usize::try_from(OVERLAPPING.section_length(index)).unwrap())
+            .sum();
+        assert!(
+            !found.is_empty()
+                && found.len() < every_section
+                && hashed <= most_hashed * usize::try_from(OVERLAPPING.length).unwrap(),
+            "{REQUIREMENT}: {found:?}"
+        );
+    }
+
+    assert_eq!(
+        complete(scanned("unbounded")).len(),
+        every_section,
+        "{REQUIREMENT}"
+    );
+
+    a_section_over_one_gibibyte_is_still_skipped_and_named(&image, REQUIREMENT);
+
+    let path = file_holding("section-hash-bytes-per-object-byte", &program);
+    let low_allowance = settings(&[
+        (
+            "limits.section-hash-bytes-per-object-byte",
+            "unbounded".to_owned(),
+        ),
+        (
+            "limits.scan-size",
+            bytes(usize::try_from(OVERLAPPING.length).unwrap()),
+        ),
+        ("limits.reads-per-scanned-byte", "4".to_owned()),
+    ]);
+    let file = ScannedFile::open(&path, low_allowance.read_allowance()).unwrap();
+    let report = scan(&image, &file, &low_allowance, &mut Unobserved);
+    assert_eq!(complete(report).len(), every_section, "{REQUIREMENT}");
+
+    let spread = SPREAD.program();
+    let compressed = gzip_file(&spread);
+    let gzip = file_holding("section-hashes-in-one-pass", &compressed);
+    let produced_again = settings(&[
+        ("memory.produced-bytes", "0B".to_owned()),
+        (
+            "limits.section-hash-bytes-per-object-byte",
+            "unbounded".to_owned(),
+        ),
+    ]);
+    let read_from_the_file = |listed: u32| {
+        let compiled = SPREAD.image(&spread, listed);
+        let image = Image::open(&compiled).unwrap();
+        let file = ScannedFile::open(&gzip, produced_again.read_allowance()).unwrap();
+        let found = complete(scan(&image, &file, &produced_again, &mut Unobserved));
+        assert_eq!(
+            found.len(),
+            usize::try_from(listed).unwrap(),
+            "{REQUIREMENT}"
+        );
+        file.bytes_read()
+    };
+    let without_hashing = read_from_the_file(0);
+    let with_hashing = read_from_the_file(SPREAD.sections);
+    let one_decode = u64::try_from(compressed.len()).unwrap();
+    println!(
+        "{with_hashing} bytes read with hashing, {without_hashing} without, one decode {one_decode}"
+    );
+    assert!(
+        with_hashing <= without_hashing + one_decode,
+        "{REQUIREMENT}: {with_hashing} bytes read with hashing, {without_hashing} without, one decode {one_decode}"
+    );
+}
+
+fn a_section_over_one_gibibyte_is_still_skipped_and_named(image: &Image<'_>, requirement: &str) {
+    let over_one_gibibyte = with_a_section_over_one_gibibyte();
+    let report = scan(
+        image,
+        &over_one_gibibyte,
+        &settings(&[
+            (
+                "limits.section-hash-bytes-per-object-byte",
+                "unbounded".to_owned(),
+            ),
+            ("limits.file-size", "unbounded".to_owned()),
+            ("limits.scan-size", "unbounded".to_owned()),
+        ]),
+        &mut Unobserved,
+    );
+    assert!(
+        matches!(report.completion, Completion::LimitReached)
+            && report
+                .limits
+                .iter()
+                .map(|reached| reached.limit)
+                .eq([Limit::LargestHashedSection]),
+        "{requirement}: {:?} {:?}",
+        report.completion,
+        report.limits
+    );
+}
+
+#[test]
+fn section_hashing_of_a_program_produced_again_from_a_gzip_member_spends_no_scan_time() {
+    let program = OVERLAPPING.program();
+    let image = OVERLAPPING.image(&program, OVERLAPPING.sections);
+    let image = Image::open(&image).unwrap();
+    let gzip = gzip_file(&program);
+    let settings = settings(&[
+        ("memory.produced-bytes", "0B".to_owned()),
+        ("limits.scan-time", "1ms".to_owned()),
+        (
+            "limits.section-hash-bytes-per-object-byte",
+            "unbounded".to_owned(),
+        ),
+    ]);
+
+    let report = scan(&image, &Held(&gzip), &settings, &mut Unobserved);
+
+    assert_eq!(
+        complete(report).len(),
+        usize::try_from(OVERLAPPING.sections).unwrap()
+    );
 }

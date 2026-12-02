@@ -27,6 +27,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) trusted: bool,
     pub(crate) do_not_cache: bool,
     pub(crate) digests: ObjectDigests,
+    pub(crate) section_bytes_hashed: u64,
 }
 
 impl<'o> Layer<'o> {
@@ -42,6 +43,7 @@ impl<'o> Layer<'o> {
             trusted: false,
             do_not_cache: false,
             digests: ObjectDigests::default(),
+            section_bytes_hashed: 0,
         }
     }
 
