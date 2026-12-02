@@ -1152,3 +1152,97 @@ fn the_section_hash_limit_is_shared_by_every_section_list_of_one_object() -> Out
     );
     Ok(())
 }
+
+const ONE_GIBIBYTE: u32 = 1 << 30;
+
+struct HeadersThenZeros {
+    headers: Vec<u8>,
+    length: u64,
+}
+
+impl HeadersThenZeros {
+    fn fill(&self, offset: u64, into: &mut [u8]) {
+        for (at, byte) in (offset..).zip(into.iter_mut()) {
+            *byte = usize::try_from(at)
+                .ok()
+                .and_then(|at| self.headers.get(at))
+                .copied()
+                .unwrap_or(0);
+        }
+    }
+}
+
+impl ObjectBytes for HeadersThenZeros {
+    fn length(&self) -> u64 {
+        self.length
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.fill(offset, into);
+        Ok(())
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.fill(offset, into);
+        Ok(())
+    }
+}
+
+fn with_a_second_section_of(length: u32) -> Outcome<HeadersThenZeros> {
+    let mut pe = Pe::new();
+    let second = pe.section_mut(1)?;
+    second.virtual_size = length;
+    second.raw_size = length;
+    let headers = pe.bytes()?;
+    Ok(HeadersThenZeros {
+        length: 0x400_u64.checked_add(u64::from(length)).ok_or(OVERFLOW)?,
+        headers: part(&headers, 0..0x400)?.to_vec(),
+    })
+}
+
+#[test]
+fn skipping_a_section_over_one_gibibyte_ends_the_scan_at_a_limit_and_is_never_cached() -> Outcome {
+    let headers = Pe::new().bytes()?;
+    let compiled = image(
+        &[section("Test.First", part(&headers, 0x200..0x400)?)?],
+        true,
+    )?;
+    let image = Image::open(&compiled)?;
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        limits: Limits {
+            largest_file: None,
+            largest_scan: None,
+            ..Limits::default()
+        },
+        ..ScanSettings::default()
+    };
+    let scanned = |object: &HeadersThenZeros| {
+        let mut told = Cacheability::default();
+        let report = scan(&image, object, &settings, &mut told);
+        let names: Vec<String> = report
+            .reported
+            .into_iter()
+            .map(|found| found.name)
+            .collect();
+        let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+        (report.completion, names, limits, told.0)
+    };
+
+    let over = ONE_GIBIBYTE.checked_add(0x200).ok_or(OVERFLOW)?;
+    let (completion, names, limits, told) = scanned(&with_a_second_section_of(over)?);
+    assert!(
+        matches!(completion, Completion::LimitReached),
+        "{completion:?}"
+    );
+    assert_eq!(names, ["Test.First"]);
+    assert_eq!(limits, [Limit::LargestHashedSection]);
+    assert_eq!(told, [false]);
+
+    let (completion, names, limits, told) = scanned(&with_a_second_section_of(ONE_GIBIBYTE)?);
+    assert!(matches!(completion, Completion::Complete), "{completion:?}");
+    assert_eq!(names, ["Test.First"]);
+    assert_eq!(limits, []);
+    assert_eq!(told, [true]);
+    Ok(())
+}
