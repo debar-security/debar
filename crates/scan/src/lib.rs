@@ -4,6 +4,7 @@ mod evidence;
 mod format_modules;
 mod layers;
 mod ledger;
+mod matched_content;
 mod object_bytes;
 mod own_bytes;
 mod report;
@@ -11,10 +12,12 @@ mod scan;
 mod scan_time;
 mod section_digests;
 mod settings;
+mod sightings;
 mod typing;
 
 pub use debar_formats::Limit;
 pub use format_modules::FormatModules;
+pub use matched_content::{MatchedContent, ScanEnding, matched_content};
 pub use object_bytes::ObjectBytes;
 pub use report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
@@ -32,4 +35,5 @@ pub use settings::{
     DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, DeepestLevel,
     Facts, Limits, Matching, ObjectSteps, ScanSettings,
 };
+pub use sightings::{AlertClass, ContentRead, EntrySeen, Sight, Sighting};
 pub use typing::{TypingError, kind_after_full_scan, kind_from_first_bytes};

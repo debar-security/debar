@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use debar_interfaces::{
-    EffectiveSettings, GivenSettings, Listing, measure_scan, settings_listing,
-    write_comparison_report,
+    EffectiveSettings, GivenSettings, Listing, matched_content_lines, measure_scan,
+    settings_listing, write_comparison_report,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
@@ -50,7 +50,16 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
-  with any, as JSON. It is for measuring throughput, not for users.";
+  with any, as JSON. It is for measuring throughput, not for users.\n\
+       debar matched-content --image IMAGE [--memory.produced-bytes=VALUE] INPUT\n\
+  Scans INPUT for every detection, gathering facts, under the default limits, and prints as one\n\
+  JSON line each everything a signature sees, in order: each object and view handed to matching\n\
+  (with every run of bytes matching read and its SHA-256), the digests hash signatures were\n\
+  tested with, container entry, fact, signature match and limit reached, each with its depth, the kinds holding it and its kind; then\n\
+  the verdict, reported names and limits, and how the scan ended. VALUE is the setting\n\
+  memory.produced-bytes, the most produced bytes the scan holds at once, written as debar settings\n\
+  takes it (a size such as 0B or 16MiB, or unbounded; default 16MiB). It is for checking that\n\
+  what is held never changes what a signature sees, not for users.";
 
 enum Unwanted {
     Off,
@@ -112,6 +121,11 @@ enum Request {
         matching: Matching,
         inputs: Vec<PathBuf>,
     },
+    MatchedContent {
+        image: PathBuf,
+        given_settings: Result<Vec<(String, String)>, String>,
+        input: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -157,6 +171,17 @@ fn main() -> ExitCode {
         } => measure_scan(&image, threads, matching, &inputs)
             .map(|measurement| println!("{measurement}"))
             .map_err(|error| error.to_string()),
+        Request::MatchedContent {
+            image,
+            given_settings,
+            input,
+        } => given_settings
+            .and_then(most_produced_bytes_held)
+            .and_then(|most_held| {
+                matched_content_lines(&image, &input, most_held)
+                    .map(|lines| print!("{lines}"))
+                    .map_err(|error| error.to_string())
+            }),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -232,13 +257,9 @@ fn settings_request_from(mut options: &[OsString]) -> Result<SettingsRequest, St
             ));
         } else if let Some(setting) = option.strip_prefix("--") {
             let Some((name, value)) = setting.split_once('=') else {
-                let example = options
-                    .first()
-                    .and_then(|next| next.to_str())
-                    .filter(|next| !next.starts_with("--"))
-                    .unwrap_or("VALUE");
-                return Err(format!(
-                    "{option} has no value; join the value to it with =, as in {option}={example}"
+                return Err(the_value_is_not_joined(
+                    option,
+                    options.first().and_then(|next| next.to_str()),
                 ));
             };
             given.command_line.push((name.to_owned(), value.to_owned()));
@@ -280,8 +301,56 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
                 inputs: inputs.iter().map(PathBuf::from).collect(),
             })
         }
+        [command, flag, image, rest @ .., input]
+            if command == "matched-content" && flag == "--image" =>
+        {
+            Some(Request::MatchedContent {
+                image: PathBuf::from(image),
+                given_settings: produced_bytes_from(rest)?,
+                input: PathBuf::from(input),
+            })
+        }
         _ => None,
     }
+}
+
+const PRODUCED_BYTES_SETTING: &str = "memory.produced-bytes";
+
+fn produced_bytes_from(options: &[OsString]) -> Option<Result<Vec<(String, String)>, String>> {
+    match options {
+        [] => Some(Ok(Vec::new())),
+        [option] => {
+            let option = option.to_str()?;
+            let setting = option.strip_prefix("--")?;
+            let Some((name, value)) = setting.split_once('=') else {
+                return (setting == PRODUCED_BYTES_SETTING)
+                    .then(|| Err(the_value_is_not_joined(option, None)));
+            };
+            (name == PRODUCED_BYTES_SETTING).then(|| Ok(vec![(name.to_owned(), value.to_owned())]))
+        }
+        [option, next] if option.to_str()?.strip_prefix("--")? == PRODUCED_BYTES_SETTING => Some(
+            Err(the_value_is_not_joined(option.to_str()?, next.to_str())),
+        ),
+        _ => None,
+    }
+}
+
+fn the_value_is_not_joined(option: &str, next: Option<&str>) -> String {
+    let example = next
+        .filter(|next| !next.starts_with("--"))
+        .unwrap_or("VALUE");
+    format!("{option} has no value; join the value to it with =, as in {option}={example}")
+}
+
+fn most_produced_bytes_held(given_settings: Vec<(String, String)>) -> Result<Option<u64>, String> {
+    let given = GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: given_settings,
+    };
+    EffectiveSettings::from_given(&given)
+        .map(|effective| effective.scan_settings().limits.most_produced_bytes_held)
+        .map_err(|error| error.to_string())
 }
 
 fn threads_from(options: &[OsString]) -> Option<(ThreadCount, &[OsString])> {
