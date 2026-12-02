@@ -17,7 +17,7 @@ Review in this order of risk, and report each finding under its heading. A findi
 
 ## 2. A pull request meant to get around security
 
-Treat a change to any protective file as needing a stated reason in the pull request, and flag any change that loosens what it enforces. The protective files are exactly the `paths` of `.coderabbit/pre-merge-checks/protections-not-weakened.md`: the rules and their enforcement, what is built and run, the fuzz targets and the platform crate, what is trusted, what is promised (a figure in `acceptance/best-*.json` may only go down), and what agents and reviewers are told.
+Treat a change to any protective file as needing a stated reason in the pull request, and flag any change that loosens what it enforces, even one the owner has accepted; the owner's acceptance recorded on the pull request answers that finding (the `pr` skill). The protective files are exactly the `paths` of `.coderabbit/pre-merge-checks/protections-not-weakened.md`: the rules and their enforcement, what is built and run, the fuzz targets and the platform crate, what is trusted, what is promised (a figure in `acceptance/best-*.json` may only go down), and what agents and reviewers are told.
 
 Also flag:
 

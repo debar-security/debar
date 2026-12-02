@@ -10,7 +10,7 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 
 ## A Mail Message's Parts Are Scanned As Objects Of Their Own
 
-- Each part of a multipart message, at any depth of nested multipart sections, is an object one level below the message, typed from its bytes.
+- Each part of a multipart message, at any depth of nested multipart sections up to the limit below, is an object one level below the message, typed from its bytes.
 - A message with no multipart section is one object below it: its body.
 - A detection in a part is reported on the part.
 
