@@ -11,7 +11,7 @@ use debar_image::{
     Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
     SignatureGroup, TypeFinding, TypingRules,
 };
-use debar_matching::WorkMeter;
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,6 +35,7 @@ const INVERTED_VIEW: u8 = 1;
 pub const REPEATED: u8 = b'R';
 pub const REGENERATED: u8 = b'G';
 pub const CHARGED: u8 = b'C';
+pub const DECODED: u8 = b'D';
 pub const STORED: u8 = b'S';
 pub const VIEW: u8 = b'V';
 pub const ENTRY: u8 = b'E';
@@ -162,6 +163,11 @@ impl<'o> PartSource<'o> for Records<'o> {
                     }))
                     .into_part(None)
                 }
+                DECODED => PartBytes::Regenerable(Box::new(DecodedOnEveryRead {
+                    bytes: self.counted_bytes()?,
+                    work: context.work(),
+                }))
+                .into_part(None),
                 CHARGED => PartBytes::Regenerable(Box::new(ChargedOnEveryRead {
                     bytes: self.counted_bytes()?,
                     work: context.work(),
@@ -397,6 +403,23 @@ impl ObjectBytes for ChargedOnEveryRead {
     }
 }
 
+struct DecodedOnEveryRead {
+    bytes: Vec<u8>,
+    work: WorkMeter,
+}
+
+impl ObjectBytes for DecodedOnEveryRead {
+    fn length(&self) -> u64 {
+        self.bytes.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Decoded, into.length())?;
+        self.bytes.as_slice().read_at(offset, into)
+    }
+}
+
 pub fn exact(text: &[u8]) -> Pattern {
     Pattern {
         before: None,
@@ -546,6 +569,11 @@ impl ContainerWriter {
 
     pub fn regenerated(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(REGENERATED);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    pub fn decoded_on_every_read(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(DECODED);
         self.number(bytes.length()).raw(bytes)
     }
 

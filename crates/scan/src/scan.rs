@@ -563,21 +563,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             .saturating_mul(layer.bytes.length())
             .saturating_sub(hashed_before);
         let selected = to_hash.within(bytes_left);
-        let levels_regenerating_it = u64::from(layer.depth);
-        let room = [
-            (
-                ByteWork::Read,
-                bytes_left.saturating_mul(levels_regenerating_it.saturating_add(1)),
-            ),
-            (
-                ByteWork::Decoded,
-                bytes_left.saturating_mul(levels_regenerating_it),
-            ),
-            (
-                ByteWork::Digested,
-                bytes_left.saturating_mul(MOST_DIGESTS_OF_A_WINDOW),
-            ),
-        ];
+        let room = room_to_produce_and_digest(bytes_left, layer.depth);
         let work = self.ledger.shared_work();
         let hashed_windows = work.with_room_for(&room, || selected.digests(&layer.bytes))?;
         self.current_mut().section_bytes_hashed = hashed_before.saturating_add(selected.bytes);
@@ -965,13 +951,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             if need.is_empty() {
                 continue;
             }
-            let room = [
-                (ByteWork::Read, length),
-                (
-                    ByteWork::Digested,
-                    length.saturating_mul(MOST_DIGESTS_OF_A_WINDOW),
-                ),
-            ];
+            let room = room_to_produce_and_digest(length, layer.depth);
             let work = layer.bytes.work();
             let digests = work.with_room_for(&room, || layer.digests(need))?;
             if whole_object_trust(image, length, &digests)? == Trust::Trusted {
@@ -1207,6 +1187,21 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
         | Fact::BrokenStructure { .. }
         | Fact::Unsupported(_) => None,
     }
+}
+
+fn room_to_produce_and_digest(bytes: u64, depth: u32) -> [(ByteWork, u64); 3] {
+    let levels_producing_it = u64::from(depth);
+    [
+        (
+            ByteWork::Read,
+            bytes.saturating_mul(levels_producing_it.saturating_add(1)),
+        ),
+        (ByteWork::Decoded, bytes.saturating_mul(levels_producing_it)),
+        (
+            ByteWork::Digested,
+            bytes.saturating_mul(MOST_DIGESTS_OF_A_WINDOW),
+        ),
+    ]
 }
 
 const fn exceeded(limit: Limit) -> Option<EngineAlert> {

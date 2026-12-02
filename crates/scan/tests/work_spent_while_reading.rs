@@ -73,9 +73,16 @@ fn scanned(observer: &mut dyn ObjectObserver) -> ScanReport {
 fn scanned_holding(body: &[u8], observer: &mut dyn ObjectObserver) -> ScanReport {
     scanned_trusting(
         &container_with_a_part_charged_on_every_read(body),
-        None,
+        &[],
         observer,
     )
+}
+
+fn container_with_a_part_decoded_again(body: &[u8]) -> Vec<u8> {
+    ContainerWriter::new()
+        .decoded_on_every_read(&the_part(body))
+        .end()
+        .finish()
 }
 
 fn container_with_a_stored_part(body: &[u8]) -> Vec<u8> {
@@ -100,20 +107,34 @@ fn sha256_of(bytes: &[u8]) -> Digest {
     Digest::Sha256(ObjectDigests::of(bytes, need).sha256.unwrap())
 }
 
+fn every_digest_of(bytes: &[u8]) -> Vec<Digest> {
+    let need = DigestNeed {
+        md5: true,
+        sha1: true,
+        sha256: true,
+    };
+    let digests = ObjectDigests::of(bytes, need);
+    vec![
+        Digest::Md5(digests.md5.unwrap()),
+        Digest::Sha1(digests.sha1.unwrap()),
+        Digest::Sha256(digests.sha256.unwrap()),
+    ]
+}
+
 fn scanned_trusting(
     container: &[u8],
-    trusted: Option<&[u8]>,
+    trusted: &[Digest],
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
     let mut builder = test_container_image_builder().unwrap();
     add_body(&mut builder, "Test.Part", PART_BODY).unwrap();
-    if let Some(trusted) = trusted {
+    for digest in trusted {
         builder
             .add_hash_signature(&HashSignature {
                 purpose: HashPurpose::WholeObjectTrust,
                 category: Category::Malware,
                 size: HashedSize::Exactly(u32::try_from(PART_LENGTH).unwrap()),
-                digest: sha256_of(trusted),
+                digest: *digest,
                 name: "Test.Trusted",
                 indicator: Indicator::Strong,
             })
@@ -212,7 +233,7 @@ fn a_detection_found_before_the_work_ran_out_is_kept_when_a_trust_entry_at_its_s
 {
     let report = scanned_trusting(
         &container_with_a_stored_part(PART_BODY),
-        Some(b"another part"),
+        &[sha256_of(b"another part")],
         &mut Unobserved,
     );
 
@@ -237,12 +258,36 @@ fn a_detection_found_before_the_work_ran_out_is_trusted_away_when_its_trust_entr
 
     let report = scanned_trusting(
         &container_with_a_stored_part(PART_BODY),
-        Some(&part),
+        &[sha256_of(&part)],
         &mut Unobserved,
     );
 
     assert!(
         !reported_names(&report).contains(&"Test.Part"),
+        "{:?}",
+        report.reported
+    );
+}
+
+#[test]
+fn a_detection_in_a_part_decoded_again_found_before_the_work_ran_out_is_kept_when_a_trust_entry_at_its_size_does_not_match()
+ {
+    let report = scanned_trusting(
+        &container_with_a_part_decoded_again(PART_BODY),
+        &every_digest_of(b"another part"),
+        &mut Unobserved,
+    );
+
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ScanTime),
+        "{:?}",
+        report.limits
+    );
+    assert!(
+        reported_names(&report).contains(&"Test.Part"),
         "{:?}",
         report.reported
     );
