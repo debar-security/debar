@@ -82,6 +82,11 @@ fn sighting_line(sighting: &Sighting) -> Value {
         .map(|kind| format!("{kind:?}"))
         .collect();
     let mut line = Map::new();
+    line.insert("object".to_owned(), sighting.object.0.into());
+    line.insert(
+        "parent".to_owned(),
+        sighting.parent.map(|parent| parent.0).into(),
+    );
     line.insert("depth".to_owned(), sighting.depth.into());
     line.insert("ancestors".to_owned(), ancestors.into());
     line.insert("within".to_owned(), format!("{:?}", sighting.within).into());

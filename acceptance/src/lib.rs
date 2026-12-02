@@ -12,6 +12,7 @@ use sha2::{Digest as _, Sha256};
 
 pub mod bzip2_files;
 pub mod coded_streams;
+mod held_bytes_losses;
 pub mod largest_file;
 pub mod ole2_document;
 pub mod produced_bytes;

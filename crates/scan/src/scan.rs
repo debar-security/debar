@@ -1020,7 +1020,10 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn sighted(&mut self, sight: Sight) {
+        let (object, parent) = self.layers.nearest_object_and_its_parent();
         let sighting = Sighting {
+            object,
+            parent,
             depth: self.current().depth,
             ancestors: self.layers.ancestor_kinds(),
             within: self.layers.nearest_object_kind(),

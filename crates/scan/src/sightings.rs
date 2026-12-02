@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use debar_matching::{DigestNeed, DigestsInProgress, ObjectDigests};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::report::LayerId;
+
 const SHA256_ONLY: DigestNeed = DigestNeed {
     md5: false,
     sha1: false,
@@ -13,11 +15,24 @@ const SHA256_ONLY: DigestNeed = DigestNeed {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sighting {
+    pub object: LayerId,
+    pub parent: Option<LayerId>,
     pub depth: u32,
     pub ancestors: Vec<ObjectKind>,
     pub within: ObjectKind,
     pub kind: ObjectKind,
     pub sight: Sight,
+}
+
+impl Sighting {
+    #[must_use]
+    pub fn seen_alike(&self, other: &Self) -> bool {
+        self.depth == other.depth
+            && self.ancestors == other.ancestors
+            && self.within == other.within
+            && self.kind == other.kind
+            && self.sight == other.sight
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

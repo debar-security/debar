@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[path = "../../acceptance/src/held_bytes_losses.rs"]
+mod held_bytes_losses;
 mod produced_bytes_oracle;
 
 pub use produced_bytes_oracle::seen_alike_however_many_produced_bytes_are_held;

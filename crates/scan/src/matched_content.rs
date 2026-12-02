@@ -51,7 +51,12 @@ impl MatchedContent {
         let differing = (0..longest).find_map(|index| {
             let here = self.seen.get(index);
             let there = other.seen.get(index);
-            (here != there).then(|| format!("sighting {index} differs: {here:?} against {there:?}"))
+            let alike = match (here, there) {
+                (Some(here), Some(there)) => here.seen_alike(there),
+                (None, None) => true,
+                _ => false,
+            };
+            (!alike).then(|| format!("sighting {index} differs: {here:?} against {there:?}"))
         });
         differing.or_else(|| {
             let report = (&self.verdict, &self.reported, &self.limits, &self.ending);

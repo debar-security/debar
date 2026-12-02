@@ -3,7 +3,8 @@
 
 use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end};
 use acceptance::produced_bytes::{
-    NONE_HELD, UNBOUNDED, first_difference, produced_bytes_corpus, seen_by_signatures,
+    NONE_HELD, UNBOUNDED, first_difference, hands_matching_a_part_whole, produced_bytes_corpus,
+    seen_by_signatures,
 };
 use acceptance::{
     instructions_to_scan_one_small_file, median_seconds_to_scan_one_small_file, memory_once_ready,
@@ -92,6 +93,15 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
         let unbounded = seen_by_signatures(&official.image, &file.path, UNBOUNDED).unwrap();
         let none_held = seen_by_signatures(&official.image, &file.path, NONE_HELD).unwrap();
         let name = file.path.display();
+        if let Some(length) = file.part_matched_whole {
+            for (held, lines) in [(UNBOUNDED, &unbounded), (NONE_HELD, &none_held)] {
+                if !hands_matching_a_part_whole(lines, length) {
+                    failures.push(format!(
+                        "{name}: holding {held}, no part of {length} bytes is handed to matching whole"
+                    ));
+                }
+            }
+        }
         match file.known_difference {
             None => {
                 if let Some(difference) = first_difference(&unbounded, &none_held) {
