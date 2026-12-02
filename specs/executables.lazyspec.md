@@ -25,7 +25,8 @@ What a scan finds at the places an extended signature names inside a Windows exe
 
 ## A Windows Executable Whose Section Is Listed By Its Size And Hash Is Detected
 
-- Each section with bytes in the file is hashed from its start rounded down to the file alignment, over its size rounded up to the file alignment and cut at the end of the file.
+- A section's window runs from its start rounded down to the file alignment, over its size rounded up to the file alignment, cut at the end of the file.
+- A section with bytes in the file has its window hashed when a section-hash signature lists the window's size, or any size; no other window is hashed.
 - A section is detected when a section-hash signature lists that size, or any size, with the section's MD5, SHA-1 or SHA-256 hash.
 - A section that starts beyond the end of the file is not hashed, and the other sections still are.
 - Where the reference scanner cannot read an executable's header, no section is detected.

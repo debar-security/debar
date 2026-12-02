@@ -535,6 +535,24 @@ fn sections_are_hashed_within_the_section_hash_limit(requirement: &str) {
         "{requirement}"
     );
 
+    let (directory, compiled) = long_section_databases(&past_the_section_hash_limit, 1);
+    assert_eq!(
+        reported_for(
+            &directory,
+            &compiled.image,
+            &past_the_section_hash_limit,
+            &["--every-match", "--alert-exceeds-max"]
+        ),
+        (
+            vec![
+                "Test.FirstLongSection.UNOFFICIAL".to_owned(),
+                "Test.LastSection.UNOFFICIAL".to_owned()
+            ],
+            serde_json::json!([])
+        ),
+        "{requirement}"
+    );
+
     let program_shaped = with_filled_sections(windows_executable());
     let (directory, compiled) =
         section_hash_databases("executable-section-hash-limit", &program_shaped);

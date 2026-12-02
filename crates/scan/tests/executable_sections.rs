@@ -1041,14 +1041,15 @@ impl ObjectBytes for CountingReads<'_> {
 #[test]
 fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Outcome {
     let object = Pe::new().bytes()?;
-    let compiled = image(&[], false)?;
-    let image = Image::open(&compiled)?;
+    let switched_off = image(&[], false)?;
+    let switched_on = image(&[], true)?;
     let without_sections: Vec<&dyn FormatModule> = BUILT_IN_MODULES
         .iter()
         .copied()
         .filter(|module| !module.kinds().contains(&ObjectKind::WindowsExecutable))
         .collect();
-    let bytes_read = |modules: FormatModules<'_>| {
+    let bytes_read = |compiled: &[u8], modules: FormatModules<'_>| -> Outcome<u64> {
+        let image = Image::open(compiled)?;
         let counting = CountingReads {
             bytes: &object,
             read: Cell::new(0),
@@ -1065,12 +1066,18 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
             "{:?}",
             report.completion
         );
-        counting.read.get()
+        Ok(counting.read.get())
     };
 
+    let off = bytes_read(&switched_off, FormatModules::built_in())?;
     assert_eq!(
-        bytes_read(FormatModules::built_in()),
-        bytes_read(FormatModules::new(&without_sections))
+        off,
+        bytes_read(&switched_off, FormatModules::new(&without_sections))?
+    );
+    let on = bytes_read(&switched_on, FormatModules::built_in())?;
+    assert!(
+        on > off,
+        "{on} bytes read with section hashes on, {off} off"
     );
     Ok(())
 }

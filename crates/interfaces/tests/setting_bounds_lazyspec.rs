@@ -574,6 +574,48 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_decompressed_gzip_or_z
     }
 }
 
+const ONE_GIBIBYTE: u32 = 1 << 30;
+
+struct HeadersThenZeros {
+    headers: Vec<u8>,
+    length: u64,
+}
+
+impl ObjectBytes for HeadersThenZeros {
+    fn length(&self) -> u64 {
+        self.length
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        for (at, byte) in (offset..).zip(into.iter_mut()) {
+            *byte = usize::try_from(at)
+                .ok()
+                .and_then(|at| self.headers.get(at))
+                .copied()
+                .unwrap_or(0);
+        }
+        Ok(())
+    }
+}
+
+fn with_a_section_over_one_gibibyte() -> HeadersThenZeros {
+    let one_section = Layout {
+        length: 0x4000,
+        sections: 1,
+        spacing: 0x200,
+    };
+    let mut headers = one_section.program();
+    let section_length = (ONE_GIBIBYTE + 0x200).to_le_bytes();
+    let table = NEW_HEADER_AT + 24 + 0xe0;
+    headers[table + 8..table + 12].copy_from_slice(&section_length);
+    headers[table + 16..table + 20].copy_from_slice(&section_length);
+    headers.truncate(0x200);
+    HeadersThenZeros {
+        headers,
+        length: 0x200 + u64::from(ONE_GIBIBYTE + 0x200),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Layout {
     length: u32,
@@ -718,6 +760,8 @@ fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_win
         "{REQUIREMENT}"
     );
 
+    a_section_over_one_gibibyte_is_still_skipped_and_named(&image, REQUIREMENT);
+
     let path = file_holding("section-hash-bytes-per-object-byte", &program);
     let low_allowance = settings(&[
         (
@@ -765,6 +809,34 @@ fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_win
     assert!(
         with_hashing <= without_hashing + one_decode,
         "{REQUIREMENT}: {with_hashing} bytes read with hashing, {without_hashing} without, one decode {one_decode}"
+    );
+}
+
+fn a_section_over_one_gibibyte_is_still_skipped_and_named(image: &Image<'_>, requirement: &str) {
+    let over_one_gibibyte = with_a_section_over_one_gibibyte();
+    let report = scan(
+        image,
+        &over_one_gibibyte,
+        &settings(&[
+            (
+                "limits.section-hash-bytes-per-object-byte",
+                "unbounded".to_owned(),
+            ),
+            ("limits.file-size", "unbounded".to_owned()),
+            ("limits.scan-size", "unbounded".to_owned()),
+        ]),
+        &mut Unobserved,
+    );
+    assert!(
+        matches!(report.completion, Completion::LimitReached)
+            && report
+                .limits
+                .iter()
+                .map(|reached| reached.limit)
+                .eq([Limit::LargestHashedSection]),
+        "{requirement}: {:?} {:?}",
+        report.completion,
+        report.limits
     );
 }
 
