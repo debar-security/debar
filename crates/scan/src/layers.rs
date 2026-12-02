@@ -112,12 +112,8 @@ impl<'o> Layers<'o> {
     }
 
     pub(crate) fn nearest_object(&self) -> LayerId {
-        self.nested
-            .iter()
-            .rev()
-            .find(|layer| layer.arrival != Arrival::View)
-            .unwrap_or(&self.top_level)
-            .id
+        let (nearest, _) = self.nearest_object_and_its_parent();
+        nearest
     }
 
     pub(crate) fn nearest_object_and_its_parent(&self) -> (LayerId, Option<LayerId>) {

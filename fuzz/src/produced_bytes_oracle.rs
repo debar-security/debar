@@ -862,4 +862,52 @@ mod tests {
             ]),
         ));
     }
+
+    #[test]
+    fn a_pdf_part_lost_while_a_child_embedded_in_it_is_still_scanned_is_not_left_out() {
+        let pdf = top_level(0, PDF);
+        let stream = part_of(&pdf, 1, TEXT);
+        let embedded = part_of(&stream, 2, BINARY);
+
+        assert!(!a_known_defect_explains(
+            &complete(vec![
+                matched(&pdf, 7),
+                matched(&stream, 17),
+                hashed(&stream),
+                matched(&embedded, 9),
+                hashed(&embedded),
+                script_fact(&pdf),
+            ]),
+            &held_bytes_reached(vec![
+                matched(&pdf, 7),
+                held_bytes_named(&pdf),
+                matched(&embedded, 9),
+                hashed(&embedded),
+            ]),
+        ));
+    }
+
+    #[test]
+    fn vba_project_text_lost_while_its_digests_are_still_tested_is_not_left_out() {
+        let document = top_level(0, OLE2);
+        let text_hashed = sighted(
+            &document,
+            1,
+            SCRIPT,
+            Sight::Hashed(ObjectDigests::default()),
+        );
+
+        assert!(!a_known_defect_explains(
+            &complete(vec![
+                vba_project_text(&document),
+                text_hashed.clone(),
+                matched(&document, 7),
+            ]),
+            &held_bytes_reached(vec![
+                held_bytes_named(&document),
+                text_hashed,
+                matched(&document, 7),
+            ]),
+        ));
+    }
 }

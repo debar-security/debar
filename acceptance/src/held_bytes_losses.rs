@@ -80,10 +80,16 @@ pub fn losses_the_held_bytes_limit_explains(
     })
 }
 
-pub fn is_wholly_lost(held: &[Sighted], lost: &BTreeSet<usize>, object: u64) -> bool {
-    held.iter()
-        .enumerate()
-        .all(|(index, sighted)| sighted.object != object || lost.contains(&index))
+fn is_a_part_lost_whole(held: &[Sighted], lost: &BTreeSet<usize>, part: u64) -> bool {
+    held.iter().enumerate().all(|(index, sighted)| {
+        lost.contains(&index) || (sighted.object != part && sighted.parent != Some(part))
+    })
+}
+
+fn are_its_script_views_lost_whole(held: &[Sighted], lost: &BTreeSet<usize>, ole2: u64) -> bool {
+    held.iter().enumerate().all(|(index, sighted)| {
+        lost.contains(&index) || !(sighted.object == ole2 && sighted.a_script)
+    })
 }
 
 struct Aligned {
@@ -192,12 +198,17 @@ fn is_left_out_of(
 ) -> bool {
     let what_matching_saw = matches!(sighting.seen, Seen::Matched | Seen::Hashed | Seen::Alert);
     match holder {
-        Holder::Ole2 => sighting.object == object && sighting.a_script && what_matching_saw,
+        Holder::Ole2 => {
+            sighting.object == object
+                && sighting.a_script
+                && what_matching_saw
+                && are_its_script_views_lost_whole(held, lost, object)
+        }
         Holder::Pdf => {
             (sighting.object == object && sighting.seen == Seen::ScriptFact)
                 || (sighting.parent == Some(object)
                     && what_matching_saw
-                    && is_wholly_lost(held, lost, sighting.object))
+                    && is_a_part_lost_whole(held, lost, sighting.object))
         }
         Holder::Other => false,
     }

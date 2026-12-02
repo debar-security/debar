@@ -70,7 +70,7 @@ impl KnownDifference {
     pub const fn once_seen_alike(self) -> &'static str {
         match self {
             Self::VbaProjectTextLeftOut | Self::PdfObjectStreamsPastTheFixedRoomLeftOut => {
-                "remove its mark from acceptance/src/produced_bytes.rs and its producer's rule from is_left_out_of in fuzz/src/produced_bytes_oracle.rs"
+                "remove its mark from acceptance/src/produced_bytes.rs and its producer's rule from is_left_out_of in acceptance/src/held_bytes_losses.rs, which the fuzz oracle shares"
             }
             Self::ReadAllowanceSpentProducingAgain => {
                 "remove its mark from acceptance/src/produced_bytes.rs; the fuzz oracle has no tolerance for it"
@@ -164,16 +164,20 @@ pub fn produced_bytes_corpus(into: &Path) -> Outcome<Vec<CorpusFile>> {
 
 #[must_use]
 pub fn hands_matching_a_part_whole(lines: &[Value], length: u64) -> bool {
-    lines.iter().any(|line| {
-        line["sight"] == "matched"
-            && line["depth"].as_u64().is_some_and(|depth| depth > 0)
-            && line["length"] == length
-            && line["reads"].as_array().is_some_and(|reads| {
-                reads
-                    .iter()
-                    .any(|run| run["offset"] == 0 && run["length"] == length)
-            })
-    })
+    let complete = lines
+        .last()
+        .is_some_and(|ending| ending["ending"] == "complete");
+    complete
+        && lines.iter().any(|line| {
+            line["sight"] == "matched"
+                && line["depth"].as_u64().is_some_and(|depth| depth > 0)
+                && line["length"] == length
+                && line["reads"].as_array().is_some_and(|reads| {
+                    reads
+                        .iter()
+                        .any(|run| run["offset"] == 0 && run["length"] == length)
+                })
+        })
 }
 
 fn spends_the_read_allowance_producing_again(slice_kind: &str, slice: &Path) -> bool {
@@ -618,7 +622,14 @@ mod tests {
     }
 
     fn sighted(object: &Object, depth: u64, kind: &str, sight: &Value) -> Value {
-        let mut line = json!({ "object": object.id, "parent": object.parent, "depth": depth, "ancestors": object.ancestors, "within": object.kind, "kind": kind });
+        let Object {
+            id,
+            parent,
+            ancestors,
+            kind: within,
+            ..
+        } = object;
+        let mut line = json!({ "object": id, "parent": parent, "depth": depth, "ancestors": ancestors, "within": within, "kind": kind });
         if let (Some(line), Some(sight)) = (line.as_object_mut(), sight.as_object()) {
             line.extend(sight.clone());
         }
@@ -1473,5 +1484,55 @@ mod tests {
             &complete(vec![matched(&pdf, 7), read_in_part]),
             64
         ));
+    }
+
+    #[test]
+    fn a_pdf_part_lost_while_a_child_embedded_in_it_is_still_scanned_is_not_the_known_object_stream_difference()
+     {
+        let pdf = top_level(0, "Pdf");
+        let stream = part_of(&pdf, 1, "Text");
+        let embedded = part_of(&stream, 2, "BinaryData");
+        let held = complete(vec![
+            matched(&pdf, 7),
+            matched(&stream, 17),
+            hashed(&matched(&stream, 17)),
+            matched(&embedded, 9),
+            hashed(&matched(&embedded, 9)),
+            script_fact(&pdf),
+        ]);
+        let none_held = held_bytes_reached(vec![
+            matched(&pdf, 7),
+            held_bytes_named(&pdf),
+            matched(&embedded, 9),
+            hashed(&matched(&embedded, 9)),
+        ]);
+
+        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn vba_project_text_lost_while_its_digests_are_still_tested_is_not_the_known_vba_difference() {
+        let document = top_level(0, "Ole2");
+        let text = vba_project_text(&document);
+        let held = complete(vec![text.clone(), hashed(&text), matched(&document, 7)]);
+        let none_held = held_bytes_reached(vec![
+            held_bytes_named(&document),
+            hashed(&text),
+            matched(&document, 7),
+        ]);
+
+        assert!(shows(VBA, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn a_scan_that_ends_incomplete_does_not_hand_matching_a_part_whole() {
+        let pdf = top_level(0, "Pdf");
+        let lines = ended(
+            vec![matched(&pdf, 7), matched(&part_of(&pdf, 1, "Text"), 64)],
+            &[],
+            json!({ "ending": "incomplete", "failure": "a read failed" }),
+        );
+
+        assert!(!hands_matching_a_part_whole(&lines, 64));
     }
 }

@@ -97,7 +97,7 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
             for (held, lines) in [(UNBOUNDED, &unbounded), (NONE_HELD, &none_held)] {
                 if !hands_matching_a_part_whole(lines, length) {
                     failures.push(format!(
-                        "{name}: holding {held}, no part of {length} bytes is handed to matching whole"
+                        "{name}: holding {held}, the scan does not complete with a part of {length} bytes handed to matching whole"
                     ));
                 }
             }
