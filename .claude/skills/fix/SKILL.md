@@ -18,7 +18,7 @@ Write the failing test first, through the crate's public interface, named for th
 
 Name where the bad value or state first appears, and why. Fix it there, never where it shows. Three hypotheses tried and failed, or no cause you can name: stop and ask (unattended: hand back).
 
-Never: retry, sleep, widen a match arm, add a fallback default, swallow an error (Constitution §15), skip or loosen a test, weaken a requirement or comparison, or special-case the reported input. Never raise a throughput record or loosen a budget; that is a person's decision recorded in DECISIONS.
+Never: retry, sleep, widen a match arm, add a fallback default, swallow an error (Constitution §15), skip or loosen a test, weaken a requirement or comparison, or special-case the reported input. Never raise a throughput record or loosen a budget; that is the owner's decision, recorded on the pull request.
 
 ## 4. Green and check
 

@@ -1,6 +1,6 @@
 ---
 name: build
-description: "Debar: net-new behaviour or a roadmap piece. Agreed design in DECISIONS, requirement through /lazyspec, failing test first, the least code that passes, the full check and the comparison. TRIGGER on /build or a request to add, implement, support or measure something that does not exist yet."
+description: "Debar: net-new behaviour or a roadmap piece. Agreed design, requirement through /lazyspec, failing test first, the least code that passes, the full check and the comparison. TRIGGER on /build or a request to add, implement, support or measure something that does not exist yet."
 argument-hint: '[--unattended] <what to build> | <issue number>'
 ---
 
@@ -12,7 +12,7 @@ Run the `claim` skill: find or create the issue (its body says the outcome wante
 
 ## 2. The design is agreed
 
-Read `architecture-overview/ROADMAP.md` for where the work sits and `architecture-overview/DECISIONS.md` for what is settled. A new piece, or a choice the decisions do not settle that a person would want to make (a new layer, crate or dependency, a difference a signature can observe, a budget), needs a person's agreement recorded in DECISIONS first: stop and ask (unattended: hand back). Choices inside a settled design are yours; record the ones a later reader needs.
+Read `architecture-overview/ROADMAP.md` for where the work sits and `PRODUCT.md` and `specs/` for what is settled. A new piece, or a choice they do not settle that a person would want to make (a new layer, crate or dependency, a difference a signature can observe, a budget), needs a person's agreement first, written where it belongs (a principle in `PRODUCT.md`, what is built as requirements in `specs/`): stop and ask (unattended: hand back). Choices inside a settled design are yours; record the ones a later reader needs.
 
 ## 3. What the reference does
 
@@ -28,4 +28,4 @@ The least code that passes. Where a budget applies, the measurement sits beside 
 
 ## 6. Hand in
 
-The `pr` skill. Decisions you took alone go under **What needs a decision**, and the settled ones into DECISIONS.
+The `pr` skill. Decisions you took alone go under **What needs a decision**.

@@ -50,7 +50,7 @@ Get everything about the issue in one call:
 ./in-toolchain cargo xtask issue-brief <issue>
 ```
 
-It prints the title, labels, the number of sub-issues, any pull requests closing it, the commits already on the branch (from a resumed draft), the description and every comment in order, including a person's answers to an earlier hand-back. Read further only what the brief points to: the requirement in `specs/`, the decision in DECISIONS, the study note, the code. Classify the issue by the `claim` skill's [work-classification.md](../claim/work-classification.md) rules.
+It prints the title, labels, the number of sub-issues, any pull requests closing it, the commits already on the branch (from a resumed draft), the description and every comment in order, including a person's answers to an earlier hand-back. Read further only what the brief points to: the requirement in `specs/`, the principle in `PRODUCT.md`, the study note, the code. Classify the issue by the `claim` skill's [work-classification.md](../claim/work-classification.md) rules.
 
 Decide the lane, as `/work` does: a defect in existing behaviour goes to `fix`; net-new behaviour inside an agreed design goes to `build`. Anything else needs a person: unattended, hand back (unattended.md, **Hand back when**); attended, ask. Investigating is cheap; changing code is not. When the issue needs a person, settle that now, before writing code.
 

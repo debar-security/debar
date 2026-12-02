@@ -48,7 +48,7 @@ Pieces 10 to 12 come after the first release. Pieces 1 and 2 come first whatever
 
 ## The performance track
 
-Speed is a standing track beside the pieces, not a final slice (DECISIONS, "Aim for fifty times the reference's speed"). The aim is fifty times the reference on every corpus kind; each kind's best figure is a ratchet that only tightens. Each step profiles the stages with `scan-profile`, pulls the lever the profile shows is largest, records the before and after in DECISIONS and lowers the records.
+Speed is a standing track beside the pieces, not a final slice. The aim is fifty times the reference on every corpus kind; each kind's best figure is a ratchet that only tightens. Each step profiles the stages with `scan-profile`, pulls the lever the profile shows is largest, gives the before and after in its pull request and lowers the records.
 
 In progress.
 
@@ -71,7 +71,7 @@ No test can cover every possible file, so Constitution §1 rests on three kinds 
 
 ## Candidates under consideration
 
-Ideas for inside the layers. None is decided; each is settled in the design of its piece and recorded in [DECISIONS.md](./DECISIONS.md).
+Ideas for inside the layers. None is decided; each is settled in the design of its piece.
 
 - **Signatures as a compiled program.** The compiler sees every signature at once and groups them by the facts they require, so the engine selects the applicable set from an object's facts before matching any bytes.
 - **Work on demand.** A fact is computed only when a live signature asks for it.

@@ -8,6 +8,14 @@ The shared contract, whichever agent runs. What Debar is and aims for: [PRODUCT.
 
 Each kind of thing has one home. Look there, and put new material there.
 
+**What is documented, and where.** Three documents state what Debar is, each stating only what is true now:
+
+1. **`CONSTITUTION.md`, the law.** Hard requirements that bind everything else.
+2. **`PRODUCT.md`, the rules of the product.** The principles that shape it, such as native mode and compatibility mode.
+3. **`specs/`, what is being built or is built.** Requirements, each married to its test.
+
+There is no decision log: never create one, write to one, or treat one as settled. A decision changes the document it belongs in, and its reasons go in the commit message and the pull request. Nothing is kept because it was come across: every document and every line in it has a purpose, and what has none is deleted.
+
 | What | Where |
 | --- | --- |
 | What Debar is and promises | `PRODUCT.md` |
@@ -15,12 +23,11 @@ Each kind of thing has one home. Look there, and put new material there.
 | How to write the code | `CODING-GUIDELINES.md` |
 | Layers and what each may use | `architecture-overview/ARCHITECTURE.md` |
 | The pieces, their order and what exists so far | `architecture-overview/ROADMAP.md` |
-| Decisions and why they were made | `architecture-overview/DECISIONS.md` |
 | Where requirements live | `lazyspec.md` |
 | Work set aside for later | `DEFERRED.md` |
 | Work to do, who holds it, and its state | GitHub issues on the "Debar" board, https://github.com/orgs/debar-security/projects/1 |
 | What an automated review checks, in priority order | `REVIEWING.md`; CodeRabbit's checks are `.coderabbit/pre-merge-checks/` |
-| Which checks block a merge, by the names GitHub reports, and which only advise | `architecture-overview/DECISIONS.md`, 2026-12-01, "What blocks a merge, and what advises" |
+| Which checks block a merge, by the names GitHub reports, and which only advise | `.claude/skills/pr/SKILL.md`, "The checks a merge needs" |
 | How to report a vulnerability | `SECURITY.md` |
 | How a task runs, step by step | `.claude/skills/<name>/SKILL.md`; the catalogue is `.claude/README.md` |
 | Everything about a reference scanner | `study/<format>/`, never committed |
@@ -42,7 +49,7 @@ Each kind of thing has one home. Look there, and put new material there.
 | add a crate or raise a dependency's version | "Depend with care" in `CODING-GUIDELINES.md` |
 | open a file, map memory, open a socket or read the clock | Constitution §9. Ask the platform layer for it |
 | write a committed file that mentions a reference scanner | Constitution §4. A committed file may name its signature format as supported and the surface Debar is compatible with (commands, parameters, protocol messages, configuration options, output). How it works inside goes in `study/` |
-| start a piece of work | `architecture-overview/ROADMAP.md` for where it sits, and `architecture-overview/DECISIONS.md` for what is already settled |
+| start a piece of work | `architecture-overview/ROADMAP.md` for where it sits, and `PRODUCT.md` and `specs/` for what is already settled |
 
 ## Terminology
 
@@ -68,7 +75,7 @@ Every task runs through the repository's skills; each `SKILL.md` carries its own
 - **Work starts by claiming its issue.** No change starts until its GitHub issue is claimed: find it (the work in hand, open issues, open pull requests) or create one, then `./in-toolchain cargo xtask claim <issue>...` (with `GH_TOKEN` exported). One branch holds an issue at a time; exit 3 means someone else holds it: stop, report the holder, never take over their branch. Steps: `.claude/skills/claim/SKILL.md` (Claude: `/claim`).
 - **Handing work in follows `.claude/skills/pr/SKILL.md`** (Claude: `/pr`), always as a pull request: `main` takes no direct pushes, and a pull request merges only when its required checks pass. It closes the issues the branch holds.
 - One piece at a time, in the order in `architecture-overview/ROADMAP.md`.
-- A piece starts with its design agreed with a person and recorded in `architecture-overview/DECISIONS.md`.
+- A piece starts with its design agreed with a person: its principles in `PRODUCT.md`, what it builds as requirements in `specs/`.
 - Requirements are written through `/lazyspec`, each married to its test. Before finishing any task, run `/lazyspec-validate`.
 - Tests come before the code they prove.
 - Anything learned about a reference scanner on the way is written into `study/` before the task ends.
@@ -78,7 +85,7 @@ Every task runs through the repository's skills; each `SKILL.md` carries its own
 When work is split between agents, each task is sized so its agent can judge its own result, and briefed as a colleague would be, not handed a sliver.
 
 - **A task is one outcome a reviewer can check end to end**: a requirement passes, a measurement moves, a harness count changes, a note answers a question. Never a function or a file.
-- **An issue states the problem or outcome, its evidence and how we will know it is met, never the solution**; the solution is decided while building and recorded in DECISIONS or the pull request.
+- **An issue states the problem or outcome, its evidence and how we will know it is met, never the solution**; the solution is decided while building and recorded in the pull request.
 - **Each task is an issue on the board**, claimed by the branch of the worktree that does it before it starts, so parallel agents never take the same work.
 - **No epics, sub-issue hierarchies or pre-planned backlog.** An issue is created when work is claimed or when a problem is found, never to plan future work.
 - **Too small** when the brief dictates how (signatures, file layout, steps), when the agent cannot tell whether its result is right without someone else's piece, or when nothing checkable stands alone. Merge it into a larger task.
@@ -111,7 +118,7 @@ Everything builds and runs inside the toolchain image, on CI and on a developer 
 | measure hash lookups per second | `./in-toolchain cargo run --release --locked -p debar-matching --example hash_lookup_rate -- IMAGE` |
 | measure scanning throughput over files, COUNT files at once | `./in-toolchain target/release/debar measure-scan --image FILE [--threads COUNT] PATH...` |
 | see where a scan's instructions go, stage by stage, on every corpus kind | `./in-toolchain cargo run --release --locked -p acceptance --bin scan-profile [IMAGE [DEBAR]]` (the official image and the current binary by default) |
-| record a faster scan in the throughput ratchet | lower the kind's figure in `acceptance/best-scan-speed.json` to the one the failing ratchet test prints; never raise one without a person's decision recorded in DECISIONS |
+| record a faster scan in the throughput ratchet | lower the kind's figure in `acceptance/best-scan-speed.json` to the one the failing ratchet test prints; never raise one without the owner's approval recorded on the pull request |
 | bound the per-scan logical state of an image | `./in-toolchain cargo run --release --locked -p debar-matching --example logical_state_bound -- IMAGE` |
 | check that a release may be cut | `./in-toolchain cargo xtask release-check` |
 | claim an issue, classify it, take the next Open one, hand one back, record a pull request's size | `export GH_TOKEN="$(gh auth token)"`, then `./in-toolchain cargo xtask claim`, `classify-work`, `claim-next`, `check-claim`, `issue-brief`, `hand-back`, `record-pull-request-size` or `ready-for-review` (`.claude/README.md`; the token needs the `project` scope) |
@@ -129,8 +136,8 @@ What each check enforces:
 - **workflows**: `zizmor` over `.github/workflows`.
 - **fuzz-targets**: `cargo check` of the fuzz workspace (`fuzz/`), its own workspace that the other checks do not build, so a change that stops a fuzz target compiling fails here and not only in CI's fuzz job. `cargo xtask fuzz` builds every target before running any, so a target that does not compile ends its log with the compiler's error.
 
-CI (`.github/workflows/checks.yml`) fetches the pinned databases, runs `./in-toolchain cargo xtask check` on amd64 and arm64, checks that both compiled the same image, and runs `cargo xtask miri` and `cargo xtask fuzz 30` for every push and pull request, so a change that passes locally passes there. No workflow here runs the reference scanner: the sibling comparison harness pulls `main`, compares it on its own schedule, and opens an issue in its own repository for a regression, which `.github/workflows/comparison-issues.yml` mirrors here (DECISIONS, 2026-11-30).
+CI (`.github/workflows/checks.yml`) fetches the pinned databases, runs `./in-toolchain cargo xtask check` on amd64 and arm64, checks that both compiled the same image, and runs `cargo xtask miri` and `cargo xtask fuzz 30` for every push and pull request, so a change that passes locally passes there. No workflow here runs the reference scanner: the sibling comparison harness pulls `main`, compares it on its own schedule, and opens an issue in its own repository for a regression, which `.github/workflows/comparison-issues.yml` mirrors here.
 
-**Review and scanning.** `main` takes changes only through a pull request whose required checks pass, with no bypass. Every pull request is also reviewed by CodeRabbit (`.coderabbit.yaml`, `.coderabbit/`), free for open source, against `REVIEWING.md`; what blocks a merge and what only advises is set in DECISIONS (2026-12-01, "What blocks a merge, and what advises"), with the exact check names; in short, the deterministic checks and CodeRabbit's integrity checks block, its findings on product code advise, and every finding is answered before the merge: a Critical or Major one fixed, and a Minor or Trivial one about a protective file, a false positive or content silently skipped fixed as if Major; every other one is listed in one follow-up issue per pull request and fixed by priority (the `pr` skill). A resolved review thread is not an answered finding: the author can resolve their own threads, so a finding counts as answered only when the code fixes it or the follow-up issue is linked from its thread. It reviews every push on its own, except a push that merges `main` in: after one, comment `@coderabbitai full review` on the pull request. `.github/workflows/code-scanning.yml` runs CodeQL on every pull request and daily, and checks the dependencies against the day's advisories; `.github/workflows/scorecard.yml` publishes the OpenSSF Scorecard. `.github/workflows/continuous-fuzzing.yml` runs ClusterFuzzLite (`.clusterfuzzlite/`): every pull request fuzzes every target for 15 minutes between them, and every night for four and a half hours, keeping the corpus that grows between runs; a crash or hang fails the run and its input is kept as a workflow artifact. Every target `fuzz/Cargo.toml` lists joins without further setup. A vulnerability any of them finds is handled privately, as `SECURITY.md` says, never in a public issue (DECISIONS, 2026-12-01).
+**Review and scanning.** `main` takes changes only through a pull request whose required checks pass, with no bypass. Every pull request is also reviewed by CodeRabbit (`.coderabbit.yaml`, `.coderabbit/`), free for open source, against `REVIEWING.md`; what blocks a merge and what only advises is the `pr` skill's "The checks a merge needs", with the exact check names; in short, the deterministic checks and CodeRabbit's integrity checks block, its findings on product code advise, and every finding is answered before the merge: a Critical or Major one fixed, and a Minor or Trivial one about a protective file, a false positive or content silently skipped fixed as if Major; every other one is listed in one follow-up issue per pull request and fixed by priority (the `pr` skill). A resolved review thread is not an answered finding: the author can resolve their own threads, so a finding counts as answered only when the code fixes it or the follow-up issue is linked from its thread. It reviews every push on its own, except a push that merges `main` in: after one, comment `@coderabbitai full review` on the pull request. `.github/workflows/code-scanning.yml` runs CodeQL on every pull request and daily, and checks the dependencies against the day's advisories; `.github/workflows/scorecard.yml` publishes the OpenSSF Scorecard. `.github/workflows/continuous-fuzzing.yml` runs ClusterFuzzLite (`.clusterfuzzlite/`): every pull request fuzzes every target for 15 minutes between them, and every night for four and a half hours, keeping the corpus that grows between runs; a crash or hang fails the run and its input is kept as a workflow artifact. Every target `fuzz/Cargo.toml` lists joins without further setup. A vulnerability any of them finds is handled privately, as `SECURITY.md` says, never in a public issue.
 
 **The image.** `toolchain.Dockerfile` defines it; `toolchain-image` holds the published image's digest, which `./in-toolchain` runs. To change the image, edit the Dockerfile (or `rust-toolchain-nightly`, the one nightly used for Miri, fuzzing and sanitizers), try it locally with `docker build -f toolchain.Dockerfile -t debar-toolchain:local .` and `DEBAR_TOOLCHAIN_IMAGE=debar-toolchain:local ./in-toolchain cargo xtask check`, then push: the `toolchain-image` workflow builds both architectures, publishes them to `ghcr.io/debar-security/debar-toolchain`, and prints the line to commit to `toolchain-image`. Keep the Rust version in the Dockerfile's base image and in `rust-toolchain.toml` the same.

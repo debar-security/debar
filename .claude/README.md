@@ -9,7 +9,7 @@ The catalogue of this repository's skills, agents and board tasks. The shared co
 | Skill | What it does |
 | --- | --- |
 | `/work <anything>` | Front door: classifies the task (understand, fix, build, decide) and routes it to its lane |
-| `/explore <area>` | Read-only investigation of the code, roadmap, decisions and study notes; routes any change to a lane |
+| `/explore <area>` | Read-only investigation of the code, roadmap, product, specifications and study notes; routes any change to a lane |
 | `/fix <what is broken>` | A defect: claim, failing test, named root cause, fix at the cause, full check, hand in |
 | `/build <what>` | Net-new behaviour inside an agreed design: claim, requirement through `/lazyspec`, failing test, code, full check and comparison, hand in |
 | `/claim <the work \| issue>` | Find or create the issue (problem, evidence, done when; never the solution) and claim it before changing anything; stops when someone else holds it |
