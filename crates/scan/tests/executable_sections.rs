@@ -1,15 +1,21 @@
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
+
+use debar_formats::{
+    BUILT_IN_MODULES, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource,
+    Stage,
+};
 use debar_image::{
     ByteSet, Category, Digest, EngineFeature, HashPurpose, HashSignature, HashedSize, Image,
     ImageBuilder, Indicator, KindDescription, MagicTable, ObjectKind, OwnBytes, RecognitionRank,
     SignatureGroup, TypingRules,
 };
-use debar_matching::{DigestNeed, ObjectDigests};
+use debar_matching::{DigestNeed, ExecutableSection, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, FinishedObject, LayerId, Limit, Limits, Matching, ObjectBytes, ObjectObserver,
-    ScanSettings, ScanTime, Unobserved, Verdict, scan,
+    Completion, FinishedObject, FormatModules, LayerId, Limit, Limits, Matching, ObjectBytes,
+    ObjectObserver, ScanSettings, ScanTime, Unobserved, Verdict, scan, scan_with_modules,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -1008,5 +1014,141 @@ fn an_object_whose_sections_cannot_be_read_again_is_not_cacheable() -> Outcome {
         "{completion:?}"
     );
     assert_eq!(told, [false]);
+    Ok(())
+}
+
+struct CountingReads<'b> {
+    bytes: &'b [u8],
+    read: Cell<u64>,
+}
+
+impl ObjectBytes for CountingReads<'_> {
+    fn length(&self) -> u64 {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let asked = u64::try_from(into.len()).unwrap_or(u64::MAX);
+        self.read.set(self.read.get().saturating_add(asked));
+        self.bytes.read_at(offset, into)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_again_at(offset, into)
+    }
+}
+
+#[test]
+fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Outcome {
+    let object = Pe::new().bytes()?;
+    let compiled = image(&[], false)?;
+    let image = Image::open(&compiled)?;
+    let without_sections: Vec<&dyn FormatModule> = BUILT_IN_MODULES
+        .iter()
+        .copied()
+        .filter(|module| !module.kinds().contains(&ObjectKind::WindowsExecutable))
+        .collect();
+    let bytes_read = |modules: FormatModules<'_>| {
+        let counting = CountingReads {
+            bytes: &object,
+            read: Cell::new(0),
+        };
+        let report = scan_with_modules(
+            &image,
+            &counting,
+            &ScanSettings::default(),
+            modules,
+            &mut Unobserved,
+        );
+        assert!(
+            matches!(report.completion, Completion::Complete),
+            "{:?}",
+            report.completion
+        );
+        counting.read.get()
+    };
+
+    assert_eq!(
+        bytes_read(FormatModules::built_in()),
+        bytes_read(FormatModules::new(&without_sections))
+    );
+    Ok(())
+}
+
+struct SectionsListedTwice;
+
+const LISTED_TWICE: [ExecutableSection; 1] = [ExecutableSection {
+    start: 0x200,
+    length: 0x600,
+}];
+
+impl FormatModule for SectionsListedTwice {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::WindowsExecutable]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::AfterOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        _object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(ListsLeft(2)))
+    }
+}
+
+struct ListsLeft(u32);
+
+impl<'o> PartSource<'o> for ListsLeft {
+    fn next(
+        &mut self,
+        _context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let Some(left) = self.0.checked_sub(1) else {
+            return Ok(None);
+        };
+        self.0 = left;
+        Ok(Some(ModuleOutput::ExecutableSections(
+            LISTED_TWICE.to_vec(),
+        )))
+    }
+}
+
+#[test]
+fn the_section_hash_limit_is_shared_by_every_section_list_of_one_object() -> Outcome {
+    let object = Pe::new().bytes()?;
+    let compiled = image(&[section("Test.Wide", part(&object, 0x200..0x800)?)?], true)?;
+    let image = Image::open(&compiled)?;
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        limits: Limits {
+            section_hash_bytes_per_object_byte: Some(1),
+            ..Limits::default()
+        },
+        ..ScanSettings::default()
+    };
+
+    let report = scan_with_modules(
+        &image,
+        &object.as_slice(),
+        &settings,
+        FormatModules::new(&[&SectionsListedTwice]),
+        &mut Unobserved,
+    );
+
+    assert!(
+        matches!(report.completion, Completion::LimitReached),
+        "{:?}",
+        report.completion
+    );
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::SectionHashBytesPerObjectByte)
+    );
     Ok(())
 }

@@ -42,16 +42,15 @@ impl WindowsToHash {
     pub(crate) fn digests(
         &self,
         object: &Object<'_>,
-        most_hashed: Option<u64>,
+        hashed_left: &mut Option<u64>,
     ) -> Result<(DigestsByWindow, Hashed), ScanFailure> {
-        let (selected, how_far) = self.within(most_hashed);
+        let (selected, how_far) = self.within(hashed_left);
         let found = digests_in_one_pass(object, &selected)?;
         Ok((DigestsByWindow(found), how_far))
     }
 
-    fn within(&self, most_hashed: Option<u64>) -> (Vec<SelectedStart>, Hashed) {
+    fn within(&self, hashed_left: &mut Option<u64>) -> (Vec<SelectedStart>, Hashed) {
         let mut selected = Vec::new();
-        let mut hashed_left = most_hashed;
         for (&start, lengths) in &self.lengths_by_start {
             let fitting: Vec<NonZeroU32> = lengths
                 .keys()
@@ -65,7 +64,7 @@ impl WindowsToHash {
                 .range(..=longest)
                 .map(|(_, need)| need)
                 .fold(DigestNeed::default(), |all, need| all.joined_with(*need));
-            hashed_left = hashed_left.map(|left| left.saturating_sub(u64::from(longest.get())));
+            *hashed_left = hashed_left.map(|left| left.saturating_sub(u64::from(longest.get())));
             let cut_short = fitting.len() < lengths.len();
             selected.push(SelectedStart {
                 start,

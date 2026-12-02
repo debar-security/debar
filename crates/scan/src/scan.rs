@@ -277,6 +277,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn run_modules(&mut self, kind: ObjectKind, stage: Stage) -> Result<Flow, ScanFailure> {
         for module in self.modules.for_kind(kind, stage) {
+            if !self.image_uses_the_output_of(module)? {
+                continue;
+            }
             if self.run_module(module)? == Flow::Abort {
                 return Ok(Flow::Abort);
             }
@@ -530,13 +533,23 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 to_hash.add(window, need);
             }
         }
-        let object = &self.current().bytes;
-        let most_hashed = self
-            .settings
-            .limits
-            .section_hash_bytes_per_object_byte
-            .map(|per_byte| per_byte.saturating_mul(object.length()));
-        let (digests, how_far) = to_hash.digests(object, most_hashed)?;
+        let layer = self.current();
+        let hashed_before = layer.section_bytes_hashed;
+        let mut hashed_left =
+            self.settings
+                .limits
+                .section_hash_bytes_per_object_byte
+                .map(|per_byte| {
+                    per_byte
+                        .saturating_mul(layer.bytes.length())
+                        .saturating_sub(hashed_before)
+                });
+        let left_before = hashed_left;
+        let (digests, how_far) = to_hash.digests(&layer.bytes, &mut hashed_left)?;
+        if let (Some(before), Some(after)) = (left_before, hashed_left) {
+            self.current_mut().section_bytes_hashed =
+                hashed_before.saturating_add(before.saturating_sub(after));
+        }
         if how_far == Hashed::UpToTheLimit {
             self.limit_reached_silently(Limit::SectionHashBytesPerObjectByte);
         }
@@ -551,6 +564,16 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn image_uses_the_output_of(&self, module: &dyn FormatModule) -> Result<bool, ScanFailure> {
+        let Some(needed) = module.engine_feature_needed() else {
+            return Ok(true);
+        };
+        Ok(self
+            .image
+            .engine_features()?
+            .is_some_and(|features| features.contains(needed)))
     }
 
     fn section_hashes_switched_on(&self) -> Result<bool, ScanFailure> {
@@ -918,6 +941,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::MostDecodedScriptBytes
             | Limit::MostProducedBytesHeld
             | Limit::SectionHashBytesPerObjectByte
+            | Limit::LargestHashedSection
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders
@@ -1101,6 +1125,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
         | Limit::SectionHashBytesPerObjectByte
+        | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
         | Limit::EmailHeaders

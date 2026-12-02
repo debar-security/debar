@@ -573,11 +573,14 @@ fn a_section_over_one_gibibyte_is_not_hashed(requirement: &str) {
                 "--max-file-size",
                 "0",
                 "--max-scan-size",
-                "0"
+                "0",
+                "--alert-exceeds-max"
             ]
-        )
-        .0,
-        ["Test.FirstSection.UNOFFICIAL"],
+        ),
+        (
+            vec!["Test.FirstSection.UNOFFICIAL".to_owned()],
+            serde_json::json!(["largest-hashed-section"])
+        ),
         "{requirement}"
     );
 }

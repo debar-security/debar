@@ -1,8 +1,9 @@
-use debar_image::ObjectKind;
+use debar_image::{EngineFeature, ObjectKind};
 use debar_matching::ExecutableSection;
 
 use crate::context::ModuleContext;
 use crate::executable_layout::hashed_sections;
+use crate::limits::Limit;
 use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
 use crate::object::Object;
 
@@ -21,12 +22,20 @@ impl FormatModule for WindowsExecutableSections {
         Stage::AfterOwnBytes
     }
 
+    fn engine_feature_needed(&self) -> Option<EngineFeature> {
+        Some(EngineFeature::ExecutableSectionHashes)
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
-        _context: &mut ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Ok(Box::new(Sections(Some(hashed_sections(&object)?))))
+        let hashed = hashed_sections(&object)?;
+        if hashed.one_over_the_largest_skipped {
+            context.reached_silently(Limit::LargestHashedSection);
+        }
+        Ok(Box::new(Sections(Some(hashed.sections))))
     }
 }
 

@@ -1,7 +1,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::ObjectKind;
+use debar_image::{EngineFeature, ObjectKind};
 use debar_matching::ExecutableSection;
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -19,6 +19,10 @@ pub trait FormatModule: Sync {
     fn kinds(&self) -> &[ObjectKind];
 
     fn stage(&self) -> Stage;
+
+    fn engine_feature_needed(&self) -> Option<EngineFeature> {
+        None
+    }
 
     fn open<'o>(
         &self,

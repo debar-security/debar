@@ -78,15 +78,28 @@ pub fn layout(object: &dyn ObjectBytes) -> Result<Option<ExecutableLayout>, Inpu
     }))
 }
 
-pub fn hashed_sections(object: &dyn ObjectBytes) -> Result<Vec<ExecutableSection>, InputError> {
-    let Some((_, sections)) = parsed(object, SectionsBeyondTheEnd::Removed)? else {
-        return Ok(Vec::new());
+pub struct HashedSections {
+    pub sections: Vec<ExecutableSection>,
+    pub one_over_the_largest_skipped: bool,
+}
+
+pub fn hashed_sections(object: &dyn ObjectBytes) -> Result<HashedSections, InputError> {
+    let Some((_, placed)) = parsed(object, SectionsBeyondTheEnd::Removed)? else {
+        return Ok(HashedSections {
+            sections: Vec::new(),
+            one_over_the_largest_skipped: false,
+        });
     };
-    Ok(sections
-        .iter()
-        .filter(|section| section.length != 0 && section.length <= LARGEST_HASHED_SECTION)
-        .map(PlacedSection::in_the_file)
-        .collect())
+    Ok(HashedSections {
+        sections: placed
+            .iter()
+            .filter(|section| section.length != 0 && section.length <= LARGEST_HASHED_SECTION)
+            .map(PlacedSection::in_the_file)
+            .collect(),
+        one_over_the_largest_skipped: placed
+            .iter()
+            .any(|section| section.length > LARGEST_HASHED_SECTION),
+    })
 }
 
 fn parsed(
