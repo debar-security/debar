@@ -83,7 +83,10 @@ impl KnownDifference {
 
     pub fn shows_in(self, unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
         match self {
-            Self::VbaProjectTextLeftOut => left_out_and_named(unbounded, none_held).map(|_| ()),
+            Self::VbaProjectTextLeftOut => {
+                let left_out = left_out_and_named(unbounded, none_held)?;
+                vba_project_text_alone(&left_out)
+            }
             Self::PdfObjectStreamsPastTheFixedRoomLeftOut => {
                 let left_out = left_out_and_named(unbounded, none_held)?;
                 the_object_past_the_room_and_its_script_fact(&left_out)
@@ -307,6 +310,7 @@ fn left_out_and_named<'v>(
     report_differs_only_by(
         held.report,
         none.report,
+        none.seen,
         &lost_lines,
         losses.objects_adding_the_limit,
     )?;
@@ -355,6 +359,20 @@ fn as_sighted(line: &Value) -> Result<Sighted, String> {
         a_script: line["kind"] == "Script",
         seen,
     })
+}
+
+fn vba_project_text_alone(left_out: &LeftOut<'_>) -> Result<(), String> {
+    match left_out
+        .lost
+        .iter()
+        .filter_map(|index| left_out.sighted.get(*index))
+        .find(|sighted| !(sighted.within == Holder::Ole2 && sighted.a_script))
+    {
+        Some(other) => Err(format!(
+            "something other than VBA project text of an OLE2 is left out: {other:?}"
+        )),
+        None => Ok(()),
+    }
 }
 
 fn the_object_past_the_room_and_its_script_fact(left_out: &LeftOut<'_>) -> Result<(), String> {
@@ -457,7 +475,7 @@ fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Re
         .unwrap_or_default()
         .iter()
         .collect();
-    report_differs_only_by(held.report, none.report, &lost, 0)
+    report_differs_only_by(held.report, none.report, none.seen, &lost, 0)
 }
 
 fn is_the_same_pass_cut_short(whole: &Value, cut_short: &Value) -> bool {
@@ -492,6 +510,7 @@ fn is_the_same_pass_cut_short(whole: &Value, cut_short: &Value) -> bool {
 fn report_differs_only_by(
     held: &Value,
     none_held: &Value,
+    none_held_seen: &[Value],
     lost: &[&Value],
     objects_adding_the_limit: usize,
 ) -> Result<(), String> {
@@ -540,6 +559,8 @@ fn report_differs_only_by(
             && (held["verdict"] == "StrongIndicator" || held["verdict"] == "PotentiallyUnwanted"))
         || (some_name_lost
             && !none_held_names.is_empty()
+            && lost.iter().any(|line| is_a_strong_alert(line))
+            && !none_held_seen.iter().any(is_a_strong_alert)
             && held["verdict"] == "StrongIndicator"
             && none_held["verdict"] == "PotentiallyUnwanted");
     if !the_verdict_left {
@@ -548,6 +569,10 @@ fn report_differs_only_by(
         ));
     }
     Ok(())
+}
+
+fn is_a_strong_alert(line: &Value) -> bool {
+    line["sight"] == "alert" && line["class"] == "Strong"
 }
 
 fn seen_alike(line: &Value, other: &Value) -> bool {
@@ -738,12 +763,12 @@ mod tests {
         line
     }
 
-    fn alert(object: &Object, name: &str) -> Value {
+    fn alert(object: &Object, name: &str, class: &str) -> Value {
         sighted(
             object,
             object.depth,
             object.kind,
-            &json!({ "sight": "alert", "name": name }),
+            &json!({ "sight": "alert", "name": name, "class": class }),
         )
     }
 
@@ -1143,7 +1168,7 @@ mod tests {
                     &document,
                     1,
                     "Script",
-                    &json!({ "sight": "alert", "name": "Test.Macro" }),
+                    &json!({ "sight": "alert", "name": "Test.Macro", "class": "Strong" }),
                 ),
                 matched(&document, 7),
             ]),
@@ -1367,7 +1392,7 @@ mod tests {
         let held = complete(vec![
             matched(&pdf.pdf, 7),
             object.clone(),
-            alert(&pdf.object, "Test.Object"),
+            alert(&pdf.object, "Test.Object", "Strong"),
             hashed(&object),
             script_fact(&pdf.pdf),
         ]);
@@ -1609,6 +1634,7 @@ mod tests {
     }
 
     fn vba_text_with_its_alert_lost(
+        kept_class: &str,
         none_held_verdict: &str,
         none_held_reported: &[&str],
     ) -> (Vec<Value>, Vec<Value>) {
@@ -1620,10 +1646,10 @@ mod tests {
                     &document,
                     1,
                     "Script",
-                    &json!({ "sight": "alert", "name": "Test.Macro" }),
+                    &json!({ "sight": "alert", "name": "Test.Macro", "class": "Strong" }),
                 ),
                 matched(&document, 7),
-                alert(&document, "Test.Unwanted"),
+                alert(&document, "Test.Unwanted", kept_class),
             ]),
             "StrongIndicator",
             &["Test.Macro", "Test.Unwanted"],
@@ -1632,7 +1658,7 @@ mod tests {
             held_bytes_reached(vec![
                 held_bytes_named(&document),
                 matched(&document, 7),
-                alert(&document, "Test.Unwanted"),
+                alert(&document, "Test.Unwanted", kept_class),
             ]),
             none_held_verdict,
             none_held_reported,
@@ -1643,8 +1669,11 @@ mod tests {
     #[test]
     fn a_strong_verdict_falling_to_potentially_unwanted_as_a_lost_alert_takes_its_name_is_the_known_vba_difference()
      {
-        let (held, none_held) =
-            vba_text_with_its_alert_lost("PotentiallyUnwanted", &["Test.Unwanted"]);
+        let (held, none_held) = vba_text_with_its_alert_lost(
+            "PotentiallyUnwanted",
+            "PotentiallyUnwanted",
+            &["Test.Unwanted"],
+        );
 
         assert_eq!(shows(VBA, &held, &none_held), Ok(()));
     }
@@ -1652,8 +1681,11 @@ mod tests {
     #[test]
     fn a_strong_verdict_falling_to_potentially_unwanted_with_no_name_lost_is_not_the_known_vba_difference()
      {
-        let (held, none_held) =
-            vba_text_with_its_alert_lost("PotentiallyUnwanted", &["Test.Macro", "Test.Unwanted"]);
+        let (held, none_held) = vba_text_with_its_alert_lost(
+            "PotentiallyUnwanted",
+            "PotentiallyUnwanted",
+            &["Test.Macro", "Test.Unwanted"],
+        );
 
         assert!(shows(VBA, &held, &none_held).is_err());
     }
@@ -1750,5 +1782,21 @@ mod tests {
         ]);
 
         assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_while_a_strong_alert_is_kept_is_not_the_known_vba_difference()
+     {
+        let (held, none_held) =
+            vba_text_with_its_alert_lost("Strong", "PotentiallyUnwanted", &["Test.Unwanted"]);
+
+        assert!(shows(VBA, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn a_pdf_part_and_script_fact_left_out_are_not_the_known_vba_difference() {
+        let (held, none_held) = the_object_stream_pdf_losing(&[]);
+
+        assert!(shows(VBA, &held, &none_held).is_err());
     }
 }

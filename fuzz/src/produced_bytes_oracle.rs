@@ -1,8 +1,9 @@
 use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
 use debar_scan::{
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits, MatchedContent, Matching, ObjectObserver,
-    ScanEnding, ScanReport, ScanSettings, Sight, Sighting, Verdict, matched_content,
+    AlertClass, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits, MatchedContent, Matching,
+    ObjectObserver, ScanEnding, ScanReport, ScanSettings, Sight, Sighting, Verdict,
+    matched_content,
 };
 
 use crate::held_bytes_losses::{
@@ -90,7 +91,7 @@ fn as_sighted(sighting: &Sighting) -> Sighted {
         seen: match &sighting.sight {
             Sight::Matched { .. } => Seen::Matched,
             Sight::Hashed(_) => Seen::Hashed,
-            Sight::Alert(_) => Seen::Alert,
+            Sight::Alert { .. } => Seen::Alert,
             Sight::Fact(Fact::Script(_)) => Seen::ScriptFact,
             Sight::Fact(_) => Seen::OtherFact,
             Sight::Entry(_) => Seen::Entry,
@@ -110,7 +111,7 @@ fn report_differs_only_by(
     let mut lost_limits = Vec::new();
     for sighting in lost {
         match &sighting.sight {
-            Sight::Alert(name) => lost_alerts.push(name.as_str()),
+            Sight::Alert { name, .. } => lost_alerts.push(name.as_str()),
             Sight::Limit(limit) => lost_limits.push(*limit),
             Sight::Matched { .. } | Sight::Hashed(_) | Sight::Entry(_) | Sight::Fact(_) => {}
         }
@@ -148,10 +149,27 @@ fn report_differs_only_by(
     );
     let limits_explained =
         only_these_extra(held.limits.iter().copied(), &none_held_limits, &lost_limits);
-    reported_explained && limits_explained && the_verdict_the_lost_names_leave(held, none_held)
+    reported_explained
+        && limits_explained
+        && the_verdict_the_lost_names_leave(held, none_held, lost)
 }
 
-fn the_verdict_the_lost_names_leave(held: &MatchedContent, none_held: &MatchedContent) -> bool {
+fn the_verdict_the_lost_names_leave(
+    held: &MatchedContent,
+    none_held: &MatchedContent,
+    lost: &[&Sighting],
+) -> bool {
+    let strong = |sighting: &Sighting| {
+        matches!(
+            sighting.sight,
+            Sight::Alert {
+                class: AlertClass::Strong,
+                ..
+            }
+        )
+    };
+    let a_strong_alert_lost = lost.iter().any(|sighting| strong(sighting));
+    let a_strong_alert_kept = none_held.seen.iter().any(strong);
     let some_name_lost = none_held.reported.len() < held.reported.len();
     let every_name_lost = none_held.reported.is_empty() && !held.reported.is_empty();
     held.verdict == none_held.verdict
@@ -163,6 +181,8 @@ fn the_verdict_the_lost_names_leave(held: &MatchedContent, none_held: &MatchedCo
             ))
         || (some_name_lost
             && !none_held.reported.is_empty()
+            && a_strong_alert_lost
+            && !a_strong_alert_kept
             && held.verdict == Verdict::StrongIndicator
             && none_held.verdict == Verdict::PotentiallyUnwanted)
 }
@@ -191,7 +211,9 @@ mod tests {
     use debar_formats::{Fact, Limit, ScriptLanguage};
     use debar_image::ObjectKind;
     use debar_matching::ObjectDigests;
-    use debar_scan::{ContentRead, LayerId, MatchedContent, ScanEnding, Sight, Sighting, Verdict};
+    use debar_scan::{
+        AlertClass, ContentRead, LayerId, MatchedContent, ScanEnding, Sight, Sighting, Verdict,
+    };
 
     use super::{a_known_defect_explains, first_difference};
 
@@ -280,12 +302,15 @@ mod tests {
         )
     }
 
-    fn alert(object: &Object, name: &str) -> Sighting {
+    fn alert(object: &Object, name: &str, class: AlertClass) -> Sighting {
         sighted(
             object,
             object.depth,
             object.kind,
-            Sight::Alert(name.to_owned()),
+            Sight::Alert {
+                name: name.to_owned(),
+                class,
+            },
         )
     }
 
@@ -537,7 +562,15 @@ mod tests {
         let document = top_level(0, OLE2);
         let mut held = complete(vec![
             vba_project_text(&document),
-            sighted(&document, 1, SCRIPT, Sight::Alert("Test.Macro".to_owned())),
+            sighted(
+                &document,
+                1,
+                SCRIPT,
+                Sight::Alert {
+                    name: "Test.Macro".to_owned(),
+                    class: AlertClass::Strong,
+                },
+            ),
             matched(&document, 7),
         ]);
         held.verdict = Verdict::StrongIndicator;
@@ -586,7 +619,15 @@ mod tests {
         let document = top_level(0, OLE2);
         let mut held = complete(vec![
             vba_project_text(&document),
-            sighted(&document, 1, SCRIPT, Sight::Alert("Test.Macro".to_owned())),
+            sighted(
+                &document,
+                1,
+                SCRIPT,
+                Sight::Alert {
+                    name: "Test.Macro".to_owned(),
+                    class: AlertClass::Strong,
+                },
+            ),
             matched(&document, 7),
         ]);
         held.verdict = Verdict::StrongIndicator;
@@ -828,7 +869,7 @@ mod tests {
             &complete(vec![
                 matched(&pdf, 7),
                 matched(&object, 17),
-                alert(&object, "Test.Object"),
+                alert(&object, "Test.Object", AlertClass::Strong),
                 hashed(&object),
                 script_fact(&pdf),
             ]),
@@ -931,22 +972,31 @@ mod tests {
     }
 
     fn vba_text_with_its_alert_lost(
+        kept_class: AlertClass,
         none_held_verdict: Verdict,
         none_held_reported: &[&str],
     ) -> (MatchedContent, MatchedContent) {
         let document = top_level(0, OLE2);
         let mut held = complete(vec![
             vba_project_text(&document),
-            sighted(&document, 1, SCRIPT, Sight::Alert("Test.Macro".to_owned())),
+            sighted(
+                &document,
+                1,
+                SCRIPT,
+                Sight::Alert {
+                    name: "Test.Macro".to_owned(),
+                    class: AlertClass::Strong,
+                },
+            ),
             matched(&document, 7),
-            alert(&document, "Test.Unwanted"),
+            alert(&document, "Test.Unwanted", kept_class),
         ]);
         held.verdict = Verdict::StrongIndicator;
         held.reported = vec!["Test.Macro".to_owned(), "Test.Unwanted".to_owned()];
         let mut none_held = held_bytes_reached(vec![
             held_bytes_named(&document),
             matched(&document, 7),
-            alert(&document, "Test.Unwanted"),
+            alert(&document, "Test.Unwanted", kept_class),
         ]);
         none_held.verdict = none_held_verdict;
         none_held.reported = none_held_reported
@@ -959,8 +1009,11 @@ mod tests {
     #[test]
     fn a_strong_verdict_falling_to_potentially_unwanted_as_a_lost_alert_takes_its_name_is_a_known_defect()
      {
-        let (held, none_held) =
-            vba_text_with_its_alert_lost(Verdict::PotentiallyUnwanted, &["Test.Unwanted"]);
+        let (held, none_held) = vba_text_with_its_alert_lost(
+            AlertClass::PotentiallyUnwanted,
+            Verdict::PotentiallyUnwanted,
+            &["Test.Unwanted"],
+        );
 
         assert!(a_known_defect_explains(&held, &none_held));
     }
@@ -968,6 +1021,7 @@ mod tests {
     #[test]
     fn a_strong_verdict_falling_to_potentially_unwanted_with_no_name_lost_is_not_a_known_defect() {
         let (held, none_held) = vba_text_with_its_alert_lost(
+            AlertClass::PotentiallyUnwanted,
             Verdict::PotentiallyUnwanted,
             &["Test.Macro", "Test.Unwanted"],
         );
@@ -1016,5 +1070,17 @@ mod tests {
             ),
             &held_bytes_reached(vec![held_bytes_named(&document), matched(&document, 7)]),
         ));
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_while_a_strong_alert_is_kept_is_not_a_known_defect()
+     {
+        let (held, none_held) = vba_text_with_its_alert_lost(
+            AlertClass::Strong,
+            Verdict::PotentiallyUnwanted,
+            &["Test.Unwanted"],
+        );
+
+        assert!(!a_known_defect_explains(&held, &none_held));
     }
 }

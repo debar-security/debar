@@ -140,7 +140,10 @@ fn sight_fields(sight: &Sight) -> (&'static str, Value) {
             }),
         ),
         Sight::Fact(fact) => ("fact", json!({ "fact": format!("{fact:?}") })),
-        Sight::Alert(name) => ("alert", json!({ "name": name })),
+        Sight::Alert { name, class } => (
+            "alert",
+            json!({ "name": name, "class": format!("{class:?}") }),
+        ),
         Sight::Limit(limit) => ("limit", json!({ "limit": format!("{limit:?}") })),
     }
 }

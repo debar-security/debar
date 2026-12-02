@@ -28,7 +28,7 @@ use crate::report::{
 };
 use crate::section_digests::{Hashed, SectionWindow, WindowsToHash};
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
-use crate::sightings::{EntrySeen, ReadsWatched, Sight, Sighting};
+use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
@@ -883,16 +883,24 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn alert(&mut self, name: String, indicator: Indicator) -> Result<Flow, ScanFailure> {
-        if self.observer.records_sightings() {
-            self.sighted(Sight::Alert(name.clone()));
-        }
-        let alerting = match indicator {
-            Indicator::Weak => return Ok(Flow::Continue),
-            Indicator::Strong => Alerting::Strong,
+        let class = match indicator {
+            Indicator::Weak => AlertClass::Weak,
+            Indicator::Strong => AlertClass::Strong,
             Indicator::PotentiallyUnwanted if self.settings.heuristic_precedence => {
-                Alerting::Strong
+                AlertClass::Strong
             }
-            Indicator::PotentiallyUnwanted => Alerting::PotentiallyUnwanted,
+            Indicator::PotentiallyUnwanted => AlertClass::PotentiallyUnwanted,
+        };
+        if self.observer.records_sightings() {
+            self.sighted(Sight::Alert {
+                name: name.clone(),
+                class,
+            });
+        }
+        let alerting = match class {
+            AlertClass::Weak => return Ok(Flow::Continue),
+            AlertClass::Strong => Alerting::Strong,
+            AlertClass::PotentiallyUnwanted => Alerting::PotentiallyUnwanted,
         };
         if self.trusted_by_a_layer_each_from_the_current_up()? {
             return Ok(Flow::Continue);

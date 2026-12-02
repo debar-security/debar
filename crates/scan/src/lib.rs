@@ -35,5 +35,5 @@ pub use settings::{
     DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, DeepestLevel,
     Facts, Limits, Matching, ObjectSteps, ScanSettings,
 };
-pub use sightings::{ContentRead, EntrySeen, Sight, Sighting};
+pub use sightings::{AlertClass, ContentRead, EntrySeen, Sight, Sighting};
 pub use typing::{TypingError, kind_after_full_scan, kind_from_first_bytes};

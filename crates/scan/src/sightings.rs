@@ -45,8 +45,18 @@ pub enum Sight {
     Hashed(ObjectDigests),
     Entry(EntrySeen),
     Fact(Fact),
-    Alert(String),
+    Alert {
+        name: String,
+        class: AlertClass,
+    },
     Limit(Limit),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertClass {
+    Weak,
+    Strong,
+    PotentiallyUnwanted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
