@@ -8,7 +8,7 @@ use flate2::write::ZlibEncoder;
 use serde_json::Value;
 
 use crate::ole2_document::{Node, ole2_document};
-use crate::scan_speed::{BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM, benchmark_slices};
+use crate::scan_speed::{BZIP2_SLICE, BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM, benchmark_slices};
 use crate::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
 use crate::zip_archive::{Member, zip_archive};
 use crate::{Outcome, pinned_databases, release_binaries, run, write_file};
@@ -99,10 +99,10 @@ pub fn produced_bytes_corpus(into: &Path) -> Outcome<Vec<CorpusFile>> {
         path: pinned_databases()?.join("bytecode.cvd"),
         known_difference: None,
     }];
-    for (_, files) in benchmark_slices(&into.join("slices"))? {
+    for (kind, files) in benchmark_slices(&into.join("slices"))? {
         corpus.extend(files.into_iter().map(|path| {
             CorpusFile {
-                known_difference: spends_the_read_allowance_producing_again(&path)
+                known_difference: spends_the_read_allowance_producing_again(&kind, &path)
                     .then_some(KnownDifference::ReadAllowanceSpentProducingAgain),
                 path,
             }
@@ -146,12 +146,14 @@ pub fn produced_bytes_corpus(into: &Path) -> Outcome<Vec<CorpusFile>> {
     Ok(corpus)
 }
 
-fn spends_the_read_allowance_producing_again(slice: &Path) -> bool {
-    let decoded_past_the_held_room = format!("bzip2-{BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM:08}-");
-    slice
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(&decoded_past_the_held_room))
+fn spends_the_read_allowance_producing_again(slice_kind: &str, slice: &Path) -> bool {
+    let decoded_past_the_held_room =
+        format!("{BZIP2_SLICE}-{BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM:08}-");
+    slice_kind == BZIP2_SLICE
+        && slice
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&decoded_past_the_held_room))
 }
 
 pub fn seen_by_signatures(image: &Path, input: &Path, held: &str) -> Outcome<Vec<Value>> {
@@ -271,11 +273,33 @@ fn left_out_and_named<'v>(
         .iter()
         .filter_map(|index| held.seen.get(*index))
         .collect();
-    report_differs_only_by(held.report, none.report, &lost_lines, !named.is_empty())?;
+    report_differs_only_by(
+        held.report,
+        none.report,
+        &lost_lines,
+        objects_naming_the_limit(held.seen, &named),
+    )?;
     Ok(LeftOut {
         seen: held.seen,
         lost,
     })
+}
+
+fn objects_naming_the_limit(held: &[Value], named: &[(&Value, usize)]) -> usize {
+    named
+        .iter()
+        .enumerate()
+        .filter(|(at, (limit, named_before))| {
+            !named
+                .get(..*at)
+                .unwrap_or_default()
+                .iter()
+                .any(|(earlier, earlier_named_before)| {
+                    is_the_same_object(earlier, limit)
+                        && in_the_same_object(held, limit, *earlier_named_before, *named_before)
+                })
+        })
+        .count()
 }
 
 fn in_the_same_object(held: &[Value], limit: &Value, named_before: usize, lost: usize) -> bool {
@@ -356,6 +380,9 @@ fn one_object_and_its_script_fact(left_out: &LeftOut<'_>) -> Result<(), String> 
     let its_hash = seen
         .get(its_hash_at)
         .is_some_and(|line| line["sight"] == "hashed" && is_the_same_object(line, object));
+    if its_hash && !left_out.lost.contains(&its_hash_at) {
+        return Err(format!("the lost object's hash is still seen: {object}"));
+    }
     let its_run_ends = seen
         .iter()
         .enumerate()
@@ -418,7 +445,7 @@ fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Re
         .unwrap_or_default()
         .iter()
         .collect();
-    report_differs_only_by(held.report, none.report, &lost, false)
+    report_differs_only_by(held.report, none.report, &lost, 0)
 }
 
 fn is_the_same_pass_cut_short(whole: &Value, cut_short: &Value) -> bool {
@@ -454,7 +481,7 @@ fn report_differs_only_by(
     held: &Value,
     none_held: &Value,
     lost: &[&Value],
-    held_bytes_named: bool,
+    objects_naming_the_held_bytes_limit: usize,
 ) -> Result<(), String> {
     let names = |report: &Value, field: &str| -> Vec<String> {
         report[field]
@@ -471,13 +498,16 @@ fn report_differs_only_by(
             .collect()
     };
     let held_bytes = Value::from(HELD_BYTES_LIMIT).to_string();
+    let mut named_only_with_none_held = objects_naming_the_held_bytes_limit;
     for (field, sight, lost_field) in [("reported", "alert", "name"), ("limits", "limit", "limit")]
     {
         let mut extra = names(held, field);
         for name in names(none_held, field) {
             if let Some(at) = extra.iter().position(|held_name| *held_name == name) {
                 extra.remove(at);
-            } else if !(held_bytes_named && field == "limits" && name == held_bytes) {
+            } else if field == "limits" && name == held_bytes && named_only_with_none_held > 0 {
+                named_only_with_none_held = named_only_with_none_held.saturating_sub(1);
+            } else {
                 return Err(format!("{field} {name} only with none held"));
             }
         }
@@ -600,7 +630,9 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::KnownDifference;
+    use std::path::Path;
+
+    use super::{KnownDifference, spends_the_read_allowance_producing_again};
 
     fn matched(depth: u32, ancestors: &[&str], within: &str, length: u64) -> Value {
         json!({ "depth": depth, "ancestors": ancestors, "within": within, "kind": within, "sight": "matched", "matched_as": within, "length": length, "reads": [{ "offset": 0, "length": length, "sha256": depth.to_string() }] })
@@ -1191,5 +1223,56 @@ mod tests {
             KnownDifference::PdfObjectStreamsPastTheFixedRoomLeftOut.shows_in(&held, &none_held),
             Ok(())
         );
+    }
+
+    #[test]
+    fn the_object_stream_pdf_keeping_the_lost_object_s_hash_is_not_the_known_object_stream_difference()
+     {
+        let (held, mut none_held) = the_object_stream_pdf_losing(&[]);
+        let object = matched(1, &["Pdf"], "Text", 17);
+        let ending = none_held.split_off(none_held.len() - 2);
+        none_held.push(hashed(&object));
+        none_held.extend(ending);
+
+        assert!(
+            KnownDifference::PdfObjectStreamsPastTheFixedRoomLeftOut
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn more_held_bytes_limits_reported_than_objects_naming_it_is_not_the_known_vba_difference() {
+        let document = matched(0, &[], "Ole2", 7);
+        let held = complete(vec![vba_project_text(1, &[]), document.clone()]);
+        let none_held = ended(
+            vec![held_bytes_named(0, &[], "Ole2"), document],
+            &["MostProducedBytesHeld", "MostProducedBytesHeld"],
+            json!({ "ending": "limit-reached" }),
+        );
+
+        assert!(
+            KnownDifference::VbaProjectTextLeftOut
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn only_the_bzip2_slice_s_file_decoded_past_the_held_room_spends_the_read_allowance() {
+        let name = format!(
+            "{}-{:08}-0",
+            crate::scan_speed::BZIP2_SLICE,
+            crate::scan_speed::BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM
+        );
+
+        assert!(spends_the_read_allowance_producing_again(
+            crate::scan_speed::BZIP2_SLICE,
+            &Path::new("slices/bzip2").join(&name)
+        ));
+        assert!(!spends_the_read_allowance_producing_again(
+            "system",
+            &Path::new("/usr/bin").join(&name)
+        ));
     }
 }

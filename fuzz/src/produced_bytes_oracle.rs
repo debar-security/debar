@@ -82,7 +82,29 @@ fn a_known_defect_explains(held: &MatchedContent, none_held: &MatchedContent) ->
         .iter()
         .filter_map(|index| held.seen.get(*index))
         .collect();
-    report_differs_only_by(held, none_held, &lost, !named.is_empty())
+    report_differs_only_by(
+        held,
+        none_held,
+        &lost,
+        objects_naming_the_limit(&held.seen, &named),
+    )
+}
+
+fn objects_naming_the_limit(held: &[Sighting], named: &[(&Sighting, usize)]) -> usize {
+    named
+        .iter()
+        .enumerate()
+        .filter(|(at, (limit, named_before))| {
+            !named
+                .get(..*at)
+                .unwrap_or_default()
+                .iter()
+                .any(|(earlier, earlier_named_before)| {
+                    is_the_same_object(earlier, limit)
+                        && in_the_same_object(held, limit, *earlier_named_before, *named_before)
+                })
+        })
+        .count()
 }
 
 fn is_left_out_of(limit: &Sighting, sighting: &Sighting) -> bool {
@@ -145,7 +167,7 @@ fn report_differs_only_by(
     held: &MatchedContent,
     none_held: &MatchedContent,
     lost: &[&Sighting],
-    held_bytes_named: bool,
+    objects_naming_the_held_bytes_limit: usize,
 ) -> bool {
     let mut lost_alerts = Vec::new();
     let mut lost_limits = Vec::new();
@@ -156,14 +178,26 @@ fn report_differs_only_by(
             Sight::Matched { .. } | Sight::Hashed(_) | Sight::Entry(_) | Sight::Fact(_) => {}
         }
     }
+    let held_bytes_limits = |limits: &[Limit]| {
+        limits
+            .iter()
+            .filter(|limit| **limit == Limit::MostProducedBytesHeld)
+            .count()
+    };
+    let mut named_only_with_none_held = held_bytes_limits(&none_held.limits)
+        .saturating_sub(held_bytes_limits(&held.limits))
+        .min(objects_naming_the_held_bytes_limit);
     let none_held_limits: Vec<Limit> = none_held
         .limits
         .iter()
         .copied()
         .filter(|limit| {
-            !(held_bytes_named
-                && *limit == Limit::MostProducedBytesHeld
-                && !held.limits.contains(limit))
+            let named_by_an_object =
+                *limit == Limit::MostProducedBytesHeld && named_only_with_none_held > 0;
+            if named_by_an_object {
+                named_only_with_none_held = named_only_with_none_held.saturating_sub(1);
+            }
+            !named_by_an_object
         })
         .collect();
     let reported_explained = only_these_extra(
@@ -540,13 +574,6 @@ mod tests {
         ));
     }
 
-    fn vba_project_text_of_an_ole2_in_a_pdf() -> Sighting {
-        Sighting {
-            kind: ObjectKind::Script,
-            ..matched(2, &[PDF], OLE2, 7)
-        }
-    }
-
     #[test]
     fn vba_text_of_an_ole2_in_a_pdf_left_out_where_the_ole2_names_the_held_bytes_limit_is_a_known_defect()
      {
@@ -556,7 +583,7 @@ mod tests {
         assert!(a_known_defect_explains(
             &complete(vec![
                 pdf.clone(),
-                vba_project_text_of_an_ole2_in_a_pdf(),
+                vba_project_text_of_an_ole2_in(&[PDF]),
                 document.clone(),
             ]),
             &held_bytes_reached(vec![pdf, held_bytes_named(1, &[PDF], OLE2), document]),
@@ -571,7 +598,7 @@ mod tests {
         assert!(!a_known_defect_explains(
             &complete(vec![
                 pdf.clone(),
-                vba_project_text_of_an_ole2_in_a_pdf(),
+                vba_project_text_of_an_ole2_in(&[PDF]),
                 document.clone(),
             ]),
             &held_bytes_reached(vec![
@@ -626,5 +653,51 @@ mod tests {
                 held_bytes_named(0, &[], PDF),
             ]),
         ));
+    }
+
+    #[test]
+    fn a_second_object_naming_the_held_bytes_limit_beside_one_the_held_scan_reports_is_a_known_defect()
+     {
+        let zip = matched(0, &[], ZIP, 7);
+        let reaching = matched(1, &[ZIP], OLE2, 7);
+        let naming = matched(1, &[ZIP], OLE2, 8);
+        let mut held = complete(vec![
+            zip.clone(),
+            held_bytes_named(1, &[ZIP], OLE2),
+            reaching.clone(),
+            vba_project_text_of_an_ole2_in(&[ZIP]),
+            naming.clone(),
+        ]);
+        held.limits = vec![Limit::MostProducedBytesHeld];
+        let mut none_held = held_bytes_reached(vec![
+            zip,
+            held_bytes_named(1, &[ZIP], OLE2),
+            reaching,
+            held_bytes_named(1, &[ZIP], OLE2),
+            naming,
+        ]);
+        none_held.limits = vec![Limit::MostProducedBytesHeld, Limit::MostProducedBytesHeld];
+
+        assert!(a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn more_held_bytes_limits_reported_than_objects_naming_it_is_not_a_known_defect() {
+        let document = matched(0, &[], OLE2, 7);
+        let mut none_held =
+            held_bytes_reached(vec![held_bytes_named(0, &[], OLE2), document.clone()]);
+        none_held.limits = vec![Limit::MostProducedBytesHeld, Limit::MostProducedBytesHeld];
+
+        assert!(!a_known_defect_explains(
+            &complete(vec![vba_project_text(), document]),
+            &none_held,
+        ));
+    }
+
+    fn vba_project_text_of_an_ole2_in(ancestors: &[ObjectKind]) -> Sighting {
+        Sighting {
+            kind: ObjectKind::Script,
+            ..matched(2, ancestors, OLE2, 7)
+        }
     }
 }
