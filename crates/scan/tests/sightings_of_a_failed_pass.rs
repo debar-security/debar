@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used)]
 
 #[path = "modules/test_container.rs"]
 mod test_container;
@@ -23,7 +22,7 @@ impl ObjectBytes for UnreadableAfterItsFirstHalf {
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        let wanted = u64::try_from(into.len()).unwrap();
+        let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
         if offset.saturating_add(wanted) > READABLE_UP_TO {
             return Err(InputError::BeyondTheEnd {
                 offset,

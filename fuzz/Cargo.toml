@@ -43,8 +43,8 @@ unreachable = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 unnecessary_safety_comment = "deny"
-disallowed_methods = "allow"
-disallowed_types = "allow"
+disallowed_methods = "forbid"
+disallowed_types = "forbid"
 
 [[bin]]
 name = "database_files"

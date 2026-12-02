@@ -105,9 +105,10 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
                     known.explanation()
                 ),
                 Err(otherwise) => failures.push(format!(
-                    "{name} no longer shows only its expected failure ({}, {}): {otherwise}. If it is now seen alike, remove its mark from acceptance/src/produced_bytes.rs and the matching tolerance from fuzz/src/produced_bytes_oracle.rs",
+                    "{name} no longer shows only its expected failure ({}, {}): {otherwise}. If it is now seen alike, {}",
                     known.explanation(),
-                    known.issue()
+                    known.issue(),
+                    known.once_seen_alike()
                 )),
             },
         }

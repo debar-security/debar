@@ -63,15 +63,19 @@ fn a_known_defect_explains(held: &MatchedContent, none_held: &MatchedContent) ->
         }
         named.push((left, held.seen.len()));
     }
-    let left_out_of_a_named_object = |index: usize| {
-        named.iter().any(|(limit, named_before)| {
-            held.seen.get(index).is_some_and(|sighting| {
-                is_left_out_of(limit, sighting)
-                    && in_the_same_object(&held.seen, limit, *named_before, index)
-            })
+    let explains = |(limit, named_before): &(&Sighting, usize), index: usize| {
+        held.seen.get(index).is_some_and(|sighting| {
+            is_left_out_of(limit, sighting)
+                && in_the_same_object(&held.seen, limit, *named_before, index)
         })
     };
-    if lost.is_empty() || !lost.iter().all(|index| left_out_of_a_named_object(*index)) {
+    let every_loss_explained = lost
+        .iter()
+        .all(|index| named.iter().any(|limit| explains(limit, *index)));
+    let every_limit_explains_a_loss = named
+        .iter()
+        .all(|limit| lost.iter().any(|index| explains(limit, *index)));
+    if lost.is_empty() || !every_loss_explained || !every_limit_explains_a_loss {
         return false;
     }
     let lost: Vec<&Sighting> = lost
@@ -511,5 +515,22 @@ mod tests {
         let none_held = held_bytes_reached(vec![held_bytes_named(0, &[], OLE2), document]);
 
         assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn a_held_bytes_limit_named_by_an_object_whose_loss_it_explains_nothing_is_not_a_known_defect()
+    {
+        let pdf = matched(0, &[], PDF, 7);
+        let archive = matched(0, &[], ZIP, 7);
+
+        assert!(!a_known_defect_explains(
+            &complete(vec![pdf.clone(), script_fact(0, &[]), archive.clone()]),
+            &held_bytes_reached(vec![
+                pdf,
+                held_bytes_named(0, &[], PDF),
+                archive,
+                held_bytes_named(0, &[], ZIP),
+            ]),
+        ));
     }
 }

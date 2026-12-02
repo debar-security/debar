@@ -53,6 +53,7 @@ fn the_committed_workspace_forbids_unsafe_code_in_every_crate_but_the_platform_c
         ),
         manifest("xtask", include_str!("../../xtask/Cargo.toml")),
         manifest("debar-image", INHERITS_WORKSPACE_LINTS),
+        manifest("debar-fuzz", include_str!("../../fuzz/Cargo.toml")),
     ];
 
     let findings = lint_table_findings(include_str!("../../Cargo.toml"), &members).unwrap();
@@ -84,6 +85,45 @@ fn a_workspace_that_lets_the_gate_lints_be_allowed_in_code_is_reported() {
     );
 
     assert_eq!(lint_table_findings(&workspace, &[]).unwrap().len(), 1);
+}
+
+const FUZZ_COPYING_THE_WORKSPACE_LINTS: &str = r#"
+[package]
+name = "debar-fuzz"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+disallowed_methods = "forbid"
+disallowed_types = "forbid"
+"#;
+
+#[test]
+fn the_fuzz_crate_outside_the_workspace_copying_its_lints_is_accepted() {
+    let members = [manifest("debar-fuzz", FUZZ_COPYING_THE_WORKSPACE_LINTS)];
+
+    let findings = lint_table_findings(WORKSPACE_FORBIDDING_UNSAFE, &members).unwrap();
+
+    assert_eq!(findings, vec![]);
+}
+
+#[test]
+fn the_fuzz_crate_allowing_the_gate_lints_is_reported() {
+    let fuzz = FUZZ_COPYING_THE_WORKSPACE_LINTS
+        .replace(r#"disallowed_methods = "forbid""#, r#"disallowed_methods = "allow""#);
+    let members = [manifest("debar-fuzz", &fuzz)];
+
+    let findings = lint_table_findings(WORKSPACE_FORBIDDING_UNSAFE, &members).unwrap();
+
+    assert_eq!(
+        findings,
+        vec![LintTableFinding::CopyDiffers {
+            member: "debar-fuzz".to_owned(),
+        }]
+    );
 }
 
 #[test]

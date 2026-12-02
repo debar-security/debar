@@ -61,6 +61,18 @@ impl KnownDifference {
         }
     }
 
+    #[must_use]
+    pub const fn once_seen_alike(self) -> &'static str {
+        match self {
+            Self::VbaProjectTextLeftOut | Self::PdfObjectStreamsPastTheFixedRoomLeftOut => {
+                "remove its mark from acceptance/src/produced_bytes.rs and its producer's rule from is_left_out_of in fuzz/src/produced_bytes_oracle.rs"
+            }
+            Self::ReadAllowanceSpentProducingAgain => {
+                "remove its mark from acceptance/src/produced_bytes.rs; the fuzz oracle has no tolerance for it"
+            }
+        }
+    }
+
     pub fn shows_in(self, unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
         match self {
             Self::VbaProjectTextLeftOut => left_out_and_named(unbounded, none_held).map(|_| ()),
@@ -232,21 +244,27 @@ fn left_out_and_named<'v>(
     if lost.is_empty() {
         return Err("nothing is left out".to_owned());
     }
-    let left_out_of_a_named_object = |index: usize| {
-        named.iter().any(|(limit, named_before)| {
-            held.seen.get(index).is_some_and(|line| {
-                is_left_out_of(limit, line)
-                    && in_the_same_object(held.seen, limit, *named_before, index)
-            })
+    let explains = |(limit, named_before): &(&Value, usize), index: usize| {
+        held.seen.get(index).is_some_and(|line| {
+            is_left_out_of(limit, line)
+                && in_the_same_object(held.seen, limit, *named_before, index)
         })
     };
     if let Some(unnamed) = lost
         .iter()
-        .find(|index| !left_out_of_a_named_object(**index))
+        .find(|index| !named.iter().any(|limit| explains(limit, **index)))
         .and_then(|index| held.seen.get(*index))
     {
         return Err(format!(
             "left out where no object holding it names the held-bytes limit: {unnamed}"
+        ));
+    }
+    if let Some((idle, _)) = named
+        .iter()
+        .find(|limit| !lost.iter().any(|index| explains(limit, *index)))
+    {
+        return Err(format!(
+            "names the held-bytes limit but explains no loss: {idle}"
         ));
     }
     let lost_lines: Vec<&Value> = lost
@@ -573,7 +591,6 @@ trailer\n<</Root 1 0 R>>\n%%EOF\n"
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use serde_json::{Value, json};
 
@@ -1053,5 +1070,32 @@ mod tests {
         cut_short["reads"][0]["length"] = Value::Null;
 
         assert!(stopped_in(&whole, &cut_short).is_err());
+    }
+
+    #[test]
+    fn a_held_bytes_limit_named_by_an_object_whose_loss_it_explains_nothing_is_not_the_known_vba_difference()
+     {
+        let stream = matched(1, &["Ole2"], "BinaryData", 7);
+        let archive = matched(1, &["Ole2"], "Zip", 7);
+        let document = matched(0, &[], "Ole2", 7);
+        let held = complete(vec![
+            vba_project_text(1, &[]),
+            stream.clone(),
+            archive.clone(),
+            document.clone(),
+        ]);
+        let none_held = held_bytes_reached(vec![
+            held_bytes_named(0, &[], "Ole2"),
+            stream,
+            archive,
+            held_bytes_named(1, &["Ole2"], "Zip"),
+            document,
+        ]);
+
+        assert!(
+            KnownDifference::VbaProjectTextLeftOut
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
     }
 }

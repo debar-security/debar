@@ -28,7 +28,7 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 
 - Produced bytes are content Debar decompresses, decodes or normalises. A scan holds at most a set number of them at once (16 MiB by default) and produces the rest again each time it is read.
 - A file scanned holding no produced bytes and holding them without bound is seen alike by every signature, in the same order: the same objects and views handed to matching (every read matching makes of them, their depth, enclosing kinds and the kind they are matched as), the same digests tested against hash signatures, the same container entries, the same facts, the same signature matches and the same limits reached.
-- Both scans report the same verdict, detections and limits, and finish alike: complete, or stopped by the same failure.
+- Both scans report the same verdict, detections and limits, and finish alike: complete, ended on a limit reached, or stopped by the same failure.
 - Both scans keep their time limit and limit on reading, so a scan that stops only because fewer produced bytes are held is seen differently.
 - Known exceptions, each a defect (#92): an OLE2 whose VBA `dir` stream cannot be held leaves out its VBA project text, and a PDF whose object streams pass a fixed room of 8 MiB per document leaves out their objects and the script facts they give; each names the held-bytes limit.
 - An object-stream object looks to a signature like any other part of its PDF, so a PDF that names the held-bytes limit may leave out any of its own parts, with their views, digests and signature matches, but never what lies deeper nor a part's own facts.
