@@ -5,7 +5,9 @@ use debar_scan::{
     ScanEnding, ScanReport, ScanSettings, Sight, Sighting, Verdict, matched_content,
 };
 
-use crate::held_bytes_losses::{Holder, Seen, Sighted, losses_the_held_bytes_limit_explains};
+use crate::held_bytes_losses::{
+    Holder, Seen, Sighted, losses_the_held_bytes_limit_explains, objects_correspond,
+};
 
 const NONE_HELD: u64 = 0;
 
@@ -27,7 +29,7 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
     };
     let held = scanned_holding(DEFAULT_MOST_PRODUCED_BYTES_HELD);
     let none_held = scanned_holding(NONE_HELD);
-    let Some(difference) = held.first_difference_from(&none_held) else {
+    let Some(difference) = first_difference(&held, &none_held) else {
         return;
     };
     assert!(
@@ -36,13 +38,25 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
     );
 }
 
+fn first_difference(held: &MatchedContent, none_held: &MatchedContent) -> Option<String> {
+    held.first_difference_from(none_held).or_else(|| {
+        let kept: Vec<(usize, usize)> = (0..held.seen.len().min(none_held.seen.len()))
+            .map(|index| (index, index))
+            .collect();
+        objects_correspond(&sighted(&held.seen), &sighted(&none_held.seen), &kept).err()
+    })
+}
+
+fn sighted(seen: &[Sighting]) -> Vec<Sighted> {
+    seen.iter().map(as_sighted).collect()
+}
+
 fn a_known_defect_explains(held: &MatchedContent, none_held: &MatchedContent) -> bool {
     let ends_on_the_limit =
         held.ending == ScanEnding::Complete && none_held.ending == ScanEnding::LimitReached;
     if held.ending != none_held.ending && !ends_on_the_limit {
         return false;
     }
-    let sighted = |seen: &[Sighting]| seen.iter().map(as_sighted).collect::<Vec<_>>();
     let Ok(losses) = losses_the_held_bytes_limit_explains(
         &sighted(&held.seen),
         &sighted(&none_held.seen),
@@ -179,7 +193,7 @@ mod tests {
     use debar_matching::ObjectDigests;
     use debar_scan::{ContentRead, LayerId, MatchedContent, ScanEnding, Sight, Sighting, Verdict};
 
-    use super::a_known_defect_explains;
+    use super::{a_known_defect_explains, first_difference};
 
     const OLE2: ObjectKind = ObjectKind::Ole2;
     const PDF: ObjectKind = ObjectKind::Pdf;
@@ -959,5 +973,48 @@ mod tests {
         );
 
         assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn one_child_matched_where_two_siblings_are_matched_with_none_held_is_a_difference() {
+        let zip = top_level(0, ZIP);
+        let child = part_of(&zip, 1, TEXT);
+        let sibling = part_of(&zip, 2, TEXT);
+        let held = complete(vec![matched(&zip, 7), matched(&child, 9), hashed(&child)]);
+        let none_held = complete(vec![matched(&zip, 7), matched(&child, 9), hashed(&sibling)]);
+
+        assert!(first_difference(&held, &none_held).is_some());
+    }
+
+    #[test]
+    fn the_same_sightings_numbered_otherwise_with_none_held_are_no_difference() {
+        let zip = top_level(0, ZIP);
+        let child = part_of(&zip, 1, TEXT);
+        let held = complete(vec![matched(&zip, 7), matched(&child, 9), hashed(&child)]);
+        let renumbered = numbered(&child, 5);
+        let none_held = complete(vec![
+            matched(&zip, 7),
+            matched(&renumbered, 9),
+            hashed(&renumbered),
+        ]);
+
+        assert!(first_difference(&held, &none_held).is_none());
+    }
+
+    #[test]
+    fn vba_text_lost_where_both_scans_name_the_held_bytes_limit_is_a_known_defect() {
+        let document = top_level(0, OLE2);
+
+        assert!(a_known_defect_explains(
+            &with_limits(
+                complete(vec![
+                    vba_project_text(&document),
+                    held_bytes_named(&document),
+                    matched(&document, 7),
+                ]),
+                1
+            ),
+            &held_bytes_reached(vec![held_bytes_named(&document), matched(&document, 7)]),
+        ));
     }
 }

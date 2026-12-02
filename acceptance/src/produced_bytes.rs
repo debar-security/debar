@@ -8,7 +8,9 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use serde_json::Value;
 
-use crate::held_bytes_losses::{Holder, Seen, Sighted, losses_the_held_bytes_limit_explains};
+use crate::held_bytes_losses::{
+    Holder, Seen, Sighted, losses_the_held_bytes_limit_explains, objects_correspond,
+};
 use crate::ole2_document::{Node, ole2_document};
 use crate::scan_speed::{BZIP2_SLICE, BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM, benchmark_slices};
 use crate::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
@@ -20,6 +22,7 @@ pub const NONE_HELD: &str = "0B";
 
 const MEBIBYTE: usize = 1024 * 1024;
 const LARGE_STREAM_LINE: &[u8] = b"some text of a page ";
+const OBJECT_PAST_THE_ROOM_LENGTH: u64 = 17;
 const OBJECT_STREAM_BYTES: usize = 63 * 1024;
 const OBJECT_STREAMS_PAST_EIGHT_MEBIBYTES: usize = 150;
 const OBJECT_NUMBERS_IN_STREAMS: usize = 1000;
@@ -83,7 +86,7 @@ impl KnownDifference {
             Self::VbaProjectTextLeftOut => left_out_and_named(unbounded, none_held).map(|_| ()),
             Self::PdfObjectStreamsPastTheFixedRoomLeftOut => {
                 let left_out = left_out_and_named(unbounded, none_held)?;
-                one_object_and_its_script_fact(&left_out)
+                the_object_past_the_room_and_its_script_fact(&left_out)
             }
             Self::ReadAllowanceSpentProducingAgain => {
                 stopped_on_the_read_allowance(unbounded, none_held)
@@ -197,14 +200,39 @@ pub fn seen_by_signatures(image: &Path, input: &Path, held: &str) -> Outcome<Vec
         .arg(image)
         .arg(format!("--memory.produced-bytes={held}"))
         .arg(input))?;
-    String::from_utf8_lossy(&output)
+    Ok(trace_of(&String::from_utf8_lossy(&output))?)
+}
+
+fn trace_of(output: &str) -> Result<Vec<Value>, String> {
+    let lines = output
         .lines()
-        .map(|line| Ok(serde_json::from_str(line)?))
-        .collect()
+        .map(|line| serde_json::from_str(line).map_err(|error| error.to_string()))
+        .collect::<Result<Vec<Value>, String>>()?;
+    let trace = scanned(&lines)?;
+    if trace.report.get("verdict").is_none() || trace.ending.get("ending").is_none() {
+        return Err(format!(
+            "the scan printed no report and ending: {} {}",
+            trace.report, trace.ending
+        ));
+    }
+    Ok(lines)
 }
 
 #[must_use]
 pub fn first_difference(unbounded: &[Value], none_held: &[Value]) -> Option<String> {
+    first_line_differing(unbounded, none_held)
+        .or_else(|| objects_differing(unbounded, none_held, unbounded.len()).err())
+}
+
+fn objects_differing(unbounded: &[Value], none_held: &[Value], up_to: usize) -> Result<(), String> {
+    let (held, none) = (scanned(unbounded)?, scanned(none_held)?);
+    let kept: Vec<(usize, usize)> = (0..up_to.min(held.seen.len()).min(none.seen.len()))
+        .map(|index| (index, index))
+        .collect();
+    objects_correspond(&sighted(held.seen)?, &sighted(none.seen)?, &kept)
+}
+
+fn first_line_differing(unbounded: &[Value], none_held: &[Value]) -> Option<String> {
     let longest = unbounded.len().max(none_held.len());
     (0..longest).find_map(|index| {
         let here = unbounded.get(index);
@@ -241,12 +269,16 @@ fn scanned(lines: &[Value]) -> Result<Scanned<'_>, String> {
     })
 }
 
-struct LeftOut {
+struct LeftOut<'v> {
+    seen: &'v [Value],
     sighted: Vec<Sighted>,
     lost: Vec<usize>,
 }
 
-fn left_out_and_named(unbounded: &[Value], none_held: &[Value]) -> Result<LeftOut, String> {
+fn left_out_and_named<'v>(
+    unbounded: &'v [Value],
+    none_held: &[Value],
+) -> Result<LeftOut<'v>, String> {
     let (held, none) = (scanned(unbounded)?, scanned(none_held)?);
     let ends_on_the_limit =
         held.ending["ending"] == "complete" && none.ending["ending"] == "limit-reached";
@@ -279,6 +311,7 @@ fn left_out_and_named(unbounded: &[Value], none_held: &[Value]) -> Result<LeftOu
         losses.objects_adding_the_limit,
     )?;
     Ok(LeftOut {
+        seen: held.seen,
         sighted: held_sighted,
         lost: losses.lost,
     })
@@ -324,29 +357,42 @@ fn as_sighted(line: &Value) -> Result<Sighted, String> {
     })
 }
 
-fn one_object_and_its_script_fact(left_out: &LeftOut) -> Result<(), String> {
-    let lost: Vec<&Sighted> = left_out
-        .lost
-        .iter()
-        .filter_map(|index| left_out.sighted.get(*index))
+fn the_object_past_the_room_and_its_script_fact(left_out: &LeftOut<'_>) -> Result<(), String> {
+    let lost = || {
+        left_out
+            .lost
+            .iter()
+            .filter_map(|index| Some((left_out.sighted.get(*index)?, left_out.seen.get(*index)?)))
+    };
+    let [(fact, _)] = lost()
+        .filter(|(sighted, _)| sighted.seen == Seen::ScriptFact)
+        .collect::<Vec<_>>()[..]
+    else {
+        return Err("not exactly one script fact of the PDF is left out".to_owned());
+    };
+    let objects: BTreeSet<u64> = lost()
+        .filter(|(sighted, _)| sighted.seen != Seen::ScriptFact)
+        .map(|(sighted, _)| sighted.object)
         .collect();
-    let script_facts = lost
-        .iter()
-        .filter(|sighted| sighted.seen == Seen::ScriptFact)
-        .count();
-    if script_facts != 1 {
-        return Err(format!(
-            "{script_facts} script facts of the PDF are left out, not one"
-        ));
-    }
-    let objects: BTreeSet<u64> = lost
-        .iter()
-        .filter(|sighted| sighted.seen != Seen::ScriptFact)
-        .map(|sighted| sighted.object)
-        .collect();
-    if objects.len() != 1 {
+    let [object] = objects.iter().copied().collect::<Vec<_>>()[..] else {
         return Err(format!(
             "the PDF leaves out objects {objects:?}, not exactly one"
+        ));
+    };
+    let the_last_part = left_out
+        .sighted
+        .iter()
+        .filter(|sighted| sighted.parent == Some(fact.object))
+        .map(|sighted| sighted.object)
+        .max();
+    let its_length = lost().any(|(sighted, line)| {
+        sighted.object == object
+            && sighted.seen == Seen::Matched
+            && line["length"] == OBJECT_PAST_THE_ROOM_LENGTH
+    });
+    if the_last_part != Some(object) || !its_length {
+        return Err(format!(
+            "the PDF leaves out object {object}, not its last part, the object of {OBJECT_PAST_THE_ROOM_LENGTH} bytes in the stream past the room"
         ));
     }
     Ok(())
@@ -388,6 +434,22 @@ fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Re
     });
     if !seen_alike_up_to_the_stop {
         return Err("the scans part before the stop".to_owned());
+    }
+    objects_differing(
+        unbounded,
+        none_held,
+        alike
+            .len()
+            .saturating_add(usize::from(stopped_pass.is_some())),
+    )?;
+    let reached_a_produced_part = none.seen.iter().any(|line| {
+        line["sight"] == "matched" && line["depth"].as_u64().is_some_and(|depth| depth > 0)
+    });
+    if !reached_a_produced_part {
+        return Err(
+            "the scan holding none stopped before any part produced from the file reached matching"
+                .to_owned(),
+        );
     }
     let lost: Vec<&Value> = held
         .seen
@@ -587,7 +649,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        KnownDifference, hands_matching_a_part_whole, spends_the_read_allowance_producing_again,
+        KnownDifference, first_difference, hands_matching_a_part_whole,
+        spends_the_read_allowance_producing_again, trace_of,
     };
 
     #[derive(Clone)]
@@ -913,8 +976,12 @@ mod tests {
         let held = complete(vec![
             matched(&archive, 7),
             matched(&part_of(&archive, 1, "Text"), 7),
+            matched(&part_of(&archive, 2, "Text"), 8),
         ]);
-        let none_held = read_allowance_spent(vec![matched(&archive, 7)]);
+        let none_held = read_allowance_spent(vec![
+            matched(&archive, 7),
+            matched(&part_of(&archive, 1, "Text"), 7),
+        ]);
 
         assert_eq!(shows(READ_ALLOWANCE, &held, &none_held), Ok(()));
     }
@@ -1589,5 +1656,99 @@ mod tests {
             vba_text_with_its_alert_lost("PotentiallyUnwanted", &["Test.Macro", "Test.Unwanted"]);
 
         assert!(shows(VBA, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn one_child_matched_where_two_siblings_are_matched_with_none_held_is_a_difference() {
+        let zip = top_level(0, "Zip");
+        let child = part_of(&zip, 1, "Text");
+        let sibling = part_of(&zip, 2, "Text");
+        let held = complete(vec![
+            matched(&zip, 7),
+            matched(&child, 9),
+            hashed(&matched(&child, 9)),
+        ]);
+        let none_held = complete(vec![
+            matched(&zip, 7),
+            matched(&child, 9),
+            hashed(&matched(&sibling, 9)),
+        ]);
+
+        assert!(first_difference(&held, &none_held).is_some());
+    }
+
+    #[test]
+    fn the_same_sightings_numbered_otherwise_with_none_held_are_no_difference() {
+        let zip = top_level(0, "Zip");
+        let child = part_of(&zip, 1, "Text");
+        let renumbered = numbered(&child, 5);
+        let held = complete(vec![
+            matched(&zip, 7),
+            matched(&child, 9),
+            hashed(&matched(&child, 9)),
+        ]);
+        let none_held = complete(vec![
+            matched(&zip, 7),
+            matched(&renumbered, 9),
+            hashed(&matched(&renumbered, 9)),
+        ]);
+
+        assert_eq!(first_difference(&held, &none_held), None);
+    }
+
+    #[test]
+    fn vba_text_lost_where_both_scans_name_the_held_bytes_limit_is_the_known_vba_difference() {
+        let document = top_level(0, "Ole2");
+        let held = complete_reporting(
+            vec![
+                vba_project_text(&document),
+                held_bytes_named(&document),
+                matched(&document, 7),
+            ],
+            1,
+        );
+        let none_held =
+            held_bytes_reached(vec![held_bytes_named(&document), matched(&document, 7)]);
+
+        assert_eq!(shows(VBA, &held, &none_held), Ok(()));
+    }
+
+    #[test]
+    fn a_stop_on_the_read_allowance_before_anything_is_seen_is_not_the_known_read_allowance_difference()
+     {
+        let archive = top_level(0, "Bzip2");
+        let held = complete(vec![
+            matched(&part_of(&archive, 1, "Text"), 7),
+            matched(&archive, 7),
+        ]);
+
+        assert!(shows(READ_ALLOWANCE, &held, &read_allowance_spent(Vec::new())).is_err());
+    }
+
+    #[test]
+    fn a_trace_without_its_report_and_ending_is_refused() {
+        let report = r#"{"verdict":"NothingFound","reported":[],"limits":[]}"#;
+        let ending = r#"{"ending":"complete"}"#;
+
+        assert!(trace_of("").is_err());
+        assert!(trace_of(report).is_err());
+        assert!(trace_of(&format!("{report}\n{ending}\n")).is_ok());
+    }
+
+    #[test]
+    fn the_object_stream_pdf_losing_its_page_in_place_of_the_object_is_not_the_known_object_stream_difference()
+     {
+        let pdf = object_stream_pdf();
+        let held = the_object_stream_pdf_held(&pdf);
+        let none_held = held_bytes_reached(vec![
+            matched(&pdf.pdf, 7),
+            held_bytes_named(&pdf.pdf),
+            matched(&pdf.object, 17),
+            hashed(&matched(&pdf.object, 17)),
+            view(&pdf.object, "Text", 17),
+            hashed(&view(&pdf.object, "Text", 17)),
+        ]);
+
+        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
     }
 }
