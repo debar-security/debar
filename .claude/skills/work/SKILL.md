@@ -20,14 +20,14 @@ Read the task and pick the lane. When the signal is mixed, prefer **explore firs
 | How a reference scanner behaves, or whether a difference is one a signature can observe | **Understand** | the `signature-expert` agent, which answers from `study/` and writes down what it learns (Constitution §5). Never answer from memory |
 | "broken / failing / wrong / slower / regressed / a detection is missing": a defect in existing behaviour, a harness difference, a budget missed | **Fix** | the `fix` skill |
 | "add / build / implement / support / measure …": behaviour or a piece of the roadmap that does not exist yet | **Build** | the `build` skill |
-| A choice only a person can make: a design not yet agreed, a difference kept on purpose, a budget loosened | **Decide** | stop and ask; the issue is labelled `needs-decision` and the answer goes into `architecture-overview/DECISIONS.md` |
+| A choice only a person can make: a design not yet agreed, a difference kept on purpose, a budget loosened | **Decide** | stop and ask; the issue is labelled `needs-decision` and the answer goes where it belongs: a principle in `PRODUCT.md`, a requirement in `specs/`, a kept difference in the format's study folder (Constitution §2), a loosened budget as the owner's approval on the pull request (§12) |
 | Large or ambiguous ("make archives better", "speed up PDFs") | **Understand first** | `explore`, then route its recommendation into the right lane |
 
 ## Rules of the router
 
 1. **Don't pre-implement.** Classify, announce the lane ("Routing to /fix: this is a harness difference in …"), then invoke that skill and follow it exactly.
 2. **Pure questions never trigger edits.** Anything that reads as "understand X" goes to `explore` and stays read-only until a change is confirmed.
-3. **Build starts from an agreed design.** A piece of work starts with its design agreed with a person and recorded in `architecture-overview/DECISIONS.md` (AGENTS.md, "How work proceeds"). `/work` never makes that agreement itself; without it, Build stops and asks.
+3. **Build starts from an agreed design.** A piece of work starts with its design agreed with a person (AGENTS.md, "How work proceeds"). `/work` never makes that agreement itself; without it, Build stops and asks.
 4. **Claim before any lane that changes the repository.** Fix and Build run the `claim` skill first (find or create the issue, then claim it); a held issue stops the task there. Understand never claims.
 5. **Finish through the `pr` skill.** A lane that changed the repository hands its work in there, as a pull request.
 6. **Inherit every stop condition** of the lane you delegate to. The router adds none and removes none.

@@ -123,14 +123,14 @@ impl<'o> PartSource<'o> for Records<'o> {
                 }
                 PRODUCED => {
                     let length = self.short()?;
-                    PartBytes::Produced(self.bytes(length)?).into_part(None)
+                    within_the_room(self.bytes(length)?, context).into_part(None)
                 }
                 INVERTED => {
                     let role = self.byte()?;
                     let length = self.short()?;
                     let inverted = self.bytes(length)?.iter().map(|byte| !byte).collect();
                     let viewed_as = (role == INVERTED_VIEW).then_some(VIEWED_AS);
-                    PartBytes::Produced(inverted).into_part(viewed_as)
+                    within_the_room(inverted, context).into_part(viewed_as)
                 }
                 REPEATED => {
                     let unit_length = self.short()?;
@@ -196,6 +196,26 @@ impl<'o> PartSource<'o> for Records<'o> {
             };
             return Ok(Some(output));
         }
+    }
+}
+
+fn within_the_room<'o>(produced: Vec<u8>, context: &ModuleContext) -> PartBytes<'o> {
+    if produced.as_slice().length() <= context.room_to_produce() {
+        PartBytes::Produced(produced)
+    } else {
+        PartBytes::Regenerable(Box::new(KeptBytes(produced)))
+    }
+}
+
+struct KeptBytes(Vec<u8>);
+
+impl ObjectBytes for KeptBytes {
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
     }
 }
 

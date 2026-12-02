@@ -57,7 +57,7 @@ This applies equally to what you find while working: a bug, a gap, debt. File it
 
 ## 2. Create the issue
 
-**An issue states the problem or the outcome wanted, its evidence, and how we will know it is met. It never prescribes the solution.** Solutions come up while building and are decided then, recorded in `architecture-overview/DECISIONS.md` or the pull request. "Digests cost about 40 instructions per byte on every kind of file, more than the whole fifty-times budget allows", not "use hardware SHA-256".
+**An issue states the problem or the outcome wanted, its evidence, and how we will know it is met. It never prescribes the solution.** Solutions come up while building and are decided then, recorded in the pull request. "Digests cost about 40 instructions per byte on every kind of file, more than the whole fifty-times budget allows", not "use hardware SHA-256".
 
 Title it with the value it adds or the problem it removes, in domain language. The body has three parts, in this order, and names the related issues the search turned up:
 

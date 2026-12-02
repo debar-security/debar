@@ -5,6 +5,7 @@ use std::alloc::System;
 use std::sync::OnceLock;
 
 use cap::Cap;
+use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
@@ -197,6 +198,15 @@ fuzz_target!(|input: &[u8]| {
         FormatModules::built_in(),
         &mut bounds,
     );
-    ALLOCATOR.set_limit(usize::MAX).unwrap();
     drop(report);
+    seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
+        scan_with_modules(
+            &image,
+            &object.as_slice(),
+            settings,
+            FormatModules::built_in(),
+            observer,
+        )
+    });
+    ALLOCATOR.set_limit(usize::MAX).unwrap();
 });

@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use acceptance::{
@@ -313,4 +314,82 @@ Content-Type: text/plain\n\nthe body says MAILBODY\n"
         sorted_sha256(&[b"the body says MAILBODY\n"]),
         "{REQUIREMENT}"
     );
+}
+
+fn nested_multiparts(levels: usize) -> Vec<u8> {
+    let mut message = String::from("From: a@b.c\n");
+    for level in 1..=levels {
+        write!(
+            message,
+            "Content-Type: multipart/mixed; boundary=b{level}\n\n--b{level}\n"
+        )
+        .unwrap();
+    }
+    message.push_str("Content-Type: application/octet-stream\n\nPARTBODY\n");
+    for level in (1..=levels).rev() {
+        writeln!(message, "--b{level}--").unwrap();
+    }
+    message.into_bytes()
+}
+
+fn part_and_alert(
+    directory: &Path,
+    image: &Path,
+    contents: &[u8],
+    recursion: &str,
+) -> (bool, bool) {
+    let input = directory.join("input");
+    write_file(&input, contents).unwrap();
+    let found = comparison_report_objects(
+        image,
+        &[
+            "--every-match",
+            "--max-recursion",
+            recursion,
+            "--alert-exceeds-max",
+        ],
+        &input,
+        directory,
+    )
+    .unwrap();
+    let part = sha256(b"PARTBODY\n");
+    (
+        found.iter().any(|object| object["sha256"] == part.as_str()),
+        found.iter().any(|object| {
+            detections(object)
+                .iter()
+                .any(|name| name == "Heuristics.Limits.Exceeded.MaxRecursion")
+        }),
+    )
+}
+
+#[test]
+fn mime_parts_nested_more_than_64_deep_are_not_opened_whatever_the_recursion_limit() {
+    const REQUIREMENT: &str =
+        "MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit";
+    let (directory, compiled) = databases("mail-nesting");
+    let inside_the_messages_own = |nested: usize| nested_multiparts(nested + 1);
+
+    for recursion in ["65", "100", "1000"] {
+        assert_eq!(
+            part_and_alert(
+                &directory,
+                &compiled.image,
+                &inside_the_messages_own(64),
+                recursion
+            ),
+            (true, false),
+            "{REQUIREMENT}: recursion limit {recursion}"
+        );
+        assert_eq!(
+            part_and_alert(
+                &directory,
+                &compiled.image,
+                &inside_the_messages_own(65),
+                recursion
+            ),
+            (false, true),
+            "{REQUIREMENT}: recursion limit {recursion}"
+        );
+    }
 }

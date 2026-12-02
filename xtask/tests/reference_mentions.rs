@@ -25,7 +25,7 @@ fn a_mention_is_found_whatever_its_case() {
         let content = name.to_uppercase();
 
         assert_eq!(
-            mentions("architecture-overview/DECISIONS.md", content.as_bytes()).len(),
+            mentions("architecture-overview/ROADMAP.md", content.as_bytes()).len(),
             1,
             "{name}"
         );

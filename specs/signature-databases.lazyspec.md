@@ -84,6 +84,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 - Each pinned database is recorded as verified by its detached signature.
 - Each member it loads matches the size and SHA-256 its signed index lists.
+- Whether a database verifies never depends on the clock: certificate validity dates are not checked.
 
 ## A Database Whose Digital Signature Does Not Verify Is Refused
 

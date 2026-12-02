@@ -512,7 +512,7 @@ const SLICE_FILES_PER_LENGTH: [usize; 6] = [16, 8, 4, 2, 1, 1];
 const PE_SLICE: &str = "pe";
 pub(crate) const GENERATED_SLICES: [&str; 7] =
     ["text", "html", "binary", "pdf", "ole2", "tar", PE_SLICE];
-const BZIP2_SLICE: &str = "bzip2";
+pub const BZIP2_SLICE: &str = "bzip2";
 pub const BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM: usize = 17 << 20;
 const SLICE_SEED: u64 = 0x6465_6261_725f_736c;
 pub(crate) const SYSTEM_FILES: &str = "/usr/bin";

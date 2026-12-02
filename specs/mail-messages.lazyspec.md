@@ -10,7 +10,7 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 
 ## A Mail Message's Parts Are Scanned As Objects Of Their Own
 
-- Each part of a multipart message, at any depth of nested multipart sections, is an object one level below the message, typed from its bytes.
+- Each part of a multipart message, at any depth of nested multipart sections up to the limit below, is an object one level below the message, typed from its bytes.
 - A message with no multipart section is one object below it: its body.
 - A detection in a part is reported on the part.
 
@@ -39,3 +39,7 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 ## Text Found To Be Mail Is Matched As Mail
 
 - Text retyped as mail while its own bytes are matched has its parts scanned, and its bytes are matched against signatures for mail.
+
+## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
+
+- With the recursion limit above 64, a part inside 64 multipart bodies nested in the message's own is scanned, and one a level deeper is not, the recursion limit reported as reached.

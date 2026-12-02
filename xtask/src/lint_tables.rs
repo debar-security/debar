@@ -55,6 +55,8 @@ pub const LINT_EXEMPTIONS: [LintExemption; 3] = [
     },
 ];
 
+pub const OUTSIDE_THE_WORKSPACE: [&str; 1] = ["debar-fuzz"];
+
 const OUTSIDE_THE_PRODUCT_EXEMPTIONS: &[ExemptLint] = &[
     ExemptLint {
         tool: "clippy",
@@ -76,6 +78,7 @@ pub enum LintTableFinding {
     WorkspaceDoesNotForbid { tool: String, lint: String },
     LeavesTheWorkspaceLints { member: String },
     ExemptionDiffers { member: String },
+    CopyDiffers { member: String },
     ClippyConfigurationOutsideTheRoot { path: String },
 }
 
@@ -93,6 +96,10 @@ impl fmt::Display for LintTableFinding {
             Self::ExemptionDiffers { member } => write!(
                 formatter,
                 "{member}'s lint table must equal [workspace.lints] except for its exemptions in xtask/src/lint_tables.rs"
+            ),
+            Self::CopyDiffers { member } => write!(
+                formatter,
+                "{member} is its own workspace and cannot inherit [workspace.lints], so its lint table must equal [workspace.lints] exactly"
             ),
             Self::ClippyConfigurationOutsideTheRoot { path } => write!(
                 formatter,
@@ -163,6 +170,11 @@ fn member_lint_finding(
     member_lints: &Table,
     workspace_lints: &Table,
 ) -> Option<LintTableFinding> {
+    if OUTSIDE_THE_WORKSPACE.contains(&member.name.as_str()) {
+        return (member_lints != workspace_lints).then(|| LintTableFinding::CopyDiffers {
+            member: member.name.clone(),
+        });
+    }
     match LINT_EXEMPTIONS
         .iter()
         .find(|exemption| exemption.member == member.name)
