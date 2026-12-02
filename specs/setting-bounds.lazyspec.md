@@ -35,6 +35,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - Hashing a program's sections that starts within the scan time limit goes on past it by the work of hashing this many times the program's size; past that it stops, the sections already hashed keep their detections, and `scan-time` is named among the limits reached.
 - It takes no `unbounded`.
+- With the scan time limit reached, a scan spends at most the limit's work plus the work of reading this many times the program's size and taking three digests of it, 4 times by default.
 - A section over 1 GiB is not hashed, and `largest-hashed-section` is named among the limits reached.
 - Hashing reads the program in one forward pass, however its sections overlap.
 - Hashing a program that is the scanned file reads it outside `limits.reads-per-scanned-byte`.

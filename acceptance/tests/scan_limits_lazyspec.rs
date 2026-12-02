@@ -1084,12 +1084,12 @@ fn every_stage_that_works_on_scanned_content_counts_against_the_scan_time_limit(
     );
 }
 
-fn native_report(image: &Path, input: &Path, scan_time: &str) -> (Value, Value) {
+fn native_report(image: &Path, input: &Path, setting: &str) -> (Value, Value) {
     let output = run(Command::new(&release_binaries().unwrap().debar)
         .arg("matched-content")
         .arg("--image")
         .arg(image)
-        .arg(format!("--limits.scan-time={scan_time}"))
+        .arg(setting)
         .arg(input))
     .unwrap();
     let lines: Vec<Value> = String::from_utf8(output)
@@ -1111,7 +1111,8 @@ fn a_scan_that_leaves_content_unscanned_is_never_reported_as_nothing_found() {
     let input = directory.join("zeros");
     write_file(&input, &gzip_of(&vec![0u8; DECODED_BEYOND_THE_HELD_ROOM])).unwrap();
 
-    let (stopped, stopped_ending) = native_report(&compiled.image, &input, "1ms");
+    let (stopped, stopped_ending) =
+        native_report(&compiled.image, &input, "--limits.scan-time=1ms");
     assert_eq!(stopped["verdict"], "NotWhollyScanned", "{REQUIREMENT}");
     assert_eq!(
         stopped["limits"],
@@ -1120,9 +1121,31 @@ fn a_scan_that_leaves_content_unscanned_is_never_reported_as_nothing_found() {
     );
     assert_eq!(stopped_ending["ending"], "limit-reached", "{REQUIREMENT}");
 
-    let (whole, whole_ending) = native_report(&compiled.image, &input, "unbounded");
+    let (whole, whole_ending) =
+        native_report(&compiled.image, &input, "--limits.scan-time=unbounded");
     assert_eq!(whole["verdict"], "NothingFound", "{REQUIREMENT}");
     assert_eq!(whole_ending["ending"], "complete", "{REQUIREMENT}");
+
+    let five_bytes = directory.join("five-bytes");
+    write_file(&five_bytes, b"zeros").unwrap();
+    let (never_scanned, never_scanned_ending) =
+        native_report(&compiled.image, &five_bytes, "--limits.scan-time=unbounded");
+    assert_eq!(never_scanned["verdict"], "NothingFound", "{REQUIREMENT}");
+    assert_eq!(never_scanned_ending["ending"], "complete", "{REQUIREMENT}");
+
+    let (too_deep, too_deep_ending) = native_report(&compiled.image, &input, "--limits.depth=0");
+    assert_eq!(too_deep["verdict"], "NotWhollyScanned", "{REQUIREMENT}");
+    assert_eq!(
+        too_deep["limits"],
+        serde_json::json!(["DeepestLevel"]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(too_deep_ending["ending"], "limit-reached", "{REQUIREMENT}");
+
+    let (failed, failed_ending) =
+        native_report(&compiled.image, &input, "--limits.reads-per-scanned-byte=0");
+    assert_eq!(failed["verdict"], "NotWhollyScanned", "{REQUIREMENT}");
+    assert_eq!(failed_ending["ending"], "incomplete", "{REQUIREMENT}");
 
     let reference = comparison_report_with(
         &compiled.image,

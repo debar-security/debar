@@ -313,6 +313,7 @@ fn left_out_and_named<'v>(
         none.seen,
         &lost_lines,
         losses.objects_adding_the_limit,
+        NoneHeldStopped::OnTheHeldBytesLimit,
     )?;
     Ok(LeftOut {
         seen: held.seen,
@@ -475,7 +476,14 @@ fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Re
         .unwrap_or_default()
         .iter()
         .collect();
-    report_differs_only_by(held.report, none.report, none.seen, &lost, 0)
+    report_differs_only_by(
+        held.report,
+        none.report,
+        none.seen,
+        &lost,
+        0,
+        NoneHeldStopped::OnTheReadAllowance,
+    )
 }
 
 fn is_the_same_pass_cut_short(whole: &Value, cut_short: &Value) -> bool {
@@ -507,12 +515,19 @@ fn is_the_same_pass_cut_short(whole: &Value, cut_short: &Value) -> bool {
     without_reads(whole) == without_reads(cut_short) && reads_cut_short
 }
 
+#[derive(Clone, Copy)]
+enum NoneHeldStopped {
+    OnTheHeldBytesLimit,
+    OnTheReadAllowance,
+}
+
 fn report_differs_only_by(
     held: &Value,
     none_held: &Value,
     none_held_seen: &[Value],
     lost: &[&Value],
     objects_adding_the_limit: usize,
+    stopped: NoneHeldStopped,
 ) -> Result<(), String> {
     let names = |report: &Value, field: &str| -> Vec<String> {
         report[field]
@@ -553,8 +568,22 @@ fn report_differs_only_by(
     let (held_names, none_held_names) = (names(held, "reported"), names(none_held, "reported"));
     let some_name_lost = none_held_names.len() < held_names.len();
     let every_name_lost = none_held_names.is_empty() && !held_names.is_empty();
-    let none_held_found_nothing =
-        none_held["verdict"] == "NothingFound" || none_held["verdict"] == "NotWhollyScanned";
+    let none_held_named_the_held_bytes_limit = {
+        let held_bytes_named_by = |report: &Value| {
+            names(report, "limits")
+                .iter()
+                .filter(|limit| **limit == held_bytes)
+                .count()
+        };
+        held_bytes_named_by(none_held) > held_bytes_named_by(held)
+    };
+    let what_none_held_left_unscanned_is_explained = match stopped {
+        NoneHeldStopped::OnTheHeldBytesLimit => none_held_named_the_held_bytes_limit,
+        NoneHeldStopped::OnTheReadAllowance => true,
+    };
+    let none_held_found_nothing = none_held["verdict"] == "NothingFound"
+        || (none_held["verdict"] == "NotWhollyScanned"
+            && what_none_held_left_unscanned_is_explained);
     let the_verdict_left = held["verdict"] == none_held["verdict"]
         || (held["verdict"] == "NothingFound" && none_held_found_nothing)
         || (every_name_lost
@@ -961,6 +990,59 @@ mod tests {
         ]);
 
         assert_eq!(shows(OBJECT_STREAMS, &held, &none_held), Ok(()));
+    }
+
+    fn the_object_stream_pdf_left_out_not_wholly_scanned(
+        limits: &[&str],
+    ) -> (Vec<Value>, Vec<Value>) {
+        let pdf = top_level(0, "Pdf");
+        let stream = part_of(&pdf, 1, "Text");
+        let object = part_of(&pdf, 2, "Text");
+        let held = complete(vec![
+            matched(&pdf, 7),
+            matched(&stream, 64),
+            matched(&object, 17),
+            view(&object, "Text", 17),
+            script_fact(&pdf),
+        ]);
+        let none_held = with_report(
+            ended(
+                vec![
+                    matched(&pdf, 7),
+                    held_bytes_named(&pdf),
+                    matched(&stream, 64),
+                ],
+                limits,
+                json!({ "ending": "limit-reached" }),
+            ),
+            "NotWhollyScanned",
+            &[],
+        );
+        (held, none_held)
+    }
+
+    #[test]
+    fn a_scan_holding_none_not_wholly_scanned_where_it_names_the_held_bytes_limit_leaves_nothing_found()
+     {
+        let (held, none_held) =
+            the_object_stream_pdf_left_out_not_wholly_scanned(&["MostProducedBytesHeld"]);
+
+        assert_eq!(shows(OBJECT_STREAMS, &held, &none_held), Ok(()));
+    }
+
+    #[test]
+    fn a_scan_holding_none_not_wholly_scanned_without_naming_a_limit_is_not_left_by_nothing_found()
+    {
+        let (held, none_held) = the_object_stream_pdf_left_out_not_wholly_scanned(&[]);
+
+        let refused = shows(OBJECT_STREAMS, &held, &none_held);
+
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|reason| reason.contains("the verdict differs")),
+            "{refused:?}"
+        );
     }
 
     #[test]

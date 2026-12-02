@@ -109,9 +109,9 @@ impl<'b> ReadsWatched<'b> {
         )
     }
 
-    fn watched(&self, offset: u64, read: &[u8]) {
+    fn watched(&self, offset: u64, read: &[u8]) -> Result<(), InputError> {
         let Some(runs) = &self.runs else {
-            return;
+            return Ok(());
         };
         let mut runs = runs.borrow_mut();
         let continues = runs
@@ -125,9 +125,10 @@ impl<'b> ReadsWatched<'b> {
             });
         }
         if let Some(run) = runs.last_mut() {
-            run.digesting.update(read);
+            run.digesting.update(read)?;
             run.length = run.length.saturating_add(read.length());
         }
+        Ok(())
     }
 }
 
@@ -138,14 +139,12 @@ impl ObjectBytes for ReadsWatched<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.read_at(offset, into)?;
-        self.watched(offset, into);
-        Ok(())
+        self.watched(offset, into)
     }
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.read_again_at(offset, into)?;
-        self.watched(offset, into);
-        Ok(())
+        self.watched(offset, into)
     }
 }
 

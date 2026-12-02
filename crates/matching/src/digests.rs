@@ -2,6 +2,8 @@ use md5::Md5;
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
+use debar_platform::input::InputError;
+
 use crate::work_meter::{ByteWork, WorkMeter};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -39,7 +41,7 @@ impl ObjectDigests {
     #[must_use]
     pub fn of(bytes: &[u8], need: DigestNeed) -> Self {
         let mut digesting = DigestsInProgress::new(need, WorkMeter::unlimited());
-        digesting.update(bytes);
+        digesting.digest(bytes);
         digesting.finish()
     }
 
@@ -86,11 +88,17 @@ impl DigestsInProgress {
         }
     }
 
-    pub fn update(&mut self, bytes: &[u8]) {
+    pub fn update(&mut self, bytes: &[u8]) -> Result<(), InputError> {
         let digested = u64::try_from(bytes.len())
             .unwrap_or(u64::MAX)
             .saturating_mul(self.digests_taken);
-        self.work.charge_bytes(ByteWork::Digested, digested);
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Digested, digested)?;
+        self.digest(bytes);
+        Ok(())
+    }
+
+    fn digest(&mut self, bytes: &[u8]) {
         if let Some(md5) = &mut self.md5 {
             md5.update(bytes);
         }

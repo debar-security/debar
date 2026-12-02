@@ -314,7 +314,12 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-const MATCHED_CONTENT_SETTINGS: [&str; 2] = ["memory.produced-bytes", "limits.scan-time"];
+const MATCHED_CONTENT_SETTINGS: [&str; 4] = [
+    "memory.produced-bytes",
+    "limits.scan-time",
+    "limits.depth",
+    "limits.reads-per-scanned-byte",
+];
 
 fn matched_content_settings_from(
     mut options: &[OsString],

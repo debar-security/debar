@@ -554,6 +554,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         if self.ledger.scan_time_spent() {
             return self.limit_reached(Limit::ScanTime);
         }
+        self.take_the_trust_digests_from_the_current_up()?;
         let layer = self.current();
         let hashed_before = layer.section_bytes_hashed;
         let room_bytes = self
@@ -562,9 +563,16 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             .section_hash_bytes_per_object_byte
             .saturating_mul(layer.bytes.length())
             .saturating_sub(hashed_before);
+        let levels_regenerating_it = u64::from(layer.depth);
         let room = [
-            (ByteWork::Read, room_bytes),
-            (ByteWork::Decoded, room_bytes),
+            (
+                ByteWork::Read,
+                room_bytes.saturating_mul(levels_regenerating_it.saturating_add(1)),
+            ),
+            (
+                ByteWork::Decoded,
+                room_bytes.saturating_mul(levels_regenerating_it),
+            ),
             (
                 ByteWork::Digested,
                 room_bytes.saturating_mul(MOST_DIGESTS_OF_A_WINDOW),
@@ -942,6 +950,17 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         } else {
             Flow::Continue
         })
+    }
+
+    fn take_the_trust_digests_from_the_current_up(&mut self) -> Result<(), ScanFailure> {
+        let image = self.image;
+        for layer in self.layers.each_from_the_current_up() {
+            let need = whole_object_trust_digest_need(image, layer.bytes.length())?;
+            if !need.is_empty() {
+                layer.digests(need)?;
+            }
+        }
+        Ok(())
     }
 
     fn trusted_by_a_layer_each_from_the_current_up(&mut self) -> Result<bool, ScanFailure> {

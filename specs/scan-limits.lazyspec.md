@@ -78,7 +78,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## A Scan That Would Exceed Its Time Limit Stops, Keeps What It Found, And Alerts Only When Asked
 
-- The whole scan stops where its time limit is reached; nothing after that point is scanned.
+- The whole scan stops where its time limit is reached; nothing after that point is scanned, except that hashing a Windows program's sections, once started within the limit, runs on by the room `limits.section-hash-bytes-per-object-byte` gives it.
 - Detections found before it stopped are reported with the scan's verdict, and `scan-time` is named among the limits reached.
 - With limit alerts asked for, it is reported as a potentially unwanted detection named for the scan time limit; without, it raises no alert.
 - A scan time limit of 0 switches it off.
@@ -91,6 +91,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## A Scan That Leaves Content Unscanned Is Never Reported As Nothing Found
 
-- A scan that reaches the scan time limit, or any limit that leaves content unscanned, with nothing detected reports the verdict that the file was not wholly scanned, names each limit reached, and ends limit-reached.
-- Nothing found is reported only when the whole file was scanned.
+- A scan that reaches the scan time limit, or another limit that leaves content unscanned such as `limits.depth`, with nothing detected reports the verdict that the file was not wholly scanned, names each limit reached, and ends limit-reached.
+- A scan that fails with nothing detected reports the verdict that the file was not wholly scanned, and ends incomplete.
+- Nothing found is reported only when the whole file was scanned, or when the file is five bytes or less and so is never scanned.
 - The reference's report (`debar comparison-report`) gives such a scan the reference scanner's verdict, nothing found.

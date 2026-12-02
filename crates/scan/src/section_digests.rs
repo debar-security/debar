@@ -112,7 +112,7 @@ impl<'s> OpenStart<'s> {
                     wanted: stop.saturating_sub(self.digested_to),
                     length: chunk_end,
                 })?;
-            self.digesting.update(within_the_chunk);
+            self.digesting.update(within_the_chunk)?;
             self.digested_to = stop;
             if stop < end {
                 return Ok(());
@@ -171,14 +171,12 @@ fn digests_in_one_pass(
         }
         open.retain(|start| start.next_length.is_some());
         chunk_at = chunk_end;
-        if work.ran_out() {
-            return ChunkUse::Stop;
-        }
         ChunkUse::Continue
     });
-    if let Some(error) = failed {
-        return Err(ScanFailure::Input(error));
-    }
+    let read = match failed {
+        Some(error) => Err(error),
+        None => read,
+    };
     match read {
         Err(InputError::WorkSpent) | Ok(ReadThrough::StoppedAt(_)) => {
             return Ok(HashedWindows {

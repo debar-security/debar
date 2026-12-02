@@ -58,9 +58,18 @@ pub(crate) fn digests_of(
     work: WorkMeter,
 ) -> Result<ObjectDigests, InputError> {
     let mut digesting = DigestsInProgress::new(need, work);
+    let mut spent = None;
     read_in_chunks(bytes, Reading::Counted, |chunk| {
-        digesting.update(chunk);
-        ChunkUse::Continue
+        match digesting.update(chunk) {
+            Ok(()) => ChunkUse::Continue,
+            Err(error) => {
+                spent = Some(error);
+                ChunkUse::Stop
+            }
+        }
     })?;
-    Ok(digesting.finish())
+    match spent {
+        Some(error) => Err(error),
+        None => Ok(digesting.finish()),
+    }
 }

@@ -711,6 +711,7 @@ const WIDE: Layout = Layout {
     spacing: 0x200,
 };
 const WORK_UNITS_A_MILLISECOND: u64 = 31_590;
+const ONE_DIGESTED_CHUNK_AND_ITS_READ: u64 = 0x2_0000 * 3 / 256 + 0x2_0000 / 1024;
 
 fn scan_time_reached_after_matching(program: &[u8]) -> String {
     let unlisted = WIDE.image(program, 0);
@@ -722,6 +723,28 @@ fn scan_time_reached_after_matching(program: &[u8]) -> String {
         &mut Unobserved,
     );
     format!("{}ms", report.work_spent / WORK_UNITS_A_MILLISECOND + 1)
+}
+
+type SectionsHashed = (Vec<String>, Vec<Limit>, u64);
+
+fn spends_at_most_the_limit_and_its_room(
+    scanned: &dyn Fn(&str) -> SectionsHashed,
+    scan_time: &str,
+    length: u64,
+    requirement: &str,
+) {
+    let allowed: u64 =
+        scan_time.trim_end_matches("ms").parse::<u64>().unwrap() * WORK_UNITS_A_MILLISECOND;
+    for per_object_byte in [1u64, 4] {
+        let room_bytes = per_object_byte * length;
+        let room = room_bytes / 1024 + room_bytes * 3 / 256;
+        let (_, limits, spent) = scanned(&per_object_byte.to_string());
+        assert!(
+            limits == [Limit::ScanTime]
+                && spent <= allowed + room + ONE_DIGESTED_CHUNK_AND_ITS_READ,
+            "{requirement}: {per_object_byte} {spent} {allowed} {room} {limits:?}"
+        );
+    }
 }
 
 #[test]
@@ -752,16 +775,23 @@ fn limits_section_hash_bytes_per_object_byte_bounds_how_far_section_hashing_runs
             .into_iter()
             .map(|found| found.name)
             .collect();
-        (found, limits)
+        (found, limits, report.work_spent)
     };
 
-    let (without_room, limits) = scanned("0");
+    spends_at_most_the_limit_and_its_room(
+        &scanned,
+        &scan_time,
+        u64::try_from(program.len()).unwrap(),
+        REQUIREMENT,
+    );
+
+    let (without_room, limits, _) = scanned("0");
     assert!(
         without_room.len() < every_section && limits == [Limit::ScanTime],
         "{REQUIREMENT}: {without_room:?} {limits:?}"
     );
     let room_for_every_section = WIDE.sections.to_string();
-    let (with_room, limits) = scanned(&room_for_every_section);
+    let (with_room, limits, _) = scanned(&room_for_every_section);
     assert!(
         with_room.len() == every_section && limits == [Limit::ScanTime],
         "{REQUIREMENT}: {with_room:?} {limits:?}"
@@ -849,22 +879,25 @@ fn a_section_over_one_gibibyte_is_still_skipped_and_named(image: &Image<'_>, req
 
 #[test]
 fn section_hashing_of_a_program_produced_again_from_a_gzip_member_counts_its_decode() {
-    let program = OVERLAPPING.program();
+    let program = SPREAD.program();
     let gzip = gzip_file(&program);
     let settings = settings(&[("memory.produced-bytes", "0B".to_owned())]);
-    let work_with = |listed: u32| {
-        let image = OVERLAPPING.image(&program, listed);
+    let work_with = |scanned: &[u8], listed: u32| {
+        let image = SPREAD.image(&program, listed);
         let image = Image::open(&image).unwrap();
-        let report = scan(&image, &Held(&gzip), &settings, &mut Unobserved);
+        let report = scan(&image, &Held(scanned), &settings, &mut Unobserved);
         report.work_spent
     };
+    let hashing_work = |scanned: &[u8]| work_with(scanned, SPREAD.sections) - work_with(scanned, 0);
 
-    let without_hashing = work_with(0);
-    let with_hashing = work_with(OVERLAPPING.sections);
+    let hashing_the_program_itself = hashing_work(&program);
+    let hashing_it_produced_again = hashing_work(&gzip);
 
-    let one_decode = u64::try_from(program.len()).unwrap() / 256;
+    let decoded_window = 64 * 1024;
+    let one_decode_past_its_first_window =
+        (u64::try_from(program.len()).unwrap() - decoded_window) / 256;
     assert!(
-        with_hashing >= without_hashing + one_decode,
-        "{without_hashing} without hashing, {with_hashing} with"
+        hashing_it_produced_again >= hashing_the_program_itself + one_decode_past_its_first_window,
+        "{hashing_the_program_itself} hashing the program itself, {hashing_it_produced_again} hashing it produced again"
     );
 }

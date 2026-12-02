@@ -792,6 +792,25 @@ fn section_hashing_past_its_room_beyond_the_scan_time_limit_stops_names_it_and_k
 }
 
 #[test]
+fn sections_hashed_before_the_scan_time_limit_keep_their_detections_when_a_trust_entry_lists_the_programs_size()
+-> Outcome {
+    let (object, mut listed) = staggered_sections()?;
+    listed.push(Listed {
+        purpose: HashPurpose::WholeObjectTrust,
+        size: HashedSize::Exactly(u32::try_from(object.len())?),
+        digest: md5_of(b"not the program")?,
+        ..section("Test.Trusted", b"not the program")?
+    });
+
+    let (names, limits, completion) = scanned_reaching_the_time_limit(&object, &listed, 0)?;
+
+    assert!(matches!(completion, Completion::LimitReached));
+    assert_eq!(limits, [Limit::ScanTime]);
+    assert!(names.contains(&"Test.Section1".to_owned()), "{names:?}");
+    Ok(())
+}
+
+#[test]
 fn section_hashing_started_within_the_scan_time_limit_runs_on_past_it_by_its_room() -> Outcome {
     let (object, listed) = staggered_sections()?;
     let room_for_every_section = u64::from(STAGGERED_SECTIONS);
@@ -839,6 +858,41 @@ fn hashing_sections_counts_against_the_scan_time_limit() -> Outcome {
     assert!(
         with >= without + hashed_bytes / 256,
         "{without} {with} {hashed_bytes}"
+    );
+    Ok(())
+}
+
+const ONE_DIGEST_OF_A_CHUNK: u64 = 0x2_0000 / 256;
+
+#[test]
+fn section_hashing_past_its_room_stops_within_one_digest_of_a_chunk_however_many_sections_overlap()
+-> Outcome {
+    let (object, listed) = staggered_sections()?;
+    let longest_scan = a_scan_time_limit_reached_while_hashing(&object, &listed)?;
+    let allowed = longest_scan
+        .milliseconds()
+        .checked_mul(WORK_UNITS_A_MILLISECOND)
+        .ok_or(OVERFLOW)?;
+    let compiled = image(&listed, true)?;
+    let image = Image::open(&compiled)?;
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        limits: Limits {
+            longest_scan: Some(longest_scan),
+            section_hash_bytes_per_object_byte: 0,
+            ..Limits::default()
+        },
+        ..ScanSettings::default()
+    };
+
+    let report = scan(&image, &object.as_slice(), &settings, &mut Unobserved);
+
+    let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+    assert_eq!(limits, [Limit::ScanTime]);
+    assert!(
+        report.work_spent <= allowed.saturating_add(ONE_DIGEST_OF_A_CHUNK),
+        "{} {allowed}",
+        report.work_spent
     );
     Ok(())
 }

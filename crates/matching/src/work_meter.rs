@@ -10,10 +10,12 @@ const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
 const PARTS_FOR_A_BYTE_READ: u64 = PARTS_OF_A_UNIT / BYTES_READ_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
+const PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ: u64 = PARTS_OF_A_UNIT - PARTS_FOR_A_BYTE_READ;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteWork {
     Read,
+    MatchedBeyondItsRead,
     Decoded,
     Digested,
 }
@@ -22,6 +24,7 @@ impl ByteWork {
     const fn parts_for_a_byte(self) -> u64 {
         match self {
             Self::Read => PARTS_FOR_A_BYTE_READ,
+            Self::MatchedBeyondItsRead => PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ,
             Self::Decoded => PARTS_FOR_A_BYTE_DECODED,
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
         }
