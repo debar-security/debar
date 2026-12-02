@@ -138,6 +138,7 @@ fn report_differs_only_by(
 }
 
 fn the_verdict_the_lost_names_leave(held: &MatchedContent, none_held: &MatchedContent) -> bool {
+    let some_name_lost = none_held.reported.len() < held.reported.len();
     let every_name_lost = none_held.reported.is_empty() && !held.reported.is_empty();
     held.verdict == none_held.verdict
         || (every_name_lost
@@ -146,6 +147,10 @@ fn the_verdict_the_lost_names_leave(held: &MatchedContent, none_held: &MatchedCo
                 held.verdict,
                 Verdict::StrongIndicator | Verdict::PotentiallyUnwanted
             ))
+        || (some_name_lost
+            && !none_held.reported.is_empty()
+            && held.verdict == Verdict::StrongIndicator
+            && none_held.verdict == Verdict::PotentiallyUnwanted)
 }
 
 fn only_these_extra<T: PartialEq + Copy>(
@@ -909,5 +914,50 @@ mod tests {
                 matched(&document, 7),
             ]),
         ));
+    }
+
+    fn vba_text_with_its_alert_lost(
+        none_held_verdict: Verdict,
+        none_held_reported: &[&str],
+    ) -> (MatchedContent, MatchedContent) {
+        let document = top_level(0, OLE2);
+        let mut held = complete(vec![
+            vba_project_text(&document),
+            sighted(&document, 1, SCRIPT, Sight::Alert("Test.Macro".to_owned())),
+            matched(&document, 7),
+            alert(&document, "Test.Unwanted"),
+        ]);
+        held.verdict = Verdict::StrongIndicator;
+        held.reported = vec!["Test.Macro".to_owned(), "Test.Unwanted".to_owned()];
+        let mut none_held = held_bytes_reached(vec![
+            held_bytes_named(&document),
+            matched(&document, 7),
+            alert(&document, "Test.Unwanted"),
+        ]);
+        none_held.verdict = none_held_verdict;
+        none_held.reported = none_held_reported
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        (held, none_held)
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_as_a_lost_alert_takes_its_name_is_a_known_defect()
+     {
+        let (held, none_held) =
+            vba_text_with_its_alert_lost(Verdict::PotentiallyUnwanted, &["Test.Unwanted"]);
+
+        assert!(a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_with_no_name_lost_is_not_a_known_defect() {
+        let (held, none_held) = vba_text_with_its_alert_lost(
+            Verdict::PotentiallyUnwanted,
+            &["Test.Macro", "Test.Unwanted"],
+        );
+
+        assert!(!a_known_defect_explains(&held, &none_held));
     }
 }

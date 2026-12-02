@@ -469,12 +469,17 @@ fn report_differs_only_by(
             lost_not_yet_used.remove(at);
         }
     }
-    let every_name_lost =
-        names(none_held, "reported").is_empty() && !names(held, "reported").is_empty();
+    let (held_names, none_held_names) = (names(held, "reported"), names(none_held, "reported"));
+    let some_name_lost = none_held_names.len() < held_names.len();
+    let every_name_lost = none_held_names.is_empty() && !held_names.is_empty();
     let the_verdict_left = held["verdict"] == none_held["verdict"]
         || (every_name_lost
             && none_held["verdict"] == "NothingFound"
-            && (held["verdict"] == "StrongIndicator" || held["verdict"] == "PotentiallyUnwanted"));
+            && (held["verdict"] == "StrongIndicator" || held["verdict"] == "PotentiallyUnwanted"))
+        || (some_name_lost
+            && !none_held_names.is_empty()
+            && held["verdict"] == "StrongIndicator"
+            && none_held["verdict"] == "PotentiallyUnwanted");
     if !the_verdict_left {
         return Err(format!(
             "the verdict differs from what the lost names leave: {held} {none_held}"
@@ -1534,5 +1539,55 @@ mod tests {
         );
 
         assert!(!hands_matching_a_part_whole(&lines, 64));
+    }
+
+    fn vba_text_with_its_alert_lost(
+        none_held_verdict: &str,
+        none_held_reported: &[&str],
+    ) -> (Vec<Value>, Vec<Value>) {
+        let document = top_level(0, "Ole2");
+        let held = with_report(
+            complete(vec![
+                vba_project_text(&document),
+                sighted(
+                    &document,
+                    1,
+                    "Script",
+                    &json!({ "sight": "alert", "name": "Test.Macro" }),
+                ),
+                matched(&document, 7),
+                alert(&document, "Test.Unwanted"),
+            ]),
+            "StrongIndicator",
+            &["Test.Macro", "Test.Unwanted"],
+        );
+        let none_held = with_report(
+            held_bytes_reached(vec![
+                held_bytes_named(&document),
+                matched(&document, 7),
+                alert(&document, "Test.Unwanted"),
+            ]),
+            none_held_verdict,
+            none_held_reported,
+        );
+        (held, none_held)
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_as_a_lost_alert_takes_its_name_is_the_known_vba_difference()
+     {
+        let (held, none_held) =
+            vba_text_with_its_alert_lost("PotentiallyUnwanted", &["Test.Unwanted"]);
+
+        assert_eq!(shows(VBA, &held, &none_held), Ok(()));
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_with_no_name_lost_is_not_the_known_vba_difference()
+     {
+        let (held, none_held) =
+            vba_text_with_its_alert_lost("PotentiallyUnwanted", &["Test.Macro", "Test.Unwanted"]);
+
+        assert!(shows(VBA, &held, &none_held).is_err());
     }
 }
