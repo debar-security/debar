@@ -31,25 +31,6 @@ struct RunnerRates {
     instructions_per_nanosecond: f64,
 }
 
-impl RunnerRates {
-    const fn estimated_at(self, time_ratio: f64) -> Self {
-        Self {
-            reference_mebibytes_per_second: self.reference_mebibytes_per_second * time_ratio,
-            instructions_per_nanosecond: self.instructions_per_nanosecond,
-        }
-    }
-}
-
-pub const BINARY_TO_WINDOWS_PROGRAM_TIME: f64 = 0.063;
-const BINARY_X86_64: RunnerRates = RunnerRates {
-    reference_mebibytes_per_second: 7.4,
-    instructions_per_nanosecond: 9.22,
-};
-const BINARY_AARCH64: RunnerRates = RunnerRates {
-    reference_mebibytes_per_second: 8.14,
-    instructions_per_nanosecond: 6.46,
-};
-
 pub const CALIBRATIONS: [Calibration; 9] = [
     Calibration {
         kind: "system",
@@ -86,8 +67,14 @@ pub const CALIBRATIONS: [Calibration; 9] = [
     },
     Calibration {
         kind: "binary",
-        x86_64: BINARY_X86_64,
-        aarch64: BINARY_AARCH64,
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 7.4,
+            instructions_per_nanosecond: 9.22,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 8.14,
+            instructions_per_nanosecond: 6.46,
+        },
     },
     Calibration {
         kind: "pdf",
@@ -124,8 +111,14 @@ pub const CALIBRATIONS: [Calibration; 9] = [
     },
     Calibration {
         kind: "pe",
-        x86_64: BINARY_X86_64.estimated_at(BINARY_TO_WINDOWS_PROGRAM_TIME),
-        aarch64: BINARY_AARCH64.estimated_at(BINARY_TO_WINDOWS_PROGRAM_TIME),
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 0.413,
+            instructions_per_nanosecond: 6.44,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 0.457,
+            instructions_per_nanosecond: 6.79,
+        },
     },
     Calibration {
         kind: "bzip2",

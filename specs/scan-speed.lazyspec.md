@@ -14,7 +14,6 @@ How fast Debar scans, with every pinned database in its image and default settin
 - The instructions are counted on fixed slices of each kind, generated the same way on every run, and system files from the toolchain image.
 - The reference's rate, and the instructions Debar runs per nanosecond, are measured on each architecture by the comparison harness's speed race over those same slices, both scanners on one thread; the race's wall-clock figures are recorded and do not gate a change.
 - The reference is measured like for like: with only the parsers, normalisers and programs Debar has switched on, and again in the change that switches one on.
-- Until the speed race covers Windows programs, their reference rate is estimated as the reference's race rate on random binary data times the reference's measured ratio of its time on binary data to its time on Windows programs on those slices, and Debar's instructions per nanosecond on them are taken as random binary data's.
 
 ## Debar Never Scans Slower Than Its Best Measured Speed
 

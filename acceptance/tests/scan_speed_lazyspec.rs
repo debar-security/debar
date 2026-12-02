@@ -2,8 +2,8 @@
 #![allow(clippy::unwrap_used)]
 
 use acceptance::scan_speed::{
-    BEST_MEASURED_RECORD, BEST_MEASURED_TOLERANCE, BINARY_TO_WINDOWS_PROGRAM_TIME, Calibration,
-    TIMES_THE_REFERENCE_REQUIRED, as_float, best_measured, measured_scan_speed, this_architecture,
+    BEST_MEASURED_RECORD, BEST_MEASURED_TOLERANCE, Calibration, TIMES_THE_REFERENCE_REQUIRED,
+    as_float, best_measured, measured_scan_speed, this_architecture,
 };
 use acceptance::small_object_cost::{
     BEST_SMALL_OBJECT_RECORD, best_small_object_cost, measured_small_object_cost,
@@ -36,16 +36,6 @@ fn debar_scans_at_least_twice_as_fast_as_the_reference_scanner() {
         "{REQUIREMENT}, against the budget for {}, on {}: {failures:?}",
         this_architecture(),
         processor_model()
-    );
-    let budget = |kind| {
-        Calibration::of(kind)
-            .unwrap()
-            .instructions_per_mebibyte_at(TIMES_THE_REFERENCE_REQUIRED)
-    };
-    let estimated = budget("binary") / BINARY_TO_WINDOWS_PROGRAM_TIME;
-    assert!(
-        (budget("pe") - estimated).abs() <= estimated * 1e-9,
-        "{REQUIREMENT}: the Windows-program budget is estimated from random binary data's"
     );
 }
 
