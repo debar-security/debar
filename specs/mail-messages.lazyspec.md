@@ -39,3 +39,7 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 ## Text Found To Be Mail Is Matched As Mail
 
 - Text retyped as mail while its own bytes are matched has its parts scanned, and its bytes are matched against signatures for mail.
+
+## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
+
+- With the recursion limit above 64, a part inside 64 multipart bodies nested in the message's own is scanned, and one a level deeper is not, the recursion limit reported as reached.

@@ -96,3 +96,4 @@ Rules that are written down but not yet enforced by a machine. Each is removed f
 - Mutation testing with cargo-mutants and coverage with cargo-llvm-cov, weekly. Both tools are in the toolchain image.
 - Resource budgets (Constitution §12) gated on allocation counts and proportional set size. Start time and throughput are gated on instruction counts and memory on private and resident bytes read from `/proc`.
 - No release while "Borrowed pieces" has an entry (Constitution §13): `cargo xtask release-check` exists and runs in the release workflow, which comes with the first release.
+- A piece is marked done only after a deep security review of it. A release also waits for #99, no open `security` issue and a full audit.

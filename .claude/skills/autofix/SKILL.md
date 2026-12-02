@@ -20,7 +20,7 @@ Board tasks run in the toolchain image with your GitHub token: `export GH_TOKEN=
 
 `--unattended` is what makes a run unattended: a scheduled task's prompt is `/autofix --unattended`, and a run without it never hands back on its own. Unattended runs follow [unattended.md](./unattended.md) throughout; read it before Step 1. Attended runs follow the lane's own stop conditions, and use unattended.md's **Never a band-aid** and **The claim stays yours** too.
 
-A hand-back puts the issue back in **Open** with the `agent-blocked` label, its findings and questions in a comment. Scheduled runs pass it over until a person removes the label; every later run, scheduled or attended, reads that comment and the answers under it first. An issue labelled `needs-decision` is never picked up unattended until the decision is recorded and the label removed; it counts as a hand-back.
+A hand-back puts the issue back in **Open** with the `agent-blocked` label, its findings and questions in a comment. Scheduled runs pass it over until a person removes the label; every later run, scheduled or attended, reads that comment and the answers under it first. An issue labelled `needs-decision` is never picked up unattended until a person answers on the issue and removes the label; it counts as a hand-back.
 
 ## 0. A worktree of its own
 

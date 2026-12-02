@@ -20,7 +20,7 @@ Read the task and pick the lane. When the signal is mixed, prefer **explore firs
 | How a reference scanner behaves, or whether a difference is one a signature can observe | **Understand** | the `signature-expert` agent, which answers from `study/` and writes down what it learns (Constitution §5). Never answer from memory |
 | "broken / failing / wrong / slower / regressed / a detection is missing": a defect in existing behaviour, a harness difference, a budget missed | **Fix** | the `fix` skill |
 | "add / build / implement / support / measure …": behaviour or a piece of the roadmap that does not exist yet | **Build** | the `build` skill |
-| A choice only a person can make: a design not yet agreed, a difference kept on purpose, a budget loosened | **Decide** | stop and ask; the issue is labelled `needs-decision` and the answer changes the document it belongs in (`PRODUCT.md`, `specs/`) |
+| A choice only a person can make: a design not yet agreed, a difference kept on purpose, a budget loosened | **Decide** | stop and ask; the issue is labelled `needs-decision` and the answer goes where it belongs: a principle in `PRODUCT.md`, a requirement in `specs/`, a kept difference in the format's study folder (Constitution §2), a loosened budget as the owner's approval on the pull request (§12) |
 | Large or ambiguous ("make archives better", "speed up PDFs") | **Understand first** | `explore`, then route its recommendation into the right lane |
 
 ## Rules of the router

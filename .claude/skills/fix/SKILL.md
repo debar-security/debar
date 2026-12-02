@@ -26,4 +26,4 @@ The least code that passes the test; then `./in-toolchain cargo xtask check`. Wh
 
 ## 5. Hand in
 
-The `pr` skill. Its body carries a **Root cause** section after **What changes**.
+The `pr` skill. Its body carries a **Root cause** section after **What changes**. A comparison issue mirrored from the harness is closed by the commit that fixes it, through its `Closes` line; a close without a commit sends it to a person.

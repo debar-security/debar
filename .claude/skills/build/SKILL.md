@@ -12,7 +12,7 @@ Run the `claim` skill: find or create the issue (its body says the outcome wante
 
 ## 2. The design is agreed
 
-Read `architecture-overview/ROADMAP.md` for where the work sits and `PRODUCT.md` and `specs/` for what is settled. A new piece, or a choice they do not settle that a person would want to make (a new layer, crate or dependency, a difference a signature can observe, a budget), needs a person's agreement first, written where it belongs (a principle in `PRODUCT.md`, what is built as requirements in `specs/`): stop and ask (unattended: hand back). Choices inside a settled design are yours; record the ones a later reader needs.
+Read `architecture-overview/ROADMAP.md` for where the work sits and `PRODUCT.md` and `specs/` for what is settled. A new piece, or a choice they do not settle that a person would want to make (a new layer, crate or dependency, a difference a signature can observe, a budget), needs a person's agreement first, written where it belongs (a principle in `PRODUCT.md`, what is built as requirements in `specs/`): stop and ask (unattended: hand back). Choices inside a settled design are yours; the pull request says the ones a reviewer needs.
 
 ## 3. What the reference does
 
