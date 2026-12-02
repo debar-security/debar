@@ -13,7 +13,7 @@ The catalogue of this repository's skills, agents and board tasks. The shared co
 | `/fix <what is broken>` | A defect: claim, failing test, named root cause, fix at the cause, full check, hand in |
 | `/build <what>` | Net-new behaviour inside an agreed design: claim, requirement through `/lazyspec`, failing test, code, full check and comparison, hand in |
 | `/claim <the work \| issue>` | Find or create the issue (problem, evidence, done when; never the solution) and claim it before changing anything; stops when someone else holds it |
-| `/pr [draft \| ready \| land \| <n>]` | Hand in the branch's claimed work: a pull request that closes its issues and moves them to In Review when ready, or a push to `main` that closes them |
+| `/pr [draft \| ready \| merge \| <n>]` | Hand in the branch's claimed work as a pull request that closes its issues and moves them to In Review when ready; `main` takes no direct pushes |
 | `/autofix [--unattended] [<issue>]` | Take the next Open issue on the board (or a named one) and deliver it through its lane as a pull request, or hand it back on the issue with questions, labelled `agent-blocked`; never merges |
 | `/autofix-schedule [nightly \| every <n> hours \| HH:MM \| remove] [<n> issues]` | Set up, change or remove this machine's schedule of unattended `/autofix` runs, through T3 Code or launchd/cron |
 | `/worktree <name>` | A new worktree beside the main checkout, on its own branch from the latest `main` |

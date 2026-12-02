@@ -114,7 +114,7 @@ Report the holder from the output: branch, pull request, author, last update. Ne
 
 ## 5. Carry the claim through
 
-- The pull request body, or the message of the commit that lands the work on `main`, says `Closes #<issue>` for every issue the branch holds (`Closes <owner>/<repository>#<n>` for an issue in the harness's repository).
+- The pull request body says `Closes #<issue>` for every issue the branch holds (`Closes <owner>/<repository>#<n>` for an issue in the harness's repository).
 - When the pull request is ready for review, `./in-toolchain cargo xtask ready-for-review` marks it ready, records its size on the board and re-claims the branch's issues, which moves them to In Review (a claim always sets the status from the branch's pull request).
-- Merging the pull request, or pushing the closing commit to `main`, closes the issue and the board moves it to Done. Then delete the branch on GitHub.
+- Merging the pull request closes the issue and the board moves it to Done. Then delete the branch on GitHub.
 - Abandoning the work: delete the branch (and close the pull request); that releases every issue it held.
