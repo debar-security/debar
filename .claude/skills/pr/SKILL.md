@@ -12,7 +12,7 @@ Work reaches `main` only through a pull request whose required checks pass: `mai
 
 ### The checks a merge needs
 
-By the names GitHub reports. Each must run and pass on the head commit, whether or not the ruleset requires it yet; the ruleset gains each name once the open pull requests report it.
+By the names GitHub reports. Each that blocks must run and pass on the head commit, whether or not the ruleset requires it yet; the ruleset gains each name once the open pull requests report it.
 
 | Check | Reported by | Blocks |
 | --- | --- | --- |
