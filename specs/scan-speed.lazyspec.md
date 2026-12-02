@@ -13,7 +13,6 @@ How fast Debar scans, with every pinned database in its image and default settin
 - For each kind of content in the standard benchmark corpus (system files, text, web pages, random binary data, PDF, OLE2, tar and Windows programs), on each supported architecture, Debar scans at most the instructions per MiB that would run at twice the reference scanner's single-threaded rate on that kind.
 - The instructions are counted on fixed slices of each kind, generated the same way on every run, and system files from the toolchain image.
 - The reference's rate, and the instructions Debar runs per nanosecond, are measured on each architecture by the comparison harness's speed race over those same slices, both scanners on one thread; the race's wall-clock figures are recorded and do not gate a change.
-- Until the speed race covers Windows programs, their reference rate is estimated as the reference's race rate on random binary data times the reference's measured ratio of its time on binary data to its time on Windows programs on those slices, and Debar's instructions per nanosecond on them are taken as random binary data's.
 
 ## Debar Never Scans Slower Than Its Best Measured Speed
 
