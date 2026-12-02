@@ -375,7 +375,17 @@ fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Re
         ));
     }
     let stopped_at = none.seen.len();
-    if held.seen.get(..stopped_at) != Some(none.seen) {
+    let (alike, stopped_pass) = match none.seen.split_last() {
+        Some((last, before)) if last["sight"] == "matched" => (before, Some(last)),
+        _ => (none.seen, None),
+    };
+    let seen_alike_up_to_the_stop = held.seen.get(..alike.len()) == Some(alike)
+        && stopped_pass.is_none_or(|cut_short| {
+            held.seen
+                .get(alike.len())
+                .is_some_and(|whole| is_the_same_pass_cut_short(whole, cut_short))
+        });
+    if !seen_alike_up_to_the_stop {
         return Err("the scans part before the stop".to_owned());
     }
     let lost: Vec<&Value> = held
@@ -385,6 +395,30 @@ fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Re
         .iter()
         .collect();
     report_differs_only_by(held.report, none.report, &lost, false)
+}
+
+fn is_the_same_pass_cut_short(whole: &Value, cut_short: &Value) -> bool {
+    let without_reads = |line: &Value| {
+        let mut line = line.clone();
+        if let Some(fields) = line.as_object_mut() {
+            fields.remove("reads");
+        }
+        line
+    };
+    let empty = Vec::new();
+    let reads = |line: &Value| line["reads"].as_array().unwrap_or(&empty).clone();
+    let (whole_reads, cut_reads) = (reads(whole), reads(cut_short));
+    let reads_cut_short = match cut_reads.split_last() {
+        None => true,
+        Some((last, before)) => {
+            whole_reads.get(..before.len()) == Some(before)
+                && whole_reads.get(before.len()).is_some_and(|run| {
+                    run["offset"] == last["offset"]
+                        && last["length"].as_u64() <= run["length"].as_u64()
+                })
+        }
+    };
+    without_reads(whole) == without_reads(cut_short) && reads_cut_short
 }
 
 fn report_differs_only_by(
@@ -418,11 +452,12 @@ fn report_differs_only_by(
                 return Err(format!("{field} {name} only with none held"));
             }
         }
-        let lost_names = lost_as(sight, lost_field);
-        if let Some(unexplained) = extra.iter().find(|name| !lost_names.contains(name)) {
-            return Err(format!(
-                "{field} {unexplained} is lost without a lost sighting"
-            ));
+        let mut lost_not_yet_used = lost_as(sight, lost_field);
+        for name in extra {
+            let Some(at) = lost_not_yet_used.iter().position(|lost| *lost == name) else {
+                return Err(format!("{field} {name} is lost without a lost sighting"));
+            };
+            lost_not_yet_used.remove(at);
         }
     }
     let every_name_lost =
@@ -916,6 +951,58 @@ mod tests {
 
         assert!(
             KnownDifference::PdfObjectStreamsPastTheFixedRoomLeftOut
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn one_lost_alert_explains_one_lost_report_not_two() {
+        let text = vba_project_text(1, &[]);
+        let mut alert = text.clone();
+        alert["sight"] = json!("alert");
+        alert["name"] = json!("Test.Macro");
+        let document = matched(0, &[], "Ole2", 7);
+        let mut held = complete(vec![text, alert, document.clone()]);
+        let report_at = held.len() - 2;
+        held[report_at]["verdict"] = json!("StrongIndicator");
+        held[report_at]["reported"] = json!(["Test.Macro", "Test.Macro"]);
+        let none_held = held_bytes_reached(vec![held_bytes_named(0, &[], "Ole2"), document]);
+
+        assert!(
+            KnownDifference::VbaProjectTextLeftOut
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_stop_on_the_read_allowance_in_a_pass_that_read_a_prefix_is_the_known_read_allowance_difference()
+     {
+        let archive = matched(0, &[], "Bzip2", 7);
+        let member = matched(1, &["Bzip2"], "Text", 7);
+        let mut cut_short = member.clone();
+        cut_short["reads"] = json!([]);
+        let held = complete(vec![archive.clone(), member]);
+        let none_held = read_allowance_spent(vec![archive, cut_short]);
+
+        assert_eq!(
+            KnownDifference::ReadAllowanceSpentProducingAgain.shows_in(&held, &none_held),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_stopped_pass_whose_reads_are_not_a_prefix_is_not_the_known_read_allowance_difference() {
+        let archive = matched(0, &[], "Bzip2", 7);
+        let member = matched(1, &["Bzip2"], "Text", 7);
+        let mut cut_short = member.clone();
+        cut_short["reads"] = json!([{ "offset": 0, "length": 3, "sha256": "other" }, { "offset": 3, "length": 1, "sha256": "other" }]);
+        let held = complete(vec![archive.clone(), member]);
+        let none_held = read_allowance_spent(vec![archive, cut_short]);
+
+        assert!(
+            KnownDifference::ReadAllowanceSpentProducingAgain
                 .shows_in(&held, &none_held)
                 .is_err()
         );

@@ -701,7 +701,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             missing_digests,
             matched_before,
             self.ledger.work(),
-        )?;
+        );
         if let Some(reads) = watched.finish() {
             self.sighted(Sight::Matched {
                 matched_as: selection.kind(),
@@ -709,6 +709,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 reads,
             });
         }
+        let matched = matched?;
         if self.ledger.scan_time_spent() {
             return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
         }

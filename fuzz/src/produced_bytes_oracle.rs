@@ -187,10 +187,13 @@ fn only_these_extra<T: PartialEq + Copy>(
     lost: &[T],
 ) -> bool {
     let mut not_yet_found = none_held.to_vec();
+    let mut lost_not_yet_used = lost.to_vec();
     for item in held {
         if let Some(at) = not_yet_found.iter().position(|found| *found == item) {
             not_yet_found.remove(at);
-        } else if !lost.contains(&item) {
+        } else if let Some(at) = lost_not_yet_used.iter().position(|lost| *lost == item) {
+            lost_not_yet_used.remove(at);
+        } else {
             return false;
         }
     }
@@ -492,5 +495,21 @@ mod tests {
             &complete(vec![pdf.clone(), page_stream, object, script_fact(0, &[])]),
             &held_bytes_reached(vec![pdf, held_bytes_named(0, &[], PDF)]),
         ));
+    }
+
+    #[test]
+    fn one_lost_alert_explains_one_lost_report_not_two() {
+        let text = vba_project_text();
+        let alert = Sighting {
+            sight: Sight::Alert("Test.Macro".to_owned()),
+            ..text.clone()
+        };
+        let document = matched(0, &[], OLE2, 7);
+        let mut held = complete(vec![text, alert, document.clone()]);
+        held.verdict = Verdict::StrongIndicator;
+        held.reported = vec!["Test.Macro".to_owned(), "Test.Macro".to_owned()];
+        let none_held = held_bytes_reached(vec![held_bytes_named(0, &[], OLE2), document]);
+
+        assert!(!a_known_defect_explains(&held, &none_held));
     }
 }
