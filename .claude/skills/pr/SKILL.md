@@ -1,14 +1,14 @@
 ---
 name: pr
-description: "Debar: hand in the branch's claimed work, as a pull request or a push to main, closing its issues and moving them to In Review when ready. TRIGGER on every pull-request action (opening one, changing its title or body, marking it ready, merging it) and on landing claimed work on main, however the request is worded, or on /pr."
-argument-hint: '[draft | ready | land | <pull request number to update>]'
+description: "Debar: hand in the branch's claimed work as a pull request, closing its issues and moving them to In Review when ready. TRIGGER on every pull-request action (opening one, changing its title or body, marking it ready, merging it) and on landing claimed work on main, however the request is worded, or on /pr."
+argument-hint: '[draft | ready | merge | <pull request number to update>]'
 ---
 
 # Pull request
 
 A pull request delivers the issues its branch holds, and tells its reviewers what changed, how it was proven, and what they must decide, no more. Every pull-request action runs through this skill, each step in order, however the request is worded. Work from the branch's own worktree; never open, edit or push to a pull request on someone else's branch without their say-so.
 
-Work handed to an agent by whoever directs it may instead land on `main` directly (AGENTS.md, "Handing work to an agent"): steps 1 to 3 hold all the same, and step 5 says how.
+Work reaches `main` only through a pull request whose required checks pass: `main` refuses direct pushes, force-pushes and deletion, for everyone (DECISIONS, 2026-12-01).
 
 ## 1. Check the claim
 
@@ -63,7 +63,7 @@ Never in the body: the history of how the work went, a file-by-file list the dif
 
 Debar has no screens. Evidence is text: the command and its output, a measurement table, a harness count. Paste text as text, never as an image.
 
-## 5. Open it, or land it
+## 5. Open it
 
 ```bash
 git push -u origin HEAD
@@ -85,7 +85,9 @@ When it is ready for review, from the branch:
 
 It marks the branch's pull request ready, records its size on the board, and re-claims every issue the branch holds, which moves them to **In Review**; exit 3 means another branch took one of them (`claim` skill, step 4). An issue the branch claims later, while the pull request is ready, goes straight to In Review. `gh pr ready <n> --undo` and a re-claim move them back to In Progress. Merging closes the issues and the board moves them to **Done**.
 
-**Landing on `main` without a pull request**, when whoever directs the work asked for it: the commit message carries the `Closes #<n>` lines, and its body says what step 3 says. Rebase on `origin/main`, run the full check, push to `main`, then delete the claiming branch on GitHub (`git push origin --delete <branch>`). The push closes the issues and the board moves them to Done. Then stop: whoever directs the work watches CI.
+**Merging**, when whoever directs the work asks for it: once every required check has passed and no blocking review finding is open, the command step 7 gives, which merges only the head that was checked. A failed automated review check is cleared only by a run that passes: fix the code, or, for a false positive, ask the owner, who corrects the check's definition in a pull request of its own (DECISIONS, 2026-12-01). Every branch merges only once a fresh, independent review of its head commit (by whoever directs the work, or an agent they brief, never the author) has come back with no blocking finding, and every required check in DECISIONS' list "The checks a merge needs" has run and passed on its head commit, under exactly the name listed there, whether or not the ruleset requires it yet: the four `Checks` jobs, `clusterfuzzlite (code change)`, `CodeQL`, CodeRabbit's `CodeRabbit` review (`@coderabbitai review`) and its three blocking `CodeRabbit / <hash>` checks. A check that failed or never ran blocks the merge; a branch that lacks `.coderabbit/pre-merge-checks/` or `.github/workflows/continuous-fuzzing.yml` is updated from `main` first, so that they run. Every CodeRabbit finding, the two advisory checks' included, is answered before the merge: fixed, or filed as an issue labelled `security` and linked from its thread. Before merging, read every change the pull request makes to the protective files, which are exactly the `paths` of `.coderabbit/pre-merge-checks/protections-not-weakened.md`: a branch can loosen its own checks. Until CodeRabbit reads its configuration from the default branch (#113), a change to `.coderabbit.yaml`, `.coderabbit/` or a required job's workflow merges only with the owner's explicit approval recorded on the pull request, even when merging is delegated to you; after it, a required job's workflow keeps that rule (DECISIONS, 2026-12-01). An unattended run never merges. One exception, the owner's alone: if CodeRabbit stops reporting for good, the pull request that removes its checks merges without them, on the owner's explicit approval recorded on it, once the owner has removed CodeRabbit's names from the ruleset, its fresh review is clean and every other listed check has passed on its head (DECISIONS, 2026-12-01, "Recovery"). Never edit a check or the ruleset in the pull request it blocks. The merge closes the issues and the board moves them to Done.
+
+**Renaming a required job or check.** The ruleset names each required check, and a name nothing reports blocks every pull request. In this order: the pull request that renames it also replaces the old name with the new one in DECISIONS' list "The checks a merge needs", so its own merge is judged by the list as it leaves it; it runs and the new name passes; the owner then replaces the old name with the new one in that repository's ruleset, in one edit, checking the name against the check run the pull request actually reported; the pull request merges; open branches update from `main`. Never remove the old name before the new one has passed. A CodeRabbit check is the exception once CodeRabbit reads its configuration from the default branch (#113): its renaming pull request still reports the old name, so it changes the list to the new name like any other, and is itself judged by every check in the list as `main` has it, the renamed one under its old name; after it merges, the owner replaces the old name with the new one in the ruleset, checked against the first pull request that reports it, and no second pull request is needed.
 
 ## 6. Update it
 

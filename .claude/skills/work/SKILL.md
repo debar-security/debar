@@ -29,7 +29,7 @@ Read the task and pick the lane. When the signal is mixed, prefer **explore firs
 2. **Pure questions never trigger edits.** Anything that reads as "understand X" goes to `explore` and stays read-only until a change is confirmed.
 3. **Build starts from an agreed design.** A piece of work starts with its design agreed with a person and recorded in `architecture-overview/DECISIONS.md` (AGENTS.md, "How work proceeds"). `/work` never makes that agreement itself; without it, Build stops and asks.
 4. **Claim before any lane that changes the repository.** Fix and Build run the `claim` skill first (find or create the issue, then claim it); a held issue stops the task there. Understand never claims.
-5. **Finish through the `pr` skill.** A lane that changed the repository hands its work in there, as a pull request or a push to `main`.
+5. **Finish through the `pr` skill.** A lane that changed the repository hands its work in there, as a pull request.
 6. **Inherit every stop condition** of the lane you delegate to. The router adds none and removes none.
 7. **Sizable work runs supervised.** You stay the supervisor and hand work to agents sized and briefed per AGENTS.md "Handing work to an agent"; small work you do inline.
 8. **One classification question, max.** If you genuinely cannot tell the lanes apart, ask once, then proceed.
