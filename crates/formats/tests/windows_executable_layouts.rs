@@ -7,9 +7,13 @@
     clippy::cast_possible_truncation
 )]
 
-use debar_formats::executable_layout;
+use debar_formats::{
+    ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object, Room,
+    WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
+};
 use debar_image::ObjectKind;
-use debar_matching::{ExecutableLayout, ExecutableSection};
+use debar_matching::{ExecutableLayout, ExecutableSection, WorkMeter};
+use debar_platform::input::{InputError, ObjectBytes};
 
 const NEW_HEADER_AT: usize = 0x80;
 
@@ -107,6 +111,60 @@ impl Pe {
         bytes
     }
 
+    fn headers_then_zeros(&self) -> HeadersThenZeros {
+        let headers = Self {
+            length: 0x400,
+            ..self.clone()
+        };
+        HeadersThenZeros {
+            headers: headers.bytes(),
+            length: self.length as u64,
+        }
+    }
+
+    fn hashed_windows(&self) -> Result<Vec<(u32, u32)>, &'static str> {
+        let object = self.headers_then_zeros();
+        let mut context = ModuleContext::new(
+            ContextOfTheObject {
+                room: Room {
+                    scan_time_spent: false,
+                    largest_file: None,
+                    scan_bytes_left: None,
+                    files_left: None,
+                },
+                room_to_produce: 0,
+                most_files: None,
+                deepest_level: 16,
+                most_decoded_script_bytes: None,
+                largest_page_normalised: None,
+                largest_page_without_tags: None,
+                largest_text_normalised: None,
+                largest_vba_module: None,
+                found_inside_another: false,
+                facts_wanted: false,
+                current_kind: ObjectKind::WindowsExecutable,
+                text_normalised_in_pieces_of: None,
+            },
+            None,
+            WorkMeter::unlimited(),
+        );
+        let mut sections = WINDOWS_EXECUTABLE_SECTIONS
+            .open(Object::borrowed(&object), &mut context)
+            .unwrap();
+        let mut windows = Vec::new();
+        while let Some(output) = sections.next(&mut context).unwrap() {
+            let ModuleOutput::ExecutableSections(table) = output else {
+                return Err("only sections are given");
+            };
+            windows.extend(
+                table
+                    .iter()
+                    .map(|ExecutableSection { start, length }| (*start, *length)),
+            );
+        }
+        Ok(windows)
+    }
+
     fn layout(&self) -> Option<ExecutableLayout> {
         executable_layout(ObjectKind::WindowsExecutable, &self.bytes().as_slice()).unwrap()
     }
@@ -123,6 +181,24 @@ impl Pe {
                 .map(|ExecutableSection { start, length }| (*start, *length))
                 .collect()
         })
+    }
+}
+
+struct HeadersThenZeros {
+    headers: Vec<u8>,
+    length: u64,
+}
+
+impl ObjectBytes for HeadersThenZeros {
+    fn length(&self) -> u64 {
+        self.length
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        for (at, byte) in (offset..).zip(into.iter_mut()) {
+            *byte = self.headers.get(at as usize).copied().unwrap_or(0);
+        }
+        Ok(())
     }
 }
 
@@ -334,4 +410,65 @@ fn many_sections_are_accepted() {
         raw_size: 0,
     }));
     assert_eq!(pe.section_starts().unwrap().len(), 200);
+}
+
+const ONE_GIBIBYTE: u32 = 1 << 30;
+
+#[test]
+fn a_section_of_exactly_one_gibibyte_is_hashed_and_a_longer_one_is_not() {
+    let mut pe = Pe::new();
+    pe.sections[1].virtual_size = ONE_GIBIBYTE;
+    pe.sections[1].raw_size = ONE_GIBIBYTE;
+    pe.length = 0x400 + ONE_GIBIBYTE as usize;
+
+    assert_eq!(
+        pe.hashed_windows().unwrap(),
+        [(0x200, 0x200), (0x400, ONE_GIBIBYTE)]
+    );
+
+    pe.sections[1].virtual_size = ONE_GIBIBYTE + 0x200;
+    pe.sections[1].raw_size = ONE_GIBIBYTE + 0x200;
+    pe.length = 0x600 + ONE_GIBIBYTE as usize;
+
+    assert_eq!(pe.hashed_windows().unwrap(), [(0x200, 0x200)]);
+}
+
+#[test]
+fn the_hash_parse_fails_when_every_section_starts_beyond_the_file() {
+    let mut pe = Pe::new();
+    pe.sections = vec![
+        Section {
+            virtual_address: 0x1000,
+            virtual_size: 0x200,
+            raw_pointer: 0x1_0000,
+            raw_size: 0x200,
+        },
+        Section {
+            virtual_address: 0x2000,
+            virtual_size: 0x200,
+            raw_pointer: 0x2_0000,
+            raw_size: 0x200,
+        },
+    ];
+
+    assert_eq!(pe.hashed_windows().unwrap(), []);
+}
+
+#[test]
+fn removing_missing_sections_leaves_the_rest_hashed_while_one_remains() {
+    let mut pe = Pe::new();
+    pe.sections.insert(
+        0,
+        Section {
+            virtual_address: 0x3000,
+            virtual_size: 0x200,
+            raw_pointer: 0x1_0000,
+            raw_size: 0x200,
+        },
+    );
+
+    assert_eq!(
+        pe.hashed_windows().unwrap(),
+        [(0x200, 0x200), (0x400, 0x400)]
+    );
 }

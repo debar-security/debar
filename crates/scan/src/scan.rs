@@ -4,12 +4,15 @@ use debar_formats::{
     Reached, Stage,
 };
 use debar_image::{
-    EngineAlert, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes, TypingRules,
+    EngineAlert, EngineFeature, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes,
+    TypingRules,
 };
 use debar_matching::{
-    GroupSelection, LogicalEvent, MatchedGroups, ObjectContext, PatternDetection, PatternRequest,
-    PatternSettings, Trust, TypeFound, container_entry_detections, whole_object_detections,
-    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
+    ExecutableSection, GroupSelection, LogicalEvent, MatchedGroups, ObjectContext,
+    PatternDetection, PatternRequest, PatternSettings, Trust, TypeFound,
+    container_entry_detections, executable_section_detections, executable_section_digest_need,
+    whole_object_detections, whole_object_digest_need, whole_object_trust,
+    whole_object_trust_digest_need,
 };
 
 use debar_platform::input::InputError;
@@ -23,6 +26,7 @@ use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
+use crate::section_digests::{Hashed, SectionWindow, WindowsToHash};
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
@@ -142,7 +146,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
 impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     fn scan_top_level(&mut self) -> Result<Flow, ScanFailure> {
         let flow = self.top_level_steps();
-        self.finish_layer();
+        self.finish_layer_after(&flow);
         flow
     }
 
@@ -177,8 +181,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         self.layers.push(arrival, bytes);
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
-        self.finish_layer();
-        Ok(self.popped_after(flow?))
+        self.finish_layer_after(&flow);
+        self.popped_after(flow)
     }
 
     fn scan_view(
@@ -205,7 +209,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             Err(failure) => Err(failure),
         };
         let flow = self.stopped_if_the_work_was_spent(flow);
-        Ok(self.popped_after(flow?))
+        self.popped_after(flow)
     }
 
     fn refused_at_the_push(&mut self, length: u64) -> Result<Option<Child>, ScanFailure> {
@@ -222,13 +226,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         }))
     }
 
-    fn popped_after(&mut self, flow: Flow) -> Child {
+    fn popped_after(&mut self, flow: Result<Flow, ScanFailure>) -> Result<Child, ScanFailure> {
         let trusted = self.layers.pop().is_some_and(|popped| popped.trusted);
-        match flow {
+        Ok(match flow? {
             Flow::Abort => Child::Aborted,
             Flow::Continue if trusted => Child::Trusted,
             Flow::Continue => Child::Scanned,
-        }
+        })
     }
 
     fn object_steps(&mut self, given_kind: Option<ObjectKind>) -> Result<Flow, ScanFailure> {
@@ -273,6 +277,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn run_modules(&mut self, kind: ObjectKind, stage: Stage) -> Result<Flow, ScanFailure> {
         for module in self.modules.for_kind(kind, stage) {
+            if !self.image_uses_the_output_of(module)? {
+                continue;
+            }
             if self.run_module(module)? == Flow::Abort {
                 return Ok(Flow::Abort);
             }
@@ -320,6 +327,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                     self.container_entry(self.current_kind(), &entry)?
                 }
                 Ok(Some(ModuleOutput::Fact(fact))) => self.module_fact(fact)?,
+                Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
+                    self.executable_sections(&sections)?
+                }
             };
             if flow == Flow::Abort {
                 return Ok(Flow::Abort);
@@ -503,6 +513,74 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn executable_sections(&mut self, sections: &[ExecutableSection]) -> Result<Flow, ScanFailure> {
+        if !self.section_hashes_switched_on()? {
+            return Ok(Flow::Continue);
+        }
+        let hashes = self.settings.hashes();
+        let windows: Vec<(u64, SectionWindow)> = sections
+            .iter()
+            .filter_map(|section| {
+                SectionWindow::of(*section).map(|window| (u64::from(section.length), window))
+            })
+            .collect();
+        let mut to_hash = WindowsToHash::default();
+        for &(length, window) in &windows {
+            let need = executable_section_digest_need(self.image, length, hashes)?;
+            if !need.is_empty() {
+                to_hash.add(window, need);
+            }
+        }
+        let layer = self.current();
+        let hashed_before = layer.section_bytes_hashed;
+        let mut hashed_left =
+            self.settings
+                .limits
+                .section_hash_bytes_per_object_byte
+                .map(|per_byte| {
+                    per_byte
+                        .saturating_mul(layer.bytes.length())
+                        .saturating_sub(hashed_before)
+                });
+        let left_before = hashed_left;
+        let (digests, how_far) = to_hash.digests(&layer.bytes, &mut hashed_left)?;
+        if let (Some(before), Some(after)) = (left_before, hashed_left) {
+            self.current_mut().section_bytes_hashed =
+                hashed_before.saturating_add(before.saturating_sub(after));
+        }
+        if how_far == Hashed::UpToTheLimit {
+            self.limit_reached_silently(Limit::SectionHashBytesPerObjectByte);
+        }
+        for &(length, window) in &windows {
+            let Some(found) = digests.of(window) else {
+                continue;
+            };
+            for detection in executable_section_detections(self.image, length, found, hashes)? {
+                if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                    return Ok(Flow::Abort);
+                }
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn image_uses_the_output_of(&self, module: &dyn FormatModule) -> Result<bool, ScanFailure> {
+        let Some(needed) = module.engine_feature_needed() else {
+            return Ok(true);
+        };
+        Ok(self
+            .image
+            .engine_features()?
+            .is_some_and(|features| features.contains(needed)))
+    }
+
+    fn section_hashes_switched_on(&self) -> Result<bool, ScanFailure> {
+        Ok(self
+            .image
+            .engine_features()?
+            .is_some_and(|features| features.contains(EngineFeature::ExecutableSectionHashes)))
     }
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
@@ -862,6 +940,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::LargestVbaModule
             | Limit::MostDecodedScriptBytes
             | Limit::MostProducedBytesHeld
+            | Limit::SectionHashBytesPerObjectByte
+            | Limit::LargestHashedSection
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders
@@ -939,6 +1019,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             .describe(kind)
             .map_err(TypingError::Kinds)?
             .ok_or(ScanFailure::KindNotDescribed(kind))
+    }
+
+    fn finish_layer_after(&mut self, flow: &Result<Flow, ScanFailure>) {
+        if flow.is_err() {
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        }
+        self.finish_layer();
     }
 
     fn finish_layer(&mut self) {
@@ -1037,6 +1124,8 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
+        | Limit::SectionHashBytesPerObjectByte
+        | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
         | Limit::EmailHeaders

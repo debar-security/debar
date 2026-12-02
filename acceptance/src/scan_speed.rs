@@ -6,6 +6,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::bzip2_files::bzip2_file;
+use crate::windows_executable::{WindowsExecutable, WindowsSection};
 use crate::{
     Failure, Outcome, instructions_to_measure_scan, lowercase_hex, release_binaries,
     target_directory, workspace_root,
@@ -24,12 +25,32 @@ pub struct Calibration {
     aarch64: RunnerRates,
 }
 
+#[derive(Clone, Copy)]
 struct RunnerRates {
     reference_mebibytes_per_second: f64,
     instructions_per_nanosecond: f64,
 }
 
-pub const CALIBRATIONS: [Calibration; 8] = [
+impl RunnerRates {
+    const fn estimated_at(self, time_ratio: f64) -> Self {
+        Self {
+            reference_mebibytes_per_second: self.reference_mebibytes_per_second * time_ratio,
+            instructions_per_nanosecond: self.instructions_per_nanosecond,
+        }
+    }
+}
+
+pub const BINARY_TO_WINDOWS_PROGRAM_TIME: f64 = 0.063;
+const BINARY_X86_64: RunnerRates = RunnerRates {
+    reference_mebibytes_per_second: 7.4,
+    instructions_per_nanosecond: 9.22,
+};
+const BINARY_AARCH64: RunnerRates = RunnerRates {
+    reference_mebibytes_per_second: 8.14,
+    instructions_per_nanosecond: 6.46,
+};
+
+pub const CALIBRATIONS: [Calibration; 9] = [
     Calibration {
         kind: "system",
         x86_64: RunnerRates {
@@ -65,14 +86,8 @@ pub const CALIBRATIONS: [Calibration; 8] = [
     },
     Calibration {
         kind: "binary",
-        x86_64: RunnerRates {
-            reference_mebibytes_per_second: 7.4,
-            instructions_per_nanosecond: 9.22,
-        },
-        aarch64: RunnerRates {
-            reference_mebibytes_per_second: 8.14,
-            instructions_per_nanosecond: 6.46,
-        },
+        x86_64: BINARY_X86_64,
+        aarch64: BINARY_AARCH64,
     },
     Calibration {
         kind: "pdf",
@@ -106,6 +121,11 @@ pub const CALIBRATIONS: [Calibration; 8] = [
             reference_mebibytes_per_second: 0.898,
             instructions_per_nanosecond: 7.35,
         },
+    },
+    Calibration {
+        kind: "pe",
+        x86_64: BINARY_X86_64.estimated_at(BINARY_TO_WINDOWS_PROGRAM_TIME),
+        aarch64: BINARY_AARCH64.estimated_at(BINARY_TO_WINDOWS_PROGRAM_TIME),
     },
     Calibration {
         kind: "bzip2",
@@ -204,6 +224,8 @@ pub(crate) fn measurement_key(image: &Path, measuring_source: &[u8]) -> Outcome<
     let mut hasher = Sha256::new();
     hasher.update(fs::read(&release_binaries()?.debar)?);
     hasher.update(include_bytes!("scan_speed.rs"));
+    hasher.update(include_bytes!("windows_executable.rs"));
+    hasher.update(include_bytes!("bzip2_files.rs"));
     hasher.update(measuring_source);
     hasher.update(crate::STRING_ROUTINES_FIXED_ON_X86_64);
     hasher.update(image.as_os_str().as_encoded_bytes());
@@ -427,6 +449,54 @@ fn tar_header(name: &str, length: usize) -> [u8; TAR_BLOCK] {
     header
 }
 
+const PROGRAM_HEADERS_LENGTH: u32 = 0x200;
+const PROGRAM_FILE_ALIGNMENT: u32 = 0x200;
+const PROGRAM_SECTION_ALIGNMENT: u32 = 0x1000;
+const PROGRAM_SECTIONS: u32 = 3;
+
+fn windows_program(random: &mut SliceRandom, length: usize) -> Vec<u8> {
+    let blocks = u32::try_from(length)
+        .unwrap_or(u32::MAX)
+        .saturating_sub(PROGRAM_HEADERS_LENGTH)
+        / PROGRAM_FILE_ALIGNMENT;
+    let section_count = PROGRAM_SECTIONS.min(blocks);
+    let blocks_per_section = blocks.checked_div(section_count).unwrap_or(0);
+    let mut sections = Vec::new();
+    let mut raw_pointer = PROGRAM_HEADERS_LENGTH;
+    let mut virtual_address = PROGRAM_SECTION_ALIGNMENT;
+    for index in 1..=section_count {
+        let section_blocks = if index == section_count {
+            blocks.saturating_sub(blocks_per_section.saturating_mul(index.saturating_sub(1)))
+        } else {
+            blocks_per_section
+        };
+        let raw_size = section_blocks.saturating_mul(PROGRAM_FILE_ALIGNMENT);
+        sections.push(WindowsSection {
+            virtual_address,
+            virtual_size: raw_size,
+            raw_pointer,
+            raw_size,
+        });
+        raw_pointer = raw_pointer.saturating_add(raw_size);
+        virtual_address =
+            virtual_address.saturating_add(raw_size.next_multiple_of(PROGRAM_SECTION_ALIGNMENT));
+    }
+    let program = WindowsExecutable {
+        entry_point_address: PROGRAM_SECTION_ALIGNMENT,
+        section_alignment: PROGRAM_SECTION_ALIGNMENT,
+        file_alignment: PROGRAM_FILE_ALIGNMENT,
+        headers_size: PROGRAM_HEADERS_LENGTH,
+        sections,
+        length,
+    };
+    let mut bytes = program.bytes();
+    let headers_length = usize::try_from(PROGRAM_HEADERS_LENGTH).unwrap_or(usize::MAX);
+    if let Some(contents) = bytes.get_mut(headers_length.min(length)..) {
+        contents.copy_from_slice(&random.bytes(contents.len()));
+    }
+    bytes
+}
+
 pub(crate) fn slice_file(
     kind: &str,
     random: &mut SliceRandom,
@@ -439,13 +509,16 @@ pub(crate) fn slice_file(
         "pdf" => pdf_document(random, length),
         "ole2" => compound_document(random, length),
         "tar" => tar_archive(random, words, length),
+        PE_SLICE => windows_program(random, length),
         _ => random.bytes(length),
     }
 }
 
 const SLICE_FILE_LENGTHS: [usize; 6] = [1 << 10, 1 << 14, 1 << 16, 1 << 18, 1 << 20, 1 << 21];
 const SLICE_FILES_PER_LENGTH: [usize; 6] = [16, 8, 4, 2, 1, 1];
-pub(crate) const GENERATED_SLICES: [&str; 6] = ["text", "html", "binary", "pdf", "ole2", "tar"];
+const PE_SLICE: &str = "pe";
+pub(crate) const GENERATED_SLICES: [&str; 7] =
+    ["text", "html", "binary", "pdf", "ole2", "tar", PE_SLICE];
 const BZIP2_SLICE: &str = "bzip2";
 pub const BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM: usize = 17 << 20;
 const SLICE_SEED: u64 = 0x6465_6261_725f_736c;
@@ -456,25 +529,38 @@ pub fn benchmark_slices(into: &Path) -> Outcome<Vec<(String, Vec<PathBuf>)>> {
     let mut random = SliceRandom(SLICE_SEED);
     let words = vocabulary(&mut random);
     let mut slices = Vec::new();
-    for kind in GENERATED_SLICES {
-        let directory = into.join(kind);
-        fs::create_dir_all(&directory)?;
-        let mut files = Vec::new();
-        for (length, count) in SLICE_FILE_LENGTHS.iter().zip(SLICE_FILES_PER_LENGTH) {
-            for index in 0..count {
-                let path = directory.join(format!("{kind}-{length:08}-{index}"));
-                fs::write(&path, slice_file(kind, &mut random, &words, *length))?;
-                files.push(path);
-            }
-        }
-        slices.push((kind.to_owned(), files));
+    for kind in GENERATED_SLICES
+        .into_iter()
+        .filter(|kind| *kind != PE_SLICE)
+    {
+        slices.push(generated_slice(into, kind, &mut random, &words)?);
     }
     slices.push((
         BZIP2_SLICE.to_owned(),
         bzip2_slice(&into.join(BZIP2_SLICE), &mut random, &words)?,
     ));
+    slices.push(generated_slice(into, PE_SLICE, &mut random, &words)?);
     slices.push(("system".to_owned(), system_files()?));
     Ok(slices)
+}
+
+fn generated_slice(
+    into: &Path,
+    kind: &str,
+    random: &mut SliceRandom,
+    words: &[String],
+) -> Outcome<(String, Vec<PathBuf>)> {
+    let directory = into.join(kind);
+    fs::create_dir_all(&directory)?;
+    let mut files = Vec::new();
+    for (length, count) in SLICE_FILE_LENGTHS.iter().zip(SLICE_FILES_PER_LENGTH) {
+        for index in 0..count {
+            let path = directory.join(format!("{kind}-{length:08}-{index}"));
+            fs::write(&path, slice_file(kind, random, words, *length))?;
+            files.push(path);
+        }
+    }
+    Ok((kind.to_owned(), files))
 }
 
 fn bzip2_slice(
