@@ -6,7 +6,7 @@ How a lane (`fix`, `build`, and the `work` router in front of them) runs when no
 
 Never ask in chat and never wait. Every point where the lane would stop for a person ends one of two ways:
 
-- **Decide and go on**, when the answer follows from the issue, the requirements, DECISIONS, the study notes, the code and the way nearby code already does it. Record the decision under **What needs a decision** in the pull request, with the reason, so the reviewer can overturn it.
+- **Decide and go on**, when the answer follows from the issue, the requirements, `PRODUCT.md`, the study notes, the code and the way nearby code already does it. Record the decision under **What needs a decision** in the pull request, with the reason, so the reviewer can overturn it.
 - **Hand back**, when it does not: a person's direction is needed, or the change is too risky to make alone. You judge which; when unsure, hand back.
 
 ## The turn is the run
@@ -17,7 +17,7 @@ The scheduler takes the end of the conversation's turn as the end of the run: it
 
 Each of these needs a person, so it is a hand-back, never a guess:
 
-- **The design is not agreed.** No decision in DECISIONS covers it, or the issue can be read more than one way, or it would add a layer, a crate or a dependency.
+- **The design is not agreed.** Neither `PRODUCT.md` nor a requirement in `specs/` settles it, or the issue can be read more than one way, or it would add a layer, a crate or a dependency.
 - **A difference a signature can observe** would be kept on purpose, or the reference's behaviour is not in `study/` and the `signature-expert` agent cannot settle it (Constitution §2, §5).
 - **A budget or a ratchet** would be loosened, or a requirement or comparison weakened.
 - **A change to `CONSTITUTION.md`, `PRODUCT.md`, a requirement's wording, the toolchain image, CI, branch protection or secrets.**

@@ -10,7 +10,7 @@ For each supported signature format, Debar loads every database file unchanged. 
 - **Asked for every detection**, Debar reports every signature name the reference scanner reports. The order they are found in and how often one repeats are not part of the result.
 - **Asked for one detection**, when the reference reports one, the name Debar reports is one the reference reports for that file when asked for every detection, and of the same class.
 - **The reference's misses are not kept.** Where the reference fails to detect because of a defect, or because of a limit that exists for its own design's resources and that Debar can lift or widen without risk, Debar may detect more (§2). Each kind of detection Debar makes beyond the reference's is recorded with its cause in that format's study folder.
-- **A detection beyond the reference is never a false positive.** That is the aim, and proof serves it: each kind of detection Debar makes beyond the reference's is admitted only once the comparison harness has proved it, and a kind not admitted is a defect. The proof is the reference making the same detection, under the same signature name and class, with the same trust and context the detection has in the whole file: no object containing it is one the databases mark as trusted, and every condition the signature places on its container or host holds. A view, such as a page without its tags, is not a file, and is proved through the reference handling the whole file with its limits raised through its own options, or through the object that produces the view. A kind that comes from a reference defect no option lifts is admitted only by a person's decision recorded with its evidence, kind by kind, and even then each detection of that kind is proved on its own: the content it was found in is shown to be in the file by an extraction independent of Debar, and the reference makes the detection on that content with the same trust and context.
+- **A detection beyond the reference is never a false positive.** That is the aim, and proof serves it: each kind of detection Debar makes beyond the reference's is admitted only once the comparison harness has proved it, and a kind not admitted is a defect. The proof is the reference making the same detection, under the same signature name and class, with the same trust and context the detection has in the whole file: no object containing it is one the databases mark as trusted, and every condition the signature places on its container or host holds. A view, such as a page without its tags, is not a file, and is proved through the reference handling the whole file with its limits raised through its own options, or through the object that produces the view. A kind that comes from a reference defect no option lifts is admitted only by a person's decision recorded with its evidence in that format's study folder, kind by kind, and even then each detection of that kind is proved on its own: the content it was found in is shown to be in the file by an extraction independent of Debar, and the reference makes the detection on that content with the same trust and context.
 - **This proof binds signature formats that have a reference scanner.** Sources without one, such as hash and indicator feeds (ROADMAP piece 12), are bound by a proof rule of their own, written when that piece starts.
 
 Native mode also offers every detection on request.
@@ -73,7 +73,7 @@ The engine knows nothing of any one signature format or any one scanner's interf
 Start time, scan speed and memory are hard requirements, not aims. Each has a budget, written as a requirement and proved by a test that runs on every change from the piece that first makes it measurable. A change that exceeds a budget fails, like any other failing test.
 
 - A budget is measured the same way on every run: on counts that do not depend on a shared machine's load, calibrated against the wall-clock and memory figures the budget promises.
-- A budget is only raised by a person's decision, recorded with the measurement that forced it.
+- A budget is only raised by the owner's approval recorded on the pull request, with the measurement that forced it.
 - Any other statement about start time, memory or speed comes with a measurement anyone can repeat.
 
 ## 13. No Borrowed Code In A Release
@@ -101,7 +101,7 @@ Code, tests, specifications and names say what the system is now, not how it got
 
 - **Forbidden in identifiers and file names:** phase and version markers (`v2`, `new_`, `old_`, `legacy_`), issue or pull-request numbers, and words such as `temp`, `fix` or `refactored`.
 - **Required:** a file named for what it holds, a test named for the behaviour it proves, and the old name gone when something is renamed.
-- **The journey lives in** commit messages, pull-request descriptions, `architecture-overview/DECISIONS.md` and `architecture-overview/ROADMAP.md`.
+- **The journey lives in** commit messages and pull-request descriptions. No document keeps a log of decisions: a decision changes the document it belongs in.
 
 <!-- lazyspec:begin -->
 ## 18. Memory Safe, And Visibly So
@@ -118,14 +118,14 @@ Debar is memory safe. No input, image, setting, schedule or other process can ma
 A change solves its problem where the problem starts, as one piece of Debar's design, so that a reader finds one story in the code and not a fix layered over it.
 
 - **Patchwork is not done.** That means a special case for the input that showed the problem, a workaround or fallback where a fault shows instead of where it starts, a flag or branch added beside code that is not understood, and unfinished or unchecked work bolted on instead of rebuilt to the design.
-- When the design itself is what is wrong, the design is changed, recorded in [architecture-overview/DECISIONS.md](./architecture-overview/DECISIONS.md), and the code follows it.
-- **A patch is allowed only when no whole solution exists.** It is then recorded in `architecture-overview/DECISIONS.md` with why no whole solution exists and what would remove it, and it is removed when that happens.
+- When the design itself is what is wrong, the design is changed where it is stated, in [PRODUCT.md](./PRODUCT.md), [ARCHITECTURE.md](./architecture-overview/ARCHITECTURE.md) or the specifications, and the code follows it.
+- **A patch is allowed only when no whole solution exists.** It then has an open issue saying why no whole solution exists and what would remove it, and it is removed when that happens.
 
 ## 20. Limits Are Settings
 
 Every bound Debar sets on its own work, on time, memory, sizes, counts or depth, is a configuration option with a default, so the people running Debar choose it for their files and machines.
 
-- A bound is fixed in code only when making it configurable would itself risk security. It is then recorded in [architecture-overview/DECISIONS.md](./architecture-overview/DECISIONS.md) with that risk.
+- A bound is fixed in code only when making it configurable would itself risk security. It is then a requirement in the specifications, and the pull request that fixes it says what that risk is.
 - A size that reproduces what a signature observes, such as the length of a reference scanner's buffer, is behaviour (§2), not a limit.
 - However many settings this makes, each has a name, a default and a requirement saying what it bounds.
 - A setting's name is scoped, `<scope>.<setting>`, so settings that work together share a scope and read together, and it is the same name in every place it is set or shown.

@@ -92,7 +92,7 @@ impl MappedFile {
         // SAFETY: an UnchangeableFile is a regular file no one may write, owned by this
         // user or the administrator, so no other user can change or shorten the bytes
         // beneath the returned slices while they are mapped. The administrator, or this
-        // user after first making the file writable, still could (DECISIONS.md, 2026-11-27).
+        // user after first making the file writable, still could.
         let mapping = unsafe { Mmap::map(&file.file) }.map_err(|reason| MappingError::Map {
             path: path.to_path_buf(),
             reason,

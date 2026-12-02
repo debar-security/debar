@@ -35,4 +35,4 @@ Two tools produce the image. They use the image layer and the platform layer, an
 
 ## What is not settled here
 
-This document fixes the layers and the direction of dependency. The inside of each layer is designed when its piece of work starts, agreed with a person and recorded in [DECISIONS.md](./DECISIONS.md). How layers map to crates is decided with the first crate. The candidates under consideration are in [ROADMAP.md](./ROADMAP.md).
+This document fixes the layers and the direction of dependency. The inside of each layer is designed when its piece of work starts, agreed with a person, and what it builds is specified in `specs/`. How layers map to crates is decided with the first crate. The candidates under consideration are in [ROADMAP.md](./ROADMAP.md).

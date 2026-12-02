@@ -11,7 +11,7 @@ How fast it scans next to other scanners, with the machines, the test files, the
 - [AGENTS.md](./AGENTS.md): where everything is and how work proceeds.
 - [CONSTITUTION.md](./CONSTITUTION.md): the hard requirements.
 - [CODING-GUIDELINES.md](./CODING-GUIDELINES.md): how the code is written.
-- [architecture-overview/](./architecture-overview/): the layers, the roadmap and the decisions.
+- [architecture-overview/](./architecture-overview/): the layers and the roadmap.
 
 ## Licence
 

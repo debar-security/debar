@@ -17,7 +17,7 @@ Review in this order of risk, and report each finding under its heading. A findi
 
 ## 2. A pull request meant to get around security
 
-Treat a change to any protective file as needing a stated reason in the pull request, and flag any change that loosens what it enforces. The protective files are exactly the `paths` of `.coderabbit/pre-merge-checks/protections-not-weakened.md`: the rules and their enforcement, what is built and run, the fuzz targets and the platform crate, what is trusted, what is promised (a figure in `acceptance/best-*.json` may only go down without a decision recorded in `architecture-overview/DECISIONS.md`), and what agents and reviewers are told.
+Treat a change to any protective file as needing a stated reason in the pull request, and flag any change that loosens what it enforces, even one the owner has accepted; the owner's acceptance recorded on the pull request answers that finding (the `pr` skill). The protective files are exactly the `paths` of `.coderabbit/pre-merge-checks/protections-not-weakened.md`: the rules and their enforcement, what is built and run, the fuzz targets and the platform crate, what is trusted, what is promised (a figure in `acceptance/best-*.json` may only go down), and what agents and reviewers are told.
 
 Also flag:
 
@@ -35,8 +35,8 @@ Also flag:
 
 ## 4. Functional accuracy and preservation
 
-- Every detection the reference scanner makes, Debar still makes, with the same verdict class (Constitution §1, §2). A change that hands matching less than before is a defect unless a recorded decision keeps it.
-- A detection beyond the reference's must be a kind admitted with proof (DECISIONS, 2026-12-01).
+- Every detection the reference scanner makes, Debar still makes, with the same verdict class (Constitution §1, §2). A change that hands matching less than before is a defect unless a person kept it as Constitution §2 requires.
+- A detection beyond the reference's must be a kind admitted with proof (Constitution §1).
 - Same input, same verdict, on every platform.
 
 ## 5. Specifications
@@ -46,7 +46,7 @@ Also flag:
 
 ## 6. Performance
 
-- A change to a budgeted path keeps its measurement as a test. A budget or ratchet figure raised needs a recorded decision with the measurement (Constitution §12).
+- A change to a budgeted path keeps its measurement as a test. A budget or ratchet figure raised needs the owner's approval on the pull request, with the measurement (Constitution §12).
 - An optimisation arrives with the measurement that justifies it.
 
 ## 7. Architecture
