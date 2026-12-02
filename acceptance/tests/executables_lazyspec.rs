@@ -2,8 +2,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions
+    clippy::arithmetic_side_effects
 )]
 
 use std::fmt::Write as _;
@@ -328,10 +327,10 @@ fn with_long_sections_then_a_listed_one(long_sections: u32) -> Vec<u8> {
         file_alignment: 0x200,
         headers_size: 0x200,
         sections,
-        length: LONG_SECTIONS_FILE_LENGTH as usize,
+        length: usize::try_from(LONG_SECTIONS_FILE_LENGTH).unwrap(),
     };
     let mut contents = executable.bytes();
-    let table_end = 0x80 + 24 + 0xe0 + 40 * (long_sections as usize + 1);
+    let table_end = 0x80 + 24 + 0xe0 + 40 * (usize::try_from(long_sections).unwrap() + 1);
     for (at, byte) in contents.iter_mut().enumerate().skip(table_end) {
         *byte = u8::try_from((at * 7 + at / 256) % 251).unwrap();
     }
@@ -361,7 +360,7 @@ fn long_section_databases(executable: &[u8], long_sections: u32) -> (PathBuf, Co
         )
         .unwrap();
     }
-    let last = &executable[(LONG_SECTIONS_FILE_LENGTH - 0x200) as usize..];
+    let last = &executable[usize::try_from(LONG_SECTIONS_FILE_LENGTH - 0x200).unwrap()..];
     writeln!(
         lines,
         "{}:{}:Test.LastSection",

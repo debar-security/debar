@@ -2,8 +2,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions
+    clippy::arithmetic_side_effects
 )]
 
 use std::io::Write as _;
@@ -604,7 +603,7 @@ impl Layout {
             .map(|at| u8::try_from((at * 7 + at / 256 + at / 65_536) % 251).unwrap())
             .collect();
         let table = NEW_HEADER_AT + 24 + 0xe0;
-        program[..table + 40 * self.sections as usize].fill(0);
+        program[..table + 40 * usize::try_from(self.sections).unwrap()].fill(0);
         let mut put =
             |at: usize, field: &[u8]| program[at..at + field.len()].copy_from_slice(field);
         put(0, b"MZ");
@@ -623,7 +622,7 @@ impl Layout {
         put(optional + 60, &0x200u32.to_le_bytes());
         put(optional + 92, &16u32.to_le_bytes());
         for index in 1..=self.sections {
-            let at = table + 40 * (index as usize - 1);
+            let at = table + 40 * (usize::try_from(index).unwrap() - 1);
             let length = self.section_length(index);
             put(at + 8, &length.to_le_bytes());
             put(at + 12, &(0x1000 * index).to_le_bytes());
@@ -644,7 +643,7 @@ impl Layout {
             ..DigestNeed::default()
         };
         for index in 1..=listed {
-            let window = &program[(self.spacing * index) as usize..];
+            let window = &program[usize::try_from(self.spacing * index).unwrap()..];
             builder
                 .add_hash_signature(&HashSignature {
                     purpose: HashPurpose::ExecutableSectionDetection,
@@ -671,7 +670,7 @@ fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_win
     let program = OVERLAPPING.program();
     let image = OVERLAPPING.image(&program, OVERLAPPING.sections);
     let image = Image::open(&image).unwrap();
-    let every_section = OVERLAPPING.sections as usize;
+    let every_section = usize::try_from(OVERLAPPING.sections).unwrap();
     let scanned = |per_object_byte: &str| {
         scan(
             &image,
@@ -703,12 +702,12 @@ fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_win
             .collect();
         let hashed: usize = (1..=OVERLAPPING.sections)
             .filter(|index| found.contains(&section_name(*index)))
-            .map(|index| OVERLAPPING.section_length(index) as usize)
+            .map(|index| usize::try_from(OVERLAPPING.section_length(index)).unwrap())
             .sum();
         assert!(
             !found.is_empty()
                 && found.len() < every_section
-                && hashed <= most_hashed * OVERLAPPING.length as usize,
+                && hashed <= most_hashed * usize::try_from(OVERLAPPING.length).unwrap(),
             "{REQUIREMENT}: {found:?}"
         );
     }
@@ -725,7 +724,10 @@ fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_win
             "limits.section-hash-bytes-per-object-byte",
             "unbounded".to_owned(),
         ),
-        ("limits.scan-size", bytes(OVERLAPPING.length as usize)),
+        (
+            "limits.scan-size",
+            bytes(usize::try_from(OVERLAPPING.length).unwrap()),
+        ),
         ("limits.reads-per-scanned-byte", "4".to_owned()),
     ]);
     let file = ScannedFile::open(&path, low_allowance.read_allowance()).unwrap();
@@ -747,7 +749,11 @@ fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_win
         let image = Image::open(&compiled).unwrap();
         let file = ScannedFile::open(&gzip, produced_again.read_allowance()).unwrap();
         let found = complete(scan(&image, &file, &produced_again, &mut Unobserved));
-        assert_eq!(found.len(), listed as usize, "{REQUIREMENT}");
+        assert_eq!(
+            found.len(),
+            usize::try_from(listed).unwrap(),
+            "{REQUIREMENT}"
+        );
         file.bytes_read()
     };
     let without_hashing = read_from_the_file(0);
@@ -779,5 +785,8 @@ fn section_hashing_of_a_program_produced_again_from_a_gzip_member_spends_no_scan
 
     let report = scan(&image, &Held(&gzip), &settings, &mut Unobserved);
 
-    assert_eq!(complete(report).len(), OVERLAPPING.sections as usize);
+    assert_eq!(
+        complete(report).len(),
+        usize::try_from(OVERLAPPING.sections).unwrap()
+    );
 }

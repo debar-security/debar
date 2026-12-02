@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
-    clippy::panic,
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
@@ -123,7 +122,7 @@ impl Pe {
         }
     }
 
-    fn hashed_windows(&self) -> Vec<(u32, u32)> {
+    fn hashed_windows(&self) -> Result<Vec<(u32, u32)>, &'static str> {
         let object = self.headers_then_zeros();
         let mut context = ModuleContext::new(
             ContextOfTheObject {
@@ -155,7 +154,7 @@ impl Pe {
         let mut windows = Vec::new();
         while let Some(output) = sections.next(&mut context).unwrap() {
             let ModuleOutput::ExecutableSections(table) = output else {
-                panic!("only sections are given");
+                return Err("only sections are given");
             };
             windows.extend(
                 table
@@ -163,7 +162,7 @@ impl Pe {
                     .map(|ExecutableSection { start, length }| (*start, *length)),
             );
         }
-        windows
+        Ok(windows)
     }
 
     fn layout(&self) -> Option<ExecutableLayout> {
@@ -422,13 +421,16 @@ fn a_section_of_exactly_one_gibibyte_is_hashed_and_a_longer_one_is_not() {
     pe.sections[1].raw_size = ONE_GIBIBYTE;
     pe.length = 0x400 + ONE_GIBIBYTE as usize;
 
-    assert_eq!(pe.hashed_windows(), [(0x200, 0x200), (0x400, ONE_GIBIBYTE)]);
+    assert_eq!(
+        pe.hashed_windows().unwrap(),
+        [(0x200, 0x200), (0x400, ONE_GIBIBYTE)]
+    );
 
     pe.sections[1].virtual_size = ONE_GIBIBYTE + 0x200;
     pe.sections[1].raw_size = ONE_GIBIBYTE + 0x200;
     pe.length = 0x600 + ONE_GIBIBYTE as usize;
 
-    assert_eq!(pe.hashed_windows(), [(0x200, 0x200)]);
+    assert_eq!(pe.hashed_windows().unwrap(), [(0x200, 0x200)]);
 }
 
 #[test]
@@ -449,7 +451,7 @@ fn the_hash_parse_fails_when_every_section_starts_beyond_the_file() {
         },
     ];
 
-    assert_eq!(pe.hashed_windows(), []);
+    assert_eq!(pe.hashed_windows().unwrap(), []);
 }
 
 #[test]
@@ -465,5 +467,8 @@ fn removing_missing_sections_leaves_the_rest_hashed_while_one_remains() {
         },
     );
 
-    assert_eq!(pe.hashed_windows(), [(0x200, 0x200), (0x400, 0x400)]);
+    assert_eq!(
+        pe.hashed_windows().unwrap(),
+        [(0x200, 0x200), (0x400, 0x400)]
+    );
 }
