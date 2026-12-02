@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use cap::Cap;
 use debar_formats::FormatModule;
+use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::Image;
 use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver, ScanSettings, ScanTime,
@@ -108,6 +109,15 @@ fuzz_target!(|input: &[u8]| {
         FormatModules::new(MODULES),
         &mut bounds,
     );
-    ALLOCATOR.set_limit(usize::MAX).unwrap();
     drop(report);
+    seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
+        scan_with_modules(
+            &image,
+            &object.as_slice(),
+            settings,
+            FormatModules::new(MODULES),
+            observer,
+        )
+    });
+    ALLOCATOR.set_limit(usize::MAX).unwrap();
 });

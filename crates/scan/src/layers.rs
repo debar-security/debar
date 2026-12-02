@@ -112,12 +112,30 @@ impl<'o> Layers<'o> {
     }
 
     pub(crate) fn nearest_object(&self) -> LayerId {
+        let (nearest, _) = self.nearest_object_and_its_parent();
+        nearest
+    }
+
+    pub(crate) fn nearest_object_and_its_parent(&self) -> (LayerId, Option<LayerId>) {
+        let mut objects = self
+            .nested
+            .iter()
+            .rev()
+            .filter(|layer| layer.arrival != Arrival::View)
+            .map(|layer| layer.id)
+            .chain(std::iter::once(self.top_level.id));
+        let nearest = objects.next().unwrap_or(self.top_level.id);
+        (nearest, objects.next())
+    }
+
+    pub(crate) fn nearest_object_kind(&self) -> ObjectKind {
         self.nested
             .iter()
             .rev()
             .find(|layer| layer.arrival != Arrival::View)
             .unwrap_or(&self.top_level)
-            .id
+            .kind
+            .unwrap_or(ObjectKind::Untyped)
     }
 
     pub(crate) fn ancestor_kinds(&self) -> Vec<ObjectKind> {

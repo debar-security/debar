@@ -28,6 +28,7 @@ use crate::report::{
 };
 use crate::section_digests::{Hashed, SectionWindow, WindowsToHash};
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
+use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
@@ -46,6 +47,14 @@ pub trait ObjectObserver {
 
     fn view_pushed(&mut self, view: LayerId, of: LayerId) {
         let _ = (view, of);
+    }
+
+    fn records_sightings(&self) -> bool {
+        false
+    }
+
+    fn sighted(&mut self, sighting: Sighting) {
+        let _ = sighting;
     }
 }
 
@@ -506,6 +515,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             encrypted: entry.encrypted,
             position: entry.position,
         };
+        if self.observer.records_sightings() {
+            self.sighted(Sight::Entry(EntrySeen::of(&tested)));
+        }
         let every_match = self.settings.matching == Matching::EveryMatch;
         for detection in container_entry_detections(self.image, &tested, every_match)? {
             if self.alert(detection.name, detection.indicator)? == Flow::Abort {
@@ -595,6 +607,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn record_fact(&mut self, fact: Fact) {
+        if self.observer.records_sightings() {
+            self.sighted(Sight::Fact(fact));
+        }
         let found = ObjectFact {
             layer: self.current().id,
             fact,
@@ -756,14 +771,23 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             retyped: self.current().arrival == Arrival::Retyped,
         };
         let missing_digests = self.current().digests.missing_from(digest_need);
+        let watched = ReadsWatched::new(&bytes, self.observer.records_sightings());
         let matched = match_own_bytes(
             self.image,
-            &bytes,
+            &watched,
             self.pattern_request(selection, length, context),
             missing_digests,
             matched_before,
             self.ledger.work(),
-        )?;
+        );
+        if let Some(reads) = watched.finish() {
+            self.sighted(Sight::Matched {
+                matched_as: selection.kind(),
+                length,
+                reads,
+            });
+        }
+        let matched = matched?;
         if self.ledger.scan_time_spent() {
             return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
         }
@@ -782,6 +806,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             }
         }
         let digests = self.current_mut().digests(digest_need)?;
+        if self.observer.records_sightings() && !digest_need.is_empty() {
+            self.sighted(Sight::Hashed(digests));
+        }
         for detection in whole_object_detections(self.image, length, &digests, hashes)? {
             if self.alert(detection.name, detection.indicator)? == Flow::Abort {
                 return Ok(PassEnd::Aborted);
@@ -856,13 +883,24 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn alert(&mut self, name: String, indicator: Indicator) -> Result<Flow, ScanFailure> {
-        let alerting = match indicator {
-            Indicator::Weak => return Ok(Flow::Continue),
-            Indicator::Strong => Alerting::Strong,
+        let class = match indicator {
+            Indicator::Weak => AlertClass::Weak,
+            Indicator::Strong => AlertClass::Strong,
             Indicator::PotentiallyUnwanted if self.settings.heuristic_precedence => {
-                Alerting::Strong
+                AlertClass::Strong
             }
-            Indicator::PotentiallyUnwanted => Alerting::PotentiallyUnwanted,
+            Indicator::PotentiallyUnwanted => AlertClass::PotentiallyUnwanted,
+        };
+        if self.observer.records_sightings() {
+            self.sighted(Sight::Alert {
+                name: name.clone(),
+                class,
+            });
+        }
+        let alerting = match class {
+            AlertClass::Weak => return Ok(Flow::Continue),
+            AlertClass::Strong => Alerting::Strong,
+            AlertClass::PotentiallyUnwanted => Alerting::PotentiallyUnwanted,
         };
         if self.trusted_by_a_layer_each_from_the_current_up()? {
             return Ok(Flow::Continue);
@@ -918,6 +956,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn record_the_limit(&mut self, limit: Limit) {
+        if self.observer.records_sightings() {
+            self.sighted(Sight::Limit(limit));
+        }
         let reached = LimitEvent {
             limit,
             layer: self.current().id,
@@ -1071,6 +1112,20 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             facts: self.facts,
             work_spent: self.ledger.work_spent(),
         }
+    }
+
+    fn sighted(&mut self, sight: Sight) {
+        let (object, parent) = self.layers.nearest_object_and_its_parent();
+        let sighting = Sighting {
+            object,
+            parent,
+            depth: self.current().depth,
+            ancestors: self.layers.ancestor_kinds(),
+            within: self.layers.nearest_object_kind(),
+            kind: self.current_kind(),
+            sight,
+        };
+        self.observer.sighted(sighting);
     }
 
     fn current(&self) -> &Layer<'o> {
