@@ -31,11 +31,12 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - A scan reads at most this many times `limits.scan-size` from the file; one that would read more ends incomplete.
 
-## limits.section-hash-bytes-per-object-byte Bounds How Far Section Hashing Runs Past The Scan Time Limit
+## limits.section-hash-bytes-per-object-byte Bounds The Bytes Hashed For One Windows Program's Sections
 
-- Hashing a program's sections that starts within the scan time limit goes on past it by the work of hashing this many times the program's size; past that it stops, the sections already hashed keep their detections, and `scan-time` is named among the limits reached.
+- Sections are hashed while the bytes hashed stay within this many times the program's size, whatever the scan time limit, switched off included; past it the rest are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete.
 - It takes no `unbounded`.
-- With the scan time limit reached, a scan spends at most the limit's work plus the work of reading this many times the program's size and taking three digests of it, 4 times by default.
+- Hashing that starts within the scan time limit runs on past it within this bound, the sections it hashed keep their detections, and `scan-time` is named among the limits reached.
+- Past the scan time limit, hashing a program that is the scanned file spends at most the work of reading, and taking three digests of, this many times the program's size.
 - A section over 1 GiB is not hashed, and `largest-hashed-section` is named among the limits reached.
 - Hashing reads the program in one forward pass, however its sections overlap.
 - Hashing a program that is the scanned file reads it outside `limits.reads-per-scanned-byte`.

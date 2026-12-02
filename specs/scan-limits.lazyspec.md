@@ -78,7 +78,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## A Scan That Would Exceed Its Time Limit Stops, Keeps What It Found, And Alerts Only When Asked
 
-- The whole scan stops where its time limit is reached; nothing after that point is scanned, except that hashing a Windows program's sections, once started within the limit, runs on by the room `limits.section-hash-bytes-per-object-byte` gives it.
+- The whole scan stops where its time limit is reached; nothing after that point is scanned, except that hashing a Windows program's sections, once started within the limit, runs on within `limits.section-hash-bytes-per-object-byte`.
 - Detections found before it stopped are reported with the scan's verdict, and `scan-time` is named among the limits reached.
 - With limit alerts asked for, it is reported as a potentially unwanted detection named for the scan time limit; without, it raises no alert.
 - A scan time limit of 0 switches it off.
@@ -86,7 +86,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 ## Every Stage That Works On Scanned Content Counts Against The Scan Time Limit
 
 - Decoding compressed content, digesting it and matching it each count against the scan time limit as they are done, every time they are done.
-- Decoding counts one unit of the limit's work for each 256 bytes it writes out, and digesting one for each 256 bytes each digest takes in, less than the reference scanner's measured time for the same work.
+- Decoding counts one unit of the limit's work for each 256 bytes it writes out, and digesting one for each 256 bytes each digest takes in.
 - A gzip file whose decoding alone needs more than the scan time limit stops where the limit is reached and names `scan-time` among the limits reached; with the limit switched off, its decoded content is scanned to its end.
 
 ## A Scan That Leaves Content Unscanned Is Never Reported As Nothing Found

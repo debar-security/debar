@@ -126,7 +126,13 @@ impl ObjectBytes for Regenerated<'_> {
         let mut filled = 0usize;
         while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
             let at = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
-            let copied = reading.copy_from(at, rest)?;
+            let copied = match reading.copy_from(at, rest) {
+                Ok(copied) => copied,
+                Err(error) => {
+                    *reading = Reading::from_the_start(self.method, &self.compressed, self.length);
+                    return Err(error);
+                }
+            };
             if copied == 0 {
                 return Err(InputError::BeyondTheEnd {
                     offset: at,

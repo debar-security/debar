@@ -16,8 +16,8 @@ use sha2::{Digest as _, Sha256};
 
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
-    CompiledImage, comparison_report_with, compile, detections, lowercase_hex, release_binaries,
-    run, scratch_directory, write_file,
+    CompiledImage, comparison_report_with, compile, detections, lowercase_hex, scratch_directory,
+    write_file,
 };
 
 const FILE_TYPES: &str = "\
@@ -490,11 +490,11 @@ fn a_windows_executable_whose_section_is_listed_by_its_size_and_hash_is_detected
         "{REQUIREMENT}"
     );
 
-    sections_are_hashed_within_the_scan_time_limit_and_its_room(REQUIREMENT);
+    sections_are_hashed_within_the_section_hash_limit(REQUIREMENT);
     a_section_over_one_gibibyte_is_not_hashed(REQUIREMENT);
 }
 
-fn sections_are_hashed_within_the_scan_time_limit_and_its_room(requirement: &str) {
+fn sections_are_hashed_within_the_section_hash_limit(requirement: &str) {
     let past_the_scan_time = with_long_sections_then_a_listed_one(3);
     let (directory, compiled) = long_section_databases(&past_the_scan_time, 3);
     assert_eq!(
@@ -519,40 +519,32 @@ fn sections_are_hashed_within_the_scan_time_limit_and_its_room(requirement: &str
         "{requirement}"
     );
 
-    let within_the_room = between_short_listed_sections(12);
-    assert_eq!(
-        within_the_room.reported_at_the_scan_time_limit(),
-        (
-            vec![
-                "Test.FirstShortSection.UNOFFICIAL".to_owned(),
-                "Test.LastShortSection.UNOFFICIAL".to_owned()
-            ],
-            serde_json::json!(["scan-time"])
-        ),
-        "{requirement}: hashing started within the scan time limit runs on past it by its room"
-    );
-    let past_the_room = between_short_listed_sections(64);
-    assert_eq!(
-        past_the_room.reported_at_the_scan_time_limit(),
-        (
-            vec!["Test.FirstShortSection.UNOFFICIAL".to_owned()],
-            serde_json::json!(["scan-time"])
-        ),
-        "{requirement}: past its room hashing stops, keeping the sections already hashed"
-    );
-    assert_eq!(
-        past_the_room.reported(&["--every-match", "--max-scan-time", "0"]),
-        (
-            vec![
-                "Test.FirstShortSection.UNOFFICIAL".to_owned(),
-                "Test.LastShortSection.UNOFFICIAL".to_owned()
-            ],
-            serde_json::json!([])
-        ),
-        "{requirement}: with a scan time limit of 0 every section is hashed"
-    );
-
     let past_the_section_hash_limit = with_long_sections_then_a_listed_one(24);
+    let (directory, compiled) = long_section_databases(&past_the_section_hash_limit, 24);
+    for scan_time in [
+        &["--every-match", "--alert-exceeds-max"][..],
+        &[
+            "--every-match",
+            "--alert-exceeds-max",
+            "--max-scan-time",
+            "0",
+        ],
+    ] {
+        assert_eq!(
+            reported_for(
+                &directory,
+                &compiled.image,
+                &past_the_section_hash_limit,
+                scan_time
+            ),
+            (
+                vec!["Test.FirstLongSection.UNOFFICIAL".to_owned()],
+                serde_json::json!(["section-hash-bytes-per-object-byte"])
+            ),
+            "{requirement}: {scan_time:?}"
+        );
+    }
+
     let (directory, compiled) = long_section_databases(&past_the_section_hash_limit, 1);
     assert_eq!(
         reported_for(
@@ -619,114 +611,4 @@ fn a_section_over_one_gibibyte_is_not_hashed(requirement: &str) {
         ),
         "{requirement}"
     );
-}
-
-const SHORT_LISTED_FILE_LENGTH: u32 = 0x10_0000;
-const SHORT_SECTION: u32 = 0x200;
-const WORK_UNITS_A_MILLISECOND: u64 = 31_590;
-
-fn first_short_start(long_sections: u32) -> u32 {
-    let table_end = 0x80 + 24 + 0xe0 + 40 * (long_sections + 2);
-    table_end.div_ceil(SHORT_SECTION) * SHORT_SECTION
-}
-
-fn long_length(long_sections: u32) -> u32 {
-    SHORT_LISTED_FILE_LENGTH
-        - first_short_start(long_sections)
-        - SHORT_SECTION * (long_sections + 2)
-}
-
-struct BetweenShortListedSections {
-    directory: PathBuf,
-    hashing: CompiledImage,
-    not_hashing: CompiledImage,
-    input: PathBuf,
-}
-
-fn between_short_listed_sections(long_sections: u32) -> BetweenShortListedSections {
-    let first_start = first_short_start(long_sections);
-    let last_start = SHORT_LISTED_FILE_LENGTH - SHORT_SECTION;
-    let short = |virtual_address: u32, raw_pointer: u32| WindowsSection {
-        virtual_address,
-        virtual_size: SHORT_SECTION,
-        raw_pointer,
-        raw_size: SHORT_SECTION,
-    };
-    let sections = std::iter::once(short(0x1000, first_start))
-        .chain((1..=long_sections).map(|index| WindowsSection {
-            virtual_address: 0x1_0000 * (index + 1),
-            virtual_size: long_length(long_sections),
-            raw_pointer: first_start + SHORT_SECTION * index,
-            raw_size: long_length(long_sections),
-        }))
-        .chain([short(0x80_0000, last_start)])
-        .collect();
-    let executable = WindowsExecutable {
-        entry_point_address: 0x1010,
-        section_alignment: 0x1000,
-        file_alignment: 0x200,
-        headers_size: first_start,
-        sections,
-        length: usize::try_from(SHORT_LISTED_FILE_LENGTH).unwrap(),
-    };
-    let mut contents = executable.bytes();
-    let first_start = usize::try_from(first_start).unwrap();
-    for (at, byte) in contents.iter_mut().enumerate().skip(first_start) {
-        *byte = u8::try_from((at * 7 + at / 256) % 251).unwrap();
-    }
-    let directory =
-        scratch_directory(&format!("executable-short-listed-sections-{long_sections}")).unwrap();
-    let input = directory.join("input");
-    write_file(&input, &contents).unwrap();
-    let first = &contents[first_start..first_start + 0x200];
-    let last = &contents[usize::try_from(last_start).unwrap()..];
-    let unlisted = lowercase_hex(&Md5::digest(b"no section of this file"));
-    let long_lines = format!(
-        "{}:{unlisted}:Test.LongSection\n",
-        long_length(long_sections)
-    );
-    let short_lines = format!(
-        "512:{}:Test.FirstShortSection\n512:{}:Test.LastShortSection\n",
-        lowercase_hex(&Md5::digest(first)),
-        lowercase_hex(&Md5::digest(last))
-    );
-    let compiled = |name: &str, lines: &str| {
-        let databases = directory.join(name);
-        std::fs::create_dir(&databases).unwrap();
-        write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
-        write_file(&databases.join("local.mdb"), lines.as_bytes()).unwrap();
-        compile(&databases, &directory, name).unwrap()
-    };
-    BetweenShortListedSections {
-        hashing: compiled("hashing", &format!("{short_lines}{long_lines}")),
-        not_hashing: compiled("not-hashing", &short_lines),
-        directory,
-        input,
-    }
-}
-
-impl BetweenShortListedSections {
-    fn work_units_without_the_long_sections(&self) -> u64 {
-        let measured = run(
-            std::process::Command::new(&release_binaries().unwrap().debar)
-                .arg("measure-scan")
-                .arg("--image")
-                .arg(&self.not_hashing.image)
-                .arg(&self.input),
-        )
-        .unwrap();
-        let measured: Value = serde_json::from_slice(&measured).unwrap();
-        measured["work_units"].as_u64().unwrap()
-    }
-
-    fn reported(&self, options: &[&str]) -> (Vec<String>, Value) {
-        reported(&self.directory, &self.hashing.image, &self.input, options)
-    }
-
-    fn reported_at_the_scan_time_limit(&self) -> (Vec<String>, Value) {
-        let milliseconds = (self.work_units_without_the_long_sections() / WORK_UNITS_A_MILLISECOND
-            + 1)
-        .to_string();
-        self.reported(&["--every-match", "--max-scan-time", &milliseconds])
-    }
 }

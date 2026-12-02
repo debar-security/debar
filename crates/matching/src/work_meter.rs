@@ -10,6 +10,7 @@ const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
 const PARTS_FOR_A_BYTE_READ: u64 = PARTS_OF_A_UNIT / BYTES_READ_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
+const WORK_REFUSED: u64 = 1 << 63;
 const PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ: u64 = PARTS_OF_A_UNIT - PARTS_FOR_A_BYTE_READ;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,10 +83,11 @@ impl WorkMeter {
             .spent_parts
             .get()
             .saturating_add(bytes.saturating_mul(work.parts_for_a_byte()));
-        self.spent_parts.set(spent);
         if self.spent_past_the_allowance(spent) {
+            self.spent_parts.set(self.spent_parts.get() | WORK_REFUSED);
             return Err(InputError::WorkSpent);
         }
+        self.spent_parts.set(spent);
         Ok(())
     }
 
@@ -108,10 +110,22 @@ impl WorkMeter {
             parts.saturating_add(bytes.saturating_mul(kind.parts_for_a_byte()))
         });
         let room_before = self.room_past_the_allowance.get();
-        self.room_past_the_allowance
-            .set(room_before.saturating_add(parts));
+        let refused_before = self.spent_parts.get() & WORK_REFUSED;
+        self.spent_parts.set(self.spent_parts.get() & !WORK_REFUSED);
+        let spent_past_the_room = self.allowed_parts.map_or(0, |allowed| {
+            self.spent_parts
+                .get()
+                .saturating_sub(allowed.saturating_add(room_before))
+        });
+        self.room_past_the_allowance.set(
+            room_before
+                .saturating_add(spent_past_the_room)
+                .saturating_add(parts),
+        );
         let done = work();
         self.room_past_the_allowance.set(room_before);
+        self.spent_parts
+            .set(self.spent_parts.get() | refused_before);
         done
     }
 
@@ -124,7 +138,7 @@ impl WorkMeter {
 
     #[must_use]
     pub fn spent(&self) -> u64 {
-        self.spent_parts.get() / PARTS_OF_A_UNIT
+        (self.spent_parts.get() & !WORK_REFUSED) / PARTS_OF_A_UNIT
     }
 
     #[must_use]
@@ -192,6 +206,23 @@ mod tests {
     }
 
     #[test]
+    fn room_given_after_the_budget_was_spent_is_room_beyond_what_was_spent() {
+        let work = WorkMeter::allowing(1);
+        let shared = work.clone();
+        let refused = work.charge_bytes_within_the_budget(ByteWork::Digested, 512);
+        work.charge(5);
+
+        let within_the_room = work.with_room_for(&[(ByteWork::Digested, 256)], || {
+            shared.charge_bytes_within_the_budget(ByteWork::Digested, 256)
+        });
+
+        assert!(matches!(refused, Err(InputError::WorkSpent)));
+        assert!(within_the_room.is_ok());
+        assert_eq!(work.spent(), 6);
+        assert!(work.ran_out());
+    }
+
+    #[test]
     fn work_past_the_budget_stops_with_the_work_spent() {
         let work = WorkMeter::allowing(1);
 
@@ -203,5 +234,18 @@ mod tests {
             work.charge_bytes_within_the_budget(ByteWork::Decoded, 1),
             Err(InputError::WorkSpent)
         ));
+    }
+
+    #[test]
+    fn work_refused_past_the_budget_is_not_charged_and_refuses_all_work_after_it() {
+        let work = WorkMeter::allowing(2);
+
+        let refused = work.charge_bytes_within_the_budget(ByteWork::Digested, 768);
+        let after_it = work.charge_bytes_within_the_budget(ByteWork::Read, 1);
+
+        assert!(matches!(refused, Err(InputError::WorkSpent)));
+        assert!(matches!(after_it, Err(InputError::WorkSpent)));
+        assert_eq!(work.spent(), 0);
+        assert!(work.ran_out());
     }
 }

@@ -33,6 +33,7 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - A section over 1 GiB is not hashed.
 - Skipping a section over 1 GiB names `largest-hashed-section` among the limits reached and raises no limit alert.
 - Hashing sections counts against the scan time limit; it starts only while that limit allows.
-- Once started, hashing goes on past the scan time limit by the work of hashing `limits.section-hash-bytes-per-object-byte` times the object's size, 4 by default; past that it stops and names `scan-time` among the limits reached.
+- Sections are hashed until the bytes hashed for one object would pass `limits.section-hash-bytes-per-object-byte` times the object's size, 4 by default, whatever the scan time limit.
+- Reaching that bound names `section-hash-bytes-per-object-byte` among the limits reached and raises no limit alert.
+- Once started, hashing runs on to that bound even past the scan time limit, and then names `scan-time` among the limits reached.
 - Sections hashed before hashing stopped are still looked up.
-- With a scan time limit of 0, every section is hashed.

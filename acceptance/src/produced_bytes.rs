@@ -419,12 +419,7 @@ fn the_object_past_the_room_and_its_script_fact(left_out: &LeftOut<'_>) -> Resul
 
 fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
     let (held, none) = (scanned(unbounded)?, scanned(none_held)?);
-    let failure = none.ending["failure"].as_str().unwrap_or_default();
-    let on_the_allowance = failure
-        .strip_prefix(ALLOWANCE_SPENT_START)
-        .and_then(|rest| rest.strip_suffix(ALLOWANCE_SPENT_END))
-        .is_some_and(|allowance| allowance.parse::<u64>().is_ok());
-    if !on_the_allowance {
+    if !ended_on_the_read_allowance(none.ending) {
         return Err(format!(
             "the scan with none held ended otherwise: {}",
             none.ending
@@ -482,7 +477,7 @@ fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Re
         none.seen,
         &lost,
         0,
-        NoneHeldStopped::OnTheReadAllowance,
+        NoneHeldStopped::OnTheReadAllowance(none.ending),
     )
 }
 
@@ -515,10 +510,19 @@ fn is_the_same_pass_cut_short(whole: &Value, cut_short: &Value) -> bool {
     without_reads(whole) == without_reads(cut_short) && reads_cut_short
 }
 
+fn ended_on_the_read_allowance(ending: &Value) -> bool {
+    ending["ending"] == "incomplete"
+        && ending["failure"]
+            .as_str()
+            .and_then(|failure| failure.strip_prefix(ALLOWANCE_SPENT_START))
+            .and_then(|rest| rest.strip_suffix(ALLOWANCE_SPENT_END))
+            .is_some_and(|allowance| allowance.parse::<u64>().is_ok())
+}
+
 #[derive(Clone, Copy)]
-enum NoneHeldStopped {
+enum NoneHeldStopped<'v> {
     OnTheHeldBytesLimit,
-    OnTheReadAllowance,
+    OnTheReadAllowance(&'v Value),
 }
 
 fn report_differs_only_by(
@@ -527,7 +531,7 @@ fn report_differs_only_by(
     none_held_seen: &[Value],
     lost: &[&Value],
     objects_adding_the_limit: usize,
-    stopped: NoneHeldStopped,
+    stopped: NoneHeldStopped<'_>,
 ) -> Result<(), String> {
     let names = |report: &Value, field: &str| -> Vec<String> {
         report[field]
@@ -579,7 +583,7 @@ fn report_differs_only_by(
     };
     let what_none_held_left_unscanned_is_explained = match stopped {
         NoneHeldStopped::OnTheHeldBytesLimit => none_held_named_the_held_bytes_limit,
-        NoneHeldStopped::OnTheReadAllowance => true,
+        NoneHeldStopped::OnTheReadAllowance(ending) => ended_on_the_read_allowance(ending),
     };
     let none_held_found_nothing = none_held["verdict"] == "NothingFound"
         || (none_held["verdict"] == "NotWhollyScanned"
@@ -706,8 +710,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        KnownDifference, first_difference, hands_matching_a_part_whole,
-        spends_the_read_allowance_producing_again, trace_of,
+        KnownDifference, NoneHeldStopped, first_difference, hands_matching_a_part_whole,
+        report_differs_only_by, spends_the_read_allowance_producing_again, trace_of,
     };
 
     #[derive(Clone)]
@@ -1036,6 +1040,43 @@ mod tests {
         let (held, none_held) = the_object_stream_pdf_left_out_not_wholly_scanned(&[]);
 
         let refused = shows(OBJECT_STREAMS, &held, &none_held);
+
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|reason| reason.contains("the verdict differs")),
+            "{refused:?}"
+        );
+    }
+
+    fn nothing_found_against_not_wholly_scanned_stopped(
+        stopped: NoneHeldStopped<'_>,
+    ) -> Result<(), String> {
+        let held = json!({ "verdict": "NothingFound", "reported": [], "limits": [] });
+        let none_held = json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": [] });
+        report_differs_only_by(&held, &none_held, &[], &[], 0, stopped)
+    }
+
+    #[test]
+    fn not_wholly_scanned_on_the_read_allowance_is_left_by_nothing_found() {
+        let on_the_allowance = json!({ "ending": "incomplete", "failure": "scanning read more than the 3355443200 bytes this scan is allowed to read" });
+
+        assert_eq!(
+            nothing_found_against_not_wholly_scanned_stopped(NoneHeldStopped::OnTheReadAllowance(
+                &on_the_allowance
+            )),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn not_wholly_scanned_ending_otherwise_than_on_the_read_allowance_is_not_left_by_nothing_found()
+    {
+        let otherwise = json!({ "ending": "incomplete", "failure": "a read failed" });
+
+        let refused = nothing_found_against_not_wholly_scanned_stopped(
+            NoneHeldStopped::OnTheReadAllowance(&otherwise),
+        );
 
         assert!(
             refused

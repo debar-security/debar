@@ -180,7 +180,7 @@ pub fn settings_table() -> [Setting; 19] {
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_LONGEST_SCAN.milliseconds()),
             },
-            does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done, at less than a scanner that took this long would spend on them. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found.",
+            does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found.",
             bound: Bound::Resource {
                 bounds: "the processor work of one scan",
                 sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner",
@@ -318,9 +318,9 @@ pub fn settings_table() -> [Setting; 19] {
                 unit: "bytes per object byte",
                 default: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             },
-            does: "How far hashing a Windows program's sections, for section-hash signatures, may run past `limits.scan-time`: hashing starts only while the scan time limit allows, and may then go on past it by the work of hashing this many times the program's size, as a scanner that hashes every section once it starts would; past that it stops, the sections already hashed keep their detections and `scan-time` is named among the limits reached. A real program hashes about its own size once. It takes no `unbounded`; `limits.scan-time` of 0 lets hashing run to its end. A section over 1 GiB is not hashed, and `largest-hashed-section` is named.",
+            does: "How many times its own size a Windows program's sections may be hashed, for section-hash signatures, whatever `limits.scan-time` is; past it the remaining sections are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete. A real program hashes about its own size once. Hashing starts only while the scan time limit allows; once started it runs on within this bound even past that limit, and then names `scan-time`. It takes no `unbounded`. A section over 1 GiB is not hashed, and `largest-hashed-section` is named.",
             bound: Bound::Resource {
-                bounds: "the processor work section hashing may do past the scan time limit",
+                bounds: "the bytes hashed for one object's sections",
                 sizing: "processor time grows with the bytes hashed; sections are read in one forward pass, so hashing costs one more read of the program, or one more decode of a program produced again from a compressed member, plus the digests, all counted by `limits.scan-time`; reading the scanned file itself is outside `limits.reads-per-scanned-byte`",
             },
             per_request: PerRequest::Allowed,

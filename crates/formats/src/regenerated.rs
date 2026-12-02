@@ -98,7 +98,13 @@ impl<'o, S: ByteStream<'o>> ObjectBytes for Regenerated<'o, S> {
         let mut filled = 0usize;
         while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
             let at = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
-            let copied = reading.copy_from(at, rest)?;
+            let copied = match reading.copy_from(at, rest) {
+                Ok(copied) => copied,
+                Err(error) => {
+                    *reading = Reading::from_the_start(&self.source);
+                    return Err(error);
+                }
+            };
             if copied == 0 {
                 return Err(InputError::BeyondTheEnd {
                     offset: at,
@@ -153,5 +159,56 @@ impl<'o, S: ByteStream<'o>> Reading<S> {
             self.window_start = window_end;
             self.window_length = produced;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+    use debar_platform::input::{InputError, ObjectBytes};
+
+    use super::{ByteStream, DECODED_WINDOW_BYTES, Regenerated};
+    use crate::object::Object;
+
+    struct NumberedWindows<'o> {
+        source: Object<'o>,
+        windows_made: u8,
+    }
+
+    impl<'o> ByteStream<'o> for NumberedWindows<'o> {
+        fn from_the_start(source: &Object<'o>) -> Self {
+            Self {
+                source: source.clone(),
+                windows_made: 0,
+            }
+        }
+
+        fn next_bytes(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
+            self.windows_made = self.windows_made.wrapping_add(1);
+            into.fill(self.windows_made);
+            self.source.charge_decoded(into.len())?;
+            Ok(into.len())
+        }
+    }
+
+    #[test]
+    fn a_window_whose_decoding_ran_out_of_work_never_stands_in_for_the_window_before_it()
+    -> Result<(), InputError> {
+        let one_window_of_work = u64::try_from(DECODED_WINDOW_BYTES / 256).unwrap_or(u64::MAX);
+        let work = WorkMeter::allowing(one_window_of_work);
+        let source = Object::held(vec![0], work.clone());
+        let window = u64::try_from(DECODED_WINDOW_BYTES).unwrap_or(u64::MAX);
+        let regenerated = Regenerated::<NumberedWindows<'_>>::new(source, window * 3);
+        let mut first = [0u8; 4];
+        regenerated.read_at(0, &mut first)?;
+
+        let second = regenerated.read_at(window, &mut [0u8; 4]);
+        let mut first_again = [0u8; 4];
+        work.uncharged_while(|| regenerated.read_at(0, &mut first_again))?;
+
+        assert!(matches!(second, Err(InputError::WorkSpent)));
+        assert_eq!(first, [1; 4]);
+        assert_eq!(first_again, [1; 4]);
+        Ok(())
     }
 }

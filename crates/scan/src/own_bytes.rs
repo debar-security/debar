@@ -88,11 +88,14 @@ fn feed_the_object(
 ) -> Result<Fed, ScanFailure> {
     let mut refused: Option<PatternScanError> = None;
     let mut digest_stopped: Option<InputError> = None;
+    let matching = scan.needs_the_bytes();
     let read_through = read_in_chunks(bytes, Reading::Counted, |chunk| {
-        work.charge_bytes(
-            ByteWork::MatchedBeyondItsRead,
-            u64::try_from(chunk.len()).unwrap_or(u64::MAX),
-        );
+        if matching {
+            work.charge_bytes(
+                ByteWork::MatchedBeyondItsRead,
+                u64::try_from(chunk.len()).unwrap_or(u64::MAX),
+            );
+        }
         if work.ran_out() {
             return ChunkUse::Stop;
         }

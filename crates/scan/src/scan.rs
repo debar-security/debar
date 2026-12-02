@@ -554,48 +554,52 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         if self.ledger.scan_time_spent() {
             return self.limit_reached(Limit::ScanTime);
         }
-        self.take_the_trust_digests_from_the_current_up()?;
         let layer = self.current();
         let hashed_before = layer.section_bytes_hashed;
-        let room_bytes = self
+        let bytes_left = self
             .settings
             .limits
             .section_hash_bytes_per_object_byte
             .saturating_mul(layer.bytes.length())
             .saturating_sub(hashed_before);
+        let selected = to_hash.within(bytes_left);
         let levels_regenerating_it = u64::from(layer.depth);
         let room = [
             (
                 ByteWork::Read,
-                room_bytes.saturating_mul(levels_regenerating_it.saturating_add(1)),
+                bytes_left.saturating_mul(levels_regenerating_it.saturating_add(1)),
             ),
             (
                 ByteWork::Decoded,
-                room_bytes.saturating_mul(levels_regenerating_it),
+                bytes_left.saturating_mul(levels_regenerating_it),
             ),
             (
                 ByteWork::Digested,
-                room_bytes.saturating_mul(MOST_DIGESTS_OF_A_WINDOW),
+                bytes_left.saturating_mul(MOST_DIGESTS_OF_A_WINDOW),
             ),
         ];
         let work = self.ledger.shared_work();
-        let hashed_windows = work.with_room_for(&room, || to_hash.digests(&layer.bytes))?;
-        let hashed_now = windows
-            .iter()
-            .filter(|(_, window)| hashed_windows.digests.of(*window).is_some())
-            .fold(0u64, |bytes, (length, _)| bytes.saturating_add(*length));
-        self.current_mut().section_bytes_hashed = hashed_before.saturating_add(hashed_now);
+        let hashed_windows = work.with_room_for(&room, || selected.digests(&layer.bytes))?;
+        self.current_mut().section_bytes_hashed = hashed_before.saturating_add(selected.bytes);
+        if selected.cut_at_the_cap {
+            self.limit_reached_silently(Limit::SectionHashBytesPerObjectByte);
+        }
+        let cut_by_the_scan_time =
+            hashed_windows.hashed == Hashed::UntilTheWorkRanOut || self.ledger.scan_time_spent();
         for &(length, window) in &windows {
             let Some(found) = hashed_windows.digests.of(window) else {
                 continue;
             };
             for detection in executable_section_detections(self.image, length, found, hashes)? {
                 if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                    if cut_by_the_scan_time {
+                        self.record_the_limit(Limit::ScanTime);
+                    }
                     return Ok(Flow::Abort);
                 }
             }
         }
-        if hashed_windows.hashed == Hashed::UntilTheWorkRanOut || self.ledger.scan_time_spent() {
+        if cut_by_the_scan_time {
             return self.limit_reached(Limit::ScanTime);
         }
         Ok(Flow::Continue)
@@ -952,17 +956,6 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         })
     }
 
-    fn take_the_trust_digests_from_the_current_up(&mut self) -> Result<(), ScanFailure> {
-        let image = self.image;
-        for layer in self.layers.each_from_the_current_up() {
-            let need = whole_object_trust_digest_need(image, layer.bytes.length())?;
-            if !need.is_empty() {
-                layer.digests(need)?;
-            }
-        }
-        Ok(())
-    }
-
     fn trusted_by_a_layer_each_from_the_current_up(&mut self) -> Result<bool, ScanFailure> {
         let image = self.image;
         let mut trusted_from = None;
@@ -972,7 +965,15 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             if need.is_empty() {
                 continue;
             }
-            let digests = layer.digests(need)?;
+            let room = [
+                (ByteWork::Read, length),
+                (
+                    ByteWork::Digested,
+                    length.saturating_mul(MOST_DIGESTS_OF_A_WINDOW),
+                ),
+            ];
+            let work = layer.bytes.work();
+            let digests = work.with_room_for(&room, || layer.digests(need))?;
             if whole_object_trust(image, length, &digests)? == Trust::Trusted {
                 trusted_from = Some(layer.id);
                 break;
@@ -1015,6 +1016,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::LargestVbaModule
             | Limit::MostDecodedScriptBytes
             | Limit::MostProducedBytesHeld
+            | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
@@ -1217,6 +1219,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
+        | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes

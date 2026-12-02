@@ -39,19 +39,58 @@ impl WindowsToHash {
         *wanted = wanted.joined_with(need);
     }
 
-    pub(crate) fn digests(&self, object: &Object<'_>) -> Result<HashedWindows, ScanFailure> {
-        let selected: Vec<SelectedStart> = self
-            .lengths_by_start
-            .iter()
-            .map(|(&start, lengths)| SelectedStart {
+    pub(crate) fn within(&self, bytes_left: u64) -> SelectedWindows {
+        let mut starts = Vec::new();
+        let mut left = bytes_left;
+        for (&start, lengths) in &self.lengths_by_start {
+            let fitting: Vec<NonZeroU32> = lengths
+                .keys()
+                .copied()
+                .take_while(|length| u64::from(length.get()) <= left)
+                .collect();
+            let Some(&longest) = fitting.last() else {
+                return SelectedWindows::cut_at_the_cap(starts, bytes_left, left);
+            };
+            let need = lengths
+                .range(..=longest)
+                .map(|(_, need)| need)
+                .fold(DigestNeed::default(), |all, need| all.joined_with(*need));
+            left = left.saturating_sub(u64::from(longest.get()));
+            let cut_short = fitting.len() < lengths.len();
+            starts.push(SelectedStart {
                 start,
-                ascending_lengths: lengths.keys().copied().collect(),
-                need: lengths
-                    .values()
-                    .fold(DigestNeed::default(), |all, need| all.joined_with(*need)),
-            })
-            .collect();
-        digests_in_one_pass(object, &selected)
+                ascending_lengths: fitting,
+                need,
+            });
+            if cut_short {
+                return SelectedWindows::cut_at_the_cap(starts, bytes_left, left);
+            }
+        }
+        SelectedWindows {
+            starts,
+            bytes: bytes_left.saturating_sub(left),
+            cut_at_the_cap: false,
+        }
+    }
+}
+
+pub(crate) struct SelectedWindows {
+    starts: Vec<SelectedStart>,
+    pub(crate) bytes: u64,
+    pub(crate) cut_at_the_cap: bool,
+}
+
+impl SelectedWindows {
+    fn cut_at_the_cap(starts: Vec<SelectedStart>, bytes_left: u64, left: u64) -> Self {
+        Self {
+            starts,
+            bytes: bytes_left.saturating_sub(left),
+            cut_at_the_cap: true,
+        }
+    }
+
+    pub(crate) fn digests(&self, object: &Object<'_>) -> Result<HashedWindows, ScanFailure> {
+        digests_in_one_pass(object, &self.starts)
     }
 }
 
