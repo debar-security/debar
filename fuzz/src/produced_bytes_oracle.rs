@@ -109,6 +109,12 @@ fn is_an_object_stream_object_of(pdf: &Sighting, sighting: &Sighting) -> bool {
     ) && sighting.depth > pdf.depth
         && sighting.ancestors.first() == Some(&ObjectKind::Pdf)
         && sighting.ancestors.get(1..) == Some(pdf.ancestors.as_slice())
+        && !is_a_view_of_a_producer_inside(pdf, sighting)
+}
+
+fn is_a_view_of_a_producer_inside(pdf: &Sighting, sighting: &Sighting) -> bool {
+    sighting.depth > pdf.depth.saturating_add(1)
+        && matches!(sighting.within, ObjectKind::Ole2 | ObjectKind::Pdf)
 }
 
 fn is_a_script_fact_of(pdf: &Sighting, sighting: &Sighting) -> bool {
@@ -530,6 +536,94 @@ mod tests {
                 held_bytes_named(0, &[], PDF),
                 archive,
                 held_bytes_named(0, &[], ZIP),
+            ]),
+        ));
+    }
+
+    fn vba_project_text_of_an_ole2_in_a_pdf() -> Sighting {
+        Sighting {
+            kind: ObjectKind::Script,
+            ..matched(2, &[PDF], OLE2, 7)
+        }
+    }
+
+    #[test]
+    fn vba_text_of_an_ole2_in_a_pdf_left_out_where_the_ole2_names_the_held_bytes_limit_is_a_known_defect()
+     {
+        let pdf = matched(0, &[], PDF, 7);
+        let document = matched(1, &[PDF], OLE2, 7);
+
+        assert!(a_known_defect_explains(
+            &complete(vec![
+                pdf.clone(),
+                vba_project_text_of_an_ole2_in_a_pdf(),
+                document.clone(),
+            ]),
+            &held_bytes_reached(vec![pdf, held_bytes_named(1, &[PDF], OLE2), document]),
+        ));
+    }
+
+    #[test]
+    fn a_pdf_s_held_bytes_limit_does_not_borrow_the_loss_of_an_ole2_inside_it() {
+        let pdf = matched(0, &[], PDF, 7);
+        let document = matched(1, &[PDF], OLE2, 7);
+
+        assert!(!a_known_defect_explains(
+            &complete(vec![
+                pdf.clone(),
+                vba_project_text_of_an_ole2_in_a_pdf(),
+                document.clone(),
+            ]),
+            &held_bytes_reached(vec![
+                pdf,
+                held_bytes_named(0, &[], PDF),
+                held_bytes_named(1, &[PDF], OLE2),
+                document,
+            ]),
+        ));
+    }
+
+    #[test]
+    fn a_second_pdf_naming_the_held_bytes_limit_without_a_loss_of_its_own_is_not_a_known_defect() {
+        let zip = matched(0, &[], ZIP, 7);
+        let naming = matched(1, &[ZIP], PDF, 7);
+        let idle = matched(1, &[ZIP], PDF, 8);
+
+        assert!(!a_known_defect_explains(
+            &complete(vec![
+                zip.clone(),
+                naming.clone(),
+                matched(2, &[PDF, ZIP], TEXT, 17),
+                script_fact(1, &[ZIP]),
+                idle.clone(),
+            ]),
+            &held_bytes_reached(vec![
+                zip,
+                naming,
+                held_bytes_named(1, &[ZIP], PDF),
+                idle,
+                held_bytes_named(1, &[ZIP], PDF),
+            ]),
+        ));
+    }
+
+    #[test]
+    fn one_pdf_naming_the_held_bytes_limit_once_per_object_stream_is_one_object() {
+        let pdf = matched(0, &[], PDF, 7);
+        let stream = matched(1, &[PDF], TEXT, 64);
+
+        assert!(a_known_defect_explains(
+            &complete(vec![
+                pdf.clone(),
+                stream.clone(),
+                matched(1, &[PDF], TEXT, 17),
+                script_fact(0, &[]),
+            ]),
+            &held_bytes_reached(vec![
+                pdf,
+                held_bytes_named(0, &[], PDF),
+                stream,
+                held_bytes_named(0, &[], PDF),
             ]),
         ));
     }

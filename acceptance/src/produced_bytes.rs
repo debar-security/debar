@@ -319,6 +319,12 @@ fn is_an_object_stream_object_of(pdf: &Value, line: &Value) -> bool {
             .first()
             .is_some_and(|nearest| nearest == "Pdf")
         && ancestors(line).get(1..) == Some(ancestors(pdf))
+        && !is_a_view_of_a_producer_inside(pdf, line)
+}
+
+fn is_a_view_of_a_producer_inside(pdf: &Value, line: &Value) -> bool {
+    depth(line) > depth(pdf).saturating_add(1)
+        && ["Ole2", "Pdf"].contains(&line["within"].as_str().unwrap_or_default())
 }
 
 fn is_a_script_fact_of(pdf: &Value, line: &Value) -> bool {
@@ -1096,6 +1102,94 @@ mod tests {
             KnownDifference::VbaProjectTextLeftOut
                 .shows_in(&held, &none_held)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_pdf_s_held_bytes_limit_does_not_borrow_the_vba_loss_of_an_ole2_inside_it() {
+        let pdf = matched(0, &[], "Pdf", 7);
+        let document = matched(1, &["Pdf"], "Ole2", 7);
+        let held = complete(vec![
+            pdf.clone(),
+            vba_project_text(2, &["Pdf"]),
+            document.clone(),
+        ]);
+        let named_by_the_ole2_alone = held_bytes_reached(vec![
+            pdf.clone(),
+            held_bytes_named(1, &["Pdf"], "Ole2"),
+            document.clone(),
+        ]);
+        let named_by_the_pdf_too = held_bytes_reached(vec![
+            pdf,
+            held_bytes_named(0, &[], "Pdf"),
+            held_bytes_named(1, &["Pdf"], "Ole2"),
+            document,
+        ]);
+
+        assert_eq!(
+            KnownDifference::VbaProjectTextLeftOut.shows_in(&held, &named_by_the_ole2_alone),
+            Ok(())
+        );
+        assert!(
+            KnownDifference::VbaProjectTextLeftOut
+                .shows_in(&held, &named_by_the_pdf_too)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_second_pdf_naming_the_held_bytes_limit_without_a_loss_of_its_own_is_not_the_known_object_stream_difference()
+     {
+        let zip = matched(0, &[], "Zip", 7);
+        let naming = matched(1, &["Zip"], "Pdf", 7);
+        let idle = matched(1, &["Zip"], "Pdf", 8);
+        let held = complete(vec![
+            zip.clone(),
+            naming.clone(),
+            matched(2, &["Pdf", "Zip"], "Text", 17),
+            script_fact(1, &["Zip"]),
+            idle.clone(),
+        ]);
+        let none_held = held_bytes_reached(vec![
+            zip,
+            naming,
+            held_bytes_named(1, &["Zip"], "Pdf"),
+            idle,
+            held_bytes_named(1, &["Zip"], "Pdf"),
+        ]);
+
+        assert!(
+            KnownDifference::PdfObjectStreamsPastTheFixedRoomLeftOut
+                .shows_in(&held, &none_held)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn one_pdf_naming_the_held_bytes_limit_once_per_object_stream_is_the_known_object_stream_difference()
+     {
+        let pdf = matched(0, &[], "Pdf", 7);
+        let stream = matched(1, &["Pdf"], "Text", 64);
+        let object = matched(1, &["Pdf"], "Text", 17);
+        let held = complete(vec![
+            pdf.clone(),
+            stream.clone(),
+            hashed(&stream),
+            object.clone(),
+            hashed(&object),
+            script_fact(0, &[]),
+        ]);
+        let none_held = held_bytes_reached(vec![
+            pdf,
+            held_bytes_named(0, &[], "Pdf"),
+            stream.clone(),
+            hashed(&stream),
+            held_bytes_named(0, &[], "Pdf"),
+        ]);
+
+        assert_eq!(
+            KnownDifference::PdfObjectStreamsPastTheFixedRoomLeftOut.shows_in(&held, &none_held),
+            Ok(())
         );
     }
 }

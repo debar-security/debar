@@ -129,6 +129,42 @@ fn the_fuzz_crate_allowing_the_gate_lints_is_reported() {
 }
 
 #[test]
+fn the_fuzz_crate_adding_a_lint_the_workspace_lacks_is_reported() {
+    let fuzz = FUZZ_COPYING_THE_WORKSPACE_LINTS.replace(
+        r#"unwrap_used = "deny""#,
+        "unwrap_used = \"deny\"\nexpect_used = \"deny\"",
+    );
+    let members = [manifest("debar-fuzz", &fuzz)];
+
+    let findings = lint_table_findings(WORKSPACE_FORBIDDING_UNSAFE, &members).unwrap();
+
+    assert_eq!(
+        findings,
+        vec![LintTableFinding::CopyDiffers {
+            member: "debar-fuzz".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn the_fuzz_crate_changing_a_lint_group_s_priority_is_reported() {
+    let fuzz = FUZZ_COPYING_THE_WORKSPACE_LINTS.replace(
+        r#"pedantic = { level = "warn", priority = -1 }"#,
+        r#"pedantic = { level = "warn", priority = 1 }"#,
+    );
+    let members = [manifest("debar-fuzz", &fuzz)];
+
+    let findings = lint_table_findings(WORKSPACE_FORBIDDING_UNSAFE, &members).unwrap();
+
+    assert_eq!(
+        findings,
+        vec![LintTableFinding::CopyDiffers {
+            member: "debar-fuzz".to_owned(),
+        }]
+    );
+}
+
+#[test]
 fn a_crate_inheriting_the_workspace_lints_is_accepted() {
     let members = [manifest("debar-image", INHERITS_WORKSPACE_LINTS)];
 
