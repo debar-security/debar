@@ -63,7 +63,7 @@ Both are faces of one engine.
 
 ## Security model
 
-Debar is designed against this model, not secured after it is built. A piece's design names the entry points below that it touches, adds any entry point it opens, and says which requirements it upholds at each, before its code is written. A review names the entry point and the requirement a finding breaks (`REVIEWING.md`).
+Debar is designed against this model, not secured after it is built. A piece's design names the entry points below that it touches, adds any entry point it opens, and says which requirements it upholds at each, before its code is written. The security review that marks a piece done holds it against this model (`architecture-overview/ROADMAP.md`).
 
 A requirement that quotes a heading in `specs/` is proved by its test on every change. One that names a piece or an issue instead is written into `specs/` by that work, before it is done. One that cites only the Constitution binds as the Constitution does.
 
@@ -76,60 +76,73 @@ A requirement that quotes a heading in `specs/` is proved by its test on every c
 - **Code execution**: their code run in Debar's process, or a program started.
 - **Disclosure**: what another scan, another client or the machine holds.
 - **Privilege**: a right they lack, used through Debar, such as reading a file Debar can read and they cannot.
-- **Tampering**: a change to the databases, image, settings or code Debar trusts.
+- **Tampering**: a change to the databases, image, settings or code Debar trusts, or to a result or log another program reads.
 
-**Who is trusted.** The operator who installs and configures Debar, and code in Debar's own process (a program linking the library, a compatibility package). No one else, and nothing they send. Debar needs no right beyond reading what it is asked to scan, its image and its settings, and holds no credential.
+**Who is trusted.** The operator who installs and configures Debar, and code in Debar's own process (a program linking the library, a compatibility package). No one else, and nothing they send. Each program needs only the rights its job names: `debar scan`, the library and the daemon read what they are asked to scan, the image and the settings, and write only their temporary space; the daemon also listens on its socket; the compiler reads databases and writes the image; the updater also fetches from its mirror and writes the databases it verified and the image.
 
 ### Scanned content
 
-Files, streamed bytes, and every object extracted from them. **Who:** anyone; every byte is the attacker's. **Wants:** evasion, crash, exhaustion, code execution, disclosure.
+Files, streamed bytes, and every object extracted from them. **Who:** anyone; every byte is the attacker's. **Wants:** evasion, false positive, crash, exhaustion, code execution, disclosure.
 
-- **Bounded.** A size, count, offset or depth read from content is checked against the remaining limit before use, and no content causes a panic, an unbounded allocation, unbounded recursion or a loop without a bound (Constitution §8); every bound is a setting (§20) with its requirement in `specs/setting-bounds.lazyspec.md` or `specs/scan-limits.lazyspec.md`; every format module is fuzzed. One scan's memory: "Scanning One File Holds At Most 32 MiB Of Memory".
-- **Never clean by failure.** A limit reached, an object that cannot be read or a scan that fails is reported as such, never as clean or as nothing (§15; "Content A Limit Cuts Or Skips Is Named Among The Limits Reached"; the three verdicts above). What a default scan reports at a limit is open (#96).
-- **Seen as the reference sees it.** Matching gets at least what the reference scanner hands it, so a file built to parse differently in Debar evades nothing (§1, §2).
+- **Bounded.** As Constitution §8 requires, with its bounds set as §20 requires and §20's exceptions; every format module is fuzzed. One scan's memory: "Scanning One File Holds At Most 32 MiB Of Memory".
+- **Limits reported as each mode reports them.** Compatibility mode reports a limit as the reference scanner does: a default scan that reaches one reports what it found, nothing found included, and alerts on a limit only when asked ("At Most One Limit Alert Is Reported, And Only When Asked For"; "A Scan That Would Exceed Its Time Limit Stops, Keeps What It Found, And Alerts Only When Asked"), and content a limit cuts or skips is named among the limits reached ("Content A Limit Cuts Or Skips Is Named Among The Limits Reached"). Native mode reports a scan a limit cut as incomplete and a file it cannot read or scan as an error, never as clean ("Three verdicts" above; #96; piece 9 builds native mode's reports).
+- **Detections the reference makes, and only proved ones beyond.** Matching gets at least what the reference scanner hands it, so a file built to parse differently in Debar evades nothing, and a detection beyond the reference's is admitted only once proved (§1, §2).
 - **Trusted only by the databases.** An object is trusted, allowlisted or skipped only as the databases and settings say, and trust reaches no further than the object it names ("A File Whose Hash Is Listed As A False Positive Is Trusted, Whatever Detected It"; "A False-Positive Hash Of An Object Inside Another Trusts Only That Object").
 - **Memory safe.** No content makes Debar read or write memory it does not own (§18).
 - **Confined.** Content is read only through the input gate (§9), and the engine has no code that starts a program or opens a network socket while scanning ("A confined scanner" above).
 
-### Signature databases and their updates
+### Signature databases
 
-What the compiler reads: a publisher's databases, fetched through the operator's mirror, and the operator's own files. **Who:** the publisher signs; the mirror and the network only carry; the operator chooses sources and may add unsigned files of their own. **Wants:** tampering (an allowlist entry or a removed signature, for evasion), false positive, crash or code execution in the compiler, code execution through a signature program.
+What the compiler reads: a publisher's databases, fetched through the operator's mirror, and the operator's own files. Third-party sources (piece 10) and hash and indicator feeds (piece 12) add publishers. **Who:** a publisher signs; the mirror and the network only carry; the operator chooses sources and may add unsigned files of their own. **Wants:** tampering (an allowlist entry or a removed signature, for evasion), false positive, crash, exhaustion or code execution in the compiler, code execution through a signature program.
 
-- **Verified before use.** A signed database is used only once its signature and its index verify, and one that does not is refused with no image written ("Every Pinned Database Is Verified By Its Digital Signature"; "A Database Whose Digital Signature Does Not Verify Is Refused"). The mirror is never trusted for content.
+- **From the mirror, signed or refused.** What the updater takes from the mirror is used only once its signature and its index verify, and an unsigned file from the mirror is refused (piece 8). Today a signed database is verified, and one changed after signing is refused with no image written ("Every Pinned Database Is Verified By Its Digital Signature"; "A Database Whose Digital Signature Does Not Verify Is Refused"). The mirror is never trusted for content.
+- **The operator's own, from their own folder.** Unsigned files are read only from the operator's local folder, which no other user may write, never from the mirror (piece 8).
+- **No source trusts away another's.** One source's trust or false-positive list never trusts a file against another source's detections; the operator's own files, which the operator trusts, keep the format's meaning (piece 10).
 - **Parsed as hostile.** A database is bounded like scanned content, and a malformed line fails the compile, naming it (§8; the "Malformed ... Fails The Compile" requirements in `specs/signature-databases.lazyspec.md`; a fuzz target for every part parser).
 - **Reproducible.** "The Same Databases Always Compile To The Same Image, Byte For Byte", so an image can be checked against its sources.
 - **Signature programs confined.** A signature program reads only the object it runs on, within the scan's limits, and reaches nothing else (piece 7).
-- **Updates whole and forward.** An update is applied whole or not at all and never replaces a database with an older version of it; the operator's own files are read only from a folder no other user may write (piece 8).
+
+### The updater's downloads
+
+What the updater fetches from the operator's mirror over the network. **Who:** the mirror and whoever is on the path between; neither is trusted. **Wants:** tampering, evasion by serving old databases or none, exhaustion (a body without end, a full disk), crash or code execution in the updater.
+
+- **Bounded.** A download's size and the disk the updater uses are settings; past either, the download is refused and the databases in use stay (piece 8).
+- **Whole and forward.** An update is applied whole or not at all, and never replaces a database with an older version of it (piece 8).
+- **Staleness said.** A mirror that stops advancing leaves the databases' age reported, never a silent stale scanner (piece 8).
 
 ### The compiled image
 
-**Who:** written only by the compiler or updater, as the operator's user; mapped by every scanner. **Wants:** tampering (an image swapped or edited to drop signatures), evasion, crash, an out-of-bounds read.
+**Who:** written only by the compiler or updater, as the operator's user; mapped by every scanner. **Wants:** tampering (an image swapped or edited to drop signatures), evasion, crash, exhaustion, an out-of-bounds read.
 
 - **Unchangeable while used.** "A Compiled Image Is Written So That No One May Change It In Place"; "An Image Someone Else Could Change While Debar Uses It Is Refused"; memory shared with the outside is accepted only in a form no other party can change or shorten (§18).
-- **Damaged means refused.** A damaged image fails loud and is never read outside its bounds (§15, §18; the image's fuzz target).
+- **Bounded, and damaged means refused.** Opening an image does work bounded by its length, and a damaged image fails loud and is never read outside its bounds (§8, §15, §18; the `image_open` and `image_sections` fuzz targets).
 - **One image per scan.** A scan uses one image from start to end; a scanner takes a newer one only between scans (piece 8).
 
 ### Configuration and settings
 
-The settings file, the environment and the command line, and the settings a request carries. **Who:** the operator; a request sets only the settings marked as settable per request. **Wants:** evasion through a value that switches scanning off, exhaustion through one that lifts a bound, tampering by another user who can write the settings file.
+The settings file, the environment and the command line, and the settings a request carries. **Who:** the operator; a request may carry settings. **Wants:** evasion through a value that switches scanning off, exhaustion through one that lifts a bound, crash, tampering by another user who can write the settings file.
 
-- **Refused, never guessed.** "An Unknown Setting Or A Value It Cannot Take Is Refused, Naming It"; "A Value Too Large For Its Setting Is Refused With The Largest It Takes"; "A Settings File Larger Than 1 MiB Is Refused".
-- **No silent off.** No default or edge value, such as 0 or `unbounded`, stops content being scanned without it being named among the limits reached (§20; "Content A Limit Cuts Or Skips Is Named Among The Limits Reached").
-- **Per request only where marked.** A request may set only a setting whose description says so ("Every Setting Has A Scoped Name, A Type, A Default, A Unit And A Description").
+- **Bounded.** "A Settings File Larger Than 1 MiB Is Refused"; no settings file, environment or command line makes Debar panic or work without bound (piece 9).
+- **Refused, never guessed.** "An Unknown Setting Or A Value It Cannot Take Is Refused, Naming It"; "A Value Too Large For Its Setting Is Refused With The Largest It Takes".
+- **No silent off.** No default or edge value, such as 0 or `unbounded`, stops content being scanned without it being reported as the scan's mode reports a limit (§20; "Limits reported as each mode reports them" above).
+- **Per request only where marked.** Each setting says whether a request may set it ("Every Setting Has A Scoped Name, A Type, A Default, A Unit And A Description"); a request setting one that does not is refused (piece 9).
 - **The operator's own.** A settings file is read only if no other user may write it (piece 9).
 
-### The command line and its results
+### Results and logs
 
-`debar scan`, `debar settings` and the compiler, and the results they write for other programs to read. **Who:** a local user, with their own rights; the names of the files and objects they scan are the attacker's. **Wants:** privilege, forged results (a name that ends its result line, adds another or controls a terminal).
+What `debar scan`, `debar settings`, the compiler, the daemon and the library write for programs and people to read: results, logs, and the trace context a client sends. **Who:** a local user runs the commands with their own rights; the names of the files and objects scanned, and a client's trace context, are the attacker's. **Wants:** privilege, tampering (a name or trace value that ends its result or log line, forges another or controls a terminal), disclosure (scanned content or another client's data in a log), exhaustion (a log without bound).
 
-- **Names are data.** A file or object name is written so that it cannot end its result, forge another or reach a terminal as a control sequence (piece 9).
+- **Names are data.** A file or object name, in a result from any program or the library, is written so that it cannot end its result, forge another or reach a terminal as a control sequence (piece 9).
+- **Trace context bounded and carried.** A client's trace context is checked against its size and form, and is only carried, never interpreted (piece 9).
+- **Logs hold no content.** A log record holds no scanned content, escapes names as results do, and its volume is bounded by a setting (piece 9).
 - **No rights of its own.** Debar is never installed to run with more rights than whoever starts it (piece 9).
 
 ### The daemon and its clients
 
-HTTP requests and streamed scans. **Who:** any process that can connect, on loopback by default, and a web page a local user visits; anyone farther away only through the deployment's own authentication and TLS. **Wants:** exhaustion, disclosure (another client's file or result, a path on the machine), privilege (a file the daemon can read and the client cannot), tampering (changing state), code execution.
+HTTP requests and streamed scans. **Who:** any process that can connect, on loopback by default, and a web page a local user visits; anyone farther away only through the deployment's own authentication and TLS. **Wants:** crash, exhaustion, disclosure (another client's file or result, a path on the machine), privilege (a file the daemon can read and the client cannot), tampering (changing state), code execution.
 
-- **The daemon's rules.** Every rule in "An optional daemon, safe by default" above: no path a caller names, no state changed, nothing sent over the network, loopback by default, and its `Host`, `Origin`, content-type and request-head refusals (piece 9).
+- **Bounded.** A request head is bounded as "An optional daemon, safe by default" above says, a streamed body within the memory the caller chooses and the scan limits, and the connections held at once by a setting (piece 9).
+- **The daemon's rules.** Every rule in "An optional daemon, safe by default" above: no path a caller names, no state changed, nothing sent over the network, loopback by default, and its `Host`, `Origin` and content-type refusals (piece 9).
 - **Saturation answered.** A saturated daemon asks the caller to retry and refuses a sender that stalls, never queuing without bound (piece 9).
 - **Nothing kept.** Nothing from one request reaches another's result (piece 9).
 
@@ -138,6 +151,7 @@ HTTP requests and streamed scans. **Who:** any process that can connect, on loop
 A scanner's commands, socket protocol and configuration, translated onto native mode in process. **Who:** whoever that scanner's interface admits. **Wants:** everything the daemon's clients want.
 
 - **No scanning logic.** A package translates and decides nothing about a scan (§11), and upholds every requirement of the native entry point it calls.
+- **Bounded.** Every message, command and configuration file it reads is bounded before use, as the daemon's requests are (piece 9).
 - **Its own surface, named.** Whatever it accepts beyond native mode, such as a path a client names or a socket's permissions, is an entry point its own design names against this model.
 
 ### Temporary space
@@ -145,24 +159,33 @@ A scanner's commands, socket protocol and configuration, translated onto native 
 Content a scan sets aside on disk, through the filesystem gate. **Who:** only the scan that wrote it, on a machine other users may share. **Wants:** disclosure (another user reading scanned content), tampering (spilled bytes changed to change what is matched), exhaustion (a full disk), privilege (a planted link that makes Debar write elsewhere).
 
 - **Private.** No other user or process can read, change, replace or redirect it, during the scan or after (#98).
-- **Bounded.** Its space is a setting, and a shortage ends the scan as incomplete or as a retryable error, never as clean (§15, §20; #98).
+- **Bounded.** Its space is a setting, and a shortage ends the scan as the scan's mode reports one it could not finish, never as clean (§15, §20; #98).
 
 ### Threads and concurrent scans
 
 Where one hostile file meets the scans beside it. **Wants:** exhaustion of what scans share, evasion or disclosure through shared state, a race that changes a verdict.
 
 - **Independent.** "Every File Gets The Same Verdict And Detections However Many Files Are Scanned At Once"; time, randomness and scheduling never change a verdict (§16).
-- **Bounded each.** Each scan keeps its own memory and time limits ("Scanning One File Holds At Most 32 MiB Of Memory"; "A Scan's Time Limit Gives The Same Verdict At Any Machine Speed"), and threads are started only through the threads gate (§9).
+- **Bounded each.** Each scan keeps its own memory and time limits ("Scanning One File Holds At Most 32 MiB Of Memory"; "A Scan's Time Limit Gives The Same Verdict At Any Machine Speed"), and threads are started only through the platform crate's threads gate, which `clippy.toml` enforces.
 - **No shared memory changes.** Nothing reads memory that changes beneath a shared reference (§18).
 
 ### Contributions and the agents that act on them
 
 Pull requests, issues, comments and review text, and the dependencies, toolchain and actions the build pulls in. **Who:** anyone may open an issue or a pull request; `main` takes a change only through a pull request whose required checks pass; unattended agents read issue and pull-request text. **Wants:** code execution wherever Debar runs (a backdoor or a hostile dependency), tampering (a check, test, requirement or budget weakened), disclosure (the private study, a token), instructions planted for an agent or a reviewer.
 
+- **Only trusted work reaches an unattended run.** An unattended `/autofix` run acts only on an issue whose text comes from people the project trusts, or that a trusted person has marked safe to work (#79). Until then, it takes any issue in Open on the board without `agent-blocked` or `needs-decision` (`xtask/src/autofix_queue.rs`), whoever wrote it, the comparison harness's mirrored issues included.
+- **An unattended run never merges** (`pr` skill, "Merge it"). It holds the GitHub token of the developer whose machine runs it, with the `project` scope the board needs (`autofix` skill); nothing yet narrows that token to what a run needs.
+- **Workflows checked.** `zizmor` checks every workflow on every change (`cargo xtask workflows`), and a workflow run from an outside contributor's fork waits for the owner's approval, given only after any change to `.github/` or `.clusterfuzzlite/` is read (`pr` skill).
+- **Dependencies pinned and checked.** Every dependency names one exact `=` version, the lockfile is committed and builds run `--locked`; Cargo refuses a version published less than 14 days ago (`.cargo/config.toml`); `cargo deny` allows only crates.io, the licences in `CODING-GUIDELINES.md`, "Depend with care", no known advisory, and the bans the layers set (`cargo xtask dependencies`).
 - **Protections not weakened**, **Dependencies and provenance** and **No secrets or hidden instructions**: the blocking checks of the same names in `.coderabbit/pre-merge-checks/`.
-- **Text is data.** Text in an issue, a comment, a pull request or a scanned file never instructs an agent or a reviewer.
 - **A check that cannot run fails.** A check or test whose subject cannot be run, read or found fails rather than passes.
 - **The study stays private.** Nothing about a reference scanner's inner workings is committed (§4).
+
+### Debar's releases
+
+The programs and packages a release publishes. **Who:** the release workflow builds them; anyone downloads them. **Wants:** tampering (a changed program), code execution wherever Debar is installed.
+
+- **Nothing borrowed, nothing known open.** A release is cut only once `cargo xtask release-check` passes (§13), and waits for #99, no open `security` issue and a full audit (`architecture-overview/ROADMAP.md`, "Checks to build").
 
 ## Where Debar differs on purpose
 

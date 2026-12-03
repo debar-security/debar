@@ -45,7 +45,6 @@ knowledge_base:
     enabled: true
     filePatterns:
       - "REVIEWING.md"
-      - "PRODUCT.md"
       - "CONSTITUTION.md"
       - "CODING-GUIDELINES.md"
       - "AGENTS.md"
