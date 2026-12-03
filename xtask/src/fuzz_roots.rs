@@ -249,6 +249,14 @@ fn refusal_of_a_dependency(
     match (dependency.get("version"), dependency.get("path")) {
         (Some(Value::String(requirement)), None) if is_an_exact_version(requirement) => None,
         (None, Some(Value::String(path))) => {
+            if let Some(key) = ["features", "default-features"]
+                .into_iter()
+                .find(|key| dependency.contains_key(*key))
+            {
+                return Some(format!(
+                    "a path dependency with `{key}`, which changes what the member compiles"
+                ));
+            }
             let is_a_member = resolved(MANIFEST, path).is_some_and(|directory| {
                 members
                     .iter()

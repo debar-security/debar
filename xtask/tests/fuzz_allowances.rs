@@ -48,6 +48,7 @@ fn reasons_of(files: &[(&str, &str)], root: &str, symlinks: &[&str]) -> Vec<Stri
         &FuzzTree {
             read: &read,
             is_symlinked: &is_symlinked,
+            list: &|_| Vec::new(),
         },
     )
     .iter()
@@ -985,6 +986,8 @@ fn a_dependency_stands_only_as_an_exact_crates_io_version_or_a_workspace_member_
         "debar-scan = { path = \"/work/crates/scan\" }",
         "debar-scan = { path = \"../crates/scan\", version = \"=1.0.0\" }",
         "evil = { version = \"=1.0.0\", artifact = \"bin\" }",
+        "debar-scan = { path = \"../crates/scan\", features = [\"x\"] }",
+        "debar-scan = { path = \"../crates/scan\", default-features = false }",
         "evil = { workspace = true }",
         "evil = 1",
     ] {
@@ -1135,25 +1138,54 @@ fn an_attribute_accepted_inside_one_macro_is_not_a_cover_for_a_refused_one_in_th
 fn reading_the_fuzz_tree(
     symlinks: &[&str],
     files: &[(&str, &str)],
+    on_disk_only: &[&str],
+    flip: bool,
 ) -> (FuzzTreeReading, Vec<String>) {
     let texts: BTreeMap<String, String> = files
         .iter()
         .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
         .collect();
     let tracked: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+    let on_disk: Vec<String> = tracked
+        .iter()
+        .cloned()
+        .chain(on_disk_only.iter().map(|path| (*path).to_owned()))
+        .collect();
     let members = [WorkspaceMember {
         name: "debar-image".to_owned(),
         directory: "crates/image".to_owned(),
     }];
     let read_paths = std::cell::RefCell::new(Vec::new());
+    let reads_of_the_manifest = std::cell::Cell::new(0_u32);
     let read = |path: &str| {
         read_paths.borrow_mut().push(path.to_owned());
-        texts.get(path).cloned()
+        let text = texts.get(path).cloned()?;
+        if flip && path == "fuzz/src/lib.rs" {
+            reads_of_the_manifest.set(reads_of_the_manifest.get().saturating_add(1));
+            if reads_of_the_manifest.get().is_multiple_of(2) {
+                return Some(format!("{text}\n// changed"));
+            }
+        }
+        Some(text)
     };
     let is_symlinked = |path: &str| {
         symlinks
             .iter()
             .any(|link| path == *link || path.starts_with(&format!("{link}/")))
+    };
+    let list = |directory: &str| {
+        let prefix = format!("{directory}/");
+        let mut names: Vec<String> = on_disk
+            .iter()
+            .filter_map(|path| path.strip_prefix(&prefix))
+            .map(|rest| match rest.split_once('/') {
+                Some((first, _)) => format!("{first}/"),
+                None => rest.to_owned(),
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     };
     let reading = read_the_fuzz_tree(
         &tracked,
@@ -1161,42 +1193,108 @@ fn reading_the_fuzz_tree(
         &FuzzTree {
             read: &read,
             is_symlinked: &is_symlinked,
+            list: &list,
         },
     );
     (reading, read_paths.into_inner())
 }
 
-#[test]
-fn a_symlink_in_the_fuzz_tree_is_refused_before_any_file_is_read() {
-    let files = [
+fn the_fuzz_files() -> Vec<(&'static str, &'static str)> {
+    vec![
         ("fuzz/Cargo.toml", A_MANIFEST),
         ("fuzz/src/lib.rs", A_TARGET),
         ("fuzz/fuzz_targets/image_open.rs", A_TARGET),
         ("crates/scan/fuzz_targets/scan_core.rs", A_TARGET),
-    ];
+    ]
+}
 
+fn texts_of(reading: &FuzzTreeReading) -> Vec<String> {
+    reading.findings.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn a_symlink_in_the_fuzz_tree_is_refused_before_any_file_is_read() {
     for link in [
         "fuzz/src/lib.rs",
         "fuzz/fuzz_targets",
         "fuzz/Cargo.toml",
         "crates/scan/fuzz_targets",
     ] {
-        let (reading, reads) = reading_the_fuzz_tree(&[link], &files);
+        let (reading, reads) = reading_the_fuzz_tree(&[link], &the_fuzz_files(), &[], false);
 
         assert!(reading.manifest.is_none(), "{link}");
         assert_refused_only_for(
-            &reading
-                .findings
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>(),
+            &texts_of(&reading),
             "is, or lies under, a symlink in the fuzz tree",
         );
         assert_eq!(reads, Vec::<String>::new(), "{link}");
     }
-    let (reading, reads) = reading_the_fuzz_tree(&[], &files);
+    let (reading, reads) = reading_the_fuzz_tree(&[], &the_fuzz_files(), &[], false);
+    assert_accepted(&texts_of(&reading));
     assert!(reading.manifest.is_some());
     assert!(reads.contains(&"fuzz/Cargo.toml".to_owned()));
-    let tracked: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+    let tracked: Vec<String> = the_fuzz_files()
+        .iter()
+        .map(|(path, _)| (*path).to_owned())
+        .collect();
     assert_eq!(fuzz_tree_symlinks(&tracked, &|_| false).len(), 0);
+}
+
+#[test]
+fn a_root_the_manifest_names_that_lies_under_a_symlink_is_refused_before_any_root_is_read() {
+    let files = [
+        ("fuzz/Cargo.toml", A_MANIFEST),
+        ("fuzz/src/lib.rs", A_TARGET),
+        ("fuzz/fuzz_targets/image_open.rs", A_TARGET),
+    ];
+
+    let (reading, reads) = reading_the_fuzz_tree(&["crates/scan"], &files, &[], false);
+
+    assert!(reading.manifest.is_none());
+    assert_refused_only_for(
+        &texts_of(&reading),
+        "crates/scan/fuzz_targets/scan_core.rs is, or lies under, a symlink in the fuzz tree",
+    );
+    assert!(
+        reads.iter().all(|path| path == "fuzz/Cargo.toml"),
+        "{reads:#?}"
+    );
+}
+
+#[test]
+fn a_file_cargo_would_pick_up_that_is_on_disk_but_not_tracked_is_refused() {
+    for on_disk in [
+        "fuzz/src/bin/x.rs",
+        "fuzz/examples/x.rs",
+        "fuzz/tests/x.rs",
+        "fuzz/benches/x.rs",
+        "fuzz/src/main.rs",
+        "fuzz/build.rs",
+        "fuzz/fuzz_targets/extra.rs",
+        "crates/scan/fuzz_targets/extra.rs",
+        "fuzz/.cargo/config.toml",
+        "fuzz/rust-toolchain.toml",
+    ] {
+        let (reading, _) = reading_the_fuzz_tree(&[], &the_fuzz_files(), &[on_disk], false);
+
+        assert!(!texts_of(&reading).is_empty(), "{on_disk}");
+        assert_refused_for(&texts_of(&reading), on_disk);
+    }
+    let (reading, _) = reading_the_fuzz_tree(
+        &[],
+        &the_fuzz_files(),
+        &["fuzz/target/debug/build.rs", "fuzz/target/x/y.rs"],
+        false,
+    );
+    assert_accepted(&texts_of(&reading));
+}
+
+#[test]
+fn a_file_that_changes_while_the_check_runs_is_refused_by_name() {
+    let (reading, _) = reading_the_fuzz_tree(&[], &the_fuzz_files(), &[], true);
+
+    assert_refused_for(
+        &texts_of(&reading),
+        "fuzz/src/lib.rs changed while the check ran",
+    );
 }

@@ -18,7 +18,7 @@ pub struct ToolBesideTheLayers {
     pub may_use: &'static [&'static str],
 }
 
-pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 2] = [
+pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 3] = [
     ToolBesideTheLayers {
         name: "debar-updater",
         may_use: &["debar-compiler", "debar-image", "debar-platform"],
@@ -27,7 +27,20 @@ pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 2] = [
         name: "debar-compiler",
         may_use: &["debar-image", "debar-platform", "debar-clamav-signatures"],
     },
+    ToolBesideTheLayers {
+        name: "debar-fuzz",
+        may_use: &[
+            "debar-clamav-signatures",
+            "debar-formats",
+            "debar-image",
+            "debar-matching",
+            "debar-platform",
+            "debar-scan",
+        ],
+    },
 ];
+
+pub const FUZZ_MAY_ALSO_USE_FROM_CRATES_IO: [&str; 4] = ["cap", "flate2", "libfuzzer-sys", "md-5"];
 
 pub struct SignatureFormatPart {
     pub name: &'static str,
@@ -50,6 +63,9 @@ pub enum LayerFinding {
         user: String,
         used: String,
     },
+    FuzzDependencyNotAllowed {
+        used: String,
+    },
     DenyWrappersDisagree {
         crate_name: String,
         expected: Vec<String>,
@@ -68,6 +84,10 @@ impl fmt::Display for LayerFinding {
                 formatter,
                 "{user} depends on {used}; a layer uses only the layers below it (Constitution §10, architecture-overview/ARCHITECTURE.md)"
             ),
+            Self::FuzzDependencyNotAllowed { used } => write!(
+                formatter,
+                "fuzz/Cargo.toml depends on {used}, which the entry for debar-fuzz in xtask/src/layers.rs does not allow; fuzz code reaches the gated calls only through the crates listed there (Constitution §9, §10)"
+            ),
             Self::DenyWrappersDisagree {
                 crate_name,
                 expected,
@@ -80,6 +100,15 @@ impl fmt::Display for LayerFinding {
                     .map_or_else(|| "no ban".to_owned(), |wrappers| format!("{wrappers:?}"))
             ),
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FuzzManifestNotToml(pub String);
+
+impl fmt::Display for FuzzManifestNotToml {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "fuzz/Cargo.toml is not TOML: {}", self.0)
     }
 }
 
@@ -113,6 +142,25 @@ pub fn layer_findings(workspace: &Workspace) -> Vec<LayerFinding> {
         .iter()
         .flat_map(|user| forbidden_dependencies(user, workspace));
     unplaced.chain(forbidden).collect()
+}
+
+pub fn fuzz_dependency_findings(
+    fuzz_manifest: &str,
+) -> Result<Vec<LayerFinding>, FuzzManifestNotToml> {
+    let manifest: Table = fuzz_manifest
+        .parse()
+        .map_err(|error: toml::de::Error| FuzzManifestNotToml(error.to_string()))?;
+    Ok(manifest
+        .get("dependencies")
+        .and_then(Value::as_table)
+        .into_iter()
+        .flat_map(Table::keys)
+        .filter(|name| {
+            !(may_use("debar-fuzz", name)
+                || FUZZ_MAY_ALSO_USE_FROM_CRATES_IO.contains(&name.as_str()))
+        })
+        .map(|name| LayerFinding::FuzzDependencyNotAllowed { used: name.clone() })
+        .collect())
 }
 
 pub fn deny_wrapper_findings(

@@ -9,7 +9,7 @@ use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_roots::{WorkspaceMember, pinned_channel};
 use xtask::fuzz_tree::{fuzz_tree_symlinks, read_the_fuzz_tree};
-use xtask::layers::{deny_wrapper_findings, layer_findings};
+use xtask::layers::{deny_wrapper_findings, fuzz_dependency_findings, layer_findings};
 use xtask::lint_tables::{
     MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
 };
@@ -35,6 +35,7 @@ const WORKFLOWS: &str = ".github/workflows";
 const MIRI_CRATES: [&str; 1] = ["debar-platform"];
 const MIRI_FLAGS_FOR_THE_FILESYSTEM_GATE: &str = "-Zmiri-disable-isolation";
 const FUZZ_DIRECTORY: &str = "fuzz";
+const FUZZ_MANIFEST: &str = "fuzz/Cargo.toml";
 const FUZZ_PACKAGE: &str = "debar-fuzz";
 const FUZZ_SECONDS_PER_TARGET: u32 = 60;
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
@@ -318,9 +319,24 @@ fn check_dependencies(root: &Path) -> Result<(), Failure> {
         "cargo",
         &["deny", "--locked", "check", "--allow", "unused-wrapper"],
     );
+    let denied_in_the_fuzz_workspace = run_command(
+        root,
+        "cargo",
+        &[
+            "deny",
+            "--manifest-path",
+            FUZZ_MANIFEST,
+            "--locked",
+            "--config",
+            DENY_CONFIGURATION,
+            "check",
+            "--allow",
+            "unused-wrapper",
+        ],
+    );
     let exact = report_findings(&loose_requirements(&workspace(root)?));
     let reviewed = check_unsafe_reviews(root);
-    every_failure([denied, exact, reviewed])
+    every_failure([denied, denied_in_the_fuzz_workspace, exact, reviewed])
 }
 
 fn check_unsafe_reviews(root: &Path) -> Result<(), Failure> {
@@ -412,6 +428,7 @@ fn check_layers(root: &Path) -> Result<(), Failure> {
         root,
         DENY_CONFIGURATION,
     )?)?);
+    findings.extend(fuzz_dependency_findings(&read_text(root, FUZZ_MANIFEST)?)?);
     report_findings(&findings)
 }
 
@@ -440,12 +457,14 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
         })
         .collect();
     let read = |path: &str| read_text(root, path).ok();
+    let list = |directory: &str| names_in(root, directory);
     let reading = read_the_fuzz_tree(
         &tracked,
         &workspace_members,
         &FuzzTree {
             read: &read,
             is_symlinked: &is_symlinked,
+            list: &list,
         },
     );
     let Some(fuzz_manifest) = reading.manifest else {
@@ -479,6 +498,25 @@ fn pinned_stable_channel(root: &Path) -> Result<String, Failure> {
             "{STABLE_TOOLCHAIN_FILE} names no `channel` that is a plain version"
         ))
     })
+}
+
+fn names_in(root: &Path, directory: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(root.join(directory)) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_a_directory = std::fs::symlink_metadata(entry.path())
+                .is_ok_and(|metadata| metadata.file_type().is_dir());
+            if is_a_directory {
+                format!("{name}/")
+            } else {
+                name
+            }
+        })
+        .collect()
 }
 
 fn lies_under_a_symlink(root: &Path, path: &str) -> bool {

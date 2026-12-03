@@ -64,6 +64,7 @@ pub struct FuzzSource {
 pub struct FuzzTree<'a> {
     pub read: &'a dyn Fn(&str) -> Option<String>,
     pub is_symlinked: &'a dyn Fn(&str) -> bool,
+    pub list: &'a dyn Fn(&str) -> Vec<String>,
 }
 
 #[must_use]

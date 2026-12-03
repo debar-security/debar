@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use xtask::layers::{LayerFinding, deny_wrapper_findings, layer_findings};
+use xtask::layers::{
+    LayerFinding, deny_wrapper_findings, fuzz_dependency_findings, layer_findings,
+};
 use xtask::workspace::{Dependency, DependencyKind, DependencySource, Member, Workspace};
 
 fn member(name: &str, uses: &[(&str, DependencyKind)]) -> Member {
@@ -172,6 +174,7 @@ deny = [
             "debar-clamav-signatures".to_owned(),
             "debar-compiler".to_owned(),
             "debar-formats".to_owned(),
+            "debar-fuzz".to_owned(),
             "debar-interfaces".to_owned(),
             "debar-matching".to_owned(),
             "debar-scan".to_owned(),
@@ -187,7 +190,7 @@ fn a_layer_crate_missing_from_the_cargo_deny_bans_is_reported() {
 
     assert!(findings.contains(&LayerFinding::DenyWrappersDisagree {
         crate_name: "debar-scan".to_owned(),
-        expected: vec!["debar-interfaces".to_owned()],
+        expected: vec!["debar-fuzz".to_owned(), "debar-interfaces".to_owned()],
         found: None,
     }));
 }
@@ -249,4 +252,53 @@ fn a_layer_using_a_signature_format_part_is_reported() {
     ]);
 
     assert_eq!(layer_findings(&workspace).len(), 1);
+}
+
+const FUZZ_MANIFEST_WITH: &str = r#"
+[package]
+name = "debar-fuzz"
+
+[dependencies]
+cap = { version = "=0.1.2", default-features = false }
+debar-formats = { path = "../crates/formats" }
+libfuzzer-sys = "=0.4.13"
+"#;
+
+#[test]
+fn the_fuzz_crate_may_depend_only_on_the_crates_its_entry_lists() {
+    assert_eq!(
+        fuzz_dependency_findings(FUZZ_MANIFEST_WITH).unwrap(),
+        vec![]
+    );
+    assert_eq!(
+        fuzz_dependency_findings(include_str!("../../fuzz/Cargo.toml")).unwrap(),
+        vec![]
+    );
+}
+
+#[test]
+fn a_crate_the_fuzz_entry_does_not_list_is_refused_wherever_it_comes_from() {
+    for used in [
+        "acceptance",
+        "xtask",
+        "debar-updater",
+        "debar-compiler",
+        "debar-interfaces",
+        "evil",
+    ] {
+        let manifest = format!("{FUZZ_MANIFEST_WITH}{used} = {{ path = \"../{used}\" }}\n");
+
+        assert_eq!(
+            fuzz_dependency_findings(&manifest).unwrap(),
+            vec![LayerFinding::FuzzDependencyNotAllowed {
+                used: used.to_owned()
+            }],
+            "{used}"
+        );
+    }
+}
+
+#[test]
+fn a_fuzz_manifest_that_is_not_toml_is_an_error() {
+    assert!(fuzz_dependency_findings("[dependencies").is_err());
 }
