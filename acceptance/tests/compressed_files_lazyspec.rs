@@ -8,6 +8,10 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use acceptance::xz_files::{
+    Check, stored_block, stored_block_with_dictionary, stored_block_with_filters, xz_file,
+    xz_stream,
+};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
@@ -20,6 +24,7 @@ use sha2::{Digest as _, Sha256};
 const FILE_TYPES: &str = "\
 0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
 0:0:425a68:BZip:CL_TYPE_ANY:CL_TYPE_BZ
+0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ
 ";
 const BODIES: &str = "\
 Test.Member:0:*:4d454d424552424f4459
@@ -31,6 +36,53 @@ const SECOND_BZIP2_STREAM: &str = "425a68393141592653595be223a2000012d7804010400
 const TWO_BLOCK_STREAM: &str = "425a683131415926535928e7cfbc0061a30400300020003080291942505aa1282e6282b24ca6b3ff35926800272dbf008020800220006c052040664b88a04000a8a69a0006834d0455340d0c8d34342f2e9710a711b7711d4b4d05015094c050150a5615176a2c6687a01631224c794e0a209a7c5dc914e14242b9555930";
 const FIRST_BLOCK_CHECK_AT: usize = 10;
 const PIECE: usize = 8192;
+const XZ_LZMA2_CRC64: &str = "fd377a585a000004e6d6b44604c08901990c21011c00000000000000b037d92be0061800815d00361a4a1f08a026034d069df003dcda668c2e6d39bd165bd53d7c0126139518a1deeb275c81d3956472c3033b82d4cbe478f75189a4626ef1274856e35362e50529232d47e0ac14c14bef4a48e428660cee68d55fb439e079c55919ae0642b56624a052301677a22a63366871ab1ed1291049185f7d763930321b1c8b6eba9fa000000000001670c88902e306d40001a501990c00007a2ab67eb1c467fb020000000004595a";
+const XZ_FILTERED_BRANCHES: [(&str, &str); 8] = [
+    (
+        "x86",
+        "fd377a585a000004e6d6b44604c15880080400210116000000000000b69dce5ae003ff00505d0074053c198dffc261c1f4db07f81ff5041a6351724054f592600cbda429a7f753d9b3d2708f26a01377887a8270b1ed950167ad28eb85f0997de96edd061ca275db10ad8f1b9fd3b8cba19fdc411fbd5c00ec995f1f0e90306b00017480080000007703b427b1c467fb020000000004595a",
+    ),
+    (
+        "powerpc",
+        "fd377a585a000004e6d6b44604c1578008050021011600000000000080f6d4cde003ff004f5d007403fc199d06216d779d4e11a30d5649a40fa670937d601e28102509ea15c43db3c5f276ca3d56f93002e1246565e509e3cadfa07e1606edbec4a380044939640b0f628251af122c6e0e80cc41ed000000ec995f1f0e90306b0001738008000000cf33b13ab1c467fb020000000004595a",
+    ),
+    (
+        "ia64",
+        "fd377a585a000004e6d6b44604c1358008060021011600000000000005db8539e003ff002d5d007403fc199d06216d779bac5b37372e3d854e6342ef314b9e03d5c1b9108cd9fd1e29ce4b30dd615c7a75b32d0000000000ec995f1f0e90306b0001518008000000f297d570b1c467fb020000000004595a",
+    ),
+    (
+        "arm",
+        "fd377a585a000004e6d6b44604c1568008070021011600000000000037aeb708e003ff004e5d007403fc198e3dc261c1f4db07f81ff5041a6351724054f592600cbda429a7f753d9b3d58f0b7e866ff8e7df1fe44f23120a13036f4984d7779727a28c079f50cb09d372a93bc03dfecea7ce4f6a00000000ec995f1f0e90306b00017280080000006ae0edf1b1c467fb020000000004595a",
+    ),
+    (
+        "armthumb",
+        "fd377a585a000004e6d6b44604c15680080800210116000000000000f15a4f9be003ff004e5d007403fc199d06216d779bac5b37372df08f705966bd453dab24d504f56f113cbfe10f69679ea93fd73aea094df501b2c7097df8fe0e6b2ca757dcb8ee816ae58a56d29cb97ab48ae4258360d64440000000ec995f1f0e90306b00017280080000006ae0edf1b1c467fb020000000004595a",
+    ),
+    (
+        "sparc",
+        "fd377a585a000004e6d6b44604c156800809002101160000000000003185c15ae003ff004e5d007403fc199d06216d779bac5aecbe46c0a56ff8fe768f15fa56d49d1d0ad473a5d5d6d86b7aa45f503cec71526ee1c4ce64bb2c22fa2341cc39ca6ffb2fceaf0958bc48b9c7d57b12ef094fda0b00000000ec995f1f0e90306b00017280080000006ae0edf1b1c467fb020000000004595a",
+    ),
+    (
+        "delta",
+        "fd377a585a000004e6d6b44604c14080080301032101160000000000e44a5bebe003ff00385d007403fc1757b445e90e9703c750c374d6c5a50970e2480a030870193b3c29bf267e731d745fec1e79505cc015d07a2c63d3e3bace2b71920000ec995f1f0e90306b00015c80080000002c844bccb1c467fb020000000004595a",
+    ),
+    (
+        "delta then x86",
+        "fd377a585a000004e6d6b44605c240800803010304002101160000000000000063c56ecbe003ff00385d007403fc1757b445e90e9703c750c374d6c5a50970e2480a030870193b3c29bf267e731d745fec1e79505cc015d07a2c63d3e3bace2b71920000ec995f1f0e90306b0001608008000000fa43f3bfb1c467fb020000000004595a",
+    ),
+];
+const XZ_STREAM_PADDING: [u8; 4] = [0; 4];
+const XZ_INPUT_PIECE: usize = 262_144;
+const XZ_FOOTER_BYTES: usize = 12;
+const XZ_INDEX_OF_ONE_BLOCK_BYTES: usize = 12;
+const XZ_STREAM_AND_BLOCK_HEADER_BYTES: usize = 24;
+const XZ_STORED_CHUNK: usize = 65_536;
+const XZ_TWO_GIB_DICTIONARY: u8 = 38;
+const XZ_ARM64_FILTER: u8 = 0x0a;
+const XZ_BRANCH_MOTIF: &str =
+    "e810000000000000100000eb480000014000000100f000f800000000000000004d454d424552424f44590a0a";
+const XZ_MOTIF_LENGTH: usize = 64;
+const XZ_MOTIF_REPEATS: usize = 16;
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 
 fn databases(test: &str) -> (PathBuf, CompiledImage) {
@@ -86,6 +138,16 @@ fn the_child(found: &[Value]) -> &Value {
         .collect();
     assert_eq!(children.len(), 1, "one child in {found:?}");
     children[0]
+}
+
+fn branches() -> Vec<u8> {
+    let mut motif = hex(XZ_BRANCH_MOTIF);
+    motif.resize(XZ_MOTIF_LENGTH, 0);
+    motif.repeat(XZ_MOTIF_REPEATS)
+}
+
+fn xz_text() -> Vec<u8> {
+    text_holding(b"MEMBERBODY", "an xz file", 40)
 }
 
 fn two_blocks() -> Vec<u8> {
@@ -237,5 +299,181 @@ fn a_compressed_file_whose_content_is_over_a_size_limit_has_its_content_skipped(
         ["Test.Member.UNOFFICIAL"],
         "{REQUIREMENT}"
     );
+    let xz_over = objects(
+        &directory,
+        &compiled.image,
+        &xz_file(
+            &text_holding(b"MEMBERBODY", "a large xz", 2_000),
+            Check::Crc32,
+        ),
+        &limited,
+    );
     assert_eq!(bzip2_over.len(), 1, "{REQUIREMENT}: {bzip2_over:?}");
+    assert_eq!(xz_over.len(), 1, "{REQUIREMENT}: {xz_over:?}");
+    assert_eq!(detections(&xz_over[0]), [MAX_FILE_SIZE], "{REQUIREMENT}");
+}
+
+#[test]
+fn an_xz_files_content_is_scanned_as_one_object() {
+    const REQUIREMENT: &str = "An Xz File's Content Is Scanned As One Object";
+    let (directory, compiled) = databases("xz-content");
+    let second = text_holding(b"nothing", "the second stream", 30);
+    let third = text_holding(b"nothing", "the third stream", 30);
+    let file = [
+        hex(XZ_LZMA2_CRC64),
+        XZ_STREAM_PADDING.to_vec(),
+        xz_file(&second, Check::Sha256),
+        xz_stream(
+            &[
+                stored_block(&third, Check::Crc32),
+                stored_block(&second, Check::Crc32),
+            ],
+            Check::Crc32,
+        ),
+    ]
+    .concat();
+    let mut at_a_piece = xz_file(&second, Check::Crc32);
+    at_a_piece.resize(XZ_INPUT_PIECE, 0);
+    at_a_piece.extend_from_slice(&hex(XZ_LZMA2_CRC64));
+
+    let found = objects(&directory, &compiled.image, &file, &[]);
+    let not_reached = objects(&directory, &compiled.image, &at_a_piece, &[]);
+
+    assert_eq!(found[0]["type"], "CL_TYPE_XZ", "{REQUIREMENT}");
+    let content = the_child(&found);
+    assert_eq!(
+        content["sha256"],
+        sha256(&[xz_text(), second.clone(), third, second.clone()].concat()),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(content["depth"], 1, "{REQUIREMENT}");
+    assert_eq!(content["type"], "CL_TYPE_TEXT_ASCII", "{REQUIREMENT}");
+    assert_eq!(
+        detections(content),
+        ["Test.Member.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    for (filters, file) in XZ_FILTERED_BRANCHES {
+        let filtered = objects(&directory, &compiled.image, &hex(file), &[]);
+        let content = the_child(&filtered);
+        assert_eq!(
+            content["sha256"],
+            sha256(&branches()),
+            "{REQUIREMENT}: {filters}"
+        );
+        let mut found_names = detections(content);
+        found_names.dedup();
+        assert_eq!(
+            found_names,
+            ["Test.Member.UNOFFICIAL"],
+            "{REQUIREMENT}: {filters}"
+        );
+    }
+    let first_only = the_child(&not_reached);
+    assert_eq!(
+        first_only["sha256"],
+        sha256(&second),
+        "{REQUIREMENT}: the first stream, at offset 0, is decoded; a later one at a piece boundary is not"
+    );
+    assert!(detections(first_only).is_empty(), "{REQUIREMENT}");
+}
+
+#[test]
+fn a_damaged_xz_file_is_scanned_only_when_the_damage_follows_a_blocks_end_in_the_same_262144_bytes()
+{
+    const REQUIREMENT: &str = "A Damaged Xz File Is Scanned Only When The Damage Follows A Block's End In The Same 262,144 Bytes";
+    let (directory, compiled) = databases("xz-damaged");
+    let whole = hex(XZ_LZMA2_CRC64);
+    let text = xz_text();
+    let check_at = |file: &[u8]| file.len() - XZ_FOOTER_BYTES - XZ_INDEX_OF_ONE_BLOCK_BYTES - 4;
+    let mut wrong_check = xz_file(&text, Check::Crc32);
+    let at = check_at(&wrong_check);
+    wrong_check[at] ^= 0xff;
+    let mut wrong_index = xz_file(&text, Check::Crc32);
+    let at = wrong_index.len() - XZ_FOOTER_BYTES - 1;
+    wrong_index[at] ^= 0xff;
+    let mut wrong_footer = xz_file(&text, Check::Crc32);
+    let at = wrong_footer.len() - 1;
+    wrong_footer[at] = b'Q';
+    let garbage_after = [whole.clone(), b"not another stream".to_vec()].concat();
+    let second_block =
+        stored_block_with_dictionary(b"MEMBERBODY", Check::Crc32, XZ_TWO_GIB_DICTIONARY);
+    let unsupported_second_block = xz_stream(
+        &[stored_block(&text, Check::Crc32), second_block],
+        Check::Crc32,
+    );
+    let unpadded = text_holding(b"MEMBERBODY", "a block that needs padding", 40);
+    let mut nonzero_padding = xz_file(&unpadded, Check::Crc32);
+    let padding = stored_block(&unpadded, Check::Crc32).padding.len();
+    assert!(padding > 0);
+    let at = check_at(&nonzero_padding) - 1;
+    nonzero_padding[at] = 0x01;
+    let undecoded_filter = xz_stream(
+        &[
+            stored_block(&text, Check::Crc32),
+            stored_block_with_filters(b"MEMBERBODY", Check::Crc32, 0, &[XZ_ARM64_FILTER]),
+        ],
+        Check::Crc32,
+    );
+    let cut_short = whole[..whole.len() / 2].to_vec();
+    let mut corrupt_data = whole.clone();
+    corrupt_data[60] ^= 0xff;
+    let mut bad_stream_header = whole.clone();
+    bad_stream_header[7] ^= 0xff;
+    let ending_at_a_piece = XZ_INPUT_PIECE - XZ_STREAM_AND_BLOCK_HEADER_BYTES - 4 * 3 - 1;
+    let long = text_holding(b"MEMBERBODY", "a long block", 7_000)[..ending_at_a_piece].to_vec();
+    assert_eq!(long.len().div_ceil(XZ_STORED_CHUNK), 4);
+    let mut check_past_the_piece = xz_file(&long, Check::Crc32);
+    let at = check_at(&check_past_the_piece);
+    assert_eq!(at, XZ_INPUT_PIECE);
+    check_past_the_piece[at] ^= 0xff;
+
+    for (case, file) in [
+        ("a wrong check value", wrong_check),
+        ("a wrong index", wrong_index),
+        ("a wrong footer", wrong_footer),
+        ("garbage after the stream", garbage_after),
+    ] {
+        let found = objects(&directory, &compiled.image, &file, &[]);
+        let content = the_child(&found);
+        assert_eq!(content["sha256"], sha256(&text), "{REQUIREMENT}: {case}");
+        assert_eq!(
+            detections(content),
+            ["Test.Member.UNOFFICIAL"],
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    for (case, file) in [
+        (
+            "a dictionary over 1 GiB in the second block",
+            unsupported_second_block,
+        ),
+        ("a filter not decoded in the second block", undecoded_filter),
+    ] {
+        let first_block = objects(&directory, &compiled.image, &file, &[]);
+        assert_eq!(
+            the_child(&first_block)["sha256"],
+            sha256(&text),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    let padded = objects(&directory, &compiled.image, &nonzero_padding, &[]);
+    assert_eq!(
+        the_child(&padded)["sha256"],
+        sha256(&unpadded),
+        "{REQUIREMENT}: nonzero block padding"
+    );
+    for (case, file) in [
+        ("cut short", cut_short),
+        ("corrupt data", corrupt_data),
+        ("a damaged stream header", bad_stream_header),
+        (
+            "a wrong check past the piece the block ends in",
+            check_past_the_piece,
+        ),
+    ] {
+        let found = objects(&directory, &compiled.image, &file, &[]);
+        assert_eq!(found.len(), 1, "{REQUIREMENT}: {case}: {found:?}");
+        assert_eq!(found[0]["type"], "CL_TYPE_XZ", "{REQUIREMENT}: {case}");
+    }
 }

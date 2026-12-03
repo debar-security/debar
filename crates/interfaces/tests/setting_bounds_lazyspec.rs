@@ -28,6 +28,7 @@ use debar_scan::{
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
+use lzma_rust2::{Lzma2Options, Lzma2Writer};
 
 const RAW: SignatureGroup = SignatureGroup(0);
 const NORMALISED: SignatureGroup = SignatureGroup(1);
@@ -1419,5 +1420,224 @@ fn a_pdf_in_a_member_produced_again_sees_alike_or_stops_on_the_read_allowance_na
         stops > 0 && alike > 0,
         "{requirement}: {test} stopped {stops} times and saw alike {alike} times, reading {} bytes at the default and {read_holding_nothing:?} at 0B",
         held.bytes_read
+    );
+}
+
+const XZ_MAGIC: &[u8] = b"\xfd7zXZ\x00";
+const XZ_NO_CHECK_FLAGS: [u8; 2] = [0, 0];
+const XZ_LZMA2_FILTER: u8 = 0x21;
+const XZ_X86_FILTER: u8 = 0x04;
+const XZ_THIRTY_TWO_MIB_DICTIONARY: u8 = 26;
+const ENCODED_WITH_DICTIONARY: u32 = 4 << 20;
+const FAR_APART: usize = 1_536 * 1024;
+const NEAR_TOGETHER: usize = 64 * 1024;
+const WITHIN_ONE_MEBIBYTE: usize = 768 * 1024;
+
+fn crc32(bytes: &[u8]) -> [u8; 4] {
+    let mut crc = Crc::new();
+    crc.update(bytes);
+    crc.sum().to_le_bytes()
+}
+
+fn variable_length(into: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        into.push(u8::try_from(value & 0x7f).unwrap() | 0x80);
+        value >>= 7;
+    }
+    into.push(u8::try_from(value).unwrap());
+}
+
+fn xz_declaring_a_large_dictionary(contents: &[u8]) -> Vec<u8> {
+    xz_with_a_large_dictionary(contents, false)
+}
+
+fn xz_with_a_large_dictionary(contents: &[u8], x86_filtered: bool) -> Vec<u8> {
+    let mut options = Lzma2Options::with_preset(6);
+    options.lzma_options.dict_size = ENCODED_WITH_DICTIONARY;
+    let mut writer = Lzma2Writer::new(Vec::new(), options);
+    writer.write_all(contents).unwrap();
+    let data = writer.finish().unwrap();
+    let mut file = XZ_MAGIC.to_vec();
+    file.extend_from_slice(&XZ_NO_CHECK_FLAGS);
+    file.extend_from_slice(&crc32(&XZ_NO_CHECK_FLAGS));
+    let mut header = if x86_filtered {
+        vec![
+            2u8,
+            0x01,
+            XZ_X86_FILTER,
+            0,
+            XZ_LZMA2_FILTER,
+            1,
+            XZ_THIRTY_TWO_MIB_DICTIONARY,
+            0,
+        ]
+    } else {
+        vec![
+            2u8,
+            0x00,
+            XZ_LZMA2_FILTER,
+            1,
+            XZ_THIRTY_TWO_MIB_DICTIONARY,
+            0,
+            0,
+            0,
+        ]
+    };
+    let header_crc = crc32(&header);
+    header.extend_from_slice(&header_crc);
+    file.extend_from_slice(&header);
+    file.extend_from_slice(&data);
+    file.resize(file.len().next_multiple_of(4), 0);
+    let mut index = vec![0u8];
+    variable_length(&mut index, 1);
+    variable_length(
+        &mut index,
+        u64::try_from(header.len() + data.len()).unwrap(),
+    );
+    variable_length(&mut index, u64::try_from(contents.len()).unwrap());
+    index.resize(index.len().next_multiple_of(4), 0);
+    let index_crc = crc32(&index);
+    index.extend_from_slice(&index_crc);
+    file.extend_from_slice(&index);
+    let mut footer = u32::try_from(index.len() / 4 - 1)
+        .unwrap()
+        .to_le_bytes()
+        .to_vec();
+    footer.extend_from_slice(&XZ_NO_CHECK_FLAGS);
+    file.extend_from_slice(&crc32(&footer));
+    file.extend_from_slice(&footer);
+    file.extend_from_slice(b"YZ");
+    file
+}
+
+fn xz_image() -> Vec<u8> {
+    let mut builder = builder_typing(XZ_MAGIC, ObjectKind::Xz);
+    for kind in [ObjectKind::Xz, ObjectKind::BinaryData, ObjectKind::Text] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: format!("{kind:?}"),
+                groups: vec![RAW],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: false,
+            },
+        );
+    }
+    add_body(&mut builder, RAW, IN_A_MEMBER, b"MEMBER-END-MARK");
+    builder.finish().unwrap()
+}
+
+fn repeated_far_apart(length: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491_u32;
+    let random: Vec<u8> = (0..length)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            b'a' + state.to_be_bytes()[0] % 26
+        })
+        .collect();
+    [random.as_slice(), &random, b"MEMBER-END-MARK"].concat()
+}
+
+fn marked_before_a_far_reference() -> Vec<u8> {
+    let repeated = repeated_far_apart(WITHIN_ONE_MEBIBYTE);
+    let random = &repeated[..WITHIN_ONE_MEBIBYTE];
+    let near: Vec<u8> = (b'a'..=b'w').cycle().take(WITHIN_ONE_MEBIBYTE).collect();
+    [random, &near, b"MEMBER-END-MARK", random].concat()
+}
+
+#[test]
+fn memory_decoder_bounds_the_history_an_xz_block_is_decoded_with() {
+    const REQUIREMENT: &str = "memory.decoder Bounds The History An Xz Block Is Decoded With";
+    let image = xz_image();
+    let image = Image::open(&image).unwrap();
+    let far = xz_declaring_a_large_dictionary(&repeated_far_apart(FAR_APART));
+    let near = xz_declaring_a_large_dictionary(&repeated_far_apart(NEAR_TOGETHER));
+    let scanned = |file: &[u8], given: &[(&str, String)]| {
+        scan(&image, &Held(file), &settings(given), &mut Unobserved)
+    };
+    let one_mebibyte = [("memory.decoder", "1MiB".to_owned())];
+    let two_mebibytes = [("memory.decoder", "2MiB".to_owned())];
+
+    let cut = scanned(&far, &one_mebibyte);
+    let cut_holding_none = scanned(
+        &far,
+        &[
+            ("memory.decoder", "1MiB".to_owned()),
+            ("memory.produced-bytes", "0B".to_owned()),
+        ],
+    );
+
+    assert!(cut.reported.is_empty(), "{REQUIREMENT}: {:?}", cut.reported);
+    assert!(
+        cut.limits
+            .iter()
+            .any(|reached| reached.limit == Limit::LargestDecoderHistory),
+        "{REQUIREMENT}: {:?}",
+        cut.limits
+    );
+    assert_eq!(
+        cut.verdict,
+        Verdict::NotWhollyScanned,
+        "{REQUIREMENT}: {:?}",
+        cut.completion
+    );
+    assert_eq!(cut_holding_none.verdict, cut.verdict, "{REQUIREMENT}");
+    let marked_then_cut = scanned(
+        &xz_with_a_large_dictionary(&marked_before_a_far_reference(), true),
+        &one_mebibyte,
+    );
+    assert_eq!(
+        marked_then_cut
+            .reported
+            .iter()
+            .map(|reported| reported.name.as_str())
+            .collect::<Vec<_>>(),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: content filtered before the refused reference is matched"
+    );
+    assert!(
+        marked_then_cut
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::LargestDecoderHistory),
+        "{REQUIREMENT}: {:?}",
+        marked_then_cut.limits
+    );
+    assert_eq!(
+        complete(scanned(&far, &two_mebibytes)),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        complete(scanned(&near, &one_mebibyte)),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: a large declared dictionary over little content"
+    );
+    for refused in ["unbounded", "2GiB"] {
+        let given = GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: vec![("memory.decoder".to_owned(), refused.to_owned())],
+        };
+        assert!(
+            EffectiveSettings::from_given(&given).is_err(),
+            "{REQUIREMENT}: {refused}"
+        );
+    }
+    let largest = GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: vec![("memory.decoder".to_owned(), "1GiB".to_owned())],
+    };
+    assert!(
+        EffectiveSettings::from_given(&largest).is_ok(),
+        "{REQUIREMENT}"
     );
 }

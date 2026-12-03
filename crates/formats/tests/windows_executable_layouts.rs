@@ -133,6 +133,7 @@ impl Pe {
                     files_left: None,
                 },
                 room_to_produce: 0,
+                largest_decoder_history: 0,
                 most_files: None,
                 deepest_level: 16,
                 most_decoded_script_bytes: None,

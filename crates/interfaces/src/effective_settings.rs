@@ -63,6 +63,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::ProducedBytes
+            | SettingId::Decoder
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -432,6 +433,11 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
+        (SettingId::Decoder, Value::Amount(amount)) => {
+            if let Some(largest) = amount.limit() {
+                limits.largest_decoder_history = largest;
+            }
+        }
         (SettingId::EveryMatch, Value::Switch(on)) => {
             scan.matching = if on {
                 Matching::EveryMatch
@@ -464,6 +470,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::ProducedBytes
+            | SettingId::Decoder
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence

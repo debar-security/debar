@@ -226,6 +226,7 @@ mod tests {
                 largest_page_without_tags: None,
                 largest_text_normalised: None,
                 largest_vba_module: None,
+                largest_decoder_history: 0,
                 found_inside_another: false,
                 facts_wanted: false,
                 current_kind: ObjectKind::Pdf,

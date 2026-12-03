@@ -320,3 +320,11 @@ reached-by = "tests and the fuzzing harness only: the scan crate's container-par
 unsafe-code = "One unsafe impl of GlobalAlloc for Cap<H> (alloc, dealloc, alloc_zeroed, realloc), each forwarding to the wrapped allocator, with Layout::from_size_align_unchecked in realloc; the Alloc impl behind the nightly feature is not compiled."
 reviewed = "Read the whole of lib.rs. Every method checks and adjusts the remaining-bytes counter with atomics and either forwards the caller's own pointer and layout unchanged to the wrapped allocator or returns null, which the GlobalAlloc contract allows; realloc rebuilds the layout from the old layout's alignment and the requested size, which GlobalAlloc::realloc already requires to be valid. No pointer is made or offset by the crate itself; no concern."
 reviewed-on = "2026-11-27"
+
+[[review]]
+crate = "lzma-rust2"
+version = "0.25.0"
+reached-by = "the product"
+unsafe-code = "14 unsafe sites, every one behind the crate's `optimization` feature: get_unchecked match-extension slices and a word-at-a-time unaligned-read compare in lz/mod.rs, inline-assembly direct-bit decoding for x86_64 and aarch64 in range_dec.rs, and the encoder's AVX2, SSE4.1 and NEON position normalisation and one get_unchecked block in lz/lz_encoder.rs."
+reviewed = "Read every site and the cfg on each. Debar depends on the crate with default features off and only `std`, so `optimization` is off and none of the 14 sites is compiled; with that feature off the crate root carries #![forbid(unsafe_code)] (lib.rs:52), so the compiler proves the build Debar links has no unsafe code at all. Enabling `optimization` (or the default features, which include it) needs a new review of these sites."
+reviewed-on = "2026-12-03"

@@ -8,6 +8,7 @@ use crate::regenerated::ByteStream;
 
 const OUTPUT_BUFFER_BYTES: usize = 8192;
 const INPUT_READ_BYTES: u64 = 8192;
+const LIMITS_CHECKED_EVERY: u64 = 8192;
 
 pub struct WrittenOut<'o> {
     decoder: Bzip2<'o>,
@@ -38,7 +39,7 @@ enum Call {
 }
 
 impl<'o> ByteStream<'o> for WrittenOut<'o> {
-    fn from_the_start(source: &Object<'o>) -> Self {
+    fn from_the_start(source: &Object<'o>, _largest_history: u64) -> Self {
         Self {
             decoder: Bzip2::new(source.clone()),
             compressed_length: source.length(),
@@ -82,6 +83,8 @@ impl<'o> ByteStream<'o> for WrittenOut<'o> {
 }
 
 impl<'o> DecodedStream<'o> for WrittenOut<'o> {
+    const LIMITS_CHECKED_EVERY: u64 = LIMITS_CHECKED_EVERY;
+
     fn damaged_at(&self) -> Option<u64> {
         self.damaged_at
     }

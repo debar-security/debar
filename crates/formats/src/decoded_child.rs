@@ -1,14 +1,29 @@
 use std::marker::PhantomData;
 
 use crate::context::ModuleContext;
+use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
 use crate::regenerated::{ByteStream, Gathered, Regenerated, gather};
 
-const OUTPUT_CHECKED_EVERY: u64 = 8192;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DamagedContent {
+    ScannedUpToTheDamage,
+    NotScanned,
+}
 
 pub trait DecodedStream<'o>: ByteStream<'o> {
+    const LIMITS_CHECKED_EVERY: u64;
+
     fn damaged_at(&self) -> Option<u64>;
+
+    fn damaged_content(&self) -> DamagedContent {
+        DamagedContent::ScannedUpToTheDamage
+    }
+
+    fn history_outgrown(&self) -> bool {
+        false
+    }
 }
 
 pub struct DecodedChild<'o, S> {
@@ -64,15 +79,22 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
-        let mut stream = S::from_the_start(&self.source);
+        let largest_history = context.largest_decoder_history();
+        let mut stream = S::from_the_start(&self.source, largest_history);
         let gathered = gather(
             &mut stream,
-            first_check_past(context.room_to_decode()),
+            first_check_past(context.room_to_decode(), S::LIMITS_CHECKED_EVERY),
             context.room_to_produce_a_part(),
         )?;
         let length = gathered.length();
-        if length == 0 {
-            if let Some(at) = stream.damaged_at() {
+        let damaged_at = stream.damaged_at();
+        if stream.history_outgrown() {
+            context.reached_silently(Limit::LargestDecoderHistory);
+        }
+        let scanned = damaged_at.is_none()
+            || stream.damaged_content() == DamagedContent::ScannedUpToTheDamage;
+        if length == 0 || !scanned {
+            if let Some(at) = damaged_at {
                 self.step = Step::Damaged { at };
             }
             return Ok(None);
@@ -80,23 +102,25 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         if context.admit(length).is_err() {
             return Ok(None);
         }
-        if let Some(at) = stream.damaged_at() {
+        if let Some(at) = damaged_at {
             self.step = Step::Damaged { at };
         }
         Ok(Some(match gathered {
             Gathered::Held(bytes) => PartBytes::Produced(bytes),
-            Gathered::Measured(length) => {
-                PartBytes::Regenerable(Box::new(Regenerated::<S>::new(self.source.clone(), length)))
-            }
+            Gathered::Measured(length) => PartBytes::Regenerable(Box::new(Regenerated::<S>::new(
+                self.source.clone(),
+                largest_history,
+                length,
+            ))),
         }))
     }
 }
 
-fn first_check_past(room: Option<u64>) -> u64 {
+fn first_check_past(room: Option<u64>, checked_every: u64) -> u64 {
     room.map_or(u64::MAX, |room| {
-        room.checked_div(OUTPUT_CHECKED_EVERY)
+        room.checked_div(checked_every)
             .unwrap_or(0)
             .saturating_add(1)
-            .saturating_mul(OUTPUT_CHECKED_EVERY)
+            .saturating_mul(checked_every)
     })
 }

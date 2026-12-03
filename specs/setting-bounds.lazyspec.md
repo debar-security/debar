@@ -54,3 +54,10 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Known exception, a defect (#72): a PDF inside a member that is itself produced again, such as a gzip member not held, reads that member's source again, and those reads count against `limits.reads-per-scanned-byte`, so a scan holding fewer produced bytes can stop on that limit, named, seeing alike up to the stop.
 - An object stream not held is decoded again from the file to find its objects and to read those that fit the produced bytes held, however many objects and indirect lengths it holds, and none of its objects is left out.
 - Every decoding of it again, to find its objects or to read them, is charged to `limits.scan-time`, as its first decoding is, and so is producing again a member that holds the PDF; a scan that reaches the limit doing so names it.
+
+## memory.decoder Bounds The History An Xz Block Is Decoded With
+
+- A block keeps the history its content needs, up to the smaller of its declared dictionary and this setting, so a dictionary declared larger than this over less content than this decodes whole.
+- Content that refers back further than this is decoded only up to that reference; `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- It is independent of `memory.produced-bytes`.
+- It takes no `unbounded`, and a value over 1 GiB is refused.
