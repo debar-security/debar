@@ -407,6 +407,46 @@ fn limits_reads_per_scanned_byte_bounds_the_bytes_one_scan_reads_from_the_file()
         "{REQUIREMENT}: {:?}",
         report.completion
     );
+    a_pdf_whose_streams_are_read_again_keeps_its_allowance(REQUIREMENT);
+}
+
+fn a_pdf_whose_streams_are_read_again_keeps_its_allowance(requirement: &str) {
+    let image = pdf_image();
+    let image = Image::open(&image).unwrap();
+    let document = pdf_with_scripts_in_one_object_stream(8, 0);
+    let test = "reads-per-scanned-byte-pdf-streams-read-again";
+    let one_read = || ("limits.reads-per-scanned-byte", "1".to_owned());
+    let held = report_from_the_file(&image, test, &document, &[one_read()]);
+    let read_again = report_from_the_file(
+        &image,
+        test,
+        &document,
+        &[one_read(), ("memory.produced-bytes", "0B".to_owned())],
+    );
+    for scanned in [&held, &read_again] {
+        assert!(
+            matches!(scanned.report.completion, Completion::Complete),
+            "{requirement}: {test} {:?}",
+            scanned.report.completion
+        );
+    }
+    assert_eq!(
+        detected(&read_again.report),
+        detected(&held.report),
+        "{requirement}: {test}"
+    );
+    let file_length = u64::try_from(document.len()).unwrap();
+    assert!(
+        read_again.bytes_read_again > held.bytes_read_again + file_length,
+        "{requirement}: {test} read {} bytes again holding nothing and {} holding the stream",
+        read_again.bytes_read_again,
+        held.bytes_read_again
+    );
+    assert_eq!(
+        read_again.bytes_read, held.bytes_read,
+        "{requirement}: {test} drew {} bytes from the allowance holding nothing and {} holding the stream",
+        read_again.bytes_read, held.bytes_read
+    );
 }
 
 fn compressed_image() -> Vec<u8> {
@@ -1242,6 +1282,7 @@ fn pdf_of_scripts_after_a_decoy() -> Vec<u8> {
 struct ReportFromTheFile {
     report: ScanReport,
     bytes_read: u64,
+    bytes_read_again: u64,
 }
 
 fn report_from_the_file(
@@ -1257,6 +1298,7 @@ fn report_from_the_file(
     ReportFromTheFile {
         report,
         bytes_read: file.bytes_read(),
+        bytes_read_again: file.bytes_read_again(),
     }
 }
 

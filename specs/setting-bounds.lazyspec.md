@@ -30,6 +30,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## limits.reads-per-scanned-byte Bounds The Bytes One Scan Reads From The File
 
 - A scan reads at most this many times `limits.scan-size` from the file; one that would read more ends incomplete.
+- A PDF's stream content read again reads the scanned file outside `limits.reads-per-scanned-byte`, each byte charged to `limits.scan-time`; each decoding of a stream builds its source at most once more for each of its filters.
 
 ## limits.section-hash-bytes-per-object-byte Bounds The Bytes Hashed For One Windows Program's Sections
 
