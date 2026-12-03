@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 
-use syn::punctuated::Punctuated;
-use syn::visit::Visit;
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprCall, ExprClosure, ExprPath, File, Item, ItemMacro, ItemMod, Lit, Meta,
-    Pat, Token,
+    Attribute, Expr, ExprCall, ExprClosure, ExprPath, File, Item, ItemMacro, ItemMod, Lit, Macro,
+    Meta, Pat, StmtMacro,
 };
 
 use crate::lint_tables::LintTableFinding;
@@ -18,7 +18,24 @@ const ENTRY_LINT: &str = "clippy::disallowed_types";
 const ENTRY_MODULE: &str = "entry";
 const ENTRY_MACRO: &str = "fuzz_target";
 const ENTRY_CALLEE: [&str; 2] = ["super", "fuzzed"];
-const RELAXING: [&str; 3] = ["allow", "expect", "warn"];
+const ATTRIBUTES_THAT_STEER_THE_LINTS_OR_THE_SOURCE: [&str; 6] =
+    ["allow", "expect", "warn", "cfg", "cfg_attr", "path"];
+const MACROS_THAT_ONLY_PRODUCE_A_VALUE_OR_A_PANIC: [&str; 14] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "panic",
+    "unreachable",
+    "todo",
+    "unimplemented",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+];
 
 pub struct FuzzSource {
     pub path: String,
@@ -54,15 +71,28 @@ pub fn fuzz_allowance_findings(
         let mut reading = Reading::new(&path);
         reading.file(&file);
         findings.extend(reading.findings);
-        for included in reading.included {
-            if !seen.insert(included.clone()) {
-                continue;
-            }
-            match read(&included) {
-                Some(text) => pending.push((included, text)),
-                None => findings.push(finding(
+        for candidates in reading.included {
+            let readable: Vec<(String, String)> = candidates
+                .iter()
+                .filter_map(|candidate| read(candidate).map(|text| (candidate.clone(), text)))
+                .collect();
+            match readable.as_slice() {
+                [(included, _)] if is_a_crate_root(included) => findings.push(finding(
                     &path,
-                    &format!("includes {included}, which cannot be read"),
+                    &format!("includes {included}, which is itself a crate root"),
+                )),
+                [(included, text)] => {
+                    if seen.insert(included.clone()) {
+                        pending.push((included.clone(), text.clone()));
+                    }
+                }
+                [] => findings.push(finding(
+                    &path,
+                    &format!("includes {}, which cannot be read", candidates.join(" or ")),
+                )),
+                _ => findings.push(finding(
+                    &path,
+                    &format!("includes {}, which is ambiguous", candidates.join(" and ")),
                 )),
             }
         }
@@ -77,10 +107,16 @@ fn finding(path: &str, relaxation: &str) -> LintTableFinding {
     }
 }
 
+fn is_a_crate_root(path: &str) -> bool {
+    let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+    name == "lib.rs" || name == "main.rs" || directory.rsplit('/').next() == Some("fuzz_targets")
+}
+
 struct Reading {
     path: String,
+    crate_root: bool,
     findings: Vec<LintTableFinding>,
-    included: Vec<String>,
+    included: Vec<Vec<String>>,
     nesting: usize,
 }
 
@@ -88,6 +124,7 @@ impl Reading {
     fn new(path: &str) -> Self {
         Self {
             path: path.to_owned(),
+            crate_root: is_a_crate_root(path),
             findings: Vec::new(),
             included: Vec::new(),
             nesting: 0,
@@ -136,38 +173,40 @@ impl Reading {
                     ));
                 }
             }
-            "cfg_attr" if relaxes_through_cfg_attr(attribute) => {
-                self.refuse("carries a `cfg_attr` that relaxes a lint");
+            "cfg" | "cfg_attr" => {
+                self.refuse(&format!(
+                    "carries a `{name}`, which can select source the check does not read"
+                ));
             }
             _ => {}
         }
     }
 
     fn out_of_line_module(&mut self, module: &ItemMod) {
-        let path_attribute = module
+        if self.nesting > 0 || !self.crate_root {
+            self.refuse(
+                "declares an out-of-line module outside the top level of a crate root, which the check does not resolve as the compiler does",
+            );
+            return;
+        }
+        let paths: Vec<&Attribute> = module
             .attrs
             .iter()
-            .find(|attribute| attribute.path().is_ident("path"));
-        let named = path_attribute.and_then(|attribute| match &attribute.meta {
-            Meta::NameValue(pair) => match &pair.value {
-                Expr::Lit(literal) => match &literal.lit {
-                    Lit::Str(text) => Some(text.value()),
-                    _ => None,
-                },
-                _ => None,
-            },
-            _ => None,
-        });
-        match (path_attribute, named) {
-            (Some(_), Some(relative)) => {
-                self.included.push(joined(&self.path, &relative));
-            }
-            (Some(_), None) => self.refuse("carries a `path` attribute that is not a string"),
-            (None, _) => {
+            .filter(|attribute| attribute.path().is_ident("path"))
+            .collect();
+        match paths.as_slice() {
+            [] => {
                 let name = module.ident.to_string();
-                self.included
-                    .push(joined(&self.path, &format!("{name}.rs")));
+                self.included.push(vec![
+                    joined(&self.path, &format!("{name}.rs")),
+                    joined(&self.path, &format!("{name}/mod.rs")),
+                ]);
             }
+            [attribute] => match path_literal(attribute) {
+                Some(relative) => self.included.push(vec![joined(&self.path, &relative)]),
+                None => self.refuse("carries a `path` attribute that is not a plain string"),
+            },
+            _ => self.refuse("carries more than one `path` attribute"),
         }
     }
 }
@@ -179,7 +218,11 @@ impl<'ast> Visit<'ast> for Reading {
 
     fn visit_item_mod(&mut self, module: &'ast ItemMod) {
         let is_the_entry = self.nesting == 0 && is_the_entry_module(module);
+        let inline = module.content.is_some();
         for attribute in &module.attrs {
+            if inline && is_a_bare_cfg_test(attribute) {
+                continue;
+            }
             self.attribute(attribute, is_the_entry);
         }
         let Some((_, items)) = &module.content else {
@@ -204,6 +247,83 @@ impl<'ast> Visit<'ast> for Reading {
         };
         self.refuse(what);
     }
+
+    fn visit_stmt_macro(&mut self, statement: &'ast StmtMacro) {
+        let produces_only_a_value_or_a_panic = statement.mac.path.get_ident().is_some_and(|name| {
+            MACROS_THAT_ONLY_PRODUCE_A_VALUE_OR_A_PANIC.contains(&name.to_string().as_str())
+        });
+        if !produces_only_a_value_or_a_panic {
+            self.refuse(
+                "invokes a macro as a statement, which could expand to items with lint attributes",
+            );
+        }
+        visit::visit_stmt_macro(self, statement);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        if mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "include")
+        {
+            self.refuse("invokes `include!`, which pulls in source the check does not read");
+        }
+        if names_an_attribute_that_steers(mac.tokens.clone()) {
+            self.refuse("holds a lint, `cfg` or `path` attribute inside a macro invocation");
+        }
+        visit::visit_macro(self, mac);
+    }
+}
+
+fn names_an_attribute_that_steers(tokens: TokenStream) -> bool {
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        match token {
+            TokenTree::Punct(hash) if hash.as_char() == '#' => {
+                if matches!(tokens.peek(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!') {
+                    tokens.next();
+                }
+                if let Some(TokenTree::Group(group)) = tokens.peek()
+                    && group.delimiter() == Delimiter::Bracket
+                    && matches!(
+                        group.stream().into_iter().next(),
+                        Some(TokenTree::Ident(name))
+                            if ATTRIBUTES_THAT_STEER_THE_LINTS_OR_THE_SOURCE
+                                .contains(&name.to_string().as_str())
+                    )
+                {
+                    return true;
+                }
+            }
+            TokenTree::Group(group) if names_an_attribute_that_steers(group.stream()) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn is_a_bare_cfg_test(attribute: &Attribute) -> bool {
+    matches!(attribute.style, syn::AttrStyle::Outer)
+        && attribute.path().is_ident("cfg")
+        && attribute
+            .parse_args::<syn::Ident>()
+            .is_ok_and(|argument| argument == "test")
+}
+
+fn path_literal(attribute: &Attribute) -> Option<String> {
+    let Meta::NameValue(pair) = &attribute.meta else {
+        return None;
+    };
+    let Expr::Lit(literal) = &pair.value else {
+        return None;
+    };
+    let Lit::Str(text) = &literal.lit else {
+        return None;
+    };
+    Some(text.value())
 }
 
 fn lints_of(attribute: &Attribute) -> Option<Vec<String>> {
@@ -227,35 +347,6 @@ fn path_text(path: &syn::Path) -> String {
         .map(|segment| segment.ident.to_string())
         .collect::<Vec<_>>()
         .join("::")
-}
-
-fn relaxes_through_cfg_attr(attribute: &Attribute) -> bool {
-    let Meta::List(list) = &attribute.meta else {
-        return true;
-    };
-    let Ok(metas) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
-        return true;
-    };
-    metas.iter().skip(1).any(relaxes_inside_cfg_attr)
-}
-
-fn relaxes_inside_cfg_attr(meta: &Meta) -> bool {
-    let Some(name) = meta.path().get_ident().map(ToString::to_string) else {
-        return false;
-    };
-    if RELAXING.contains(&name.as_str()) {
-        return true;
-    }
-    let Meta::List(list) = meta else {
-        return false;
-    };
-    if name != "cfg_attr" {
-        return false;
-    }
-    let Ok(metas) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
-        return true;
-    };
-    metas.iter().skip(1).any(relaxes_inside_cfg_attr)
 }
 
 fn is_the_entry_module(module: &ItemMod) -> bool {

@@ -137,7 +137,11 @@ fn with_resources(resources: &[u8]) -> Vec<u8> {
         put(&mut bytes, at.saturating_add(8), &raw_size.to_le_bytes());
         put(&mut bytes, at.saturating_add(12), &address.to_le_bytes());
         put(&mut bytes, at.saturating_add(16), &raw_size.to_le_bytes());
-        put(&mut bytes, at.saturating_add(20), &raw_pointer.to_le_bytes());
+        put(
+            &mut bytes,
+            at.saturating_add(20),
+            &raw_pointer.to_le_bytes(),
+        );
     }
     bytes.extend_from_slice(resources);
     bytes
@@ -181,7 +185,12 @@ fn fuzzed(input: &[u8]) {
     let work = WorkMeter::unlimited();
     let layout = layout_of(kind, &counted, &work);
     let length = ObjectBytes::length(object);
-    assert!(counted.read.get() <= length.saturating_mul(2).saturating_add(HEADER_READ_ALLOWANCE));
+    assert!(
+        counted.read.get()
+            <= length
+                .saturating_mul(2)
+                .saturating_add(HEADER_READ_ALLOWANCE)
+    );
     assert!(
         work.spent() <= length.saturating_add(HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT)
     );

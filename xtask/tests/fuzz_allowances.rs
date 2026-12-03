@@ -153,61 +153,197 @@ fn an_attribute_built_by_a_macro_is_refused_whether_defined_or_invoked() {
 }
 
 #[test]
-fn a_cfg_attr_that_relaxes_a_lint_is_refused_however_deep() {
-    for relaxing in [
-        "#[cfg_attr(not(test), allow(clippy::indexing_slicing))]",
-        "#[cfg_attr(all(), cfg_attr(all(), warn(clippy::unwrap_used)))]",
+fn conditional_compilation_on_a_module_or_an_item_is_refused() {
+    for conditional in [
+        "#[cfg(feature = \"other\")]\nfn selected() {}",
+        "#[cfg(not(test))]\nmod elsewhere {}",
+        "#[cfg_attr(feature = \"other\", path = \"other.rs\")]\nmod shared;",
+        "#[cfg_attr(test, derive(Debug))]\nstruct S;",
+        "#[cfg(test)]\nmod out_of_line;",
     ] {
-        let text = format!("{relaxing}\nfn relaxed() {{}}\n{A_TARGET}");
+        let text = format!("{conditional}\n{A_TARGET}");
 
-        assert_eq!(findings_in(&text), 1, "{relaxing}");
+        assert!(findings_in(&text) >= 1, "{conditional}");
     }
-    let harmless = format!("#[cfg_attr(test, derive(Debug))]\nstruct S;\n{A_TARGET}");
-    assert_eq!(findings_in(&harmless), 0);
+    let inner = format!("#![cfg(test)]\n{A_TARGET}");
+    assert!(findings_in(&inner) >= 1);
 }
 
 #[test]
-fn a_file_pulled_in_with_a_path_attribute_is_read_too() {
-    let root = format!("#[path = \"../tests/modules/shared.rs\"]\nmod shared;\n{A_TARGET}");
+fn a_test_module_written_inline_under_a_bare_cfg_test_is_accepted() {
+    let text =
+        format!("#[cfg(test)]\nmod tests {{\n    #[test]\n    fn it_works() {{}}\n}}\n{A_TARGET}");
+
+    assert_eq!(findings_in(&text), 0);
+}
+
+const A_ROOT: &str = "crates/scan/fuzz_targets/scan_core.rs";
+
+fn root_including(declaration: &str) -> String {
+    format!("{declaration}\n{A_TARGET}")
+}
+
+#[test]
+fn a_module_a_crate_root_includes_by_a_plain_path_is_read_too() {
+    let root = root_including("#[path = \"../tests/modules/shared.rs\"]\nmod shared;");
     let shared = "#![allow(dead_code)]\npub fn used() {}";
 
     assert_eq!(
         findings_of(
             &[
-                ("crates/scan/fuzz_targets/scan_core.rs", &root),
-                ("crates/scan/tests/modules/shared.rs", shared),
+                (A_ROOT, &root),
+                ("crates/scan/tests/modules/shared.rs", shared)
             ],
-            "crates/scan/fuzz_targets/scan_core.rs"
+            A_ROOT
         ),
         1
     );
     assert_eq!(
         findings_of(
             &[
-                ("crates/scan/fuzz_targets/scan_core.rs", &root),
+                (A_ROOT, &root),
                 ("crates/scan/tests/modules/shared.rs", "pub fn used() {}"),
             ],
-            "crates/scan/fuzz_targets/scan_core.rs"
+            A_ROOT
         ),
         0
     );
 }
 
+const A_LIB: &str = "fuzz/src/lib.rs";
+
 #[test]
-fn a_file_pulled_in_through_another_pulled_in_file_is_read_and_one_that_cannot_be_read_is_refused()
-{
-    let root = format!("#[path = \"one.rs\"]\nmod one;\n{A_TARGET}");
+fn a_module_a_crate_root_declares_without_a_path_is_read_from_the_file_the_compiler_picks() {
+    let root = root_including("mod shared;");
+
+    for shared_path in ["fuzz/src/shared.rs", "fuzz/src/shared/mod.rs"] {
+        assert_eq!(
+            findings_of(&[(A_LIB, &root), (shared_path, "fn x() {}")], A_LIB),
+            0
+        );
+        let relaxing = "#[allow(clippy::indexing_slicing)]\nfn x() {}";
+        assert_eq!(
+            findings_of(&[(A_LIB, &root), (shared_path, relaxing)], A_LIB),
+            1
+        );
+    }
+}
+
+#[test]
+fn an_include_that_cannot_be_resolved_exactly_is_refused() {
+    let both = findings_of(
+        &[
+            (A_LIB, &root_including("mod shared;")),
+            ("fuzz/src/shared.rs", "fn x() {}"),
+            ("fuzz/src/shared/mod.rs", "fn x() {}"),
+        ],
+        A_LIB,
+    );
+    let neither = findings_of(&[(A_LIB, &root_including("mod shared;"))], A_LIB);
+    let not_a_string = findings_of(
+        &[(
+            A_LIB,
+            &root_including("#[path = concat!(\"a\", \".rs\")]\nmod shared;"),
+        )],
+        A_LIB,
+    );
+    let twice = findings_of(
+        &[(
+            A_LIB,
+            &root_including("#[path = \"a.rs\"]\n#[path = \"b.rs\"]\nmod shared;"),
+        )],
+        A_LIB,
+    );
+
+    assert!(both >= 1 && neither >= 1 && not_a_string >= 1 && twice >= 1);
+}
+
+#[test]
+fn an_out_of_line_module_inside_an_inline_one_or_outside_a_crate_root_is_refused() {
+    let inside_an_inline_module = root_including("mod outer {\n#[path = \"a.rs\"]\nmod shared;\n}");
+    let outside_a_root = "mod shared;";
+
+    assert!(
+        findings_of(
+            &[
+                (A_ROOT, &inside_an_inline_module),
+                ("crates/scan/fuzz_targets/a.rs", "fn x() {}"),
+            ],
+            A_ROOT
+        ) >= 1
+    );
+    assert!(
+        findings_of(
+            &[("fuzz/src/helper.rs", outside_a_root)],
+            "fuzz/src/helper.rs"
+        ) >= 1
+    );
+}
+
+#[test]
+fn a_file_a_crate_root_includes_cannot_include_another_transitively() {
+    let root = root_including("#[path = \"../helpers/one.rs\"]\nmod one;");
     let files = [
-        ("fuzz/fuzz_targets/a.rs", root.as_str()),
-        ("fuzz/fuzz_targets/one.rs", "#[path = \"two.rs\"]\nmod two;"),
+        (A_LIB, root.as_str()),
+        ("fuzz/helpers/one.rs", "#[path = \"two.rs\"]\nmod two;"),
+        ("fuzz/helpers/two.rs", "fn x() {}"),
+    ];
+    let a_crate_root_as_the_include = [
         (
-            "fuzz/fuzz_targets/two.rs",
-            "#[expect(dead_code)]\nfn x() {}",
+            A_LIB,
+            root_including("#[path = \"../fuzz_targets/one.rs\"]\nmod one;"),
         ),
+        ("fuzz/fuzz_targets/one.rs", "fn x() {}".to_owned()),
     ];
 
-    assert_eq!(findings_of(&files, "fuzz/fuzz_targets/a.rs"), 1);
-    assert_eq!(findings_of(&files[..2], "fuzz/fuzz_targets/a.rs"), 1);
+    assert!(findings_of(&files, A_LIB) >= 1);
+    assert!(
+        findings_of(
+            &[
+                (
+                    a_crate_root_as_the_include[0].0,
+                    a_crate_root_as_the_include[0].1.as_str()
+                ),
+                (
+                    a_crate_root_as_the_include[1].0,
+                    a_crate_root_as_the_include[1].1.as_str()
+                ),
+            ],
+            A_LIB
+        ) >= 1
+    );
+}
+
+#[test]
+fn a_lint_cfg_or_path_attribute_inside_a_macro_invocation_is_refused() {
+    for hidden in [
+        "let _ = vec![{ #[allow(clippy::indexing_slicing)] 1 }];",
+        "let _ = vec![{ #[expect(clippy::indexing_slicing)] 1 }];",
+        "let _ = vec![{ #[warn(clippy::unwrap_used)] 1 }];",
+        "assert!({ #![allow(clippy::indexing_slicing)] true });",
+        "let _ = format!(\"{}\", { #[cfg(test)] 1 });",
+        "let _ = vec![[ #[path = \"x.rs\"] 1 ]];",
+    ] {
+        let text = format!("fn hiding() {{ {hidden} }}\n{A_TARGET}");
+
+        assert!(findings_in(&text) >= 1, "{hidden}");
+    }
+    let plain = format!("fn plain() {{ let _ = vec![1, 2]; assert!(true); }}\n{A_TARGET}");
+    assert_eq!(findings_in(&plain), 0);
+}
+
+#[test]
+fn a_macro_that_could_expand_to_attributes_is_refused_as_a_statement_and_include_anywhere() {
+    for macro_call in [
+        "fn f() { elsewhere::generate!(); }",
+        "fn f() { thread_local! { static X: u8 = 0; } }",
+        "fn f() { let _ = include!(\"x.rs\"); }",
+        "fn f() { let _ = std::include!(\"x.rs\"); }",
+    ] {
+        let text = format!("{macro_call}\n{A_TARGET}");
+
+        assert!(findings_in(&text) >= 1, "{macro_call}");
+    }
 }
 
 #[test]

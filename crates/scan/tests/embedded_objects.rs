@@ -13,8 +13,9 @@ use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
     AlertClass, Completion, DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectBytes,
-    ObjectObserver, ScanReport, ScanSettings, Sight, Verdict, matched_content, scan,
+    ObjectObserver, ScanEnding, ScanReport, ScanSettings, Sight, Verdict, matched_content, scan,
 };
+use std::cell::Cell;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
@@ -681,4 +682,66 @@ fn a_weak_alert_is_sighted_with_no_trust_check_even_in_an_object_the_databases_t
     let alerts = alerts_sighted(&image(&[&object]), &object);
 
     assert_eq!(alerts, [("Test.Weak".to_owned(), AlertClass::Weak, None)]);
+}
+
+struct FailingAfterSomeReads<'b> {
+    bytes: &'b [u8],
+    reads_left: Cell<usize>,
+}
+
+impl ObjectBytes for FailingAfterSomeReads<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let Some(left) = self.reads_left.get().checked_sub(1) else {
+            return Err(InputError::BeyondTheEnd {
+                offset,
+                wanted: u64::try_from(into.len()).unwrap_or(u64::MAX),
+                length: 0,
+            });
+        };
+        self.reads_left.set(left);
+        self.bytes.read_at(offset, into)
+    }
+}
+
+#[test]
+fn an_alert_whose_trust_check_fails_is_still_sighted_with_its_trust_unknown() {
+    let object = binary_with(&[ARCHIVE_MARK, EMBEDDED_BODY]);
+    let image = image(&[&object]);
+    let image = Image::open(&image).unwrap();
+    let scanned_failing_after = |reads: usize| {
+        let source = FailingAfterSomeReads {
+            bytes: &object,
+            reads_left: Cell::new(reads),
+        };
+        matched_content(|observer| scan(&image, &source, &every_match(), observer))
+    };
+    let reads_of_a_clean_scan = {
+        let source = FailingAfterSomeReads {
+            bytes: &object,
+            reads_left: Cell::new(usize::MAX),
+        };
+        let _ = matched_content(|observer| scan(&image, &source, &every_match(), observer));
+        usize::MAX - source.reads_left.get()
+    };
+
+    let kept_through_a_failed_trust_check = (0..=reads_of_a_clean_scan).any(|reads| {
+        let scanned = scanned_failing_after(reads);
+        matches!(scanned.ending, ScanEnding::Incomplete(_))
+            && scanned.seen.iter().any(|sighting| {
+                matches!(
+                    sighting.sight,
+                    Sight::Alert {
+                        class: AlertClass::Strong,
+                        trusted: None,
+                        ..
+                    }
+                )
+            })
+    });
+
+    assert!(kept_through_a_failed_trust_check);
 }

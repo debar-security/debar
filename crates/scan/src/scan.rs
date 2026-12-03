@@ -917,16 +917,18 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             AlertClass::Strong => Some(Alerting::Strong),
             AlertClass::PotentiallyUnwanted => Some(Alerting::PotentiallyUnwanted),
         };
-        let trusted = alerting
-            .map(|_| self.trusted_by_a_layer_each_from_the_current_up())
-            .transpose()?;
+        let trust_checked = alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up());
         if self.observer.records_sightings() {
             self.sighted(Sight::Alert {
                 name: name.clone(),
                 class,
-                trusted,
+                trusted: trust_checked
+                    .as_ref()
+                    .and_then(|checked| checked.as_ref().ok())
+                    .copied(),
             });
         }
+        let trusted = trust_checked.transpose()?;
         let Some(alerting) = alerting else {
             return Ok(Flow::Continue);
         };
