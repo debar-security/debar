@@ -128,19 +128,19 @@ fn report_differs_only_by(
             .count()
     };
     let mut named_only_with_none_held = objects_adding_the_limit;
-    let none_held_limits: Vec<Limit> = none_held
-        .limits
-        .iter()
-        .copied()
-        .filter(|limit| {
-            let named_by_an_object =
-                *limit == Limit::MostProducedBytesHeld && named_only_with_none_held > 0;
-            if named_by_an_object {
-                named_only_with_none_held = named_only_with_none_held.saturating_sub(1);
-            }
-            !named_by_an_object
-        })
-        .collect();
+    let mut held_limits_not_yet_found = held.limits.clone();
+    for limit in &none_held.limits {
+        if let Some(at) = held_limits_not_yet_found
+            .iter()
+            .position(|held_limit| held_limit == limit)
+        {
+            held_limits_not_yet_found.remove(at);
+        } else if *limit == Limit::MostProducedBytesHeld && named_only_with_none_held > 0 {
+            named_only_with_none_held = named_only_with_none_held.saturating_sub(1);
+        } else {
+            return false;
+        }
+    }
     if named_only_with_none_held > 0 {
         return false;
     }
@@ -154,7 +154,7 @@ fn report_differs_only_by(
         &lost_alerts,
     );
     let limits_explained =
-        only_these_extra(held.limits.iter().copied(), &none_held_limits, &lost_limits);
+        only_these_extra(held_limits_not_yet_found.iter().copied(), &[], &lost_limits);
     let none_held_named_the_held_bytes_limit = held_bytes_limits(&none_held.limits) > 0;
     reported_explained
         && limits_explained
@@ -1577,5 +1577,26 @@ mod tests {
             vba_text_with_a_strong_alert_lost(vec![weak], Verdict::StrongIndicator, &[]);
 
         assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn a_lost_held_bytes_limit_sighting_cannot_stand_in_for_the_limit_an_object_adds_to_the_report_of_none_held()
+     {
+        let document = top_level(0, OLE2);
+        let lost_limit = held_bytes_named(&document);
+        let held = with_limits(complete(Vec::new()), 1);
+
+        assert!(!report_differs_only_by(
+            &held,
+            &with_limits(held_bytes_reached(Vec::new()), 1),
+            &[&lost_limit],
+            1
+        ));
+        assert!(report_differs_only_by(
+            &held,
+            &with_limits(held_bytes_reached(Vec::new()), 2),
+            &[&lost_limit],
+            1
+        ));
     }
 }

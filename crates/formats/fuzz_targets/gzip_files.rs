@@ -16,7 +16,7 @@ use debar_scan::{
     ScanSettings, ScanTime, scan_with_modules,
 };
 
-use std::io::Write as _;
+use std::io::Write;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;

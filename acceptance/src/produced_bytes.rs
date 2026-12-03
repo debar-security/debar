@@ -2311,4 +2311,36 @@ mod tests {
 
         assert!(shows(VBA, &held, &none_held).is_err());
     }
+
+    #[test]
+    fn a_lost_held_bytes_limit_sighting_cannot_stand_in_for_the_limit_an_object_adds_to_the_report_of_none_held()
+     {
+        let lost_limit = json!({ "sight": "limit", "limit": "MostProducedBytesHeld" });
+        let report = |limits: &[&str]| json!({ "verdict": "NothingFound", "reported": [], "limits": limits });
+        let held = report(&["MostProducedBytesHeld"]);
+        let stopped = || NoneHeldStopped::OnTheHeldBytesLimit;
+
+        assert!(
+            report_differs_only_by(
+                &held,
+                &report(&["MostProducedBytesHeld"]),
+                &[],
+                &[&lost_limit],
+                1,
+                stopped()
+            )
+            .is_err()
+        );
+        assert_eq!(
+            report_differs_only_by(
+                &held,
+                &report(&["MostProducedBytesHeld", "MostProducedBytesHeld"]),
+                &[],
+                &[&lost_limit],
+                1,
+                stopped()
+            ),
+            Ok(())
+        );
+    }
 }

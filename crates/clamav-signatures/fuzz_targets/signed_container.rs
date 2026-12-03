@@ -3,7 +3,7 @@
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::ImageBuilder;
-use md5::{Digest as _, Md5};
+use md5::{Digest, Md5};
 
 const HEADER_LENGTH: usize = 512;
 const SEPARATOR: u8 = 0xff;

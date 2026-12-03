@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprCall, ExprClosure, ExprPath, File, Item, ItemMacro, ItemMod, Lit, Macro,
-    Meta, Pat, StmtMacro,
+    Attribute, Expr, ExprCall, ExprClosure, ExprPath, File, Item, ItemExternCrate, ItemFn,
+    ItemMacro, ItemMod, ItemUse, Lit, Macro, Meta, Pat, StmtMacro, UseTree,
 };
 
 use crate::lint_tables::LintTableFinding;
@@ -20,6 +20,7 @@ const ENTRY_MACRO: &str = "fuzz_target";
 const ENTRY_CALLEE: [&str; 2] = ["super", "fuzzed"];
 const ATTRIBUTES_THAT_STEER_THE_LINTS_OR_THE_SOURCE: [&str; 6] =
     ["allow", "expect", "warn", "cfg", "cfg_attr", "path"];
+const MACROS_THAT_PULL_IN_FILES: [&str; 3] = ["include", "include_str", "include_bytes"];
 const MACROS_THAT_ONLY_PRODUCE_A_VALUE_OR_A_PANIC: [&str; 14] = [
     "assert",
     "assert_eq",
@@ -145,6 +146,15 @@ impl Reading {
     }
 
     fn attribute(&mut self, attribute: &Attribute, the_entry_allowance: bool) {
+        if attribute
+            .path()
+            .segments
+            .iter()
+            .any(|segment| is_raw(&segment.ident))
+        {
+            self.refuse("carries an attribute named with a raw identifier");
+            return;
+        }
         let Some(name) = attribute.path().get_ident().map(ToString::to_string) else {
             return;
         };
@@ -197,13 +207,22 @@ impl Reading {
         match paths.as_slice() {
             [] => {
                 let name = module.ident.to_string();
-                self.included.push(vec![
-                    joined(&self.path, &format!("{name}.rs")),
-                    joined(&self.path, &format!("{name}/mod.rs")),
-                ]);
+                let candidates: Option<Vec<String>> = [format!("{name}.rs"), format!("{name}/mod.rs")]
+                    .iter()
+                    .map(|relative| resolved(&self.path, relative))
+                    .collect();
+                match candidates {
+                    Some(candidates) => self.included.push(candidates),
+                    None => self.refuse("declares a module whose file the check cannot place"),
+                }
             }
             [attribute] => match path_literal(attribute) {
-                Some(relative) => self.included.push(vec![joined(&self.path, &relative)]),
+                Some(relative) => match resolved(&self.path, &relative) {
+                    Some(placed) => self.included.push(vec![placed]),
+                    None => self.refuse(
+                        "carries a `path` that is absolute, empty-stepped or leaves the repository, which the check does not resolve as the compiler does",
+                    ),
+                },
                 None => self.refuse("carries a `path` attribute that is not a plain string"),
             },
             _ => self.refuse("carries more than one `path` attribute"),
@@ -223,6 +242,9 @@ impl<'ast> Visit<'ast> for Reading {
             if inline && is_a_bare_cfg_test(attribute) {
                 continue;
             }
+            if attribute.path().is_ident("expect") {
+                self.refuse("carries an `expect` on a module, which would cover its whole body");
+            }
             self.attribute(attribute, is_the_entry);
         }
         let Some((_, items)) = &module.content else {
@@ -230,6 +252,11 @@ impl<'ast> Visit<'ast> for Reading {
             return;
         };
         if is_the_entry {
+            if let Some(Item::Macro(call)) = items.first()
+                && names_an_attribute_that_steers(call.mac.tokens.clone())
+            {
+                self.refuse("holds an attribute inside the fuzz_target! call");
+            }
             return;
         }
         self.nesting = self.nesting.saturating_add(1);
@@ -237,6 +264,29 @@ impl<'ast> Visit<'ast> for Reading {
             self.visit_item(item);
         }
         self.nesting = self.nesting.saturating_sub(1);
+    }
+
+    fn visit_item_fn(&mut self, function: &'ast ItemFn) {
+        if function.sig.ident == "fuzzed"
+            && function
+                .attrs
+                .iter()
+                .any(|attribute| attribute.path().is_ident("expect"))
+        {
+            self.refuse("carries an `expect` on `fn fuzzed`, which would cover its whole body");
+        }
+        visit::visit_item_fn(self, function);
+    }
+
+    fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        if renames_something(&item.tree) {
+            self.refuse("renames an import with `as`, which could hide a macro under another name");
+        }
+        visit::visit_item_use(self, item);
+    }
+
+    fn visit_item_extern_crate(&mut self, _item: &'ast ItemExternCrate) {
+        self.refuse("declares an `extern crate`, which could rename a crate's macros");
     }
 
     fn visit_item_macro(&mut self, item: &'ast ItemMacro) {
@@ -261,13 +311,11 @@ impl<'ast> Visit<'ast> for Reading {
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        if mac
-            .path
-            .segments
-            .last()
-            .is_some_and(|segment| segment.ident == "include")
-        {
-            self.refuse("invokes `include!`, which pulls in source the check does not read");
+        if mac.path.segments.last().is_some_and(|segment| {
+            let name = segment.ident.to_string();
+            MACROS_THAT_PULL_IN_FILES.contains(&name.trim_start_matches("r#"))
+        }) {
+            self.refuse("invokes a macro that pulls in a file the check does not read");
         }
         if names_an_attribute_that_steers(mac.tokens.clone()) {
             self.refuse("holds a lint, `cfg` or `path` attribute inside a macro invocation");
@@ -289,8 +337,9 @@ fn names_an_attribute_that_steers(tokens: TokenStream) -> bool {
                     && matches!(
                         group.stream().into_iter().next(),
                         Some(TokenTree::Ident(name))
-                            if ATTRIBUTES_THAT_STEER_THE_LINTS_OR_THE_SOURCE
-                                .contains(&name.to_string().as_str())
+                            if name.to_string().starts_with("r#")
+                                || ATTRIBUTES_THAT_STEER_THE_LINTS_OR_THE_SOURCE
+                                    .contains(&name.to_string().as_str())
                     )
                 {
                     return true;
@@ -401,23 +450,42 @@ fn is_a_closure_handing_its_input_to_fuzzed(expression: &Expr) -> bool {
         .iter()
         .map(|segment| segment.ident.to_string())
         .collect();
-    callee == ENTRY_CALLEE && argument.path.is_ident(&parameter.ident)
+    callee == ENTRY_CALLEE && argument.attrs.is_empty() && argument.path.is_ident(&parameter.ident)
 }
 
-fn joined(from: &str, relative: &str) -> String {
+fn is_raw(identifier: &syn::Ident) -> bool {
+    identifier.to_string().starts_with("r#")
+}
+
+fn renames_something(tree: &UseTree) -> bool {
+    match tree {
+        UseTree::Rename(_) => true,
+        UseTree::Path(path) => renames_something(&path.tree),
+        UseTree::Group(group) => group.items.iter().any(renames_something),
+        UseTree::Name(_) | UseTree::Glob(_) => false,
+    }
+}
+
+fn resolved(from: &str, relative: &str) -> Option<String> {
+    let steps: Vec<&str> = relative.split('/').collect();
+    let plain = !relative.is_empty()
+        && !relative.starts_with('/')
+        && !relative.contains(['\\', ':', '\0'])
+        && steps.iter().all(|step| !step.is_empty() && *step != ".");
+    if !plain {
+        return None;
+    }
     let directory = from.rsplit_once('/').map_or("", |(directory, _)| directory);
     let mut parts: Vec<&str> = directory
         .split('/')
         .filter(|part| !part.is_empty())
         .collect();
-    for part in relative.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            other => parts.push(other),
+    for step in steps {
+        if step == ".." {
+            parts.pop()?;
+        } else {
+            parts.push(step);
         }
     }
-    parts.join("/")
+    Some(parts.join("/"))
 }
