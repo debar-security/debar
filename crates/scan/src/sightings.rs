@@ -146,6 +146,10 @@ impl ObjectBytes for ReadsWatched<'_> {
         self.bytes.read_again_at(offset, into)?;
         self.watched(offset, into)
     }
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        self.bytes.bytes_in_memory()
+    }
 }
 
 impl EntrySeen {

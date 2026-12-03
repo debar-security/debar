@@ -63,11 +63,13 @@ pub(crate) fn match_own_bytes(
             }
             ScanEnd::SecondPassNeeded(second) => scan = *second,
             ScanEnd::WholeObjectNeeded(waiting) => {
-                let outcomes = match waiting.match_whole_object_within(
-                    bytes,
-                    ReadCharges::OnThisMeter,
-                    work,
-                )? {
+                let matched = match bytes.bytes_in_memory() {
+                    Some(in_memory) => waiting.match_bytes_in_memory_within(in_memory, work)?,
+                    None => {
+                        waiting.match_whole_object_within(bytes, ReadCharges::OnThisMeter, work)?
+                    }
+                };
+                let outcomes = match matched {
                     WholeObjectEnd::Complete(outcomes) | WholeObjectEnd::OutOfWork(outcomes) => {
                         outcomes
                     }

@@ -142,11 +142,15 @@ pub(crate) fn match_plug_ins<'m>(
             .get(index)
             .copied()
             .unwrap_or(FirstMatchEnd::Unknown);
-        let (starts, gave_up) = expression_starts(&record, request, object, known_first_end, work)
-            .map_err(|failure| match failure {
-                ExpressionFailure::Malformed => malformed(group, PlugInsMalformed::Expression),
-                ExpressionFailure::Input(error) => PatternScanError::Input(error),
-            })?;
+        let (starts, gave_up) =
+            match expression_starts(&record, request, object, known_first_end, work) {
+                Ok(searched_once) => searched_once,
+                Err(ExpressionFailure::Input(InputError::WorkSpent)) => return Ok(searched),
+                Err(ExpressionFailure::Malformed) => {
+                    return Err(malformed(group, PlugInsMalformed::Expression));
+                }
+                Err(ExpressionFailure::Input(error)) => return Err(PatternScanError::Input(error)),
+            };
         if let Some(bound) = gave_up {
             searched.bound_reached(bound);
         }

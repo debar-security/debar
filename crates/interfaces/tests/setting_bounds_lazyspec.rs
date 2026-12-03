@@ -1277,6 +1277,7 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
         "{REQUIREMENT}: recognising with no step bound counts against the scan time"
     );
     assert!(!unbounded_while_recognising.complete, "{REQUIREMENT}");
+    a_bound_reached_before_the_scan_time_is_named_with_it(REQUIREMENT);
     let matched_before_the_bound = every_match_image(every_partition_of_a_run_of_a());
     let two_then_a_run_then_one = marked(&[b" aab aab ", &[b'a'; 18], b"c aab"]);
     assert_eq!(
@@ -1602,6 +1603,7 @@ fn memory_whole_object_bytes_leaves_detections_unchanged_and_counts_reading_or_p
     }
     a_decoded_object_paged_reaches_the_scan_time_sooner(&image, REQUIREMENT);
     a_backreference_across_pages_is_charged_and_never_silently_cut(REQUIREMENT);
+    bytes_in_memory_are_matched_where_they_are(REQUIREMENT);
     recognition_spends_the_same_work_at_any_setting(REQUIREMENT);
 }
 
@@ -1680,7 +1682,7 @@ fn recognition_spends_the_same_work_at_any_setting(requirement: &str) {
 const BACKREFERENCED: &str = "Test.Backreferenced";
 const FOUND_EARLY: &str = "Test.FoundEarly";
 
-fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &str) {
+fn a_bound_reached_before_the_scan_time_is_named_with_it(requirement: &str) {
     let key_then_dots_then_the_key_again = ExpressionTree::Concat(vec![
         ExpressionTree::literal(b"key="),
         captured(repeated(1, ExpressionTree::Byte(ByteSet::of(b'A'..=b'Z')))),
@@ -1690,7 +1692,74 @@ fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &
             caseless: false,
         },
     ]);
-    let image = logical_image_and_bodies(
+    let image = logical_image(&[
+        (
+            BACKTRACKED,
+            leaf(1),
+            triggered_by_the_mark(ExpressionForm::Backtracking(every_partition_of_a_run_of_a())),
+        ),
+        (
+            BACKREFERENCED,
+            leaf(1),
+            triggered_by_the_mark(ExpressionForm::Backtracking(
+                key_then_dots_then_the_key_again,
+            )),
+        ),
+    ]);
+    let image = Image::open(&image).unwrap();
+    let after_the_mark = backreference_across_pages_contents();
+    let path = file_holding(
+        "regular-expression-steps-and-scan-time",
+        &marked(&[&[b'a'; 18], b"c", &after_the_mark[MARK.len()..]]),
+    );
+    let paged = whole_object_bytes(Some("0B"));
+    let whole = scanned_whole(&image, &path, &paged);
+    assert_eq!(whole.names, [BACKREFERENCED], "{requirement}");
+    assert_eq!(
+        whole.limits,
+        [Limit::RegularExpressionSteps],
+        "{requirement}"
+    );
+    let most_milliseconds = whole
+        .work_spent
+        .div_ceil(WORK_IN_A_MILLISECOND_OF_SCAN_TIME)
+        .saturating_add(1);
+    let mut bound_named_from = None;
+    let mut both_named = 0;
+    for milliseconds in 1..=most_milliseconds {
+        let within = scanned_whole(&image, &path, &with_scan_time(paged.clone(), milliseconds));
+        let bound_named = within.limits.contains(&Limit::RegularExpressionSteps);
+        if bound_named && bound_named_from.is_none() {
+            bound_named_from = Some(milliseconds);
+        }
+        if bound_named_from.is_some() {
+            assert!(
+                bound_named,
+                "{requirement}: at {milliseconds}ms the bound reached earlier is not named: {:?}",
+                within.limits
+            );
+        }
+        if bound_named && within.limits.contains(&Limit::ScanTime) {
+            both_named += 1;
+        }
+    }
+    assert!(
+        both_named > 0,
+        "{requirement}: no scan time names both the bound and scan-time"
+    );
+}
+
+fn backreference_across_pages_image() -> Vec<u8> {
+    let key_then_dots_then_the_key_again = ExpressionTree::Concat(vec![
+        ExpressionTree::literal(b"key="),
+        captured(repeated(1, ExpressionTree::Byte(ByteSet::of(b'A'..=b'Z')))),
+        repeated(0, byte(b'.')),
+        ExpressionTree::Backreference {
+            group: 1,
+            caseless: false,
+        },
+    ]);
+    logical_image_and_bodies(
         &[(
             BACKREFERENCED,
             leaf(1),
@@ -1699,12 +1768,90 @@ fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &
             )),
         )],
         &[(FOUND_EARLY, b"EARLY")],
-    );
+    )
+}
+
+fn backreference_across_pages_contents() -> Vec<u8> {
+    const PAGE: usize = 128 * 1024;
+    let key: Vec<u8> = (b'A'..=b'Z').cycle().take(1_000).collect();
+    let early = b" EARLY ";
+    let up_to_the_key = PAGE - MARK.len() - early.len() - b"key=".len() - key.len() - 16;
+    let to_the_third_page = 2 * PAGE + 16 - (PAGE - 16);
+    marked(&[
+        early,
+        &vec![b'.'; up_to_the_key],
+        b"key=",
+        &key,
+        &vec![b'.'; to_the_third_page],
+        &key,
+    ])
+}
+
+struct InMemoryCountingReads<'b> {
+    bytes: &'b [u8],
+    read: std::cell::Cell<u64>,
+}
+
+impl ObjectBytes for InMemoryCountingReads<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.read
+            .set(self.read.get() + u64::try_from(into.len()).unwrap());
+        self.bytes.read_at(offset, into)
+    }
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        Some(self.bytes)
+    }
+}
+
+fn bytes_in_memory_are_matched_where_they_are(requirement: &str) {
+    let image = backreference_across_pages_image();
     let image = Image::open(&image).unwrap();
-    let dots = vec![b'.'; 300 * 1024];
+    let contents = backreference_across_pages_contents();
+    let member = file_holding("whole-object-bytes-held-member", &gzip_file(&contents));
+    let held = scanned_whole(&image, &member, &[]);
+    let at_0b = scanned_whole(&image, &member, &whole_object_bytes(Some("0B")));
+    assert_eq!(held.names, [BACKREFERENCED, FOUND_EARLY], "{requirement}");
+    assert_eq!(
+        (&at_0b.names, at_0b.work_spent),
+        (&held.names, held.work_spent),
+        "{requirement}: a gzip member held once decoded is matched where it is held"
+    );
+    let mut bytes_read = Vec::new();
+    for value in [None, Some("0B")] {
+        let object = InMemoryCountingReads {
+            bytes: &contents,
+            read: std::cell::Cell::new(0),
+        };
+        let report = scan(
+            &image,
+            &object,
+            &settings(&whole_object_bytes(value)),
+            &mut Unobserved,
+        );
+        assert!(
+            matches!(report.completion, Completion::Complete),
+            "{requirement}"
+        );
+        bytes_read.push(object.read.get());
+    }
+    let length = ObjectBytes::length(contents.as_slice());
+    assert!(
+        bytes_read[0] == bytes_read[1] && bytes_read[0] < 2 * length,
+        "{requirement}: bytes in memory are never copied to be matched whole: {bytes_read:?} bytes read of {length}"
+    );
+}
+
+fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &str) {
+    let image = backreference_across_pages_image();
+    let image = Image::open(&image).unwrap();
     let path = file_holding(
         "whole-object-bytes-backreference",
-        &marked(&[b" EARLY key=KEYWORD", &dots, b"KEYWORD"]),
+        &backreference_across_pages_contents(),
     );
     let held = scanned_whole(&image, &path, &[]);
     let paged = scanned_whole(&image, &path, &whole_object_bytes(Some("0B")));
@@ -1727,6 +1874,7 @@ fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &
         .div_ceil(WORK_IN_A_MILLISECOND_OF_SCAN_TIME)
         .saturating_add(1);
     let mut cut_keeping_the_early_detection = 0;
+    let mut cut_at_0b_where_held_completes = 0;
     for milliseconds in 1..=most_milliseconds {
         let paged = scanned_whole(
             &image,
@@ -1750,6 +1898,7 @@ fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &
         assert!(paged.limits.contains(&Limit::ScanTime), "{at}");
         if held.complete {
             assert!(paged.names.iter().any(|name| name == FOUND_EARLY), "{at}");
+            cut_at_0b_where_held_completes += 1;
         } else {
             assert_eq!(paged.names, held.names, "{at}");
         }
@@ -1757,6 +1906,12 @@ fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &
             cut_keeping_the_early_detection += 1;
         }
     }
+    assert!(
+        cut_at_0b_where_held_completes > 0,
+        "{requirement}: no scan time completes held and reaches the scan time limit at 0B: {} at 0B, {} held",
+        paged.work_spent,
+        held.work_spent
+    );
     assert!(
         cut_keeping_the_early_detection > 0,
         "{requirement}: no scan cut by the scan time limit at 0B reported the earlier detection"

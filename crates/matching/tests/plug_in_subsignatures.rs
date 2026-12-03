@@ -20,6 +20,7 @@ use debar_image::{
 use debar_matching::{
     ContainerEntry, ExecutableLayout, GroupSelection, ObjectContext, PatternRequest,
     PatternSettings, UnwantedCategories, container_entry_detections, scan_object,
+    scan_object_within,
 };
 use regex_syntax::hir::Hir;
 
@@ -962,4 +963,62 @@ fn a_regular_expression_placed_in_the_version_information_searches_the_whole_exe
     assert!(detected(Some(with_a_key_elsewhere)));
     assert!(detected(Some(ExecutableLayout::default())));
     assert!(!detected(None));
+}
+
+fn matched_in_memory(
+    image: &[u8],
+    object: &[u8],
+    whole_object_bytes: Option<u64>,
+) -> (Vec<String>, u64) {
+    let image = Image::open(image).unwrap();
+    let bounds = debar_matching::MatchingBounds {
+        whole_object_bytes,
+        ..debar_matching::MatchingBounds::DEFAULT
+    };
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            bounds: &bounds,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    let mut work = debar_matching::WorkMeter::unlimited();
+    let mut found: Vec<String> =
+        scan_object_within(&image, request, || Ok(None), object, &mut work)
+            .unwrap()
+            .logical
+            .detections()
+            .map(|detection| detection.name.clone())
+            .collect();
+    found.sort();
+    (found, work.spent())
+}
+
+#[test]
+fn bytes_in_memory_are_matched_whole_and_charged_alike_whatever_is_held() {
+    let image = image_of(&large_object_signatures(), None);
+    let end = LARGE_OBJECT_LENGTH;
+    let object = large_object(&[
+        (READ_BOUNDARY - 5, b"TAIL1234END"),
+        (end - 4096, b"TEXTabbbbbbbbbbbbbbbZ"),
+        (READ_BOUNDARY * 2, b"inject"),
+        (READ_BOUNDARY + 1000, b"var abc=abc;"),
+        (end - 100, b"MARK\x02\x01"),
+        (end - 12, b"LAST1234BYTE"),
+    ]);
+    let held_without_bound = matched_in_memory(&image, &object, None);
+    assert_eq!(held_without_bound.0.len(), 6);
+    for whole_object_bytes in [Some(0), Some(1024), Some(4 * 1024 * 1024)] {
+        assert_eq!(
+            matched_in_memory(&image, &object, whole_object_bytes),
+            held_without_bound,
+            "{whole_object_bytes:?}"
+        );
+    }
 }
