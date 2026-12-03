@@ -82,6 +82,7 @@ pub struct FolderBytes<'o> {
     window: u64,
     ending: Ending,
     ended_short: bool,
+    recovered_by_a_counted_replay: bool,
     filtered_to_the_end: bool,
 }
 
@@ -154,6 +155,7 @@ impl<'o> FolderBytes<'o> {
             decoded: 0,
             window,
             ended_short: false,
+            recovered_by_a_counted_replay: false,
             filtered_to_the_end: false,
         }
     }
@@ -187,6 +189,9 @@ impl<'o> FolderBytes<'o> {
             Coder::Copy => self.copied(piece, wanted)?,
             Coder::Lzma(_) | Coder::Lzma2(_) => self.decompressed(piece, wanted)?,
             Coder::Done => self.ending = Ending::Failed,
+        }
+        if std::mem::take(&mut self.recovered_by_a_counted_replay) {
+            return Ok(());
         }
         self.archive.charge_decoded(piece.len())
     }
@@ -250,7 +255,12 @@ impl<'o> FolderBytes<'o> {
         piece: &mut Vec<u8>,
         error: &std::io::Error,
     ) -> Result<(), InputError> {
-        *piece = self.decoded_again_up_to_the_failure()?;
+        self.recovered_by_a_counted_replay = true;
+        *piece = if self.decoded >= self.length {
+            Vec::new()
+        } else {
+            self.decoded_again_up_to_the_failure()?
+        };
         piece.truncate(
             usize::try_from(self.length.saturating_sub(self.decoded)).unwrap_or(usize::MAX),
         );
@@ -311,6 +321,7 @@ impl<'o> FolderBytes<'o> {
             let produced = usize::try_from(coder.total_out().saturating_sub(before_the_call))
                 .unwrap_or(0)
                 .min(out.len());
+            self.archive.count_decoded_after_the_budget(produced);
             let already_handed = usize::try_from(self.decoded.saturating_sub(before_the_call))
                 .unwrap_or(usize::MAX)
                 .min(produced);

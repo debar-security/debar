@@ -84,12 +84,14 @@ enum Extraction<'o> {
     Empty,
     Failed,
     Encrypted,
+    NotDecoded,
 }
 
 enum Opening {
     Decoded,
     Failed,
     Encrypted,
+    NotDecoded,
 }
 
 impl<'o> Entries<'o> {
@@ -222,6 +224,9 @@ impl<'o> Walking<'o> {
                 continue;
             }
             let extraction = self.extract(object, &record, context, pending)?;
+            if matches!(extraction, Extraction::Failed) {
+                context.reached_silently(Limit::DamagedStructure);
+            }
             if matches!(extraction, Extraction::Encrypted) && !self.encrypted {
                 self.encrypted = true;
                 pending.push_back(encrypted_fact());
@@ -281,6 +286,7 @@ impl<'o> Walking<'o> {
                 Opening::Decoded => {}
                 Opening::Failed => return Ok(Extraction::Failed),
                 Opening::Encrypted => return Ok(Extraction::Encrypted),
+                Opening::NotDecoded => return Ok(Extraction::NotDecoded),
             }
         }
         let Some(decoded) = &self.decoded_folder else {
@@ -333,7 +339,7 @@ impl<'o> Walking<'o> {
             index,
             content: FolderContent::NotDecoded,
         });
-        Opening::Failed
+        Opening::NotDecoded
     }
 
     fn decode_folder(
@@ -352,6 +358,7 @@ impl<'o> Walking<'o> {
             .folders
             .get(usize::try_from(index).unwrap_or(usize::MAX))
         else {
+            context.reached_silently(Limit::DamagedStructure);
             return Ok(self.not_decoded(index));
         };
         let length = folder.unpack_size();
@@ -537,7 +544,7 @@ fn cut<'o>(
             member_checks,
         } => (cursor, available, member_checks),
         FolderContent::Encrypted => return Ok(Extraction::Encrypted),
-        FolderContent::NotDecoded => return Ok(Extraction::Failed),
+        FolderContent::NotDecoded => return Ok(Extraction::NotDecoded),
     };
     let size = record.size();
     if place

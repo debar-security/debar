@@ -40,6 +40,7 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - The file that starts a folder's decoding is not scanned when the folder fails to decode, fails its own check, or uses a method Debar treats as a failed decode, such as Deflate, rather than as unsupported compression.
 - Each later file of that folder is cut from what was decoded before the failure, followed by zeros, and is scanned when its own check holds or it has none.
 - A file whose own check fails is not scanned, and the files after it still are.
+- Each file left unscanned names `damaged-structure` among the limits reached, and the scan is not wholly scanned.
 
 ## An Encrypted 7z File Is Not Scanned, And It And Every Later Entry Are Tested As Encrypted
 
@@ -69,6 +70,7 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - Each of its files is still tested against container signatures.
 - Files of the archive's other folders are scanned.
 - `decoded-folder-size` is named among the limits reached, and the scan is not wholly scanned.
+- An encrypted folder declaring more than 1 GiB has its files tested as not encrypted.
 
 ## A 7z Folder Debar Does Not Decode Has None Of Its Files Scanned And Names Unsupported Compression
 

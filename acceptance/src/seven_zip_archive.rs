@@ -126,6 +126,7 @@ pub struct Archive {
     pub declared_unpacked: Vec<(usize, u64)>,
     pub counted_streams: Vec<(usize, usize)>,
     pub substream_sizes: bool,
+    pub folder_checks: Vec<(usize, u32)>,
 }
 
 impl Archive {
@@ -140,6 +141,7 @@ impl Archive {
             declared_unpacked: Vec::new(),
             counted_streams: Vec::new(),
             substream_sizes: true,
+            folder_checks: Vec::new(),
         }
     }
 
@@ -165,6 +167,12 @@ impl Archive {
             header_method: Some(method),
             ..self
         }
+    }
+
+    #[must_use]
+    pub fn checking_folder(mut self, folder: usize, check: u32) -> Self {
+        self.folder_checks.push((folder, check));
+        self
     }
 
     #[must_use]
@@ -233,6 +241,7 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
             checks: archive.file_checks,
             sizes: archive.substream_sizes,
             counted: &archive.counted_streams,
+            folder_checks: &archive.folder_checks,
         },
     );
     files_info(&mut header, archive);
@@ -253,6 +262,7 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
                 checks: false,
                 sizes: true,
                 counted: &[],
+                folder_checks: &[],
             },
         );
     }
@@ -421,6 +431,7 @@ struct Substreams<'c> {
     checks: bool,
     sizes: bool,
     counted: &'c [(usize, usize)],
+    folder_checks: &'c [(usize, u32)],
 }
 
 fn streams_info(
@@ -460,6 +471,7 @@ fn streams_info(
             number(header, folder.unpacked_length);
         }
     }
+    folder_checks(header, folders.len(), substreams.folder_checks);
     header.push(END);
     if !files.is_empty() {
         header.push(SUBSTREAMS_INFO);
@@ -521,6 +533,28 @@ fn streams_info(
         header.push(END);
     }
     header.push(END);
+}
+
+fn folder_checks(header: &mut Vec<u8>, folders: usize, checks: &[(usize, u32)]) {
+    if checks.is_empty() {
+        return;
+    }
+    let check_of = |index: usize| {
+        checks
+            .iter()
+            .find(|(checked, _)| *checked == index)
+            .map(|(_, check)| *check)
+    };
+    header.push(CHECK);
+    header.push(0);
+    header.extend_from_slice(&flags(
+        &(0..folders)
+            .map(|index| check_of(index).is_some())
+            .collect::<Vec<_>>(),
+    ));
+    for check in (0..folders).filter_map(check_of) {
+        header.extend_from_slice(&check.to_le_bytes());
+    }
 }
 
 fn files_info(header: &mut Vec<u8>, archive: &Archive) {

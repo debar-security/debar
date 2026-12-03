@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use acceptance::produced_bytes::seen_by_signatures;
 use acceptance::seven_zip_archive::{
-    Archive, Branches, Entry, Folder, Method, branch_filtered, seven_zip_archive, stored_lzma2,
+    Archive, Branches, Entry, Folder, Method, branch_filtered, crc32, seven_zip_archive,
+    stored_lzma2,
 };
 use acceptance::{
     CompiledImage, Failure, Outcome, comparison_report_objects, compile, detections, lowercase_hex,
@@ -437,6 +438,81 @@ fn a_7z_archive_whose_header_cannot_be_read_has_no_entry_tested_or_scanned() -> 
     Ok(())
 }
 
+fn a_wrong_folder_check(requirement: &str, directory: &Path, image: &Path) -> Outcome<()> {
+    let (archive, contents) = three_files(&[Folder::of(Method::Lzma2)], true);
+    let [first, second, third] = &contents;
+    let folder_check = crc32(&contents.concat());
+    let scanned = |archive: Archive| -> Outcome<(Vec<String>, Option<Value>)> {
+        let found = objects(directory, image, &seven_zip_archive(&archive)?.bytes, &[])?;
+        Ok((
+            member_hashes(&found)?,
+            limits(archive_object(&found)?).cloned(),
+        ))
+    };
+    assert_eq!(
+        scanned(archive.clone().checking_folder(0, folder_check))?,
+        (
+            vec![sha256(first), sha256(second), sha256(third)],
+            Some(json!([]))
+        ),
+        "{requirement}: a folder whose own check holds"
+    );
+    assert_eq!(
+        scanned(archive.checking_folder(0, folder_check ^ 1))?,
+        (
+            vec![sha256(second), sha256(third)],
+            Some(json!(["damaged-structure"]))
+        ),
+        "{requirement}: a folder that fails its own check"
+    );
+    Ok(())
+}
+
+fn a_failed_check_in_native_mode(requirement: &str, directory: &Path, image: &Path) -> Outcome<()> {
+    let plain = seven_zip_archive(&Archive::new(
+        &[Folder::of(Method::Copy)],
+        vec![
+            Entry::file("a.txt", b"a first file no signature matches", 0),
+            Entry::file("b.txt", b"a second file no signature matches", 0),
+            Entry::file("c.txt", b"a third file no signature matches", 0),
+        ],
+    ))?;
+    let in_the_second = plain
+        .packed
+        .first()
+        .ok_or_else(|| missing("packed folder"))?
+        .start
+        .saturating_add(40);
+    let damaged_plain = with_byte(&plain.bytes, in_the_second, |byte| *byte ^= 0x55)?;
+    let input = directory.join("input");
+    write_file(&input, &damaged_plain)?;
+    let seen = seen_by_signatures(image, &input, "1MiB")?;
+    let [.., report, _ending] = seen.as_slice() else {
+        return Err(missing("report of the scan"));
+    };
+    assert_eq!(
+        (report.get("verdict"), limits(report)),
+        (
+            Some(&json!("NotWhollyScanned")),
+            Some(&json!(["DamagedStructure"]))
+        ),
+        "{requirement}: native mode"
+    );
+    let files_matched: BTreeSet<u64> = seen
+        .iter()
+        .filter(|line| {
+            line.get("sight") == Some(&json!("matched")) && line.get("parent") == Some(&json!(0))
+        })
+        .filter_map(|line| line.get("object").and_then(Value::as_u64))
+        .collect();
+    assert_eq!(
+        files_matched.len(),
+        2,
+        "{requirement}: native mode scans the files before and after the one left unscanned"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_7z_folder_that_fails_to_decode_has_its_first_file_unscanned_and_the_rest_cut_from_what_was_decoded()
 -> Outcome<()> {
@@ -470,7 +546,7 @@ fn a_7z_folder_that_fails_to_decode_has_its_first_file_unscanned_and_the_rest_cu
 
     assert_eq!(scanned(&checked)?, [sha256(second)], "{REQUIREMENT}");
     assert_eq!(
-        scanned(&checked.without_file_checks())?,
+        scanned(&checked.clone().without_file_checks())?,
         [sha256(second), sha256(&third_as_decoded)],
         "{REQUIREMENT}: without checks"
     );
@@ -506,6 +582,24 @@ fn a_7z_folder_that_fails_to_decode_has_its_first_file_unscanned_and_the_rest_cu
         [sha256(first), sha256(third)],
         "{REQUIREMENT}: a file whose own check fails"
     );
+    assert_eq!(
+        limits(archive_object(&found)?),
+        Some(&json!(["damaged-structure"])),
+        "{REQUIREMENT}: a file whose own check fails"
+    );
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &seven_zip_archive(&checked)?.bytes,
+        &[],
+    )?;
+    assert_eq!(
+        limits(archive_object(&found)?),
+        Some(&json!(["damaged-structure"])),
+        "{REQUIREMENT}: a folder that fails to decode"
+    );
+    a_wrong_folder_check(REQUIREMENT, &directory, &compiled.image)?;
+    a_failed_check_in_native_mode(REQUIREMENT, &directory, &compiled.image)?;
     assert_eq!(
         stored_lzma2(b"x", None).last(),
         Some(&0),
@@ -658,6 +752,12 @@ fn a_7z_file_over_a_size_limit_is_skipped_without_its_entry_test() -> Outcome<()
             .iter()
             .any(|object| distinct(object).contains(&MAX_FILES.to_owned())),
         "{REQUIREMENT}"
+    );
+    assert!(
+        found
+            .iter()
+            .all(|object| !distinct(object).contains(&"Test.Big.UNOFFICIAL".to_owned())),
+        "{REQUIREMENT}: the file-count limit ends entry tests"
     );
     Ok(())
 }
@@ -839,6 +939,30 @@ fn a_7z_folder_declaring_more_than_1_gib_has_none_of_its_files_scanned() -> Outc
         limits(archive),
         Some(&json!(["decoded-folder-size"])),
         "{REQUIREMENT}"
+    );
+
+    let (encrypted_directory, encrypted) = databases(
+        "7z-encrypted-over-a-gibibyte",
+        "Test.Clear:CL_TYPE_7Z:*:^a\\.txt$:*:*:0:*:*:\n\
+         Test.Encrypted:CL_TYPE_7Z:*:^a\\.txt$:*:*:1:*:*:\n",
+    )?;
+    let found = objects(
+        &encrypted_directory,
+        &encrypted.image,
+        &seven_zip_archive(
+            &Archive::new(
+                &[Folder::of(Method::Aes)],
+                vec![Entry::file("a.txt", &declared, 0)],
+            )
+            .declaring_for_folder(0, TWO_GIBIBYTES),
+        )?
+        .bytes,
+        &[],
+    )?;
+    assert_eq!(
+        distinct(archive_object(&found)?),
+        ["Test.Clear.UNOFFICIAL"],
+        "{REQUIREMENT}: an encrypted folder"
     );
 
     let plain = b"a file no signature matches";
