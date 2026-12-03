@@ -93,6 +93,7 @@ pub fn each_as_it_finishes<T, R>(
     threads: ThreadCount,
     work: impl Fn(T) -> R + Sync,
     mut finished: impl FnMut(R) -> Continue,
+    mut finished_after_the_stop: impl FnMut(R),
 ) -> Result<(), ThreadsError>
 where
     T: Send,
@@ -150,13 +151,14 @@ where
             })
             .map_err(ThreadsError::CannotStart)?;
         running.push(feeder);
-        for result in &result_receiver {
+        let mut results = result_receiver.iter();
+        for result in results.by_ref() {
             if finished(result) == Continue::Stop {
                 stopped.store(true, Ordering::Release);
                 break;
             }
         }
-        drop(result_receiver);
+        results.for_each(&mut finished_after_the_stop);
         let mut panicked = false;
         for running in running {
             panicked |= running.join().is_err();
@@ -195,6 +197,7 @@ mod tests {
                     finished.push(result);
                     Continue::Next
                 },
+                |_| {},
             )
             .unwrap();
             finished.sort_unstable();
@@ -213,16 +216,18 @@ mod tests {
                 finished.push(result);
                 Continue::Next
             },
+            |_| {},
         )
         .unwrap();
         assert_eq!(finished, (0..10).collect::<Vec<_>>());
     }
 
     #[test]
-    fn once_stopped_no_further_item_is_taken_and_no_result_delivered() {
+    fn once_stopped_no_further_item_is_taken_and_every_result_already_due_comes_after_the_stop() {
         for threads in [1, 4] {
             let taken = AtomicUsize::new(0);
-            let mut delivered = 0_u32;
+            let mut delivered = 0_usize;
+            let mut after_the_stop = 0_usize;
             let items = (0..1_000_u32).inspect(|_| {
                 taken.fetch_add(1, Ordering::Relaxed);
             });
@@ -234,13 +239,13 @@ mod tests {
                     delivered += 1;
                     Continue::Stop
                 },
+                |_| after_the_stop += 1,
             )
             .unwrap();
+            let taken = taken.load(Ordering::Relaxed);
             assert_eq!(delivered, 1);
-            assert!(
-                taken.load(Ordering::Relaxed) <= 2 + 3 * threads,
-                "{threads}"
-            );
+            assert_eq!(delivered + after_the_stop, taken, "{threads}");
+            assert!(taken <= 2 + 3 * threads, "{threads}");
         }
     }
 }

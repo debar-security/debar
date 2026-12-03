@@ -1,14 +1,15 @@
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use debar_interfaces::{
-    EffectiveSettings, GivenSettings, Listing, Outcome, OutputFormat, Provenance, ScanEnd,
-    image_digest, json_line, matched_content_lines, measure_scan, ready_image, scan_exit_code,
-    scan_paths, settings_listing, text_line, write_comparison_report,
+    EffectiveSettings, FileResult, GivenSettings, Listing, Outcome, OutputFormat, Provenance,
+    ScanEnd, image_digest, json_line, matched_content_lines, measure_scan, ready_image,
+    scan_exit_code, scan_paths, settings_listing, text_line, write_comparison_report,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
@@ -338,11 +339,12 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         OutputFormat::JsonLines => false,
         OutputFormat::Auto => std::io::stdout().is_terminal(),
     };
-    let mut worst = Outcome::Clean;
+    let worst = Cell::new(Outcome::Clean);
+    let fold = |result: &FileResult| worst.set(worst.get().max(result.outcome()));
     let mut unwritable = None;
     let mut output = std::io::stdout().lock();
-    let scanned = scan_paths(&image, paths, &effective, |result| {
-        worst = worst.max(result.outcome());
+    let written = |result: &FileResult| {
+        fold(result);
         let line = if as_text {
             text_line(result, &provenance)
         } else {
@@ -355,7 +357,8 @@ fn scan_command(options: &[OsString]) -> ExitCode {
                 Continue::Stop
             }
         }
-    });
+    };
+    let scanned = scan_paths(&image, paths, &effective, written, &fold);
     let end = match (scanned, unwritable) {
         (_, Some(error)) => {
             eprintln!("debar: cannot write the results: {error}");
@@ -367,7 +370,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         }
         (Ok(()), None) => ScanEnd::Finished,
     };
-    ExitCode::from(scan_exit_code(worst, end))
+    ExitCode::from(scan_exit_code(worst.get(), end))
 }
 
 enum SettingsRequest {
