@@ -416,7 +416,10 @@ pub fn settings_table() -> [Setting; 22] {
                 default: OutputFormat::Auto,
             },
             does: "How `debar scan` writes each file's result: `json-lines`, one JSON object per line; `text`, one line per file for a person to read; or `auto`, text when standard output is a terminal and JSON Lines otherwise.",
-            bound: Bound::NotABound,
+            bound: Bound::Resource {
+                bounds: "how each result is written to standard output, one line per file in either format",
+                sizing: "either format costs about the same, a few hundred bytes of output and of processor work per file, and neither changes what is scanned",
+            },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
         },

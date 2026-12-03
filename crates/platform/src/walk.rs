@@ -24,6 +24,7 @@ pub enum WalkFailure {
     Unopenable(io::Error),
     UnreadableDirectory(io::Error),
     DeeperThanAllowed { deepest_level: u64 },
+    NotAFile,
 }
 
 impl fmt::Display for WalkFailure {
@@ -33,6 +34,10 @@ impl fmt::Display for WalkFailure {
             Self::UnreadableDirectory(reason) => {
                 write!(formatter, "cannot read the directory: {reason}")
             }
+            Self::NotAFile => write!(
+                formatter,
+                "it is neither a regular file nor a directory, so it is not read"
+            ),
             Self::DeeperThanAllowed { deepest_level } => write!(
                 formatter,
                 "it lies more than {deepest_level} levels below the path named, so it is not walked"
@@ -180,7 +185,7 @@ impl Walk {
     }
 
     fn enter_named(&mut self, path: PathBuf) -> Option<Walked> {
-        let opened = match File::open(&path) {
+        let opened = match open_without_waiting(&path) {
             Ok(opened) => opened,
             Err(reason) => return Some(unwalked(path, WalkFailure::Unopenable(reason))),
         };
@@ -189,7 +194,10 @@ impl Walk {
                 .enter_directory(opened, path, 0)
                 .err()
                 .map(Walked::Unwalked),
-            Ok(_) => Some(Walked::File(OpenedFile { file: opened, path })),
+            Ok(metadata) if metadata.is_file() => {
+                Some(Walked::File(OpenedFile { file: opened, path }))
+            }
+            Ok(_) => Some(unwalked(path, WalkFailure::NotAFile)),
             Err(reason) => Some(unwalked(path, WalkFailure::Unopenable(reason))),
         }
     }
@@ -212,6 +220,13 @@ impl Walk {
             }),
         }
     }
+}
+
+fn open_without_waiting(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
 }
 
 fn open_not_following(path: &Path) -> io::Result<File> {
@@ -330,5 +345,24 @@ mod tests {
 
         assert_eq!(reached.files, [root.join("one/shallow")]);
         assert_eq!(reached.unwalked, [root.join("one/two")]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_named_fifo_without_a_writer_is_refused_at_once() {
+        let root = scratch("named-fifo");
+        let fifo = root.join("fifo");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        let walked: Vec<Walked> = walk(vec![fifo.clone()], 8).collect();
+
+        assert!(matches!(
+            walked.as_slice(),
+            [Walked::Unwalked(Unwalked { path, failure: WalkFailure::NotAFile })] if *path == fifo
+        ));
     }
 }

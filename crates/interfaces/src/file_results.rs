@@ -40,6 +40,7 @@ pub enum FileErrorKind {
     Unopenable,
     UnreadableDirectory,
     DeeperThanWalkDepth,
+    NotAFile,
     Unreadable,
     ChangedWhileScanned,
     ScanFailed,
@@ -51,6 +52,7 @@ impl FileErrorKind {
             Self::Unopenable => "unopenable",
             Self::UnreadableDirectory => "unreadable-directory",
             Self::DeeperThanWalkDepth => "deeper-than-walk-depth",
+            Self::NotAFile => "not-a-file",
             Self::Unreadable => "unreadable",
             Self::ChangedWhileScanned => "changed-while-scanned",
             Self::ScanFailed => "scan-failed",
@@ -273,6 +275,7 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
         WalkFailure::UnreadableDirectory(_) => {
             (FileErrorKind::UnreadableDirectory, failure.to_string())
         }
+        WalkFailure::NotAFile => (FileErrorKind::NotAFile, failure.to_string()),
         WalkFailure::DeeperThanAllowed { .. } => (
             FileErrorKind::DeeperThanWalkDepth,
             format!("{failure}; walk.depth bounds how deep a walk goes"),

@@ -11,7 +11,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 ## debar scan Writes One Result Per File As That File Finishes
 
 - Each regular file named, and each regular file under a directory named, gets one result.
-- A result is written, and reaches whoever reads the output, as soon as its file is scanned, before the next file is opened when `threads.scans` is 1.
+- A result is written, and reaches whoever reads the output, as soon as its file is scanned, while later files are still being scanned.
 - With `output.format` `json-lines`, or `auto` when standard output is not a terminal, each result is one line holding one JSON object.
 - With `output.format` `text`, each result is one line starting with the file's path and ending with the image and the settings digest.
 
@@ -33,12 +33,15 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 
 ## A File That Cannot Be Scanned Gets An Error Record, And Is Never Clean
 
-- A path that cannot be opened gets a record with its `path` and an `error` holding its `kind`, a `message` and whether it is `retryable`, and no `verdict`.
+- A path that cannot be opened gets a record with its `path` and an `error` holding its `kind`, a `message` and whether it is `retryable`; it has no `verdict` when nothing was detected.
+- A path named that is neither a regular file nor a directory, such as a FIFO, is not read and gets an error record at once, whether or not anything writes to it.
+- A scan that fails after a detection gets the `verdict` `detected`, its detections and its `error` in one record.
 - The other paths are still scanned.
 
 ## debar scan Exits With The Worst Outcome Of Its Files
 
-- 1 when any file is detected, whatever the others are.
+- 1 when any file is detected, whatever the others are, a record with both a detection and an error included, and even when the results cannot all be written.
+- Otherwise 5 when the results cannot be written, such as to a pipe its reader has closed; the scan stops there.
 - Otherwise 3 when any file gets an error record, otherwise 2 when any is incomplete, otherwise 0.
 - A skipped record leaves the exit code as it is.
 - 4, writing no result, for an option it cannot read, a setting refused, no path given, or an image it cannot use.

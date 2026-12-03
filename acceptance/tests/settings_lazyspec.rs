@@ -102,8 +102,6 @@ fn is_scoped_name(name: &str) -> bool {
         .is_some_and(|(scope, setting)| words(scope) && words(setting))
 }
 
-const CHOICES_BOUNDING_NOTHING: [&str; 1] = ["output.format"];
-
 #[test]
 fn every_setting_has_a_scoped_name_a_type_a_default_a_unit_and_a_description() {
     const REQUIREMENT: &str =
@@ -135,14 +133,7 @@ fn every_setting_has_a_scoped_name_a_type_a_default_a_unit_and_a_description() {
             fields["line"].starts_with(&format!("{name} = {} # ", fields["default"])),
             "{REQUIREMENT}: {name}"
         );
-        let named_as_bounding_nothing = CHOICES_BOUNDING_NOTHING.contains(&name.as_str());
-        if named_as_bounding_nothing {
-            assert_eq!(fields["type"], "choice", "{REQUIREMENT}: {name}");
-            assert!(!fields.contains_key("bounds"), "{REQUIREMENT}: {name}");
-        }
-        if (fields.contains_key("bounds") || fields["type"] != "switch")
-            && !named_as_bounding_nothing
-        {
+        if fields.contains_key("bounds") || fields["type"] != "switch" {
             assert!(
                 fields.get("bounds").is_some_and(|text| !text.is_empty())
                     && fields.get("sizing").is_some_and(|text| !text.is_empty()),
