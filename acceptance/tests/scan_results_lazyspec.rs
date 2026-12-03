@@ -159,6 +159,14 @@ fn findings(record: &Value) -> Checked<Vec<(String, Option<String>)>> {
         .collect()
 }
 
+const DIGEST_BYTES: usize = 32;
+
+fn holds_digest(bytes: &[u8], digest: &str) -> bool {
+    bytes
+        .windows(DIGEST_BYTES)
+        .any(|window| lowercase_hex(window) == digest)
+}
+
 fn make_fifo(path: &Path) -> Checked<()> {
     if Command::new("mkfifo").arg(path).status()?.success() {
         Ok(())
@@ -310,6 +318,10 @@ fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and
     assert_eq!(names(&record)?, [DETECTION], "{REQUIREMENT}");
     assert_eq!(findings(&record)?, [], "{REQUIREMENT}");
     assert!(is_lowercase_digest(&record["image"]), "{REQUIREMENT}");
+    assert!(
+        holds_digest(&std::fs::read(&compiled.image)?, text_of(&record, "image")?),
+        "{REQUIREMENT}"
+    );
     assert!(is_lowercase_digest(&record["settings"]), "{REQUIREMENT}");
 
     assert_eq!(
@@ -340,6 +352,26 @@ fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and
         record["settings"],
         "{REQUIREMENT}"
     );
+
+    let two_parts = files.join("two-parts.zip");
+    write_file(
+        &two_parts,
+        &zip_archive(&[
+            Member::deflated("first", b"MARK in the first part"),
+            Member::deflated("second", b"MARK in the second part"),
+        ]),
+    )?;
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--limits.regular-expression-object-size=10B")
+            .arg(&two_parts),
+    )?;
+    let each_part = record_for(&records, &two_parts)?;
+    let regular_expression_skips = findings(each_part)?
+        .into_iter()
+        .filter(|(limit, _)| limit == "regular-expression-object-size")
+        .count();
+    assert_eq!(regular_expression_skips, 2, "{REQUIREMENT}: {each_part}");
     Ok(())
 }
 
@@ -420,6 +452,8 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() -> Checked<()> {
         );
     }
 
+    a_small_file_is_incomplete_only_over_the_file_size(&files, &compiled.image, REQUIREMENT)?;
+
     let marked = files.join("marked");
     write_file(&marked, b"MARK and no expression")?;
     let (_, records) = scanned(
@@ -442,6 +476,28 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() -> Checked<()> {
         "clean",
         "{REQUIREMENT}"
     );
+    Ok(())
+}
+
+fn a_small_file_is_incomplete_only_over_the_file_size(
+    files: &Path,
+    image: &Path,
+    requirement: &str,
+) -> Checked<()> {
+    let tiny = files.join("tiny");
+    write_file(&tiny, BODY)?;
+    let (_, records) = scanned(debar_scan(image)?.arg("--limits.file-size=3B").arg(&tiny))?;
+    let over = record_for(&records, &tiny)?;
+    assert_eq!(over["verdict"], "incomplete", "{requirement}: {over}");
+    assert_eq!(
+        findings(over)?,
+        [("file-size".to_owned(), Some("limits.file-size".to_owned()))],
+        "{requirement}: {over}"
+    );
+    let (_, records) = scanned(debar_scan(image)?.arg("--limits.file-size=4B").arg(&tiny))?;
+    let within = record_for(&records, &tiny)?;
+    assert_eq!(within["verdict"], "clean", "{requirement}: {within}");
+    assert_eq!(findings(within)?, [], "{requirement}: {within}");
     Ok(())
 }
 

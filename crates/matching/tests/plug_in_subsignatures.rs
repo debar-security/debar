@@ -297,6 +297,69 @@ fn regular_expressions_are_not_matched_in_an_object_larger_than_the_limit() {
     );
 }
 
+fn regular_expressions_skipped(image: &[u8], object: &[u8], largest: u64) -> bool {
+    let image = Image::open(image).unwrap();
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: Some(largest),
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    scan_object(&image, request, || Ok(None), object)
+        .unwrap()
+        .regular_expressions_skipped
+}
+
+#[test]
+fn an_object_over_the_limit_skips_regular_expressions_only_where_one_would_be_searched() {
+    let image = image_of(
+        &[Signature {
+            name: "Test.Regular",
+            expression: leaf(2),
+            subsignatures: vec![
+                content(b"MARK"),
+                content(b"OTHER"),
+                Subsignature::RegularExpression(RegularExpressionSubsignature {
+                    trigger: Some(leaf(1)),
+                    ..regular("abc")
+                }),
+            ],
+        }],
+        None,
+    );
+    assert!(!regular_expressions_skipped(&image, b"MARK.....abc", 1));
+    assert!(regular_expressions_skipped(&image, b"MARK.OTHER....abc", 1));
+
+    let placed_at = |distance| {
+        image_of(
+            &[with_expression(
+                leaf(1),
+                RegularExpressionSubsignature {
+                    placement: Placement::FromStart { distance, shift: 0 },
+                    ..regular("abc")
+                },
+            )],
+            None,
+        )
+    };
+    assert!(regular_expressions_skipped(
+        &placed_at(6),
+        b"MARK....abc!",
+        1
+    ));
+    assert!(!regular_expressions_skipped(
+        &placed_at(32),
+        b"MARK....abc!",
+        1
+    ));
+}
+
 #[test]
 fn an_expression_that_exhausts_a_backtracking_engines_step_limit_still_matches() {
     let mut nested = b"MARK".to_vec();
