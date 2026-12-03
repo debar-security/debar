@@ -17,8 +17,9 @@ pub enum AllowedPath {
     Under(&'static str),
 }
 
-pub const MAY_NAME_THE_REFERENCE_SCANNER: [AllowedPath; 7] = [
+pub const MAY_NAME_THE_REFERENCE_SCANNER: [AllowedPath; 8] = [
     AllowedPath::File("PRODUCT.md"),
+    AllowedPath::File("docs/beyond-the-reference.md"),
     AllowedPath::File("README.md"),
     AllowedPath::Under("specs/"),
     AllowedPath::Under("crates/compat-clamav/"),
