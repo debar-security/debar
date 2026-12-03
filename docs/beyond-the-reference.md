@@ -1,6 +1,6 @@
 # Beyond the reference scanner
 
-Debar loads the signature databases of each supported signature format unchanged (`PRODUCT.md`). Every detection the reference scanner makes, Debar makes (Constitution §1). The reference scanner's detections are a floor, not a ceiling: where it misses something because of a defect or a limit set for its own design, Debar may report more. A detection beyond the reference scanner's is never a false positive.
+Debar loads the signature databases of each supported signature format unchanged (`PRODUCT.md`). Debar's aim is to make every detection the reference scanner makes (Constitution §1); where one of Debar's own bounds stops a scan short, it can miss one, and the file is then reported as not wholly scanned, never clean. The reference scanner's detections are a floor, not a ceiling: where it misses something because of a defect or a limit set for its own design, Debar may report more. A detection beyond the reference scanner's is never a false positive.
 
 This page lists every case where Debar, as it is now, reports more than the reference scanner at its pinned version for the same file, databases and settings: a detection the reference scanner does not make, or a file reported as not wholly scanned where the reference scanner reports it clean. A change that adds or removes such a case updates this page in the same pull request.
 
