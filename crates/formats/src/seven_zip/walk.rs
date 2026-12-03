@@ -1,5 +1,5 @@
 use crate::seven_zip::archive_header::ArchiveHeader;
-use crate::seven_zip::header_reader::Malformed;
+use crate::seven_zip::header_reader::{Bits, Unread};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileRecord {
@@ -48,13 +48,13 @@ pub struct Walk {
 }
 
 impl Walk {
-    pub fn validated(header: &ArchiveHeader) -> Result<(), Malformed> {
+    pub fn validated(header: &ArchiveHeader) -> Result<(), Unread> {
         let mut walk = Self::default();
         while walk.next_file(header)?.is_some() {}
         Ok(())
     }
 
-    pub fn next_file(&mut self, header: &ArchiveHeader) -> Result<Option<FileRecord>, Malformed> {
+    pub fn next_file(&mut self, header: &ArchiveHeader) -> Result<Option<FileRecord>, Unread> {
         let index = self.index;
         if index >= header.files.count {
             return Ok(None);
@@ -69,18 +69,18 @@ impl Walk {
         }))
     }
 
-    fn content_of(&mut self, header: &ArchiveHeader, index: u32) -> Result<Content, Malformed> {
+    fn content_of(&mut self, header: &ArchiveHeader, index: u32) -> Result<Content, Unread> {
         let files = &header.files;
-        let has_stream = !flag(files.empty_streams.as_deref(), index);
+        let has_stream = !flag(files.empty_streams.as_ref(), index);
         if has_stream {
             let streams = header
                 .streams
                 .unpack_streams
                 .as_ref()
                 .filter(|streams| streams.count != 0)
-                .ok_or(Malformed)?;
+                .ok_or(Unread::Damaged)?;
             if self.stream_index > streams.count {
-                return Err(Malformed);
+                return Err(Unread::Damaged);
             }
             let content = Content::Stream {
                 size: streams.size(self.stream_index),
@@ -90,7 +90,7 @@ impl Walk {
             return Ok(content);
         }
         let empty_file = files.empty_files.is_some()
-            && flag(files.empty_files.as_deref(), self.empty_stream_index);
+            && flag(files.empty_files.as_ref(), self.empty_stream_index);
         self.empty_stream_index = self.empty_stream_index.saturating_add(1);
         Ok(if empty_file {
             Content::EmptyFile
@@ -103,7 +103,7 @@ impl Walk {
         &mut self,
         header: &ArchiveHeader,
         content: &Content,
-    ) -> Result<Option<FolderPlace>, Malformed> {
+    ) -> Result<Option<FolderPlace>, Unread> {
         let has_stream = matches!(content, Content::Stream { .. });
         if !has_stream && self.stream_in_folder == 0 {
             return Ok(None);
@@ -114,7 +114,7 @@ impl Walk {
                 let folder = usize::try_from(self.folder)
                     .ok()
                     .and_then(|folder| folders.get(folder))
-                    .ok_or(Malformed)?;
+                    .ok_or(Unread::Damaged)?;
                 if folder.unpack_stream_count != 0 {
                     break;
                 }
@@ -148,9 +148,6 @@ impl Walk {
     }
 }
 
-fn flag(flags: Option<&[bool]>, index: u32) -> bool {
-    flags
-        .and_then(|flags| flags.get(usize::try_from(index).ok()?))
-        .copied()
-        .unwrap_or(false)
+fn flag(flags: Option<&Bits>, index: u32) -> bool {
+    flags.and_then(|flags| flags.get(index)).unwrap_or(false)
 }

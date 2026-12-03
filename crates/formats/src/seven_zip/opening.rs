@@ -8,7 +8,7 @@ use crate::seven_zip::archive_header::{
 };
 use crate::seven_zip::folder::Decoding;
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, PackedStream};
-use crate::seven_zip::header_reader::{HeaderReader, Malformed};
+use crate::seven_zip::header_reader::{HeaderReader, Unread};
 use crate::seven_zip::walk::Walk;
 
 pub const SIGNATURE: &[u8] = b"7z\xbc\xaf\x27\x1c";
@@ -16,10 +16,11 @@ pub const START_HEADER_BYTES: u64 = 32;
 pub const LARGEST_ALLOCATION: u64 = 1 << 30;
 const MAJOR_VERSION: u8 = 0;
 const RECOVERY_SEARCH_BYTES: u64 = 500;
+const HELD_PER_HEADER_BYTE: u64 = 16;
 const HEADER_MARKS: [[u8; 2]; 2] = [[0x17, 0x06], [0x01, 0x04]];
 
 pub enum Opened {
-    Archive(Archive),
+    Archive(Box<Archive>),
     Nothing,
     Damaged { at: u64 },
     Encrypted,
@@ -63,7 +64,8 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
         return Ok(Opened::Damaged { at: header_at });
     }
     let damaged = Opened::Damaged { at: header_at };
-    let mut reader = HeaderReader::new(&header);
+    archive.charge_decoded(header.len())?;
+    let mut reader = HeaderReader::new(&header, allowance(&header, largest_history));
     let decoded;
     match first_property(&mut reader) {
         Ok(FirstProperty::Header) => {}
@@ -72,21 +74,26 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
                 Decoded::Header(bytes) => decoded = bytes,
                 Decoded::Refused(refused) => return Ok(refused),
             }
-            reader = HeaderReader::new(&decoded);
+            archive.charge_decoded(decoded.len())?;
+            reader = HeaderReader::new(&decoded, allowance(&decoded, largest_history));
             if !matches!(first_property(&mut reader), Ok(FirstProperty::Header)) {
                 return Ok(damaged);
             }
         }
-        Ok(FirstProperty::Other) | Err(Malformed) => return Ok(damaged),
+        Ok(FirstProperty::Other) | Err(Unread::Damaged) => return Ok(damaged),
+        Err(Unread::BeyondTheAllowance) => return Ok(Opened::HeaderBeyondTheDecoderLimit),
     }
-    let Ok(header) = archive_header(&mut reader) else {
-        return Ok(damaged);
+    let header = match archive_header(&mut reader) {
+        Ok(header) => header,
+        Err(Unread::Damaged) => return Ok(damaged),
+        Err(Unread::BeyondTheAllowance) => return Ok(Opened::HeaderBeyondTheDecoderLimit),
     };
+    archive.charge_decoded(usize::try_from(header.files.count).unwrap_or(usize::MAX))?;
     if Walk::validated(&header).is_err() {
         return Ok(damaged);
     }
     let data_start = header.streams.data_offset.wrapping_add(START_HEADER_BYTES);
-    Ok(Opened::Archive(Archive { header, data_start }))
+    Ok(Opened::Archive(Box::new(Archive { header, data_start })))
 }
 
 fn next_header(archive: &Object<'_>) -> Result<Option<NextHeader>, InputError> {
@@ -152,8 +159,12 @@ fn encoded_header(
     largest_history: u64,
 ) -> Result<Decoded, InputError> {
     let damaged = Decoded::Refused(Opened::Damaged { at: 0 });
-    let Ok(streams) = streams_info(reader) else {
-        return Ok(damaged);
+    let streams = match streams_info(reader) {
+        Ok(streams) => streams,
+        Err(Unread::Damaged) => return Ok(damaged),
+        Err(Unread::BeyondTheAllowance) => {
+            return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
+        }
     };
     let ([folder], Some(pack_sizes)) = (streams.folders.as_slice(), &streams.pack_sizes) else {
         return Ok(damaged);
@@ -190,6 +201,13 @@ fn encoded_header(
         return Ok(damaged);
     }
     Ok(Decoded::Header(decoded))
+}
+
+fn allowance(header: &[u8], largest_history: u64) -> u64 {
+    u64::try_from(header.len())
+        .unwrap_or(u64::MAX)
+        .saturating_mul(HELD_PER_HEADER_BYTE)
+        .min(largest_history)
 }
 
 pub fn crc32(bytes: &[u8]) -> u32 {

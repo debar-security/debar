@@ -37,6 +37,7 @@ pub enum Method {
     Lzma2Stored { cut_after: Option<usize> },
     Aes,
     Deflate,
+    Ppmd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,6 +294,10 @@ fn coded_folder(folder: Folder, unpacked: &[u8]) -> CodedFolder {
             coder(&[0x06, 0xf1, 0x07, 0x01], &[0x13]),
         ),
         Method::Deflate => (scrambled(&filtered), coder(&[0x04, 0x01, 0x08], &[])),
+        Method::Ppmd => (
+            scrambled(&filtered),
+            coder(&[0x03, 0x04, 0x01], &[0x06, 0x00, 0x00, 0x00, 0x01]),
+        ),
     };
     let unpacked_length = u64::try_from(unpacked.len()).unwrap();
     let Some(branches) = folder.branches else {

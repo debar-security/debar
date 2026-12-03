@@ -1,5 +1,5 @@
 use crate::seven_zip::folder::{Coder, Folder};
-use crate::seven_zip::header_reader::{Flags, HeaderReader, Malformed};
+use crate::seven_zip::header_reader::{Bits, Checks, Flags, HeaderReader, Unread};
 
 const END: u64 = 0x00;
 const HEADER: u64 = 0x01;
@@ -25,6 +25,13 @@ const MOST_CODERS: u32 = 32;
 const MOST_CODER_STREAMS: u32 = 32;
 const FILE_RECORD_BYTES: u64 = 32;
 const LARGEST_HEADER_TABLE: u64 = 1 << 30;
+const NUMBER_HELD_BYTES: u64 = 8;
+const STREAM_INDEX_HELD_BYTES: u64 = 4;
+const NAME_END_HELD_BYTES: u64 = 4;
+
+fn held_bytes<T>() -> u64 {
+    u64::try_from(size_of::<T>()).unwrap_or(u64::MAX)
+}
 
 #[derive(Debug, Default)]
 pub struct StreamsInfo {
@@ -38,7 +45,7 @@ pub struct StreamsInfo {
 pub struct UnpackStreams {
     pub count: u32,
     pub sizes: Vec<u64>,
-    pub checks: Vec<Option<u32>>,
+    pub checks: Checks,
 }
 
 impl UnpackStreams {
@@ -51,20 +58,34 @@ impl UnpackStreams {
     }
 
     pub fn check(&self, index: u32) -> Option<u32> {
-        usize::try_from(index)
-            .ok()
-            .and_then(|index| self.checks.get(index))
-            .copied()
-            .flatten()
+        self.checks.of(index)
     }
 }
 
 #[derive(Debug, Default)]
 pub struct FilesInfo {
     pub count: u32,
-    pub empty_streams: Option<Vec<bool>>,
-    pub empty_files: Option<Vec<bool>>,
-    pub names: Option<Vec<Vec<u8>>>,
+    pub empty_streams: Option<Bits>,
+    pub empty_files: Option<Bits>,
+    pub names: Option<Names>,
+}
+
+#[derive(Debug, Default)]
+pub struct Names {
+    low_bytes: Vec<u8>,
+    ends: Vec<u32>,
+}
+
+impl Names {
+    pub fn name(&self, index: u32) -> Option<&[u8]> {
+        let index = usize::try_from(index).ok()?;
+        let end = usize::try_from(*self.ends.get(index)?).ok()?;
+        let start = match index.checked_sub(1) {
+            Some(before) => usize::try_from(*self.ends.get(before)?).ok()?,
+            None => 0,
+        };
+        self.low_bytes.get(start..end)
+    }
 }
 
 #[derive(Debug)]
@@ -79,7 +100,7 @@ pub enum FirstProperty {
     Other,
 }
 
-pub fn first_property(reader: &mut HeaderReader<'_>) -> Result<FirstProperty, Malformed> {
+pub fn first_property(reader: &mut HeaderReader<'_>) -> Result<FirstProperty, Unread> {
     Ok(match reader.number()? {
         HEADER => FirstProperty::Header,
         ENCODED_HEADER => FirstProperty::EncodedHeader,
@@ -87,7 +108,7 @@ pub fn first_property(reader: &mut HeaderReader<'_>) -> Result<FirstProperty, Ma
     })
 }
 
-pub fn archive_header(reader: &mut HeaderReader<'_>) -> Result<ArchiveHeader, Malformed> {
+pub fn archive_header(reader: &mut HeaderReader<'_>) -> Result<ArchiveHeader, Unread> {
     let mut property = reader.number()?;
     if property == ARCHIVE_PROPERTIES {
         archive_properties_skipped(reader)?;
@@ -105,33 +126,33 @@ pub fn archive_header(reader: &mut HeaderReader<'_>) -> Result<ArchiveHeader, Ma
         });
     }
     if property != FILES_INFO {
-        return Err(Malformed);
+        return Err(Unread::Damaged);
     }
     let files = files_info(reader)?;
     Ok(ArchiveHeader { streams, files })
 }
 
-fn archive_properties_skipped(reader: &mut HeaderReader<'_>) -> Result<(), Malformed> {
+fn archive_properties_skipped(reader: &mut HeaderReader<'_>) -> Result<(), Unread> {
     while reader.number()? != END {
         reader.sized_data_skipped_if_present()?;
     }
     Ok(())
 }
 
-fn awaited(reader: &mut HeaderReader<'_>, wanted: u64) -> Result<(), Malformed> {
+fn awaited(reader: &mut HeaderReader<'_>, wanted: u64) -> Result<(), Unread> {
     loop {
         let property = reader.number()?;
         if property == wanted {
             return Ok(());
         }
         if property == END {
-            return Err(Malformed);
+            return Err(Unread::Damaged);
         }
         reader.sized_data_skipped()?;
     }
 }
 
-pub fn streams_info(reader: &mut HeaderReader<'_>) -> Result<StreamsInfo, Malformed> {
+pub fn streams_info(reader: &mut HeaderReader<'_>) -> Result<StreamsInfo, Unread> {
     let mut streams = StreamsInfo::default();
     loop {
         match reader.number()? {
@@ -145,18 +166,20 @@ pub fn streams_info(reader: &mut HeaderReader<'_>) -> Result<StreamsInfo, Malfor
             SUBSTREAMS_INFO if streams.unpack_streams.as_ref().is_none_or(|s| s.count == 0) => {
                 streams.unpack_streams = Some(substreams_info(reader, &mut streams.folders)?);
             }
-            _ => return Err(Malformed),
+            _ => return Err(Unread::Damaged),
         }
     }
 }
 
-fn pack_info(reader: &mut HeaderReader<'_>) -> Result<(u64, Vec<u64>), Malformed> {
+fn pack_info(reader: &mut HeaderReader<'_>) -> Result<(u64, Vec<u64>), Unread> {
     let offset = reader.number()?;
     let count = reader.count()?;
     awaited(reader, SIZE)?;
     let mut sizes = Vec::new();
     for _ in 0..count {
-        sizes.push(reader.number()?);
+        let size = reader.number()?;
+        reader.hold(NUMBER_HELD_BYTES)?;
+        sizes.push(size);
     }
     loop {
         match reader.number()? {
@@ -169,18 +192,21 @@ fn pack_info(reader: &mut HeaderReader<'_>) -> Result<(u64, Vec<u64>), Malformed
     }
 }
 
-fn unpack_info(reader: &mut HeaderReader<'_>) -> Result<Vec<Folder>, Malformed> {
+fn unpack_info(reader: &mut HeaderReader<'_>) -> Result<Vec<Folder>, Unread> {
     awaited(reader, FOLDER)?;
     let count = reader.count()?;
     reader.internal()?;
     let mut folders = Vec::new();
     for _ in 0..count {
+        reader.hold(held_bytes::<Folder>())?;
         folders.push(folder(reader)?);
     }
     awaited(reader, CODERS_UNPACK_SIZE)?;
     for folder in &mut folders {
         for _ in 0..folder.out_streams() {
-            folder.unpack_sizes.push(reader.number()?);
+            let size = reader.number()?;
+            reader.hold(NUMBER_HELD_BYTES)?;
+            folder.unpack_sizes.push(size);
         }
     }
     loop {
@@ -188,8 +214,8 @@ fn unpack_info(reader: &mut HeaderReader<'_>) -> Result<Vec<Folder>, Malformed> 
             END => return Ok(folders),
             CHECK => {
                 let checks = reader.checks(count)?;
-                for (folder, check) in folders.iter_mut().zip(checks) {
-                    folder.check = check;
+                for (index, folder) in (0u32..).zip(folders.iter_mut()) {
+                    folder.check = checks.of(index);
                 }
             }
             _ => reader.sized_data_skipped()?,
@@ -197,32 +223,41 @@ fn unpack_info(reader: &mut HeaderReader<'_>) -> Result<Vec<Folder>, Malformed> 
     }
 }
 
-fn folder(reader: &mut HeaderReader<'_>) -> Result<Folder, Malformed> {
+fn folder(reader: &mut HeaderReader<'_>) -> Result<Folder, Unread> {
     let coder_count = reader.count()?;
     if coder_count > MOST_CODERS {
-        return Err(Malformed);
+        return Err(Unread::Damaged);
     }
     let mut coders = Vec::new();
     for _ in 0..coder_count {
-        coders.push(coder(reader)?);
+        let coder = coder(reader)?;
+        reader.hold(held_bytes::<Coder>().saturating_add(coder.properties.as_slice().length()))?;
+        coders.push(coder);
     }
     let in_streams: u32 = coders.iter().map(|coder| coder.in_streams).sum();
     let out_streams: u32 = coders.iter().map(|coder| coder.out_streams).sum();
-    let bind_pair_count = out_streams.checked_sub(1).ok_or(Malformed)?;
+    let bind_pair_count = out_streams.checked_sub(1).ok_or(Unread::Damaged)?;
     let mut bind_pairs = Vec::new();
     for _ in 0..bind_pair_count {
-        bind_pairs.push((reader.count()?, reader.count()?));
+        let pair = (reader.count()?, reader.count()?);
+        reader.hold(held_bytes::<(u32, u32)>())?;
+        bind_pairs.push(pair);
     }
-    let pack_stream_count = in_streams.checked_sub(bind_pair_count).ok_or(Malformed)?;
+    let pack_stream_count = in_streams
+        .checked_sub(bind_pair_count)
+        .ok_or(Unread::Damaged)?;
     let pack_streams = if pack_stream_count == 1 {
         let unbound = (0..in_streams)
             .find(|stream| bind_pairs.iter().all(|(bound, _)| bound != stream))
-            .ok_or(Malformed)?;
+            .ok_or(Unread::Damaged)?;
+        reader.hold(STREAM_INDEX_HELD_BYTES)?;
         vec![unbound]
     } else {
         let mut streams = Vec::new();
         for _ in 0..pack_stream_count {
-            streams.push(reader.count()?);
+            let stream = reader.count()?;
+            reader.hold(STREAM_INDEX_HELD_BYTES)?;
+            streams.push(stream);
         }
         streams
     };
@@ -236,11 +271,11 @@ fn folder(reader: &mut HeaderReader<'_>) -> Result<Folder, Malformed> {
     })
 }
 
-fn coder(reader: &mut HeaderReader<'_>) -> Result<Coder, Malformed> {
+fn coder(reader: &mut HeaderReader<'_>) -> Result<Coder, Unread> {
     let mut flags = reader.byte()?;
     let id = reader.bytes(u64::from(flags & 0x0f))?;
     if id.len() > 8 {
-        return Err(Malformed);
+        return Err(Unread::Damaged);
     }
     let method = id.iter().fold(0u64, |method, byte| {
         method.wrapping_shl(8) | u64::from(*byte)
@@ -250,7 +285,7 @@ fn coder(reader: &mut HeaderReader<'_>) -> Result<Coder, Malformed> {
     } else {
         let streams = (reader.count()?, reader.count()?);
         if streams.0 > MOST_CODER_STREAMS || streams.1 > MOST_CODER_STREAMS {
-            return Err(Malformed);
+            return Err(Unread::Damaged);
         }
         streams
     };
@@ -282,11 +317,11 @@ fn coder(reader: &mut HeaderReader<'_>) -> Result<Coder, Malformed> {
 fn substreams_info(
     reader: &mut HeaderReader<'_>,
     folders: &mut [Folder],
-) -> Result<UnpackStreams, Malformed> {
+) -> Result<UnpackStreams, Unread> {
     for folder in folders.iter_mut() {
         folder.unpack_stream_count = 1;
     }
-    let mut count = u32::try_from(folders.len()).map_err(|_| Malformed)?;
+    let mut count = u32::try_from(folders.len()).map_err(|_| Unread::Damaged)?;
     let mut property;
     loop {
         property = reader.number()?;
@@ -296,7 +331,7 @@ fn substreams_info(
                 folder.unpack_stream_count = reader.count()?;
                 count = count
                     .checked_add(folder.unpack_stream_count)
-                    .ok_or(Malformed)?;
+                    .ok_or(Unread::Damaged)?;
             }
             continue;
         }
@@ -314,16 +349,18 @@ fn substreams_info(
         if property == SIZE {
             for _ in 1..folder.unpack_stream_count {
                 let size = reader.number()?;
+                reader.hold(NUMBER_HELD_BYTES)?;
                 sizes.push(size);
                 sum = sum.wrapping_add(size);
             }
         }
+        reader.hold(NUMBER_HELD_BYTES)?;
         sizes.push(folder.unpack_size().wrapping_sub(sum));
     }
     if property == SIZE {
         property = reader.number()?;
     }
-    let mut checks = Vec::new();
+    let mut checks = Checks::default();
     loop {
         if property == CHECK {
             checks = substream_checks(reader, folders, count)?;
@@ -345,43 +382,51 @@ fn substream_checks(
     reader: &mut HeaderReader<'_>,
     folders: &[Folder],
     count: u32,
-) -> Result<Vec<Option<u32>>, Malformed> {
-    let listed: u32 = folders
+) -> Result<Checks, Unread> {
+    let listed_count: u32 = folders
         .iter()
         .filter(|folder| folder.unpack_stream_count != 1 || folder.check.is_none())
         .map(|folder| folder.unpack_stream_count)
         .fold(0u32, u32::wrapping_add);
-    let mut listed_checks = reader.checks(listed)?.into_iter();
-    let capacity = usize::try_from(count).unwrap_or(usize::MAX);
-    let mut checks = Vec::new();
+    let listed = reader.checks(listed_count)?;
+    let mut checks = Checks::default();
+    let mut stream = 0u32;
+    let mut listed_index = 0u32;
     for folder in folders {
         if folder.unpack_stream_count == 1
             && let Some(check) = folder.check
         {
-            if checks.len() < capacity {
-                checks.push(Some(check));
+            if stream < count {
+                reader.hold(NUMBER_HELD_BYTES)?;
+                checks.defined.push((stream, check));
+                stream = stream.saturating_add(1);
             }
             continue;
         }
-        for _ in 0..folder.unpack_stream_count {
-            let Some(check) = listed_checks.next() else {
-                break;
-            };
-            if checks.len() < capacity {
-                checks.push(check);
+        let taken = folder
+            .unpack_stream_count
+            .min(listed_count.saturating_sub(listed_index));
+        for _ in 0..taken {
+            if stream < count {
+                if let Some(check) = listed.of(listed_index) {
+                    reader.hold(NUMBER_HELD_BYTES)?;
+                    checks.defined.push((stream, check));
+                }
+                stream = stream.saturating_add(1);
             }
+            listed_index = listed_index.saturating_add(1);
         }
     }
     Ok(checks)
 }
 
-fn files_info(reader: &mut HeaderReader<'_>) -> Result<FilesInfo, Malformed> {
+fn files_info(reader: &mut HeaderReader<'_>) -> Result<FilesInfo, Unread> {
     let mut files = FilesInfo {
         count: reader.count()?,
         ..FilesInfo::default()
     };
     if u64::from(files.count).saturating_mul(FILE_RECORD_BYTES) > LARGEST_HEADER_TABLE {
-        return Err(Malformed);
+        return Err(Unread::Damaged);
     }
     let mut empty_stream_count = 0u32;
     loop {
@@ -391,7 +436,7 @@ fn files_info(reader: &mut HeaderReader<'_>) -> Result<FilesInfo, Malformed> {
         }
         let size = reader.number()?;
         if size > reader.left() {
-            return Err(Malformed);
+            return Err(Unread::Damaged);
         }
         if property > LARGEST_PROPERTY_ID {
             reader.skip(size)?;
@@ -400,27 +445,27 @@ fn files_info(reader: &mut HeaderReader<'_>) -> Result<FilesInfo, Malformed> {
         match property {
             NAME => {
                 if files.names.is_some() {
-                    return Err(Malformed);
+                    return Err(Unread::Damaged);
                 }
                 reader.internal()?;
                 let names_size = size.wrapping_sub(1);
                 if names_size % 2 != 0 {
-                    return Err(Malformed);
+                    return Err(Unread::Damaged);
                 }
-                files.names = Some(names(reader.bytes(names_size)?, files.count)?);
+                let utf16 = reader.bytes(names_size)?;
+                files.names = Some(names(reader, utf16, files.count)?);
             }
             EMPTY_STREAM => {
                 if files.empty_streams.is_some() {
-                    return Err(Malformed);
+                    return Err(Unread::Damaged);
                 }
                 let flags = reader.flags(files.count)?;
-                empty_stream_count =
-                    u32::try_from(flags.iter().filter(|flag| **flag).count()).unwrap_or(u32::MAX);
+                empty_stream_count = flags.set_count();
                 files.empty_streams = Some(flags);
             }
             EMPTY_FILE => {
                 if files.empty_files.is_some() {
-                    return Err(Malformed);
+                    return Err(Unread::Damaged);
                 }
                 files.empty_files = Some(reader.flags(empty_stream_count)?);
             }
@@ -435,12 +480,12 @@ fn defined_values_skipped(
     reader: &mut HeaderReader<'_>,
     count: u32,
     value_bytes: u64,
-) -> Result<(), Malformed> {
+) -> Result<(), Unread> {
     let defined = reader.flags_or_all(count)?;
     reader.internal()?;
     let defined_count = match &defined {
         Flags::All => count,
-        Flags::Each(_) => defined.defined(count),
+        Flags::Each(bits) => bits.set_count(),
     };
     for _ in 0..defined_count {
         reader.skip(value_bytes)?;
@@ -448,33 +493,80 @@ fn defined_values_skipped(
     Ok(())
 }
 
-fn names(utf16: &[u8], count: u32) -> Result<Vec<Vec<u8>>, Malformed> {
+fn names(reader: &mut HeaderReader<'_>, utf16: &[u8], count: u32) -> Result<Names, Unread> {
     let (whole_units, odd_byte) = utf16.as_chunks::<2>();
     if !odd_byte.is_empty() {
-        return Err(Malformed);
+        return Err(Unread::Damaged);
     }
     let mut units = whole_units.iter();
-    let mut names = Vec::new();
+    let mut names = Names::default();
     for _ in 0..count {
-        let mut name = Vec::new();
-        let mut ended = false;
+        let mut name_ended = false;
+        let mut cut = false;
+        let mut length = 0u64;
         for unit in units.by_ref() {
             if *unit == [0, 0] {
-                ended = true;
+                name_ended = true;
                 break;
             }
-            name.push(unit[0]);
+            let [low, _] = *unit;
+            if low == 0 {
+                cut = true;
+            }
+            if !cut {
+                names.low_bytes.push(low);
+                length = length.saturating_add(1);
+            }
         }
-        if !ended {
-            return Err(Malformed);
+        if !name_ended {
+            return Err(Unread::Damaged);
         }
-        if let Some(end) = name.iter().position(|byte| *byte == 0) {
-            name.truncate(end);
-        }
-        names.push(name);
+        reader.hold(NAME_END_HELD_BYTES.saturating_add(length))?;
+        let end = u32::try_from(names.low_bytes.len()).map_err(|_| Unread::Damaged)?;
+        names.ends.push(end);
     }
     if units.next().is_some() {
-        return Err(Malformed);
+        return Err(Unread::Damaged);
     }
     Ok(names)
+}
+
+trait Length {
+    fn length(&self) -> u64;
+}
+
+impl Length for [u8] {
+    fn length(&self) -> u64 {
+        u64::try_from(self.len()).unwrap_or(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CODERS_UNPACK_SIZE, END, FOLDER, unpack_info};
+    use crate::seven_zip::header_reader::{HeaderReader, Unread};
+
+    const HELD_PER_HEADER_BYTE: u64 = 16;
+
+    #[test]
+    fn a_header_of_many_one_byte_folders_is_held_within_its_allowance() {
+        const FOLDERS: usize = 100_000;
+        const COPY_CODER: [u8; 3] = [1, 1, 0];
+        let mut header = vec![u8::try_from(FOLDER).unwrap_or(0), 0xff];
+        header.extend_from_slice(&u64::try_from(FOLDERS).unwrap_or(0).to_le_bytes());
+        header.push(0);
+        for _ in 0..FOLDERS {
+            header.extend_from_slice(&COPY_CODER);
+        }
+        header.push(u8::try_from(CODERS_UNPACK_SIZE).unwrap_or(0));
+        header.extend(std::iter::repeat_n(1u8, FOLDERS));
+        header.push(u8::try_from(END).unwrap_or(0));
+        let allowance = u64::try_from(header.len())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(HELD_PER_HEADER_BYTE);
+
+        let read = unpack_info(&mut HeaderReader::new(&header, allowance));
+
+        assert_eq!(read.err(), Some(Unread::BeyondTheAllowance));
+    }
 }

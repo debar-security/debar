@@ -19,35 +19,49 @@ use crate::seven_zip::walk::{Content, FileRecord, FolderPlace, Walk};
 
 pub struct Entries<'o> {
     object: Object<'o>,
-    state: State,
+    state: State<'o>,
     pending: VecDeque<ModuleOutput<'o>>,
     awaiting_the_file: bool,
 }
 
-enum State {
+enum State<'o> {
     Unopened,
-    Walking(Box<Walking>),
+    Walking(Box<Walking<'o>>),
     Finished,
 }
 
-struct Walking {
+struct Walking<'o> {
     archive: Archive,
     walk: Walk,
     packed_streams: Vec<Option<PackedStream>>,
-    decoded_folder: Option<DecodedFolder>,
+    decoded_folder: Option<DecodedFolder<'o>>,
     encrypted: bool,
     unsupported_reported: bool,
 }
 
-struct DecodedFolder {
+struct DecodedFolder<'o> {
     index: u32,
-    content: FolderContent,
+    content: FolderContent<'o>,
     available: u64,
 }
 
-enum FolderContent {
+enum FolderContent<'o> {
     Held(Rc<Vec<u8>>),
-    Regenerated(FolderSource),
+    Regenerated(Box<FolderCursor<'o>>),
+}
+
+struct FolderCursor<'o> {
+    object: Object<'o>,
+    source: FolderSource,
+    folder: FolderBytes<'o>,
+    at: u64,
+    ahead: Vec<u8>,
+    ahead_taken: usize,
+}
+
+struct FileRead {
+    check: u32,
+    held: Option<Vec<u8>>,
 }
 
 enum Extraction<'o> {
@@ -112,6 +126,7 @@ impl Entries<'_> {
         self.state = State::Finished;
         match opened(&self.object, context.largest_decoder_history())? {
             Opened::Archive(archive) => {
+                let archive = *archive;
                 let packed_streams = packed_streams(&archive);
                 self.state = State::Walking(Box::new(Walking {
                     archive,
@@ -125,7 +140,10 @@ impl Entries<'_> {
             Opened::Nothing => {}
             Opened::Damaged { at } => return Err(ModuleError::Damaged { at }),
             Opened::Encrypted => self.pending.push_back(encrypted_fact()),
-            Opened::NotDecodedByDebar => self.pending.push_back(unsupported_fact()),
+            Opened::NotDecodedByDebar => {
+                context.reached_silently(Limit::UnsupportedCompression);
+                self.pending.push_back(unsupported_fact());
+            }
             Opened::HeaderBeyondTheDecoderLimit => {
                 context.reached_silently(Limit::LargestDecoderHistory);
             }
@@ -164,8 +182,8 @@ fn packed_streams(archive: &Archive) -> Vec<Option<PackedStream>> {
         .collect()
 }
 
-impl Walking {
-    fn next_entry<'o>(
+impl<'o> Walking<'o> {
+    fn next_entry(
         &mut self,
         object: &Object<'o>,
         context: &mut ModuleContext,
@@ -213,12 +231,11 @@ impl Walking {
             .files
             .names
             .as_ref()
-            .and_then(|names| names.get(usize::try_from(index).ok()?))
-            .cloned()
-            .unwrap_or_default()
+            .and_then(|names| names.name(index))
+            .map_or_else(Vec::new, <[u8]>::to_vec)
     }
 
-    fn extract<'o>(
+    fn extract(
         &mut self,
         object: &Object<'o>,
         record: &FileRecord,
@@ -248,13 +265,13 @@ impl Walking {
                 Opening::Encrypted => return Ok(Extraction::Encrypted),
             }
         }
-        let Some(decoded) = &self.decoded_folder else {
+        let Some(decoded) = &mut self.decoded_folder else {
             return Ok(Extraction::Failed);
         };
-        cut(object, decoded, place, record)
+        cut(object, decoded, place, record, context.room_to_produce())
     }
 
-    fn decode_folder<'o>(
+    fn decode_folder(
         &mut self,
         object: &Object<'o>,
         index: u32,
@@ -273,6 +290,7 @@ impl Walking {
         };
         let length = folder.unpack_size();
         if length > LARGEST_ALLOCATION {
+            context.reached_silently(Limit::LargestDecodedFolder);
             return Ok(Opening::Failed);
         }
         let (source, opening) = match folder.decoding() {
@@ -283,6 +301,7 @@ impl Walking {
             Decoding::Fails => (FolderSource::failing(length), Opening::Failed),
             Decoding::Encrypted => (FolderSource::failing(length), Opening::Encrypted),
             Decoding::NotDecodedByDebar => {
+                context.reached_silently(Limit::UnsupportedCompression);
                 if !self.unsupported_reported {
                     self.unsupported_reported = true;
                     pending.push_back(unsupported_fact());
@@ -329,7 +348,10 @@ impl Walking {
                 available: pass.length,
                 content: match pass.held {
                     Some(bytes) => FolderContent::Held(Rc::new(bytes)),
-                    None => FolderContent::Regenerated(source),
+                    None => FolderContent::Regenerated(Box::new(FolderCursor::new(
+                        object.clone(),
+                        source,
+                    ))),
                 },
             });
         }
@@ -380,9 +402,10 @@ fn whole_folder(
 
 fn cut<'o>(
     object: &Object<'o>,
-    decoded: &DecodedFolder,
+    decoded: &mut DecodedFolder<'o>,
     place: FolderPlace,
     record: &FileRecord,
+    room_to_produce: u64,
 ) -> Result<Extraction<'o>, InputError> {
     let size = record.size();
     if place
@@ -395,7 +418,7 @@ fn cut<'o>(
     if size == 0 {
         return Ok(Extraction::Empty);
     }
-    let (bytes, check) = match &decoded.content {
+    let (bytes, check) = match &mut decoded.content {
         FolderContent::Held(held) => {
             let start = usize::try_from(place.offset).unwrap_or(usize::MAX);
             let end = start.saturating_add(usize::try_from(size).unwrap_or(usize::MAX));
@@ -410,25 +433,84 @@ fn cut<'o>(
                 crc.sum(),
             )
         }
-        FolderContent::Regenerated(source) => {
-            let factory = file_in_folder(object.clone(), *source, place.offset, size);
-            let mut crc = Crc::new();
-            let mut file = factory();
-            let mut fresh = Vec::new();
-            while file.pull(&mut fresh)? {
-                crc.update(&fresh);
-                fresh.clear();
-            }
-            (
-                PartBytes::Regenerable(Box::new(Regenerated::new(factory, size))),
-                crc.sum(),
-            )
+        FolderContent::Regenerated(cursor) => {
+            let read = cursor.file(place.offset, size, size <= room_to_produce)?;
+            let bytes = match read.held {
+                Some(held) => PartBytes::Produced(held),
+                None => PartBytes::Regenerable(Box::new(Regenerated::new(
+                    file_in_folder(object.clone(), cursor.source, place.offset, size),
+                    size,
+                ))),
+            };
+            (bytes, read.check)
         }
     };
     if record.check().is_some_and(|expected| expected != check) {
         return Ok(Extraction::Failed);
     }
     Ok(Extraction::Bytes(bytes))
+}
+
+impl<'o> FolderCursor<'o> {
+    fn new(object: Object<'o>, source: FolderSource) -> Self {
+        Self {
+            folder: FolderBytes::new(object.clone(), source, Reading::Again),
+            object,
+            source,
+            at: 0,
+            ahead: Vec::new(),
+            ahead_taken: 0,
+        }
+    }
+
+    fn file(&mut self, offset: u64, size: u64, holding: bool) -> Result<FileRead, InputError> {
+        if offset < self.at {
+            *self = Self::new(self.object.clone(), self.source);
+        }
+        let mut skipped = offset.saturating_sub(self.at);
+        while skipped > 0 {
+            let Some(piece) = self.next_piece(skipped)? else {
+                break;
+            };
+            skipped = skipped.saturating_sub(piece.length());
+        }
+        let mut crc = Crc::new();
+        let mut held = holding.then(Vec::new);
+        let mut left = size;
+        while left > 0 {
+            let Some(piece) = self.next_piece(left)? else {
+                break;
+            };
+            crc.update(piece);
+            left = left.saturating_sub(piece.length());
+            if let Some(held) = &mut held {
+                held.extend_from_slice(piece);
+            }
+        }
+        Ok(FileRead {
+            check: crc.sum(),
+            held,
+        })
+    }
+
+    fn next_piece(&mut self, most: u64) -> Result<Option<&[u8]>, InputError> {
+        if self.ahead_taken >= self.ahead.len() {
+            self.ahead.clear();
+            self.ahead_taken = 0;
+            if !self.folder.pull(&mut self.ahead)? {
+                return Ok(None);
+            }
+        }
+        let start = self.ahead_taken;
+        let taken = usize::try_from(most)
+            .unwrap_or(usize::MAX)
+            .min(self.ahead.len().saturating_sub(start));
+        self.ahead_taken = start.saturating_add(taken);
+        self.at = self
+            .at
+            .saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
+        Ok(self.ahead.get(start..self.ahead_taken))
+    }
 }
 
 fn file_in_folder(

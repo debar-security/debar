@@ -531,4 +531,86 @@ fn a_7z_folder_declaring_more_than_1_gib_has_none_of_its_files_scanned() {
         ["Test.Declared.UNOFFICIAL"],
         "{REQUIREMENT}"
     );
+    assert_eq!(
+        found[0]["limits"],
+        serde_json::json!(["decoded-folder-size"]),
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn a_solid_7z_folder_is_decoded_forward_once_to_hand_out_its_files() {
+    const REQUIREMENT: &str = "A Solid 7z Folder Is Decoded Forward Once To Hand Out Its Files";
+    const FILES: usize = 1_000;
+    const FILE_BYTES: usize = 99 * 1024;
+    let (directory, compiled) = databases("7z-large-solid-folder", "");
+    let files: Vec<Vec<u8>> = (0..FILES)
+        .map(|index| {
+            let mut contents = format!("file {index} ").into_bytes();
+            contents.resize(FILE_BYTES - b"MEMBERBODY".len(), b'.');
+            contents.extend_from_slice(b"MEMBERBODY");
+            contents
+        })
+        .collect();
+    let archive = Archive::new(
+        &[Folder::of(Method::Copy)],
+        files
+            .iter()
+            .enumerate()
+            .map(|(index, contents)| Entry::file(&format!("{index}.txt"), contents, 0))
+            .collect(),
+    );
+
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &seven_zip_archive(&archive).bytes,
+        &[],
+    );
+
+    let scanned = members(&found);
+    assert_eq!(scanned.len(), FILES, "{REQUIREMENT}");
+    assert!(
+        scanned.iter().all(|file| distinct(file) == [MEMBER]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(found[0]["limits"], serde_json::json!([]), "{REQUIREMENT}");
+}
+
+#[test]
+fn a_7z_folder_debar_does_not_decode_has_none_of_its_files_scanned_and_names_unsupported_compression()
+ {
+    const REQUIREMENT: &str = "A 7z Folder Debar Does Not Decode Has None Of Its Files Scanned And Names Unsupported Compression";
+    let (directory, compiled) = databases(
+        "7z-not-decoded",
+        "Test.NotDecoded:CL_TYPE_7Z:*:^a\\.txt$:*:*:*:1:*:\n",
+    );
+    let other = text_holding(b"INNERBODYTEXT", "a file of another folder", 30);
+    let not_decoded = text_holding(b"MEMBERBODY", "a file of a PPMd folder", 30);
+    let archive = Archive::new(
+        &[Folder::of(Method::Lzma2), Folder::of(Method::Ppmd)],
+        vec![
+            Entry::file("c.txt", &other, 0),
+            Entry::file("a.txt", &not_decoded, 1),
+        ],
+    );
+
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &seven_zip_archive(&archive).bytes,
+        &[],
+    );
+
+    assert_eq!(hashes(&members(&found)), [sha256(&other)], "{REQUIREMENT}");
+    assert_eq!(
+        distinct(&found[0]),
+        ["Test.NotDecoded.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        found[0]["limits"],
+        serde_json::json!(["unsupported-compression"]),
+        "{REQUIREMENT}"
+    );
 }

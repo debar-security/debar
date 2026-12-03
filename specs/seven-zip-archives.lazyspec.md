@@ -51,7 +51,21 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - The file-count limit ends the archive.
 - The limit is reported when limit alerts are asked for.
 
+## A Solid 7z Folder Is Decoded Forward Once To Hand Out Its Files
+
+- A folder too large to hold within `memory.produced-bytes` is decoded once to learn whether it decodes whole, then once more, forward, handing out its files in order with their checks computed on the way.
+- A file is decoded again from the folder's start only when it is read again.
+- Every file of a solid folder holding 1,000 files of 99 KiB each is scanned at the default settings, and no limit is reached.
+
 ## A 7z Folder Declaring More Than 1 GiB Has None Of Its Files Scanned
 
 - Each of its files is still tested against container signatures.
 - Files of the archive's other folders are scanned.
+- `decoded-folder-size` is named among the limits reached, and the scan is not wholly scanned.
+
+## A 7z Folder Debar Does Not Decode Has None Of Its Files Scanned And Names Unsupported Compression
+
+- A folder compressed with PPMd, or after the BCJ2 filter, is not decoded.
+- Each of its files is still tested against container signatures.
+- Files of the archive's other folders are scanned.
+- `unsupported-compression` is named among the limits reached, and the scan is not wholly scanned.

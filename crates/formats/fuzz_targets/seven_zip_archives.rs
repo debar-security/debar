@@ -24,6 +24,7 @@ const MEMORY_BOUND_BYTES: usize = 32 * 1024 * 1024;
 const FILE_SIZE_STEP: u64 = 4 * 1024;
 const SCAN_SIZE_STEP: u64 = 16 * 1024;
 const SETTINGS_BYTES: usize = 4;
+const LARGEST_DECODER_HISTORY: u64 = 2 * 1024 * 1024;
 const GZIP_MAGIC: &[u8] = b"\x1f\x8b";
 const BZIP2_MAGIC: &[u8] = b"BZh";
 const TAR_MAGIC: &[u8] = b"ustar";
@@ -163,6 +164,7 @@ fuzz_target!(|input: &[u8]| {
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
         most_files: Some(u64::from(files % 64) + 1),
         deepest_level: DeepestLevel::new(u32::from(flags >> 3) % 8).unwrap(),
+        largest_decoder_history: LARGEST_DECODER_HISTORY,
         ..Limits::default()
     };
     let settings = ScanSettings {

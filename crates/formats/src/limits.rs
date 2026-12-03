@@ -9,6 +9,8 @@ pub enum Limit {
     MostDecodedScriptBytes,
     MostProducedBytesHeld,
     LargestDecoderHistory,
+    LargestDecodedFolder,
+    UnsupportedCompression,
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
     EmailLineFolds,

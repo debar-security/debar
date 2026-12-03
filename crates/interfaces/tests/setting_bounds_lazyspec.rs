@@ -1691,6 +1691,65 @@ fn seven_zip_with_one_file(contents: &[u8], name_units: usize) -> Vec<u8> {
     archive
 }
 
+fn seven_zip_solid_x86_folder(files: &[&[u8]]) -> Vec<u8> {
+    let contents = files.concat();
+    let mut options = Lzma2Options::with_preset(6);
+    options.lzma_options.dict_size = ENCODED_WITH_DICTIONARY;
+    let mut writer = Lzma2Writer::new(Vec::new(), options);
+    writer.write_all(&contents).unwrap();
+    let packed = writer.finish().unwrap();
+    let mut header = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
+    seven_zip_number(&mut header, packed.len());
+    header.extend_from_slice(&[
+        0x00,
+        0x07,
+        0x0b,
+        0x01,
+        0x00,
+        0x02,
+        0x21,
+        0x21,
+        0x01,
+        SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY,
+        0x04,
+        0x03,
+        0x03,
+        0x01,
+        0x03,
+        0x01,
+        0x00,
+        0x0c,
+    ]);
+    seven_zip_number(&mut header, contents.len());
+    seven_zip_number(&mut header, contents.len());
+    header.extend_from_slice(&[0x00, 0x08, 0x0d]);
+    seven_zip_number(&mut header, files.len());
+    header.push(0x09);
+    for file in &files[..files.len() - 1] {
+        seven_zip_number(&mut header, file.len());
+    }
+    header.extend_from_slice(&[0x00, 0x00, 0x05]);
+    seven_zip_number(&mut header, files.len());
+    header.push(0x11);
+    let mut names = vec![0u8];
+    for _ in files {
+        names.extend_from_slice(&[b'n', 0, 0, 0]);
+    }
+    seven_zip_number(&mut header, names.len());
+    header.extend_from_slice(&names);
+    header.extend_from_slice(&[0x00, 0x00]);
+    let mut fields = u64::try_from(packed.len()).unwrap().to_le_bytes().to_vec();
+    fields.extend_from_slice(&u64::try_from(header.len()).unwrap().to_le_bytes());
+    fields.extend_from_slice(&crc32(&header));
+    let mut archive = SEVEN_ZIP_MAGIC.to_vec();
+    archive.extend_from_slice(&[0, 4]);
+    archive.extend_from_slice(&crc32(&fields));
+    archive.extend_from_slice(&fields);
+    archive.extend_from_slice(&packed);
+    archive.extend_from_slice(&header);
+    archive
+}
+
 fn seven_zip_image() -> Vec<u8> {
     let mut builder = builder_typing(SEVEN_ZIP_MAGIC, ObjectKind::SevenZip);
     for kind in [
@@ -1739,6 +1798,29 @@ fn memory_decoder_bounds_the_history_a_7z_folder_is_decoded_with_and_the_7z_head
     let far = seven_zip_with_one_file(&repeated_far_apart(FAR_APART), 1);
     let near = seven_zip_with_one_file(&repeated_far_apart(NEAR_TOGETHER), 1);
     let long_named = seven_zip_with_one_file(&repeated_far_apart(NEAR_TOGETHER), 65_536);
+    let marked = marked_before_a_far_reference();
+    let (marked_file, far_file) = marked.split_at(marked.len() - WITHIN_ONE_MEBIBYTE);
+    let marked_then_cut = scanned(
+        &seven_zip_solid_x86_folder(&[marked_file, far_file]),
+        &[("memory.decoder", "1MiB".to_owned())],
+    );
+    assert_eq!(
+        marked_then_cut
+            .reported
+            .iter()
+            .map(|reported| reported.name.as_str())
+            .collect::<Vec<_>>(),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: a file filtered before the refused reference is scanned"
+    );
+    assert!(
+        marked_then_cut
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::LargestDecoderHistory),
+        "{REQUIREMENT}: {:?}",
+        marked_then_cut.limits
+    );
 
     for holding in ["0B", "16MiB"] {
         let report = scanned(
