@@ -51,15 +51,18 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.\n\
-       debar matched-content --image IMAGE [--memory.produced-bytes=VALUE] [--limits.scan-time=VALUE] INPUT\n\
+       debar matched-content --image IMAGE [--SETTING=VALUE]... INPUT\n\
   Scans INPUT for every detection, gathering facts, under the default limits, and prints as one\n\
   JSON line each everything a signature sees, in order: each object and view handed to matching\n\
   (with every run of bytes matching read and its SHA-256), the digests hash signatures were\n\
   tested with, container entry, fact, signature match and limit reached, each with its depth, the kinds holding it and its kind; then\n\
-  the verdict, reported names and limits, and how the scan ended. VALUE is the setting\n\
-  memory.produced-bytes, the most produced bytes the scan holds at once, written as debar settings\n\
-  takes it (a size such as 0B or 16MiB, or unbounded; default 16MiB). It is for checking that\n\
-  what is held never changes what a signature sees, not for users.";
+  the verdict, reported names and limits, and how the scan ended. Each SETTING is written as\n\
+  debar settings takes it: memory.produced-bytes, the most produced bytes the scan holds at\n\
+  once, a size such as 0B or 16MiB, or unbounded (default 16MiB); limits.scan-time, the work one\n\
+  scan may do, a duration such as 1ms or 2s (0ms allows no work; unbounded switches the limit\n\
+  off; default 120000ms); limits.depth, a level such as 0; limits.reads-per-scanned-byte, a\n\
+  count such as 4. It is for checking that what is held never changes what a signature sees,\n\
+  and what a scan reports at a limit, not for users.";
 
 enum Unwanted {
     Off,

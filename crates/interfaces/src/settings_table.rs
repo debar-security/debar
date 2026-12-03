@@ -180,7 +180,7 @@ pub fn settings_table() -> [Setting; 19] {
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_LONGEST_SCAN.milliseconds()),
             },
-            does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found.",
+            does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; the one exception is hashing a Windows program's sections, which, once started within the limit, runs on within `limits.section-hash-bytes-per-object-byte` before the scan stops; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found.",
             bound: Bound::Resource {
                 bounds: "the processor work of one scan",
                 sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner",

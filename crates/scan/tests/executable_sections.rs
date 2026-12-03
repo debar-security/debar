@@ -917,6 +917,54 @@ fn section_hashing_past_the_scan_time_limit_spends_at_most_the_work_its_bound_al
     Ok(())
 }
 
+#[test]
+fn a_shorter_window_that_fits_the_section_hash_limit_is_hashed_and_a_longer_one_at_its_start_is_not()
+-> Outcome {
+    const LENGTH: usize = 0x4000;
+    let mut pe = Pe::new();
+    pe.length = LENGTH;
+    let at = |virtual_address: u32, raw_pointer: u32, raw_size: u32| Section {
+        virtual_address,
+        virtual_size: raw_size,
+        raw_pointer,
+        raw_size,
+    };
+    pe.sections = vec![
+        at(0x1000, 0x200, 0x3000),
+        at(0x10_000, 0x400, 0x200),
+        at(0x20_000, 0x400, 0x3c00),
+    ];
+    let object = pe.bytes()?;
+    let listed = [
+        section("Test.Earlier", part(&object, 0x200..0x3200)?)?,
+        section("Test.Shorter", part(&object, 0x400..0x600)?)?,
+        section("Test.Longer", part(&object, 0x400..LENGTH)?)?,
+    ];
+    let compiled = image(&listed, true)?;
+    let image = Image::open(&compiled)?;
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        limits: Limits {
+            section_hash_bytes_per_object_byte: 1,
+            ..Limits::default()
+        },
+        ..ScanSettings::default()
+    };
+
+    let report = scan(&image, &object.as_slice(), &settings, &mut Unobserved);
+
+    assert!(matches!(report.completion, Completion::LimitReached));
+    let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+    assert_eq!(limits, [Limit::SectionHashBytesPerObjectByte]);
+    let names: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    assert_eq!(names, ["Test.Earlier", "Test.Shorter"]);
+    Ok(())
+}
+
 struct UnreadableAgain<'b>(&'b [u8]);
 
 impl ObjectBytes for UnreadableAgain<'_> {

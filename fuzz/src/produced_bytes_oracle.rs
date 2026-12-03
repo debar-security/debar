@@ -149,8 +149,7 @@ fn report_differs_only_by(
     );
     let limits_explained =
         only_these_extra(held.limits.iter().copied(), &none_held_limits, &lost_limits);
-    let none_held_named_the_held_bytes_limit =
-        held_bytes_limits(&none_held.limits) > held_bytes_limits(&held.limits);
+    let none_held_named_the_held_bytes_limit = held_bytes_limits(&none_held.limits) > 0;
     reported_explained
         && limits_explained
         && the_verdict_the_lost_names_leave(
@@ -229,7 +228,7 @@ mod tests {
         AlertClass, ContentRead, LayerId, MatchedContent, ScanEnding, Sight, Sighting, Verdict,
     };
 
-    use super::{a_known_defect_explains, first_difference};
+    use super::{a_known_defect_explains, first_difference, report_differs_only_by};
 
     const OLE2: ObjectKind = ObjectKind::Ole2;
     const PDF: ObjectKind = ObjectKind::Pdf;
@@ -476,6 +475,34 @@ mod tests {
         let (held, none_held) = the_pdf_left_out_not_wholly_scanned(Vec::new());
 
         assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn not_wholly_scanned_where_both_scans_name_the_held_bytes_limit_is_left_by_an_alert_lost_to_it()
+     {
+        let held = MatchedContent {
+            verdict: Verdict::StrongIndicator,
+            reported: vec!["Test.Vba".to_owned()],
+            limits: vec![Limit::MostProducedBytesHeld],
+            ..scanned(Vec::new(), ScanEnding::LimitReached)
+        };
+        let none_held = MatchedContent {
+            verdict: Verdict::NotWhollyScanned,
+            limits: vec![Limit::MostProducedBytesHeld],
+            ..scanned(Vec::new(), ScanEnding::LimitReached)
+        };
+        let document = top_level(0, OLE2);
+        let lost_alert = sighted(
+            &document,
+            0,
+            OLE2,
+            Sight::Alert {
+                name: "Test.Vba".to_owned(),
+                class: AlertClass::Strong,
+            },
+        );
+
+        assert!(report_differs_only_by(&held, &none_held, &[&lost_alert], 0));
     }
 
     #[test]

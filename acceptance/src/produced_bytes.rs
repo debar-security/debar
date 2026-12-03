@@ -579,7 +579,7 @@ fn report_differs_only_by(
                 .filter(|limit| **limit == held_bytes)
                 .count()
         };
-        held_bytes_named_by(none_held) > held_bytes_named_by(held)
+        held_bytes_named_by(none_held) > 0
     };
     let what_none_held_left_unscanned_is_explained = match stopped {
         NoneHeldStopped::OnTheHeldBytesLimit => none_held_named_the_held_bytes_limit,
@@ -1055,6 +1055,26 @@ mod tests {
         let held = json!({ "verdict": "NothingFound", "reported": [], "limits": [] });
         let none_held = json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": [] });
         report_differs_only_by(&held, &none_held, &[], &[], 0, stopped)
+    }
+
+    #[test]
+    fn not_wholly_scanned_where_both_scans_name_the_held_bytes_limit_is_left_by_an_alert_lost_to_it()
+     {
+        let held = json!({ "verdict": "StrongIndicator", "reported": ["Test.Vba"], "limits": ["MostProducedBytesHeld"] });
+        let none_held = json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": ["MostProducedBytesHeld"] });
+        let lost_alert = json!({ "sight": "alert", "name": "Test.Vba", "class": "Strong" });
+
+        assert_eq!(
+            report_differs_only_by(
+                &held,
+                &none_held,
+                &[],
+                &[&lost_alert],
+                0,
+                NoneHeldStopped::OnTheHeldBytesLimit
+            ),
+            Ok(())
+        );
     }
 
     #[test]
