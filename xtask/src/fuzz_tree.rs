@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::fuzz_allowances::{FuzzSource, FuzzTree, fuzz_allowance_findings, is_fuzz_source};
 use crate::fuzz_roots::{WorkspaceMember, fuzz_roots};
@@ -37,17 +38,27 @@ pub fn fuzz_tree_symlinks(
         .collect()
 }
 
-#[must_use]
-pub fn files_on_disk(tree: &FuzzTree<'_>) -> Vec<String> {
+pub fn files_on_disk(tree: &FuzzTree<'_>) -> Result<Vec<String>, Vec<LintTableFinding>> {
     let mut found = Vec::new();
+    let mut unreadable = Vec::new();
     let mut pending = vec!["fuzz".to_owned()];
-    for entry in (tree.list)("crates") {
+    let mut list = |directory: &str| match (tree.list)(directory) {
+        Ok(entries) => entries,
+        Err(reason) => {
+            unreadable.push(finding(
+                directory,
+                &format!("cannot be inspected: {reason}"),
+            ));
+            Vec::new()
+        }
+    };
+    for entry in list("crates") {
         if let Some(name) = entry.strip_suffix('/') {
             pending.push(format!("crates/{name}/fuzz_targets"));
         }
     }
     while let Some(directory) = pending.pop() {
-        for entry in (tree.list)(&directory) {
+        for entry in list(&directory) {
             if let Some(name) = entry.strip_suffix('/') {
                 let child = format!("{directory}/{name}");
                 if child != BUILD_DIRECTORY {
@@ -58,7 +69,11 @@ pub fn files_on_disk(tree: &FuzzTree<'_>) -> Vec<String> {
             }
         }
     }
-    found
+    if unreadable.is_empty() {
+        Ok(found)
+    } else {
+        Err(unreadable)
+    }
 }
 
 #[must_use]
@@ -68,7 +83,15 @@ pub fn read_the_fuzz_tree(
     tree: &FuzzTree<'_>,
 ) -> FuzzTreeReading {
     let mut present: Vec<String> = tracked.to_vec();
-    present.extend(files_on_disk(tree));
+    match files_on_disk(tree) {
+        Ok(on_disk) => present.extend(on_disk),
+        Err(unreadable) => {
+            return FuzzTreeReading {
+                findings: unreadable,
+                manifest: None,
+            };
+        }
+    }
     present.sort();
     present.dedup();
     let refused = |findings: Vec<LintTableFinding>| FuzzTreeReading {
@@ -87,9 +110,17 @@ pub fn read_the_fuzz_tree(
     }
     let snapshot: RefCell<BTreeMap<String, String>> = RefCell::new(BTreeMap::new());
     let stable = |path: &str| {
+        if let Some(first) = snapshot.borrow().get(path) {
+            return Some(first.clone());
+        }
         let text = (tree.read)(path)?;
-        snapshot.borrow_mut().insert(path.to_owned(), text.clone());
-        Some(text)
+        Some(
+            snapshot
+                .borrow_mut()
+                .entry(path.to_owned())
+                .or_insert(text)
+                .clone(),
+        )
     };
     let Some(manifest) = stable(MANIFEST) else {
         return refused(vec![finding(MANIFEST, UNREADABLE)]);
@@ -138,3 +169,36 @@ pub fn read_the_fuzz_tree(
 }
 
 const UNREADABLE: &str = "cannot be read";
+
+pub fn list_directory(root: &Path, directory: &str) -> Result<Vec<String>, String> {
+    let entries = match std::fs::read_dir(root.join(directory)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("cannot list {directory}: {error}")),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("cannot list {directory}: {error}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let metadata = std::fs::symlink_metadata(entry.path())
+            .map_err(|error| format!("cannot inspect {directory}/{name}: {error}"))?;
+        names.push(if metadata.file_type().is_dir() {
+            format!("{name}/")
+        } else {
+            name
+        });
+    }
+    Ok(names)
+}
+
+#[must_use]
+pub fn lies_under_a_symlink(root: &Path, path: &str) -> bool {
+    let mut walked = root.to_path_buf();
+    path.split('/').any(|step| {
+        walked.push(step);
+        match std::fs::symlink_metadata(&walked) {
+            Ok(metadata) => metadata.file_type().is_symlink(),
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        }
+    })
+}

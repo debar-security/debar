@@ -302,3 +302,39 @@ fn a_crate_the_fuzz_entry_does_not_list_is_refused_wherever_it_comes_from() {
 fn a_fuzz_manifest_that_is_not_toml_is_an_error() {
     assert!(fuzz_dependency_findings("[dependencies").is_err());
 }
+
+#[test]
+fn a_product_crate_must_be_a_path_and_a_crates_io_crate_an_exact_version() {
+    let mut cases = Vec::new();
+    for used in ["debar-scan", "debar-formats", "debar-platform"] {
+        cases.push((
+            format!("{used} = \"=0.0.1\""),
+            used,
+            "a path dependency on the root workspace member of that name",
+        ));
+        cases.push((
+            format!("{used} = {{ version = \"=0.0.1\" }}"),
+            used,
+            "a path dependency on the root workspace member of that name",
+        ));
+    }
+    for used in ["cap", "flate2", "libfuzzer-sys", "md-5"] {
+        cases.push((
+            format!("{used} = {{ path = \"../crates/{used}\" }}"),
+            used,
+            "an exact crates.io version",
+        ));
+    }
+    for (line, used, expected) in cases {
+        let manifest = format!("[dependencies]\n{line}\n");
+
+        assert_eq!(
+            fuzz_dependency_findings(&manifest).unwrap(),
+            vec![LayerFinding::FuzzDependencyInTheWrongForm {
+                used: used.to_owned(),
+                expected
+            }],
+            "{line}"
+        );
+    }
+}

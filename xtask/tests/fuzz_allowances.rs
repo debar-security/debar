@@ -8,7 +8,10 @@ use xtask::fuzz_allowances::{
 use xtask::fuzz_roots::{
     WorkspaceMember, fuzz_roots, is_a_recognised_fuzz_target_location, pinned_channel,
 };
-use xtask::fuzz_tree::{FuzzTreeReading, fuzz_tree_symlinks, read_the_fuzz_tree};
+use xtask::fuzz_tree::{
+    FuzzTreeReading, files_on_disk, fuzz_tree_symlinks, lies_under_a_symlink, list_directory,
+    read_the_fuzz_tree,
+};
 
 const TARGET_PATH: &str = "crates/formats/fuzz_targets/zip_members.rs";
 const A_LIB: &str = "fuzz/src/lib.rs";
@@ -48,7 +51,7 @@ fn reasons_of(files: &[(&str, &str)], root: &str, symlinks: &[&str]) -> Vec<Stri
         &FuzzTree {
             read: &read,
             is_symlinked: &is_symlinked,
-            list: &|_| Vec::new(),
+            list: &|_| Ok(Vec::new()),
         },
     )
     .iter()
@@ -423,7 +426,6 @@ fn an_import_stands_only_when_it_binds_plain_names_the_check_does_not_reserve() 
         "use evil::libfuzzer_sys;",
         "use evil::fuzz_target;",
         "use evil::fuzzed;",
-        "use libfuzzer_sys::{self};",
         "use evil::matches;",
     ] {
         let text = format!("{import}\n{A_TARGET}");
@@ -1057,7 +1059,6 @@ fn a_tracked_file_in_a_fuzz_targets_directory_the_manifest_does_not_declare_is_r
     for tracked in [
         "fuzz/fuzz_targets/extra.rs",
         "crates/scan/fuzz_targets/extra.rs",
-        "fuzz/fuzz_targets/data.txt",
         "fuzz/fuzz_targets/sub/x.rs",
         "crates/scan/fuzz_targets/sub/x.rs",
     ] {
@@ -1185,7 +1186,7 @@ fn reading_the_fuzz_tree(
             .collect();
         names.sort();
         names.dedup();
-        names
+        Ok(names)
     };
     let reading = read_the_fuzz_tree(
         &tracked,
@@ -1296,5 +1297,279 @@ fn a_file_that_changes_while_the_check_runs_is_refused_by_name() {
     assert_refused_for(
         &texts_of(&reading),
         "fuzz/src/lib.rs changed while the check ran",
+    );
+}
+
+#[test]
+fn the_text_the_analysis_uses_is_the_first_read_not_a_later_one() {
+    let files = [
+        ("fuzz/Cargo.toml", A_MANIFEST),
+        (
+            "fuzz/src/lib.rs",
+            "#[allow(clippy::indexing_slicing)]\nfn relaxed() {}",
+        ),
+        ("fuzz/fuzz_targets/image_open.rs", A_TARGET),
+        ("crates/scan/fuzz_targets/scan_core.rs", A_TARGET),
+    ];
+
+    let (reading, _) = reading_the_fuzz_tree(&[], &files, &[], true);
+
+    assert_refused_for(
+        &texts_of(&reading),
+        "fuzz/src/lib.rs carries `#[allow(clippy::indexing_slicing)]`",
+    );
+    assert!(
+        texts_of(&reading)
+            .iter()
+            .all(|reason| !reason.contains("changed\nfn") && !reason.contains("does not parse")),
+        "{:#?}",
+        texts_of(&reading)
+    );
+}
+
+#[test]
+fn a_directory_that_is_absent_is_no_problem_and_one_that_cannot_be_inspected_is_refused() {
+    let tree = |absent: bool| {
+        move |directory: &str| -> Result<Vec<String>, String> {
+            if directory == "crates" {
+                if absent {
+                    Ok(Vec::new())
+                } else {
+                    Err("cannot list crates: permission denied".to_owned())
+                }
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    };
+    let read = |_: &str| None;
+    let not_linked = |_: &str| false;
+
+    let absent = tree(true);
+    let denied = tree(false);
+    let when_absent = files_on_disk(&FuzzTree {
+        read: &read,
+        is_symlinked: &not_linked,
+        list: &absent,
+    });
+    let when_denied = files_on_disk(&FuzzTree {
+        read: &read,
+        is_symlinked: &not_linked,
+        list: &denied,
+    });
+
+    assert_eq!(when_absent.map(|found| found.len()), Ok(0));
+    let refusals: Vec<String> = when_denied
+        .err()
+        .unwrap_or_default()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_refused_only_for(
+        &refusals,
+        "crates cannot be inspected: cannot list crates: permission denied",
+    );
+}
+
+#[test]
+fn the_fuzz_tree_is_not_read_at_all_when_a_directory_cannot_be_inspected() {
+    let files = the_fuzz_files();
+    let tracked: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+    let reads = std::cell::RefCell::new(Vec::<String>::new());
+    let read = |path: &str| {
+        reads.borrow_mut().push(path.to_owned());
+        None
+    };
+    let not_linked = |_: &str| false;
+    let list = |directory: &str| -> Result<Vec<String>, String> {
+        if directory == "fuzz" {
+            Err("cannot list fuzz: input/output error".to_owned())
+        } else {
+            Ok(Vec::new())
+        }
+    };
+
+    let reading = read_the_fuzz_tree(
+        &tracked,
+        &[],
+        &FuzzTree {
+            read: &read,
+            is_symlinked: &not_linked,
+            list: &list,
+        },
+    );
+
+    assert!(reading.manifest.is_none());
+    assert_refused_only_for(&texts_of(&reading), "fuzz cannot be inspected");
+    assert_eq!(reads.into_inner(), Vec::<String>::new());
+}
+
+fn scratch_directory(name: &str) -> std::io::Result<std::path::PathBuf> {
+    let directory = std::env::temp_dir().join(format!("debar-xtask-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory)?;
+    Ok(directory)
+}
+
+#[test]
+fn listing_a_directory_tells_an_absent_one_from_one_that_cannot_be_listed() -> std::io::Result<()> {
+    let root = scratch_directory("listing")?;
+    std::fs::create_dir_all(root.join("fuzz/src"))?;
+    std::fs::write(root.join("fuzz/Cargo.toml"), "")?;
+    std::fs::write(root.join("a_file"), "")?;
+
+    let mut names = list_directory(&root, "fuzz").unwrap();
+    names.sort();
+    assert_eq!(names, ["Cargo.toml", "src/"]);
+    assert_eq!(list_directory(&root, "absent"), Ok(Vec::new()));
+    let not_a_directory = list_directory(&root, "a_file").unwrap_err();
+    assert!(
+        not_a_directory.contains("cannot list a_file"),
+        "{not_a_directory}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_under_a_symlink_is_found_and_one_that_cannot_be_inspected_counts_as_one()
+-> std::io::Result<()> {
+    let root = scratch_directory("symlinks")?;
+    std::fs::create_dir_all(root.join("real"))?;
+    std::fs::write(root.join("real/file.rs"), "")?;
+    std::os::unix::fs::symlink(root.join("real"), root.join("link"))?;
+    std::fs::write(root.join("plain"), "")?;
+
+    assert!(!lies_under_a_symlink(&root, "real/file.rs"));
+    assert!(lies_under_a_symlink(&root, "link"));
+    assert!(lies_under_a_symlink(&root, "link/file.rs"));
+    assert!(!lies_under_a_symlink(&root, "absent/file.rs"));
+    assert!(lies_under_a_symlink(&root, "plain/file.rs"));
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn only_a_rust_source_that_is_not_a_dot_file_is_refused_in_a_fuzz_targets_directory() {
+    for on_disk in [
+        "fuzz/fuzz_targets/.DS_Store",
+        "fuzz/fuzz_targets/extra.rs.swp",
+        "fuzz/fuzz_targets/extra.rs~",
+        "fuzz/fuzz_targets/.hidden.rs",
+        "fuzz/fuzz_targets/data.txt",
+        "crates/scan/fuzz_targets/.DS_Store",
+        "fuzz/src/bin/.DS_Store",
+        "fuzz/examples/notes.md",
+    ] {
+        let (_, findings) = roots_of(A_MANIFEST, &THE_DECLARED_TARGETS);
+        assert_accepted(&findings);
+        let (_, findings) = roots_of(
+            A_MANIFEST,
+            &[THE_DECLARED_TARGETS.as_slice(), &[on_disk]].concat(),
+        );
+
+        assert_accepted(&findings);
+    }
+    for refused in [
+        "fuzz/fuzz_targets/extra.rs",
+        "crates/scan/fuzz_targets/sub/extra.rs",
+    ] {
+        let (_, findings) = roots_of(
+            A_MANIFEST,
+            &[THE_DECLARED_TARGETS.as_slice(), &[refused]].concat(),
+        );
+
+        assert_refused_only_for(
+            &findings,
+            "in a fuzz_targets directory, which fuzz/Cargo.toml does not declare",
+        );
+    }
+}
+
+#[test]
+fn the_functions_of_the_fuzzer_crate_are_reachable_only_from_the_entry_module() {
+    for (text, why) in [
+        (
+            "fn f() { libfuzzer_sys::rust_libfuzzer_debug_path(); }",
+            "names `libfuzzer_sys`",
+        ),
+        (
+            "fn f() { ::libfuzzer_sys::initialize(); }",
+            "names `libfuzzer_sys`",
+        ),
+        ("fn f(_x: libfuzzer_sys::Thing) {}", "names `libfuzzer_sys`"),
+        (
+            "fn f() { let libfuzzer_sys::Thing = 1; }",
+            "names `libfuzzer_sys`",
+        ),
+        (
+            "fn f() { let _ = libfuzzer_sys::Thing { a: 1 }; }",
+            "names `libfuzzer_sys`",
+        ),
+        (
+            "fn f() { let _ = vec![libfuzzer_sys::initialize()]; }",
+            "names `libfuzzer_sys`",
+        ),
+        (
+            "fn f() { assert!(libfuzzer_sys::initialize() == 1); }",
+            "names `libfuzzer_sys`",
+        ),
+        (
+            "use libfuzzer_sys::rust_libfuzzer_debug_path;",
+            "imports from `libfuzzer_sys`",
+        ),
+        (
+            "use libfuzzer_sys::initialize as init;",
+            "imports from `libfuzzer_sys`",
+        ),
+        (
+            "use {libfuzzer_sys::initialize, std::io::Write};",
+            "imports from `libfuzzer_sys`",
+        ),
+        (
+            "use ::libfuzzer_sys::initialize;",
+            "imports from `libfuzzer_sys`",
+        ),
+        ("use libfuzzer_sys::*;", "imports from `libfuzzer_sys`"),
+        ("use libfuzzer_sys::{self};", "imports from `libfuzzer_sys`"),
+        ("use libfuzzer_sys;", "imports from `libfuzzer_sys`"),
+    ] {
+        let reasons = reasons_in(&format!("{text}\n{A_TARGET}"));
+
+        assert_refused_for(&reasons, why);
+    }
+    let only_by_use = reasons_in(&format!(
+        "use libfuzzer_sys::rust_libfuzzer_debug_path;\n{A_TARGET}"
+    ));
+    assert_refused_only_for(&only_by_use, "imports from `libfuzzer_sys`");
+    let only_by_path = reasons_in(&format!(
+        "fn f() {{ libfuzzer_sys::rust_libfuzzer_debug_path(); }}\n{A_TARGET}"
+    ));
+    assert_refused_only_for(&only_by_path, "names `libfuzzer_sys`");
+    assert_accepted(&reasons_in(A_TARGET));
+}
+
+#[test]
+fn a_file_that_is_both_a_root_and_an_include_is_read_from_the_disk_once_for_the_analysis() {
+    let lib = format!("mod shared;\n{A_TARGET}");
+    let files = [
+        ("fuzz/Cargo.toml", A_MANIFEST),
+        ("fuzz/src/lib.rs", lib.as_str()),
+        ("fuzz/src/shared.rs", "fn x() {}"),
+        ("fuzz/fuzz_targets/image_open.rs", A_TARGET),
+        ("crates/scan/fuzz_targets/scan_core.rs", A_TARGET),
+    ];
+
+    let (reading, reads) = reading_the_fuzz_tree(&[], &files, &[], false);
+
+    assert_accepted(&texts_of(&reading));
+    assert_eq!(
+        reads
+            .iter()
+            .filter(|path| *path == "fuzz/src/shared.rs")
+            .count(),
+        2,
+        "once for the analysis, once for the final comparison"
     );
 }

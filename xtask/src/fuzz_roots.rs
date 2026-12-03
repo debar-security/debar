@@ -70,6 +70,14 @@ fn finding(relaxation: &str) -> LintTableFinding {
     }
 }
 
+fn is_a_rust_source_cargo_would_see(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    !name.starts_with('.')
+        && std::path::Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension == "rs")
+}
+
 fn is_in_a_fuzz_targets_directory(path: &str) -> bool {
     let steps: Vec<&str> = path.split('/').collect();
     matches!(
@@ -151,7 +159,7 @@ fn tracked_file_findings(path: &str, roots: &[String], findings: &mut Vec<LintTa
     }
     if AUTO_DISCOVERED.iter().any(|found| {
         if found.ends_with('/') {
-            path.starts_with(found)
+            path.starts_with(found) && is_a_rust_source_cargo_would_see(path)
         } else {
             path == *found
         }
@@ -160,7 +168,10 @@ fn tracked_file_findings(path: &str, roots: &[String], findings: &mut Vec<LintTa
             "has {path}, which Cargo would discover as a target outside the recognised fuzz-target locations"
         )));
     }
-    if is_in_a_fuzz_targets_directory(path) && !roots.iter().any(|root| root == path) {
+    if is_in_a_fuzz_targets_directory(path)
+        && is_a_rust_source_cargo_would_see(path)
+        && !roots.iter().any(|root| root == path)
+    {
         findings.push(finding(&format!(
             "has {path} in a fuzz_targets directory, which fuzz/Cargo.toml does not declare"
         )));

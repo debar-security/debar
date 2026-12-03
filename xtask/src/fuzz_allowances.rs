@@ -64,7 +64,7 @@ pub struct FuzzSource {
 pub struct FuzzTree<'a> {
     pub read: &'a dyn Fn(&str) -> Option<String>,
     pub is_symlinked: &'a dyn Fn(&str) -> bool,
-    pub list: &'a dyn Fn(&str) -> Vec<String>,
+    pub list: &'a dyn Fn(&str) -> Result<Vec<String>, String>,
 }
 
 #[must_use]
@@ -396,7 +396,24 @@ impl<'ast> Visit<'ast> for Reading {
         visit::visit_item_enum(self, item);
     }
 
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        if names_the_fuzzer_crate(path.segments.first().map(|segment| &segment.ident)) {
+            self.refuse(
+                "names `libfuzzer_sys`, whose public functions only the entry module may reach",
+            );
+        }
+        visit::visit_path(self, path);
+    }
+
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        if use_roots(&item.tree)
+            .iter()
+            .any(|root| names_the_fuzzer_crate(Some(root)))
+        {
+            self.refuse(
+                "imports from `libfuzzer_sys`, whose public functions only the entry module may reach",
+            );
+        }
         if !binds_only_plain_names(&item.tree) {
             self.refuse(
                 "imports with a glob, a rename or a name the check reserves (a macro, `libfuzzer_sys`, `fuzzed` or `entry`)",
@@ -538,6 +555,20 @@ impl<'ast> Visit<'ast> for Reading {
             return;
         }
         visit::visit_trait_item(self, item);
+    }
+}
+
+fn names_the_fuzzer_crate(identifier: Option<&Ident>) -> bool {
+    identifier.is_some_and(|identifier| is_named(identifier, ENTRY_MACRO[0]))
+}
+
+fn use_roots(tree: &UseTree) -> Vec<Ident> {
+    match tree {
+        UseTree::Path(path) => vec![path.ident.clone()],
+        UseTree::Name(name) => vec![name.ident.clone()],
+        UseTree::Rename(rename) => vec![rename.ident.clone()],
+        UseTree::Glob(_) => Vec::new(),
+        UseTree::Group(group) => group.items.iter().flat_map(use_roots).collect(),
     }
 }
 

@@ -53,6 +53,8 @@ deny = [
     { crate = "polling", reason = "reaches outside the process; only the platform crate may (Constitution §9)", wrappers = ["debar-platform", "libc", "nix", "rustix", "linux-raw-sys", "errno", "memmap2", "getrandom", "rand", "rand_core", "fastrand", "socket2", "mio", "tokio", "io-uring", "signal-hook", "tempfile"] },
     { crate = "signal-hook", reason = "reaches outside the process; only the platform crate may (Constitution §9)", wrappers = ["debar-platform", "libc", "nix", "rustix", "linux-raw-sys", "errno", "memmap2", "getrandom", "rand", "rand_core", "fastrand", "socket2", "mio", "tokio", "io-uring", "polling", "tempfile"] },
     { crate = "tempfile", reason = "reaches outside the process; only the platform crate may (Constitution §9)", wrappers = ["debar-platform", "libc", "nix", "rustix", "linux-raw-sys", "errno", "memmap2", "getrandom", "rand", "rand_core", "fastrand", "socket2", "mio", "tokio", "io-uring", "polling", "signal-hook"] },
+    { crate = "cc", reason = "runs the C compiler at build time; only libfuzzer-sys's build may use it, and it is never linked into a fuzz target", wrappers = ["libfuzzer-sys"] },
+    { crate = "jobserver", reason = "talks to the build's job server; only cc may use it", wrappers = ["cc"] },
     { crate = "debar-scan", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar-interfaces", "debar-fuzz"] },
     { crate = "debar-formats", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar-interfaces", "debar-scan", "debar-fuzz"] },
     { crate = "debar-matching", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar-interfaces", "debar-scan", "debar-formats", "debar-fuzz"] },

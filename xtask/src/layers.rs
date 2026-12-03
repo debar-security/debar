@@ -66,6 +66,10 @@ pub enum LayerFinding {
     FuzzDependencyNotAllowed {
         used: String,
     },
+    FuzzDependencyInTheWrongForm {
+        used: String,
+        expected: &'static str,
+    },
     DenyWrappersDisagree {
         crate_name: String,
         expected: Vec<String>,
@@ -87,6 +91,10 @@ impl fmt::Display for LayerFinding {
             Self::FuzzDependencyNotAllowed { used } => write!(
                 formatter,
                 "fuzz/Cargo.toml depends on {used}, which the entry for debar-fuzz in xtask/src/layers.rs does not allow; fuzz code reaches the gated calls only through the crates listed there (Constitution §9, §10)"
+            ),
+            Self::FuzzDependencyInTheWrongForm { used, expected } => write!(
+                formatter,
+                "fuzz/Cargo.toml takes {used} in a form the entry for debar-fuzz in xtask/src/layers.rs does not allow; it must be {expected}, so that no crates.io crate stands in for it"
             ),
             Self::DenyWrappersDisagree {
                 crate_name,
@@ -150,17 +158,39 @@ pub fn fuzz_dependency_findings(
     let manifest: Table = fuzz_manifest
         .parse()
         .map_err(|error: toml::de::Error| FuzzManifestNotToml(error.to_string()))?;
-    Ok(manifest
+    let dependencies = manifest
         .get("dependencies")
         .and_then(Value::as_table)
         .into_iter()
-        .flat_map(Table::keys)
-        .filter(|name| {
-            !(may_use("debar-fuzz", name)
-                || FUZZ_MAY_ALSO_USE_FROM_CRATES_IO.contains(&name.as_str()))
-        })
-        .map(|name| LayerFinding::FuzzDependencyNotAllowed { used: name.clone() })
+        .flatten();
+    Ok(dependencies
+        .filter_map(|(name, dependency)| fuzz_dependency_finding(name, dependency))
         .collect())
+}
+
+fn fuzz_dependency_finding(name: &str, dependency: &Value) -> Option<LayerFinding> {
+    let takes_a_path = dependency
+        .as_table()
+        .is_some_and(|table| table.contains_key("path"));
+    let is_a_product_crate = may_use("debar-fuzz", name);
+    let is_from_crates_io = FUZZ_MAY_ALSO_USE_FROM_CRATES_IO.contains(&name);
+    if is_a_product_crate && !takes_a_path {
+        Some(LayerFinding::FuzzDependencyInTheWrongForm {
+            used: name.to_owned(),
+            expected: "a path dependency on the root workspace member of that name",
+        })
+    } else if is_from_crates_io && takes_a_path {
+        Some(LayerFinding::FuzzDependencyInTheWrongForm {
+            used: name.to_owned(),
+            expected: "an exact crates.io version",
+        })
+    } else if !(is_a_product_crate || is_from_crates_io) {
+        Some(LayerFinding::FuzzDependencyNotAllowed {
+            used: name.to_owned(),
+        })
+    } else {
+        None
+    }
 }
 
 pub fn deny_wrapper_findings(

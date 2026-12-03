@@ -8,7 +8,9 @@ use xtask::borrowed_pieces::release_blockers;
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_roots::{WorkspaceMember, pinned_channel};
-use xtask::fuzz_tree::{fuzz_tree_symlinks, read_the_fuzz_tree};
+use xtask::fuzz_tree::{
+    fuzz_tree_symlinks, lies_under_a_symlink, list_directory, read_the_fuzz_tree,
+};
 use xtask::layers::{deny_wrapper_findings, fuzz_dependency_findings, layer_findings};
 use xtask::lint_tables::{
     MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
@@ -457,7 +459,7 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
         })
         .collect();
     let read = |path: &str| read_text(root, path).ok();
-    let list = |directory: &str| names_in(root, directory);
+    let list = |directory: &str| list_directory(root, directory);
     let reading = read_the_fuzz_tree(
         &tracked,
         &workspace_members,
@@ -497,33 +499,6 @@ fn pinned_stable_channel(root: &Path) -> Result<String, Failure> {
         Failure(format!(
             "{STABLE_TOOLCHAIN_FILE} names no `channel` that is a plain version"
         ))
-    })
-}
-
-fn names_in(root: &Path, directory: &str) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(root.join(directory)) else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let is_a_directory = std::fs::symlink_metadata(entry.path())
-                .is_ok_and(|metadata| metadata.file_type().is_dir());
-            if is_a_directory {
-                format!("{name}/")
-            } else {
-                name
-            }
-        })
-        .collect()
-}
-
-fn lies_under_a_symlink(root: &Path, path: &str) -> bool {
-    let mut walked = root.to_path_buf();
-    path.split('/').any(|step| {
-        walked.push(step);
-        std::fs::symlink_metadata(&walked).is_ok_and(|metadata| metadata.file_type().is_symlink())
     })
 }
 
