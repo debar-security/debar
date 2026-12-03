@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
 use debar_image::{
-    AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement, GroupMalformed,
-    Image, ImageError, Indicator, KindsMalformed, LONG_ANCHOR_LENGTH, LogicalGroup,
-    LogicalSignatureId, LongAnchorFilter, LongAnchorTable, MatchingPass, ObjectKind, PartMemory,
-    PatternGroup, PatternSignatureId, PatternSignatureRecord, PlugInSubsignatures, ProgramHeader,
-    ProgramId, ProgramMalformed, ProgramView, RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH,
-    SelectionFilter, ShortAnchorFilter, SignatureGroup, ascii_lowercase,
+    AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
+    ExecutableAnchor, GroupMalformed, Image, ImageError, Indicator, KindsMalformed,
+    LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
+    MatchingPass, ObjectKind, PartMemory, PatternGroup, PatternSignatureId, PatternSignatureRecord,
+    Placement, PlugInSubsignatures, ProgramHeader, ProgramId, ProgramMalformed, ProgramView,
+    RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter, ShortAnchorFilter,
+    SignatureGroup, ascii_lowercase,
 };
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -857,7 +858,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     lookback: u32,
     executable_layout: Option<ExecutableLayout>,
     layout_need: LayoutNeed,
-    work: WorkMeter,
+    version_information_work: Option<Box<WorkMeter>>,
     retained: Vec<u8>,
     first_retained: u64,
     fed: u64,
@@ -998,7 +999,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             lookback,
             executable_layout,
             layout_need: selected.layout,
-            work: work.clone(),
+            version_information_work: (version_information == VersionInformationNeed::Wanted)
+                .then(|| Box::new(work.clone())),
             retained: Vec::new(),
             first_retained: 0,
             fed: 0,
@@ -1395,15 +1397,21 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 if starts.is_empty() {
                     continue;
                 }
-                if self
-                    .work
-                    .charge_bytes_within_the_budget(
-                        ByteWork::Decoded,
-                        u64::try_from(starts.len())
-                            .unwrap_or(u64::MAX)
-                            .saturating_mul(PLACED_CANDIDATE_BYTES),
-                    )
-                    .is_err()
+                if let (
+                    Some(work),
+                    Placement::InExecutable {
+                        anchor: ExecutableAnchor::VersionInformation,
+                        ..
+                    },
+                ) = (self.version_information_work.as_deref(), record.placement)
+                    && work
+                        .charge_bytes_within_the_budget(
+                            ByteWork::Decoded,
+                            u64::try_from(starts.len())
+                                .unwrap_or(u64::MAX)
+                                .saturating_mul(PLACED_CANDIDATE_BYTES),
+                        )
+                        .is_err()
                 {
                     break 'groups;
                 }
