@@ -1,5 +1,6 @@
 use std::fmt;
 
+use debar_platform::threads::ThreadCount;
 use debar_scan::DeepestLevel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,12 +21,31 @@ impl Amount {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    Size { default: Amount },
-    Duration { default: Amount },
-    Count { unit: &'static str, default: Amount },
-    BoundedCount { unit: &'static str, default: u64 },
-    Depth { default: DeepestLevel },
-    Switch { default: bool },
+    Size {
+        default: Amount,
+    },
+    Duration {
+        default: Amount,
+    },
+    Count {
+        unit: &'static str,
+        default: Amount,
+    },
+    BoundedCount {
+        unit: &'static str,
+        default: u64,
+    },
+    Depth {
+        default: DeepestLevel,
+    },
+    Switch {
+        default: bool,
+    },
+    Choice {
+        choices: &'static [&'static str],
+        default: &'static str,
+    },
+    Threads,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +54,17 @@ pub enum Value {
     Count(u64),
     Depth(DeepestLevel),
     Switch(bool),
+    Choice(&'static str),
+    Threads(Threads),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Threads {
+    Auto,
+    Count(ThreadCount),
+}
+
+pub const AUTO: &str = "auto";
 
 pub const UNBOUNDED: &str = "unbounded";
 
@@ -86,6 +116,8 @@ impl Kind {
             Self::BoundedCount { default, .. } => Value::Count(default),
             Self::Depth { default } => Value::Depth(default),
             Self::Switch { default } => Value::Switch(default),
+            Self::Choice { default, .. } => Value::Choice(default),
+            Self::Threads => Value::Threads(Threads::Auto),
         }
     }
 
@@ -96,6 +128,8 @@ impl Kind {
             Self::Duration { .. } => "duration",
             Self::Count { .. } | Self::BoundedCount { .. } | Self::Depth { .. } => "count",
             Self::Switch { .. } => "switch",
+            Self::Choice { .. } => "choice",
+            Self::Threads => "thread count",
         }
     }
 
@@ -107,6 +141,8 @@ impl Kind {
             Self::Count { unit, .. } | Self::BoundedCount { unit, .. } => unit,
             Self::Depth { .. } => "levels",
             Self::Switch { .. } => "none, true or false",
+            Self::Choice { .. } => "none, one of the choices",
+            Self::Threads => "threads, or auto for the cores this process may use",
         }
     }
 
@@ -148,6 +184,27 @@ impl Kind {
                 "false" => Ok(Value::Switch(false)),
                 _ => Err(not_of_its_kind()),
             },
+            Self::Choice { choices, .. } => choices
+                .iter()
+                .find(|choice| **choice == text)
+                .map(|choice| Value::Choice(choice))
+                .ok_or_else(not_of_its_kind),
+            Self::Threads => {
+                if text == AUTO {
+                    return Ok(Value::Threads(Threads::Auto));
+                }
+                match number_with_units(text, &NO_UNIT) {
+                    Number::Read(count) => {
+                        let count = usize::try_from(count)
+                            .map_err(|_| too_large(usize::MAX.to_string()))?;
+                        ThreadCount::new(count)
+                            .map(|count| Value::Threads(Threads::Count(count)))
+                            .ok_or_else(not_of_its_kind)
+                    }
+                    Number::TooLarge => Err(too_large(usize::MAX.to_string())),
+                    Number::Unreadable => Err(not_of_its_kind()),
+                }
+            }
         }
     }
 
@@ -158,7 +215,9 @@ impl Kind {
             Self::Count { .. }
             | Self::BoundedCount { .. }
             | Self::Depth { .. }
-            | Self::Switch { .. } => &NO_UNIT,
+            | Self::Switch { .. }
+            | Self::Choice { .. }
+            | Self::Threads => &NO_UNIT,
         }
     }
 
@@ -177,6 +236,8 @@ impl Kind {
                 DeepestLevel::DEEPEST_THE_CALL_STACK_HOLDS
             ),
             Self::Switch { .. } => "true or false".to_owned(),
+            Self::Choice { choices, .. } => format!("one of {}", choices.join(", ")),
+            Self::Threads => format!("a whole number of at least 1, or {AUTO}"),
         }
     }
 
@@ -187,6 +248,9 @@ impl Kind {
             Value::Amount(Amount::Bounded(amount)) | Value::Count(amount) => amount,
             Value::Depth(level) => u64::from(level.level()),
             Value::Switch(on) => return WrittenValue::Switch(on),
+            Value::Choice(choice) => return WrittenValue::Text(choice.to_owned()),
+            Value::Threads(Threads::Auto) => return WrittenValue::Text(AUTO.to_owned()),
+            Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
         };
         match self {
             Self::Size { .. } | Self::Duration { .. } => {
@@ -195,7 +259,9 @@ impl Kind {
             Self::Count { .. }
             | Self::BoundedCount { .. }
             | Self::Depth { .. }
-            | Self::Switch { .. } => WrittenValue::Number(amount),
+            | Self::Switch { .. }
+            | Self::Choice { .. }
+            | Self::Threads => WrittenValue::Number(amount),
         }
     }
 }

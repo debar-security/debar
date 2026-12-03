@@ -268,7 +268,7 @@ fn limits_reached(scanned: &ScanReport) -> Vec<&'static str> {
     names
 }
 
-const fn limit_name(limit: Limit) -> &'static str {
+pub(crate) const fn limit_name(limit: Limit) -> &'static str {
     match limit {
         Limit::ScanTime => "scan-time",
         Limit::LargestFile => "file-size",

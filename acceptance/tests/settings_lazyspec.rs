@@ -133,7 +133,8 @@ fn every_setting_has_a_scoped_name_a_type_a_default_a_unit_and_a_description() {
             fields["line"].starts_with(&format!("{name} = {} # ", fields["default"])),
             "{REQUIREMENT}: {name}"
         );
-        if fields.contains_key("bounds") || fields["type"] != "switch" {
+        if fields.contains_key("bounds") || !["switch", "choice"].contains(&fields["type"].as_str())
+        {
             assert!(
                 fields.get("bounds").is_some_and(|text| !text.is_empty())
                     && fields.get("sizing").is_some_and(|text| !text.is_empty()),

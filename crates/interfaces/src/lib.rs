@@ -2,15 +2,22 @@
 
 mod comparison_report;
 mod effective_settings;
+mod file_results;
 mod matched_content_lines;
 mod scan_measurement;
 mod setting_values;
 mod settings_listing;
 mod settings_table;
 
-pub use comparison_report::{ComparisonReportError, write_comparison_report};
+pub use comparison_report::{
+    ComparisonReportError, ReadyImageError, ready_image, write_comparison_report,
+};
 pub use effective_settings::{
-    EffectiveSetting, EffectiveSettings, GivenSettings, SettingsError, Source,
+    EffectiveSetting, EffectiveSettings, GivenSettings, OutputFormat, SettingsError, Source,
+};
+pub use file_results::{
+    FileErrorKind, FileResult, NotScanned, Outcome, Provenance, image_digest, json_line,
+    scan_paths, text_line,
 };
 pub use matched_content_lines::{MatchedContentError, matched_content_lines};
 pub use scan_measurement::{ScanMeasurementError, measure_scan};

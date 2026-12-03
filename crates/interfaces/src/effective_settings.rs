@@ -4,13 +4,23 @@ use std::path::{Path, PathBuf};
 
 use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
+use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime};
+use sha2::{Digest as _, Sha256};
 use toml::{Table, Value as TomlValue};
 
-use crate::setting_values::{Value, ValueNotTaken};
+use crate::comparison_report::lowercase_hex;
+use crate::setting_values::{Threads, Value, ValueNotTaken};
 use crate::settings_table::{
-    ENVIRONMENT_PREFIX, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
+    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat {
+    Auto,
+    JsonLines,
+    Text,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -285,6 +295,53 @@ impl EffectiveSettings {
         }
         scan
     }
+
+    fn value_of(&self, id: SettingId) -> Option<Value> {
+        self.settings
+            .iter()
+            .find(|entry| entry.setting.id == id)
+            .map(|entry| entry.value)
+    }
+
+    #[must_use]
+    pub fn output_format(&self) -> OutputFormat {
+        match self.value_of(SettingId::OutputFormat) {
+            Some(Value::Choice("json-lines")) => OutputFormat::JsonLines,
+            Some(Value::Choice("text")) => OutputFormat::Text,
+            _ => OutputFormat::Auto,
+        }
+    }
+
+    #[must_use]
+    pub fn scans_at_once(&self) -> ThreadCount {
+        match self.value_of(SettingId::ScansAtOnce) {
+            Some(Value::Threads(Threads::Count(count))) => count,
+            _ => cores_available(),
+        }
+    }
+
+    #[must_use]
+    pub fn walk_depth(&self) -> u64 {
+        match self.value_of(SettingId::WalkDepth) {
+            Some(Value::Count(levels)) => levels,
+            _ => DEFAULT_WALK_DEPTH,
+        }
+    }
+
+    #[must_use]
+    pub fn digest_of_what_changes_results(&self) -> String {
+        let mut hasher = Sha256::new();
+        for entry in &self.settings {
+            if entry.setting.scope.changes_results() {
+                hasher.update(format!(
+                    "{} = {}\n",
+                    entry.setting.name(),
+                    entry.setting.kind.written(entry.value)
+                ));
+            }
+        }
+        lowercase_hex(&hasher.finalize())
+    }
 }
 
 fn set(entry: &mut EffectiveSetting, value: &str, source: Source) -> Result<(), SettingsError> {
@@ -380,8 +437,14 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
             | SettingId::RawOnly,
-            Value::Amount(_) | Value::Count(_) | Value::Depth(_) | Value::Switch(_),
-        ) => {}
+            Value::Amount(_)
+            | Value::Count(_)
+            | Value::Depth(_)
+            | Value::Switch(_)
+            | Value::Choice(_)
+            | Value::Threads(_),
+        )
+        | (SettingId::OutputFormat | SettingId::ScansAtOnce | SettingId::WalkDepth, _) => {}
     }
 }
 
@@ -407,6 +470,9 @@ mod tests {
         for index in 0..defaults.settings.len() {
             let mut changed = defaults.clone();
             let entry = changed.settings.get_mut(index).unwrap();
+            if !entry.setting.scope.changes_results() {
+                continue;
+            }
             let name = entry.setting.name();
             entry.value = match entry.value {
                 Value::Switch(on) => Value::Switch(!on),
@@ -418,6 +484,7 @@ mod tests {
                 Value::Depth(level) => Value::Depth(
                     debar_scan::DeepestLevel::new(level.level().checked_sub(1).unwrap()).unwrap(),
                 ),
+                Value::Choice(_) | Value::Threads(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");
         }
