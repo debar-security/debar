@@ -95,5 +95,6 @@ Rules that are written down but not yet enforced by a machine. Each is removed f
 - Audits of every dependency with cargo-vet. The tool is in the toolchain image; the audit set is started with the first dependency linked into a release.
 - Mutation testing with cargo-mutants and coverage with cargo-llvm-cov, weekly. Both tools are in the toolchain image.
 - Resource budgets (Constitution §12) gated on allocation counts and proportional set size. Start time and throughput are gated on instruction counts and memory on private and resident bytes read from `/proc`.
+- Release artifacts signed, with their digests and build provenance published, and built reproducibly, checked by the release workflow, which comes with the first release.
 - No release while "Borrowed pieces" has an entry (Constitution §13): `cargo xtask release-check` exists and runs in the release workflow, which comes with the first release.
-- A piece is marked done only after a deep security review of it. A release also waits for #99, no open `security` issue and a full audit.
+- A piece is marked done only after a deep security review of it against the security model in `PRODUCT.md`. A release also waits for #99, no open `security` issue and a full audit.
