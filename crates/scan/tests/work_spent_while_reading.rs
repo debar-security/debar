@@ -78,9 +78,11 @@ fn scanned_holding(body: &[u8], observer: &mut dyn ObjectObserver) -> ScanReport
     )
 }
 
-fn container_with_a_part_decoded_again(body: &[u8]) -> Vec<u8> {
+const FILTERS: u8 = 8;
+
+fn container_with_a_part_decoded_again_through_filters(body: &[u8]) -> Vec<u8> {
     ContainerWriter::new()
-        .decoded_on_every_read(&the_part(body))
+        .decoded_through_filters(&the_part(body), FILTERS)
         .end()
         .finish()
 }
@@ -126,6 +128,15 @@ fn scanned_trusting(
     trusted: &[Digest],
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
+    scanned_matching(container, trusted, Matching::EveryMatch, observer)
+}
+
+fn scanned_matching(
+    container: &[u8],
+    trusted: &[Digest],
+    matching: Matching,
+    observer: &mut dyn ObjectObserver,
+) -> ScanReport {
     let mut builder = test_container_image_builder().unwrap();
     add_body(&mut builder, "Test.Part", PART_BODY).unwrap();
     for digest in trusted {
@@ -146,7 +157,7 @@ fn scanned_trusting(
         &image,
         &Held(container),
         &ScanSettings {
-            matching: Matching::EveryMatch,
+            matching,
             limits: Limits {
                 longest_scan: Some(ScanTime::from_milliseconds(SCAN_TIME_MILLISECONDS)),
                 ..Limits::default()
@@ -270,10 +281,10 @@ fn a_detection_found_before_the_work_ran_out_is_trusted_away_when_its_trust_entr
 }
 
 #[test]
-fn a_detection_in_a_part_decoded_again_found_before_the_work_ran_out_is_kept_when_a_trust_entry_at_its_size_does_not_match()
+fn a_detection_in_a_part_decoded_again_through_filters_found_before_the_work_ran_out_is_kept_when_a_trust_entry_at_its_size_does_not_match()
  {
     let report = scanned_trusting(
-        &container_with_a_part_decoded_again(PART_BODY),
+        &container_with_a_part_decoded_again_through_filters(PART_BODY),
         &every_digest_of(b"another part"),
         &mut Unobserved,
     );
@@ -291,4 +302,48 @@ fn a_detection_in_a_part_decoded_again_found_before_the_work_ran_out_is_kept_whe
         "{:?}",
         report.reported
     );
+}
+
+#[test]
+fn a_detection_in_a_part_decoded_again_through_filters_found_before_the_work_ran_out_is_trusted_away_when_its_trust_entry_matches()
+ {
+    let part = the_part(PART_BODY);
+
+    let report = scanned_trusting(
+        &container_with_a_part_decoded_again_through_filters(PART_BODY),
+        &every_digest_of(&part),
+        &mut Unobserved,
+    );
+
+    assert!(
+        !reported_names(&report).contains(&"Test.Part"),
+        "{:?}",
+        report.reported
+    );
+}
+
+#[test]
+fn a_first_match_scan_stopped_by_a_detection_found_before_the_work_ran_out_names_the_scan_time_limit()
+ {
+    let report = scanned_matching(
+        &container_with_a_stored_part(PART_BODY),
+        &[],
+        Matching::FirstMatch,
+        &mut Unobserved,
+    );
+
+    assert!(
+        matches!(report.completion, Completion::LimitReached),
+        "{:?}",
+        report.completion
+    );
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ScanTime),
+        "{:?}",
+        report.limits
+    );
+    assert_eq!(reported_names(&report), ["Test.Part"]);
 }

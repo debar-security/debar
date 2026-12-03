@@ -37,8 +37,8 @@ pub struct WorkMeter {
     spent_parts: Rc<Cell<u64>>,
     allowed: Option<u64>,
     allowed_parts: Option<u64>,
-    room_past_the_allowance: Rc<Cell<u64>>,
     charging: Rc<Cell<bool>>,
+    stopping: Rc<Cell<bool>>,
 }
 
 impl WorkMeter {
@@ -57,8 +57,8 @@ impl WorkMeter {
             spent_parts: Rc::new(Cell::new(0)),
             allowed,
             allowed_parts: allowed.map(|units| units.saturating_mul(PARTS_OF_A_UNIT)),
-            room_past_the_allowance: Rc::new(Cell::new(0)),
             charging: Rc::new(Cell::new(true)),
+            stopping: Rc::new(Cell::new(true)),
         }
     }
 
@@ -83,7 +83,7 @@ impl WorkMeter {
             .spent_parts
             .get()
             .saturating_add(bytes.saturating_mul(work.parts_for_a_byte()));
-        if self.spent_past_the_allowance(spent) {
+        if self.spent_past_the_allowance(spent) && self.stopping.get() {
             self.spent_parts.set(self.spent_parts.get() | WORK_REFUSED);
             return Err(InputError::WorkSpent);
         }
@@ -93,9 +93,7 @@ impl WorkMeter {
 
     #[inline]
     fn spent_past_the_allowance(&self, spent: u64) -> bool {
-        self.allowed_parts.is_some_and(|allowed| {
-            spent > allowed.saturating_add(self.room_past_the_allowance.get())
-        })
+        self.allowed_parts.is_some_and(|allowed| spent > allowed)
     }
 
     fn charge_parts(&self, parts: u64) {
@@ -105,27 +103,10 @@ impl WorkMeter {
         }
     }
 
-    pub fn with_room_for<T>(&self, room: &[(ByteWork, u64)], work: impl FnOnce() -> T) -> T {
-        let parts = room.iter().fold(0u64, |parts, (kind, bytes)| {
-            parts.saturating_add(bytes.saturating_mul(kind.parts_for_a_byte()))
-        });
-        let room_before = self.room_past_the_allowance.get();
-        let refused_before = self.spent_parts.get() & WORK_REFUSED;
-        self.spent_parts.set(self.spent_parts.get() & !WORK_REFUSED);
-        let spent_past_the_room = self.allowed_parts.map_or(0, |allowed| {
-            self.spent_parts
-                .get()
-                .saturating_sub(allowed.saturating_add(room_before))
-        });
-        self.room_past_the_allowance.set(
-            room_before
-                .saturating_add(spent_past_the_room)
-                .saturating_add(parts),
-        );
+    pub fn unstopped_while<T>(&self, work: impl FnOnce() -> T) -> T {
+        let was_stopping = self.stopping.replace(false);
         let done = work();
-        self.room_past_the_allowance.set(room_before);
-        self.spent_parts
-            .set(self.spent_parts.get() | refused_before);
+        self.stopping.set(was_stopping);
         done
     }
 
@@ -149,7 +130,9 @@ impl WorkMeter {
 
     #[must_use]
     pub fn ran_out(&self) -> bool {
-        self.charging.get() && self.spent_past_the_allowance(self.spent_parts.get())
+        self.charging.get()
+            && self.stopping.get()
+            && self.spent_past_the_allowance(self.spent_parts.get())
     }
 }
 
@@ -188,37 +171,17 @@ mod tests {
     }
 
     #[test]
-    fn work_given_room_past_the_allowance_runs_out_only_past_that_room() {
-        let work = WorkMeter::allowing(1);
-        let shared = work.clone();
-
-        let (within_the_room, past_the_room) =
-            work.with_room_for(&[(ByteWork::Digested, 512)], || {
-                shared.charge_bytes(ByteWork::Digested, 768);
-                let within = shared.ran_out();
-                shared.charge_bytes(ByteWork::Digested, 1);
-                (within, shared.ran_out())
-            });
-
-        assert!(!within_the_room);
-        assert!(past_the_room);
-        assert!(work.ran_out());
-    }
-
-    #[test]
-    fn room_given_after_the_budget_was_spent_is_room_beyond_what_was_spent() {
+    fn work_done_while_unstopped_is_charged_but_never_refused() {
         let work = WorkMeter::allowing(1);
         let shared = work.clone();
         let refused = work.charge_bytes_within_the_budget(ByteWork::Digested, 512);
-        work.charge(5);
 
-        let within_the_room = work.with_room_for(&[(ByteWork::Digested, 256)], || {
-            shared.charge_bytes_within_the_budget(ByteWork::Digested, 256)
-        });
+        let while_unstopped = work
+            .unstopped_while(|| shared.charge_bytes_within_the_budget(ByteWork::Digested, 1024));
 
         assert!(matches!(refused, Err(InputError::WorkSpent)));
-        assert!(within_the_room.is_ok());
-        assert_eq!(work.spent(), 6);
+        assert!(while_unstopped.is_ok());
+        assert_eq!(work.spent(), 4);
         assert!(work.ran_out());
     }
 

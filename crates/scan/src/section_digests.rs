@@ -5,7 +5,7 @@ use debar_formats::Object;
 use debar_matching::{DigestNeed, DigestsInProgress, ExecutableSection, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
 
-use crate::object_bytes::{ChunkUse, ObjectBytes, ReadThrough, Reading, read_in_chunks};
+use crate::object_bytes::{ChunkUse, ObjectBytes, Reading, read_in_chunks};
 use crate::report::ScanFailure;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -89,7 +89,7 @@ impl SelectedWindows {
         }
     }
 
-    pub(crate) fn digests(&self, object: &Object<'_>) -> Result<HashedWindows, ScanFailure> {
+    pub(crate) fn digests(&self, object: &Object<'_>) -> Result<DigestsByWindow, ScanFailure> {
         digests_in_one_pass(object, &self.starts)
     }
 }
@@ -169,13 +169,10 @@ impl<'s> OpenStart<'s> {
 fn digests_in_one_pass(
     object: &Object<'_>,
     ascending_starts: &[SelectedStart],
-) -> Result<HashedWindows, ScanFailure> {
+) -> Result<DigestsByWindow, ScanFailure> {
     let mut found = BTreeMap::new();
     let Some(first) = ascending_starts.first() else {
-        return Ok(HashedWindows {
-            digests: DigestsByWindow(found),
-            hashed: Hashed::Every,
-        });
+        return Ok(DigestsByWindow(found));
     };
     let from = u64::from(first.start);
     let to = ascending_starts
@@ -212,20 +209,10 @@ fn digests_in_one_pass(
         chunk_at = chunk_end;
         ChunkUse::Continue
     });
-    let read = match failed {
-        Some(error) => Err(error),
-        None => read,
-    };
-    match read {
-        Err(InputError::WorkSpent) | Ok(ReadThrough::StoppedAt(_)) => {
-            return Ok(HashedWindows {
-                digests: DigestsByWindow(found),
-                hashed: Hashed::UntilTheWorkRanOut,
-            });
-        }
-        Err(error) => return Err(ScanFailure::Input(error)),
-        Ok(ReadThrough::ToTheEnd) => {}
+    if let Some(error) = failed {
+        return Err(ScanFailure::Input(error));
     }
+    read.map_err(ScanFailure::Input)?;
     let windows: usize = ascending_starts
         .iter()
         .map(|selected| selected.ascending_lengths.len())
@@ -237,21 +224,7 @@ fn digests_in_one_pass(
             length: object.length(),
         }));
     }
-    Ok(HashedWindows {
-        digests: DigestsByWindow(found),
-        hashed: Hashed::Every,
-    })
-}
-
-pub(crate) struct HashedWindows {
-    pub(crate) digests: DigestsByWindow,
-    pub(crate) hashed: Hashed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Hashed {
-    Every,
-    UntilTheWorkRanOut,
+    Ok(DigestsByWindow(found))
 }
 
 pub(crate) struct DigestsByWindow(BTreeMap<SectionWindow, ObjectDigests>);

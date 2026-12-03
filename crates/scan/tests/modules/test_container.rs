@@ -163,11 +163,15 @@ impl<'o> PartSource<'o> for Records<'o> {
                     }))
                     .into_part(None)
                 }
-                DECODED => PartBytes::Regenerable(Box::new(DecodedOnEveryRead {
-                    bytes: self.counted_bytes()?,
-                    work: context.work(),
-                }))
-                .into_part(None),
+                DECODED => {
+                    let filters = self.byte()?;
+                    PartBytes::Regenerable(Box::new(DecodedThroughFilters {
+                        filters: u64::from(filters),
+                        bytes: self.counted_bytes()?,
+                        work: context.work(),
+                    }))
+                    .into_part(None)
+                }
                 CHARGED => PartBytes::Regenerable(Box::new(ChargedOnEveryRead {
                     bytes: self.counted_bytes()?,
                     work: context.work(),
@@ -403,19 +407,22 @@ impl ObjectBytes for ChargedOnEveryRead {
     }
 }
 
-struct DecodedOnEveryRead {
+struct DecodedThroughFilters {
+    filters: u64,
     bytes: Vec<u8>,
     work: WorkMeter,
 }
 
-impl ObjectBytes for DecodedOnEveryRead {
+impl ObjectBytes for DecodedThroughFilters {
     fn length(&self) -> u64 {
         self.bytes.as_slice().length()
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        self.work
-            .charge_bytes_within_the_budget(ByteWork::Decoded, into.length())?;
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::Decoded,
+            into.length().saturating_mul(self.filters),
+        )?;
         self.bytes.as_slice().read_at(offset, into)
     }
 }
@@ -572,8 +579,9 @@ impl ContainerWriter {
         self.number(bytes.length()).raw(bytes)
     }
 
-    pub fn decoded_on_every_read(mut self, bytes: &[u8]) -> Self {
+    pub fn decoded_through_filters(mut self, bytes: &[u8], filters: u8) -> Self {
         self.bytes.push(DECODED);
+        self.bytes.push(filters);
         self.number(bytes.length()).raw(bytes)
     }
 

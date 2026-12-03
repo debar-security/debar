@@ -15,7 +15,8 @@ use debar_matching::{DigestNeed, ExecutableSection, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
     Completion, FinishedObject, FormatModules, LayerId, Limit, Limits, Matching, ObjectBytes,
-    ObjectObserver, ScanSettings, ScanTime, Unobserved, Verdict, scan, scan_with_modules,
+    ObjectObserver, ScanReport, ScanSettings, ScanTime, Unobserved, Verdict, scan,
+    scan_with_modules,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -879,7 +880,8 @@ fn hashing_sections_counts_against_the_scan_time_limit() -> Outcome {
     Ok(())
 }
 
-const READ_AND_THREE_DIGESTS_PARTS_A_BYTE: u64 = 13;
+const THREE_DIGESTS_PARTS_A_BYTE: u64 = 12;
+const ONE_READ_PARTS_A_BYTE: u64 = 1;
 const PARTS_OF_A_UNIT: u64 = 1024;
 
 #[test]
@@ -892,7 +894,10 @@ fn section_hashing_past_the_scan_time_limit_spends_at_most_the_work_its_bound_al
         .checked_mul(WORK_UNITS_A_MILLISECOND)
         .ok_or(OVERFLOW)?;
     let bound_bytes = EVERY_STAGGERED_SECTION.saturating_mul(u64::try_from(object.len())?);
-    let room = bound_bytes.saturating_mul(READ_AND_THREE_DIGESTS_PARTS_A_BYTE) / PARTS_OF_A_UNIT;
+    let room = bound_bytes
+        .saturating_mul(THREE_DIGESTS_PARTS_A_BYTE)
+        .saturating_add(u64::try_from(object.len())?.saturating_mul(ONE_READ_PARTS_A_BYTE))
+        / PARTS_OF_A_UNIT;
     let compiled = image(&listed, true)?;
     let image = Image::open(&compiled)?;
     let settings = ScanSettings {
@@ -962,6 +967,57 @@ fn a_shorter_window_that_fits_the_section_hash_limit_is_hashed_and_a_longer_one_
         .map(|found| found.name)
         .collect();
     assert_eq!(names, ["Test.Earlier", "Test.Shorter"]);
+    Ok(())
+}
+
+const FAR_SECTION_AT: u32 = 48 << 20;
+
+#[test]
+fn sections_far_apart_are_both_hashed_once_hashing_starts_with_little_scan_time_left() -> Outcome {
+    let mut pe = Pe::new();
+    pe.length = 0x400;
+    let far = pe.section_mut(1)?;
+    far.raw_pointer = FAR_SECTION_AT;
+    far.raw_size = 0x200;
+    far.virtual_size = 0x200;
+    let headers = pe.bytes()?;
+    let program = HeadersThenZeros {
+        length: u64::from(FAR_SECTION_AT).saturating_add(0x200),
+        headers: headers.clone(),
+    };
+    let listed = [
+        section("Test.Near", part(&headers, 0x200..0x400)?)?,
+        section("Test.Far", &[0u8; 0x200])?,
+    ];
+    let scanned = |listed: &[Listed], longest_scan: Option<ScanTime>| -> Outcome<ScanReport> {
+        let compiled = image(listed, true)?;
+        let image = Image::open(&compiled)?;
+        let settings = ScanSettings {
+            matching: Matching::EveryMatch,
+            limits: Limits {
+                longest_scan,
+                ..Limits::default()
+            },
+            ..ScanSettings::default()
+        };
+        Ok(scan(&image, &program, &settings, &mut Unobserved))
+    };
+    let before_hashing = scanned(&[], None)?.work_spent;
+    let span_read = u64::from(FAR_SECTION_AT) / 1024;
+    let milliseconds = (before_hashing / WORK_UNITS_A_MILLISECOND).saturating_add(1);
+    let left = milliseconds
+        .saturating_mul(WORK_UNITS_A_MILLISECOND)
+        .saturating_sub(before_hashing);
+    assert!(left < span_read, "{left} {span_read}");
+
+    let report = scanned(&listed, Some(ScanTime::from_milliseconds(milliseconds)))?;
+
+    let names: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    assert_eq!(names, ["Test.Near", "Test.Far"]);
     Ok(())
 }
 

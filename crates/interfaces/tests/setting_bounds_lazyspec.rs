@@ -712,7 +712,8 @@ const WIDE: Layout = Layout {
 };
 const WORK_UNITS_A_MILLISECOND: u64 = 31_590;
 const PARTS_OF_A_UNIT: u64 = 1024;
-const READ_AND_THREE_DIGESTS_PARTS_A_BYTE: u64 = 1 + 3 * 4;
+const THREE_DIGESTS_PARTS_A_BYTE: u64 = 3 * 4;
+const ONE_READ_PARTS_A_BYTE: u64 = 1;
 
 fn scan_time_reached_after_matching(program: &[u8]) -> String {
     let unlisted = WIDE.image(program, 0);
@@ -787,7 +788,8 @@ fn spends_at_most_the_limit_and_its_room(
         scan_time.trim_end_matches("ms").parse::<u64>().unwrap() * WORK_UNITS_A_MILLISECOND;
     for per_object_byte in [1u64, 4] {
         let room_bytes = per_object_byte * length;
-        let room = room_bytes * READ_AND_THREE_DIGESTS_PARTS_A_BYTE / PARTS_OF_A_UNIT;
+        let room = (room_bytes * THREE_DIGESTS_PARTS_A_BYTE + length * ONE_READ_PARTS_A_BYTE)
+            / PARTS_OF_A_UNIT;
         let (_, limits, spent) = scanned(&per_object_byte.to_string());
         assert!(
             spent <= allowed + room,

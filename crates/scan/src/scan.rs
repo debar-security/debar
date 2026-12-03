@@ -8,7 +8,7 @@ use debar_image::{
     TypingRules,
 };
 use debar_matching::{
-    ByteWork, ExecutableSection, GroupSelection, LogicalEvent, MatchedGroups, ObjectContext,
+    ExecutableSection, GroupSelection, LogicalEvent, MatchedGroups, ObjectContext,
     PatternDetection, PatternRequest, PatternSettings, Trust, TypeFound,
     container_entry_detections, executable_section_detections, executable_section_digest_need,
     whole_object_detections, whole_object_digest_need, whole_object_trust,
@@ -26,13 +26,12 @@ use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
-use crate::section_digests::{Hashed, SectionWindow, WindowsToHash};
+use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
-const MOST_DIGESTS_OF_A_WINDOW: u64 = 3;
 
 pub struct FinishedObject<'o> {
     pub layer: LayerId,
@@ -563,17 +562,15 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             .saturating_mul(layer.bytes.length())
             .saturating_sub(hashed_before);
         let selected = to_hash.within(bytes_left);
-        let room = room_to_produce_and_digest(bytes_left, layer.depth);
         let work = self.ledger.shared_work();
-        let hashed_windows = work.with_room_for(&room, || selected.digests(&layer.bytes))?;
+        let hashed_windows = work.unstopped_while(|| selected.digests(&layer.bytes))?;
         self.current_mut().section_bytes_hashed = hashed_before.saturating_add(selected.bytes);
         if selected.cut_at_the_cap {
             self.limit_reached_silently(Limit::SectionHashBytesPerObjectByte);
         }
-        let cut_by_the_scan_time =
-            hashed_windows.hashed == Hashed::UntilTheWorkRanOut || self.ledger.scan_time_spent();
+        let cut_by_the_scan_time = self.ledger.scan_time_spent();
         for &(length, window) in &windows {
-            let Some(found) = hashed_windows.digests.of(window) else {
+            let Some(found) = hashed_windows.of(window) else {
                 continue;
             };
             for detection in executable_section_detections(self.image, length, found, hashes)? {
@@ -863,6 +860,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     ) -> Result<PassEnd, ScanFailure> {
         for detection in found_before {
             if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                self.record_the_limit(Limit::ScanTime);
                 return Ok(PassEnd::Aborted);
             }
         }
@@ -951,9 +949,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             if need.is_empty() {
                 continue;
             }
-            let room = room_to_produce_and_digest(length, layer.depth);
             let work = layer.bytes.work();
-            let digests = work.with_room_for(&room, || layer.digests(need))?;
+            let digests = work.unstopped_while(|| layer.digests(need))?;
             if whole_object_trust(image, length, &digests)? == Trust::Trusted {
                 trusted_from = Some(layer.id);
                 break;
@@ -1187,21 +1184,6 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
         | Fact::BrokenStructure { .. }
         | Fact::Unsupported(_) => None,
     }
-}
-
-fn room_to_produce_and_digest(bytes: u64, depth: u32) -> [(ByteWork, u64); 3] {
-    let levels_producing_it = u64::from(depth);
-    [
-        (
-            ByteWork::Read,
-            bytes.saturating_mul(levels_producing_it.saturating_add(1)),
-        ),
-        (ByteWork::Decoded, bytes.saturating_mul(levels_producing_it)),
-        (
-            ByteWork::Digested,
-            bytes.saturating_mul(MOST_DIGESTS_OF_A_WINDOW),
-        ),
-    ]
 }
 
 const fn exceeded(limit: Limit) -> Option<EngineAlert> {
