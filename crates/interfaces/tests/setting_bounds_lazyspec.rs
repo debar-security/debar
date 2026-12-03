@@ -2890,3 +2890,269 @@ fn memory_decoder_bounds_the_history_an_xz_block_is_decoded_with() {
         "{REQUIREMENT}"
     );
 }
+
+const SEVEN_ZIP_MAGIC: &[u8] = b"7z\xbc\xaf\x27\x1c";
+const SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY: u8 = 20;
+
+fn seven_zip_number(into: &mut Vec<u8>, value: usize) {
+    into.push(0xff);
+    into.extend_from_slice(&u64::try_from(value).unwrap().to_le_bytes());
+}
+
+fn seven_zip_with_one_file(contents: &[u8], name_units: usize) -> Vec<u8> {
+    let (packed, header) = seven_zip_one_file_and_its_header(contents, name_units);
+    seven_zip_of(&packed, &header)
+}
+
+fn seven_zip_with_one_file_and_an_encoded_header(contents: &[u8], name_units: usize) -> Vec<u8> {
+    let (mut packed, plain_header) = seven_zip_one_file_and_its_header(contents, name_units);
+    let packed_header = lzma2_packed(&plain_header);
+    let mut header = vec![0x17, 0x06];
+    seven_zip_number(&mut header, packed.len());
+    header.extend_from_slice(&[0x01, 0x09]);
+    seven_zip_number(&mut header, packed_header.len());
+    header.extend_from_slice(&[
+        0x00,
+        0x07,
+        0x0b,
+        0x01,
+        0x00,
+        0x01,
+        0x21,
+        0x21,
+        0x01,
+        SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY,
+        0x0c,
+    ]);
+    seven_zip_number(&mut header, plain_header.len());
+    header.extend_from_slice(&[0x00, 0x00]);
+    packed.extend_from_slice(&packed_header);
+    seven_zip_of(&packed, &header)
+}
+
+fn lzma2_packed(contents: &[u8]) -> Vec<u8> {
+    let mut options = Lzma2Options::with_preset(6);
+    options.lzma_options.dict_size = ENCODED_WITH_DICTIONARY;
+    let mut writer = Lzma2Writer::new(Vec::new(), options);
+    writer.write_all(contents).unwrap();
+    writer.finish().unwrap()
+}
+
+fn seven_zip_of(packed: &[u8], header: &[u8]) -> Vec<u8> {
+    let mut fields = u64::try_from(packed.len()).unwrap().to_le_bytes().to_vec();
+    fields.extend_from_slice(&u64::try_from(header.len()).unwrap().to_le_bytes());
+    fields.extend_from_slice(&crc32(header));
+    let mut archive = SEVEN_ZIP_MAGIC.to_vec();
+    archive.extend_from_slice(&[0, 4]);
+    archive.extend_from_slice(&crc32(&fields));
+    archive.extend_from_slice(&fields);
+    archive.extend_from_slice(packed);
+    archive.extend_from_slice(header);
+    archive
+}
+
+fn seven_zip_one_file_and_its_header(contents: &[u8], name_units: usize) -> (Vec<u8>, Vec<u8>) {
+    let packed = lzma2_packed(contents);
+    let mut header = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
+    seven_zip_number(&mut header, packed.len());
+    header.extend_from_slice(&[
+        0x00,
+        0x07,
+        0x0b,
+        0x01,
+        0x00,
+        0x01,
+        0x21,
+        0x21,
+        0x01,
+        SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY,
+        0x0c,
+    ]);
+    seven_zip_number(&mut header, contents.len());
+    header.extend_from_slice(&[0x00, 0x08, 0x00, 0x00, 0x05, 0x01, 0x11]);
+    let mut names = vec![0u8];
+    names.extend(std::iter::repeat_n([b'n', 0], name_units).flatten());
+    names.extend_from_slice(&[0, 0]);
+    seven_zip_number(&mut header, names.len());
+    header.extend_from_slice(&names);
+    header.extend_from_slice(&[0x00, 0x00]);
+    (packed, header)
+}
+
+fn seven_zip_solid_x86_folder(files: &[&[u8]]) -> Vec<u8> {
+    let contents = files.concat();
+    let mut options = Lzma2Options::with_preset(6);
+    options.lzma_options.dict_size = ENCODED_WITH_DICTIONARY;
+    let mut writer = Lzma2Writer::new(Vec::new(), options);
+    writer.write_all(&contents).unwrap();
+    let packed = writer.finish().unwrap();
+    let mut header = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
+    seven_zip_number(&mut header, packed.len());
+    header.extend_from_slice(&[
+        0x00,
+        0x07,
+        0x0b,
+        0x01,
+        0x00,
+        0x02,
+        0x21,
+        0x21,
+        0x01,
+        SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY,
+        0x04,
+        0x03,
+        0x03,
+        0x01,
+        0x03,
+        0x01,
+        0x00,
+        0x0c,
+    ]);
+    seven_zip_number(&mut header, contents.len());
+    seven_zip_number(&mut header, contents.len());
+    header.extend_from_slice(&[0x00, 0x08, 0x0d]);
+    seven_zip_number(&mut header, files.len());
+    header.push(0x09);
+    for file in &files[..files.len() - 1] {
+        seven_zip_number(&mut header, file.len());
+    }
+    header.extend_from_slice(&[0x00, 0x00, 0x05]);
+    seven_zip_number(&mut header, files.len());
+    header.push(0x11);
+    let mut names = vec![0u8];
+    for _ in files {
+        names.extend_from_slice(&[b'n', 0, 0, 0]);
+    }
+    seven_zip_number(&mut header, names.len());
+    header.extend_from_slice(&names);
+    header.extend_from_slice(&[0x00, 0x00]);
+    seven_zip_of(&packed, &header)
+}
+
+fn seven_zip_image() -> Vec<u8> {
+    let mut builder = builder_typing(SEVEN_ZIP_MAGIC, ObjectKind::SevenZip);
+    for kind in [
+        ObjectKind::SevenZip,
+        ObjectKind::BinaryData,
+        ObjectKind::Text,
+    ] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: format!("{kind:?}"),
+                groups: vec![RAW],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: false,
+            },
+        );
+    }
+    add_body(&mut builder, RAW, IN_A_MEMBER, b"MEMBER-END-MARK");
+    builder.finish().unwrap()
+}
+
+#[test]
+fn memory_decoder_bounds_the_history_a_7z_folder_is_decoded_with_and_the_7z_header_read() {
+    const REQUIREMENT: &str =
+        "memory.decoder Bounds The History A 7z Folder Is Decoded With And The 7z Header Read";
+    let image = seven_zip_image();
+    let image = Image::open(&image).unwrap();
+    let scanned = |file: &[u8], given: &[(&str, String)]| {
+        scan(&image, &Held(file), &settings(given), &mut Unobserved)
+    };
+    let cut_short = |report: &ScanReport| {
+        report.reported.is_empty()
+            && report
+                .limits
+                .iter()
+                .all(|reached| reached.limit == Limit::LargestDecoderHistory)
+            && !report.limits.is_empty()
+            && report.verdict == Verdict::NotWhollyScanned
+    };
+    let far = seven_zip_with_one_file(&repeated_far_apart(FAR_APART), 1);
+    let near = seven_zip_with_one_file(&repeated_far_apart(NEAR_TOGETHER), 1);
+    let long_named = seven_zip_with_one_file(&repeated_far_apart(NEAR_TOGETHER), 65_536);
+    let marked = marked_before_a_far_reference();
+    let (marked_file, far_file) = marked.split_at(marked.len() - WITHIN_ONE_MEBIBYTE);
+    let marked_then_cut = scanned(
+        &seven_zip_solid_x86_folder(&[marked_file, far_file]),
+        &[("memory.decoder", "1MiB".to_owned())],
+    );
+    assert_eq!(
+        marked_then_cut
+            .reported
+            .iter()
+            .map(|reported| reported.name.as_str())
+            .collect::<Vec<_>>(),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: a file filtered before the refused reference is scanned"
+    );
+    assert_eq!(
+        marked_then_cut
+            .limits
+            .iter()
+            .map(|reached| reached.limit)
+            .collect::<Vec<_>>(),
+        [Limit::LargestDecoderHistory],
+        "{REQUIREMENT}: only the decoder history is named"
+    );
+
+    for holding in ["0B", "16MiB"] {
+        let report = scanned(
+            &far,
+            &[
+                ("memory.decoder", "1MiB".to_owned()),
+                ("memory.produced-bytes", holding.to_owned()),
+            ],
+        );
+        assert!(cut_short(&report), "{REQUIREMENT}: {holding} {report:?}");
+    }
+    assert_eq!(
+        complete(scanned(&far, &[("memory.decoder", "4MiB".to_owned())])),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        complete(scanned(&near, &[("memory.decoder", "1MiB".to_owned())])),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}"
+    );
+    let report = scanned(&long_named, &[("memory.decoder", "100KiB".to_owned())]);
+    assert!(cut_short(&report), "{REQUIREMENT}: {report:?}");
+    let encoded_long_named =
+        seven_zip_with_one_file_and_an_encoded_header(&repeated_far_apart(NEAR_TOGETHER), 65_536);
+    assert!(
+        encoded_long_named.len() < 100 * 1024,
+        "{REQUIREMENT}: the encoded header is stored in fewer bytes than the setting"
+    );
+    let report = scanned(
+        &encoded_long_named,
+        &[("memory.decoder", "100KiB".to_owned())],
+    );
+    assert!(
+        cut_short(&report),
+        "{REQUIREMENT}: an encoded header {report:?}"
+    );
+    assert_eq!(
+        complete(scanned(
+            &encoded_long_named,
+            &[("memory.decoder", "1MiB".to_owned())]
+        )),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: an encoded header"
+    );
+    assert_eq!(
+        complete(scanned(
+            &long_named,
+            &[("memory.decoder", "1MiB".to_owned())]
+        )),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}"
+    );
+}
