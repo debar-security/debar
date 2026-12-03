@@ -1643,7 +1643,7 @@ fn memory_decoder_bounds_the_history_an_xz_block_is_decoded_with() {
 }
 
 const SEVEN_ZIP_MAGIC: &[u8] = b"7z\xbc\xaf\x27\x1c";
-const SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY: u8 = 16;
+const SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY: u8 = 20;
 
 fn seven_zip_number(into: &mut Vec<u8>, value: usize) {
     into.push(0xff);

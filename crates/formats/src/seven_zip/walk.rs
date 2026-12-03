@@ -37,7 +37,7 @@ impl FileRecord {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Walk {
     index: u32,
     stream_index: u32,

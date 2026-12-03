@@ -1,6 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
-
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::ops::Range;
 
 use flate2::Crc;
@@ -28,6 +26,11 @@ const NAME: u8 = 0x11;
 const ENCODED_HEADER: u8 = 0x17;
 const LZMA2_DICTIONARY_PROPERTY: u8 = 16;
 const LZMA_PRESET: u32 = 6;
+const COMPLEX_CODER: u8 = 0x10;
+const CODER_PROPERTIES: u8 = 0x20;
+const X86_BRANCHES_IN_FOUR_STREAMS: [u8; 4] = [0x03, 0x03, 0x01, 0x1b];
+const FOUR_STREAM_BIND_PAIRS: [(u8, u8); 3] = [(5, 0), (4, 1), (3, 2)];
+const FOUR_STREAM_PACK_STREAMS: [u8; 4] = [2, 6, 1, 0];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -44,6 +47,7 @@ pub enum Method {
 pub enum Branches {
     X86,
     Arm,
+    X86InFourStreams,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,8 +176,7 @@ pub struct Written {
     pub header: Range<usize>,
 }
 
-#[must_use]
-pub fn seven_zip_archive(archive: &Archive) -> Written {
+pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
     let mut folder_contents: Vec<Vec<Vec<u8>>> = vec![Vec::new(); archive.folders.len()];
     for entry in &archive.entries {
         if let Kind::File { contents, folder } = &entry.kind
@@ -185,20 +188,21 @@ pub fn seven_zip_archive(archive: &Archive) -> Written {
     let mut data = Vec::new();
     let mut packed = Vec::new();
     let mut coded = Vec::new();
-    for (folder, files) in archive.folders.iter().zip(&folder_contents) {
-        let unpacked = files.concat();
-        let mut coded_folder = coded_folder(*folder, &unpacked);
+    for (index, (folder, files)) in archive.folders.iter().zip(&folder_contents).enumerate() {
+        let mut coded_folder = coded_folder(*folder, &files.concat())?;
         if let Some((_, declared)) = archive
             .declared_unpacked
             .iter()
-            .find(|(index, _)| *index == packed.len())
+            .find(|(declaring, _)| *declaring == index)
         {
             coded_folder.unpacked_length = *declared;
             coded_folder.unused_stream = true;
         }
-        let start = START_HEADER_BYTES + data.len();
-        data.extend_from_slice(&coded_folder.packed);
-        packed.push(start..START_HEADER_BYTES + data.len());
+        let start = START_HEADER_BYTES.saturating_add(data.len());
+        for stream in &coded_folder.pack_streams {
+            data.extend_from_slice(stream);
+        }
+        packed.push(start..START_HEADER_BYTES.saturating_add(data.len()));
         coded.push(coded_folder);
     }
     let mut header = vec![HEADER];
@@ -212,28 +216,30 @@ pub fn seven_zip_archive(archive: &Archive) -> Written {
     files_info(&mut header, archive);
     header.push(END);
     if let Some(method) = archive.header_method {
-        let encoded = coded_folder(Folder::of(method), &header);
-        let offset = u64::try_from(data.len()).unwrap();
-        data.extend_from_slice(&encoded.packed);
+        let encoded = coded_folder(Folder::of(method), &header)?;
+        let offset = length(data.len());
+        for stream in &encoded.pack_streams {
+            data.extend_from_slice(stream);
+        }
         header = vec![ENCODED_HEADER];
         streams_info(&mut header, offset, &[encoded], &[], false);
     }
-    let header_at = START_HEADER_BYTES + data.len();
-    let mut bytes = start_header(u64::try_from(data.len()).unwrap(), &header);
+    let header_at = START_HEADER_BYTES.saturating_add(data.len());
+    let mut bytes = start_header(length(data.len()), &header);
     bytes.extend_from_slice(&data);
     bytes.extend_from_slice(&header);
     let header_end = bytes.len();
-    Written {
+    Ok(Written {
         bytes,
         packed,
         header: header_at..header_end,
-    }
+    })
 }
 
 #[must_use]
 pub fn start_header(next_header_offset: u64, header: &[u8]) -> Vec<u8> {
     let mut fields = next_header_offset.to_le_bytes().to_vec();
-    fields.extend_from_slice(&u64::try_from(header.len()).unwrap().to_le_bytes());
+    fields.extend_from_slice(&length(header.len()).to_le_bytes());
     fields.extend_from_slice(&crc32(header).to_le_bytes());
     let mut start = SIGNATURE.to_vec();
     start.extend_from_slice(&VERSION);
@@ -242,100 +248,138 @@ pub fn start_header(next_header_offset: u64, header: &[u8]) -> Vec<u8> {
     start
 }
 
+pub fn branch_filtered(branches: Branches, unpacked: &[u8]) -> io::Result<Vec<u8>> {
+    let mut writer = match branches {
+        Branches::X86 => BcjWriter::new_x86(Vec::new(), 0),
+        Branches::Arm => BcjWriter::new_arm(Vec::new(), 0),
+        Branches::X86InFourStreams => return Ok(unpacked.to_vec()),
+    };
+    writer.write_all(unpacked)?;
+    writer.finish()
+}
+
 struct CodedFolder {
     unused_stream: bool,
-    packed: Vec<u8>,
-    coders: Vec<u8>,
+    pack_streams: Vec<Vec<u8>>,
+    description: Vec<u8>,
     out_streams: usize,
     unpacked_length: u64,
 }
 
-fn coded_folder(folder: Folder, unpacked: &[u8]) -> CodedFolder {
+fn coded_folder(folder: Folder, unpacked: &[u8]) -> io::Result<CodedFolder> {
     let filtered = match folder.branches {
         None => unpacked.to_vec(),
-        Some(branches) => {
-            let mut writer = match branches {
-                Branches::X86 => BcjWriter::new_x86(Vec::new(), 0),
-                Branches::Arm => BcjWriter::new_arm(Vec::new(), 0),
-            };
-            writer.write_all(unpacked).unwrap();
-            writer.finish().unwrap()
+        Some(branches) => branch_filtered(branches, unpacked)?,
+    };
+    let (packed, main) = main_coded(folder.method, &filtered)?;
+    let unpacked_length = length(unpacked.len());
+    let Some(branches) = folder.branches else {
+        return Ok(CodedFolder {
+            unused_stream: false,
+            pack_streams: vec![packed],
+            description: [&[1u8][..], &main].concat(),
+            out_streams: 1,
+            unpacked_length,
+        });
+    };
+    let filter = match branches {
+        Branches::X86 => coder(&[0x03, 0x03, 0x01, 0x03], &[]),
+        Branches::Arm => coder(&[0x03, 0x03, 0x05, 0x01], &[]),
+        Branches::X86InFourStreams => {
+            return Ok(x86_branches_in_four_streams(packed, &main, unpacked_length));
         }
     };
-    let (packed, main) = match folder.method {
-        Method::Copy => (filtered, coder(&[0x00], &[])),
+    let mut description = vec![2u8];
+    description.extend_from_slice(&main);
+    description.extend_from_slice(&filter);
+    description.extend_from_slice(&[1, 0]);
+    Ok(CodedFolder {
+        unused_stream: false,
+        pack_streams: vec![packed],
+        description,
+        out_streams: 2,
+        unpacked_length,
+    })
+}
+
+fn main_coded(method: Method, filtered: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    Ok(match method {
+        Method::Copy => (filtered.to_vec(), coder(&[0x00], &[])),
         Method::Lzma2 => {
             let mut options = Lzma2Options::with_preset(LZMA_PRESET);
             options.lzma_options.dict_size = 1 << 20;
             let mut writer = Lzma2Writer::new(Vec::new(), options);
-            writer.write_all(&filtered).unwrap();
+            writer.write_all(filtered)?;
             (
-                writer.finish().unwrap(),
+                writer.finish()?,
                 coder(&[0x21], &[LZMA2_DICTIONARY_PROPERTY]),
             )
         }
         Method::Lzma => {
             let options = LzmaOptions::with_preset(LZMA_PRESET);
-            let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+            let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, false)?;
             let mut properties = vec![writer.props()];
             properties.extend_from_slice(&options.dict_size.to_le_bytes());
-            writer.write_all(&filtered).unwrap();
-            (
-                writer.finish().unwrap(),
-                coder(&[0x03, 0x01, 0x01], &properties),
-            )
+            writer.write_all(filtered)?;
+            (writer.finish()?, coder(&[0x03, 0x01, 0x01], &properties))
         }
         Method::Lzma2Stored { cut_after } => (
-            stored_lzma2(&filtered, cut_after),
+            stored_lzma2(filtered, cut_after),
             coder(&[0x21], &[LZMA2_DICTIONARY_PROPERTY]),
         ),
         Method::Aes => (
-            scrambled(&filtered),
+            scrambled(filtered),
             coder(&[0x06, 0xf1, 0x07, 0x01], &[0x13]),
         ),
-        Method::Deflate => (scrambled(&filtered), coder(&[0x04, 0x01, 0x08], &[])),
+        Method::Deflate => (scrambled(filtered), coder(&[0x04, 0x01, 0x08], &[])),
         Method::Ppmd => (
-            scrambled(&filtered),
+            scrambled(filtered),
             coder(&[0x03, 0x04, 0x01], &[0x06, 0x00, 0x00, 0x00, 0x01]),
         ),
-    };
-    let unpacked_length = u64::try_from(unpacked.len()).unwrap();
-    let Some(branches) = folder.branches else {
-        return CodedFolder {
-            unused_stream: false,
-            packed,
-            coders: [&[1u8][..], &main].concat(),
-            out_streams: 1,
-            unpacked_length,
-        };
-    };
-    let filter = match branches {
-        Branches::X86 => coder(&[0x03, 0x03, 0x01, 0x03], &[]),
-        Branches::Arm => coder(&[0x03, 0x03, 0x05, 0x01], &[]),
-    };
-    let mut coders = vec![2u8];
-    coders.extend_from_slice(&main);
-    coders.extend_from_slice(&filter);
-    coders.extend_from_slice(&[1, 0]);
+    })
+}
+
+fn x86_branches_in_four_streams(
+    main_stream: Vec<u8>,
+    main: &[u8],
+    unpacked_length: u64,
+) -> CodedFolder {
+    let mut description = vec![4u8];
+    for _ in 0..3 {
+        description.extend_from_slice(main);
+    }
+    description
+        .push(COMPLEX_CODER | u8::try_from(X86_BRANCHES_IN_FOUR_STREAMS.len()).unwrap_or(u8::MAX));
+    description.extend_from_slice(&X86_BRANCHES_IN_FOUR_STREAMS);
+    description.extend_from_slice(&[4, 1]);
+    for (in_stream, out_stream) in FOUR_STREAM_BIND_PAIRS {
+        description.extend_from_slice(&[in_stream, out_stream]);
+    }
+    description.extend_from_slice(&FOUR_STREAM_PACK_STREAMS);
     CodedFolder {
         unused_stream: false,
-        packed,
-        coders,
-        out_streams: 2,
+        pack_streams: vec![
+            main_stream,
+            scrambled(b"call targets"),
+            scrambled(b"jump targets"),
+            scrambled(b"range coded selectors"),
+        ],
+        description,
+        out_streams: 4,
         unpacked_length,
     }
 }
 
 fn coder(id: &[u8], properties: &[u8]) -> Vec<u8> {
-    let id_length = u8::try_from(id.len()).unwrap();
+    let id_length = u8::try_from(id.len()).unwrap_or(u8::MAX);
     let mut coder = vec![if properties.is_empty() {
         id_length
     } else {
-        id_length | 0x20
+        id_length | CODER_PROPERTIES
     }];
     coder.extend_from_slice(id);
     if !properties.is_empty() {
-        number(&mut coder, u64::try_from(properties.len()).unwrap());
+        number(&mut coder, length(properties.len()));
         coder.extend_from_slice(properties);
     }
     coder
@@ -356,18 +400,21 @@ fn streams_info(
     }
     header.push(PACK_INFO);
     number(header, data_offset);
-    number(header, u64::try_from(folders.len()).unwrap());
+    number(
+        header,
+        length(folders.iter().map(|folder| folder.pack_streams.len()).sum()),
+    );
     header.push(SIZE);
-    for folder in folders {
-        number(header, u64::try_from(folder.packed.len()).unwrap());
+    for stream in folders.iter().flat_map(|folder| &folder.pack_streams) {
+        number(header, length(stream.len()));
     }
     header.push(END);
     header.push(UNPACK_INFO);
     header.push(FOLDER);
-    number(header, u64::try_from(folders.len()).unwrap());
+    number(header, length(folders.len()));
     header.push(0);
     for folder in folders {
-        header.extend_from_slice(&folder.coders);
+        header.extend_from_slice(&folder.description);
     }
     header.push(CODERS_UNPACK_SIZE);
     for folder in folders {
@@ -379,7 +426,9 @@ fn streams_info(
     if !files.is_empty() {
         header.push(SUBSTREAMS_INFO);
         let streams = |index: usize, folder: &Vec<Vec<u8>>| {
-            folder.len() + usize::from(folders.get(index).is_some_and(|coded| coded.unused_stream))
+            folder.len().saturating_add(usize::from(
+                folders.get(index).is_some_and(|coded| coded.unused_stream),
+            ))
         };
         if files
             .iter()
@@ -388,7 +437,7 @@ fn streams_info(
         {
             header.push(UNPACK_STREAM_COUNTS);
             for (index, folder) in files.iter().enumerate() {
-                number(header, u64::try_from(streams(index, folder)).unwrap());
+                number(header, length(streams(index, folder)));
             }
         }
         if files
@@ -400,7 +449,7 @@ fn streams_info(
             for (index, folder) in files.iter().enumerate() {
                 let listed = streams(index, folder).saturating_sub(1);
                 for file in folder.iter().take(listed) {
-                    number(header, u64::try_from(file.len()).unwrap());
+                    number(header, length(file.len()));
                 }
             }
         }
@@ -428,7 +477,7 @@ fn streams_info(
 
 fn files_info(header: &mut Vec<u8>, archive: &Archive) {
     header.push(FILES_INFO);
-    number(header, u64::try_from(archive.entries.len()).unwrap());
+    number(header, length(archive.entries.len()));
     let no_stream: Vec<bool> = archive
         .entries
         .iter()
@@ -458,7 +507,7 @@ fn files_info(header: &mut Vec<u8>, archive: &Archive) {
 
 fn property(header: &mut Vec<u8>, id: u8, value: &[u8]) {
     header.push(id);
-    number(header, u64::try_from(value.len()).unwrap());
+    number(header, length(value.len()));
     header.extend_from_slice(value);
 }
 
@@ -470,14 +519,20 @@ fn flags(values: &[bool]) -> Vec<u8> {
                 .iter()
                 .enumerate()
                 .filter(|(_, set)| **set)
-                .fold(0u8, |byte, (bit, _)| byte | 0x80 >> bit)
+                .fold(0u8, |byte, (bit, _)| {
+                    byte | 0x80u8
+                        .checked_shr(u32::try_from(bit).unwrap_or(u32::MAX))
+                        .unwrap_or(0)
+                })
         })
         .collect()
 }
 
 fn number(into: &mut Vec<u8>, value: u64) {
-    if value < 0x80 {
-        into.push(u8::try_from(value).unwrap());
+    if let Ok(small) = u8::try_from(value)
+        && small < 0x80
+    {
+        into.push(small);
         return;
     }
     into.push(0xff);
@@ -501,7 +556,11 @@ pub fn stored_lzma2(contents: &[u8], cut_after: Option<usize>) -> Vec<u8> {
     let mut data = Vec::new();
     for (number, chunk) in kept.chunks(LARGEST_STORED_CHUNK).enumerate() {
         data.push(if number == 0 { 0x01 } else { 0x02 });
-        data.extend_from_slice(&u16::try_from(chunk.len() - 1).unwrap().to_be_bytes());
+        data.extend_from_slice(
+            &u16::try_from(chunk.len().saturating_sub(1))
+                .unwrap_or(u16::MAX)
+                .to_be_bytes(),
+        );
         data.extend_from_slice(chunk);
     }
     data.push(if cut_after.is_some() {
@@ -514,4 +573,8 @@ pub fn stored_lzma2(contents: &[u8], cut_after: Option<usize>) -> Vec<u8> {
 
 fn scrambled(bytes: &[u8]) -> Vec<u8> {
     bytes.iter().map(|byte| byte ^ 0xa5).collect()
+}
+
+fn length(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
 }

@@ -36,12 +36,13 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 ## A 7z Folder That Fails To Decode Has Its First File Unscanned And The Rest Cut From What Was Decoded
 
-- The file that starts a folder's decoding is not scanned when the folder fails to decode, fails its own check, or uses a method no reader of the format decodes.
+- The file that starts a folder's decoding is not scanned when the folder fails to decode, fails its own check, or uses a method Debar treats as a failed decode, such as Deflate, rather than as unsupported compression.
 - Each later file of that folder is cut from what was decoded before the failure, followed by zeros, and is scanned when its own check holds or it has none.
 - A file whose own check fails is not scanned, and the files after it still are.
 
 ## An Encrypted 7z File Is Not Scanned, And It And Every Later Entry Are Tested As Encrypted
 
+- No file of an encrypted folder is scanned, the later files of a solid one included.
 - Files of folders that are not encrypted are still scanned.
 - An archive whose header is encrypted has no entry tested or scanned.
 
@@ -53,9 +54,10 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 ## A Solid 7z Folder Is Decoded Forward Once To Hand Out Its Files
 
-- A folder too large to hold within `memory.produced-bytes` is decoded once to learn whether it decodes whole, then once more, forward, handing out its files in order with their checks computed on the way.
-- A file is decoded again from the folder's start only when it is read again.
-- Every file of a solid folder holding 1,000 files of 99 KiB each is scanned at the default settings, and no limit is reached.
+- A folder is decoded once to learn whether it decodes whole and to compute each file's check, then once more, forward, handing out its files in order.
+- A file within `memory.produced-bytes` is handed out whole; a larger file is first read from that forward decode, and is decoded again from the folder's start only when it is read again.
+- Nothing else of a decoded folder is held.
+- Every file of a solid folder holding 1,000 files of 99 KiB each is scanned, at the default settings and with `memory.produced-bytes` at 64 KiB, and no limit is reached.
 
 ## A 7z Folder Declaring More Than 1 GiB Has None Of Its Files Scanned
 

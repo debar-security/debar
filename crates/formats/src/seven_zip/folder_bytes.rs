@@ -172,6 +172,7 @@ impl<'o> FolderBytes<'o> {
             .min(PIECE_BYTES);
         if self.ending != Ending::Going {
             if self.ending != Ending::HistoryOutgrown {
+                self.archive.charge_decoded(wanted)?;
                 piece.resize(wanted, 0);
             }
             return Ok(());
