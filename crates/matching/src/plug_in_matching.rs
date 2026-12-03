@@ -113,6 +113,22 @@ pub(crate) fn match_plug_ins<'m>(
         return any_would_be_searched(group, plug_ins, state, request, object_length);
     }
     let mut searched = RegularExpressions::default();
+    match search_expressions(group, plug_ins, state, request, object, work, &mut searched) {
+        Ok(()) | Err(PatternScanError::Input(InputError::WorkSpent)) => Ok(searched),
+        Err(error) => Err(error),
+    }
+}
+
+fn search_expressions<'m>(
+    group: SignatureGroup,
+    plug_ins: &PlugInSubsignatures<'m>,
+    state: &mut LogicalState<'_>,
+    request: &PlugInRequest<'_, 'm>,
+    object: &mut WholeObject<'_>,
+    work: &mut WorkMeter,
+    searched: &mut RegularExpressions,
+) -> Result<(), PatternScanError> {
+    let object_length = object.length();
     let known_first_ends = match object {
         WholeObject::Paged(pages) => {
             first_ends_read_once(group, plug_ins, state, request, pages, work)?
@@ -121,7 +137,7 @@ pub(crate) fn match_plug_ins<'m>(
     };
     for (index, trigger) in plug_ins.expression_triggers().enumerate() {
         if work.ran_out() {
-            return Ok(searched);
+            return Ok(());
         }
         if !armed_to_run(trigger, state) {
             continue;
@@ -142,15 +158,11 @@ pub(crate) fn match_plug_ins<'m>(
             .get(index)
             .copied()
             .unwrap_or(FirstMatchEnd::Unknown);
-        let (starts, gave_up) =
-            match expression_starts(&record, request, object, known_first_end, work) {
-                Ok(searched_once) => searched_once,
-                Err(ExpressionFailure::Input(InputError::WorkSpent)) => return Ok(searched),
-                Err(ExpressionFailure::Malformed) => {
-                    return Err(malformed(group, PlugInsMalformed::Expression));
-                }
-                Err(ExpressionFailure::Input(error)) => return Err(PatternScanError::Input(error)),
-            };
+        let (starts, gave_up) = expression_starts(&record, request, object, known_first_end, work)
+            .map_err(|failure| match failure {
+                ExpressionFailure::Malformed => malformed(group, PlugInsMalformed::Expression),
+                ExpressionFailure::Input(error) => PatternScanError::Input(error),
+            })?;
         if let Some(bound) = gave_up {
             searched.bound_reached(bound);
         }
@@ -163,7 +175,7 @@ pub(crate) fn match_plug_ins<'m>(
             )?;
         }
     }
-    Ok(searched)
+    Ok(())
 }
 
 fn any_would_be_searched<'m>(

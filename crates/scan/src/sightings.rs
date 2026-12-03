@@ -109,6 +109,14 @@ impl<'b> ReadsWatched<'b> {
         )
     }
 
+    pub(crate) fn whole_in_memory(&self) -> Result<Option<&[u8]>, InputError> {
+        let Some(in_memory) = self.bytes.bytes_in_memory() else {
+            return Ok(None);
+        };
+        self.watched(0, in_memory)?;
+        Ok(Some(in_memory))
+    }
+
     fn watched(&self, offset: u64, read: &[u8]) -> Result<(), InputError> {
         let Some(runs) = &self.runs else {
             return Ok(());
@@ -145,10 +153,6 @@ impl ObjectBytes for ReadsWatched<'_> {
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.read_again_at(offset, into)?;
         self.watched(offset, into)
-    }
-
-    fn bytes_in_memory(&self) -> Option<&[u8]> {
-        self.bytes.bytes_in_memory()
     }
 }
 
