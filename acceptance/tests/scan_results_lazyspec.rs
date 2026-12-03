@@ -452,7 +452,7 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() -> Checked<()> {
         );
     }
 
-    a_file_too_small_to_scan_is_clean_at_any_file_size(&files, &compiled.image, REQUIREMENT)?;
+    a_small_file_is_incomplete_only_over_the_file_size(&files, &compiled.image, REQUIREMENT)?;
 
     let marked = files.join("marked");
     write_file(&marked, b"MARK and no expression")?;
@@ -479,7 +479,7 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() -> Checked<()> {
     Ok(())
 }
 
-fn a_file_too_small_to_scan_is_clean_at_any_file_size(
+fn a_small_file_is_incomplete_only_over_the_file_size(
     files: &Path,
     image: &Path,
     requirement: &str,
@@ -487,9 +487,17 @@ fn a_file_too_small_to_scan_is_clean_at_any_file_size(
     let tiny = files.join("tiny");
     write_file(&tiny, BODY)?;
     let (_, records) = scanned(debar_scan(image)?.arg("--limits.file-size=3B").arg(&tiny))?;
-    let too_small = record_for(&records, &tiny)?;
-    assert_eq!(too_small["verdict"], "clean", "{requirement}: {too_small}");
-    assert_eq!(findings(too_small)?, [], "{requirement}: {too_small}");
+    let over = record_for(&records, &tiny)?;
+    assert_eq!(over["verdict"], "incomplete", "{requirement}: {over}");
+    assert_eq!(
+        findings(over)?,
+        [("file-size".to_owned(), Some("limits.file-size".to_owned()))],
+        "{requirement}: {over}"
+    );
+    let (_, records) = scanned(debar_scan(image)?.arg("--limits.file-size=4B").arg(&tiny))?;
+    let within = record_for(&records, &tiny)?;
+    assert_eq!(within["verdict"], "clean", "{requirement}: {within}");
+    assert_eq!(findings(within)?, [], "{requirement}: {within}");
     Ok(())
 }
 

@@ -28,8 +28,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 
 - A file with a detection is `detected`, and its result still names each part not scanned.
 - A file with no detection and a part not scanned is `incomplete`, never `clean`.
-- A file larger than `limits.file-size` is `incomplete`, naming `limits.file-size`.
-- A file of 5 bytes or fewer is `clean` at any `limits.file-size`: no file that small is scanned, so no limit leaves part of it unscanned.
+- A file larger than `limits.file-size` is `incomplete`, naming `limits.file-size`, whatever its size; a file of 5 bytes or fewer within it is `clean`.
 - A file whose regular-expression signatures are not matched because it is larger than `limits.regular-expression-object-size` is `incomplete`, naming that setting.
 - A file whose hash is listed as a false positive is `clean`.
 

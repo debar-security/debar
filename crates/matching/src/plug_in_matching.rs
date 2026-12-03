@@ -163,7 +163,14 @@ fn any_would_be_searched<'m>(
                 request,
                 object_length,
             )?
-            .is_some()
+            .is_some_and(|record| {
+                subject_of(
+                    &record,
+                    request,
+                    usize::try_from(object_length).unwrap_or(usize::MAX),
+                )
+                .is_some()
+            })
         {
             return Ok(RegularExpressions::SkippedForSize);
         }

@@ -335,6 +335,29 @@ fn an_object_over_the_limit_skips_regular_expressions_only_where_one_would_be_se
     );
     assert!(!regular_expressions_skipped(&image, b"MARK.....abc", 1));
     assert!(regular_expressions_skipped(&image, b"MARK.OTHER....abc", 1));
+
+    let placed_at = |distance| {
+        image_of(
+            &[with_expression(
+                leaf(1),
+                RegularExpressionSubsignature {
+                    placement: Placement::FromStart { distance, shift: 0 },
+                    ..regular("abc")
+                },
+            )],
+            None,
+        )
+    };
+    assert!(regular_expressions_skipped(
+        &placed_at(6),
+        b"MARK....abc!",
+        1
+    ));
+    assert!(!regular_expressions_skipped(
+        &placed_at(32),
+        b"MARK....abc!",
+        1
+    ));
 }
 
 #[test]

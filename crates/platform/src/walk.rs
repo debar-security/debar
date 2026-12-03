@@ -235,7 +235,11 @@ fn located_with(path: &Path, flags: libc::c_int) -> io::Result<(File, Metadata)>
 }
 
 fn opened_for_reading(located: &File, path: PathBuf) -> Walked {
-    match File::open(handle_path(located)) {
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(handle_path(located));
+    match opened {
         Ok(file) => Walked::File(OpenedFile { file, path }),
         Err(reason) => unwalked(path, WalkFailure::Unopenable(reason)),
     }

@@ -6,7 +6,9 @@ use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::threads::{Continue, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
-use debar_scan::{Completion, LayerId, Limit, ScanFailure, ScanReport, Unobserved, Verdict, scan};
+use debar_scan::{
+    Completion, LayerId, Limit, ScanFailure, ScanReport, ScanSettings, Unobserved, Verdict, scan,
+};
 use serde_json::{Map, Value, json};
 
 use crate::comparison_report::{limit_name, lowercase_hex};
@@ -147,6 +149,7 @@ pub fn scan_paths(
             Walked::File(opened) => {
                 let path = opened.path().to_path_buf();
                 match ScannedFile::from_walk(opened, settings.read_allowance()) {
+                    Ok(file) if over_the_file_size(&file, &settings) => refused_for_its_size(path),
                     Ok(file) => result_of(path, scan(image, &file, &settings, &mut Unobserved)),
                     Err(error) => failed_by_input(path, &error, Vec::new(), Vec::new()),
                 }
@@ -157,6 +160,26 @@ pub fn scan_paths(
         |result| finished(&result),
         |result| finished_after_the_stop(&result),
     )
+}
+
+fn over_the_file_size(file: &ScannedFile, settings: &ScanSettings<'_>) -> bool {
+    settings
+        .limits
+        .largest_file
+        .is_some_and(|largest| file.length() > largest)
+}
+
+fn refused_for_its_size(path: PathBuf) -> FileResult {
+    FileResult::Scanned {
+        path,
+        verdict: FileVerdict::Incomplete,
+        detections: Vec::new(),
+        not_scanned: vec![NotScanned {
+            limit: limit_name(Limit::LargestFile),
+            setting: setting_bounding(Limit::LargestFile),
+            part: None,
+        }],
+    }
 }
 
 fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
