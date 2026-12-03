@@ -94,7 +94,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
             PageViews::Pending(page) => {
                 let views = normalise(
                     &page,
-                    context.room_to_produce(),
+                    context.room_to_produce_a_part(),
                     context.most_decoded_script_bytes(),
                 )?;
                 if views.a_script_was_cut_by_the_decoding_allowance {

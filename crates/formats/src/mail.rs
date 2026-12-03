@@ -152,7 +152,7 @@ impl<'o> MessageParts<'o> {
         context: &ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
         Ok(
-            match produce(&self.object, &output, context.room_to_produce())? {
+            match produce(&self.object, &output, context.room_to_produce_a_part())? {
                 Produced::Held(bytes) if bytes.is_empty() => None,
                 Produced::Held(bytes) => Some(PartBytes::Produced(bytes)),
                 Produced::Measured(0) => None,

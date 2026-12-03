@@ -109,7 +109,7 @@ impl<'o> PartSource<'o> for TextView<'o> {
         else {
             return self.next(context);
         };
-        let bytes = match normalise(&object, piece, context.room_to_produce())? {
+        let bytes = match normalise(&object, piece, context.room_to_produce_a_part())? {
             NormalisedText::Held(bytes) => PartBytes::Produced(bytes),
             NormalisedText::Measured(length) => {
                 PartBytes::Regenerable(Box::new(Regenerated::new(object, piece, length)))

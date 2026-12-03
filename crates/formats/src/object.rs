@@ -3,6 +3,8 @@ use std::rc::Rc;
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::held_bytes::HeldBytes;
+
 #[derive(Clone)]
 pub struct Object<'o> {
     whole: Rc<dyn ObjectBytes + 'o>,
@@ -29,7 +31,7 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
-    pub fn shared(bytes: Rc<Vec<u8>>, work: WorkMeter) -> Self {
+    pub fn shared(bytes: Rc<HeldBytes>, work: WorkMeter) -> Self {
         Self::whole(Rc::new(Shared(bytes)), Source::Positional, work)
     }
 
@@ -158,14 +160,14 @@ impl ObjectBytes for Held {
     }
 }
 
-struct Shared(Rc<Vec<u8>>);
+struct Shared(Rc<HeldBytes>);
 
 impl ObjectBytes for Shared {
     fn length(&self) -> u64 {
-        self.0.as_slice().length()
+        self.0.length()
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        self.0.as_slice().read_at(offset, into)
+        self.0.read_at(offset, into)
     }
 }
