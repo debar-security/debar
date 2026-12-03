@@ -44,13 +44,13 @@ impl Repository {
         repository.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.90.0\"\n");
         repository.write("fuzz/Cargo.toml", fuzz_manifest);
         repository.write("fuzz/src/lib.rs", "#![forbid(unsafe_code)]\n");
+        repository.write("xtask/Cargo.toml", "");
         for target in targets {
             repository.write(target, A_TARGET);
         }
         repository.write("bin/cargo", FAKE_CARGO);
         let git = |arguments: &[&str]| {
-            let status = Command::new("git")
-                .args(arguments)
+            let status = hermetic(Command::new("git").args(arguments))
                 .current_dir(&repository.root)
                 .status()
                 .is_ok_and(|status| status.success());
@@ -75,10 +75,13 @@ impl Repository {
     }
 
     fn run_fuzz_targets(&self) -> Output {
+        self.run_fuzz_targets_in(&self.root)
+    }
+
+    fn run_fuzz_targets_in(&self, directory: &Path) -> Output {
         let path = std::env::var("PATH").unwrap_or_default();
-        Command::new(env!("CARGO_BIN_EXE_xtask"))
-            .arg("fuzz-targets")
-            .current_dir(&self.root)
+        hermetic(Command::new(env!("CARGO_BIN_EXE_xtask")).arg("fuzz-targets"))
+            .current_dir(directory)
             .env(
                 "PATH",
                 format!("{}:{path}", self.root.join("bin").display()),
@@ -98,6 +101,15 @@ impl Drop for Repository {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+fn hermetic(command: &mut Command) -> &mut Command {
+    for (name, _) in std::env::vars() {
+        if name.starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command.env("GIT_CONFIG_GLOBAL", "/dev/null")
 }
 
 #[cfg(unix)]
@@ -178,5 +190,27 @@ fn a_fuzz_manifest_whose_lints_leave_the_workspace_copy_is_refused_before_cargo_
     assert!(!outcome.status.success());
     let reason = String::from_utf8_lossy(&outcome.stderr);
     assert!(reason.contains("debar-fuzz"), "{reason}");
+    assert_eq!(repository.cargo_invocations(), "");
+}
+
+#[test]
+fn a_nested_repository_is_no_root_and_is_refused_by_name_before_cargo_runs() {
+    let repository = Repository::with_targets("nested", &[REGISTERED_TARGET]);
+    let nested = repository.root.join("study");
+    assert!(std::fs::create_dir_all(&nested).is_ok());
+    let initialised = hermetic(Command::new("git").args(["init", "-q"]))
+        .current_dir(&nested)
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(initialised);
+
+    let outcome = repository.run_fuzz_targets_in(&nested);
+
+    assert!(!outcome.status.success());
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(
+        reason.contains("xtask/Cargo.toml") && reason.contains("study"),
+        "{reason}"
+    );
     assert_eq!(repository.cargo_invocations(), "");
 }

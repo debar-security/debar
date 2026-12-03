@@ -37,6 +37,7 @@ const WORKFLOWS: &str = ".github/workflows";
 const MIRI_CRATES: [&str; 1] = ["debar-platform"];
 const MIRI_FLAGS_FOR_THE_FILESYSTEM_GATE: &str = "-Zmiri-disable-isolation";
 const FUZZ_DIRECTORY: &str = "fuzz";
+const XTASK_MANIFEST: &str = "xtask/Cargo.toml";
 const FUZZ_MANIFEST: &str = "fuzz/Cargo.toml";
 const FUZZ_PACKAGE: &str = "debar-fuzz";
 const FUZZ_SECONDS_PER_TARGET: u32 = 60;
@@ -681,5 +682,13 @@ fn command_output(root: &Path, program: &str, arguments: &[&str]) -> Result<Stri
 fn repository_root() -> Result<PathBuf, Failure> {
     let directory = std::env::current_dir()?;
     let toplevel = command_output(&directory, "git", &["rev-parse", "--show-toplevel"])?;
-    Ok(PathBuf::from(toplevel.trim_end()))
+    let root = PathBuf::from(toplevel.trim_end());
+    if root.join(XTASK_MANIFEST).is_file() {
+        Ok(root)
+    } else {
+        Err(Failure(format!(
+            "{} holds no {XTASK_MANIFEST}, so it is not the Debar repository; run cargo xtask from inside it, not from a nested repository",
+            root.display()
+        )))
+    }
 }

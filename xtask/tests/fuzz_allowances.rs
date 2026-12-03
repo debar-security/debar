@@ -1733,6 +1733,14 @@ fn a_name_a_top_level_function_has_is_not_bound_anywhere_else_in_a_fuzz_target()
         ),
         ("fn helper() {}", "a nested function"),
         ("const helper: u8 = 1;", "a nested constant"),
+        (
+            "fn generic<const helper: usize>() {}",
+            "a const generic parameter",
+        ),
+        (
+            "struct Holder<const helper: usize>;",
+            "a const generic parameter of a struct",
+        ),
         ("static helper: u8 = 1;", "a nested static"),
         ("struct helper;", "a nested unit struct"),
         ("use std::convert::identity as helper;", "a nested import"),
@@ -1765,6 +1773,13 @@ fn a_name_a_top_level_function_has_is_not_bound_anywhere_else_in_a_fuzz_target()
     );
     assert_refused_for(
         &reasons_in(&by_a_parameter),
+        "binds `helper`, the name of a top-level function",
+    );
+    let by_a_const_generic = format!(
+        "{helper}fn fuzzed(data: &[u8]) {{ helper(); }}\nfn takes<const helper: usize>() {{}}\n{THE_ENTRY}"
+    );
+    assert_refused_for(
+        &reasons_in(&by_a_const_generic),
         "binds `helper`, the name of a top-level function",
     );
     let other_names = format!(

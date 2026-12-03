@@ -524,6 +524,11 @@ impl<'ast> Visit<'ast> for Reading {
         self.body_depth = self.body_depth.saturating_sub(1);
     }
 
+    fn visit_const_param(&mut self, parameter: &'ast syn::ConstParam) {
+        self.refuse_a_name_a_top_level_function_has(&plain_name(&parameter.ident));
+        visit::visit_const_param(self, parameter);
+    }
+
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
         if self.body_depth > 0 {
             self.refuse_a_name_a_top_level_function_has(&plain_name(&item.ident));
