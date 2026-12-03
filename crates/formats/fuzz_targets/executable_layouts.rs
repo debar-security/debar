@@ -10,7 +10,7 @@ use debar_formats::{
     WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use debar_matching::{VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use libfuzzer_sys::fuzz_target;
 
@@ -153,7 +153,7 @@ fuzz_target!(|input: &[u8]| {
         read: Cell::new(0),
     };
     let work = WorkMeter::unlimited();
-    let layout = executable_layout(kind, &counted, &work).unwrap();
+    let layout = executable_layout(kind, &counted, &work, VersionInformationNeed::Wanted).unwrap();
     let length = object.len() as u64;
     assert!(counted.read.get() <= 2 * length + HEADER_READ_ALLOWANCE);
     assert!(work.spent() <= length + HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT);

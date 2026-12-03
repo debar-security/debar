@@ -15,8 +15,8 @@ use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
 use acceptance::windows_executable::{
-    VersionResource, WindowsExecutable, WindowsSection, utf16, version_resources,
-    version_string_from_its_key, with_resource_directory,
+    VERSION_LANGUAGES_AT, VERSION_NAMES_AT, VersionResource, WindowsExecutable, WindowsSection,
+    utf16, version_resources, version_string_from_its_key, with_resource_directory,
 };
 use acceptance::{
     CompiledImage, comparison_report_with, compile, detections, lowercase_hex, scratch_directory,
@@ -733,15 +733,13 @@ fn a_signature_placed_in_a_windows_executables_version_information_is_detected_w
         "{REQUIREMENT}"
     );
 
-    let mut claiming_too_many = executable.clone();
-    let language_count_at = RESOURCES_AT + 0x30 + 14;
-    claiming_too_many[language_count_at..language_count_at + 2]
-        .copy_from_slice(&u16::MAX.to_le_bytes());
-    assert_eq!(
-        detected(&directory, &compiled.image, &claiming_too_many),
-        unofficial(&in_the_version_information),
-        "{REQUIREMENT}"
-    );
+    for damaged in damaged_directories(&executable) {
+        assert_eq!(
+            detected(&directory, &compiled.image, &damaged),
+            unofficial(&in_the_version_information),
+            "{REQUIREMENT}"
+        );
+    }
 
     let strings: Vec<[(&str, &str); 1]> =
         keys.iter().map(|key| [(key.as_str(), "value")]).collect();
@@ -770,4 +768,24 @@ fn a_signature_placed_in_a_windows_executables_version_information_is_detected_w
         unofficial(&["Test.VersionValueAnywhere", "Test.AfterDamageAnywhere"]),
         "{REQUIREMENT}"
     );
+}
+
+fn damaged_directories(executable: &[u8]) -> Vec<Vec<u8>> {
+    let languages = RESOURCES_AT + VERSION_LANGUAGES_AT;
+    let first_name_offset = RESOURCES_AT + VERSION_NAMES_AT + 16 + 4;
+    let back_to_the_names = 0x8000_0000u32 | u32::try_from(VERSION_NAMES_AT).unwrap();
+    let patches: [(usize, [u8; 4]); 4] = [
+        (languages + 12, [0, 0, 0xff, 0xff]),
+        (languages + 12, [0, 0x80, 0, 0x80]),
+        (first_name_offset, back_to_the_names.to_le_bytes()),
+        (first_name_offset, 0xffff_fff0u32.to_le_bytes()),
+    ];
+    patches
+        .iter()
+        .map(|(at, bytes)| {
+            let mut damaged = executable.to_vec();
+            damaged[*at..*at + 4].copy_from_slice(bytes);
+            damaged
+        })
+        .collect()
 }

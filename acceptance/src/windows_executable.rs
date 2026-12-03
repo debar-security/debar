@@ -118,9 +118,12 @@ pub fn with_resource_directory(bytes: &mut [u8], address: u32, size: u32) {
     }
 }
 
+pub const VERSION_NAMES_AT: usize = 0x18;
+pub const VERSION_LANGUAGES_AT: usize = 0x38;
+
 #[must_use]
 pub fn version_resources(address: u32, resources: &[VersionResource<'_>]) -> Vec<u8> {
-    let languages_at = 0x30usize;
+    let languages_at = VERSION_LANGUAGES_AT;
     let data_entries_at = placed(languages_at.saturating_add(16), 8, resources.len());
     let mut bytes = vec![0u8; placed(data_entries_at, 16, resources.len())];
     let put = |bytes: &mut Vec<u8>, at: usize, value: u32| {
@@ -131,9 +134,20 @@ pub fn version_resources(address: u32, resources: &[VersionResource<'_>]) -> Vec
     put(&mut bytes, 12, 1 << 16);
     put(&mut bytes, 16, VERSION_TYPE);
     put(&mut bytes, 20, SUBDIRECTORY | 0x18);
-    put(&mut bytes, 0x18 + 12, 1 << 16);
-    put(&mut bytes, 0x18 + 16, 1);
-    put(&mut bytes, 0x18 + 20, SUBDIRECTORY | 0x30);
+    put(&mut bytes, VERSION_NAMES_AT + 12, 2 << 16);
+    for name in [1u32, 2] {
+        let entry = placed(
+            VERSION_NAMES_AT.saturating_add(16),
+            8,
+            usize::try_from(name).unwrap_or(0).saturating_sub(1),
+        );
+        put(&mut bytes, entry, name);
+        put(
+            &mut bytes,
+            entry.saturating_add(4),
+            SUBDIRECTORY | u32::try_from(VERSION_LANGUAGES_AT).unwrap_or(0),
+        );
+    }
     let languages = u32::try_from(resources.len()).unwrap_or(0);
     put(&mut bytes, languages_at + 12, languages << 16);
     for (index, resource) in resources.iter().enumerate() {

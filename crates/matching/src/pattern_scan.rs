@@ -12,7 +12,9 @@ use debar_image::{
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::executable_layout::{ExecutableLayout, LayoutState, placed_starts};
+use crate::executable_layout::{
+    ExecutableLayout, LayoutState, VersionInformationNeed, placed_starts,
+};
 use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, UnwantedCategories,
 };
@@ -906,14 +908,26 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         Self::reusing(image, request, executable_layout, &MatchedGroups::default())
     }
 
-    #[inline(never)]
     pub fn reusing(
         image: &'i Image<'m>,
         request: PatternRequest<'r>,
         executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
         matched_before: &MatchedGroups,
     ) -> Result<Self, PatternScanError> {
+        Self::reusing_with_layout_for(image, request, |_| executable_layout(), matched_before)
+    }
+
+    #[inline(never)]
+    pub fn reusing_with_layout_for(
+        image: &'i Image<'m>,
+        request: PatternRequest<'r>,
+        executable_layout: impl FnOnce(
+            VersionInformationNeed,
+        ) -> Result<Option<ExecutableLayout>, InputError>,
+        matched_before: &MatchedGroups,
+    ) -> Result<Self, PatternScanError> {
         let selected = selected_groups(image, request.selection)?;
+        let version_information = selected.version_information_need();
         let report_windows = combined_report_windows(
             selected
                 .groups
@@ -958,7 +972,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .max()
             .unwrap_or(0);
         let executable_layout = match selected.layout {
-            LayoutNeed::Executable => executable_layout()?,
+            LayoutNeed::Executable => executable_layout(version_information)?,
             LayoutNeed::NotExecutable | LayoutNeed::NeverResolved => None,
         };
         Ok(Self {
@@ -2071,6 +2085,21 @@ type SelectedViews<'m> = Vec<(
 struct Selected<'m> {
     groups: SelectedViews<'m>,
     layout: LayoutNeed,
+}
+
+impl Selected<'_> {
+    fn version_information_need(&self) -> VersionInformationNeed {
+        let wanted = self.layout == LayoutNeed::Executable
+            && self
+                .groups
+                .iter()
+                .any(|(_, view, _, _)| view.has_version_information_placements());
+        if wanted {
+            VersionInformationNeed::Wanted
+        } else {
+            VersionInformationNeed::NotWanted
+        }
+    }
 }
 
 fn selected_groups<'m>(

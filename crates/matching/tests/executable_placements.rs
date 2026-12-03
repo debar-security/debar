@@ -14,8 +14,8 @@ use debar_image::{
     Placement, RecognitionRank, SignatureGroup,
 };
 use debar_matching::{
-    ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
-    PatternScan, PatternSettings, UnwantedCategories,
+    ExecutableLayout, ExecutableSection, GroupSelection, MatchedGroups, ObjectContext,
+    PatternRequest, PatternScan, PatternSettings, UnwantedCategories, VersionInformationNeed,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -433,4 +433,48 @@ fn a_body_split_by_a_bounded_gap_is_lost_when_nine_later_parts_overwrite_its_pre
             "{too_close} too-close predecessors"
         );
     }
+}
+
+#[test]
+fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it() {
+    let need = |placement: Placement, kind: ObjectKind| {
+        let image = image_with(&[(EXECUTABLES, placement, exact(MARKER))]);
+        let image = Image::open(&image).unwrap();
+        let request = PatternRequest {
+            selection: GroupSelection::ForKind(kind),
+            settings: PatternSettings {
+                potentially_unwanted: false,
+                unwanted_categories: UnwantedCategories::Every,
+                every_match: true,
+                largest_object_for_regular_expressions: None,
+            },
+            object_length: 64,
+            context: ObjectContext::TOP_LEVEL,
+            image_fuzzy_hash: None,
+        };
+        let mut asked = None;
+        PatternScan::reusing_with_layout_for(
+            &image,
+            request,
+            |need| {
+                asked = Some(need);
+                Ok(None)
+            },
+            &MatchedGroups::default(),
+        )
+        .unwrap();
+        asked
+    };
+    let in_version_information = in_executable(ExecutableAnchor::VersionInformation, 0);
+    let at_the_entry_point = in_executable(ExecutableAnchor::AfterEntryPoint { distance: 0 }, 0);
+
+    assert_eq!(
+        need(in_version_information, ObjectKind::WindowsExecutable),
+        Some(VersionInformationNeed::Wanted)
+    );
+    assert_eq!(
+        need(at_the_entry_point, ObjectKind::WindowsExecutable),
+        Some(VersionInformationNeed::NotWanted)
+    );
+    assert_eq!(need(in_version_information, ObjectKind::BinaryData), None);
 }

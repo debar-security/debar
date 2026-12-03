@@ -8,6 +8,12 @@ pub struct ExecutableLayout {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionInformationNeed {
+    Wanted,
+    NotWanted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutableSection {
     pub start: u32,
     pub length: u32,

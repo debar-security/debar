@@ -4,7 +4,10 @@ use std::collections::hash_map::Entry;
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::executable_layout::version_information::AddressMap;
+
 const PAGE_BYTES: u64 = 4096;
+const ADDRESS_LOOKUP_BYTES: u64 = 16;
 
 pub struct ResourcePages<'o> {
     object: &'o dyn ObjectBytes,
@@ -56,6 +59,16 @@ impl<'o> ResourcePages<'o> {
             position = wanted_end;
         }
         Ok(Some(bytes))
+    }
+
+    pub fn file_offset(
+        &self,
+        addresses: &dyn AddressMap,
+        address: u32,
+    ) -> Result<Option<u64>, InputError> {
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Decoded, ADDRESS_LOOKUP_BYTES)?;
+        Ok(addresses.file_offset(address).map(u64::from))
     }
 
     pub fn u16_at(&mut self, at: u64) -> Result<Option<u16>, InputError> {

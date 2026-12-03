@@ -1,6 +1,7 @@
-use debar_matching::{ExecutableLayout, ExecutableSection, WorkMeter};
+use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::executable_layout::address_index::{AddressIndex, MappedSection};
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields};
 use crate::executable_layout::version_information::{AddressMap, ResourceDirectory, string_keys};
 use crate::little_endian::read_within;
@@ -73,15 +74,22 @@ enum SectionsBeyondTheEnd {
 pub fn layout(
     object: &dyn ObjectBytes,
     work: &WorkMeter,
+    version_information: VersionInformationNeed,
 ) -> Result<Option<ExecutableLayout>, InputError> {
     let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
         return Ok(None);
     };
-    let version_information = match &parsed.headers.resource_directory {
-        Some(resources) => {
-            string_keys(object, resources, &parsed.addresses(object.length()), work)?
+    let version_information = match (version_information, &parsed.headers.resource_directory) {
+        (VersionInformationNeed::Wanted, Some(resources)) => {
+            match string_keys(object, resources, &parsed.addresses, work) {
+                Ok(keys) => keys,
+                Err(InputError::WorkSpent) => Vec::new(),
+                Err(error) => return Err(error),
+            }
         }
-        None => Vec::new(),
+        (VersionInformationNeed::NotWanted, _) | (VersionInformationNeed::Wanted, None) => {
+            Vec::new()
+        }
     };
     Ok(Some(ExecutableLayout {
         entry_point: parsed.entry_point,
@@ -124,13 +132,8 @@ pub fn hashed_sections(object: &dyn ObjectBytes) -> Result<HashedSections, Input
 struct Parsed {
     headers: Headers,
     sections: Vec<PlacedSection>,
+    addresses: AddressIndex,
     entry_point: u32,
-}
-
-impl Parsed {
-    fn addresses(&self, object_length: u64) -> SectionAddresses<'_> {
-        SectionAddresses::of(&self.headers, &self.sections, object_length)
-    }
 }
 
 fn parsed(
@@ -143,13 +146,26 @@ fn parsed(
     let Some(sections) = placed_sections(&headers, object.length(), beyond_the_end) else {
         return Ok(None);
     };
-    let addresses = SectionAddresses::of(&headers, &sections, object.length());
+    let mapped: Vec<MappedSection> = sections
+        .iter()
+        .map(|section| MappedSection {
+            virtual_address: section.virtual_address,
+            start: section.start,
+            length: section.length,
+        })
+        .collect();
+    let addresses = AddressIndex::of(
+        aligned_up(headers.header_bytes, headers.section_alignment),
+        &mapped,
+        object.length(),
+    );
     let Some(entry_point) = addresses.file_offset(headers.entry_point_address) else {
         return Ok(None);
     };
     Ok(Some(Parsed {
         headers,
         sections,
+        addresses,
         entry_point,
     }))
 }
@@ -397,43 +413,6 @@ fn cut_at_the_end(start: u32, length: u32, object_length: u64) -> u32 {
         .checked_sub(u64::from(start))
         .and_then(|remaining| u32::try_from(remaining).ok())
         .unwrap_or(length)
-}
-
-struct SectionAddresses<'s> {
-    headers_end: u32,
-    sections: &'s [PlacedSection],
-    object_length: u64,
-}
-
-impl<'s> SectionAddresses<'s> {
-    fn of(headers: &Headers, sections: &'s [PlacedSection], object_length: u64) -> Self {
-        Self {
-            headers_end: aligned_up(headers.header_bytes, headers.section_alignment),
-            sections,
-            object_length,
-        }
-    }
-}
-
-impl AddressMap for SectionAddresses<'_> {
-    fn file_offset(&self, address: u32) -> Option<u32> {
-        if address < self.headers_end {
-            return (u64::from(address) < self.object_length).then_some(address);
-        }
-        self.sections
-            .iter()
-            .rev()
-            .find(|section| {
-                section.length != 0
-                    && section.virtual_address <= address
-                    && section.length > address.wrapping_sub(section.virtual_address)
-            })
-            .map(|section| {
-                address
-                    .wrapping_sub(section.virtual_address)
-                    .wrapping_add(section.start)
-            })
-    }
 }
 
 fn aligned_down(value: u32, alignment: u32) -> u32 {

@@ -63,7 +63,7 @@ fn resource_data(
     addresses: &dyn AddressMap,
     data_entry: u32,
 ) -> Result<Option<(u64, u64)>, InputError> {
-    let Some(entry_at) = addresses.file_offset(data_entry).map(u64::from) else {
+    let Some(entry_at) = pages.file_offset(addresses, data_entry)? else {
         return Ok(None);
     };
     if pages.bytes(entry_at, DATA_ENTRY_BYTES)?.is_none() {
@@ -75,7 +75,7 @@ fn resource_data(
     ) else {
         return Ok(None);
     };
-    let Some(start) = addresses.file_offset(data_address).map(u64::from) else {
+    let Some(start) = pages.file_offset(addresses, data_address)? else {
         return Ok(None);
     };
     let size = u64::from(size);

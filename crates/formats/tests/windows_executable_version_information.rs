@@ -5,7 +5,7 @@ use std::error::Error;
 
 use debar_formats::executable_layout;
 use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use debar_matching::{VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 type Outcome<T = ()> = Result<T, Box<dyn Error>>;
@@ -255,6 +255,7 @@ fn keys_found(bytes: &[u8]) -> Outcome<Vec<String>> {
         ObjectKind::WindowsExecutable,
         &bytes,
         &WorkMeter::unlimited(),
+        VersionInformationNeed::Wanted,
     )?
     .ok_or("the header parses")?;
     layout
@@ -502,7 +503,8 @@ fn a_header_that_does_not_parse_has_no_layout_and_so_no_version_information() ->
         executable_layout(
             ObjectKind::WindowsExecutable,
             &pe.as_slice(),
-            &WorkMeter::unlimited()
+            &WorkMeter::unlimited(),
+            VersionInformationNeed::Wanted
         )?,
         None
     );
@@ -580,8 +582,13 @@ fn language_directories_overlapping_in_one_run_are_read_once_in_work_bounded_by_
     };
     let work = WorkMeter::unlimited();
 
-    let layout = executable_layout(ObjectKind::WindowsExecutable, &counted, &work)?
-        .ok_or("the header parses")?;
+    let layout = executable_layout(
+        ObjectKind::WindowsExecutable,
+        &counted,
+        &work,
+        VersionInformationNeed::Wanted,
+    )?
+    .ok_or("the header parses")?;
 
     let length = u64::try_from(pe.len())?;
     assert_eq!(layout.version_information, Vec::<u32>::new());
@@ -595,5 +602,92 @@ fn language_directories_overlapping_in_one_run_are_read_once_in_work_bounded_by_
         "{} units of work for a {length}-byte file",
         work.spent()
     );
+    Ok(())
+}
+
+#[test]
+fn version_information_is_not_read_unless_wanted() -> Outcome {
+    let pe = pe_with(&versions(vec![data(&[("Comments", "x")])?]))?;
+
+    let layout = executable_layout(
+        ObjectKind::WindowsExecutable,
+        &pe.as_slice(),
+        &WorkMeter::unlimited(),
+        VersionInformationNeed::NotWanted,
+    )?
+    .ok_or("the header parses")?;
+
+    assert_eq!(layout.version_information, Vec::<u32>::new());
+    assert_eq!(layout.sections.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn running_out_of_work_in_the_version_information_keeps_the_rest_of_the_layout() -> Outcome {
+    let pe = pe_with(&versions(vec![data(&[("Comments", "x")])?]))?;
+    let work = WorkMeter::allowing(0);
+
+    let layout = executable_layout(
+        ObjectKind::WindowsExecutable,
+        &pe.as_slice(),
+        &work,
+        VersionInformationNeed::Wanted,
+    )?
+    .ok_or("the header parses")?;
+
+    assert_eq!(layout.version_information, Vec::<u32>::new());
+    assert_eq!(layout.entry_point, 0x200);
+    assert_eq!(layout.sections.len(), 2);
+    assert!(work.ran_out());
+    Ok(())
+}
+
+#[test]
+fn a_language_directory_listing_more_entries_than_a_sixteen_bit_count_holds_is_read_whole()
+-> Outcome {
+    let half = 0x8000u16;
+    let mut ids = vec![data(&[("Comments", "kept")])?];
+    ids.extend((1..half).map(|_| Entry::Raw(ENGLISH, SUBDIRECTORY)));
+    let named: Vec<Entry> = (0..half)
+        .map(|_| Entry::Raw(ENGLISH, SUBDIRECTORY))
+        .collect();
+    let languages = Directory {
+        named,
+        ids,
+        claimed_ids: None,
+    };
+    let tree = Directory::of_ids(vec![Entry::Directory(
+        VERSION_TYPE,
+        Directory::of_ids(vec![Entry::Directory(1, languages)]),
+    )]);
+
+    assert_eq!(keys_found(&pe_with(&tree)?)?, ["Comments"]);
+    Ok(())
+}
+
+#[test]
+fn a_language_directory_that_cannot_be_read_or_is_cut_short_is_passed_over() -> Outcome {
+    let cut_short = Directory {
+        ids: vec![data(&[("ProductName", "kept")])?],
+        claimed_ids: Some(u16::MAX),
+        ..Directory::default()
+    };
+    let tree = Directory::of_ids(vec![Entry::Directory(
+        VERSION_TYPE,
+        Directory::of_ids(vec![
+            Entry::Raw(1, SUBDIRECTORY | 0x7fff_fff0),
+            Entry::Directory(
+                2,
+                Directory::of_ids(vec![data(&[("CompanyName", "first")])?]),
+            ),
+            Entry::Directory(3, cut_short),
+            Entry::Directory(4, Directory::of_ids(vec![data(&[("Comments", "after")])?])),
+        ]),
+    )]);
+    let resources = tree.laid_out()?;
+    let mut pe = pe_with_resources(&resources, u32::try_from(resources.len())?, 16)?;
+    pe.truncate(RESOURCES_AT.saturating_add(resources.len()));
+
+    assert_eq!(keys_found(&pe)?, ["CompanyName", "ProductName", "Comments"]);
     Ok(())
 }

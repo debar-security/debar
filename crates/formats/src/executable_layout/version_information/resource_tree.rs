@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::ControlFlow;
 
 use debar_platform::input::InputError;
 
@@ -50,6 +49,12 @@ struct Entry {
     offset: u32,
 }
 
+impl Directory {
+    fn every_entry(&self) -> u32 {
+        u32::from(self.named).saturating_add(u32::from(self.ids))
+    }
+}
+
 impl Entry {
     const fn is_subdirectory(self) -> bool {
         self.offset & SUBDIRECTORY != 0
@@ -68,7 +73,7 @@ impl Walk<'_, '_> {
         let ids_at = types
             .first_entry_at
             .saturating_add(u64::from(types.named).saturating_mul(ENTRY_BYTES));
-        let type_entries = self.entries(ids_at, types.ids)?;
+        let type_entries = self.entries(ids_at, u32::from(types.ids))?;
         let versions = type_entries
             .iter()
             .find(|entry| entry.name == VERSION_TYPE && entry.is_subdirectory());
@@ -82,31 +87,22 @@ impl Walk<'_, '_> {
         let Some(names) = self.directory(offset)? else {
             return Ok(());
         };
-        let name_entries =
-            self.entries(names.first_entry_at, names.named.wrapping_add(names.ids))?;
+        let name_entries = self.entries(names.first_entry_at, names.every_entry())?;
         for name in name_entries.iter().filter(|entry| entry.is_subdirectory()) {
-            if self.languages(name.target())?.is_break() {
-                break;
-            }
+            self.languages(name.target())?;
         }
         Ok(())
     }
 
-    fn languages(&mut self, offset: u32) -> Result<ControlFlow<()>, InputError> {
+    fn languages(&mut self, offset: u32) -> Result<(), InputError> {
         let Some(languages) = self.directory(offset)? else {
-            return Ok(ControlFlow::Break(()));
+            return Ok(());
         };
-        let listed = languages.named.wrapping_add(languages.ids);
-        let readable = self.readable_entries(languages.first_entry_at, listed);
+        let readable = self.readable_entries(languages.first_entry_at, languages.every_entry());
         let end = languages
             .first_entry_at
             .saturating_add(u64::from(readable).saturating_mul(ENTRY_BYTES));
-        self.examine_data_entries(languages.first_entry_at, end)?;
-        Ok(if readable < listed {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        })
+        self.examine_data_entries(languages.first_entry_at, end)
     }
 
     fn examine_data_entries(&mut self, first: u64, end: u64) -> Result<(), InputError> {
@@ -145,10 +141,12 @@ impl Walk<'_, '_> {
     }
 
     fn directory(&mut self, offset: u32) -> Result<Option<Directory>, InputError> {
-        let Some(at) = self.addresses.file_offset(self.root.wrapping_add(offset)) else {
+        let Some(at) = self
+            .pages
+            .file_offset(self.addresses, self.root.wrapping_add(offset))?
+        else {
             return Ok(None);
         };
-        let at = u64::from(at);
         if self.pages.bytes(at, DIRECTORY_HEADER_BYTES)?.is_none() {
             return Ok(None);
         }
@@ -161,17 +159,17 @@ impl Walk<'_, '_> {
         }))
     }
 
-    fn readable_entries(&self, first: u64, listed: u16) -> u16 {
+    fn readable_entries(&self, first: u64, listed: u32) -> u32 {
         let in_the_object = self
             .pages
             .length()
             .saturating_sub(first)
             .checked_div(ENTRY_BYTES)
             .unwrap_or(0);
-        u16::try_from(in_the_object.min(u64::from(listed))).unwrap_or(listed)
+        u32::try_from(in_the_object.min(u64::from(listed))).unwrap_or(listed)
     }
 
-    fn entries(&mut self, first: u64, listed: u16) -> Result<Vec<Entry>, InputError> {
+    fn entries(&mut self, first: u64, listed: u32) -> Result<Vec<Entry>, InputError> {
         let readable = self.readable_entries(first, listed);
         if readable == 0 {
             return Ok(Vec::new());

@@ -12,7 +12,7 @@ use debar_formats::{
     WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
-use debar_matching::{ExecutableLayout, ExecutableSection, WorkMeter};
+use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 const NEW_HEADER_AT: usize = 0x80;
@@ -173,6 +173,7 @@ impl Pe {
             ObjectKind::WindowsExecutable,
             &self.bytes().as_slice(),
             &WorkMeter::unlimited(),
+            VersionInformationNeed::Wanted,
         )
         .unwrap()
     }
@@ -285,7 +286,8 @@ fn a_header_without_its_magics_sections_or_new_header_fails() {
         executable_layout(
             ObjectKind::WindowsExecutable,
             &short,
-            &WorkMeter::unlimited()
+            &WorkMeter::unlimited(),
+            VersionInformationNeed::Wanted
         )
         .unwrap(),
         None
