@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 use syn::parse::{ParseStream, Parser};
@@ -157,6 +158,7 @@ struct Reading {
     nesting: usize,
     test_modules: usize,
     vetted: BTreeSet<usize>,
+    kept_alive: Vec<Rc<MacroArguments>>,
 }
 
 impl Reading {
@@ -169,6 +171,7 @@ impl Reading {
             nesting: 0,
             test_modules: 0,
             vetted: BTreeSet::new(),
+            kept_alive: Vec::new(),
         }
     }
 
@@ -259,6 +262,8 @@ impl Reading {
             ));
             return;
         };
+        let arguments = Rc::new(arguments);
+        self.kept_alive.push(Rc::clone(&arguments));
         for expression in &arguments.expressions {
             self.visit_expr(expression);
         }

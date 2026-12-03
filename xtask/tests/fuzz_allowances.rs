@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use xtask::fuzz_allowances::{
     FuzzSource, FuzzTree, fuzz_allowance_findings, is_fuzz_source, resolved,
 };
-use xtask::fuzz_roots::{fuzz_roots, is_a_recognised_fuzz_target_location};
+use xtask::fuzz_roots::{
+    WorkspaceMember, fuzz_roots, is_a_recognised_fuzz_target_location, pinned_channel,
+};
+use xtask::fuzz_tree::{FuzzTreeReading, fuzz_tree_symlinks, read_the_fuzz_tree};
 
 const TARGET_PATH: &str = "crates/formats/fuzz_targets/zip_members.rs";
 const A_LIB: &str = "fuzz/src/lib.rs";
@@ -764,10 +767,32 @@ fn fuzz_sources_are_the_fuzz_library_and_every_fuzz_target_file() {
 const A_MANIFEST: &str = r#"
 [package]
 name = "debar-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+cap = { version = "=0.1.2", default-features = false }
+debar-image = { path = "../crates/image" }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+libfuzzer-sys = "=0.4.13"
+
+[workspace]
+members = ["."]
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [[bin]]
 name = "image_open"
 path = "fuzz_targets/image_open.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "scan_core"
@@ -776,16 +801,29 @@ path = "../crates/scan/fuzz_targets/scan_core.rs"
 
 fn roots_of(manifest: &str, tracked: &[&str]) -> (Vec<String>, Vec<String>) {
     let tracked: Vec<String> = tracked.iter().map(|path| (*path).to_owned()).collect();
-    let (roots, findings) = fuzz_roots(manifest, &tracked);
+    let members = [
+        WorkspaceMember {
+            name: "debar-image".to_owned(),
+            directory: "crates/image".to_owned(),
+        },
+        WorkspaceMember {
+            name: "debar-scan".to_owned(),
+            directory: "crates/scan".to_owned(),
+        },
+    ];
+    let (roots, findings) = fuzz_roots(manifest, &tracked, &members);
     (roots, findings.iter().map(ToString::to_string).collect())
 }
 
+const THE_DECLARED_TARGETS: [&str; 3] = [
+    "fuzz/src/lib.rs",
+    "fuzz/fuzz_targets/image_open.rs",
+    "crates/scan/fuzz_targets/scan_core.rs",
+];
+
 #[test]
 fn the_roots_are_the_library_and_every_declared_target_in_a_recognised_location() {
-    let (roots, findings) = roots_of(
-        A_MANIFEST,
-        &["fuzz/src/lib.rs", "fuzz/fuzz_targets/image_open.rs"],
-    );
+    let (roots, findings) = roots_of(A_MANIFEST, &THE_DECLARED_TARGETS);
 
     assert_accepted(&findings);
     assert_eq!(
@@ -799,7 +837,7 @@ fn the_roots_are_the_library_and_every_declared_target_in_a_recognised_location(
 }
 
 #[test]
-fn a_declared_target_outside_the_recognised_locations_is_refused_whatever_its_kind() {
+fn a_declared_target_outside_the_recognised_locations_is_refused() {
     let unrecognised = "which is not in a recognised fuzz-target location";
     for (declaration, why) in [
         (
@@ -823,18 +861,6 @@ fn a_declared_target_outside_the_recognised_locations_is_refused_whatever_its_ki
             "[[bin]]\nname = \"x\"\npath = \"fuzz_targets/../src/x.rs\"",
             unrecognised,
         ),
-        (
-            "[[example]]\nname = \"x\"\npath = \"examples/x.rs\"",
-            unrecognised,
-        ),
-        (
-            "[[test]]\nname = \"x\"\npath = \"tests/x.rs\"",
-            unrecognised,
-        ),
-        (
-            "[[bench]]\nname = \"x\"\npath = \"benches/x.rs\"",
-            unrecognised,
-        ),
         ("[lib]\npath = \"src/other.rs\"", unrecognised),
         (
             "[[bin]]\nname = \"x\"",
@@ -845,6 +871,130 @@ fn a_declared_target_outside_the_recognised_locations_is_refused_whatever_its_ki
         let (_, findings) = roots_of(&manifest, &[]);
 
         assert_refused_only_for(&findings, why);
+    }
+}
+
+#[test]
+fn a_target_kind_or_key_the_schema_does_not_hold_is_refused() {
+    for declaration in [
+        "[[example]]\nname = \"x\"\npath = \"fuzz_targets/x.rs\"",
+        "[[test]]\nname = \"x\"\npath = \"fuzz_targets/x.rs\"",
+        "[[bench]]\nname = \"x\"\npath = \"fuzz_targets/x.rs\"",
+    ] {
+        let manifest = format!("{A_MANIFEST}\n{declaration}\n");
+        let (_, findings) = roots_of(&manifest, &[]);
+
+        assert_refused_only_for(&findings, "which the manifest schema does not hold");
+    }
+    for key in [
+        "required-features = [\"x\"]",
+        "harness = false",
+        "crate-type = [\"cdylib\"]",
+        "edition = \"2015\"",
+        "proc-macro = true",
+    ] {
+        let manifest =
+            format!("{A_MANIFEST}\n[[bin]]\nname = \"x\"\npath = \"fuzz_targets/x.rs\"\n{key}\n");
+        let (_, findings) = roots_of(&manifest, &[]);
+
+        assert_refused_only_for(&findings, "declares a target with `");
+        assert_refused_for(&findings, "which the manifest schema does not hold");
+    }
+}
+
+#[test]
+fn a_manifest_key_the_schema_does_not_hold_is_refused() {
+    for declaration in [
+        "cargo-features = [\"edition2024\"]",
+        "[profile.dev]\nopt-level = 1",
+        "[patch.crates-io]\ncap = { path = \"../x\" }",
+        "[replace]\n\"cap:0.1.2\" = { path = \"../x\" }",
+        "[target.'cfg(unix)'.dependencies]\nx = \"=1.0.0\"",
+        "[build-dependencies]\nx = \"=1.0.0\"",
+        "[dev-dependencies]\nx = \"=1.0.0\"",
+        "[features]\ndefault = []",
+    ] {
+        let manifest = format!("{declaration}\n{A_MANIFEST}");
+        let manifest = if declaration.starts_with("cargo-features") {
+            manifest
+        } else {
+            format!("{A_MANIFEST}\n{declaration}\n")
+        };
+        let (_, findings) = roots_of(&manifest, &[]);
+
+        assert_refused_only_for(&findings, "which the manifest schema does not hold");
+    }
+}
+
+#[test]
+fn a_package_key_the_schema_does_not_hold_or_other_package_metadata_is_refused() {
+    for key in [
+        "build = \"build.rs\"",
+        "links = \"x\"",
+        "autobins = true",
+        "default-run = \"x\"",
+        "rust-version = \"1.0\"",
+        "resolver = \"2\"",
+    ] {
+        let manifest = A_MANIFEST.replace("publish = false", &format!("publish = false\n{key}"));
+        let (_, findings) = roots_of(&manifest, &[]);
+
+        assert_refused_only_for(&findings, "which the manifest schema does not hold");
+        assert_refused_for(&findings, "declares `package.");
+    }
+    let other_metadata = A_MANIFEST.replace("cargo-fuzz = true", "cargo-fuzz = true\nother = 1");
+    let (_, findings) = roots_of(&other_metadata, &[]);
+    assert_refused_only_for(&findings, "declares `package.metadata` other than");
+}
+
+#[test]
+fn a_workspace_other_than_itself_is_refused() {
+    for workspace in [
+        "members = [\".\", \"../crates/image\"]",
+        "members = [\".\"]\nexclude = [\"x\"]",
+        "members = [\"other\"]",
+    ] {
+        let manifest = A_MANIFEST.replace("members = [\".\"]", workspace);
+        let (_, findings) = roots_of(&manifest, &[]);
+
+        assert_refused_only_for(&findings, "declares a `workspace` other than");
+    }
+}
+
+#[test]
+fn a_dependency_stands_only_as_an_exact_crates_io_version_or_a_workspace_member_path() {
+    let accepted = A_MANIFEST.replace(
+        "libfuzzer-sys = \"=0.4.13\"",
+        "libfuzzer-sys = \"=0.4.13\"\ndebar-scan = { path = \"../crates/scan\" }",
+    );
+    let (_, findings) = roots_of(&accepted, &[]);
+    assert_accepted(&findings);
+
+    for dependency in [
+        "evil = \"1.0.0\"",
+        "evil = \"^1.0.0\"",
+        "evil = \"=1.0\"",
+        "evil = \"=1.0.0-beta\"",
+        "evil = \"*\"",
+        "evil = { version = \"=1.0.0\", package = \"cap\" }",
+        "evil = { git = \"https://example.invalid/x\" }",
+        "evil = { version = \"=1.0.0\", registry = \"other\" }",
+        "evil = { version = \"=1.0.0\", optional = true }",
+        "evil = { path = \"../crates/image\" }",
+        "debar-scan = { path = \"../crates/elsewhere\" }",
+        "debar-scan = { path = \"/work/crates/scan\" }",
+        "debar-scan = { path = \"../crates/scan\", version = \"=1.0.0\" }",
+        "evil = { version = \"=1.0.0\", artifact = \"bin\" }",
+        "evil = { workspace = true }",
+        "evil = 1",
+    ] {
+        let manifest = A_MANIFEST.replace(
+            "libfuzzer-sys = \"=0.4.13\"",
+            &format!("libfuzzer-sys = \"=0.4.13\"\n{dependency}"),
+        );
+        let (_, findings) = roots_of(&manifest, &[]);
+
+        assert_refused_only_for(&findings, "declares the dependency");
     }
 }
 
@@ -863,13 +1013,10 @@ fn a_target_cargo_would_discover_or_a_build_script_is_refused() {
 
         assert_refused_only_for(&findings, "which Cargo would discover as a target");
     }
-    let with_a_build_script = "[package]\nname = \"debar-fuzz\"\nbuild = \"build.rs\"\n";
-    let (_, findings) = roots_of(with_a_build_script, &[]);
-    assert_refused_only_for(&findings, "declares a build script");
 }
 
 #[test]
-fn a_cargo_configuration_under_the_fuzz_tree_is_refused_and_one_elsewhere_is_not_its_concern() {
+fn a_cargo_configuration_or_a_toolchain_file_under_the_fuzz_tree_is_refused() {
     for tracked in [
         "fuzz/.cargo/config.toml",
         "fuzz/.cargo/config",
@@ -879,8 +1026,65 @@ fn a_cargo_configuration_under_the_fuzz_tree_is_refused_and_one_elsewhere_is_not
 
         assert_refused_only_for(&findings, "a Cargo configuration that could change");
     }
-    let (_, findings) = roots_of(A_MANIFEST, &[".cargo/config.toml", "fuzz/src/lib.rs"]);
+    for tracked in [
+        "fuzz/rust-toolchain",
+        "fuzz/rust-toolchain.toml",
+        "fuzz/src/rust-toolchain.toml",
+    ] {
+        let (_, findings) = roots_of(A_MANIFEST, &[tracked]);
+
+        assert_refused_only_for(
+            &findings,
+            "a toolchain file that could pick another compiler",
+        );
+    }
+    let (_, findings) = roots_of(
+        A_MANIFEST,
+        &[
+            ".cargo/config.toml",
+            "rust-toolchain.toml",
+            "fuzz/src/lib.rs",
+        ],
+    );
     assert_accepted(&findings);
+}
+
+#[test]
+fn a_tracked_file_in_a_fuzz_targets_directory_the_manifest_does_not_declare_is_refused() {
+    for tracked in [
+        "fuzz/fuzz_targets/extra.rs",
+        "crates/scan/fuzz_targets/extra.rs",
+        "fuzz/fuzz_targets/data.txt",
+        "fuzz/fuzz_targets/sub/x.rs",
+        "crates/scan/fuzz_targets/sub/x.rs",
+    ] {
+        let (_, findings) = roots_of(A_MANIFEST, &[tracked]);
+
+        assert_refused_only_for(
+            &findings,
+            "in a fuzz_targets directory, which fuzz/Cargo.toml does not declare",
+        );
+    }
+    let (_, findings) = roots_of(A_MANIFEST, &THE_DECLARED_TARGETS);
+    assert_accepted(&findings);
+}
+
+#[test]
+fn the_pinned_channel_is_the_plain_version_the_toolchain_file_names() {
+    assert_eq!(
+        pinned_channel("[toolchain]\nchannel = \"1.100.0\"\nprofile = \"minimal\"\n").as_deref(),
+        Some("1.100.0")
+    );
+    for refused in [
+        "[toolchain]\nchannel = \"nightly\"\n",
+        "[toolchain]\nchannel = \"stable\"\n",
+        "[toolchain]\nchannel = \"1.100.0-x86_64\"\n",
+        "[toolchain]\nprofile = \"minimal\"\n",
+        "channel = \"1.100.0\"\n",
+        "[toolchain\n",
+    ] {
+        assert_eq!(pinned_channel(refused), None, "{refused}");
+    }
 }
 
 #[test]
@@ -899,4 +1103,100 @@ fn the_recognised_locations_are_the_fuzz_library_and_the_fuzz_targets_directorie
     assert!(!is_a_recognised_fuzz_target_location(
         "fuzz/fuzz_targets/a.txt"
     ));
+}
+
+#[test]
+fn an_attribute_accepted_inside_one_macro_is_not_a_cover_for_a_refused_one_in_the_next() {
+    let pair = |index: usize| {
+        format!(
+            "fn pair_{index}() {{ let _ = vec![{{ #[must_use] fn g() -> u8 {{ 1 }} g() }}]; let _ = vec![{{ #[inline] fn g() -> u8 {{ 1 }} g() }}]; }}\n"
+        )
+    };
+    let pairs: String = (0..64).map(pair).collect();
+    let text = format!("{pairs}{A_TARGET}");
+
+    let reasons = reasons_in(&text);
+
+    assert_eq!(
+        reasons
+            .iter()
+            .filter(|reason| reason.contains("`#[inline]`"))
+            .count(),
+        64,
+        "{reasons:#?}"
+    );
+    assert!(
+        !reasons
+            .iter()
+            .any(|reason| reason.contains("`#[must_use]`"))
+    );
+}
+
+fn reading_the_fuzz_tree(
+    symlinks: &[&str],
+    files: &[(&str, &str)],
+) -> (FuzzTreeReading, Vec<String>) {
+    let texts: BTreeMap<String, String> = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect();
+    let tracked: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+    let members = [WorkspaceMember {
+        name: "debar-image".to_owned(),
+        directory: "crates/image".to_owned(),
+    }];
+    let read_paths = std::cell::RefCell::new(Vec::new());
+    let read = |path: &str| {
+        read_paths.borrow_mut().push(path.to_owned());
+        texts.get(path).cloned()
+    };
+    let is_symlinked = |path: &str| {
+        symlinks
+            .iter()
+            .any(|link| path == *link || path.starts_with(&format!("{link}/")))
+    };
+    let reading = read_the_fuzz_tree(
+        &tracked,
+        &members,
+        &FuzzTree {
+            read: &read,
+            is_symlinked: &is_symlinked,
+        },
+    );
+    (reading, read_paths.into_inner())
+}
+
+#[test]
+fn a_symlink_in_the_fuzz_tree_is_refused_before_any_file_is_read() {
+    let files = [
+        ("fuzz/Cargo.toml", A_MANIFEST),
+        ("fuzz/src/lib.rs", A_TARGET),
+        ("fuzz/fuzz_targets/image_open.rs", A_TARGET),
+        ("crates/scan/fuzz_targets/scan_core.rs", A_TARGET),
+    ];
+
+    for link in [
+        "fuzz/src/lib.rs",
+        "fuzz/fuzz_targets",
+        "fuzz/Cargo.toml",
+        "crates/scan/fuzz_targets",
+    ] {
+        let (reading, reads) = reading_the_fuzz_tree(&[link], &files);
+
+        assert!(reading.manifest.is_none(), "{link}");
+        assert_refused_only_for(
+            &reading
+                .findings
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            "is, or lies under, a symlink in the fuzz tree",
+        );
+        assert_eq!(reads, Vec::<String>::new(), "{link}");
+    }
+    let (reading, reads) = reading_the_fuzz_tree(&[], &files);
+    assert!(reading.manifest.is_some());
+    assert!(reads.contains(&"fuzz/Cargo.toml".to_owned()));
+    let tracked: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+    assert_eq!(fuzz_tree_symlinks(&tracked, &|_| false).len(), 0);
 }

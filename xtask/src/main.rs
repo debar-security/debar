@@ -6,11 +6,12 @@ use std::process::{Command, ExitCode};
 
 use xtask::borrowed_pieces::release_blockers;
 use xtask::exact_versions::loose_requirements;
-use xtask::fuzz_allowances::{FuzzSource, FuzzTree, fuzz_allowance_findings, is_fuzz_source};
-use xtask::fuzz_roots::fuzz_roots;
+use xtask::fuzz_allowances::FuzzTree;
+use xtask::fuzz_roots::{WorkspaceMember, pinned_channel};
+use xtask::fuzz_tree::{fuzz_tree_symlinks, read_the_fuzz_tree};
 use xtask::layers::{deny_wrapper_findings, layer_findings};
 use xtask::lint_tables::{
-    LintTableFinding, MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
+    MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
 };
 use xtask::reference_mentions::mentions;
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
@@ -26,6 +27,7 @@ use xtask::workspace::Workspace;
 use xtask::{autofix, claiming};
 
 const NIGHTLY_TOOLCHAIN_FILE: &str = "rust-toolchain-nightly";
+const STABLE_TOOLCHAIN_FILE: &str = "rust-toolchain.toml";
 const ROADMAP: &str = "architecture-overview/ROADMAP.md";
 const WORKSPACE_MANIFEST: &str = "Cargo.toml";
 const DENY_CONFIGURATION: &str = "deny.toml";
@@ -33,7 +35,6 @@ const WORKFLOWS: &str = ".github/workflows";
 const MIRI_CRATES: [&str; 1] = ["debar-platform"];
 const MIRI_FLAGS_FOR_THE_FILESYSTEM_GATE: &str = "-Zmiri-disable-isolation";
 const FUZZ_DIRECTORY: &str = "fuzz";
-const FUZZ_MANIFEST: &str = "fuzz/Cargo.toml";
 const FUZZ_PACKAGE: &str = "debar-fuzz";
 const FUZZ_SECONDS_PER_TARGET: u32 = 60;
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
@@ -114,11 +115,13 @@ impl Check {
             Self::Workflows => run_command(root, "zizmor", &[WORKFLOWS]),
             Self::FuzzTargets => {
                 let fuzz = root.join(FUZZ_DIRECTORY);
-                run_command(&fuzz, "cargo", &["fmt", "--check"])?;
+                let pinned = format!("+{}", pinned_stable_channel(root)?);
+                run_command(&fuzz, "cargo", &[&pinned, "fmt", "--check"])?;
                 run_command(
                     &fuzz,
                     "cargo",
                     &[
+                        &pinned,
                         "clippy",
                         "--all-targets",
                         "--locked",
@@ -127,7 +130,7 @@ impl Check {
                         "warnings",
                     ],
                 )?;
-                run_command(&fuzz, "cargo", &["test", "--lib", "--locked"])
+                run_command(&fuzz, "cargo", &[&pinned, "test", "--lib", "--locked"])
             }
         }
     }
@@ -413,7 +416,42 @@ fn check_layers(root: &Path) -> Result<(), Failure> {
 }
 
 fn check_lint_tables(root: &Path) -> Result<(), Failure> {
-    let members = workspace(root)?
+    let tracked = tracked_paths(root)?;
+    let is_symlinked = |path: &str| lies_under_a_symlink(root, path);
+    let linked = fuzz_tree_symlinks(&tracked, &is_symlinked);
+    if !linked.is_empty() {
+        return report_findings(&linked);
+    }
+    let workspace = workspace(root)?;
+    let workspace_members: Vec<WorkspaceMember> = workspace
+        .members
+        .iter()
+        .filter_map(|member| {
+            let directory = Path::new(&member.manifest_path)
+                .parent()?
+                .strip_prefix(root)
+                .ok()?
+                .to_string_lossy()
+                .into_owned();
+            Some(WorkspaceMember {
+                name: member.name.clone(),
+                directory,
+            })
+        })
+        .collect();
+    let read = |path: &str| read_text(root, path).ok();
+    let reading = read_the_fuzz_tree(
+        &tracked,
+        &workspace_members,
+        &FuzzTree {
+            read: &read,
+            is_symlinked: &is_symlinked,
+        },
+    );
+    let Some(fuzz_manifest) = reading.manifest else {
+        return report_findings(&reading.findings);
+    };
+    let members = workspace
         .members
         .into_iter()
         .map(|member| {
@@ -422,54 +460,25 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
                 name: member.name,
             })
         })
-        .collect::<Result<Vec<_>, Failure>>()?;
-    let members = members
+        .collect::<Result<Vec<_>, Failure>>()?
         .into_iter()
         .chain(std::iter::once(MemberManifest {
-            text: read_text(root, FUZZ_MANIFEST)?,
+            text: fuzz_manifest,
             name: FUZZ_PACKAGE.to_owned(),
         }))
         .collect::<Vec<_>>();
     let mut findings = lint_table_findings(&read_text(root, WORKSPACE_MANIFEST)?, &members)?;
-    let tracked = tracked_paths(root)?;
     findings.extend(clippy_configurations_outside_the_root(&tracked));
-    let (declared_roots, root_findings) = fuzz_roots(&read_text(root, FUZZ_MANIFEST)?, &tracked);
-    findings.extend(root_findings);
-    let is_symlinked = |path: &str| lies_under_a_symlink(root, path);
-    for path in tracked.iter().filter(|path| path.starts_with("fuzz/")) {
-        if is_symlinked(path) {
-            findings.push(LintTableFinding::FuzzSourceRelaxesALint {
-                path: path.clone(),
-                relaxation: "is, or lies under, a symlink in the fuzz tree".to_owned(),
-            });
-        }
-    }
-    let mut fuzz_paths: Vec<String> = tracked
-        .iter()
-        .filter(|path| is_fuzz_source(path))
-        .cloned()
-        .chain(declared_roots)
-        .collect();
-    fuzz_paths.sort();
-    fuzz_paths.dedup();
-    let fuzz_sources = fuzz_paths
-        .iter()
-        .map(|path| {
-            Ok(FuzzSource {
-                text: read_text(root, path)?,
-                path: path.clone(),
-            })
-        })
-        .collect::<Result<Vec<_>, Failure>>()?;
-    let read = |path: &str| read_text(root, path).ok();
-    findings.extend(fuzz_allowance_findings(
-        &fuzz_sources,
-        &FuzzTree {
-            read: &read,
-            is_symlinked: &is_symlinked,
-        },
-    ));
+    findings.extend(reading.findings);
     report_findings(&findings)
+}
+
+fn pinned_stable_channel(root: &Path) -> Result<String, Failure> {
+    pinned_channel(&read_text(root, STABLE_TOOLCHAIN_FILE)?).ok_or_else(|| {
+        Failure(format!(
+            "{STABLE_TOOLCHAIN_FILE} names no `channel` that is a plain version"
+        ))
+    })
 }
 
 fn lies_under_a_symlink(root: &Path, path: &str) -> bool {

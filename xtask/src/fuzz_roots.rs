@@ -5,7 +5,19 @@ use crate::lint_tables::LintTableFinding;
 
 const MANIFEST: &str = "fuzz/Cargo.toml";
 const LIBRARY_ROOT: &str = "fuzz/src/lib.rs";
-const TARGET_KINDS: [&str; 4] = ["bin", "example", "test", "bench"];
+const TOP_LEVEL_KEYS: [&str; 6] = [
+    "package",
+    "dependencies",
+    "workspace",
+    "lints",
+    "lib",
+    "bin",
+];
+const PACKAGE_KEYS: [&str; 6] = [
+    "name", "version", "edition", "license", "publish", "metadata",
+];
+const TARGET_KEYS: [&str; 5] = ["name", "path", "test", "doc", "bench"];
+const DEPENDENCY_KEYS: [&str; 4] = ["version", "default-features", "features", "path"];
 const AUTO_DISCOVERED: [&str; 6] = [
     "fuzz/src/main.rs",
     "fuzz/src/bin/",
@@ -14,6 +26,11 @@ const AUTO_DISCOVERED: [&str; 6] = [
     "fuzz/benches/",
     "fuzz/build.rs",
 ];
+
+pub struct WorkspaceMember {
+    pub name: String,
+    pub directory: String,
+}
 
 #[must_use]
 pub fn is_a_recognised_fuzz_target_location(path: &str) -> bool {
@@ -31,6 +48,21 @@ pub fn is_a_recognised_fuzz_target_location(path: &str) -> bool {
         }
 }
 
+#[must_use]
+pub fn pinned_channel(toolchain_file: &str) -> Option<String> {
+    let table = toolchain_file.parse::<Table>().ok()?;
+    let channel = table
+        .get("toolchain")?
+        .as_table()?
+        .get("channel")?
+        .as_str()?;
+    let is_a_version = !channel.is_empty()
+        && channel
+            .chars()
+            .all(|character| character.is_ascii_digit() || character == '.');
+    is_a_version.then(|| channel.to_owned())
+}
+
 fn finding(relaxation: &str) -> LintTableFinding {
     LintTableFinding::FuzzSourceRelaxesALint {
         path: MANIFEST.to_owned(),
@@ -38,8 +70,20 @@ fn finding(relaxation: &str) -> LintTableFinding {
     }
 }
 
+fn is_in_a_fuzz_targets_directory(path: &str) -> bool {
+    let steps: Vec<&str> = path.split('/').collect();
+    matches!(
+        steps.as_slice(),
+        ["fuzz", "fuzz_targets", _, ..] | ["crates", _, "fuzz_targets", _, ..]
+    )
+}
+
 #[must_use]
-pub fn fuzz_roots(manifest: &str, tracked: &[String]) -> (Vec<String>, Vec<LintTableFinding>) {
+pub fn fuzz_roots(
+    manifest: &str,
+    tracked: &[String],
+    members: &[WorkspaceMember],
+) -> (Vec<String>, Vec<LintTableFinding>) {
     let mut findings = Vec::new();
     let table = match manifest.parse::<Table>() {
         Ok(table) => table,
@@ -48,58 +92,187 @@ pub fn fuzz_roots(manifest: &str, tracked: &[String]) -> (Vec<String>, Vec<LintT
             return (Vec::new(), findings);
         }
     };
-    if table
-        .get("package")
-        .and_then(Value::as_table)
-        .is_some_and(|package| package.contains_key("build"))
-    {
-        findings.push(finding(
-            "declares a build script, which is not a fuzz target",
-        ));
-    }
     let mut roots = vec![LIBRARY_ROOT.to_owned()];
-    if let Some(Value::Table(library)) = table.get("lib") {
-        declared(library, &mut roots, &mut findings);
-    }
-    for kind in TARGET_KINDS {
-        let Some(Value::Array(targets)) = table.get(kind) else {
+    for (key, value) in &table {
+        if !TOP_LEVEL_KEYS.contains(&key.as_str()) {
+            findings.push(finding(&format!(
+                "declares `{key}`, which the manifest schema does not hold"
+            )));
             continue;
-        };
-        for target in targets {
-            match target {
-                Value::Table(target) => declared(target, &mut roots, &mut findings),
-                _ => findings.push(finding(&format!("declares a `{kind}` that is not a table"))),
-            }
         }
-    }
-    for path in tracked {
-        let steps: Vec<&str> = path.split('/').collect();
-        if path.starts_with("fuzz/")
-            && steps.contains(&".cargo")
-            && matches!(steps.last(), Some(&"config" | &"config.toml"))
-        {
-            findings.push(finding(&format!(
-                "has {path}, a Cargo configuration that could change what the fuzz build runs"
-            )));
-        }
-        if AUTO_DISCOVERED.iter().any(|found| {
-            if found.ends_with('/') {
-                path.starts_with(found)
-            } else {
-                path == found
+        match (key.as_str(), value) {
+            ("package", Value::Table(package)) => package_findings(package, &mut findings),
+            ("workspace", Value::Table(workspace)) => workspace_findings(workspace, &mut findings),
+            ("dependencies", Value::Table(dependencies)) => {
+                dependency_findings(dependencies, members, &mut findings);
             }
-        }) {
-            findings.push(finding(&format!(
-                "has {path}, which Cargo would discover as a target outside the recognised fuzz-target locations"
-            )));
+            ("lib", Value::Table(library)) => declared(library, &mut roots, &mut findings),
+            ("bin", Value::Array(targets)) => {
+                for target in targets {
+                    match target {
+                        Value::Table(target) => declared(target, &mut roots, &mut findings),
+                        _ => findings.push(finding("declares a `bin` that is not a table")),
+                    }
+                }
+            }
+            ("lints", Value::Table(_)) => {}
+            _ => findings.push(finding(&format!(
+                "declares `{key}` in a shape the manifest schema does not hold"
+            ))),
         }
     }
     roots.sort();
     roots.dedup();
+    for path in tracked {
+        tracked_file_findings(path, &roots, &mut findings);
+    }
     (roots, findings)
 }
 
+fn tracked_file_findings(path: &str, roots: &[String], findings: &mut Vec<LintTableFinding>) {
+    let steps: Vec<&str> = path.split('/').collect();
+    if path.starts_with("fuzz/")
+        && steps.contains(&".cargo")
+        && matches!(steps.last(), Some(&"config" | &"config.toml"))
+    {
+        findings.push(finding(&format!(
+            "has {path}, a Cargo configuration that could change what the fuzz build runs"
+        )));
+    }
+    if path.starts_with("fuzz/")
+        && matches!(
+            steps.last(),
+            Some(&"rust-toolchain" | &"rust-toolchain.toml")
+        )
+    {
+        findings.push(finding(&format!(
+            "has {path}, a toolchain file that could pick another compiler for the fuzz build"
+        )));
+    }
+    if AUTO_DISCOVERED.iter().any(|found| {
+        if found.ends_with('/') {
+            path.starts_with(found)
+        } else {
+            path == *found
+        }
+    }) {
+        findings.push(finding(&format!(
+            "has {path}, which Cargo would discover as a target outside the recognised fuzz-target locations"
+        )));
+    }
+    if is_in_a_fuzz_targets_directory(path) && !roots.iter().any(|root| root == path) {
+        findings.push(finding(&format!(
+            "has {path} in a fuzz_targets directory, which fuzz/Cargo.toml does not declare"
+        )));
+    }
+}
+
+fn package_findings(package: &Table, findings: &mut Vec<LintTableFinding>) {
+    for (key, value) in package {
+        if !PACKAGE_KEYS.contains(&key.as_str()) {
+            findings.push(finding(&format!(
+                "declares `package.{key}`, which the manifest schema does not hold"
+            )));
+        } else if key == "metadata" {
+            let only_cargo_fuzz = value.as_table().is_some_and(|metadata| {
+                metadata.len() == 1 && metadata.get("cargo-fuzz") == Some(&Value::Boolean(true))
+            });
+            if !only_cargo_fuzz {
+                findings.push(finding(
+                    "declares `package.metadata` other than `cargo-fuzz = true`",
+                ));
+            }
+        }
+    }
+}
+
+fn workspace_findings(workspace: &Table, findings: &mut Vec<LintTableFinding>) {
+    let only_itself = workspace.len() == 1
+        && workspace
+            .get("members")
+            .and_then(Value::as_array)
+            .is_some_and(|members| {
+                members.len() == 1 && members.first().and_then(Value::as_str) == Some(".")
+            });
+    if !only_itself {
+        findings.push(finding(
+            "declares a `workspace` other than `members = [\".\"]`",
+        ));
+    }
+}
+
+fn is_an_exact_version(requirement: &str) -> bool {
+    requirement.strip_prefix('=').is_some_and(|version| {
+        let parts: Vec<&str> = version.split('.').collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|part| !part.is_empty() && part.chars().all(|digit| digit.is_ascii_digit()))
+    })
+}
+
+fn dependency_findings(
+    dependencies: &Table,
+    members: &[WorkspaceMember],
+    findings: &mut Vec<LintTableFinding>,
+) {
+    for (name, value) in dependencies {
+        match value {
+            Value::String(requirement) if is_an_exact_version(requirement) => {}
+            Value::Table(dependency) => {
+                if let Some(refusal) = refusal_of_a_dependency(name, dependency, members) {
+                    findings.push(finding(&format!(
+                        "declares the dependency {name}, {refusal}"
+                    )));
+                }
+            }
+            _ => findings.push(finding(&format!(
+                "declares the dependency {name} as something other than a crates.io `=` version or a workspace path"
+            ))),
+        }
+    }
+}
+
+fn refusal_of_a_dependency(
+    name: &str,
+    dependency: &Table,
+    members: &[WorkspaceMember],
+) -> Option<String> {
+    if let Some(key) = dependency
+        .keys()
+        .find(|key| !DEPENDENCY_KEYS.contains(&key.as_str()))
+    {
+        return Some(format!(
+            "with `{key}`, which the schema does not hold (no rename, git, registry or optional dependency)"
+        ));
+    }
+    match (dependency.get("version"), dependency.get("path")) {
+        (Some(Value::String(requirement)), None) if is_an_exact_version(requirement) => None,
+        (None, Some(Value::String(path))) => {
+            let is_a_member = resolved(MANIFEST, path).is_some_and(|directory| {
+                members
+                    .iter()
+                    .any(|member| member.directory == directory && member.name == name)
+            });
+            (!is_a_member).then(|| {
+                "whose path is not the directory of a root workspace member of that name".to_owned()
+            })
+        }
+        _ => {
+            Some("which is neither an exact crates.io `=` version nor a workspace path".to_owned())
+        }
+    }
+}
+
 fn declared(target: &Table, roots: &mut Vec<String>, findings: &mut Vec<LintTableFinding>) {
+    if let Some(key) = target
+        .keys()
+        .find(|key| !TARGET_KEYS.contains(&key.as_str()))
+    {
+        findings.push(finding(&format!(
+            "declares a target with `{key}`, which the manifest schema does not hold"
+        )));
+    }
     let Some(path) = target.get("path").and_then(Value::as_str) else {
         findings.push(finding("declares a target without a plain `path`"));
         return;
