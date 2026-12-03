@@ -83,7 +83,7 @@ The scan core alone gives each object a residence. Format modules never see the 
 - **A decoder's history is the object it produces.** A short history (deflate, deflate64) sits in the decoder's fixed state; a longer one, such as an LZMA dictionary, is read back from the object in the store, as random access. Under `memory-only`, a regenerated object's history is held within `memory.produced-bytes`.
 - **An intermediate** is decoder state that is not output and grows with the input, such as a PPMd model. It is kept by the store, at most one per worker, and bounded by `limits.intermediate-size`, which arrives with the first decoder that has such state. A declared state above it is that limit reached, never a matter of room.
 - **Only the store reads again.** Holding, spilling, reading back, decoding again and read-ahead go through the store's own reads, which the read allowance (`limits.reads-per-scanned-byte`) does not count. Each logical read of required content counts once: a pass, or a module's read of a range.
-- **Under `memory-only`, content produced from a stream is read once, front to back.** A second read finds the bytes gone: `stream.memory` reached.
+- **Under `memory-only`, content produced from a stream is read again from what is still held.** A second read is served from the produced bytes `memory.produced-bytes` still holds, or by producing again from the stream's bytes `stream.memory` still holds; only when the bytes it needs are in neither is `stream.memory` reached.
 
 ### The work charge
 
