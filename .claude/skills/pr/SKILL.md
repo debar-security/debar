@@ -60,7 +60,7 @@ Then classify each of those issues for the board, choosing from the options `cla
 
 ## 2. Check the work
 
-The lane's gate has passed (`work` skill). For every change, `./in-toolchain cargo xtask check` passes, once, before the push. Requirements touched are married (`/lazyspec-validate`), and anything learned about a reference scanner is written into `study/`. A red check on your own branch is work to do, not a footnote.
+The lane's gate has passed (`work` skill). For every change, `./in-toolchain cargo xtask check` passes, once, before the push. Requirements touched are married (`/lazyspec-validate`), and anything learned about a reference scanner is written into `study/`. A change that adds or removes something Debar reports beyond the reference scanner (a detection it misses, or not wholly scanned where it reports nothing found) updates `docs/beyond-the-reference.md` in the same pull request. A red check on your own branch is work to do, not a footnote.
 
 ## 3. Write the title and body
 
