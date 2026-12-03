@@ -144,10 +144,19 @@ The settings file, the environment and the command line, and the settings a requ
 
 What `debar scan`, `debar settings`, the compiler, the daemon and the library write for programs and people to read: results, logs, and the trace context a client sends. **Who:** a local user runs the commands with their own rights; the names of the files and objects scanned, and a client's trace context, are the attacker's. **Wants:** privilege, tampering (a name or trace value that ends its result or log line, forges another or controls a terminal), disclosure (scanned content or another client's data in a log), exhaustion (a log without bound).
 
-- **Names are data.** A file or object name, in a result from any program or the library, is written so that it cannot end its result, forge another or reach a terminal as a control sequence (piece 9).
+- **Names are data.** A file or object name, in a result from any program or the library, is written so that it cannot end its result, forge another or reach a terminal as a control sequence ("A Name In A Result Cannot End It, Forge Another Or Reach A Terminal" for `debar scan`; piece 9 for the daemon and the library).
 - **Trace context bounded and carried.** A client's trace context is checked against its size and form, and is only carried, never interpreted (piece 9).
 - **Logs hold no content.** A log record holds no scanned content, escapes names as results do, and its volume is bounded by a setting (piece 9).
 - **No rights of its own.** Debar is never installed to run with more rights than whoever starts it (piece 9).
+
+### Trees `debar scan` walks
+
+The directories named to `debar scan`, and everything under them. **Who:** anyone who can write somewhere in a tree that someone with more rights scans. **Wants:** privilege (the walk redirected to a file they cannot read, to learn its verdict), exhaustion (a tree without end in depth), evasion (content left unscanned without saying so).
+
+- **No link followed inside.** A link is followed only when it is named; one met inside a directory, or swapped in while the walk runs, is never followed, because each entry is opened relative to its directory's open handle and refused if it is a link ("A Walk Follows A Link Only When It Is Named").
+- **Bounded.** A walk holds one directory open for each level and goes no deeper than `walk.depth` ("walk.depth Bounds How Deep A Walk Goes"); entries are read one at a time, so a wide directory costs time, not memory. At most 4096 files are scanned at once ("debar scan Gives Each File The Same Result At Any threads.scans").
+- **Nothing passed over in silence.** Every entry gets a record. A directory too deep or unreadable, and a file that cannot be opened, gets an error record, and a link or an entry that is neither a file nor a directory gets a `skipped` record naming why ("A File That Cannot Be Scanned Gets An Error Record, And Is Never Clean"; "A Walk Follows A Link Only When It Is Named"). A detection always decides the exit code, even beside an error ("debar scan Exits With The Worst Outcome Of Its Files").
+- **A read that blocks is not yet bounded.** Inside a directory a FIFO or device is never opened, but a regular file whose read blocks, such as a kernel trace pipe under `/proc` or a file on a stalled network or FUSE filesystem, holds its scan until the read returns. A FIFO or device named on the command line is never read or waited on: it gets an error record of kind `not-a-file` at once. Excluding paths and staying on one filesystem, the design's `walk.*` settings that answer this, are not built yet.
 
 ### The daemon and its clients
 
