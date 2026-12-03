@@ -930,6 +930,39 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
 
     the_compressed_ole2_stream_cut_alerts_when_asked(REQUIREMENT, &scanned);
     the_mail_limits_are_named_without_an_alert(REQUIREMENT, &scanned);
+    a_regular_expression_skipped_for_size_is_named(REQUIREMENT);
+}
+
+fn a_regular_expression_skipped_for_size_is_named(requirement: &str) {
+    let directory = scratch_directory("limits-named-for-a-regular-expression").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("local.ldb"),
+        b"Test.Expression;Target:0;0&1;4d41524b;0/abc/\n",
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "expression").unwrap();
+    let contents = b"MARK and no expression";
+    let smaller = contents.len().saturating_sub(1).to_string();
+    let limits = |options: &[&str]| {
+        let mut alerting = options.to_vec();
+        alerting.push("--alert-exceeds-max");
+        let (every, limits) =
+            scanned_with_every_match(&directory, &compiled.image, contents, &alerting);
+        assert_eq!(every, Vec::<String>::new(), "{requirement}: no limit alert");
+        limits
+    };
+    assert_eq!(
+        limits(&["--largest-regular-expression-object", &smaller]),
+        serde_json::json!(["regular-expression-object-size"]),
+        "{requirement}: a regular expression whose trigger holds, skipped in a larger file"
+    );
+    assert_eq!(
+        limits(&[]),
+        serde_json::json!([]),
+        "{requirement}: the same file within the limit"
+    );
 }
 
 const GZIP_FILE_TYPES: &str = "0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n";

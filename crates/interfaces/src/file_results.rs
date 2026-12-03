@@ -1,0 +1,670 @@
+use std::fmt::Write as _;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
+
+use debar_image::Image;
+use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::threads::{Continue, ThreadsError, each_as_it_finishes};
+use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
+use debar_scan::{
+    Completion, LayerId, Limit, ScanFailure, ScanReport, ScanSettings, Unobserved, Verdict, scan,
+};
+use serde_json::{Map, Value, json};
+
+use crate::comparison_report::{limit_name, lowercase_hex};
+use crate::effective_settings::EffectiveSettings;
+use crate::settings_table::{Setting, SettingId, settings_table};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Outcome {
+    Clean,
+    Skipped,
+    Incomplete,
+    Error,
+    Detected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileVerdict {
+    Clean,
+    Incomplete,
+    Detected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotScanned {
+    pub limit: &'static str,
+    pub setting: Option<String>,
+    part: Option<LayerId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileErrorKind {
+    Unopenable,
+    UnreadableDirectory,
+    DeeperThanWalkDepth,
+    NotAFile,
+    Unreadable,
+    ChangedWhileScanned,
+    ScanFailed,
+}
+
+impl FileErrorKind {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Unopenable => "unopenable",
+            Self::UnreadableDirectory => "unreadable-directory",
+            Self::DeeperThanWalkDepth => "deeper-than-walk-depth",
+            Self::NotAFile => "not-a-file",
+            Self::Unreadable => "unreadable",
+            Self::ChangedWhileScanned => "changed-while-scanned",
+            Self::ScanFailed => "scan-failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileResult {
+    Scanned {
+        path: PathBuf,
+        verdict: FileVerdict,
+        detections: Vec<String>,
+        not_scanned: Vec<NotScanned>,
+    },
+    Failed {
+        path: PathBuf,
+        kind: FileErrorKind,
+        message: String,
+        retryable: bool,
+        detections: Vec<String>,
+        not_scanned: Vec<NotScanned>,
+    },
+    Skipped {
+        path: PathBuf,
+        reason: SkipReason,
+    },
+}
+
+impl FileResult {
+    #[must_use]
+    pub fn outcome(&self) -> Outcome {
+        match self {
+            Self::Scanned { verdict, .. } => match verdict {
+                FileVerdict::Clean => Outcome::Clean,
+                FileVerdict::Incomplete => Outcome::Incomplete,
+                FileVerdict::Detected => Outcome::Detected,
+            },
+            Self::Failed { detections, .. } if !detections.is_empty() => Outcome::Detected,
+            Self::Failed { .. } => Outcome::Error,
+            Self::Skipped { .. } => Outcome::Skipped,
+        }
+    }
+
+    const fn path(&self) -> &PathBuf {
+        match self {
+            Self::Scanned { path, .. } | Self::Failed { path, .. } | Self::Skipped { path, .. } => {
+                path
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanEnd {
+    Finished,
+    ScanFailed,
+    ResultsUnwritable,
+}
+
+const SCANNED_ALL_CLEAN: u8 = 0;
+const SCANNED_DETECTED: u8 = 1;
+const SCANNED_INCOMPLETE: u8 = 2;
+const SCANNED_WITH_ERRORS: u8 = 3;
+const RESULTS_UNWRITABLE: u8 = 5;
+
+#[must_use]
+pub const fn scan_exit_code(worst: Outcome, end: ScanEnd) -> u8 {
+    match (worst, end) {
+        (Outcome::Detected, _) => SCANNED_DETECTED,
+        (_, ScanEnd::ResultsUnwritable) => RESULTS_UNWRITABLE,
+        (_, ScanEnd::ScanFailed) | (Outcome::Error, ScanEnd::Finished) => SCANNED_WITH_ERRORS,
+        (Outcome::Incomplete, ScanEnd::Finished) => SCANNED_INCOMPLETE,
+        (Outcome::Clean | Outcome::Skipped, ScanEnd::Finished) => SCANNED_ALL_CLEAN,
+    }
+}
+
+pub fn scan_paths(
+    image: &Image<'_>,
+    paths: Vec<PathBuf>,
+    effective: &EffectiveSettings,
+    mut finished: impl FnMut(&FileResult) -> Continue,
+    mut finished_after_the_stop: impl FnMut(&FileResult),
+) -> Result<(), ThreadsError> {
+    let settings = effective.scan_settings();
+    let command = effective.command_settings();
+    each_as_it_finishes(
+        walk(paths, command.deepest_level),
+        command.scans_at_once(),
+        |walked| match walked {
+            Walked::File(opened) => {
+                let path = opened.path().to_path_buf();
+                match ScannedFile::from_walk(opened, settings.read_allowance()) {
+                    Ok(file) if over_the_file_size(&file, &settings) => refused_for_its_size(path),
+                    Ok(file) => result_of(path, scan(image, &file, &settings, &mut Unobserved)),
+                    Err(error) => failed_by_input(path, &error, Vec::new(), Vec::new()),
+                }
+            }
+            Walked::Skipped { path, reason } => FileResult::Skipped { path, reason },
+            Walked::Unwalked(unwalked) => unwalked_result(unwalked.path, &unwalked.failure),
+        },
+        |result| finished(&result),
+        |result| finished_after_the_stop(&result),
+    )
+}
+
+fn over_the_file_size(file: &ScannedFile, settings: &ScanSettings<'_>) -> bool {
+    settings
+        .limits
+        .largest_file
+        .is_some_and(|largest| file.length() > largest)
+}
+
+fn refused_for_its_size(path: PathBuf) -> FileResult {
+    FileResult::Scanned {
+        path,
+        verdict: FileVerdict::Incomplete,
+        detections: Vec::new(),
+        not_scanned: vec![NotScanned {
+            limit: limit_name(Limit::LargestFile),
+            setting: setting_bounding(Limit::LargestFile),
+            part: None,
+        }],
+    }
+}
+
+fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
+    let detections: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|reported| reported.name)
+        .collect();
+    let mut not_scanned: Vec<NotScanned> = Vec::new();
+    let mut add = |limit: &'static str, setting: Option<String>, part: Option<LayerId>| {
+        let finding = NotScanned {
+            limit,
+            setting,
+            part,
+        };
+        if !not_scanned.contains(&finding) {
+            not_scanned.push(finding);
+        }
+    };
+    for reached in &report.limits {
+        add(
+            limit_name(reached.limit),
+            setting_bounding(reached.limit),
+            Some(reached.layer),
+        );
+    }
+    if let Completion::Incomplete(failure) = report.completion {
+        match bound_that_ended(&failure) {
+            Some((limit, setting)) => add(limit, setting_named(setting), None),
+            None => {
+                return match failure {
+                    ScanFailure::Input(error) => {
+                        failed_by_input(path, &error, detections, not_scanned)
+                    }
+                    failure => FileResult::Failed {
+                        path,
+                        kind: FileErrorKind::ScanFailed,
+                        message: failure.to_string(),
+                        retryable: false,
+                        detections,
+                        not_scanned,
+                    },
+                };
+            }
+        }
+    }
+    let verdict = match report.verdict {
+        Verdict::StrongIndicator | Verdict::PotentiallyUnwanted => FileVerdict::Detected,
+        Verdict::NotWhollyScanned => FileVerdict::Incomplete,
+        Verdict::NothingFound | Verdict::Trusted => FileVerdict::Clean,
+    };
+    FileResult::Scanned {
+        path,
+        verdict,
+        detections,
+        not_scanned,
+    }
+}
+
+fn bound_that_ended(failure: &ScanFailure) -> Option<(&'static str, SettingId)> {
+    match failure {
+        ScanFailure::Input(InputError::AllowanceSpent { .. }) => {
+            Some(("reads-per-scanned-byte", SettingId::ReadsPerScannedByte))
+        }
+        ScanFailure::Input(InputError::WorkSpent) => Some(("scan-time", SettingId::ScanTime)),
+        ScanFailure::ModuleOutputsBeyondBound { .. } => {
+            Some(("module-outputs", SettingId::ModuleOutputs))
+        }
+        ScanFailure::Input(_)
+        | ScanFailure::Image(_)
+        | ScanFailure::Patterns(_)
+        | ScanFailure::Typing(_)
+        | ScanFailure::KindNotDescribed(_)
+        | ScanFailure::ContainerEntries(_)
+        | ScanFailure::PartOutsideItsObject { .. }
+        | ScanFailure::ProducedBeyondRoom { .. } => None,
+    }
+}
+
+fn setting_bounding(limit: Limit) -> Option<String> {
+    let id = match limit {
+        Limit::ScanTime => SettingId::ScanTime,
+        Limit::LargestFile => SettingId::FileSize,
+        Limit::LargestScan => SettingId::ScanSize,
+        Limit::MostFiles => SettingId::Files,
+        Limit::DeepestLevel => SettingId::Depth,
+        Limit::LargestVbaModule => SettingId::VbaModuleSize,
+        Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
+        Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
+        Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
+        Limit::LargestRegularExpressionObject => SettingId::RegularExpressionObjectSize,
+        Limit::LargestHashedSection
+        | Limit::EmailLineFolds
+        | Limit::EmailHeaderBytes
+        | Limit::EmailHeaders
+        | Limit::EmailMimeArguments
+        | Limit::EmailMimeParts => return None,
+    };
+    setting_named(id)
+}
+
+fn setting_named(id: SettingId) -> Option<String> {
+    settings_table()
+        .iter()
+        .find(|setting| setting.id == id)
+        .map(Setting::name)
+}
+
+fn failed_by_input(
+    path: PathBuf,
+    error: &InputError,
+    detections: Vec<String>,
+    not_scanned: Vec<NotScanned>,
+) -> FileResult {
+    let kind = match error {
+        InputError::Unopenable { .. } | InputError::Directory { .. } => FileErrorKind::Unopenable,
+        InputError::ChangedWhileScanned { .. } => FileErrorKind::ChangedWhileScanned,
+        InputError::Unreadable { .. }
+        | InputError::StreamTooLarge { .. }
+        | InputError::BeyondTheEnd { .. }
+        | InputError::AllowanceSpent { .. }
+        | InputError::WorkSpent => FileErrorKind::Unreadable,
+    };
+    FileResult::Failed {
+        path,
+        kind,
+        message: error.to_string(),
+        retryable: false,
+        detections,
+        not_scanned,
+    }
+}
+
+fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
+    let (kind, message) = match failure {
+        WalkFailure::Unopenable(_) => (FileErrorKind::Unopenable, failure.to_string()),
+        WalkFailure::UnreadableDirectory(_) => {
+            (FileErrorKind::UnreadableDirectory, failure.to_string())
+        }
+        WalkFailure::NotAFile => (FileErrorKind::NotAFile, failure.to_string()),
+        WalkFailure::DeeperThanAllowed { .. } => (
+            FileErrorKind::DeeperThanWalkDepth,
+            format!("{failure}; walk.depth bounds how deep a walk goes"),
+        ),
+    };
+    FileResult::Failed {
+        path,
+        kind,
+        message,
+        retryable: false,
+        detections: Vec::new(),
+        not_scanned: Vec::new(),
+    }
+}
+
+pub struct Provenance {
+    pub image: String,
+    pub settings: String,
+}
+
+#[must_use]
+pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
+    let mut record = Map::new();
+    let path = result.path();
+    record.insert("path".to_owned(), json!(path.to_string_lossy()));
+    if path.to_str().is_none() {
+        record.insert(
+            "path_bytes".to_owned(),
+            json!(lowercase_hex(path.as_os_str().as_bytes())),
+        );
+    }
+    match result {
+        FileResult::Scanned {
+            verdict,
+            detections,
+            not_scanned,
+            ..
+        } => {
+            record.insert("verdict".to_owned(), json!(verdict_word(*verdict)));
+            record.insert("detections".to_owned(), detection_records(detections));
+            record.insert("findings".to_owned(), finding_records(not_scanned));
+        }
+        FileResult::Failed {
+            kind,
+            message,
+            retryable,
+            detections,
+            not_scanned,
+            ..
+        } => {
+            if !detections.is_empty() {
+                record.insert(
+                    "verdict".to_owned(),
+                    json!(verdict_word(FileVerdict::Detected)),
+                );
+            }
+            record.insert(
+                "error".to_owned(),
+                json!({ "kind": kind.name(), "message": message, "retryable": retryable }),
+            );
+            record.insert("detections".to_owned(), detection_records(detections));
+            record.insert("findings".to_owned(), finding_records(not_scanned));
+        }
+        FileResult::Skipped { reason, .. } => {
+            record.insert(
+                "skipped".to_owned(),
+                json!({ "reason": skip_reason_word(*reason) }),
+            );
+        }
+    }
+    record.insert("image".to_owned(), json!(provenance.image));
+    record.insert("settings".to_owned(), json!(provenance.settings));
+    Value::Object(record)
+        .to_string()
+        .chars()
+        .fold(String::new(), |mut line, character| {
+            if needs_escaping(character) {
+                let mut units = [0_u16; 2];
+                for unit in character.encode_utf16(&mut units) {
+                    let _ = write!(line, "\\u{unit:04x}");
+                }
+            } else {
+                line.push(character);
+            }
+            line
+        })
+}
+
+#[must_use]
+pub fn text_line(result: &FileResult, provenance: &Provenance) -> String {
+    let mut line = format!("{}: ", text_of_path(result.path()));
+    match result {
+        FileResult::Scanned {
+            verdict,
+            detections,
+            not_scanned,
+            ..
+        } => {
+            line.push_str(verdict_word(*verdict));
+            write_detections(&mut line, detections);
+            write_not_scanned(&mut line, not_scanned);
+        }
+        FileResult::Failed {
+            message,
+            detections,
+            not_scanned,
+            ..
+        } => {
+            if detections.is_empty() {
+                let _ = write!(line, "error: {}", escaped_for_text(message));
+            } else {
+                line.push_str(verdict_word(FileVerdict::Detected));
+                write_detections(&mut line, detections);
+                let _ = write!(line, " (error: {})", escaped_for_text(message));
+            }
+            write_not_scanned(&mut line, not_scanned);
+        }
+        FileResult::Skipped { reason, .. } => {
+            let _ = write!(line, "skipped: {}", skip_reason_word(*reason));
+        }
+    }
+    let _ = write!(
+        line,
+        " [image {}, settings {}]",
+        escaped_for_text(&provenance.image),
+        escaped_for_text(&provenance.settings)
+    );
+    line
+}
+
+fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
+    if !not_scanned.is_empty() {
+        let parts: Vec<&str> = not_scanned
+            .iter()
+            .map(|finding| finding.setting.as_deref().unwrap_or(finding.limit))
+            .collect();
+        let _ = write!(line, " (not scanned: {})", parts.join(", "));
+    }
+}
+
+fn finding_records(not_scanned: &[NotScanned]) -> Value {
+    Value::Array(
+        not_scanned
+            .iter()
+            .map(|finding| {
+                let mut entry = Map::new();
+                entry.insert("kind".to_owned(), json!("not-scanned"));
+                entry.insert("limit".to_owned(), json!(finding.limit));
+                if let Some(setting) = &finding.setting {
+                    entry.insert("setting".to_owned(), json!(setting));
+                }
+                Value::Object(entry)
+            })
+            .collect(),
+    )
+}
+
+fn write_detections(line: &mut String, detections: &[String]) {
+    if !detections.is_empty() {
+        let _ = write!(line, " {}", escaped_for_text(&detections.join(", ")));
+    }
+}
+
+const fn skip_reason_word(reason: SkipReason) -> &'static str {
+    match reason {
+        SkipReason::Link => "link",
+        SkipReason::NotAFile => "not-a-file",
+    }
+}
+
+const fn verdict_word(verdict: FileVerdict) -> &'static str {
+    match verdict {
+        FileVerdict::Clean => "clean",
+        FileVerdict::Incomplete => "incomplete",
+        FileVerdict::Detected => "detected",
+    }
+}
+
+fn detection_records(detections: &[String]) -> Value {
+    Value::Array(
+        detections
+            .iter()
+            .map(|name| json!({ "name": name }))
+            .collect(),
+    )
+}
+
+fn needs_escaping(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+fn escaped_for_text(text: &str) -> String {
+    text.chars().fold(String::new(), |mut escaped, character| {
+        if character == '\\' || character == '"' {
+            escaped.push('\\');
+            escaped.push(character);
+        } else if needs_escaping(character) {
+            let _ = write!(escaped, "\\u{{{:x}}}", u32::from(character));
+        } else {
+            escaped.push(character);
+        }
+        escaped
+    })
+}
+
+fn text_of_path(path: &Path) -> String {
+    let mut text =
+        path.as_os_str()
+            .as_bytes()
+            .utf8_chunks()
+            .fold(String::from('"'), |mut text, chunk| {
+                text.push_str(&escaped_for_text(chunk.valid()));
+                for byte in chunk.invalid() {
+                    let _ = write!(text, "\\x{byte:02x}");
+                }
+                text
+            });
+    text.push('"');
+    text
+}
+
+#[must_use]
+pub fn image_digest(image: &Image<'_>) -> String {
+    lowercase_hex(image.digest())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOSTILE: &str = "a\nb\u{1b}[31m\u{202e}\u{9b}\u{7f}\u{2028}\u{2029}\"c";
+
+    fn provenance() -> Provenance {
+        Provenance {
+            image: String::new(),
+            settings: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_json_line_escapes_every_character_a_terminal_acts_on() {
+        let result = FileResult::Failed {
+            path: PathBuf::from(HOSTILE),
+            kind: FileErrorKind::Unopenable,
+            message: HOSTILE.to_owned(),
+            retryable: false,
+            detections: Vec::new(),
+            not_scanned: Vec::new(),
+        };
+        let line = json_line(&result, &provenance());
+        assert!(!line.chars().any(needs_escaping), "{line}");
+        let parsed: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["path"], HOSTILE);
+        assert_eq!(parsed["error"]["message"], HOSTILE);
+    }
+
+    #[test]
+    fn a_text_line_quotes_its_path_and_escapes_what_could_mislead() {
+        use std::ffi::OsStr;
+        let path = PathBuf::from(OsStr::from_bytes(b"a\\b\n\"x: detected\xff"));
+        assert_eq!(text_of_path(&path), "\"a\\\\b\\u{a}\\\"x: detected\\xff\"");
+        let result = FileResult::Failed {
+            path: PathBuf::from("p"),
+            kind: FileErrorKind::Unopenable,
+            message: HOSTILE.to_owned(),
+            retryable: false,
+            detections: Vec::new(),
+            not_scanned: Vec::new(),
+        };
+        assert!(
+            !text_line(&result, &provenance())
+                .chars()
+                .any(needs_escaping)
+        );
+    }
+
+    #[test]
+    fn a_scan_that_failed_after_a_detection_is_detected_and_keeps_its_error_and_limits_reached() {
+        let result = FileResult::Failed {
+            path: PathBuf::from("p"),
+            kind: FileErrorKind::ScanFailed,
+            message: "failed".to_owned(),
+            retryable: false,
+            detections: vec!["Found".to_owned()],
+            not_scanned: vec![NotScanned {
+                limit: "file-size",
+                setting: Some("limits.file-size".to_owned()),
+                part: None,
+            }],
+        };
+        assert_eq!(result.outcome(), Outcome::Detected);
+        let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
+        assert_eq!(parsed["verdict"], "detected");
+        assert_eq!(parsed["error"]["kind"], "scan-failed");
+        assert_eq!(parsed["detections"][0]["name"], "Found");
+        assert_eq!(parsed["findings"][0]["limit"], "file-size");
+        assert_eq!(parsed["findings"][0]["setting"], "limits.file-size");
+        assert_eq!(
+            text_line(&result, &provenance()),
+            "\"p\": detected Found (error: failed) (not scanned: limits.file-size) [image , settings ]"
+        );
+    }
+
+    #[test]
+    fn detected_outranks_an_error_which_outranks_incomplete() {
+        assert!(Outcome::Detected > Outcome::Error);
+        assert!(Outcome::Error > Outcome::Incomplete);
+        assert!(Outcome::Incomplete > Outcome::Skipped);
+        assert!(Outcome::Skipped > Outcome::Clean);
+    }
+
+    #[test]
+    fn a_detection_exits_one_however_the_scan_ends() {
+        for end in [
+            ScanEnd::Finished,
+            ScanEnd::ScanFailed,
+            ScanEnd::ResultsUnwritable,
+        ] {
+            assert_eq!(scan_exit_code(Outcome::Detected, end), SCANNED_DETECTED);
+        }
+        assert_eq!(
+            scan_exit_code(Outcome::Clean, ScanEnd::ScanFailed),
+            SCANNED_WITH_ERRORS
+        );
+        assert_eq!(
+            scan_exit_code(Outcome::Incomplete, ScanEnd::ResultsUnwritable),
+            RESULTS_UNWRITABLE
+        );
+        assert_eq!(
+            scan_exit_code(Outcome::Error, ScanEnd::Finished),
+            SCANNED_WITH_ERRORS
+        );
+        assert_eq!(
+            scan_exit_code(Outcome::Skipped, ScanEnd::Finished),
+            SCANNED_ALL_CLEAN
+        );
+    }
+}

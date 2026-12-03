@@ -69,6 +69,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - None of these raises a limit alert.
 - A compressed OLE2 stream inflated past the file-size limit or what remains of the scan-size limit is cut; it names `scan-size` when the first 8,192-byte chunk it drops ends past what remains of the scan-size limit, and `file-size` otherwise.
 - With limit alerts asked for, that cut is reported as its limit's alert.
+- A file larger than the regular-expression limit, in which a regular-expression signature's trigger holds, names `regular-expression-object-size`, and raises no limit alert.
 - A mail message read only up to its 262,144 blank-led lines in a row, 262,144 header bytes, 1,024 content headers, 255 content-type arguments or 1,024 kept MIME parts names `email-line-folds`, `email-header-bytes`, `email-headers`, `email-mime-arguments` or `email-mime-parts`, and without limit alerts asked for raises no alert.
 
 ## A Scan's Time Limit Gives The Same Verdict At Any Machine Speed

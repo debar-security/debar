@@ -806,6 +806,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             });
         }
         let matched = matched?;
+        if matched.outcomes.regular_expressions_skipped {
+            self.limit_reached_silently(Limit::LargestRegularExpressionObject);
+        }
         if self.ledger.scan_time_spent() {
             return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
         }
@@ -1007,7 +1010,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders
             | Limit::EmailMimeArguments
-            | Limit::EmailMimeParts => flow,
+            | Limit::EmailMimeParts
+            | Limit::LargestRegularExpressionObject => flow,
         })
     }
 
@@ -1210,6 +1214,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::EmailHeaderBytes
         | Limit::EmailHeaders
         | Limit::EmailMimeArguments
-        | Limit::EmailMimeParts => None,
+        | Limit::EmailMimeParts
+        | Limit::LargestRegularExpressionObject => None,
     }
 }

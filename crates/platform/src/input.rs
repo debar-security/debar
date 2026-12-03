@@ -5,6 +5,8 @@ use std::io::{self, Read as _};
 use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
+use crate::walk::OpenedFile;
+
 #[derive(Debug)]
 pub enum InputError {
     Unopenable {
@@ -174,6 +176,18 @@ impl ScannedFile {
             reason,
         };
         let file = File::open(path).map_err(unopenable)?;
+        Self::from_open(file, path, allowance)
+    }
+
+    pub fn from_walk(opened: OpenedFile, allowance: u64) -> Result<Self, InputError> {
+        Self::from_open(opened.file, &opened.path, allowance)
+    }
+
+    fn from_open(file: File, path: &Path, allowance: u64) -> Result<Self, InputError> {
+        let unopenable = |reason| InputError::Unopenable {
+            path: path.to_path_buf(),
+            reason,
+        };
         let metadata = file.metadata().map_err(unopenable)?;
         if metadata.is_dir() {
             return Err(InputError::Directory {
