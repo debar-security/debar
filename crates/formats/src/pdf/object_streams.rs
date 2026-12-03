@@ -12,7 +12,7 @@ use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::objects::{Home, ObjectTable, object_id};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::stream_length::{MemberLengthValues, ObjectStreamText};
+use crate::pdf::stream_length::{MemberLengthValues, MemberWalkStopped, ObjectStreamText};
 use crate::pdf::tokens::{
     dictionary_int, dictionary_value, is_digit, read_count, structure_space_forward,
 };
@@ -377,8 +377,10 @@ fn objects_found_in(
             break;
         };
         read_object(text, found.table, index, found.signs);
-        if let Some(value) = member_length_values.value_of(object.start, object.size) {
-            length_values.push((object.start, value));
+        match member_length_values.value_of(object.start, object.size) {
+            Ok(Some(value)) => length_values.push((object.start, value)),
+            Ok(None) | Err(MemberWalkStopped::StartBeforeTheLatest { .. }) => {}
+            Err(MemberWalkStopped::ReadRefused { .. }) => break,
         }
     }
     text.take_failure()?;
@@ -676,7 +678,14 @@ mod tests {
         assert!(matches!(found.outcome, Err(InputError::WorkSpent)));
     }
 
-    fn length_values_of_every_member(bodies: &[&[u8]]) -> [Vec<Option<u64>>; 2] {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Lookups {
+        at_each_start: Vec<Option<u64>>,
+        just_past_each_start: Vec<Option<u64>>,
+        in_a_stream_never_added: Option<u64>,
+    }
+
+    fn length_values_of_every_member(bodies: &[&[u8]]) -> [Lookups; 2] {
         let bodies: Vec<Vec<u8>> = bodies.iter().map(|body| body.to_vec()).collect();
         let (stream, layout) = object_stream(&bodies);
         let length = u64::try_from(stream.len()).unwrap();
@@ -716,50 +725,44 @@ mod tests {
             )
             .unwrap();
         [(&held, &held_table), (&decoded_again, &table)].map(|(streams, table)| {
-            table
-                .objects()
-                .iter()
-                .map(|member| {
-                    assert_eq!(member.home, Home::ObjectStream(0));
-                    streams.length_value(0, member.start)
-                })
-                .collect()
+            let members = table.objects();
+            assert!(
+                members
+                    .iter()
+                    .all(|member| member.home == Home::ObjectStream(0))
+            );
+            Lookups {
+                at_each_start: members
+                    .iter()
+                    .map(|member| streams.length_value(0, member.start))
+                    .collect(),
+                just_past_each_start: members
+                    .iter()
+                    .map(|member| streams.length_value(0, member.start.saturating_add(1)))
+                    .collect(),
+                in_a_stream_never_added: streams.length_value(1, members[0].start),
+            }
         })
     }
 
     fn length_value_of_the_first_member(bodies: &[&[u8]]) -> [Option<u64>; 2] {
-        length_values_of_every_member(bodies).map(|values| values[0])
+        length_values_of_every_member(bodies).map(|lookups| lookups.at_each_start[0])
     }
 
     #[test]
     fn every_member_of_an_object_stream_gives_its_own_length_value_and_a_start_of_no_member_gives_none()
      {
         let bodies: [&[u8]; 5] = [b"x 11 ", b"<< /Name 4 >> ", b"x 22 ", b"/Name ", b"x 33"];
-        let expected = vec![Some(11), None, Some(22), None, Some(33)];
+        let expected = || Lookups {
+            at_each_start: vec![Some(11), None, Some(22), None, Some(33)],
+            just_past_each_start: vec![None; 5],
+            in_a_stream_never_added: None,
+        };
 
         assert_eq!(
             length_values_of_every_member(&bodies),
-            [expected.clone(), expected]
+            [expected(), expected()]
         );
-
-        let (stream, layout) = object_stream(&bodies.map(<[u8]>::to_vec));
-        let mut streams = ObjectStreams::default();
-        let mut table = ObjectTable::default();
-        streams
-            .add_held(
-                Rc::new(HeldBytes::charged_to(&ProducedBytesHeld::default(), stream)),
-                layout,
-                &mut FoundObjects {
-                    table: &mut table,
-                    signs: &mut DocumentSigns::default(),
-                    work: WorkMeter::unlimited(),
-                },
-            )
-            .unwrap();
-        let middle = table.get(2).unwrap();
-        assert_eq!(streams.length_value(0, middle.start), Some(22));
-        assert_eq!(streams.length_value(0, middle.start + 1), None);
-        assert_eq!(streams.length_value(1, middle.start), None);
     }
 
     #[test]
