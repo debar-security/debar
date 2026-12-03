@@ -123,7 +123,8 @@ impl<'o> ObjectStreams<'o> {
         found: &mut FoundObjects<'_>,
     ) -> Result<(), InputError> {
         let text = DocumentBytes::new(Object::shared(Rc::clone(&content), found.work.clone()));
-        let length_values = objects_found_in(&text, layout, self.streams.len(), found)?;
+        let length_values = objects_found_in(&text, layout, self.streams.len(), found);
+        text.take_failure()?;
         self.streams.push(Stream {
             content: StreamContent::Held(content),
             length_values,
@@ -142,7 +143,8 @@ impl<'o> ObjectStreams<'o> {
             Box::new(Regenerated::new(pulls_of(&decoding), length)),
             found.work.clone(),
         ));
-        let length_values = objects_found_in(&text, layout, self.streams.len(), found)?;
+        let length_values = objects_found_in(&text, layout, self.streams.len(), found);
+        text.take_failure()?;
         self.streams.push(Stream {
             content: StreamContent::DecodedAgain { decoding, length },
             length_values,
@@ -347,16 +349,16 @@ pub struct FoundObjects<'f> {
     pub work: WorkMeter,
 }
 
-fn objects_found_in(
-    text: &DocumentBytes<'_>,
+fn objects_found_in<T: Searchable + ?Sized>(
+    text: &T,
     layout: ObjectStreamLayout,
     stream: usize,
     found: &mut FoundObjects<'_>,
-) -> Result<Vec<(u64, u64)>, InputError> {
+) -> Vec<(u64, u64)> {
     let mut length_values = Vec::new();
     let length = Searchable::length(text);
     if layout.first == 0 || length == 0 || layout.count == 0 || layout.first >= length {
-        return Ok(length_values);
+        return length_values;
     }
     let mut pair = 0u64;
     let mut counted = 0u64;
@@ -365,7 +367,9 @@ fn objects_found_in(
         if found.table.is_full() {
             break;
         }
-        let Some(object) = next_in_stream(text, layout, &mut pair, &mut counted) else {
+        let Some(object) =
+            next_in_stream(text, layout, &mut pair, &mut counted).filter(|_| !text.refused())
+        else {
             break;
         };
         let Some(index) = found.table.push(
@@ -377,14 +381,16 @@ fn objects_found_in(
             break;
         };
         read_object(text, found.table, index, found.signs);
+        if text.refused() {
+            break;
+        }
         match member_length_values.value_of(object.start, object.size) {
             Ok(Some(value)) => length_values.push((object.start, value)),
             Ok(None) | Err(MemberWalkStopped::StartBeforeTheLatest { .. }) => {}
             Err(MemberWalkStopped::ReadRefused { .. }) => break,
         }
     }
-    text.take_failure()?;
-    Ok(length_values)
+    length_values
 }
 
 struct InStream {
@@ -459,6 +465,7 @@ mod tests {
     use crate::pdf::names::DocumentSigns;
     use crate::pdf::objects::Home;
     use crate::pdf::objects::ObjectTable;
+    use crate::pdf::searchable::Searchable;
     use crate::pdf::stream_length::ObjectStreamText;
     use crate::pulled::Pull;
 
@@ -855,5 +862,118 @@ mod tests {
             "{:?}",
             past_the_decoding.map(|text| text.is_some())
         );
+    }
+
+    struct RefusingText<'b> {
+        bytes: &'b [u8],
+        refused_from: u64,
+        refused_reads: Cell<u64>,
+    }
+
+    impl RefusingText<'_> {
+        fn refuse(&self) {
+            self.refused_reads
+                .set(self.refused_reads.get().saturating_add(1));
+        }
+
+        fn found_before_the_refusal(
+            &self,
+            end: u64,
+            found: impl FnOnce(u64) -> Option<u64>,
+        ) -> Option<u64> {
+            let before = end.min(self.refused_from);
+            let found = found(before);
+            if found.is_none() && end > self.refused_from {
+                self.refuse();
+            }
+            found
+        }
+    }
+
+    impl Searchable for RefusingText<'_> {
+        fn length(&self) -> u64 {
+            self.bytes.length()
+        }
+
+        fn byte(&self, at: u64) -> Option<u8> {
+            if at >= self.refused_from {
+                self.refuse();
+                return None;
+            }
+            self.bytes.byte(at)
+        }
+
+        fn find(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
+            self.found_before_the_refusal(end, |before| self.bytes.find(needle, from, before))
+        }
+
+        fn find_byte(&self, byte: u8, from: u64, end: u64) -> Option<u64> {
+            self.found_before_the_refusal(end, |before| self.bytes.find_byte(byte, from, before))
+        }
+
+        fn copy(&self, from: u64, length: u64, into: &mut Vec<u8>) {
+            self.bytes.copy(from, length, into);
+        }
+
+        fn refused(&self) -> bool {
+            self.refused_reads.get() > 0
+        }
+    }
+
+    const WIDE: usize = 64 * 1024;
+    const READS_THAT_MEET_THE_REFUSAL: u64 = 8;
+
+    #[test]
+    fn a_refused_read_in_the_header_or_a_member_dictionary_ends_finding_the_objects() {
+        let spaces = " ".repeat(WIDE);
+        let wide_member = format!("<< /A 1{spaces} >>");
+        let header = format!("1000 0{spaces} 1001 {} ", wide_member.len());
+        let first = u64::try_from(header.len()).unwrap();
+        let stream = format!("{header}{wide_member}<< /B 2 >>").into_bytes();
+        let layout = ObjectStreamLayout { first, count: 2 };
+        let in_the_header = u64::try_from(WIDE / 2).unwrap();
+        let in_a_member = first + u64::try_from(WIDE / 2).unwrap();
+        let reaches_both = RefusingText {
+            bytes: &stream,
+            refused_from: u64::MAX,
+            refused_reads: Cell::new(0),
+        };
+        let mut table = ObjectTable::default();
+        super::objects_found_in(
+            &reaches_both,
+            layout,
+            0,
+            &mut FoundObjects {
+                table: &mut table,
+                signs: &mut DocumentSigns::default(),
+                work: WorkMeter::unlimited(),
+            },
+        );
+        assert_eq!(table.len(), 2);
+
+        for (place, refused_from) in [("header", in_the_header), ("member", in_a_member)] {
+            let text = RefusingText {
+                bytes: &stream,
+                refused_from,
+                refused_reads: Cell::new(0),
+            };
+
+            super::objects_found_in(
+                &text,
+                layout,
+                0,
+                &mut FoundObjects {
+                    table: &mut ObjectTable::default(),
+                    signs: &mut DocumentSigns::default(),
+                    work: WorkMeter::unlimited(),
+                },
+            );
+
+            assert!(
+                (1..=READS_THAT_MEET_THE_REFUSAL).contains(&text.refused_reads.get()),
+                "{place}: {} reads met the refusal",
+                text.refused_reads.get()
+            );
+        }
     }
 }
