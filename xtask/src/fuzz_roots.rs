@@ -34,13 +34,16 @@ pub struct WorkspaceMember {
 
 #[must_use]
 pub fn is_a_recognised_fuzz_target_location(path: &str) -> bool {
+    path == LIBRARY_ROOT || is_a_fuzz_target_path(path)
+}
+
+fn is_a_fuzz_target_path(path: &str) -> bool {
     let steps: Vec<&str> = path.split('/').collect();
     let is_rust = std::path::Path::new(path)
         .extension()
         .is_some_and(|extension| extension == "rs");
     is_rust
         && match steps.as_slice() {
-            ["fuzz", "src", "lib.rs"] => true,
             ["fuzz", "fuzz_targets", file] | ["crates", _, "fuzz_targets", file] => {
                 !file.starts_with('.')
             }
@@ -307,8 +310,15 @@ fn declared(
         findings.push(finding("declares a target without a plain `path`"));
         return;
     };
+    let holds_the_target = |resolved: &str| {
+        if is_a_bin {
+            is_a_fuzz_target_path(resolved)
+        } else {
+            resolved == LIBRARY_ROOT
+        }
+    };
     match resolved(MANIFEST, path) {
-        Some(resolved) if is_a_recognised_fuzz_target_location(&resolved) => roots.push(resolved),
+        Some(resolved) if holds_the_target(&resolved) => roots.push(resolved),
         _ => findings.push(finding(&format!(
             "declares the target {path}, which is not in a recognised fuzz-target location or does not end in .rs"
         ))),

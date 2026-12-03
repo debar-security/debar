@@ -870,7 +870,12 @@ fn a_declared_target_outside_the_recognised_locations_is_refused() {
             "[[bin]]\nname = \"x\"\npath = \"fuzz_targets/../src/x.rs\"\ntest = false\ndoc = false\nbench = false",
             unrecognised,
         ),
+        (
+            "[[bin]]\nname = \"x\"\npath = \"src/lib.rs\"\ntest = false\ndoc = false\nbench = false",
+            unrecognised,
+        ),
         ("[lib]\npath = \"src/other.rs\"", unrecognised),
+        ("[lib]\npath = \"fuzz_targets/x.rs\"", unrecognised),
         (
             "[[bin]]\nname = \"x\"\ntest = false\ndoc = false\nbench = false",
             "declares a target without a plain `path`",
