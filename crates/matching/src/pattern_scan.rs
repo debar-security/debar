@@ -268,7 +268,13 @@ pub fn scan_object_within(
     object: &[u8],
     work: &mut WorkMeter,
 ) -> Result<PatternOutcomes, PatternScanError> {
-    let mut scan = PatternScan::new(image, request, executable_layout)?;
+    let mut scan = PatternScan::reusing_with_layout_for(
+        image,
+        request,
+        |_| executable_layout(),
+        &MatchedGroups::default(),
+        work,
+    )?;
     loop {
         for chunk in object.chunks(CHUNK_LENGTH) {
             work.charge_bytes(

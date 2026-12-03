@@ -146,7 +146,7 @@ fn environment_word(word: &str) -> String {
 
 pub const DEFAULT_WALK_DEPTH: u64 = 64;
 
-const REGULAR_EXPRESSION_WORK_SIZING: &str = "processor time for one search from one start position grows in proportion to it; the search also counts against `limits.scan-time`";
+const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps and instruction dispatches of one search from one start position; one instruction's cost can grow with the subject's length, as a repeated byte run or a backreference does, so `limits.scan-time`, which every search counts against, bounds the total";
 
 const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes at most 32 bytes; `limits.regular-expression-stack` bounds them all, so one search holds at most that many times 32 bytes";
 

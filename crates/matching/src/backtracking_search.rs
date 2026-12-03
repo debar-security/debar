@@ -40,6 +40,7 @@ pub enum BacktrackingBound {
 }
 const UNSET: usize = usize::MAX;
 const FIRST_STACK_ENTRIES_HELD: usize = 4;
+const FUEL_TAKEN_AT_A_TIME: u64 = 4_096;
 const NEWLINE: u8 = b'\n';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,7 +161,7 @@ struct Machine<'p, 'm, 's, S> {
     steps: u64,
     choices: u64,
     fuel: u64,
-    fuel_left_in_the_scan: u64,
+    fuel_in_hand: u64,
     most_fuel: u64,
     fuel_bound: BacktrackingBound,
     most_steps: u64,
@@ -210,7 +211,7 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
             steps: 0,
             choices: 0,
             fuel: 0,
-            fuel_left_in_the_scan: u64::MAX,
+            fuel_in_hand: 0,
             most_fuel: bounds.steps_per_start.map_or(u64::MAX, |steps| {
                 steps
                     .saturating_add(1)
@@ -248,9 +249,10 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
                     Some(_) | None => break,
                 }
             }
-            self.restart(work.left());
-            let run = self.run(0, start, None);
-            work.charge(self.fuel);
+            self.restart();
+            let run = self.run(work, 0, start, None);
+            work.give_back(self.fuel_in_hand);
+            self.fuel_in_hand = 0;
             if work.ran_out() {
                 return Ok(BacktrackingSearch::OutOfWork);
             }
@@ -272,8 +274,7 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
 }
 
 impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
-    fn restart(&mut self, fuel_left_in_the_scan: Option<u64>) {
-        self.fuel_left_in_the_scan = fuel_left_in_the_scan.unwrap_or(u64::MAX);
+    fn restart(&mut self) {
         self.slots.fill(UNSET);
         self.stack.clear();
         self.steps = 0;
@@ -339,15 +340,35 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         }
     }
 
-    fn run(&mut self, pc: u32, at: usize, required_end: Option<usize>) -> Result<Run, Halt> {
+    fn take_fuel(&mut self, work: &WorkMeter) -> Result<(), Halt> {
+        let taken = work
+            .left()
+            .map_or(FUEL_TAKEN_AT_A_TIME, |left| left.min(FUEL_TAKEN_AT_A_TIME));
+        if taken == 0 || work.ran_out() {
+            work.refuse_further_work();
+            return Err(Halt::Reached(Exhaustion::ScanWork));
+        }
+        work.charge(taken);
+        self.fuel_in_hand = taken;
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        work: &WorkMeter,
+        pc: u32,
+        at: usize,
+        required_end: Option<usize>,
+    ) -> Result<Run, Halt> {
         let base = self.stack.len();
         let mut pc = pc;
         let mut at = at;
         loop {
             self.fuel = self.fuel.saturating_add(1);
-            if self.fuel > self.fuel_left_in_the_scan {
-                return Err(Halt::Reached(Exhaustion::ScanWork));
+            if self.fuel_in_hand == 0 {
+                self.take_fuel(work)?;
             }
+            self.fuel_in_hand = self.fuel_in_hand.saturating_sub(1);
             if self.fuel > self.most_fuel {
                 return Err(reached(self.fuel_bound));
             }
@@ -359,7 +380,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                         Flow::Fail
                     }
                 }
-                instruction => self.execute(instruction, pc, at)?,
+                instruction => self.execute(work, instruction, pc, at)?,
             };
             match flow {
                 Flow::Next(next_pc, next_at) => {
@@ -384,6 +405,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
 
     fn execute(
         &mut self,
+        work: &WorkMeter,
         instruction: BacktrackingInstruction,
         pc: u32,
         at: usize,
@@ -426,11 +448,11 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             BacktrackingInstruction::RepeatByte(repeated) => {
                 self.repeat_byte(next, at, repeated)?
             }
-            BacktrackingInstruction::Look(look) => self.look(next, at, look)?,
+            BacktrackingInstruction::Look(look) => self.look(work, next, at, look)?,
             BacktrackingInstruction::Atomic { continuation } => {
                 let before = self.slots.clone();
                 let base = self.stack.len();
-                match self.run(next, at, None)? {
+                match self.run(work, next, at, None)? {
                     Run::Matched(end) => {
                         self.keep_captures(&before, base)?;
                         Flow::Next(continuation, end)
@@ -477,7 +499,13 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         Ok(())
     }
 
-    fn look(&mut self, body: u32, at: usize, look: LookInstruction) -> Result<Flow, Halt> {
+    fn look(
+        &mut self,
+        work: &WorkMeter,
+        body: u32,
+        at: usize,
+        look: LookInstruction,
+    ) -> Result<Flow, Halt> {
         let LookInstruction {
             direction,
             negated,
@@ -488,7 +516,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         let before = self.slots.clone();
         let base = self.stack.len();
         let run = match direction {
-            LookDirection::Ahead => self.run(body, at, None)?,
+            LookDirection::Ahead => self.run(work, body, at, None)?,
             LookDirection::Behind => {
                 let mut outcome = Run::Failed;
                 for length in shortest..=longest {
@@ -498,7 +526,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     else {
                         break;
                     };
-                    outcome = self.run(body, start, Some(at))?;
+                    outcome = self.run(work, body, start, Some(at))?;
                     if !matches!(outcome, Run::Failed) {
                         break;
                     }
@@ -805,6 +833,6 @@ mod tests {
             BacktrackingSearch::OutOfWork
         );
         assert!(work.ran_out());
-        assert_eq!(work.spent(), ALLOWED_WORK.saturating_add(1));
+        assert_eq!(work.spent(), ALLOWED_WORK);
     }
 }

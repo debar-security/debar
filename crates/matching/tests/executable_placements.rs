@@ -16,7 +16,7 @@ use debar_image::{
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, MatchedGroups, ObjectContext,
     PatternRequest, PatternScan, PatternSettings, UnwantedCategories, VersionInformationNeed,
-    WorkMeter,
+    WorkMeter, scan_object_within,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -549,4 +549,54 @@ fn placing_signatures_at_version_information_keys_stops_within_the_work_budget()
 
     assert!(work.ran_out());
     assert!(work.spent() <= 10_000);
+}
+
+#[test]
+fn version_information_candidates_are_charged_to_the_meter_a_scan_in_memory_is_given() {
+    let image = image_with(&[(
+        EXECUTABLES,
+        in_executable(ExecutableAnchor::VersionInformation, 0),
+        exact(MARKER),
+    )]);
+    let image = Image::open(&image).unwrap();
+    let object = vec![0u8; 0x2000];
+    let positions: u64 = 1024;
+    let spent_with = |version_information: Vec<u64>| {
+        let request = PatternRequest {
+            selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
+            settings: PatternSettings {
+                bounds: &debar_matching::MatchingBounds::DEFAULT,
+                potentially_unwanted: false,
+                unwanted_categories: UnwantedCategories::Every,
+                every_match: true,
+                largest_object_for_regular_expressions: None,
+            },
+            object_length: object.len() as u64,
+            context: ObjectContext::TOP_LEVEL,
+            image_fuzzy_hash: None,
+        };
+        let mut work = WorkMeter::unlimited();
+        scan_object_within(
+            &image,
+            request,
+            || {
+                Ok(Some(ExecutableLayout {
+                    version_information,
+                    ..layout()
+                }))
+            },
+            &object,
+            &mut work,
+        )
+        .unwrap();
+        work.spent()
+    };
+
+    let without = spent_with(Vec::new());
+    let with_candidates = spent_with((0..positions).collect());
+
+    assert!(
+        with_candidates >= without + positions * 16 / 256,
+        "{with_candidates} work with {positions} version-information positions, {without} without"
+    );
 }

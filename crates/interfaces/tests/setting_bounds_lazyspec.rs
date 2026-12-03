@@ -1507,7 +1507,7 @@ fn found_and_limits(
     image: &[u8],
     object: &[u8],
     given: &[(&str, String)],
-) -> (Vec<String>, Vec<Limit>) {
+) -> (Vec<String>, Vec<Limit>, Completion) {
     let image = Image::open(image).unwrap();
     let report = scan(&image, &Held(object), &settings(given), &mut Unobserved);
     let mut names: Vec<String> = report
@@ -1520,6 +1520,7 @@ fn found_and_limits(
     (
         names,
         report.limits.iter().map(|reached| reached.limit).collect(),
+        report.completion,
     )
 }
 
@@ -1577,22 +1578,33 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
     a_bound_reached_before_the_scan_time_is_named_with_it(REQUIREMENT);
     let matched_before_the_bound = every_match_image(every_partition_of_a_run_of_a());
     let two_then_a_run_then_one = marked(&[b" aab aab ", &[b'a'; 18], b"c aab"]);
+    let (found, limits, completion) =
+        found_and_limits(&matched_before_the_bound, &two_then_a_run_then_one, &[]);
     assert_eq!(
-        found_and_limits(&matched_before_the_bound, &two_then_a_run_then_one, &[]),
+        (found, limits),
         (
             vec![TWO_FOUND.to_owned()],
             vec![Limit::RegularExpressionSteps]
         ),
         "{REQUIREMENT}: the matches found before the bound are kept, and none after it"
     );
+    assert!(
+        matches!(completion, Completion::LimitReached),
+        "{REQUIREMENT}: the scan that reached the bound is not complete: {completion:?}"
+    );
+    let (found, limits, completion) = found_and_limits(
+        &matched_before_the_bound,
+        &two_then_a_run_then_one,
+        &[(setting, "100000000".to_owned())],
+    );
     assert_eq!(
-        found_and_limits(
-            &matched_before_the_bound,
-            &two_then_a_run_then_one,
-            &[(setting, "100000000".to_owned())]
-        ),
+        (found, limits),
         (vec![THREE_FOUND.to_owned()], Vec::new()),
         "{REQUIREMENT}: allowed more, the match after the run is found too"
+    );
+    assert!(
+        matches!(completion, Completion::Complete),
+        "{REQUIREMENT}: allowed more, the scan is complete: {completion:?}"
     );
     assert_detected_and_complete(
         &backtracked(&image, b"MARK aab", &[]),
@@ -1760,9 +1772,53 @@ fn limits_regular_expression_instructions_per_step_bounds_the_instructions_each_
         (vec![Limit::ScanTime], false),
         "{REQUIREMENT}: with no step bound the search runs to the scan time limit, named"
     );
+    the_other_endings_with_no_step_bound(REQUIREMENT);
     assert!(refused(setting, "0"), "{REQUIREMENT}: 0 is refused");
     for taken in ["1", "unbounded"] {
         assert!(!refused(setting, taken), "{REQUIREMENT}: {taken} is taken");
+    }
+}
+
+fn the_other_endings_with_no_step_bound(requirement: &str) {
+    let no_step_bound = |more: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
+        [
+            ("limits.regular-expression-steps", "unbounded"),
+            ("limits.regular-expression-instructions-per-step", "1"),
+        ]
+        .iter()
+        .chain(more)
+        .map(|(name, value)| (*name, (*value).to_owned()))
+        .collect()
+    };
+    let not_there = backtracked(
+        &backtracking_image(ExpressionTree::literal(b"PAYLOAD")),
+        b"MARK....PAYLOD",
+        &no_step_bound(&[]),
+    );
+    assert_eq!(
+        (not_there.found, not_there.limits, not_there.complete),
+        (false, Vec::new(), true),
+        "{requirement}: with no step bound a search can end with no match"
+    );
+    let exponential = backtracking_image(every_partition_of_a_run_of_a());
+    let a_run = marked(&[&[b'a'; 18], b"c aab"]);
+    for (bound, limit) in [
+        (
+            "limits.regular-expression-choices",
+            Limit::RegularExpressionChoices,
+        ),
+        (
+            "limits.regular-expression-stack",
+            Limit::RegularExpressionStack,
+        ),
+    ] {
+        let given = no_step_bound(&[(bound, "4")]);
+        assert_cut_by(
+            &backtracked(&exponential, &a_run, &given),
+            limit,
+            requirement,
+            "with no step bound",
+        );
     }
 }
 
@@ -2462,9 +2518,9 @@ fn second_pass_route(
 }
 
 #[test]
-fn memory_second_pass_programs_bounds_the_programs_the_second_pass_searches_through_its_own_index()
-{
-    const REQUIREMENT: &str = "memory.second-pass-programs Bounds The Programs The Second Pass Searches Through Its Own Index";
+fn memory_second_pass_programs_bounds_the_programs_the_second_pass_holds_and_leaves_detections_unchanged()
+ {
+    const REQUIREMENT: &str = "memory.second-pass-programs Bounds The Programs The Second Pass Holds And Leaves Detections Unchanged";
     let both = Expression::All(Box::new(leaf(0)), Box::new(leaf(1)));
     let image = logical_image(&[(
         IN_THE_SECOND_PASS,

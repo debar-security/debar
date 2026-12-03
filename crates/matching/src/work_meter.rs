@@ -66,6 +66,21 @@ impl WorkMeter {
         self.charge_parts(units.saturating_mul(PARTS_OF_A_UNIT));
     }
 
+    pub fn refuse_further_work(&self) {
+        if self.charging.get() {
+            self.spent_parts.set(self.spent_parts.get() | WORK_REFUSED);
+        }
+    }
+
+    pub fn give_back(&self, units: u64) {
+        if self.charging.get() {
+            let spent = self.spent_parts.get();
+            let given_back =
+                (spent & !WORK_REFUSED).saturating_sub(units.saturating_mul(PARTS_OF_A_UNIT));
+            self.spent_parts.set(given_back | (spent & WORK_REFUSED));
+        }
+    }
+
     pub fn charge_bytes(&self, work: ByteWork, bytes: u64) {
         self.charge_parts(bytes.saturating_mul(work.parts_for_a_byte()));
     }

@@ -404,9 +404,14 @@ mod tests {
     use std::cell::Cell;
     use std::ops::ControlFlow;
 
+    use debar_image::{
+        BacktrackingProgram, ByteSet, ExpressionTree, Greed, TreeRepetition, compile_backtracking,
+    };
     use debar_platform::input::{InputError, ObjectBytes};
 
     use super::ObjectPages;
+    use crate::backtracking_search::{BacktrackingBounds, BacktrackingSearch, search_subject};
+    use crate::work_meter::{ByteWork, WorkMeter};
 
     const PAGE: usize = 1024;
     const PAGES_HELD: usize = 32;
@@ -492,5 +497,97 @@ mod tests {
             .unwrap();
 
         assert_eq!(object.pages_read.get() - read_before, 1);
+    }
+
+    struct EachReadCharged {
+        bytes: Vec<u8>,
+        work: WorkMeter,
+    }
+
+    impl ObjectBytes for EachReadCharged {
+        fn length(&self) -> u64 {
+            ObjectBytes::length(self.bytes.as_slice())
+        }
+
+        fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            self.work.charge_bytes_within_the_budget(
+                ByteWork::Read,
+                u64::try_from(into.len()).unwrap(),
+            )?;
+            self.bytes.as_slice().read_at(offset, into)
+        }
+    }
+
+    fn a_key_then_dots_then_the_key_but_its_last_letter() -> Vec<u8> {
+        let key: Vec<u8> = (0..1000u32)
+            .map(|at| b'A' + u8::try_from(at % 26).unwrap())
+            .collect();
+        let mut bytes = vec![b'.'; 4 * PAGE];
+        let key_at = PAGE - 1010;
+        bytes[key_at..key_at + 4].copy_from_slice(b"key=");
+        bytes[key_at + 4..key_at + 1004].copy_from_slice(&key);
+        bytes[3 * PAGE..3 * PAGE + 1000].copy_from_slice(&key);
+        bytes[3 * PAGE + 999] = b'.';
+        bytes
+    }
+
+    #[test]
+    fn a_search_over_pages_stops_at_the_scan_work_within_one_page_read() {
+        let captured_letters = ExpressionTree::Capture {
+            group: 1,
+            item: Box::new(ExpressionTree::Repetition(Box::new(TreeRepetition {
+                min: 1,
+                max: None,
+                greed: Greed::Greedy,
+                item: ExpressionTree::Byte(ByteSet::of(b'A'..=b'Z')),
+            }))),
+        };
+        let any_dots = ExpressionTree::Repetition(Box::new(TreeRepetition {
+            min: 0,
+            max: None,
+            greed: Greed::Greedy,
+            item: ExpressionTree::Byte(ByteSet::of(*b".")),
+        }));
+        let compiled = compile_backtracking(&ExpressionTree::Concat(vec![
+            ExpressionTree::literal(b"key="),
+            captured_letters,
+            any_dots,
+            ExpressionTree::Backreference {
+                group: 1,
+                caseless: false,
+            },
+        ]))
+        .unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        let allowed = 500;
+        let mut work = WorkMeter::allowing(allowed);
+        let object = EachReadCharged {
+            bytes: a_key_then_dots_then_the_key_but_its_last_letter(),
+            work: work.clone(),
+        };
+        let mut pages = ObjectPages::new(&object, PAGE, 1);
+        let length = pages.length();
+        let mut subject = pages.subject(0, length);
+        let one_page_read = u64::try_from(PAGE).unwrap() / 1024;
+
+        let searched = search_subject(
+            &program,
+            &mut subject,
+            0,
+            false,
+            BacktrackingBounds {
+                steps_per_start: None,
+                ..BacktrackingBounds::DEFAULT
+            },
+            &mut work,
+        )
+        .unwrap();
+
+        assert_eq!(searched, BacktrackingSearch::OutOfWork);
+        assert!(
+            work.spent() <= allowed + one_page_read,
+            "{} work spent of {allowed} allowed",
+            work.spent()
+        );
     }
 }
