@@ -1,7 +1,9 @@
-use debar_matching::{ExecutableLayout, ExecutableSection};
+use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::executable_layout::address_index::{AddressIndex, MappedSection};
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields};
+use crate::executable_layout::version_information::{AddressMap, ResourceDirectory, string_keys};
 use crate::little_endian::read_within;
 
 const DOS_MAGICS: [&[u8]; 2] = [b"MZ", b"ZM"];
@@ -16,6 +18,7 @@ const SECTION_ALIGNMENT_AT: usize = 32;
 const FILE_ALIGNMENT_AT: usize = 36;
 const HEADERS_BYTES_AT: usize = 60;
 const DATA_DIRECTORY_BYTES: u64 = 8;
+const RESOURCE_DIRECTORY_INDEX: u32 = 2;
 const MOST_DATA_DIRECTORIES: u32 = 16;
 const SECTION_HEADER_BYTES: usize = 40;
 const SECTION_TABLE_ENTRY_BYTES: u64 = 40;
@@ -43,6 +46,7 @@ struct Headers {
     section_alignment: u32,
     file_alignment: u32,
     header_bytes: u32,
+    resource_directory: Option<ResourceDirectory>,
     section_table: Vec<SectionHeader>,
 }
 
@@ -67,14 +71,34 @@ enum SectionsBeyondTheEnd {
     Removed,
 }
 
-pub fn layout(object: &dyn ObjectBytes) -> Result<Option<ExecutableLayout>, InputError> {
-    let Some((entry_point, sections)) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
+pub fn layout(
+    object: &dyn ObjectBytes,
+    work: &WorkMeter,
+    version_information: VersionInformationNeed,
+) -> Result<Option<ExecutableLayout>, InputError> {
+    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
         return Ok(None);
     };
+    let version_information = match (version_information, &parsed.headers.resource_directory) {
+        (VersionInformationNeed::Wanted, Some(resources)) => {
+            match string_keys(object, resources, &parsed.addresses, work) {
+                Ok(keys) => keys,
+                Err(InputError::WorkSpent) => Vec::new(),
+                Err(error) => return Err(error),
+            }
+        }
+        (VersionInformationNeed::NotWanted, _) | (VersionInformationNeed::Wanted, None) => {
+            Vec::new()
+        }
+    };
     Ok(Some(ExecutableLayout {
-        entry_point,
-        sections: sections.iter().map(PlacedSection::in_the_file).collect(),
-        version_information: Vec::new(),
+        entry_point: parsed.entry_point,
+        sections: parsed
+            .sections
+            .iter()
+            .map(PlacedSection::in_the_file)
+            .collect(),
+        version_information,
     }))
 }
 
@@ -84,7 +108,10 @@ pub struct HashedSections {
 }
 
 pub fn hashed_sections(object: &dyn ObjectBytes) -> Result<HashedSections, InputError> {
-    let Some((_, placed)) = parsed(object, SectionsBeyondTheEnd::Removed)? else {
+    let Some(Parsed {
+        sections: placed, ..
+    }) = parsed(object, SectionsBeyondTheEnd::Removed)?
+    else {
         return Ok(HashedSections {
             sections: Vec::new(),
             one_over_the_largest_skipped: false,
@@ -102,20 +129,45 @@ pub fn hashed_sections(object: &dyn ObjectBytes) -> Result<HashedSections, Input
     })
 }
 
+struct Parsed {
+    headers: Headers,
+    sections: Vec<PlacedSection>,
+    addresses: AddressIndex,
+    entry_point: u32,
+}
+
 fn parsed(
     object: &dyn ObjectBytes,
     beyond_the_end: SectionsBeyondTheEnd,
-) -> Result<Option<(u32, Vec<PlacedSection>)>, InputError> {
+) -> Result<Option<Parsed>, InputError> {
     let Some(headers) = headers(object)? else {
         return Ok(None);
     };
     let Some(sections) = placed_sections(&headers, object.length(), beyond_the_end) else {
         return Ok(None);
     };
-    let Some(entry_point) = entry_point(&headers, &sections, object.length()) else {
+    let mapped: Vec<MappedSection> = sections
+        .iter()
+        .map(|section| MappedSection {
+            virtual_address: section.virtual_address,
+            start: section.start,
+            length: section.length,
+        })
+        .collect();
+    let addresses = AddressIndex::of(
+        aligned_up(headers.header_bytes, headers.section_alignment),
+        &mapped,
+        object.length(),
+    );
+    let Some(entry_point) = addresses.file_offset(headers.entry_point_address) else {
         return Ok(None);
     };
-    Ok(Some((entry_point, sections)))
+    Ok(Some(Parsed {
+        headers,
+        sections,
+        addresses,
+        entry_point,
+    }))
 }
 
 impl PlacedSection {
@@ -182,6 +234,11 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     if optional_header_bytes < least_optional_header_bytes {
         return Ok(None);
     }
+    let resource_directory = if data_directories > RESOURCE_DIRECTORY_INDEX {
+        resource_directory(object, optional_header_at.saturating_add(shape.fixed_bytes))?
+    } else {
+        None
+    };
     let section_table_at = optional_header_at.saturating_add(optional_header_bytes);
     let section_table_bytes = u64::from(section_count).saturating_mul(SECTION_TABLE_ENTRY_BYTES);
     let Some(section_table) = read_within(object, section_table_at, section_table_bytes)? else {
@@ -195,8 +252,25 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
         section_alignment: optional.section_alignment,
         file_alignment: optional.file_alignment,
         header_bytes: optional.header_bytes,
+        resource_directory,
         section_table: parsed_headers,
     }))
+}
+
+fn resource_directory(
+    object: &dyn ObjectBytes,
+    data_directories_at: u64,
+) -> Result<Option<ResourceDirectory>, InputError> {
+    let at = data_directories_at
+        .saturating_add(DATA_DIRECTORY_BYTES.saturating_mul(u64::from(RESOURCE_DIRECTORY_INDEX)));
+    let Some(directory) = read_within(object, at, DATA_DIRECTORY_BYTES)? else {
+        return Ok(None);
+    };
+    let fields = HeaderFields::of(&directory, ByteOrder::Little);
+    Ok(fields
+        .u32_at(0)
+        .zip(fields.u32_at(4))
+        .map(|(address, size)| ResourceDirectory { address, size }))
 }
 
 struct OptionalHeaderFields {
@@ -339,26 +413,6 @@ fn cut_at_the_end(start: u32, length: u32, object_length: u64) -> u32 {
         .checked_sub(u64::from(start))
         .and_then(|remaining| u32::try_from(remaining).ok())
         .unwrap_or(length)
-}
-
-fn entry_point(headers: &Headers, sections: &[PlacedSection], object_length: u64) -> Option<u32> {
-    let address = headers.entry_point_address;
-    if address < aligned_up(headers.header_bytes, headers.section_alignment) {
-        return (u64::from(address) < object_length).then_some(address);
-    }
-    sections
-        .iter()
-        .rev()
-        .find(|section| {
-            section.length != 0
-                && section.virtual_address <= address
-                && section.length > address.wrapping_sub(section.virtual_address)
-        })
-        .map(|section| {
-            address
-                .wrapping_sub(section.virtual_address)
-                .wrapping_add(section.start)
-        })
 }
 
 fn aligned_down(value: u32, alignment: u32) -> u32 {

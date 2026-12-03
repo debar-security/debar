@@ -93,7 +93,7 @@ struct GroupHeader {
     lookback: U32,
     report_window: U32,
     report_overlap: U32,
-    executable_placements: U32,
+    executable_placement_kinds: U32,
     latest_part_ends: U32,
     parts: [PartExtent; PART_COUNT],
 }
@@ -214,6 +214,8 @@ const PLACEMENT_LAST_SECTION_START: u8 = 7;
 const PLACEMENT_WHOLE_SECTION: u8 = 8;
 const PLACEMENT_BEFORE_EXECUTABLE_END: u8 = 9;
 const PLACEMENT_VERSION_INFORMATION: u8 = 10;
+const PLACEMENTS_IN_AN_EXECUTABLE: u32 = 1;
+const PLACEMENTS_IN_VERSION_INFORMATION: u32 = 2;
 const PLACEMENT_WHOLE_SECTION_BUT_ITS_START_IN_LARGE_OBJECTS: u8 = 11;
 const CATEGORY_MALWARE: u8 = 1;
 const CATEGORY_POTENTIALLY_UNWANTED: u8 = 2;
@@ -362,6 +364,7 @@ struct PlacedPrograms {
     programs: Vec<u8>,
     lookback: u32,
     executable_placements: bool,
+    version_information_placements: bool,
 }
 
 pub fn build(
@@ -383,6 +386,7 @@ pub fn build(
         programs,
         lookback,
         executable_placements,
+        version_information_placements,
     } = placed;
     program_starts.push(U32::new(
         u32::try_from(programs.len()).map_err(|_| GroupNotBuilt::TooLarge)?,
@@ -418,7 +422,17 @@ pub fn build(
         lookback: U32::new(lookback),
         report_window: U32::new(windows.map_or(0, |windows| windows.length)),
         report_overlap: U32::new(windows.map_or(0, |windows| windows.overlap)),
-        executable_placements: U32::new(u32::from(executable_placements)),
+        executable_placement_kinds: U32::new(
+            if executable_placements {
+                PLACEMENTS_IN_AN_EXECUTABLE
+            } else {
+                0
+            } | if version_information_placements {
+                PLACEMENTS_IN_VERSION_INFORMATION
+            } else {
+                0
+            },
+        ),
         latest_part_ends: U32::new(match part_memory {
             PartMemory::EarliestEnd => 0,
             PartMemory::FirstAndLatestEnds { latest } => latest,
@@ -491,6 +505,9 @@ impl PlacedPrograms {
         }
         if fields.in_executable {
             self.executable_placements = true;
+        }
+        if placement == PLACEMENT_VERSION_INFORMATION {
+            self.version_information_placements = true;
         }
         let (outcome, outcome_value, required_kind, subsignature) =
             outcome_fields(signature.outcome);
@@ -1052,6 +1069,7 @@ impl<'m> AnchorTables<'m> {
 pub struct PatternGroup<'m> {
     lookback: u32,
     executable_placements: bool,
+    version_information_placements: bool,
     part_memory: PartMemory,
     report_windows: Option<ReportWindows>,
     main: AnchorTables<'m>,
@@ -1089,7 +1107,12 @@ impl<'m> PatternGroup<'m> {
             });
         Ok(Self {
             lookback: header.lookback.get(),
-            executable_placements: header.executable_placements.get() != 0,
+            executable_placements: header.executable_placement_kinds.get()
+                & PLACEMENTS_IN_AN_EXECUTABLE
+                != 0,
+            version_information_placements: header.executable_placement_kinds.get()
+                & PLACEMENTS_IN_VERSION_INFORMATION
+                != 0,
             part_memory: match header.latest_part_ends.get() {
                 0 => PartMemory::EarliestEnd,
                 latest => PartMemory::FirstAndLatestEnds { latest },
@@ -1120,6 +1143,11 @@ impl<'m> PatternGroup<'m> {
     #[must_use]
     pub fn has_executable_placements(&self) -> bool {
         self.executable_placements
+    }
+
+    #[must_use]
+    pub fn has_version_information_placements(&self) -> bool {
+        self.version_information_placements
     }
 
     #[must_use]
