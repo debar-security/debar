@@ -743,12 +743,12 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_pdfs_object_streams() 
         let document = pdf_with_scripts_in_one_object_stream(scripts, indirect_lengths);
         let test = format!("object-stream-{scripts}-scripts-{indirect_lengths}-lengths");
         let whole = scanned_from_the_file(&image, &test, &document, Some("unbounded"));
-        let objects_only = scanned_from_the_file(&image, &test, &document, Some("128KiB"));
+        let objects_only = scanned_from_the_file(&image, &test, &document, Some("256KiB"));
         let nothing = scanned_from_the_file(&image, &test, &document, Some("0B"));
         let mut every_script: Vec<String> = (0..scripts).map(script_signature).collect();
         every_script.sort();
         assert_eq!(whole.detections, every_script, "{REQUIREMENT}: {test}");
-        for (held, scanned) in [("128KiB", &objects_only), ("0B", &nothing)] {
+        for (held, scanned) in [("256KiB", &objects_only), ("0B", &nothing)] {
             assert_eq!(
                 scanned.detections, whole.detections,
                 "{REQUIREMENT}: {test} at {held}"

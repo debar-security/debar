@@ -140,8 +140,7 @@ impl<'o> PartSource<'o> for Records<'o> {
                     let length = unit_length
                         .checked_mul(times)
                         .ok_or(ModuleError::Damaged { at: record_at })?;
-                    let decodable = context.room_to_decode().is_none_or(|room| length <= room);
-                    let bytes = if decodable && length <= context.room_to_produce() {
+                    let bytes = if length <= context.room_to_produce() {
                         PartBytes::Produced(Repeated { unit, length }.all()?)
                     } else {
                         PartBytes::Regenerable(Box::new(Repeated { unit, length }))

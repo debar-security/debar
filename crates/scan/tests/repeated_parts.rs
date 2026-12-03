@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 #[path = "modules/test_container.rs"]
 mod test_container;
@@ -47,16 +46,22 @@ impl ObjectBytes for Held<'_> {
     }
 }
 
+type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+fn steps_of(step: u64, steps: u8) -> Option<u64> {
+    step.checked_mul(u64::from(steps).checked_add(1)?)
+}
+
 #[test]
 fn a_repeated_part_declaring_more_than_the_room_to_decode_is_never_held_whole_however_many_produced_bytes_may_be_held()
- {
-    let mut builder = test_container_image_builder().unwrap();
-    add_body(&mut builder, "Test.Body", b"BODY").unwrap();
-    let image = builder.finish().unwrap();
-    let image = Image::open(&image).unwrap();
+-> Outcome {
+    let mut builder = test_container_image_builder()?;
+    add_body(&mut builder, "Test.Body", b"BODY")?;
+    let image = builder.finish()?;
+    let image = Image::open(&image)?;
     let (&[flags, file_steps, scan_steps, files], rest) = REPEATED_PAST_THE_ROOM_TO_DECODE
         .split_first_chunk::<4>()
-        .unwrap();
+        .ok_or("the crash input holds its four setting bytes")?;
     let mut container = MAGIC.to_vec();
     container.extend_from_slice(&[0; 4]);
     container.extend_from_slice(rest);
@@ -65,10 +70,11 @@ fn a_repeated_part_declaring_more_than_the_room_to_decode_is_never_held_whole_ho
         facts: Facts::Gathered,
         limits: Limits {
             longest_scan: Some(ScanTime::from_milliseconds(u64::from(files))),
-            largest_file: Some(FILE_SIZE_STEP * (u64::from(file_steps) + 1)),
-            largest_scan: Some(SCAN_SIZE_STEP * (u64::from(scan_steps) + 1)),
-            most_files: Some(u64::from(files % 64) + 1),
-            deepest_level: DeepestLevel::new(u32::from(flags >> 3)).unwrap(),
+            largest_file: steps_of(FILE_SIZE_STEP, file_steps),
+            largest_scan: steps_of(SCAN_SIZE_STEP, scan_steps),
+            most_files: Some(u64::from(files % 64).saturating_add(1)),
+            deepest_level: DeepestLevel::new(u32::from(flags >> 3))
+                .ok_or("the crash input chooses a depth Debar accepts")?,
             most_produced_bytes_held: None,
             ..Limits::default()
         },
@@ -76,8 +82,8 @@ fn a_repeated_part_declaring_more_than_the_room_to_decode_is_never_held_whole_ho
     };
 
     ALLOCATOR
-        .set_limit(ALLOCATOR.allocated() + MEMORY_BOUND_BYTES)
-        .unwrap();
+        .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
+        .map_err(|()| "the allocator takes the memory bound")?;
     let report = scan_with_modules(
         &image,
         &Held(&container),
@@ -85,7 +91,10 @@ fn a_repeated_part_declaring_more_than_the_room_to_decode_is_never_held_whole_ho
         FormatModules::new(MODULES),
         &mut Unobserved,
     );
-    ALLOCATOR.set_limit(usize::MAX).unwrap();
+    ALLOCATOR
+        .set_limit(usize::MAX)
+        .map_err(|()| "the allocator lifts the memory bound")?;
 
     drop(report);
+    Ok(())
 }

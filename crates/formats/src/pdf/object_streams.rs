@@ -5,9 +5,10 @@ use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
-use crate::held_bytes::HeldBytes;
+use crate::held_bytes::{ChargedRoom, HeldBytes};
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
+use crate::pdf::filters::Decoded;
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::objects::{Home, ObjectTable, object_id};
@@ -25,7 +26,7 @@ const LENGTH_KEY: &[u8] = b"/Length";
 const COUNT_KEY: &[u8] = b"/N";
 const UNREADABLE: i32 = -1;
 
-pub type Decoding<'o> = Rc<dyn Fn() -> Box<dyn Pull + 'o> + 'o>;
+pub type Decoding<'o> = Rc<dyn Fn() -> Box<dyn Decoded + 'o> + 'o>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectStreamLayout {
@@ -64,7 +65,7 @@ fn widened(value: i32) -> u64 {
 #[derive(Default)]
 pub struct ObjectStreams<'o> {
     streams: Vec<Stream<'o>>,
-    serving: Option<Serving<'o>>,
+    serving: Option<KeptServing<'o>>,
 }
 
 enum Stream<'o> {
@@ -80,9 +81,14 @@ struct DecodedAgain<'o> {
 
 struct Serving<'o> {
     stream: usize,
-    decoding: Box<dyn Pull + 'o>,
+    decoding: Box<dyn Decoded + 'o>,
     at: u64,
-    ahead: Option<HeldBytes>,
+    ahead: Vec<u8>,
+}
+
+struct KeptServing<'o> {
+    serving: Serving<'o>,
+    charged: ChargedRoom,
 }
 
 pub enum ObjectText<'o> {
@@ -195,47 +201,74 @@ impl<'o> ObjectStreams<'o> {
                 length,
             }));
         };
+        let serving = self
+            .serving
+            .take()
+            .filter(|kept| kept.serving.stream == stream)
+            .map(KeptServing::released);
         let window = window_of(Rc::clone(&decoding), start, length);
         if length > context.room_to_produce() {
+            self.serving = serving.and_then(|serving| serving.kept_within(context));
             return Ok(Some(ObjectText::DecodedAgain {
                 decoding: window,
                 length,
             }));
         }
-        let mut serving = match self.serving.take() {
-            Some(serving) if serving.stream == stream => serving,
-            _ => Serving {
-                stream,
-                decoding: decoding(),
-                at: 0,
-                ahead: None,
-            },
-        };
-        let copied = serving.copy(start, length, &decoding, context);
-        self.serving = Some(serving);
-        Ok(match context.hold(copied?) {
-            Ok(bytes) => Some(ObjectText::Copied {
+        let mut serving = serving.unwrap_or_else(|| Serving {
+            stream,
+            decoding: decoding(),
+            at: 0,
+            ahead: Vec::new(),
+        });
+        let copied = context.hold(serving.copy(start, length, &decoding)?);
+        self.serving = serving.kept_within(context);
+        Ok(Some(match copied {
+            Ok(bytes) => ObjectText::Copied {
                 bytes,
                 decoding: window,
-            }),
-            Err(_) => Some(ObjectText::DecodedAgain {
+            },
+            Err(_) => ObjectText::DecodedAgain {
                 decoding: window,
                 length,
-            }),
-        })
+            },
+        }))
+    }
+}
+
+impl<'o> KeptServing<'o> {
+    fn released(self) -> Serving<'o> {
+        let Self { serving, charged } = self;
+        drop(charged);
+        serving
     }
 }
 
 impl<'o> Serving<'o> {
+    fn kept_within(mut self, context: &ModuleContext) -> Option<KeptServing<'o>> {
+        let decoder = self.decoding.kept_bytes();
+        let ahead = u64::try_from(self.ahead.capacity()).unwrap_or(u64::MAX);
+        if let Some(charged) = context.charge(decoder.saturating_add(ahead)) {
+            return Some(KeptServing {
+                serving: self,
+                charged,
+            });
+        }
+        self.ahead = Vec::new();
+        let charged = context.charge(decoder)?;
+        Some(KeptServing {
+            serving: self,
+            charged,
+        })
+    }
+
     fn copy(
         &mut self,
         start: u64,
         length: u64,
         decoding: &Decoding<'o>,
-        context: &ModuleContext,
     ) -> Result<Vec<u8>, InputError> {
         let end = start.saturating_add(length);
-        let mut chunk = self.ahead.take().map_or_else(Vec::new, HeldBytes::into_vec);
+        let mut chunk = std::mem::take(&mut self.ahead);
         let mut chunk_start = self.at.saturating_sub(Searchable::length(chunk.as_slice()));
         if start < chunk_start {
             self.decoding = decoding();
@@ -254,14 +287,12 @@ impl<'o> Serving<'o> {
                 copied.extend_from_slice(within(&chunk, chunk_start, from, to));
             }
             if to == end {
-                let ahead = within(&chunk, chunk_start, end, chunk_end).to_vec();
-                self.ahead = context.hold(ahead).ok();
+                self.ahead = within(&chunk, chunk_start, end, chunk_end).to_vec();
                 return Ok(copied);
             }
             chunk.clear();
             chunk_start = self.at;
             if !self.decoding.pull(&mut chunk)? {
-                self.ahead = None;
                 return Ok(copied);
             }
             self.at = self.at.saturating_add(Searchable::length(chunk.as_slice()));
@@ -316,9 +347,15 @@ fn window_of(decoding: Decoding<'_>, start: u64, length: u64) -> Decoding<'_> {
 }
 
 struct WindowOfTheDecoding<'o> {
-    decoding: Box<dyn Pull + 'o>,
+    decoding: Box<dyn Decoded + 'o>,
     left_to_skip: u64,
     left_to_take: u64,
+}
+
+impl Decoded for WindowOfTheDecoding<'_> {
+    fn kept_bytes(&self) -> u64 {
+        self.decoding.kept_bytes()
+    }
 }
 
 impl Pull for WindowOfTheDecoding<'_> {
@@ -435,8 +472,6 @@ fn digits_end<T: Searchable + ?Sized>(content: &T, from: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
-
     use std::cell::Cell;
     use std::fmt::Write as _;
     use std::rc::Rc;
@@ -446,6 +481,7 @@ mod tests {
 
     use super::{Decoding, ObjectStreamLayout, ObjectStreams, UNCHARGED_DECODINGS_TO_FIND_OBJECTS};
     use crate::held_bytes::{HeldBytes, ProducedBytesHeld};
+    use crate::pdf::filters::Decoded;
     use crate::pdf::names::DocumentSigns;
     use crate::pdf::objects::Home;
     use crate::pdf::objects::ObjectTable;
@@ -460,15 +496,21 @@ mod tests {
         work: WorkMeter,
     }
 
+    impl Decoded for Pieces {
+        fn kept_bytes(&self) -> u64 {
+            0
+        }
+    }
+
     impl Pull for Pieces {
         fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
-            let end = (self.at + PIECE).min(self.bytes.len());
+            let end = self.at.saturating_add(PIECE).min(self.bytes.len());
             if self.at == end {
                 return Ok(false);
             }
             self.work.charge_bytes_within_the_budget(
                 ByteWork::Decoded,
-                u64::try_from(end - self.at).unwrap(),
+                u64::try_from(end.saturating_sub(self.at)).unwrap(),
             )?;
             into.extend_from_slice(&self.bytes[self.at..end]);
             self.at = end;
@@ -485,7 +527,7 @@ mod tests {
         let decodings = Rc::clone(decodings);
         let work = work.clone();
         Rc::new(move || {
-            decodings.set(decodings.get() + 1);
+            decodings.set(decodings.get().saturating_add(1));
             Box::new(Pieces {
                 bytes: Rc::clone(&bytes),
                 at: 0,
@@ -496,10 +538,10 @@ mod tests {
 
     fn object_stream(bodies: &[Vec<u8>]) -> (Vec<u8>, ObjectStreamLayout) {
         let mut header = String::new();
-        let mut offset = 0;
+        let mut offset = 0usize;
         for (number, body) in (1000..).zip(bodies) {
             write!(header, "{number} {offset} ").unwrap();
-            offset += body.len();
+            offset = offset.saturating_add(body.len());
         }
         let first = u64::try_from(header.len()).unwrap();
         let mut stream = header.into_bytes();

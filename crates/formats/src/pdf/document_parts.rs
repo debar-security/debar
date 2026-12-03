@@ -190,8 +190,6 @@ fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
-
     use std::fmt::Write as _;
     use std::io::Write as _;
 
@@ -220,7 +218,7 @@ mod tests {
                     scan_bytes_left: None,
                     files_left: None,
                 },
-                room_to_produce: ROOM - held.bytes(),
+                room_to_produce: ROOM.saturating_sub(held.bytes()),
                 most_files: None,
                 deepest_level: 16,
                 most_decoded_script_bytes: None,
@@ -241,7 +239,10 @@ mod tests {
 
     fn script(number: usize) -> Vec<u8> {
         let mut script = format!("var script{number} = '").into_bytes();
-        script.resize(SCRIPT_BYTES, b'a' + u8::try_from(number).unwrap());
+        script.resize(
+            SCRIPT_BYTES,
+            b'a'.saturating_add(u8::try_from(number).unwrap()),
+        );
         script.extend_from_slice(b"';");
         script
     }
@@ -258,10 +259,10 @@ mod tests {
             })
             .collect();
         let mut header = String::new();
-        let mut offset = 0;
+        let mut offset = 0usize;
         for (number, body) in (1000..).zip(&bodies) {
             write!(header, "{number} {offset} ").unwrap();
-            offset += body.len();
+            offset = offset.saturating_add(body.len());
         }
         let mut decoded = header.clone().into_bytes();
         decoded.extend(bodies.concat());
@@ -305,7 +306,7 @@ mod tests {
                 _ => 0,
             };
             assert!(
-                held.bytes() + produced <= ROOM,
+                held.bytes().saturating_add(produced) <= ROOM,
                 "{} bytes held and {produced} handed on, in a room of {ROOM}",
                 held.bytes()
             );

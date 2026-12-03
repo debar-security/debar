@@ -1,0 +1,236 @@
+#![forbid(unsafe_code)]
+
+use std::alloc::System;
+use std::fmt::Write as _;
+use std::io::Write as _;
+
+use cap::Cap;
+use debar_formats::{
+    ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object, PDF_DOCUMENTS,
+    PartBytes, ProducedBytesHeld, Room,
+};
+use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
+use debar_platform::input::ObjectBytes as _;
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+
+#[global_allocator]
+static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
+
+const KIBIBYTE: usize = 1024;
+const MEBIBYTE: usize = 1024 * KIBIBYTE;
+const WORKING_STATE_BYTES: usize = 256 * KIBIBYTE;
+
+type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+struct ObjectStreams {
+    streams: usize,
+    scripts_in_each: usize,
+    script_bytes: usize,
+    flate_filters: usize,
+}
+
+fn script(number: usize, bytes: usize) -> Vec<u8> {
+    let mut script = format!("var script{number:04} = '").into_bytes();
+    script.resize(bytes, b' ');
+    script.extend_from_slice(b"';");
+    script
+}
+
+fn flated(mut bytes: Vec<u8>, filters: usize) -> Result<Vec<u8>, std::io::Error> {
+    for _ in 0..filters {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&bytes)?;
+        bytes = encoder.finish()?;
+    }
+    Ok(bytes)
+}
+
+fn pdf_of(layout: &ObjectStreams) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let filters = vec!["/FlateDecode"; layout.flate_filters].join(" ");
+    let mut document = b"%PDF-1.5\n".to_vec();
+    for stream in 0..layout.streams {
+        let mut header = String::new();
+        let mut bodies = Vec::new();
+        for member in 0..layout.scripts_in_each {
+            let number = stream
+                .checked_mul(layout.scripts_in_each)
+                .and_then(|first| first.checked_add(member))
+                .ok_or("the script number fits")?;
+            let object = number.checked_add(1000).ok_or("the object number fits")?;
+            write!(header, "{object} {} ", bodies.len())?;
+            bodies.extend_from_slice(b"<< /S /JavaScript /JS (");
+            bodies.extend_from_slice(&script(number, layout.script_bytes));
+            bodies.extend_from_slice(b") >>\n");
+        }
+        let mut decoded = header.clone().into_bytes();
+        decoded.extend_from_slice(&bodies);
+        let data = flated(decoded, layout.flate_filters)?;
+        let object = stream.checked_add(1).ok_or("the stream number fits")?;
+        write!(
+            &mut WriteBytes(&mut document),
+            "{object} 0 obj\n<< /Type/ObjStm /N {} /First {} /Filter [{filters}] /Length {}>>\nstream\n",
+            layout.scripts_in_each,
+            header.len(),
+            data.len()
+        )?;
+        document.extend_from_slice(&data);
+        document.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    document.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    Ok(document)
+}
+
+struct WriteBytes<'b>(&'b mut Vec<u8>);
+
+impl std::fmt::Write for WriteBytes<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
+}
+
+fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext {
+    ModuleContext::new(
+        ContextOfTheObject {
+            room: Room {
+                scan_time_spent: false,
+                largest_file: None,
+                scan_bytes_left: None,
+                files_left: None,
+            },
+            room_to_produce: room.saturating_sub(held.bytes()),
+            most_files: None,
+            deepest_level: 16,
+            most_decoded_script_bytes: None,
+            largest_page_normalised: None,
+            largest_page_without_tags: None,
+            largest_text_normalised: None,
+            largest_vba_module: None,
+            found_inside_another: false,
+            facts_wanted: false,
+            current_kind: ObjectKind::Pdf,
+            text_normalised_in_pieces_of: None,
+        },
+        None,
+        WorkMeter::unlimited(),
+    )
+    .charging_what_it_holds_to(held)
+}
+
+struct Walked {
+    most_kept_between_calls: usize,
+    scripts_handed_on_whole: Vec<usize>,
+}
+
+fn walked_holding(
+    layout: &ObjectStreams,
+    room: usize,
+) -> Result<Walked, Box<dyn std::error::Error>> {
+    let document = pdf_of(layout)?;
+    let room = u64::try_from(room)?;
+    let held = ProducedBytesHeld::default();
+    let object = Object::held(document, WorkMeter::unlimited());
+    let before = ALLOCATOR.allocated();
+    let mut parts = PDF_DOCUMENTS.open(object, &mut context(room, &held))?;
+    let mut most_kept_between_calls = 0;
+    let mut scripts_handed_on_whole = Vec::new();
+    loop {
+        most_kept_between_calls =
+            most_kept_between_calls.max(ALLOCATOR.allocated().saturating_sub(before));
+        let Some(output) = parts.next(&mut context(room, &held))? else {
+            break;
+        };
+        let ModuleOutput::Part(part) = output else {
+            continue;
+        };
+        let handed_on = match part.bytes {
+            PartBytes::Produced(bytes) => bytes,
+            PartBytes::Regenerable(bytes) => {
+                let mut all = vec![0u8; usize::try_from(bytes.length())?];
+                bytes.read_at(0, &mut all)?;
+                all
+            }
+            PartBytes::HeldElsewhere {
+                bytes,
+                offset,
+                length,
+            } => {
+                let mut all = vec![0u8; usize::try_from(length)?];
+                bytes.read_at(offset, &mut all)?;
+                all
+            }
+            PartBytes::Window { .. } => Vec::new(),
+        };
+        if let Some(number) = script_number(&handed_on)
+            && handed_on == script(number, layout.script_bytes)
+        {
+            scripts_handed_on_whole.push(number);
+        }
+    }
+    Ok(Walked {
+        most_kept_between_calls,
+        scripts_handed_on_whole,
+    })
+}
+
+fn script_number(bytes: &[u8]) -> Option<usize> {
+    let digits = bytes.strip_prefix(b"var script")?.get(..4)?;
+    std::str::from_utf8(digits).ok()?.parse().ok()
+}
+
+fn every_script(layout: &ObjectStreams) -> Option<Vec<usize>> {
+    Some((0..layout.streams.checked_mul(layout.scripts_in_each)?).collect())
+}
+
+#[test]
+fn a_decoder_kept_between_the_objects_of_an_object_stream_fits_the_produced_bytes_room() -> Outcome
+{
+    let layout = ObjectStreams {
+        streams: 1,
+        scripts_in_each: 8,
+        script_bytes: 32 * KIBIBYTE,
+        flate_filters: 16,
+    };
+    let room = 256 * KIBIBYTE;
+
+    let walked = walked_holding(&layout, room)?;
+
+    assert_eq!(
+        Some(walked.scripts_handed_on_whole),
+        every_script(&layout),
+        "every script is handed on"
+    );
+    assert!(
+        walked.most_kept_between_calls <= room.saturating_add(WORKING_STATE_BYTES),
+        "{} bytes kept between calls, in a room of {room}",
+        walked.most_kept_between_calls
+    );
+    Ok(())
+}
+
+#[test]
+fn forty_object_streams_of_one_mebibyte_hold_no_more_than_two_mebibytes_between_calls() -> Outcome {
+    let layout = ObjectStreams {
+        streams: 40,
+        scripts_in_each: 1,
+        script_bytes: MEBIBYTE,
+        flate_filters: 1,
+    };
+    let room = 2 * MEBIBYTE;
+
+    let walked = walked_holding(&layout, room)?;
+
+    assert_eq!(
+        Some(walked.scripts_handed_on_whole),
+        every_script(&layout),
+        "every script is handed on"
+    );
+    assert!(
+        walked.most_kept_between_calls <= room.saturating_add(WORKING_STATE_BYTES),
+        "{} bytes kept between calls, in a room of {room}",
+        walked.most_kept_between_calls
+    );
+    Ok(())
+}

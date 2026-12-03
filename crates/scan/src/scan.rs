@@ -499,7 +499,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn held_if_it_fits(&self, window: Object<'o>) -> Result<(Object<'o>, u64), ScanFailure> {
         let length = window.length();
-        let room = self.room_to_produce();
+        let room = self
+            .room_to_produce()
+            .min(self.ledger.room().largest_admitted().unwrap_or(u64::MAX));
         let Some(fitting) = usize::try_from(length).ok().filter(|_| length <= room) else {
             return Ok((window, 0));
         };

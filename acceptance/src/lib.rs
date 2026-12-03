@@ -445,9 +445,13 @@ pub fn scan_holding_produced_bytes(
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<Vec<Value>, _>>()?;
+    a_completed_scan(seen, &profile)
+}
+
+fn a_completed_scan(seen: Vec<Value>, profile: &Path) -> Outcome<ScanHoldingProducedBytes> {
     completed(&seen)?;
     Ok(ScanHoldingProducedBytes {
-        peak_heap_bytes: peak_heap_of(&profile)?,
+        peak_heap_bytes: peak_heap_of(profile)?,
         seen,
     })
 }
@@ -550,4 +554,37 @@ pub fn comparison_report_objects(
     text.lines()
         .map(|line| Ok(serde_json::from_str(line)?))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{Outcome, a_completed_scan, scratch_directory, write_file};
+
+    const MASSIF_PROFILE: &[u8] =
+        b"snapshot=0\nmem_heap_B=1000\nmem_heap_extra_B=24\nsnapshot=1\nmem_heap_B=4000\nmem_heap_extra_B=96\n";
+
+    #[test]
+    fn a_scan_that_did_not_complete_gives_no_peak_heap_however_valid_its_profile() -> Outcome<()> {
+        let directory = scratch_directory("heap-of-an-incomplete-scan")?;
+        let profile = directory.join("massif.out");
+        write_file(&profile, MASSIF_PROFILE)?;
+        let report = json!({ "verdict": "NothingFound", "reported": [], "limits": ["scan-time"] });
+
+        let completed = a_completed_scan(
+            vec![report.clone(), json!({ "ending": "complete" })],
+            &profile,
+        )?;
+        let ended_on_a_limit = a_completed_scan(
+            vec![report.clone(), json!({ "ending": "limit-reached" })],
+            &profile,
+        );
+        let without_an_ending = a_completed_scan(vec![report], &profile);
+
+        assert_eq!(completed.peak_heap_bytes, 4096);
+        assert!(ended_on_a_limit.is_err());
+        assert!(without_an_ending.is_err());
+        Ok(())
+    }
 }

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use debar_platform::input::InputError;
 
 use crate::object::Object;
-use crate::pdf::filters::{SourceFactory, StageOutcome, StageReport, pipeline};
+use crate::pdf::filters::{Decoded, SourceFactory, StageOutcome, StageReport, pipeline};
 use crate::pdf::object_streams::Decoding;
 use crate::pdf::objects::Filter;
 use crate::pulled::{Pull, PullFactory, PulledWhole, Reading, WindowSource, pull_all};
@@ -84,14 +84,14 @@ impl<'o> StreamWindow<'o> {
         })
     }
 
-    pub fn decoding(&self, filters: &[Filter], reading: Reading) -> Box<dyn Pull + 'o> {
+    pub fn decoding(&self, filters: &[Filter], reading: Reading) -> Box<dyn Decoded + 'o> {
         pipeline(self.source(), filters, None, reading, &self.document.work()).output
     }
 
     pub fn regenerating(&self, filters: &[Filter]) -> PullFactory<'o> {
         let window = self.clone();
         let filters = filters.to_vec();
-        Box::new(move || window.decoding(&filters, Reading::Again))
+        Box::new(move || -> Box<dyn Pull + 'o> { window.decoding(&filters, Reading::Again) })
     }
 
     pub fn decoded_again(&self, filters: &[Filter]) -> Decoding<'o> {

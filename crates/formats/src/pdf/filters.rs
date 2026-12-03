@@ -12,7 +12,7 @@ use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::pdf::objects::Filter;
-use crate::pulled::{Pull, Reading};
+use crate::pulled::{Pull, Reading, WindowSource};
 
 pub const DECODED_IN_STEPS_OF: u64 = 256 * 1024;
 const MOST_OUTPUT_PER_STEP: usize = 64 * 1024;
@@ -39,8 +39,20 @@ impl StageReport {
     };
 }
 
+pub trait Decoded: Pull {
+    fn kept_bytes(&self) -> u64;
+}
+
+impl Decoded for WindowSource<'_> {
+    fn kept_bytes(&self) -> u64 {
+        0
+    }
+}
+
 pub trait Decoder {
     fn decode(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize;
+
+    fn kept_bytes(&self) -> u64;
 
     fn finished(&self) -> Option<StageOutcome>;
 
@@ -91,7 +103,7 @@ pub const fn step_full(output: &[u8]) -> bool {
     output.len() >= MOST_OUTPUT_PER_STEP
 }
 
-pub type SourceFactory<'a> = Rc<dyn Fn(Reading) -> Box<dyn Pull + 'a> + 'a>;
+pub type SourceFactory<'a> = Rc<dyn Fn(Reading) -> Box<dyn Decoded + 'a> + 'a>;
 
 struct Chain<'a> {
     source: SourceFactory<'a>,
@@ -107,7 +119,7 @@ impl<'a> Chain<'a> {
         through: usize,
         reading: Reading,
         reports: &mut Vec<Rc<Cell<StageReport>>>,
-    ) -> Box<dyn Pull + 'a> {
+    ) -> Box<dyn Decoded + 'a> {
         let mut output = (self.source)(reading);
         for (position, filter) in self.filters.iter().enumerate().take(through) {
             let report = Rc::new(Cell::new(StageReport::UNFINISHED));
@@ -128,7 +140,6 @@ impl<'a> Chain<'a> {
                 after_the_replay: Vec::new(),
                 decoder,
                 pending: Vec::new(),
-                decoded_in_this_step: Vec::new(),
                 upstream_finished: false,
                 produced: 0,
                 report,
@@ -139,7 +150,7 @@ impl<'a> Chain<'a> {
 }
 
 struct Replay<'a> {
-    source: Box<dyn Pull + 'a>,
+    source: Box<dyn Decoded + 'a>,
     left_to_skip: u64,
     left_to_take: u64,
 }
@@ -147,14 +158,13 @@ struct Replay<'a> {
 struct FilterStage<'a> {
     chain: Rc<Chain<'a>>,
     position: usize,
-    upstream: Box<dyn Pull + 'a>,
+    upstream: Box<dyn Decoded + 'a>,
     left_to_skip: u64,
     input_at: u64,
     replay: Option<Replay<'a>>,
     after_the_replay: Vec<u8>,
     decoder: Box<dyn Decoder>,
     pending: Vec<u8>,
-    decoded_in_this_step: Vec<u8>,
     upstream_finished: bool,
     produced: u64,
     report: Rc<Cell<StageReport>>,
@@ -247,12 +257,31 @@ impl FilterStage<'_> {
     }
 }
 
+fn capacity_of(bytes: &Vec<u8>) -> u64 {
+    u64::try_from(bytes.capacity()).unwrap_or(u64::MAX)
+}
+
+impl Decoded for FilterStage<'_> {
+    fn kept_bytes(&self) -> u64 {
+        capacity_of(&self.pending)
+            .saturating_add(capacity_of(&self.after_the_replay))
+            .saturating_add(self.decoder.kept_bytes())
+            .saturating_add(self.upstream.kept_bytes())
+            .saturating_add(
+                self.replay
+                    .as_ref()
+                    .map_or(0, |replay| replay.source.kept_bytes()),
+            )
+    }
+}
+
 fn skippable(left: u64, available: usize) -> usize {
     usize::try_from(left).unwrap_or(usize::MAX).min(available)
 }
 
 impl Pull for FilterStage<'_> {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+        let mut decoded_in_this_step = Vec::with_capacity(MOST_OUTPUT_PER_STEP);
         loop {
             if let Some(outcome) = self.decoder.finished() {
                 self.finish(outcome)?;
@@ -261,13 +290,13 @@ impl Pull for FilterStage<'_> {
             if self.pending.is_empty() {
                 self.refill()?;
             }
-            self.decoded_in_this_step.clear();
+            decoded_in_this_step.clear();
             let consumed = self
                 .decoder
                 .decode(
                     &self.pending,
                     self.no_more_input(),
-                    &mut self.decoded_in_this_step,
+                    &mut decoded_in_this_step,
                 )
                 .min(self.pending.len());
             self.pending.drain(..consumed);
@@ -277,12 +306,12 @@ impl Pull for FilterStage<'_> {
             if let Some(offset) = self.decoder.read_again_from() {
                 self.read_again_from(offset);
             }
-            let appended = self.decoded_in_this_step.len();
+            let appended = decoded_in_this_step.len();
             self.chain.work.charge_bytes_within_the_budget(
                 ByteWork::Decoded,
                 u64::try_from(appended).unwrap_or(u64::MAX),
             )?;
-            into.extend_from_slice(&self.decoded_in_this_step);
+            into.extend_from_slice(&decoded_in_this_step);
             if appended > 0 {
                 self.produced = self
                     .produced
@@ -301,7 +330,7 @@ impl Pull for FilterStage<'_> {
 }
 
 pub struct Pipeline<'a> {
-    pub output: Box<dyn Pull + 'a>,
+    pub output: Box<dyn Decoded + 'a>,
     pub reports: Vec<Rc<Cell<StageReport>>>,
 }
 
@@ -341,6 +370,10 @@ struct Settled(StageOutcome);
 impl Decoder for Settled {
     fn decode(&mut self, input: &[u8], _last: bool, _output: &mut Vec<u8>) -> usize {
         input.len()
+    }
+
+    fn kept_bytes(&self) -> u64 {
+        0
     }
 
     fn finished(&self) -> Option<StageOutcome> {

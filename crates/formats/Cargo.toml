@@ -13,5 +13,8 @@ debar-platform.workspace = true
 flate2.workspace = true
 memchr.workspace = true
 
+[dev-dependencies]
+cap.workspace = true
+
 [lints]
 workspace = true

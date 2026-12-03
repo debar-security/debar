@@ -29,7 +29,8 @@ pub struct HeldBytes {
 }
 
 impl HeldBytes {
-    pub(crate) fn charged_to(held: &ProducedBytesHeld, bytes: Vec<u8>) -> Self {
+    pub(crate) fn charged_to(held: &ProducedBytesHeld, mut bytes: Vec<u8>) -> Self {
+        bytes.shrink_to_fit();
         let charged = ObjectBytes::length(bytes.as_slice());
         held.charge(charged);
         Self {
@@ -56,6 +57,28 @@ impl Drop for HeldBytes {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct ChargedRoom {
+    charged: u64,
+    held: ProducedBytesHeld,
+}
+
+impl ChargedRoom {
+    pub(crate) fn charged_to(held: &ProducedBytesHeld, bytes: u64) -> Self {
+        held.charge(bytes);
+        Self {
+            charged: bytes,
+            held: held.clone(),
+        }
+    }
+}
+
+impl Drop for ChargedRoom {
+    fn drop(&mut self) {
+        self.held.release(self.charged);
+    }
+}
+
 impl ObjectBytes for HeldBytes {
     fn length(&self) -> u64 {
         self.bytes.as_slice().length()
@@ -68,8 +91,6 @@ impl ObjectBytes for HeldBytes {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
-
     use super::{HeldBytes, ProducedBytesHeld};
 
     #[test]

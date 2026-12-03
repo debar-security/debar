@@ -265,8 +265,19 @@ fn objects_inside_a_pdf_object_stream_are_scanned_like_any_other_object() {
         .filter(|object| detections(object) == ["Test.Script.UNOFFICIAL"])
         .collect();
     assert_eq!(detected.len(), 4, "{REQUIREMENT}");
-    assert!(holding(&found, held).is_some(), "{REQUIREMENT}");
-    assert!(holding(&found, retried).is_some(), "{REQUIREMENT}");
+    for stream_or_script in [
+        held.as_slice(),
+        retried.as_slice(),
+        b"var body = 'PDFSCRIPTBODY';",
+        b"var retried = 'PDFSCRIPTBODY';",
+    ] {
+        let object = holding(&found, stream_or_script).expect(REQUIREMENT);
+        assert_eq!(
+            detections(object),
+            ["Test.Script.UNOFFICIAL"],
+            "{REQUIREMENT}"
+        );
+    }
     for object in detected {
         assert_eq!(object["depth"], 1, "{REQUIREMENT}");
     }

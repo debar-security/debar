@@ -195,6 +195,14 @@ impl Inflater for LzwInflater {
         self.step = Step::Clearing;
     }
 
+    fn kept_bytes(&self) -> u64 {
+        let entries = self
+            .table
+            .capacity()
+            .saturating_mul(std::mem::size_of::<Entry>());
+        u64::try_from(entries.saturating_add(self.string.capacity())).unwrap_or(u64::MAX)
+    }
+
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation) {
         let mut at = 0usize;
         loop {

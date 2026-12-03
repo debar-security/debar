@@ -11,6 +11,8 @@ pub enum Inflation {
 pub trait Inflater {
     fn restart(&mut self);
 
+    fn kept_bytes(&self) -> u64;
+
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation);
 }
 
@@ -161,6 +163,10 @@ impl<I: Inflater> FirstAttempt<I> {
 }
 
 impl<I: Inflater> Decoder for FirstAttempt<I> {
+    fn kept_bytes(&self) -> u64 {
+        self.inflater.kept_bytes()
+    }
+
     fn decode(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
         let consumed = self.decode_within(input, last, output);
         if self.read_again_from.is_none() {

@@ -2,7 +2,7 @@ use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 use debar_platform::input::ObjectBytes;
 
-use crate::held_bytes::{HeldBytes, ProducedBytesHeld};
+use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
 use crate::limits::{Limit, Reached, Room};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,10 +153,7 @@ impl ModuleContext {
 
     #[must_use]
     pub fn room_to_decode(&self) -> Option<u64> {
-        match (self.room.largest_file, self.room.scan_bytes_left) {
-            (Some(largest), Some(left)) => Some(largest.min(left)),
-            (largest, left) => largest.or(left),
-        }
+        self.room.largest_admitted()
     }
 
     #[must_use]
@@ -171,6 +168,12 @@ impl ModuleContext {
         self.room_to_produce
             .saturating_add(self.held_when_made)
             .saturating_sub(self.produced_bytes_held.bytes())
+            .min(self.room_to_decode().unwrap_or(u64::MAX))
+    }
+
+    pub(crate) fn charge(&self, bytes: u64) -> Option<ChargedRoom> {
+        (bytes <= self.room_to_produce())
+            .then(|| ChargedRoom::charged_to(&self.produced_bytes_held, bytes))
     }
 
     pub fn hold(&self, bytes: Vec<u8>) -> Result<HeldBytes, Vec<u8>> {

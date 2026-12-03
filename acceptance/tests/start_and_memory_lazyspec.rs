@@ -201,11 +201,11 @@ fn a_pdfs_object_streams_are_held_among_the_produced_bytes() {
         }
     }
     assert!(
-        held_beyond_no_streams < u64::try_from(5 * MEBIBYTE).unwrap(),
+        held_beyond_no_streams < u64::try_from(4 * MEBIBYTE + MEBIBYTE / 4).unwrap(),
         "{REQUIREMENT}: {held_beyond_no_streams} bytes beyond a PDF of no object streams"
     );
     assert!(
-        held_for_many < u64::try_from(4 * MEBIBYTE).unwrap(),
+        held_for_many < u64::try_from(MEBIBYTE).unwrap(),
         "{REQUIREMENT}: {held_for_many} bytes beyond {FEW_OBJECT_STREAMS} object streams"
     );
     assert!(
