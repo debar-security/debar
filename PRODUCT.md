@@ -85,9 +85,9 @@ A requirement that quotes a heading in `specs/` is proved by its test on every c
 Files, streamed bytes, and every object extracted from them. **Who:** anyone; every byte is the attacker's. **Wants:** evasion, false positive, crash, exhaustion, code execution, disclosure.
 
 - **Bounded.** As Constitution §8 requires, with its bounds set as §20 requires and §20's exceptions; every format module is fuzzed. One scan's memory: "Scanning One File Holds At Most 32 MiB Of Memory".
-- **Limits reported as each mode reports them.** Compatibility mode reports a limit as the reference scanner does: a default scan that reaches one reports what it found, nothing found included, and alerts on a limit only when asked ("At Most One Limit Alert Is Reported, And Only When Asked For"; "A Scan That Would Exceed Its Time Limit Stops, Keeps What It Found, And Alerts Only When Asked"), this is the reference scanner's default, kept on purpose. Debar's comparison report names content a limit cuts or skips among the limits reached ("Content A Limit Cuts Or Skips Is Named Among The Limits Reached"). Native mode reports a file it cannot read or scan as an error, never as clean ("Three verdicts" above); how its default scan reports a limit reached is the open decision #96, and piece 9 builds native mode's reports.
+- **Limits reported as each mode reports them.** Compatibility mode reports a limit as the reference scanner does: a default scan that reaches one reports what it found, nothing found included, and alerts on a limit only when asked ("At Most One Limit Alert Is Reported, And Only When Asked For"; "A Scan That Would Exceed Its Time Limit Stops, Keeps What It Found, And Alerts Only When Asked"), this is the reference scanner's default, kept on purpose. Debar's comparison report names content a limit cuts or skips among the limits reached ("Content A Limit Cuts Or Skips Is Named Among The Limits Reached"). Native mode reports a scan a limit cut as incomplete, and a file it cannot read or scan as an error, never as clean ("Three verdicts" above; piece 9 builds native mode's reports).
 - **Detections the reference makes, and only proved ones beyond.** Matching gets at least what the reference scanner hands it, so a file built to parse differently in Debar evades nothing, and a detection beyond the reference's is admitted only once proved (§1, §2).
-- **Trusted only by the databases.** An object is trusted, allowlisted or skipped only as the databases and settings say, and trust reaches no further than the object it names ("A File Whose Hash Is Listed As A False Positive Is Trusted, Whatever Detected It"; "A False-Positive Hash Of An Object Inside Another Trusts Only That Object").
+- **Trusted only by the databases.** An object is trusted, allowlisted or skipped only as the databases and settings say, and trust covers the object named and what it contains, never the object that contains it ("A File Whose Hash Is Listed As A False Positive Is Trusted, Whatever Detected It"; "A False-Positive Hash Of An Object Inside Another Trusts Only That Object").
 - **Memory safe.** No content makes Debar read or write memory it does not own (§18).
 - **Confined.** Content is read only through the input gate (§9), and the engine has no code that starts a program or opens a network socket while scanning ("A confined scanner" above).
 
@@ -159,8 +159,8 @@ A scanner's commands, socket protocol and configuration, translated onto native 
 
 Content a scan sets aside on disk, through the filesystem gate. **Who:** only the scan that wrote it, on a machine other users may share. **Wants:** disclosure (another user reading scanned content), tampering (spilled bytes changed to change what is matched), exhaustion (a full disk), privilege (a planted link that makes Debar write elsewhere).
 
-- **Private.** No other user or process can read, change, replace or redirect it, during the scan or after (#98).
-- **Bounded.** Its space is a setting, and a shortage ends the scan as the scan's mode reports one it could not finish, never as clean (§15, §20; #98).
+- **Private.** No other user or process can read, change, replace or redirect it, during the scan or after (piece 9, native mode's streamed input and spill, to the design #98 settles).
+- **Bounded.** Its space is a setting, and a shortage ends the scan as the scan's mode reports one it could not finish, never as clean (§15, §20; piece 9, as above).
 
 ### Threads and concurrent scans
 
@@ -176,9 +176,9 @@ Pull requests, issues, comments and review text, and the dependencies, toolchain
 
 - **Only trusted work reaches an unattended run.** An unattended `/autofix` run acts only on an issue whose text comes from people the project trusts, or that a trusted person has marked safe to work. This does not hold: an unattended run takes any issue in Open on the board without `agent-blocked` or `needs-decision` (`xtask/src/autofix_queue.rs`), whoever wrote it, the comparison harness's mirrored issues included; #79 makes it hold.
 - **An unattended run never merges** (`pr` skill, "Merge it"). It holds the GitHub token of the developer whose machine runs it, with the `project` scope the board needs (`autofix` skill); that token is not narrowed to what a run needs (#79).
-- **Workflows checked.** `zizmor` checks every workflow on every change (`cargo xtask workflows`), and a workflow run from an outside contributor's fork waits for the owner's approval, given only after any change to `.github/` or `.clusterfuzzlite/` is read (`pr` skill).
-- **Dependencies pinned and checked.** Every dependency names one exact `=` version, the lockfile is committed and builds run `--locked`; Cargo refuses a version published less than 14 days ago (`.cargo/config.toml`); `cargo deny` allows only crates.io, the licences in `CODING-GUIDELINES.md`, "Depend with care", no known advisory, and the bans the layers set (`cargo xtask dependencies`).
-- **Protections not weakened**, **Dependencies and provenance** and **No secrets or hidden instructions**: the blocking checks of the same names in `.coderabbit/pre-merge-checks/`. CodeRabbit reads them from the pull request's own branch, so a branch can rewrite them (#113); a change to `.coderabbit.yaml`, `.coderabbit/` or a required job's workflow therefore merges only with the owner's approval recorded on it, after whoever merges has read every change to the protective files (`pr` skill).
+- **Workflows checked.** Every workflow is checked on every change, and a run from an outside contributor's fork waits for the owner (`cargo xtask workflows`; the `pr` skill).
+- **Dependencies pinned and checked.** No dependency enters or changes except by an exact version reviewed in a pull request, from crates.io, under an allowed licence and with no known advisory ("Depend with care" in `CODING-GUIDELINES.md`; `cargo xtask dependencies`).
+- **Protections not weakened**, **Dependencies and provenance** and **No secrets or hidden instructions**: the blocking checks of the same names in `.coderabbit/pre-merge-checks/`. CodeRabbit reads them from the pull request's own branch, so a branch can rewrite them (#113); until that is closed, a person guards a change to them before it merges (the `pr` skill, "Merging").
 - **The study stays private.** Nothing about a reference scanner's inner workings is committed (§4).
 
 ### Debar's releases
@@ -186,7 +186,7 @@ Pull requests, issues, comments and review text, and the dependencies, toolchain
 The programs and packages a release publishes. **Who:** the release workflow builds them; anyone downloads them. **Wants:** tampering (a changed program), code execution wherever Debar is installed.
 
 - **Nothing borrowed, nothing known open.** A release is cut only once `cargo xtask release-check` passes (§13), and waits for #99, no open `security` issue and a full audit (`architecture-overview/ROADMAP.md`, "Checks to build").
-- **Verifiable.** Every published program and package is signed, with its digest and build provenance published beside it, and is built reproducibly, so a user can tell a changed program from the one released (the release workflow, before the first release).
+- **Verifiable.** Every published program and package is signed, with its digest and build provenance published beside it, and is built reproducibly, so a user can tell a changed program from the one released (`architecture-overview/ROADMAP.md`, "Checks to build").
 
 ## Where Debar differs on purpose
 
