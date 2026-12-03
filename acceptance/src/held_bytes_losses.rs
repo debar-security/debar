@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Holder {
     Ole2,
-    Pdf,
     Other,
 }
 
@@ -12,8 +11,7 @@ pub enum Seen {
     Matched,
     Hashed,
     Alert,
-    ScriptFact,
-    OtherFact,
+    Fact,
     Entry,
     HeldBytesLimit,
     OtherLimit,
@@ -89,12 +87,6 @@ pub fn losses_the_held_bytes_limit_explains(
     Ok(HeldBytesLosses {
         lost: aligned.lost,
         objects_adding_the_limit,
-    })
-}
-
-fn is_a_part_lost_whole(held: &[Sighted], lost: &BTreeSet<usize>, part: u64) -> bool {
-    held.iter().enumerate().all(|(index, sighted)| {
-        lost.contains(&index) || (sighted.object != part && sighted.parent != Some(part))
     })
 }
 
@@ -279,12 +271,6 @@ fn is_left_out_of(
                 && sighting.a_script
                 && what_matching_saw
                 && are_its_script_views_lost_whole(held, lost, object)
-        }
-        Holder::Pdf => {
-            (sighting.object == object && sighting.seen == Seen::ScriptFact)
-                || (sighting.parent == Some(object)
-                    && what_matching_saw
-                    && is_a_part_lost_whole(held, lost, sighting.object))
         }
         Holder::Other => false,
     }

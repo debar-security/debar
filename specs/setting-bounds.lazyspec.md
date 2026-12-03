@@ -44,3 +44,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.
 - At `0B` they are decoded again from the file when read, so the scan reads more of the file than at the default.
+
+## memory.pdf-object-stream-bytes Bounds The Memory A PDF Holds For Its Object Streams
+
+- A PDF document holds its decoded object streams in memory only while together they fit it, however many object streams it has.
+- An object stream beyond it is decoded again from the file each time its objects are read, so at `0B` a PDF gives the same detections and verdict as at the default, names no limit, and reads more of the file.

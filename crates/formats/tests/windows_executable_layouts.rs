@@ -140,6 +140,7 @@ impl Pe {
                 largest_page_without_tags: None,
                 largest_text_normalised: None,
                 largest_vba_module: None,
+                most_pdf_object_stream_bytes_held: None,
                 found_inside_another: false,
                 facts_wanted: false,
                 current_kind: ObjectKind::WindowsExecutable,

@@ -2,7 +2,8 @@ use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
     DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN,
     DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN,
-    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES,
+    DEFAULT_MOST_PDF_OBJECT_STREAM_BYTES_HELD, DEFAULT_MOST_PRODUCED_BYTES_HELD,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
 };
@@ -44,6 +45,7 @@ pub enum SettingId {
     ReadsPerScannedByte,
     SectionHashBytesPerObjectByte,
     ProducedBytes,
+    PdfObjectStreamBytes,
     EveryMatch,
     PotentiallyUnwanted,
     HeuristicPrecedence,
@@ -110,7 +112,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 19] {
+pub fn settings_table() -> [Setting; 20] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -333,10 +335,25 @@ pub fn settings_table() -> [Setting; 19] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD),
             },
-            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it they are produced again when read, which costs time, not detections. A decoded or decompressed object produced again from the file, such as a gzip, bzip2 or ZIP member, counts those reads against `limits.reads-per-scanned-byte`, so a lower value can end a scan early, before a later match; the scan then ends incomplete, naming the bytes it was allowed to read, never silently. Normalised views are produced again from bytes read outside that allowance. Two known exceptions leave content out and name `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit; and a PDF object stream, undecoded or decoded again, that does not fit what is left of a fixed room of 8MiB per document, whatever this setting is. Until that fixed room is a setting, `held-bytes` also names it.",
+            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it they are produced again when read, which costs time, not detections. A decoded or decompressed object produced again from the file, such as a gzip, bzip2 or ZIP member, counts those reads against `limits.reads-per-scanned-byte`, so a lower value can end a scan early, before a later match; the scan then ends incomplete, naming the bytes it was allowed to read, never silently. Normalised views are produced again from bytes read outside that allowance. One known exception leaves content out and names `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit. A PDF's object streams are held within `memory.pdf-object-stream-bytes` instead.",
             bound: Bound::Resource {
                 bounds: "the memory one scan holds for produced content",
-                sizing: "peak memory per scan grows by up to this amount; besides it, the PDF module keeps a copy of each object stream decoded within this room for the rest of its document, outside this room, and the fixed 8MiB per document bounds only undecoded object streams and those decoded again; a lower value costs processor time to produce content again. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
+                sizing: "peak memory per scan grows by up to this amount; a lower value costs processor time to produce content again. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::PdfObjectStreamBytes,
+            scope: Scope::Memory,
+            setting: "pdf-object-stream-bytes",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_MOST_PDF_OBJECT_STREAM_BYTES_HELD),
+            },
+            does: "The most bytes of a PDF document's object streams held in memory, for the rest of the document, to find and read the objects inside them; an object stream beyond it is decoded again from the file each time its objects are read, which costs time, not detections.",
+            bound: Bound::Resource {
+                bounds: "the memory one PDF document holds for its object streams",
+                sizing: "peak memory per PDF document being scanned grows by up to this amount; a lower value costs processor time and reads of the file, decoding each object stream beyond it again whenever its objects are read",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

@@ -1,15 +1,21 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
+use debar_platform::input::InputError;
+
+use crate::object::Object;
+use crate::pdf::document::DocumentBytes;
+use crate::pdf::filter_chain::StreamWindow;
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
-use crate::pdf::objects::{Home, ObjectTable, object_id};
+use crate::pdf::objects::{Filter, Home, ObjectTable, object_id};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::stream_length::ObjectStreamText;
+use crate::pdf::stream_length::{ObjectStreamText, length_object_value};
 use crate::pdf::tokens::{
     dictionary_int, dictionary_value, is_digit, read_count, structure_space_forward,
 };
+use crate::pulled::Regenerated;
 
-pub const MOST_OBJECT_STREAM_BYTES_HELD: u64 = 8 * 1024 * 1024;
 const OBJECT_STREAM_TYPE: &[u8] = b"/Type/ObjStm";
 const FIRST_KEY: &[u8] = b"/First";
 const LENGTH_KEY: &[u8] = b"/Length";
@@ -50,45 +56,129 @@ fn widened(value: i32) -> u64 {
     u64::from_le_bytes(i64::from(value).to_le_bytes())
 }
 
-#[derive(Debug, Default)]
-pub struct ObjectStreams {
-    held: Vec<Rc<Vec<u8>>>,
+pub struct ObjectStreams<'o> {
+    streams: Vec<ObjectStream<'o>>,
     held_bytes: u64,
+    most_held: Option<u64>,
+    last_decoded_again: RefCell<Option<(usize, Object<'o>)>>,
+    failure: RefCell<Option<InputError>>,
 }
 
-impl ObjectStreamText for ObjectStreams {
-    fn object_stream(&self, stream: usize) -> Option<&[u8]> {
-        self.held.get(stream).map(|held| held.as_slice())
+enum ObjectStream<'o> {
+    Held(Rc<Vec<u8>>),
+    DecodedAgain(DecodedAgain<'o>),
+}
+
+pub struct DecodedAgain<'o> {
+    pub window: StreamWindow<'o>,
+    pub filters: Vec<Filter>,
+    pub length: u64,
+}
+
+pub enum ObjectStreamBytes<'o> {
+    Held(Rc<Vec<u8>>),
+    DecodedAgain(Object<'o>),
+}
+
+impl ObjectStreamText for ObjectStreams<'_> {
+    fn length_object_value(&self, stream: usize, start: u64, size: u64) -> Option<u64> {
+        match self.bytes(stream)? {
+            ObjectStreamBytes::Held(bytes) => length_object_value(bytes.as_slice(), start, size),
+            ObjectStreamBytes::DecodedAgain(object) => {
+                let text = DocumentBytes::reading_again(object);
+                let value = length_object_value(&text, start, size);
+                self.keep_failure(text.take_failure());
+                value
+            }
+        }
     }
 }
 
-impl ObjectStreams {
-    pub fn shared(&self, stream: usize) -> Option<Rc<Vec<u8>>> {
-        self.held.get(stream).map(Rc::clone)
+impl<'o> ObjectStreams<'o> {
+    pub fn new(most_held: Option<u64>) -> Self {
+        Self {
+            streams: Vec::new(),
+            held_bytes: 0,
+            most_held,
+            last_decoded_again: RefCell::new(None),
+            failure: RefCell::new(None),
+        }
     }
 
-    pub fn room_left(&self) -> u64 {
-        MOST_OBJECT_STREAM_BYTES_HELD.saturating_sub(self.held_bytes)
+    pub fn holds(&self, length: u64) -> bool {
+        self.most_held
+            .is_none_or(|most| self.held_bytes.saturating_add(length) <= most)
     }
 
-    pub fn add(
+    pub fn bytes(&self, stream: usize) -> Option<ObjectStreamBytes<'o>> {
+        Some(match self.streams.get(stream)? {
+            ObjectStream::Held(bytes) => ObjectStreamBytes::Held(Rc::clone(bytes)),
+            ObjectStream::DecodedAgain(decoded) => {
+                ObjectStreamBytes::DecodedAgain(self.decoded_again(stream, decoded))
+            }
+        })
+    }
+
+    pub fn take_failure(&self) -> Result<(), InputError> {
+        match self.failure.borrow_mut().take() {
+            Some(failure) => Err(failure),
+            None => Ok(()),
+        }
+    }
+
+    pub fn add_held(
         &mut self,
         content: Vec<u8>,
         layout: ObjectStreamLayout,
         table: &mut ObjectTable,
         signs: &mut DocumentSigns,
     ) {
-        let stream = self.held.len();
+        let stream = self.streams.len();
         self.held_bytes = self
             .held_bytes
-            .saturating_add(u64::try_from(content.len()).unwrap_or(u64::MAX));
-        objects_within(&content, layout, stream, table, signs);
-        self.held.push(Rc::new(content));
+            .saturating_add(Searchable::length(content.as_slice()));
+        objects_within(content.as_slice(), layout, stream, table, signs);
+        self.streams.push(ObjectStream::Held(Rc::new(content)));
+    }
+
+    pub fn add_decoded_again(
+        &mut self,
+        decoded: DecodedAgain<'o>,
+        layout: ObjectStreamLayout,
+        table: &mut ObjectTable,
+        signs: &mut DocumentSigns,
+    ) -> Result<(), InputError> {
+        let stream = self.streams.len();
+        let text = DocumentBytes::reading_again(self.decoded_again(stream, &decoded));
+        self.streams.push(ObjectStream::DecodedAgain(decoded));
+        objects_within(&text, layout, stream, table, signs);
+        text.take_failure()
+    }
+
+    fn decoded_again(&self, stream: usize, decoded: &DecodedAgain<'o>) -> Object<'o> {
+        let mut last = self.last_decoded_again.borrow_mut();
+        if let Some((cached, object)) = last.as_ref()
+            && *cached == stream
+        {
+            return object.clone();
+        }
+        let object = Object::regenerable(Box::new(Regenerated::new(
+            decoded.window.regenerating(&decoded.filters),
+            decoded.length,
+        )));
+        *last = Some((stream, object.clone()));
+        object
+    }
+
+    fn keep_failure(&self, outcome: Result<(), InputError>) {
+        if let Err(failure) = outcome {
+            self.failure.borrow_mut().get_or_insert(failure);
+        }
     }
 }
 
-fn objects_within(
-    content: &[u8],
+fn objects_within<T: Searchable + ?Sized>(
+    content: &T,
     layout: ObjectStreamLayout,
     stream: usize,
     table: &mut ObjectTable,
@@ -125,8 +215,8 @@ struct InStream {
     size: u64,
 }
 
-fn next_in_stream(
-    content: &[u8],
+fn next_in_stream<T: Searchable + ?Sized>(
+    content: &T,
     layout: ObjectStreamLayout,
     pair: &mut u64,
     found: &mut u64,
@@ -163,7 +253,7 @@ fn next_in_stream(
     })
 }
 
-fn digits_end(content: &[u8], from: u64) -> u64 {
+fn digits_end<T: Searchable + ?Sized>(content: &T, from: u64) -> u64 {
     let length = Searchable::length(content);
     let mut at = from;
     while at < length && is_digit(content.byte_or_nul(at)) {

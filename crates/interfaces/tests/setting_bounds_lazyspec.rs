@@ -5,8 +5,11 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::alloc::System;
 use std::io::Write as _;
 use std::path::PathBuf;
+
+use cap::Cap;
 
 use debar_formats::{
     Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
@@ -25,7 +28,7 @@ use debar_scan::{
     Completion, FormatModules, Limit, ObjectBytes, ScanFailure, ScanReport, ScanSettings,
     Unobserved, Verdict, scan, scan_with_modules,
 };
-use flate2::write::{DeflateEncoder, GzEncoder};
+use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
 
 const RAW: SignatureGroup = SignatureGroup(0);
@@ -42,6 +45,12 @@ const GZIP_MAGIC: &[u8] = &[0x1f, 0x8b, 0x08];
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 const IN_A_MEMBER: &str = "Test.InAMember";
 const MEMBER_LINES: u32 = 20_000;
+const PDF_MAGIC: &[u8] = b"%PDF-";
+const IN_AN_OBJECT_STREAM: &str = "Test.InAnObjectStream";
+const OBJECT_STREAM_BYTES: usize = 1024 * 1024;
+
+#[global_allocator]
+static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -515,7 +524,9 @@ fn zip_file_with_a_member_sized_only_in_its_central_directory(
 struct ScannedFromTheFile {
     verdict: Verdict,
     detections: Vec<String>,
+    limits_reached: usize,
     bytes_read: u64,
+    bytes_read_again: u64,
 }
 
 fn scanned_from_the_file(
@@ -524,19 +535,38 @@ fn scanned_from_the_file(
     contents: &[u8],
     produced_bytes: Option<&str>,
 ) -> ScannedFromTheFile {
+    scanned_with_the_memory_setting(
+        image,
+        test,
+        contents,
+        "memory.produced-bytes",
+        produced_bytes,
+    )
+}
+
+fn scanned_with_the_memory_setting(
+    image: &Image<'_>,
+    test: &str,
+    contents: &[u8],
+    setting: &str,
+    value: Option<&str>,
+) -> ScannedFromTheFile {
     let path = file_holding(test, contents);
-    let given: Vec<(&str, String)> = produced_bytes
-        .map(|value| ("memory.produced-bytes", value.to_owned()))
+    let given: Vec<(&str, String)> = value
+        .map(|value| (setting, value.to_owned()))
         .into_iter()
         .collect();
     let settings = settings(&given);
     let file = ScannedFile::open(&path, settings.read_allowance()).unwrap();
     let report = scan(image, &file, &settings, &mut Unobserved);
     let verdict = report.verdict;
+    let limits_reached = report.limits.len();
     ScannedFromTheFile {
         verdict,
+        limits_reached,
         detections: complete(report),
         bytes_read: file.bytes_read(),
+        bytes_read_again: file.bytes_read_again(),
     }
 }
 
@@ -572,6 +602,138 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_decompressed_gzip_or_z
             held.bytes_read
         );
     }
+}
+
+fn pdf_image() -> Vec<u8> {
+    let mut builder = builder_typing(PDF_MAGIC, ObjectKind::Pdf);
+    describe(&mut builder, ObjectKind::Pdf, vec![RAW]);
+    for kind in [ObjectKind::Text, ObjectKind::BinaryData] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: format!("{kind:?}"),
+                groups: vec![RAW],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: false,
+            },
+        );
+    }
+    add_body(
+        &mut builder,
+        RAW,
+        IN_AN_OBJECT_STREAM,
+        b"SCRIPT-IN-AN-OBJECT-STREAM",
+    );
+    builder.finish().unwrap()
+}
+
+#[derive(Clone, Copy)]
+enum Padding {
+    Spaces,
+    Incompressible,
+}
+
+fn padded(decoded: &mut Vec<u8>, padding: Padding) {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    while decoded.len() < OBJECT_STREAM_BYTES {
+        decoded.push(match padding {
+            Padding::Spaces => b' ',
+            Padding::Incompressible => {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                b'a' + u8::try_from(state % 26).unwrap()
+            }
+        });
+    }
+}
+
+fn pdf_with_object_streams(streams: usize, padding: Padding) -> Vec<u8> {
+    let mut document = b"%PDF-1.5\n".to_vec();
+    for stream in 1..=streams {
+        let header = format!("{} 0 ", 1000 + stream);
+        let mut decoded = header.clone().into_bytes();
+        decoded
+            .extend_from_slice(b"<< /S /JavaScript /JS (var x = 'SCRIPT-IN-AN-OBJECT-STREAM';) >>");
+        padded(&mut decoded, padding);
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&decoded).unwrap();
+        let data = encoder.finish().unwrap();
+        document.extend_from_slice(
+            format!(
+                "{stream} 0 obj\n<< /Type/ObjStm /N 1 /First {} /Filter /FlateDecode /Length {}>>\nstream\n",
+                header.len(),
+                data.len()
+            )
+            .as_bytes(),
+        );
+        document.extend_from_slice(&data);
+        document.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    document.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    document
+}
+
+fn peak_heap_growth_scanning(image: &Image<'_>, test: &str, contents: &[u8], held: &str) -> u64 {
+    let before = ALLOCATOR.max_allocated();
+    let scanned = scanned_with_the_memory_setting(
+        image,
+        test,
+        contents,
+        "memory.pdf-object-stream-bytes",
+        Some(held),
+    );
+    assert_eq!(scanned.detections, [IN_AN_OBJECT_STREAM], "{test}");
+    u64::try_from(ALLOCATOR.max_allocated().saturating_sub(before)).unwrap()
+}
+
+#[test]
+fn memory_pdf_object_stream_bytes_bounds_the_memory_a_pdf_holds_for_its_object_streams() {
+    const REQUIREMENT: &str =
+        "memory.pdf-object-stream-bytes Bounds The Memory A PDF Holds For Its Object Streams";
+    let image = pdf_image();
+    let image = Image::open(&image).unwrap();
+    let few = pdf_with_object_streams(4, Padding::Incompressible);
+    let many = pdf_with_object_streams(40, Padding::Spaces);
+
+    let held = scanned_with_the_memory_setting(
+        &image,
+        "object-streams-held",
+        &few,
+        "memory.pdf-object-stream-bytes",
+        None,
+    );
+    let decoded_again = scanned_with_the_memory_setting(
+        &image,
+        "object-streams-decoded-again",
+        &few,
+        "memory.pdf-object-stream-bytes",
+        Some("0B"),
+    );
+    assert_eq!(held.detections, [IN_AN_OBJECT_STREAM], "{REQUIREMENT}");
+    assert_eq!(decoded_again.detections, held.detections, "{REQUIREMENT}");
+    assert_eq!(decoded_again.verdict, held.verdict, "{REQUIREMENT}");
+    assert_eq!(decoded_again.limits_reached, 0, "{REQUIREMENT}");
+    assert!(
+        decoded_again.bytes_read_again > held.bytes_read_again,
+        "{REQUIREMENT}: read {} bytes of the file again at 0B and {} at the default",
+        decoded_again.bytes_read_again,
+        held.bytes_read_again
+    );
+
+    let after_few = peak_heap_growth_scanning(&image, "object-streams-few", &few, "2MiB");
+    let after_many = peak_heap_growth_scanning(&image, "object-streams-many", &many, "2MiB");
+    assert!(
+        after_many < u64::try_from(4 * OBJECT_STREAM_BYTES).unwrap(),
+        "{REQUIREMENT}: the peak heap grew by {after_many} bytes more scanning 40 object streams of {OBJECT_STREAM_BYTES} bytes than the {after_few} scanning 4 grew it by"
+    );
 }
 
 const ONE_GIBIBYTE: u32 = 1 << 30;

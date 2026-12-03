@@ -160,6 +160,7 @@ dependencies = [
 name = "debar-interfaces"
 version = "0.0.0"
 dependencies = [
+ "cap",
  "debar-formats",
  "debar-image",
  "debar-matching",

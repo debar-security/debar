@@ -1,17 +1,18 @@
 use std::rc::Rc;
 
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
-use crate::limits::Limit;
 use crate::module::PartBytes;
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::filter_chain::{Content, StreamWindow, measure};
 use crate::pdf::javascript::{ScriptPiece, ScriptWalk, gathered_scripts};
 use crate::pdf::names::DocumentSigns;
-use crate::pdf::object_streams::{ObjectStreams, object_stream_layout};
-use crate::pdf::objects::{Home, Mark, ObjectTable, PdfObject, StreamBounds};
+use crate::pdf::object_streams::{
+    DecodedAgain, ObjectStreamBytes, ObjectStreamLayout, ObjectStreams, object_stream_layout,
+};
+use crate::pdf::objects::{Filter, Home, Mark, ObjectTable, PdfObject, StreamBounds};
 use crate::pdf::page_text::{PageTextOf, page_text_of};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::declared_length;
@@ -48,7 +49,7 @@ pub struct Extraction<'d, 'o> {
     pub document: &'d DocumentBytes<'o>,
     pub header: u64,
     pub table: &'d mut ObjectTable,
-    pub streams: &'d mut ObjectStreams,
+    pub streams: &'d mut ObjectStreams<'o>,
     pub signs: &'d mut DocumentSigns,
 }
 
@@ -68,7 +69,7 @@ impl<'o> Extraction<'_, 'o> {
             (Home::Document, Some(stream)) if object.marks.has(Mark::Stream) => {
                 self.stream(index, &object, stream, context)
             }
-            _ if object.marks.has(Mark::JavaScript) => Ok(self.scripts(&object, context)),
+            _ if object.marks.has(Mark::JavaScript) => self.scripts(&object, context),
             _ => Ok(self.whole_object(&object, context)),
         }
     }
@@ -102,27 +103,7 @@ impl<'o> Extraction<'_, 'o> {
             let _ = context.admit(needed);
         }
         if let (Some(layout), Some(content)) = (layout, measured.verdict.object_stream) {
-            let held = match content {
-                Content::Nothing => None,
-                Content::Raw if window.length > self.streams.room_left() => {
-                    context.reached_silently(Limit::MostProducedBytesHeld);
-                    None
-                }
-                Content::Raw => Some(self.held_window(&window)),
-                Content::Decoded { through, length } => match &measured.held {
-                    Some(bytes) => Some(bytes.clone()),
-                    None if length <= self.streams.room_left() => {
-                        held_decoding(&window, filters.get(..through).unwrap_or_default())?
-                    }
-                    None => {
-                        context.reached_silently(Limit::MostProducedBytesHeld);
-                        None
-                    }
-                },
-            };
-            if let Some(held) = held {
-                self.streams.add(held, layout, self.table, self.signs);
-            }
+            self.object_stream(layout, content, &window, filters, measured.held.as_ref())?;
         }
         let wants_page_text = object.marks.has(Mark::Contents);
         Ok(match measured.verdict.scanned {
@@ -179,6 +160,42 @@ impl<'o> Extraction<'_, 'o> {
         })
     }
 
+    fn object_stream(
+        &mut self,
+        layout: ObjectStreamLayout,
+        content: Content,
+        window: &StreamWindow<'o>,
+        filters: &[Filter],
+        decoded_whole: Option<&Vec<u8>>,
+    ) -> Result<(), InputError> {
+        let (through, length) = match content {
+            Content::Nothing => return Ok(()),
+            Content::Raw => (0, window.length),
+            Content::Decoded { through, length } => (through, length),
+        };
+        let through_filters = filters.get(..through).unwrap_or_default();
+        let held = match (content, decoded_whole) {
+            _ if !self.streams.holds(length) => None,
+            (Content::Raw, _) => Some(self.held_window(window)),
+            (_, Some(bytes)) => Some(bytes.clone()),
+            (_, None) => held_decoding(window, through_filters)?,
+        };
+        match held {
+            Some(bytes) => self.streams.add_held(bytes, layout, self.table, self.signs),
+            None => self.streams.add_decoded_again(
+                DecodedAgain {
+                    window: window.clone(),
+                    filters: through_filters.to_vec(),
+                    length,
+                },
+                layout,
+                self.table,
+                self.signs,
+            )?,
+        }
+        Ok(())
+    }
+
     fn stream_length(
         &self,
         index: usize,
@@ -226,7 +243,11 @@ impl<'o> Extraction<'_, 'o> {
         bytes
     }
 
-    fn scripts(&mut self, object: &PdfObject, context: &mut ModuleContext) -> Extracted<'o> {
+    fn scripts(
+        &mut self,
+        object: &PdfObject,
+        context: &mut ModuleContext,
+    ) -> Result<Extracted<'o>, InputError> {
         let room = context.room_to_produce();
         let mut admitted = |so_far: u64| context.admit(so_far).is_ok();
         let (text, gathered) = match object.home {
@@ -240,24 +261,31 @@ impl<'o> Extraction<'_, 'o> {
                     &mut admitted,
                 ),
             ),
-            Home::ObjectStream(stream) => {
-                let Some(text) = self.streams.shared(stream) else {
-                    return Extracted::Nothing;
-                };
-                let gathered = gathered_scripts(
-                    text.as_slice(),
-                    object.start,
-                    object.size,
-                    room,
-                    &mut admitted,
-                );
-                (ScriptText::ObjectStream(text), gathered)
-            }
+            Home::ObjectStream(stream) => match self.streams.bytes(stream) {
+                None => return Ok(Extracted::Nothing),
+                Some(ObjectStreamBytes::Held(text)) => {
+                    let gathered = gathered_scripts(
+                        text.as_slice(),
+                        object.start,
+                        object.size,
+                        room,
+                        &mut admitted,
+                    );
+                    (ScriptText::ObjectStream(text), gathered)
+                }
+                Some(ObjectStreamBytes::DecodedAgain(text)) => {
+                    let searched = DocumentBytes::reading_again(text.clone());
+                    let gathered =
+                        gathered_scripts(&searched, object.start, object.size, room, &mut admitted);
+                    searched.take_failure()?;
+                    (ScriptText::Document(text), gathered)
+                }
+            },
         };
-        match gathered.held {
+        Ok(match gathered.held {
             Some(bytes) => held_part(bytes, object, context),
             None => regenerated_scripts(&text, object, gathered.length, gathered.pieces),
-        }
+        })
     }
 
     fn whole_object(&mut self, object: &PdfObject, context: &mut ModuleContext) -> Extracted<'o> {
@@ -289,18 +317,19 @@ impl<'o> Extraction<'_, 'o> {
                 }
             }
             Home::ObjectStream(stream) => {
-                let Some(text) = self.streams.shared(stream) else {
+                let Some(text) = self.streams.bytes(stream) else {
                     return Extracted::Nothing;
                 };
-                let end = object
-                    .start
-                    .saturating_add(object.size)
-                    .min(Searchable::length(text.as_slice()));
+                let text_length = match &text {
+                    ObjectStreamBytes::Held(bytes) => Searchable::length(bytes.as_slice()),
+                    ObjectStreamBytes::DecodedAgain(bytes) => bytes.length(),
+                };
+                let end = object.start.saturating_add(object.size).min(text_length);
                 let length = end.saturating_sub(object.start);
                 if length == 0 {
                     return Extracted::Nothing;
                 }
-                held_elsewhere(text, object.start, length, object)
+                in_an_object_stream(text, object.start, length, object)
             }
         }
     }
@@ -375,14 +404,17 @@ fn regenerated_page_text<'o>(
     PageText::Regenerated(Box::new(move || Box::new(PageTextOf::new(decoding()))))
 }
 
-fn held_elsewhere<'o>(
-    text: Rc<Vec<u8>>,
+fn in_an_object_stream<'o>(
+    text: ObjectStreamBytes<'o>,
     offset: u64,
     length: u64,
     object: &PdfObject,
 ) -> Extracted<'o> {
+    let reread = match &text {
+        ObjectStreamBytes::Held(bytes) => Object::shared(Rc::clone(bytes)),
+        ObjectStreamBytes::DecodedAgain(bytes) => bytes.clone(),
+    };
     let page_text = if object.marks.has(Mark::Contents) {
-        let reread = Object::shared(Rc::clone(&text));
         PageText::Regenerated(Box::new(move || {
             Box::new(PageTextOf::new(Box::new(WindowSource::new(
                 reread.clone(),
@@ -394,14 +426,18 @@ fn held_elsewhere<'o>(
     } else {
         PageText::NotWanted
     };
-    Extracted::Part {
-        bytes: PartBytes::HeldElsewhere {
-            bytes: text,
+    let bytes = match text {
+        ObjectStreamBytes::Held(bytes) => PartBytes::HeldElsewhere {
+            bytes,
             offset,
             length,
         },
-        page_text,
-    }
+        ObjectStreamBytes::DecodedAgain(bytes) => match bytes.window(offset, length) {
+            Some(window) => PartBytes::Regenerable(Box::new(window)),
+            None => return Extracted::Nothing,
+        },
+    };
+    Extracted::Part { bytes, page_text }
 }
 
 #[derive(Clone)]

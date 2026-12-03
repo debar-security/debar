@@ -380,6 +380,10 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 largest_page_without_tags: self.settings.limits.largest_page_without_tags,
                 largest_text_normalised: self.settings.limits.largest_text_normalised,
                 largest_vba_module: self.settings.limits.largest_vba_module,
+                most_pdf_object_stream_bytes_held: self
+                    .settings
+                    .limits
+                    .most_pdf_object_stream_bytes_held,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
                 facts_wanted: self.settings.facts == Facts::Gathered,
                 current_kind: self.current().kind.unwrap_or(ObjectKind::Untyped),

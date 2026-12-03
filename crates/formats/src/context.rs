@@ -14,6 +14,7 @@ pub struct ModuleContext {
     largest_page_without_tags: Option<u64>,
     largest_text_normalised: Option<u64>,
     largest_vba_module: Option<u64>,
+    most_pdf_object_stream_bytes_held: Option<u64>,
     found_inside_another: bool,
     facts_wanted: bool,
     current_kind: ObjectKind,
@@ -34,6 +35,7 @@ pub struct ContextOfTheObject {
     pub largest_page_without_tags: Option<u64>,
     pub largest_text_normalised: Option<u64>,
     pub largest_vba_module: Option<u64>,
+    pub most_pdf_object_stream_bytes_held: Option<u64>,
     pub found_inside_another: bool,
     pub facts_wanted: bool,
     pub current_kind: ObjectKind,
@@ -64,6 +66,7 @@ impl ModuleContext {
             largest_page_without_tags: object.largest_page_without_tags,
             largest_text_normalised: object.largest_text_normalised,
             largest_vba_module: object.largest_vba_module,
+            most_pdf_object_stream_bytes_held: object.most_pdf_object_stream_bytes_held,
             found_inside_another: object.found_inside_another,
             facts_wanted: object.facts_wanted,
             current_kind: object.current_kind,
@@ -97,6 +100,11 @@ impl ModuleContext {
     #[must_use]
     pub const fn largest_vba_module(&self) -> Option<u64> {
         self.largest_vba_module
+    }
+
+    #[must_use]
+    pub const fn most_pdf_object_stream_bytes_held(&self) -> Option<u64> {
+        self.most_pdf_object_stream_bytes_held
     }
 
     pub fn reached(&mut self, limit: Limit) {

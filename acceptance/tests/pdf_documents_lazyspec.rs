@@ -86,6 +86,18 @@ fn zlib(contents: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+fn megabytes_inflating_to_nothing_then_a_line_of(second_line: &[u8]) -> Vec<u8> {
+    const ZLIB_HEADER: &[u8] = &[0x78, 0x9c];
+    const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
+    let mut data = ZLIB_HEADER.to_vec();
+    while data.len() < 2 * 1024 * 1024 {
+        data.extend_from_slice(EMPTY_STORED_BLOCK);
+    }
+    data.push(b'\r');
+    data.extend_from_slice(second_line);
+    data
+}
+
 fn hex(contents: &[u8]) -> Vec<u8> {
     [lowercase_hex(contents).as_bytes(), b">"].concat()
 }
@@ -145,6 +157,7 @@ fn a_pdfs_streams_are_scanned_as_their_decoded_bytes() {
         .collect::<Vec<_>>()
         .join(&b'\n');
     let image = text_holding(STREAM_BODY, "an image");
+    let retried = text_holding(STREAM_BODY, "a second line inflated after a failed attempt");
     let document = pdf(&[
         &stream("/Filter /FlateDecode", &zlib(&flated)),
         &stream(
@@ -159,13 +172,17 @@ fn a_pdfs_streams_are_scanned_as_their_decoded_bytes() {
         &stream("/Type /XObject", &plain),
         &stream("/Filter /ASCIIHexDecode", &broken_hex),
         &stream("/Subtype /Image /Filter /FlateDecode", &zlib(&image)),
+        &stream(
+            "/Filter /FlateDecode",
+            &megabytes_inflating_to_nothing_then_a_line_of(&zlib(&retried)),
+        ),
     ]);
 
     let found = objects(&directory, &compiled.image, &document, &[]);
 
     assert_eq!(found[0]["type"], "CL_TYPE_PDF", "{REQUIREMENT}");
     let children = children_of(&found, &found[0]["id"]);
-    for decoded in [&flated, &chained, &run, &plain] {
+    for decoded in [&flated, &chained, &run, &plain, &retried] {
         let object = holding(&found, decoded).expect(REQUIREMENT);
         assert_eq!(object["depth"], 1, "{REQUIREMENT}");
         assert_eq!(object["type"], "CL_TYPE_TEXT_ASCII", "{REQUIREMENT}");
@@ -178,7 +195,7 @@ fn a_pdfs_streams_are_scanned_as_their_decoded_bytes() {
     assert!(holding(&found, &broken_hex).is_some(), "{REQUIREMENT}");
     assert!(holding(&found, &image).is_none(), "{REQUIREMENT}");
     assert!(holding(&found, &run_alone).is_none(), "{REQUIREMENT}");
-    assert_eq!(children.len(), 5, "{REQUIREMENT}");
+    assert_eq!(children.len(), 6, "{REQUIREMENT}");
 }
 
 #[test]

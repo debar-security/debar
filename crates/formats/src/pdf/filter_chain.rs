@@ -1,7 +1,9 @@
+use std::rc::Rc;
+
 use debar_platform::input::InputError;
 
 use crate::object::Object;
-use crate::pdf::filters::{StageOutcome, StageReport, pipeline};
+use crate::pdf::filters::{SourceFactory, StageOutcome, StageReport, pipeline};
 use crate::pdf::objects::Filter;
 use crate::pulled::{Pull, PullFactory, PulledWhole, Reading, WindowSource, pull_all};
 
@@ -69,17 +71,20 @@ pub struct StreamWindow<'o> {
 }
 
 impl<'o> StreamWindow<'o> {
-    fn source(&self, reading: Reading) -> Box<dyn Pull + 'o> {
-        Box::new(WindowSource::new(
-            self.document.clone(),
-            self.offset,
-            self.length,
-            reading,
-        ))
+    fn source(&self) -> SourceFactory<'o> {
+        let window = self.clone();
+        Rc::new(move |reading| {
+            Box::new(WindowSource::new(
+                window.document.clone(),
+                window.offset,
+                window.length,
+                reading,
+            ))
+        })
     }
 
     pub fn decoding(&self, filters: &[Filter], reading: Reading) -> Box<dyn Pull + 'o> {
-        pipeline(self.source(reading), filters, None).output
+        pipeline(&self.source(), filters, None, reading).output
     }
 
     pub fn regenerating(&self, filters: &[Filter]) -> PullFactory<'o> {
@@ -106,7 +111,7 @@ pub fn measure(
             held: None,
         });
     }
-    let mut decoding = pipeline(stream.source(Reading::First), filters, limit);
+    let mut decoding = pipeline(&stream.source(), filters, limit, Reading::First);
     let whole = pull_all(decoding.output.as_mut(), most_held)?;
     let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
     let verdict = verdict(&reports);

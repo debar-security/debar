@@ -344,6 +344,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
+        (SettingId::PdfObjectStreamBytes, Value::Amount(amount)) => {
+            limits.most_pdf_object_stream_bytes_held = amount.limit();
+        }
         (SettingId::EveryMatch, Value::Switch(on)) => {
             scan.matching = if on {
                 Matching::EveryMatch
@@ -376,6 +379,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::ProducedBytes
+            | SettingId::PdfObjectStreamBytes
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence

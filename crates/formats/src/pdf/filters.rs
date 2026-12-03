@@ -11,7 +11,7 @@ use std::rc::Rc;
 use debar_platform::input::InputError;
 
 use crate::pdf::objects::Filter;
-use crate::pulled::Pull;
+use crate::pulled::{Pull, PullFactory, Reading};
 
 pub const DECODED_IN_STEPS_OF: u64 = 256 * 1024;
 const MOST_OUTPUT_PER_STEP: usize = 64 * 1024;
@@ -44,6 +44,10 @@ pub trait Decoder {
     fn finished(&self) -> Option<StageOutcome>;
 
     fn needed_beyond_the_limit(&self) -> Option<u64> {
+        None
+    }
+
+    fn read_again_from(&mut self) -> Option<u64> {
         None
     }
 }
@@ -84,8 +88,12 @@ pub const fn step_full(output: &[u8]) -> bool {
     output.len() >= MOST_OUTPUT_PER_STEP
 }
 
+pub type SourceFactory<'a> = Rc<dyn Fn(Reading) -> Box<dyn Pull + 'a> + 'a>;
+
 struct FilterStage<'a> {
     upstream: Box<dyn Pull + 'a>,
+    upstream_again: PullFactory<'a>,
+    skipped_before_the_input_wanted: u64,
     decoder: Box<dyn Decoder>,
     pending: Vec<u8>,
     decoded_in_this_step: Vec<u8>,
@@ -96,10 +104,28 @@ struct FilterStage<'a> {
 
 impl FilterStage<'_> {
     fn refill(&mut self) -> Result<(), InputError> {
-        if !self.upstream_finished && !self.upstream.pull(&mut self.pending)? {
-            self.upstream_finished = true;
+        loop {
+            if !self.upstream_finished && !self.upstream.pull(&mut self.pending)? {
+                self.upstream_finished = true;
+            }
+            let skipped = usize::try_from(self.skipped_before_the_input_wanted)
+                .unwrap_or(usize::MAX)
+                .min(self.pending.len());
+            self.pending.drain(..skipped);
+            self.skipped_before_the_input_wanted = self
+                .skipped_before_the_input_wanted
+                .saturating_sub(u64::try_from(skipped).unwrap_or(u64::MAX));
+            if self.skipped_before_the_input_wanted == 0 || self.upstream_finished {
+                return Ok(());
+            }
         }
-        Ok(())
+    }
+
+    fn read_again_from(&mut self, offset: u64) {
+        self.upstream = (self.upstream_again)();
+        self.upstream_finished = false;
+        self.pending.clear();
+        self.skipped_before_the_input_wanted = offset;
     }
 
     fn finish(&mut self, outcome: StageOutcome) -> Result<(), InputError> {
@@ -138,6 +164,9 @@ impl Pull for FilterStage<'_> {
                 )
                 .min(self.pending.len());
             self.pending.drain(..consumed);
+            if let Some(offset) = self.decoder.read_again_from() {
+                self.read_again_from(offset);
+            }
             into.extend_from_slice(&self.decoded_in_this_step);
             let appended = self.decoded_in_this_step.len();
             if appended > 0 {
@@ -163,17 +192,20 @@ pub struct Pipeline<'a> {
 }
 
 pub fn pipeline<'a>(
-    source: Box<dyn Pull + 'a>,
+    source: &SourceFactory<'a>,
     filters: &[Filter],
     limit: Option<u64>,
+    reading: Reading,
 ) -> Pipeline<'a> {
-    let mut output = source;
+    let mut output = source(reading);
     let mut reports = Vec::with_capacity(filters.len());
-    for filter in filters {
+    for (stage, filter) in filters.iter().enumerate() {
         let report = Rc::new(Cell::new(StageReport::UNFINISHED));
         reports.push(Rc::clone(&report));
         output = Box::new(FilterStage {
             upstream: output,
+            upstream_again: upstream_again(source, filters.get(..stage).unwrap_or_default(), limit),
+            skipped_before_the_input_wanted: 0,
             decoder: decoder(*filter, limit),
             pending: Vec::new(),
             decoded_in_this_step: Vec::new(),
@@ -183,6 +215,16 @@ pub fn pipeline<'a>(
         });
     }
     Pipeline { output, reports }
+}
+
+fn upstream_again<'a>(
+    source: &SourceFactory<'a>,
+    earlier_filters: &[Filter],
+    limit: Option<u64>,
+) -> PullFactory<'a> {
+    let source = Rc::clone(source);
+    let earlier_filters = earlier_filters.to_vec();
+    Box::new(move || pipeline(&source, &earlier_filters, limit, Reading::Again).output)
 }
 
 fn decoder(filter: Filter, limit: Option<u64>) -> Box<dyn Decoder> {
@@ -218,10 +260,18 @@ mod tests {
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
 
-    use super::pipeline;
+    use std::rc::Rc;
+
+    use super::{SourceFactory, pipeline};
     use crate::object::Object;
     use crate::pdf::objects::Filter;
     use crate::pulled::{Reading, WindowSource};
+
+    fn held(stream: Vec<u8>) -> SourceFactory<'static> {
+        let length = u64::try_from(stream.len()).unwrap();
+        let object = Object::held(stream);
+        Rc::new(move |reading| Box::new(WindowSource::new(object.clone(), 0, length, reading)))
+    }
 
     #[test]
     fn a_stage_pulled_into_bytes_already_held_decodes_the_whole_stream() {
@@ -229,14 +279,60 @@ mod tests {
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(&decoded).unwrap();
         let compressed = encoder.finish().unwrap();
-        let length = u64::try_from(compressed.len()).unwrap();
-        let source = WindowSource::new(Object::held(compressed), 0, length, Reading::First);
-        let mut stage = pipeline(Box::new(source), &[Filter::Flate], None).output;
+        let mut stage = pipeline(&held(compressed), &[Filter::Flate], None, Reading::First).output;
         let already_held = 100 * 1024;
         let mut into = vec![0u8; already_held];
 
         while stage.pull(&mut into).unwrap() {}
 
         assert_eq!(into.len() - already_held, decoded.len());
+    }
+
+    fn zlib(contents: &[u8]) -> Vec<u8> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(contents).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn empty_stored_blocks_then_a_line_then(second_line: &[u8]) -> Vec<u8> {
+        const ZLIB_HEADER: &[u8] = &[0x78, 0x9c];
+        const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
+        let mut stream = ZLIB_HEADER.to_vec();
+        while stream.len() < 2 * 1024 * 1024 {
+            stream.extend_from_slice(EMPTY_STORED_BLOCK);
+        }
+        stream.push(b'\r');
+        stream.extend_from_slice(second_line);
+        stream
+    }
+
+    fn decoded(stream: Vec<u8>, filters: &[Filter]) -> Vec<u8> {
+        let mut stage = pipeline(&held(stream), filters, None, Reading::First).output;
+        let mut into = Vec::new();
+        while stage.pull(&mut into).unwrap() {}
+        into
+    }
+
+    #[test]
+    fn a_flate_stream_failing_after_megabytes_without_output_is_inflated_again_from_its_second_line()
+     {
+        let contents = b"the second line holds the zlib stream".repeat(100);
+        let stream = empty_stored_blocks_then_a_line_then(&zlib(&contents));
+
+        assert_eq!(decoded(stream, &[Filter::Flate]), contents);
+    }
+
+    #[test]
+    fn a_flate_stage_after_another_filter_reads_that_filter_s_output_again_for_its_second_attempt()
+    {
+        let contents = b"the second line holds the zlib stream".repeat(100);
+        let flate_input = empty_stored_blocks_then_a_line_then(&zlib(&contents));
+        let hex: Vec<u8> = flate_input
+            .iter()
+            .flat_map(|byte| format!("{byte:02x}").into_bytes())
+            .chain(*b">")
+            .collect();
+
+        assert_eq!(decoded(hex, &[Filter::AsciiHex, Filter::Flate]), contents);
     }
 }
