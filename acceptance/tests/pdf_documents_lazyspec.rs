@@ -86,6 +86,22 @@ fn zlib(contents: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+fn megabytes_inflating_to_nothing_then_a_line_of(second_line: &[u8]) -> Vec<u8> {
+    const ZLIB_HEADER: &[u8] = &[0x78, 0x9c];
+    const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
+    let mut data = ZLIB_HEADER.to_vec();
+    while data.len() < 2 * 1024 * 1024 {
+        data.extend_from_slice(EMPTY_STORED_BLOCK);
+    }
+    data.push(b'\r');
+    data.extend_from_slice(second_line);
+    data
+}
+
+fn inflating_to_nothing_then_a_line_of(second_line: &[u8]) -> Vec<u8> {
+    [&[0x78, 0x9c, b'\r'], second_line].concat()
+}
+
 fn hex(contents: &[u8]) -> Vec<u8> {
     [lowercase_hex(contents).as_bytes(), b">"].concat()
 }
@@ -145,6 +161,8 @@ fn a_pdfs_streams_are_scanned_as_their_decoded_bytes() {
         .collect::<Vec<_>>()
         .join(&b'\n');
     let image = text_holding(STREAM_BODY, "an image");
+    let retried = text_holding(STREAM_BODY, "a second line inflated after a failed attempt");
+    let retried_after_hex = text_holding(STREAM_BODY, "a retried flate stage after hex");
     let document = pdf(&[
         &stream("/Filter /FlateDecode", &zlib(&flated)),
         &stream(
@@ -159,13 +177,31 @@ fn a_pdfs_streams_are_scanned_as_their_decoded_bytes() {
         &stream("/Type /XObject", &plain),
         &stream("/Filter /ASCIIHexDecode", &broken_hex),
         &stream("/Subtype /Image /Filter /FlateDecode", &zlib(&image)),
+        &stream(
+            "/Filter /FlateDecode",
+            &megabytes_inflating_to_nothing_then_a_line_of(&zlib(&retried)),
+        ),
+        &stream(
+            "/Filter [/ASCIIHexDecode /FlateDecode]",
+            &hex(&inflating_to_nothing_then_a_line_of(&zlib(
+                &retried_after_hex,
+            ))),
+        ),
     ]);
 
     let found = objects(&directory, &compiled.image, &document, &[]);
 
     assert_eq!(found[0]["type"], "CL_TYPE_PDF", "{REQUIREMENT}");
     let children = children_of(&found, &found[0]["id"]);
-    for decoded in [&flated, &chained, &run, &plain] {
+    assert_eq!(found[0]["verdict"], "strong_indicator", "{REQUIREMENT}");
+    for decoded in [
+        &flated,
+        &chained,
+        &run,
+        &plain,
+        &retried,
+        &retried_after_hex,
+    ] {
         let object = holding(&found, decoded).expect(REQUIREMENT);
         assert_eq!(object["depth"], 1, "{REQUIREMENT}");
         assert_eq!(object["type"], "CL_TYPE_TEXT_ASCII", "{REQUIREMENT}");
@@ -178,7 +214,7 @@ fn a_pdfs_streams_are_scanned_as_their_decoded_bytes() {
     assert!(holding(&found, &broken_hex).is_some(), "{REQUIREMENT}");
     assert!(holding(&found, &image).is_none(), "{REQUIREMENT}");
     assert!(holding(&found, &run_alone).is_none(), "{REQUIREMENT}");
-    assert_eq!(children.len(), 5, "{REQUIREMENT}");
+    assert_eq!(children.len(), 7, "{REQUIREMENT}");
 }
 
 #[test]
@@ -208,22 +244,40 @@ fn objects_inside_a_pdf_object_stream_are_scanned_like_any_other_object() {
         "Objects Inside A PDF Object Stream Are Scanned Like Any Other Object";
     let (directory, compiled) = databases("pdf-object-streams");
     let held = b"7 0 << /S /JavaScript /JS (var body = 'PDFSCRIPTBODY';) >>";
+    let retried = b"8 0 << /S /JavaScript /JS (var retried = 'PDFSCRIPTBODY';) >>";
     let document = pdf(&[
         b"<< /Type /Catalog >>",
         &stream(
             "/Type/ObjStm /N 1 /First 4 /Filter /FlateDecode",
             &zlib(held),
         ),
+        &stream(
+            "/Type/ObjStm /N 1 /First 4 /Filter [/ASCIIHexDecode /FlateDecode]",
+            &hex(&inflating_to_nothing_then_a_line_of(&zlib(retried))),
+        ),
     ]);
 
     let found = objects(&directory, &compiled.image, &document, &[]);
 
+    assert_eq!(found[0]["verdict"], "strong_indicator", "{REQUIREMENT}");
     let detected: Vec<&Value> = children_of(&found, &found[0]["id"])
         .into_iter()
         .filter(|object| detections(object) == ["Test.Script.UNOFFICIAL"])
         .collect();
-    assert_eq!(detected.len(), 2, "{REQUIREMENT}");
-    assert!(holding(&found, held).is_some(), "{REQUIREMENT}");
+    assert_eq!(detected.len(), 4, "{REQUIREMENT}");
+    for stream_or_script in [
+        held.as_slice(),
+        retried.as_slice(),
+        b"var body = 'PDFSCRIPTBODY';",
+        b"var retried = 'PDFSCRIPTBODY';",
+    ] {
+        let object = holding(&found, stream_or_script).expect(REQUIREMENT);
+        assert_eq!(
+            detections(object),
+            ["Test.Script.UNOFFICIAL"],
+            "{REQUIREMENT}"
+        );
+    }
     for object in detected {
         assert_eq!(object["depth"], 1, "{REQUIREMENT}");
     }

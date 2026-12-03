@@ -138,7 +138,7 @@ impl<'o> PartSource<'o> for Records<'o> {
                     let length = unit_length
                         .checked_mul(times)
                         .ok_or(ModuleError::Damaged { at: record_at })?;
-                    let bytes = if length <= context.room_to_produce() {
+                    let bytes = if length <= context.room_to_produce_a_part() {
                         PartBytes::Produced(Repeated { unit, length }.all()?)
                     } else {
                         PartBytes::Regenerable(Box::new(Repeated { unit, length }))
@@ -208,7 +208,7 @@ impl<'o> PartSource<'o> for Records<'o> {
 }
 
 fn within_the_room<'o>(produced: Vec<u8>, context: &ModuleContext) -> PartBytes<'o> {
-    if produced.as_slice().length() <= context.room_to_produce() {
+    if produced.as_slice().length() <= context.room_to_produce_a_part() {
         PartBytes::Produced(produced)
     } else {
         PartBytes::Regenerable(Box::new(KeptBytes(produced)))

@@ -1,7 +1,5 @@
 use crate::pdf::filters::{Capacity, Decoder, StageOutcome, step_full};
 
-const MOST_INPUT_KEPT_FOR_A_RETRY: usize = 1024 * 1024;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Inflation {
     WantsInput,
@@ -12,6 +10,8 @@ pub enum Inflation {
 
 pub trait Inflater {
     fn restart(&mut self);
+
+    fn kept_bytes(&self) -> u64;
 
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation);
 }
@@ -29,6 +29,13 @@ enum Attempt {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecondLine {
+    NoLineEndYet,
+    AfterALineEnd,
+    StartsAt(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Start,
     Decoding(Attempt),
@@ -39,9 +46,9 @@ pub struct FirstAttempt<I> {
     inflater: I,
     lone_return: LoneReturn,
     phase: Phase,
-    kept: Option<Vec<u8>>,
-    replay: Vec<u8>,
-    replayed: usize,
+    consumed: u64,
+    second_line: SecondLine,
+    read_again_from: Option<u64>,
     produced: u64,
     capacity: Capacity,
     finished: Option<StageOutcome>,
@@ -53,9 +60,9 @@ impl<I: Inflater> FirstAttempt<I> {
             inflater,
             lone_return,
             phase: Phase::Start,
-            kept: Some(Vec::new()),
-            replay: Vec::new(),
-            replayed: 0,
+            consumed: 0,
+            second_line: SecondLine::NoLineEndYet,
+            read_again_from: None,
             produced: 0,
             capacity: Capacity::new(limit),
             finished: None,
@@ -90,16 +97,20 @@ impl<I: Inflater> FirstAttempt<I> {
         None
     }
 
-    fn keep(&mut self, consumed: &[u8]) {
+    fn look_for_the_second_line(&mut self, first_attempt_read: &[u8], read_from: u64) {
         if self.produced > 0 {
-            self.kept = None;
             return;
         }
-        if let Some(kept) = &mut self.kept {
-            if kept.len().saturating_add(consumed.len()) > MOST_INPUT_KEPT_FOR_A_RETRY {
-                self.kept = None;
-            } else {
-                kept.extend_from_slice(consumed);
+        for (at, byte) in (read_from..).zip(first_attempt_read) {
+            match (self.second_line, matches!(byte, b'\n' | b'\r')) {
+                (SecondLine::StartsAt(_), _) => return,
+                (SecondLine::NoLineEndYet | SecondLine::AfterALineEnd, true) => {
+                    self.second_line = SecondLine::AfterALineEnd;
+                }
+                (SecondLine::AfterALineEnd, false) => {
+                    self.second_line = SecondLine::StartsAt(at);
+                }
+                (SecondLine::NoLineEndYet, false) => {}
             }
         }
     }
@@ -117,23 +128,24 @@ impl<I: Inflater> FirstAttempt<I> {
     }
 
     fn retry(&mut self) {
-        let Some(kept) = self.kept.take() else {
-            self.finished = Some(StageOutcome::Failed);
-            return;
-        };
         self.inflater.restart();
-        let mut after_a_line_end = false;
-        for (at, byte) in kept.iter().enumerate() {
-            if matches!(byte, b'\n' | b'\r') {
-                after_a_line_end = true;
-            } else if after_a_line_end {
-                self.replay = kept.get(at..).unwrap_or_default().to_vec();
-                self.replayed = 0;
+        match self.second_line {
+            SecondLine::StartsAt(offset) => {
+                self.read_again_from = Some(offset);
+                self.consumed = offset;
                 self.phase = Phase::Decoding(Attempt::Second);
-                return;
+            }
+            SecondLine::NoLineEndYet => {
+                self.phase = Phase::FindingTheNextLine {
+                    after_a_line_end: false,
+                };
+            }
+            SecondLine::AfterALineEnd => {
+                self.phase = Phase::FindingTheNextLine {
+                    after_a_line_end: true,
+                };
             }
         }
-        self.phase = Phase::FindingTheNextLine { after_a_line_end };
     }
 
     fn find_the_next_line(&mut self, input: &[u8], mut after_a_line_end: bool) -> usize {
@@ -151,7 +163,42 @@ impl<I: Inflater> FirstAttempt<I> {
 }
 
 impl<I: Inflater> Decoder for FirstAttempt<I> {
+    fn kept_bytes(&self) -> u64 {
+        self.inflater.kept_bytes()
+    }
+
     fn decode(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
+        let consumed = self.decode_within(input, last, output);
+        if self.read_again_from.is_none() {
+            self.consumed = self
+                .consumed
+                .saturating_add(u64::try_from(consumed).unwrap_or(u64::MAX));
+        }
+        consumed
+    }
+
+    fn finished(&self) -> Option<StageOutcome> {
+        self.finished
+    }
+
+    fn needed_beyond_the_limit(&self) -> Option<u64> {
+        self.capacity.needed_beyond_the_limit()
+    }
+
+    fn read_again_from(&mut self) -> Option<u64> {
+        self.read_again_from.take()
+    }
+
+    fn begin_again_at(&mut self, offset: u64) {
+        self.inflater.restart();
+        self.consumed = offset;
+        self.second_line = SecondLine::StartsAt(offset);
+        self.phase = Phase::Decoding(Attempt::Second);
+    }
+}
+
+impl<I: Inflater> FirstAttempt<I> {
+    fn decode_within(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
         let mut at = 0usize;
         loop {
             if self.finished.is_some() {
@@ -180,27 +227,17 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
                     if step_full(output) {
                         return at;
                     }
-                    let replaying = self.replayed < self.replay.len();
                     let before = output.len();
-                    let (consumed, inflation) = if replaying {
-                        let from = self.replay.get(self.replayed..).unwrap_or_default();
-                        self.inflater.inflate(from, output)
-                    } else {
-                        let from = input.get(at..).unwrap_or_default();
-                        self.inflater.inflate(from, output)
-                    };
-                    if replaying {
-                        self.replayed = self.replayed.saturating_add(consumed);
-                    } else {
-                        if attempt == Attempt::First {
-                            let taken = input
-                                .get(at..at.saturating_add(consumed))
-                                .unwrap_or_default()
-                                .to_vec();
-                            self.keep(&taken);
-                        }
-                        at = at.saturating_add(consumed);
+                    let from = input.get(at..).unwrap_or_default();
+                    let (consumed, inflation) = self.inflater.inflate(from, output);
+                    if attempt == Attempt::First {
+                        let read = from.get(..consumed).unwrap_or_default();
+                        let read_from = self
+                            .consumed
+                            .saturating_add(u64::try_from(at).unwrap_or(u64::MAX));
+                        self.look_for_the_second_line(read, read_from);
                     }
+                    at = at.saturating_add(consumed);
                     let appended = output.len().saturating_sub(before);
                     self.produced = self
                         .produced
@@ -214,9 +251,6 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
                         Inflation::Broken => self.ended(attempt, true),
                         Inflation::Producing => {}
                         Inflation::WantsInput => {
-                            if replaying {
-                                continue;
-                            }
                             if last {
                                 self.finished = Some(StageOutcome::Decoded);
                                 return input.len();
@@ -224,16 +258,11 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
                             return at;
                         }
                     }
+                    if self.read_again_from.is_some() {
+                        return at;
+                    }
                 }
             }
         }
-    }
-
-    fn finished(&self) -> Option<StageOutcome> {
-        self.finished
-    }
-
-    fn needed_beyond_the_limit(&self) -> Option<u64> {
-        self.capacity.needed_beyond_the_limit()
     }
 }

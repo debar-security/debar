@@ -139,6 +139,7 @@ dependencies = [
 name = "debar-formats"
 version = "0.0.0"
 dependencies = [
+ "cap",
  "debar-image",
  "debar-matching",
  "debar-platform",

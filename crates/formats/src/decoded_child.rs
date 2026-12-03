@@ -84,7 +84,7 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         let gathered = gather(
             &mut stream,
             first_check_past(context.room_to_decode(), S::LIMITS_CHECKED_EVERY),
-            context.room_to_produce(),
+            context.room_to_produce_a_part(),
         )?;
         let length = gathered.length();
         let damaged_at = stream.damaged_at();

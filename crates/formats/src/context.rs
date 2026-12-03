@@ -1,6 +1,8 @@
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
+use debar_platform::input::ObjectBytes;
 
+use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
 use crate::limits::{Limit, Reached, Room};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +24,7 @@ pub struct ModuleContext {
     last_part: Option<PartOutcome>,
     work: WorkMeter,
     refusals: Vec<Reached>,
+    produced_bytes_held: ProducedBytesHeld,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +58,7 @@ impl ModuleContext {
         object: ContextOfTheObject,
         last_part: Option<PartOutcome>,
         work: WorkMeter,
+        produced_bytes_held: &ProducedBytesHeld,
     ) -> Self {
         Self {
             room: object.room,
@@ -74,6 +78,7 @@ impl ModuleContext {
             last_part,
             work,
             refusals: Vec::new(),
+            produced_bytes_held: produced_bytes_held.clone(),
         }
     }
 
@@ -155,15 +160,31 @@ impl ModuleContext {
 
     #[must_use]
     pub fn room_to_decode(&self) -> Option<u64> {
-        match (self.room.largest_file, self.room.scan_bytes_left) {
-            (Some(largest), Some(left)) => Some(largest.min(left)),
-            (largest, left) => largest.or(left),
-        }
+        self.room.largest_admitted()
     }
 
     #[must_use]
-    pub const fn room_to_produce(&self) -> u64 {
+    pub fn room_to_produce(&self) -> u64 {
         self.room_to_produce
+            .saturating_sub(self.produced_bytes_held.bytes())
+    }
+
+    #[must_use]
+    pub fn room_to_produce_a_part(&self) -> u64 {
+        self.room_to_produce()
+            .min(self.room_to_decode().unwrap_or(u64::MAX))
+    }
+
+    pub(crate) fn charge(&self, bytes: u64) -> Option<ChargedRoom> {
+        (bytes <= self.room_to_produce())
+            .then(|| ChargedRoom::charged_to(&self.produced_bytes_held, bytes))
+    }
+
+    pub fn hold(&self, bytes: Vec<u8>) -> Result<HeldBytes, Vec<u8>> {
+        if ObjectBytes::length(bytes.as_slice()) > self.room_to_produce() {
+            return Err(bytes);
+        }
+        Ok(HeldBytes::charged_to(&self.produced_bytes_held, bytes))
     }
 
     #[must_use]

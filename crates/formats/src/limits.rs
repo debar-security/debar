@@ -49,6 +49,14 @@ impl Room {
         }
         Ok(())
     }
+
+    #[must_use]
+    pub fn largest_admitted(&self) -> Option<u64> {
+        match (self.largest_file, self.scan_bytes_left) {
+            (Some(largest), Some(left)) => Some(largest.min(left)),
+            (largest, left) => largest.or(left),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

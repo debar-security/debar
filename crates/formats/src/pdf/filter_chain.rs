@@ -1,7 +1,10 @@
+use std::rc::Rc;
+
 use debar_platform::input::InputError;
 
 use crate::object::Object;
-use crate::pdf::filters::{StageOutcome, StageReport, pipeline};
+use crate::pdf::filters::{Decoded, SourceFactory, StageOutcome, StageReport, pipeline};
+use crate::pdf::object_streams::Decoding;
 use crate::pdf::objects::Filter;
 use crate::pulled::{Pull, PullFactory, PulledWhole, Reading, WindowSource, pull_all};
 
@@ -69,23 +72,32 @@ pub struct StreamWindow<'o> {
 }
 
 impl<'o> StreamWindow<'o> {
-    fn source(&self, reading: Reading) -> Box<dyn Pull + 'o> {
-        Box::new(WindowSource::new(
-            self.document.clone(),
-            self.offset,
-            self.length,
-            reading,
-        ))
+    fn source(&self) -> SourceFactory<'o> {
+        let window = self.clone();
+        Rc::new(move |reading| {
+            Box::new(WindowSource::new(
+                window.document.clone(),
+                window.offset,
+                window.length,
+                reading,
+            ))
+        })
     }
 
-    pub fn decoding(&self, filters: &[Filter], reading: Reading) -> Box<dyn Pull + 'o> {
-        pipeline(self.source(reading), filters, None, &self.document.work()).output
+    pub fn decoding(&self, filters: &[Filter], reading: Reading) -> Box<dyn Decoded + 'o> {
+        pipeline(self.source(), filters, None, reading, &self.document.work()).output
     }
 
     pub fn regenerating(&self, filters: &[Filter]) -> PullFactory<'o> {
         let window = self.clone();
         let filters = filters.to_vec();
-        Box::new(move || window.decoding(&filters, Reading::Again))
+        Box::new(move || -> Box<dyn Pull + 'o> { window.decoding(&filters, Reading::Again) })
+    }
+
+    pub fn decoded_again(&self, filters: &[Filter]) -> Decoding<'o> {
+        let window = self.clone();
+        let filters = filters.to_vec();
+        Rc::new(move || window.decoding(&filters, Reading::Again))
     }
 }
 
@@ -107,9 +119,10 @@ pub fn measure(
         });
     }
     let mut decoding = pipeline(
-        stream.source(Reading::First),
+        stream.source(),
         filters,
         limit,
+        Reading::First,
         &stream.document.work(),
     );
     let whole = pull_all(decoding.output.as_mut(), most_held)?;

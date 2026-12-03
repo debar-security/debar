@@ -26,7 +26,7 @@ pub struct OpenDocument<'o> {
     document: DocumentBytes<'o>,
     header: u64,
     table: ObjectTable,
-    streams: ObjectStreams,
+    streams: ObjectStreams<'o>,
     signs: DocumentSigns,
     next: usize,
     waiting: Waiting<'o>,
@@ -117,7 +117,7 @@ impl<'o> OpenDocument<'o> {
                 if refused(context) {
                     return Ok(Next::Stopped);
                 }
-                if let Some(bytes) = page_text_bytes(page_text, context.room_to_produce())? {
+                if let Some(bytes) = page_text_bytes(page_text, context.room_to_produce_a_part())? {
                     self.waiting = Waiting::ForThePageText;
                     return Ok(Next::Output(child(bytes)));
                 }
@@ -186,4 +186,212 @@ fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
         bytes,
         role: PartRole::Child { kind: None },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+
+    use debar_image::ObjectKind;
+    use debar_matching::WorkMeter;
+    use debar_platform::input::ObjectBytes;
+    use flate2::Compression;
+    use flate2::write::ZlibEncoder;
+
+    use super::DocumentParts;
+    use crate::context::{ContextOfTheObject, ModuleContext};
+    use crate::held_bytes::ProducedBytesHeld;
+    use crate::limits::Room;
+    use crate::module::{ModuleOutput, PartBytes, PartSource};
+    use crate::object::Object;
+
+    const ROOM: u64 = 64 * 1024;
+    const SCRIPT_BYTES: usize = 40 * 1024;
+
+    fn context(held: &ProducedBytesHeld) -> ModuleContext {
+        context_within(held, None, ROOM, WorkMeter::unlimited())
+    }
+
+    fn context_within(
+        held: &ProducedBytesHeld,
+        scan_bytes_left: Option<u64>,
+        room_to_produce: u64,
+        work: WorkMeter,
+    ) -> ModuleContext {
+        ModuleContext::new(
+            ContextOfTheObject {
+                room: Room {
+                    scan_time_spent: false,
+                    largest_file: None,
+                    scan_bytes_left,
+                    files_left: None,
+                },
+                room_to_produce,
+                most_files: None,
+                deepest_level: 16,
+                most_decoded_script_bytes: None,
+                largest_page_normalised: None,
+                largest_page_without_tags: None,
+                largest_text_normalised: None,
+                largest_vba_module: None,
+                largest_decoder_history: 0,
+                found_inside_another: false,
+                facts_wanted: false,
+                current_kind: ObjectKind::Pdf,
+                text_normalised_in_pieces_of: None,
+            },
+            None,
+            work,
+            held,
+        )
+    }
+
+    fn script(number: usize) -> Vec<u8> {
+        let mut script = format!("var script{number} = '").into_bytes();
+        script.resize(
+            SCRIPT_BYTES,
+            b'a'.saturating_add(u8::try_from(number).unwrap()),
+        );
+        script.extend_from_slice(b"';");
+        script
+    }
+
+    fn pdf_with_scripts_in_an_object_stream_larger_than_the_room(scripts: usize) -> Vec<u8> {
+        let bodies: Vec<Vec<u8>> = (0..scripts)
+            .map(|number| {
+                [
+                    b"<< /S /JavaScript /JS (".as_slice(),
+                    &script(number),
+                    b") >>\n",
+                ]
+                .concat()
+            })
+            .collect();
+        let mut header = String::new();
+        let mut offset = 0usize;
+        for (number, body) in (1000..).zip(&bodies) {
+            write!(header, "{number} {offset} ").unwrap();
+            offset = offset.saturating_add(body.len());
+        }
+        let mut decoded = header.clone().into_bytes();
+        decoded.extend(bodies.concat());
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&decoded).unwrap();
+        let data = encoder.finish().unwrap();
+        let mut document = format!(
+            "%PDF-1.5\n1 0 obj\n<< /Type/ObjStm /N {scripts} /First {} /Filter /FlateDecode /Length {}>>\nstream\n",
+            header.len(),
+            data.len()
+        )
+        .into_bytes();
+        document.extend_from_slice(&data);
+        document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+        document
+    }
+
+    #[test]
+    fn what_a_pdf_holds_and_each_part_it_hands_on_stay_within_the_produced_bytes_room() {
+        const SCRIPTS: usize = 4;
+        let document = pdf_with_scripts_in_an_object_stream_larger_than_the_room(SCRIPTS);
+        let held = ProducedBytesHeld::default();
+        let mut parts = DocumentParts::Unopened(Object::held(document, WorkMeter::unlimited()));
+        let mut scripts_handed_on = Vec::new();
+
+        while let Some(output) = parts.next(&mut context(&held)).unwrap() {
+            let ModuleOutput::Part(part) = output else {
+                continue;
+            };
+            let handed_on = match &part.bytes {
+                PartBytes::Produced(bytes) => bytes.clone(),
+                PartBytes::Regenerable(bytes) => {
+                    let mut all = vec![0u8; usize::try_from(bytes.length()).unwrap()];
+                    bytes.read_at(0, &mut all).unwrap();
+                    all
+                }
+                PartBytes::Window { .. } | PartBytes::HeldElsewhere { .. } => Vec::new(),
+            };
+            let produced = match &part.bytes {
+                PartBytes::Produced(bytes) => bytes.length(),
+                _ => 0,
+            };
+            assert!(
+                held.bytes().saturating_add(produced) <= ROOM,
+                "{} bytes held and {produced} handed on, in a room of {ROOM}",
+                held.bytes()
+            );
+            if handed_on.starts_with(b"var script") {
+                scripts_handed_on.push(handed_on);
+            }
+        }
+
+        assert_eq!(
+            scripts_handed_on,
+            (0..SCRIPTS).map(script).collect::<Vec<_>>()
+        );
+    }
+
+    fn page_of_content(content: &[u8]) -> Vec<u8> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(content).unwrap();
+        let data = encoder.finish().unwrap();
+        let mut document = format!(
+            "%PDF-1.4\n1 0 obj\n<< /Type /Page /Contents 2 0 R >>\nendobj\n2 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+            data.len()
+        )
+        .into_bytes();
+        document.extend_from_slice(&data);
+        document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+        document
+    }
+
+    #[test]
+    fn page_content_that_fits_the_room_for_a_part_but_not_twice_has_its_text_held_and_is_decoded_once()
+     {
+        const CONTENT_BYTES: usize = 80 * 1024;
+        const ROOM_FOR_A_PART: u64 = 100 * 1024;
+        const ROOM_TO_PRODUCE: u64 = 1024 * 1024;
+        const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
+        let mut content = Vec::new();
+        let mut line = 0usize;
+        while content.len() < CONTENT_BYTES {
+            content.extend_from_slice(
+                format!("BT 72 712 Td (line {line} of the page) Tj ET\n").as_bytes(),
+            );
+            line = line.saturating_add(1);
+        }
+        content.truncate(CONTENT_BYTES);
+        let work = WorkMeter::unlimited();
+        let held = ProducedBytesHeld::default();
+        let mut parts =
+            DocumentParts::Unopened(Object::held(page_of_content(&content), work.clone()));
+        let mut produced = 0usize;
+
+        while let Some(output) = parts
+            .next(&mut context_within(
+                &held,
+                Some(ROOM_FOR_A_PART),
+                ROOM_TO_PRODUCE,
+                work.clone(),
+            ))
+            .unwrap()
+        {
+            if let ModuleOutput::Part(part) = output
+                && matches!(part.bytes, PartBytes::Produced(_))
+            {
+                produced = produced.saturating_add(1);
+            }
+        }
+
+        let one_decoding = u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
+        assert_eq!(
+            produced, 2,
+            "the content and its page text are both handed on"
+        );
+        assert!(
+            work.spent() < 2 * one_decoding,
+            "{} work units charged, for {one_decoding} a decoding of the content",
+            work.spent()
+        );
+    }
 }
