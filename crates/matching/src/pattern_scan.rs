@@ -252,9 +252,32 @@ pub fn scan_object(
     executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
     object: &[u8],
 ) -> Result<PatternOutcomes, PatternScanError> {
+    scan_object_within(
+        image,
+        request,
+        executable_layout,
+        object,
+        &mut WorkMeter::unlimited(),
+    )
+}
+
+pub fn scan_object_within(
+    image: &Image<'_>,
+    request: PatternRequest<'_>,
+    executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
+    object: &[u8],
+    work: &mut WorkMeter,
+) -> Result<PatternOutcomes, PatternScanError> {
     let mut scan = PatternScan::new(image, request, executable_layout)?;
     loop {
         for chunk in object.chunks(CHUNK_LENGTH) {
+            work.charge_bytes(
+                ByteWork::MatchedBeyondItsRead,
+                u64::try_from(chunk.len()).unwrap_or(u64::MAX),
+            );
+            if work.ran_out() {
+                return scan.cut_short();
+            }
             if scan.feed(chunk)? == ScanProgress::Stopped {
                 break;
             }
@@ -272,7 +295,11 @@ pub fn scan_object(
             ScanEnd::Complete(outcomes) => return Ok(outcomes),
             ScanEnd::SecondPassNeeded(second) => scan = *second,
             ScanEnd::WholeObjectNeeded(waiting) => {
-                return waiting.match_whole_object(&object)?.into_outcomes();
+                return match waiting.match_whole_object_within(&object, work)? {
+                    WholeObjectEnd::Complete(outcomes) | WholeObjectEnd::OutOfWork(outcomes) => {
+                        Ok(outcomes)
+                    }
+                };
             }
         }
     }

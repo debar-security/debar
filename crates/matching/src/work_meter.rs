@@ -110,6 +110,15 @@ impl WorkMeter {
         done
     }
 
+    pub fn reading_paid_bytes_while<T>(&self, bytes: u64, work: impl FnOnce() -> T) -> T {
+        let spent = self.spent_parts.get();
+        if self.charging.get() && spent & WORK_REFUSED == 0 {
+            let paid = bytes.saturating_mul(ByteWork::Read.parts_for_a_byte());
+            self.spent_parts.set(spent.saturating_sub(paid));
+        }
+        work()
+    }
+
     pub fn uncharged_while<T>(&self, work: impl FnOnce() -> T) -> T {
         let was_charging = self.charging.replace(false);
         let done = work();

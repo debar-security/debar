@@ -376,7 +376,7 @@ pub fn settings_table() -> [Setting; 28] {
                 unit: "steps",
                 default: Amount::Bounded(DEFAULT_STEPS_PER_START),
             },
-            does: "The most steps a regular expression matched by backtracking takes from one start position, each a choice it opens or returns to; past it the search gives up, the expression does not match in that object, `regular-expression-steps` is named among the limits reached and the scan is not complete.",
+            does: "The most steps a regular expression matched by backtracking takes from one start position, each a choice it opens or returns to; past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-steps` is named among the limits reached and the scan is not complete.",
             bound: Bound::Resource {
                 bounds: "the processor work of one backtracking search",
                 sizing: REGULAR_EXPRESSION_WORK_SIZING,
@@ -392,7 +392,7 @@ pub fn settings_table() -> [Setting; 28] {
                 unit: "choices",
                 default: Amount::Bounded(DEFAULT_LIVE_CHOICES),
             },
-            does: "The most choices a regular expression matched by backtracking holds open at once; past it the search gives up, the expression does not match in that object, `regular-expression-choices` is named among the limits reached and the scan is not complete. `limits.regular-expression-stack` still bounds a search's memory at `unbounded`.",
+            does: "The most choices a regular expression matched by backtracking holds open at once; past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-choices` is named among the limits reached and the scan is not complete. `limits.regular-expression-stack` still bounds a search's memory at `unbounded`.",
             bound: Bound::Resource {
                 bounds: "the depth of one backtracking search",
                 sizing: REGULAR_EXPRESSION_STACK_SIZING,
@@ -408,7 +408,7 @@ pub fn settings_table() -> [Setting; 28] {
                 unit: "entries",
                 default: DEFAULT_STACK_ENTRIES,
             },
-            does: "The most entries a regular expression matched by backtracking holds to return to, its open choices and the captures to restore together; past it the search gives up, the expression does not match in that object, `regular-expression-stack` is named among the limits reached and the scan is not complete.",
+            does: "The most entries a regular expression matched by backtracking holds to return to, its open choices and the captures to restore together; past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-stack` is named among the limits reached and the scan is not complete.",
             bound: Bound::Resource {
                 bounds: "the memory of one backtracking search",
                 sizing: REGULAR_EXPRESSION_STACK_SIZING,
@@ -424,7 +424,7 @@ pub fn settings_table() -> [Setting; 28] {
                 unit: "instructions",
                 default: Amount::Unbounded,
             },
-            does: "How many instructions each step of `limits.regular-expression-steps` allows a regular expression matched by backtracking: from one start position it runs at most one more than those steps times the lesser of this and one more than its program's instructions. Past it the search gives up, the expression does not match in that object, `regular-expression-instructions-per-step` is named among the limits reached and the scan is not complete. Only a program of at least this many instructions is bounded by it; at `unbounded`, one more than the program's instructions.",
+            does: "How many instructions each step of `limits.regular-expression-steps` allows a regular expression matched by backtracking: from one start position it runs at most one more than those steps times the lesser of this and one more than its program's instructions. Past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-instructions-per-step` is named among the limits reached and the scan is not complete. Only a program of at least this many instructions is bounded by it; at `unbounded`, one more than the program's instructions.",
             bound: Bound::Resource {
                 bounds: "the processor work of one backtracking search",
                 sizing: REGULAR_EXPRESSION_WORK_SIZING,
@@ -439,7 +439,7 @@ pub fn settings_table() -> [Setting; 28] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_WHOLE_OBJECT_BYTES),
             },
-            does: "The most bytes of one object held in memory while regular expressions and byte comparisons are matched over it whole; a larger object is read again in 128 KiB pages, as many as fit and at least one, which costs time, not detections.",
+            does: "The most bytes of one object held in memory while regular expressions and byte comparisons are matched over it whole; a larger object is not held whole and is read again as matching needs it. Detections are the same at any value; reading part of an object again within one search, and producing its bytes again, such as decoding them, count against `limits.scan-time`, so a smaller value can reach the scan time limit sooner, and `scan-time` is then named among the limits reached.",
             bound: Bound::Resource {
                 bounds: "the memory one scan holds for matching an object whole",
                 sizing: "peak memory per scan grows by up to this amount, or one 128 KiB page; a lower value reads a larger object again for each regular expression, which costs processor time. At `unbounded`, an object is held whole, as large as `limits.file-size` lets it be",

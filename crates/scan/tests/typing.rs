@@ -156,6 +156,7 @@ fn kind_of(object: &[u8]) -> ObjectKind {
         &Image::open(&bytes).unwrap(),
         object,
         &debar_matching::MatchingBounds::DEFAULT,
+        &debar_matching::WorkMeter::unlimited(),
     )
     .unwrap()
     .kind

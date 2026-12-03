@@ -30,7 +30,7 @@ impl<'o> WholeObject<'o> {
         }
         work.charge_bytes_within_the_budget(ByteWork::Read, length)?;
         let mut pages = ObjectPages::new(object, PAGE_LENGTH, pages_held_within(bytes_held));
-        pages.repeats_uncharged = Some(work.clone());
+        pages.repeats_paid_by = Some(work.clone());
         Ok(Self::Paged(pages))
     }
 
@@ -60,7 +60,7 @@ impl<'o> WholeObject<'o> {
                     return Ok(None);
                 }
                 let mut read = vec![0u8; length];
-                pages.read_again_uncharged(start, &mut read)?;
+                pages.read_again_paid(start, &mut read)?;
                 Ok(Some(Cow::Owned(read)))
             }
         }
@@ -83,13 +83,13 @@ pub(crate) struct ObjectPages<'o> {
     pages: Vec<HeldPage>,
     last_read: Option<u64>,
     failure: Option<InputError>,
-    repeats_uncharged: Option<WorkMeter>,
+    repeats_paid_by: Option<WorkMeter>,
     read_this_pass: Vec<u64>,
 }
 
 #[derive(Clone, Copy)]
 enum Reading {
-    AgainUncharged,
+    AgainPaid,
     Again,
 }
 
@@ -108,15 +108,18 @@ impl<'o> ObjectPages<'o> {
             pages: Vec::new(),
             last_read: None,
             failure: None,
-            repeats_uncharged: None,
+            repeats_paid_by: None,
             read_this_pass: Vec::new(),
         }
     }
 
-    fn read_again_uncharged(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+    fn read_again_paid(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let object = self.object;
-        match &self.repeats_uncharged {
-            Some(work) => work.uncharged_while(|| object.read_again_at(offset, into)),
+        match &self.repeats_paid_by {
+            Some(work) => work
+                .reading_paid_bytes_while(u64::try_from(into.len()).unwrap_or(u64::MAX), || {
+                    object.read_again_at(offset, into)
+                }),
             None => object.read_again_at(offset, into),
         }
     }
@@ -212,7 +215,7 @@ impl<'o> ObjectPages<'o> {
 
     fn read_page(&mut self, index: u64) -> Result<(), InputError> {
         let reading = if self.first_read_this_pass(index) {
-            Reading::AgainUncharged
+            Reading::AgainPaid
         } else {
             Reading::Again
         };
@@ -233,7 +236,7 @@ impl<'o> ObjectPages<'o> {
         .map_or_else(Vec::new, |page| page.bytes);
         reused.resize(length, 0);
         match reading {
-            Reading::AgainUncharged => self.read_again_uncharged(start, &mut reused)?,
+            Reading::AgainPaid => self.read_again_paid(start, &mut reused)?,
             Reading::Again => self.object.read_again_at(start, &mut reused)?,
         }
         self.last_read = Some(index);

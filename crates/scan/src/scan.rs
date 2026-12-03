@@ -1071,7 +1071,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         }
     }
 
-    fn kind_from_first_bytes(&self) -> Result<TypedFromFirstBytes, ScanFailure> {
+    fn kind_from_first_bytes(&mut self) -> Result<TypedFromFirstBytes, ScanFailure> {
+        let work = self.ledger.work().clone();
         let bytes = &self.current().bytes;
         let prefix_length = u64::from(self.typing_rules()?.prefix_length).min(bytes.length());
         let mut first_bytes = vec![0u8; usize::try_from(prefix_length).unwrap_or(0)];
@@ -1081,6 +1082,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             self.image,
             &first_bytes,
             &self.settings.limits.matching,
+            &work,
             &|first_bytes| modules.kind_in_binary_data(first_bytes),
         )?)
     }

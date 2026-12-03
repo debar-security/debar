@@ -36,7 +36,7 @@ pub use matching_bounds::MatchingBounds;
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,
     PatternScanError, PatternSettings, ScanEnd, ScanProgress, SecondPassRoute, TypeFound,
-    WholeObjectEnd, scan_object,
+    WholeObjectEnd, scan_object, scan_object_within,
 };
 pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
 pub use whole_object::DEFAULT_WHOLE_OBJECT_BYTES;
