@@ -56,11 +56,7 @@ pub fn pinned_channel(toolchain_file: &str) -> Option<String> {
         .as_table()?
         .get("channel")?
         .as_str()?;
-    let is_a_version = !channel.is_empty()
-        && channel
-            .chars()
-            .all(|character| character.is_ascii_digit() || character == '.');
-    is_a_version.then(|| channel.to_owned())
+    is_an_exact_version(&format!("={channel}")).then(|| channel.to_owned())
 }
 
 fn finding(relaxation: &str) -> LintTableFinding {
@@ -114,11 +110,11 @@ pub fn fuzz_roots(
             ("dependencies", Value::Table(dependencies)) => {
                 dependency_findings(dependencies, members, &mut findings);
             }
-            ("lib", Value::Table(library)) => declared(library, &mut roots, &mut findings),
+            ("lib", Value::Table(library)) => declared(library, false, &mut roots, &mut findings),
             ("bin", Value::Array(targets)) => {
                 for target in targets {
                     match target {
-                        Value::Table(target) => declared(target, &mut roots, &mut findings),
+                        Value::Table(target) => declared(target, true, &mut roots, &mut findings),
                         _ => findings.push(finding("declares a `bin` that is not a table")),
                     }
                 }
@@ -212,7 +208,8 @@ fn workspace_findings(workspace: &Table, findings: &mut Vec<LintTableFinding>) {
     }
 }
 
-fn is_an_exact_version(requirement: &str) -> bool {
+#[must_use]
+pub fn is_an_exact_version(requirement: &str) -> bool {
     requirement.strip_prefix('=').is_some_and(|version| {
         let parts: Vec<&str> = version.split('.').collect();
         parts.len() == 3
@@ -283,7 +280,21 @@ fn refusal_of_a_dependency(
     }
 }
 
-fn declared(target: &Table, roots: &mut Vec<String>, findings: &mut Vec<LintTableFinding>) {
+fn declared(
+    target: &Table,
+    is_a_bin: bool,
+    roots: &mut Vec<String>,
+    findings: &mut Vec<LintTableFinding>,
+) {
+    if is_a_bin {
+        for key in ["test", "doc", "bench"] {
+            if target.get(key) != Some(&Value::Boolean(false)) {
+                findings.push(finding(&format!(
+                    "declares a `bin` without `{key} = false`, which each fuzz target sets explicitly"
+                )));
+            }
+        }
+    }
     if let Some(key) = target
         .keys()
         .find(|key| !TARGET_KEYS.contains(&key.as_str()))

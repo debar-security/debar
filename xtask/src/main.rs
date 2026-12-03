@@ -9,7 +9,7 @@ use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_roots::{WorkspaceMember, pinned_channel};
 use xtask::fuzz_tree::{
-    fuzz_tree_symlinks, lies_under_a_symlink, list_directory, read_the_fuzz_tree,
+    FuzzTreeReading, fuzz_tree_symlinks, lies_under_a_symlink, list_directory, read_the_fuzz_tree,
 };
 use xtask::layers::{deny_wrapper_findings, fuzz_dependency_findings, layer_findings};
 use xtask::lint_tables::{
@@ -117,6 +117,7 @@ impl Check {
             Self::UnsafeCode => check_unsafe_code(root),
             Self::Workflows => run_command(root, "zizmor", &[WORKFLOWS]),
             Self::FuzzTargets => {
+                report_findings(&read_the_fuzz_tree_of(root)?.findings)?;
                 let fuzz = root.join(FUZZ_DIRECTORY);
                 let pinned = format!("+{}", pinned_stable_channel(root)?);
                 run_command(&fuzz, "cargo", &[&pinned, "fmt", "--check"])?;
@@ -337,8 +338,16 @@ fn check_dependencies(root: &Path) -> Result<(), Failure> {
         ],
     );
     let exact = report_findings(&loose_requirements(&workspace(root)?));
+    let exact_in_the_fuzz_workspace = workspace(&root.join(FUZZ_DIRECTORY))
+        .and_then(|fuzz| report_findings(&loose_requirements(&fuzz)));
     let reviewed = check_unsafe_reviews(root);
-    every_failure([denied, denied_in_the_fuzz_workspace, exact, reviewed])
+    every_failure([
+        denied,
+        denied_in_the_fuzz_workspace,
+        exact,
+        exact_in_the_fuzz_workspace,
+        reviewed,
+    ])
 }
 
 fn check_unsafe_reviews(root: &Path) -> Result<(), Failure> {
@@ -434,15 +443,17 @@ fn check_layers(root: &Path) -> Result<(), Failure> {
     report_findings(&findings)
 }
 
-fn check_lint_tables(root: &Path) -> Result<(), Failure> {
+fn read_the_fuzz_tree_of(root: &Path) -> Result<FuzzTreeReading, Failure> {
     let tracked = tracked_paths(root)?;
     let is_symlinked = |path: &str| lies_under_a_symlink(root, path);
     let linked = fuzz_tree_symlinks(&tracked, &is_symlinked);
     if !linked.is_empty() {
-        return report_findings(&linked);
+        return Ok(FuzzTreeReading {
+            findings: linked,
+            manifest: None,
+        });
     }
-    let workspace = workspace(root)?;
-    let workspace_members: Vec<WorkspaceMember> = workspace
+    let workspace_members: Vec<WorkspaceMember> = workspace(root)?
         .members
         .iter()
         .filter_map(|member| {
@@ -460,7 +471,7 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
         .collect();
     let read = |path: &str| read_text(root, path).ok();
     let list = |directory: &str| list_directory(root, directory);
-    let reading = read_the_fuzz_tree(
+    Ok(read_the_fuzz_tree(
         &tracked,
         &workspace_members,
         &FuzzTree {
@@ -468,11 +479,16 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
             is_symlinked: &is_symlinked,
             list: &list,
         },
-    );
+    ))
+}
+
+fn check_lint_tables(root: &Path) -> Result<(), Failure> {
+    let reading = read_the_fuzz_tree_of(root)?;
     let Some(fuzz_manifest) = reading.manifest else {
         return report_findings(&reading.findings);
     };
-    let members = workspace
+    let tracked = tracked_paths(root)?;
+    let members = workspace(root)?
         .members
         .into_iter()
         .map(|member| {

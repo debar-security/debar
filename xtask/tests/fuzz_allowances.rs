@@ -23,7 +23,7 @@ const A_TARGET: &str = r"
 #[expect(clippy::unwrap_used, clippy::expect_used)]
 fn opened_image() {}
 
-fn fuzzed(data: &[u8]) {}
+fn fuzzed(data: &[u8]) { opened_image(); }
 
 #[allow(clippy::disallowed_types)]
 mod entry {
@@ -129,8 +129,8 @@ fn an_inner_attribute_beyond_forbid_unsafe_code_and_no_main_is_refused() {
 #[test]
 fn the_allow_of_the_types_stands_only_on_the_entry_module() {
     let on_a_function = A_TARGET.replace(
-        "fn fuzzed(data: &[u8]) {}",
-        "#[allow(clippy::disallowed_types)]\nfn fuzzed(data: &[u8]) {}",
+        "fn fuzzed(data: &[u8]) { opened_image(); }",
+        "#[allow(clippy::disallowed_types)]\nfn fuzzed(data: &[u8]) { opened_image(); }",
     );
     let on_another_module =
         format!("#[allow(clippy::disallowed_types)]\nmod elsewhere {{}}\n{A_TARGET}");
@@ -154,8 +154,8 @@ fn the_setup_expect_stands_only_on_a_top_level_function_other_than_fuzzed() {
     let unwrapping = "#[expect(clippy::unwrap_used)]";
     for text in [
         A_TARGET.replace(
-            "fn fuzzed(data: &[u8]) {}",
-            &format!("{unwrapping}\nfn fuzzed(data: &[u8]) {{}}"),
+            "fn fuzzed(data: &[u8]) { opened_image(); }",
+            &format!("{unwrapping}\nfn fuzzed(data: &[u8]) {{ opened_image(); }}"),
         ),
         format!("{unwrapping}\nmod helpers {{}}\n{A_TARGET}"),
         format!("struct S;\n{unwrapping}\nimpl S {{}}\n{A_TARGET}"),
@@ -800,6 +800,9 @@ bench = false
 [[bin]]
 name = "scan_core"
 path = "../crates/scan/fuzz_targets/scan_core.rs"
+test = false
+doc = false
+bench = false
 "#;
 
 fn roots_of(manifest: &str, tracked: &[&str]) -> (Vec<String>, Vec<String>) {
@@ -844,29 +847,32 @@ fn a_declared_target_outside_the_recognised_locations_is_refused() {
     let unrecognised = "which is not in a recognised fuzz-target location";
     for (declaration, why) in [
         (
-            "[[bin]]\nname = \"x\"\npath = \"src/bin/x.rs\"",
+            "[[bin]]\nname = \"x\"\npath = \"src/bin/x.rs\"\ntest = false\ndoc = false\nbench = false",
             unrecognised,
         ),
         (
-            "[[bin]]\nname = \"x\"\npath = \"../acceptance/src/x.rs\"",
+            "[[bin]]\nname = \"x\"\npath = \"../acceptance/src/x.rs\"\ntest = false\ndoc = false\nbench = false",
             unrecognised,
         ),
         (
-            "[[bin]]\nname = \"x\"\npath = \"fuzz_targets/x.txt\"",
+            "[[bin]]\nname = \"x\"\npath = \"fuzz_targets/x.txt\"\ntest = false\ndoc = false\nbench = false",
             unrecognised,
         ),
         (
-            "[[bin]]\nname = \"x\"\npath = \"fuzz_targets/a/b.rs\"",
+            "[[bin]]\nname = \"x\"\npath = \"fuzz_targets/a/b.rs\"\ntest = false\ndoc = false\nbench = false",
             unrecognised,
         ),
-        ("[[bin]]\nname = \"x\"\npath = \"/etc/x.rs\"", unrecognised),
         (
-            "[[bin]]\nname = \"x\"\npath = \"fuzz_targets/../src/x.rs\"",
+            "[[bin]]\nname = \"x\"\npath = \"/etc/x.rs\"\ntest = false\ndoc = false\nbench = false",
+            unrecognised,
+        ),
+        (
+            "[[bin]]\nname = \"x\"\npath = \"fuzz_targets/../src/x.rs\"\ntest = false\ndoc = false\nbench = false",
             unrecognised,
         ),
         ("[lib]\npath = \"src/other.rs\"", unrecognised),
         (
-            "[[bin]]\nname = \"x\"",
+            "[[bin]]\nname = \"x\"\ntest = false\ndoc = false\nbench = false",
             "declares a target without a plain `path`",
         ),
     ] {
@@ -897,7 +903,7 @@ fn a_target_kind_or_key_the_schema_does_not_hold_is_refused() {
         "proc-macro = true",
     ] {
         let manifest =
-            format!("{A_MANIFEST}\n[[bin]]\nname = \"x\"\npath = \"fuzz_targets/x.rs\"\n{key}\n");
+            format!("{A_MANIFEST}\n[[bin]]\nname = \"x\"\npath = \"fuzz_targets/x.rs\"\ntest = false\ndoc = false\nbench = false\n{key}\n");
         let (_, findings) = roots_of(&manifest, &[]);
 
         assert_refused_only_for(&findings, "declares a target with `");
@@ -1083,6 +1089,13 @@ fn the_pinned_channel_is_the_plain_version_the_toolchain_file_names() {
         "[toolchain]\nchannel = \"nightly\"\n",
         "[toolchain]\nchannel = \"stable\"\n",
         "[toolchain]\nchannel = \"1.100.0-x86_64\"\n",
+        "[toolchain]\nchannel = \"1.100\"\n",
+        "[toolchain]\nchannel = \"1\"\n",
+        "[toolchain]\nchannel = \"1.100.0.1\"\n",
+        "[toolchain]\nchannel = \"1..0\"\n",
+        "[toolchain]\nchannel = \"1.100.x\"\n",
+        "[toolchain]\nchannel = \"1.100.0-beta\"\n",
+        "[toolchain]\nchannel = \".1.2\"\n",
         "[toolchain]\nprofile = \"minimal\"\n",
         "channel = \"1.100.0\"\n",
         "[toolchain\n",
@@ -1140,7 +1153,7 @@ fn reading_the_fuzz_tree(
     symlinks: &[&str],
     files: &[(&str, &str)],
     on_disk_only: &[&str],
-    flip: bool,
+    second_read_of_the_library: Option<&str>,
 ) -> (FuzzTreeReading, Vec<String>) {
     let texts: BTreeMap<String, String> = files
         .iter()
@@ -1161,10 +1174,12 @@ fn reading_the_fuzz_tree(
     let read = |path: &str| {
         read_paths.borrow_mut().push(path.to_owned());
         let text = texts.get(path).cloned()?;
-        if flip && path == "fuzz/src/lib.rs" {
+        if let Some(second) = second_read_of_the_library
+            && path == "fuzz/src/lib.rs"
+        {
             reads_of_the_manifest.set(reads_of_the_manifest.get().saturating_add(1));
             if reads_of_the_manifest.get().is_multiple_of(2) {
-                return Some(format!("{text}\n// changed"));
+                return Some(second.to_owned());
             }
         }
         Some(text)
@@ -1221,7 +1236,7 @@ fn a_symlink_in_the_fuzz_tree_is_refused_before_any_file_is_read() {
         "fuzz/Cargo.toml",
         "crates/scan/fuzz_targets",
     ] {
-        let (reading, reads) = reading_the_fuzz_tree(&[link], &the_fuzz_files(), &[], false);
+        let (reading, reads) = reading_the_fuzz_tree(&[link], &the_fuzz_files(), &[], None);
 
         assert!(reading.manifest.is_none(), "{link}");
         assert_refused_only_for(
@@ -1230,7 +1245,7 @@ fn a_symlink_in_the_fuzz_tree_is_refused_before_any_file_is_read() {
         );
         assert_eq!(reads, Vec::<String>::new(), "{link}");
     }
-    let (reading, reads) = reading_the_fuzz_tree(&[], &the_fuzz_files(), &[], false);
+    let (reading, reads) = reading_the_fuzz_tree(&[], &the_fuzz_files(), &[], None);
     assert_accepted(&texts_of(&reading));
     assert!(reading.manifest.is_some());
     assert!(reads.contains(&"fuzz/Cargo.toml".to_owned()));
@@ -1249,7 +1264,7 @@ fn a_root_the_manifest_names_that_lies_under_a_symlink_is_refused_before_any_roo
         ("fuzz/fuzz_targets/image_open.rs", A_TARGET),
     ];
 
-    let (reading, reads) = reading_the_fuzz_tree(&["crates/scan"], &files, &[], false);
+    let (reading, reads) = reading_the_fuzz_tree(&["crates/scan"], &files, &[], None);
 
     assert!(reading.manifest.is_none());
     assert_refused_only_for(
@@ -1276,7 +1291,7 @@ fn a_file_cargo_would_pick_up_that_is_on_disk_but_not_tracked_is_refused() {
         "fuzz/.cargo/config.toml",
         "fuzz/rust-toolchain.toml",
     ] {
-        let (reading, _) = reading_the_fuzz_tree(&[], &the_fuzz_files(), &[on_disk], false);
+        let (reading, _) = reading_the_fuzz_tree(&[], &the_fuzz_files(), &[on_disk], None);
 
         assert!(!texts_of(&reading).is_empty(), "{on_disk}");
         assert_refused_for(&texts_of(&reading), on_disk);
@@ -1285,16 +1300,17 @@ fn a_file_cargo_would_pick_up_that_is_on_disk_but_not_tracked_is_refused() {
         &[],
         &the_fuzz_files(),
         &["fuzz/target/debug/build.rs", "fuzz/target/x/y.rs"],
-        false,
+        None,
     );
     assert_accepted(&texts_of(&reading));
 }
 
 #[test]
 fn a_file_that_changes_while_the_check_runs_is_refused_by_name() {
-    let (reading, _) = reading_the_fuzz_tree(&[], &the_fuzz_files(), &[], true);
+    let second = format!("{A_TARGET}\nfn another() {{}}");
+    let (reading, _) = reading_the_fuzz_tree(&[], &the_fuzz_files(), &[], Some(second.as_str()));
 
-    assert_refused_for(
+    assert_refused_only_for(
         &texts_of(&reading),
         "fuzz/src/lib.rs changed while the check ran",
     );
@@ -1312,19 +1328,15 @@ fn the_text_the_analysis_uses_is_the_first_read_not_a_later_one() {
         ("crates/scan/fuzz_targets/scan_core.rs", A_TARGET),
     ];
 
-    let (reading, _) = reading_the_fuzz_tree(&[], &files, &[], true);
+    let (reading, _) = reading_the_fuzz_tree(&[], &files, &[], Some("fn clean() {}"));
 
+    let reasons = texts_of(&reading);
+    assert_eq!(reasons.len(), 2, "{reasons:#?}");
     assert_refused_for(
-        &texts_of(&reading),
+        &reasons,
         "fuzz/src/lib.rs carries `#[allow(clippy::indexing_slicing)]`",
     );
-    assert!(
-        texts_of(&reading)
-            .iter()
-            .all(|reason| !reason.contains("changed\nfn") && !reason.contains("does not parse")),
-        "{:#?}",
-        texts_of(&reading)
-    );
+    assert_refused_for(&reasons, "fuzz/src/lib.rs changed while the check ran");
 }
 
 #[test]
@@ -1561,7 +1573,7 @@ fn a_file_that_is_both_a_root_and_an_include_is_read_from_the_disk_once_for_the_
         ("crates/scan/fuzz_targets/scan_core.rs", A_TARGET),
     ];
 
-    let (reading, reads) = reading_the_fuzz_tree(&[], &files, &[], false);
+    let (reading, reads) = reading_the_fuzz_tree(&[], &files, &[], None);
 
     assert_accepted(&texts_of(&reading));
     assert_eq!(
@@ -1572,4 +1584,87 @@ fn a_file_that_is_both_a_root_and_an_include_is_read_from_the_disk_once_for_the_
         2,
         "once for the analysis, once for the final comparison"
     );
+}
+
+const THE_ENTRY: &str = "#[allow(clippy::disallowed_types)]\nmod entry {\n    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));\n}\n";
+
+#[test]
+fn a_fuzz_target_file_without_the_exact_entry_module_is_refused_and_the_library_needs_none() {
+    for text in [
+        "fn main() {}",
+        "fn fuzzed(data: &[u8]) {}",
+        "#[allow(clippy::disallowed_types)]\nmod elsewhere {}",
+    ] {
+        assert_refused_for(
+            &reasons_in(text),
+            "declares no `mod entry` of the exact form the list allows",
+        );
+    }
+    assert_accepted(&reasons_in_a_lib("fn main() {}", &[]));
+    assert_accepted(&reasons_of(
+        &[("crates/formats/fuzz_targets/.hidden.rs", "fn main() {}")],
+        "crates/formats/fuzz_targets/.hidden.rs",
+        &[],
+    ));
+}
+
+#[test]
+fn an_expect_stands_only_on_a_top_level_function_that_fuzzed_reaches() {
+    let helper = "#[expect(clippy::unwrap_used)]\nfn helper() {}\n";
+    let fuzzed = |body: &str| format!("fn fuzzed(data: &[u8]) {{ {body} }}\n");
+    let accepted = [
+        format!("{helper}{}{THE_ENTRY}", fuzzed("helper();")),
+        format!("{helper}{}{THE_ENTRY}", fuzzed("let _ = vec![helper()];")),
+        format!(
+            "{helper}{}{THE_ENTRY}",
+            fuzzed("let reference = helper; reference();")
+        ),
+        format!(
+            "{helper}#[expect(clippy::expect_used)]\nfn outer() {{ helper(); }}\n{}{THE_ENTRY}",
+            fuzzed("outer();")
+        ),
+    ];
+    for text in &accepted {
+        assert_accepted(&reasons_in(text));
+    }
+    let not_reached = [
+        format!("{helper}{}{THE_ENTRY}", fuzzed("")),
+        format!("{helper}{}{THE_ENTRY}", fuzzed("let _ = \"helper\";")),
+        format!("{helper}{}{THE_ENTRY}", fuzzed("data.helper();")),
+        format!(
+            "{helper}#[expect(clippy::expect_used)]\nfn orphan() {{ helper(); }}\n{}{THE_ENTRY}",
+            fuzzed("")
+        ),
+        format!(
+            "{helper}fn caller() {{ helper(); }}\n{}{THE_ENTRY}",
+            fuzzed("")
+        ),
+    ];
+    for text in &not_reached {
+        let reasons = reasons_in(text);
+
+        assert_refused_for(&reasons, NOT_ON_THE_LIST);
+        assert_refused_for(&reasons, "`#[expect(clippy::unwrap_used)]`");
+    }
+}
+
+#[test]
+fn each_fuzz_bin_sets_test_doc_and_bench_to_false_explicitly() {
+    for key in ["test", "doc", "bench"] {
+        let without = A_MANIFEST.replacen(&format!("{key} = false\n"), "", 1);
+        let (_, findings) = roots_of(&without, &[]);
+        assert_refused_only_for(
+            &findings,
+            &format!("declares a `bin` without `{key} = false`"),
+        );
+        let wrongly_true =
+            A_MANIFEST.replacen(&format!("{key} = false\n"), &format!("{key} = true\n"), 1);
+        let (_, findings) = roots_of(&wrongly_true, &[]);
+        assert_refused_only_for(
+            &findings,
+            &format!("declares a `bin` without `{key} = false`"),
+        );
+    }
+    let (_, findings) = roots_of(A_MANIFEST, &[]);
+    assert_accepted(&findings);
 }

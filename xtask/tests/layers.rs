@@ -338,3 +338,33 @@ fn a_product_crate_must_be_a_path_and_a_crates_io_crate_an_exact_version() {
         );
     }
 }
+
+#[test]
+fn a_crates_io_crate_in_the_fuzz_manifest_must_name_one_exact_version() {
+    for line in [
+        "cap = \"0.1.2\"",
+        "cap = \"*\"",
+        "cap = \"^0.1.2\"",
+        "cap = \"=0.1\"",
+        "cap = { version = \"^0.1.2\" }",
+        "cap = { version = \"=0.1\" }",
+        "cap = { default-features = false }",
+        "cap = 1",
+    ] {
+        let manifest = format!("[dependencies]\n{line}\n");
+
+        assert_eq!(
+            fuzz_dependency_findings(&manifest).unwrap(),
+            vec![LayerFinding::FuzzDependencyInTheWrongForm {
+                used: "cap".to_owned(),
+                expected: "an exact crates.io version"
+            }],
+            "{line}"
+        );
+    }
+    assert_eq!(
+        fuzz_dependency_findings("[dependencies]\ncap = { version = \"=0.1.2\", default-features = false }\nflate2 = \"=1.1.11\"\n")
+            .unwrap(),
+        vec![]
+    );
+}

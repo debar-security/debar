@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
@@ -146,6 +146,77 @@ fn finding(path: &str, relaxation: &str) -> LintTableFinding {
     }
 }
 
+fn is_a_fuzz_target_file(path: &str) -> bool {
+    let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+    directory.rsplit('/').next() == Some("fuzz_targets")
+        && !name.starts_with('.')
+        && std::path::Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension == "rs")
+}
+
+fn plain_name(identifier: &Ident) -> String {
+    identifier.to_string().trim_start_matches("r#").to_owned()
+}
+
+#[derive(Default)]
+struct References {
+    names: BTreeSet<String>,
+}
+
+impl<'ast> Visit<'ast> for References {
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        if let Some(name) = single_name(&path.path) {
+            self.names.insert(name);
+        }
+        visit::visit_expr_path(self, path);
+    }
+
+    fn visit_macro(&mut self, call: &'ast Macro) {
+        let Some(name) = single_name(&call.path) else {
+            return;
+        };
+        let Some(arguments) = macro_arguments(&name, call.tokens.clone()) else {
+            return;
+        };
+        for expression in &arguments.expressions {
+            self.visit_expr(expression);
+        }
+        if let Some((pattern, guard)) = &arguments.pattern {
+            self.visit_pat(pattern);
+            if let Some(guard) = guard {
+                self.visit_expr(guard);
+            }
+        }
+    }
+}
+
+fn helpers_fuzzed_reaches(file: &File) -> BTreeSet<String> {
+    let functions: BTreeMap<String, &ItemFn> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Fn(function) => Some((plain_name(&function.sig.ident), function)),
+            _ => None,
+        })
+        .collect();
+    let mut reached = BTreeSet::new();
+    let mut pending = vec![FUZZED.to_owned()];
+    while let Some(name) = pending.pop() {
+        let Some(function) = functions.get(&name) else {
+            continue;
+        };
+        let mut references = References::default();
+        references.visit_item_fn(function);
+        for referenced in references.names {
+            if functions.contains_key(&referenced) && reached.insert(referenced.clone()) {
+                pending.push(referenced);
+            }
+        }
+    }
+    reached
+}
+
 fn is_a_crate_root(path: &str) -> bool {
     let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
     name == "lib.rs" || name == "main.rs" || directory.rsplit('/').next() == Some("fuzz_targets")
@@ -158,6 +229,8 @@ struct Reading {
     included: Vec<Vec<String>>,
     nesting: usize,
     test_modules: usize,
+    is_a_target: bool,
+    entries: usize,
     vetted: BTreeSet<usize>,
     kept_alive: Vec<Rc<MacroArguments>>,
 }
@@ -171,6 +244,8 @@ impl Reading {
             included: Vec::new(),
             nesting: 0,
             test_modules: 0,
+            is_a_target: is_a_fuzz_target_file(path),
+            entries: 0,
             vetted: BTreeSet::new(),
             kept_alive: Vec::new(),
         }
@@ -183,13 +258,20 @@ impl Reading {
         for attribute in &file.attrs {
             self.visit_attribute(attribute);
         }
+        let helpers = helpers_fuzzed_reaches(file);
         for item in &file.items {
             if let Item::Fn(function) = item
                 && !is_named(&function.sig.ident, FUZZED)
+                && helpers.contains(&plain_name(&function.sig.ident))
             {
                 self.vet(&function.attrs, is_setup_expect);
             }
             self.visit_item(item);
+        }
+        if self.is_a_target && self.entries == 0 {
+            self.refuse(
+                "declares no `mod entry` of the exact form the list allows, so it is not a fuzz target",
+            );
         }
     }
 
@@ -426,6 +508,7 @@ impl<'ast> Visit<'ast> for Reading {
         let inline = module.content.is_some();
         if self.nesting == 0 && is_named(&module.ident, ENTRY_MODULE) {
             if is_the_exact_entry_module(module) {
+                self.entries = self.entries.saturating_add(1);
                 self.vet(&module.attrs, is_the_entry_allowance);
                 for attribute in &module.attrs {
                     self.visit_attribute(attribute);

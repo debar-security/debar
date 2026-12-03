@@ -2,6 +2,7 @@ use std::fmt;
 
 use toml::{Table, Value};
 
+use crate::fuzz_roots::is_an_exact_version;
 use crate::workspace::{Member, Workspace};
 
 pub const LAYERS_TOP_DOWN: [&str; 6] = [
@@ -172,6 +173,17 @@ fn fuzz_dependency_finding(name: &str, dependency: &Value) -> Option<LayerFindin
     let takes_a_path = dependency
         .as_table()
         .is_some_and(|table| table.contains_key("path"));
+    let takes_an_exact_version = |dependency: &Value| match dependency {
+        Value::String(requirement) => is_an_exact_version(requirement),
+        Value::Table(table) => {
+            !table.contains_key("path")
+                && table
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_an_exact_version)
+        }
+        _ => false,
+    };
     let is_a_product_crate = may_use("debar-fuzz", name);
     let is_from_crates_io = FUZZ_MAY_ALSO_USE_FROM_CRATES_IO.contains(&name);
     if is_a_product_crate && !takes_a_path {
@@ -179,7 +191,7 @@ fn fuzz_dependency_finding(name: &str, dependency: &Value) -> Option<LayerFindin
             used: name.to_owned(),
             expected: "a path dependency on the root workspace member of that name",
         })
-    } else if is_from_crates_io && takes_a_path {
+    } else if is_from_crates_io && !takes_an_exact_version(dependency) {
         Some(LayerFinding::FuzzDependencyInTheWrongForm {
             used: name.to_owned(),
             expected: "an exact crates.io version",
