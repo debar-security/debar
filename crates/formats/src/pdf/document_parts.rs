@@ -117,7 +117,7 @@ impl<'o> OpenDocument<'o> {
                 if refused(context) {
                     return Ok(Next::Stopped);
                 }
-                if let Some(bytes) = page_text_bytes(page_text, context.room_to_produce())? {
+                if let Some(bytes) = page_text_bytes(page_text, context.room_to_produce_a_part())? {
                     self.waiting = Waiting::ForThePageText;
                     return Ok(Next::Output(child(bytes)));
                 }
@@ -218,7 +218,7 @@ mod tests {
                     scan_bytes_left: None,
                     files_left: None,
                 },
-                room_to_produce: ROOM.saturating_sub(held.bytes()),
+                room_to_produce: ROOM,
                 most_files: None,
                 deepest_level: 16,
                 most_decoded_script_bytes: None,
@@ -233,8 +233,8 @@ mod tests {
             },
             None,
             WorkMeter::unlimited(),
+            held,
         )
-        .charging_what_it_holds_to(held)
     }
 
     fn script(number: usize) -> Vec<u8> {

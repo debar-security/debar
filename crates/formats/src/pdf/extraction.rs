@@ -165,7 +165,7 @@ impl<'o> Extraction<'_, 'o> {
                 if context.admit(length).is_err() {
                     return Ok(Extracted::Nothing);
                 }
-                if kept.is_none() && held.is_none() && length <= context.room_to_produce() {
+                if kept.is_none() && held.is_none() && length <= context.room_to_produce_a_part() {
                     held = held_decoding(&window, through_filters)?;
                 }
                 let held = match (kept, held) {
@@ -290,7 +290,7 @@ impl<'o> Extraction<'_, 'o> {
                 }
             }
         };
-        let room = context.room_to_produce();
+        let room = context.room_to_produce_a_part();
         let mut admitted = |so_far: u64| context.admit(so_far).is_ok();
         let gathered = match (&text, object.home) {
             (ScriptText::Document(_), Home::Document) => {
@@ -453,7 +453,7 @@ fn decoded_part<'o>(
         }
         Held::ForThePart(bytes) => {
             let doubled = length.saturating_mul(2);
-            let held_text = (wants_page_text && doubled <= context.room_to_produce())
+            let held_text = (wants_page_text && doubled <= context.room_to_produce_a_part())
                 .then(|| context.hold(page_text_of(&bytes)).ok())
                 .flatten();
             let page_text = match held_text {
@@ -650,16 +650,22 @@ fn held_scripts<'o>(
     pieces: u64,
     context: &ModuleContext,
 ) -> Extracted<'o> {
-    if bytes.is_empty()
-        || u64::try_from(bytes.len()).unwrap_or(u64::MAX) > context.room_to_produce()
-    {
+    let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if bytes.is_empty() || length > context.room_to_produce_a_part() {
         return Extracted::Nothing;
     }
-    let page_text = if object.marks.has(Mark::Contents) {
-        let scripts = scripts_pulled(text.clone(), start, size, pieces);
-        PageText::Regenerated(Box::new(move || Box::new(PageTextOf::new(scripts()))))
-    } else {
-        PageText::NotWanted
+    let wants_page_text = object.marks.has(Mark::Contents);
+    let held_text = (wants_page_text
+        && length.saturating_mul(2) <= context.room_to_produce_a_part())
+    .then(|| context.hold(page_text_of(&bytes)).ok())
+    .flatten();
+    let page_text = match held_text {
+        Some(text) => PageText::Held(text),
+        None if wants_page_text => {
+            let scripts = scripts_pulled(text.clone(), start, size, pieces);
+            PageText::Regenerated(Box::new(move || Box::new(PageTextOf::new(scripts()))))
+        }
+        None => PageText::NotWanted,
     };
     Extracted::Part {
         bytes: PartBytes::Produced(bytes),

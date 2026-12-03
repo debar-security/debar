@@ -396,7 +396,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use super::{SourceFactory, StageOutcome, pipeline};
+    use super::{SourceFactory, StageOutcome, StageReport, pipeline};
     use crate::object::Object;
     use crate::pdf::objects::Filter;
     use crate::pulled::{PullFactory, Reading, Regenerated, WindowSource};
@@ -561,6 +561,47 @@ mod tests {
             assert!(output == contents);
             assert_eq!(outcomes, [StageOutcome::Decoded, StageOutcome::Decoded]);
         }
+    }
+
+    #[test]
+    fn the_reports_a_verdict_is_built_from_count_each_stage_once_however_many_stages_are_rebuilt_to_read_again()
+     {
+        const RETRIED_FLATE_FILTERS: usize = 4;
+        let mut layers = vec![b"payload at the bottom".repeat(50)];
+        for _ in 0..RETRIED_FLATE_FILTERS {
+            let inner = layers.last().unwrap();
+            layers.push(after_a_first_line_that_inflates_to_nothing(&zlib(inner)));
+        }
+        let stream = hex(layers.last().unwrap());
+        let mut filters = vec![Filter::AsciiHex];
+        filters.extend([Filter::Flate; RETRIED_FLATE_FILTERS]);
+        let built = Rc::new(Cell::new(0));
+        let decoding = pipeline(
+            counted(stream, Rc::clone(&built)),
+            &filters,
+            None,
+            Reading::First,
+            &WorkMeter::unlimited(),
+        );
+        let mut stage = decoding.output;
+        let mut output = Vec::new();
+
+        while stage.pull(&mut output).unwrap() {}
+
+        assert!(output == layers[0]);
+        assert!(built.get() > 1, "no stage was rebuilt to read again");
+        let reports: Vec<StageReport> =
+            decoding.reports.iter().map(|report| report.get()).collect();
+        let produced_once: Vec<StageReport> = layers
+            .iter()
+            .rev()
+            .map(|layer| StageReport {
+                outcome: StageOutcome::Decoded,
+                produced: u64::try_from(layer.len()).unwrap(),
+                needed_beyond_the_limit: None,
+            })
+            .collect();
+        assert_eq!(reports, produced_once);
     }
 
     fn stored_blocks_of(length: usize, then_a_line_of: &[u8]) -> Vec<u8> {

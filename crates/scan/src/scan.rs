@@ -377,7 +377,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(ModuleContext::new(
             ContextOfTheObject {
                 room: self.ledger.room(),
-                room_to_produce: self.room_to_produce(),
+                room_to_produce: self.room_beside_what_modules_hold(),
                 most_files: self.settings.limits.most_files,
                 deepest_level: self.settings.limits.deepest_level.level(),
                 most_decoded_script_bytes: self.settings.limits.most_decoded_script_bytes,
@@ -392,18 +392,20 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             },
             last_part,
             self.ledger.shared_work(),
-        )
-        .charging_what_it_holds_to(&self.held_by_modules))
+            &self.held_by_modules,
+        ))
     }
 
     fn room_to_produce(&self) -> u64 {
+        self.room_beside_what_modules_hold()
+            .saturating_sub(self.held_by_modules.bytes())
+    }
+
+    fn room_beside_what_modules_hold(&self) -> u64 {
         self.settings
             .limits
             .most_produced_bytes_held
-            .map_or(u64::MAX, |most| {
-                most.saturating_sub(self.produced_held)
-                    .saturating_sub(self.held_by_modules.bytes())
-            })
+            .map_or(u64::MAX, |most| most.saturating_sub(self.produced_held))
     }
 
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {

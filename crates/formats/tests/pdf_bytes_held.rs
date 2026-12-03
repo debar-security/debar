@@ -100,7 +100,7 @@ fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext {
                 scan_bytes_left: None,
                 files_left: None,
             },
-            room_to_produce: room.saturating_sub(held.bytes()),
+            room_to_produce: room,
             most_files: None,
             deepest_level: 16,
             most_decoded_script_bytes: None,
@@ -115,8 +115,8 @@ fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext {
         },
         None,
         WorkMeter::unlimited(),
+        held,
     )
-    .charging_what_it_holds_to(held)
 }
 
 struct Walked {

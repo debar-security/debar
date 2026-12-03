@@ -24,7 +24,6 @@ pub struct ModuleContext {
     work: WorkMeter,
     refusals: Vec<Reached>,
     produced_bytes_held: ProducedBytesHeld,
-    held_when_made: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +56,7 @@ impl ModuleContext {
         object: ContextOfTheObject,
         last_part: Option<PartOutcome>,
         work: WorkMeter,
+        produced_bytes_held: &ProducedBytesHeld,
     ) -> Self {
         Self {
             room: object.room,
@@ -75,8 +75,7 @@ impl ModuleContext {
             last_part,
             work,
             refusals: Vec::new(),
-            produced_bytes_held: ProducedBytesHeld::default(),
-            held_when_made: 0,
+            produced_bytes_held: produced_bytes_held.clone(),
         }
     }
 
@@ -157,17 +156,14 @@ impl ModuleContext {
     }
 
     #[must_use]
-    pub fn charging_what_it_holds_to(mut self, produced_bytes_held: &ProducedBytesHeld) -> Self {
-        self.held_when_made = produced_bytes_held.bytes();
-        self.produced_bytes_held = produced_bytes_held.clone();
-        self
+    pub fn room_to_produce(&self) -> u64 {
+        self.room_to_produce
+            .saturating_sub(self.produced_bytes_held.bytes())
     }
 
     #[must_use]
-    pub fn room_to_produce(&self) -> u64 {
-        self.room_to_produce
-            .saturating_add(self.held_when_made)
-            .saturating_sub(self.produced_bytes_held.bytes())
+    pub fn room_to_produce_a_part(&self) -> u64 {
+        self.room_to_produce()
             .min(self.room_to_decode().unwrap_or(u64::MAX))
     }
 

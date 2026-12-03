@@ -14,12 +14,14 @@ pub fn flate(limit: Option<u64>) -> Flate {
 
 pub struct ZlibInflater {
     decompress: Decompress,
+    step: Vec<u8>,
 }
 
 impl ZlibInflater {
     fn new() -> Self {
         Self {
             decompress: Decompress::new(ZLIB_HEADER),
+            step: vec![0; OUTPUT_STEP_BYTES],
         }
     }
 }
@@ -30,25 +32,23 @@ impl Inflater for ZlibInflater {
     }
 
     fn kept_bytes(&self) -> u64 {
-        INFLATE_STATE_BYTES
+        u64::try_from(self.step.capacity())
+            .unwrap_or(u64::MAX)
+            .saturating_add(INFLATE_STATE_BYTES)
     }
 
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation) {
         let read_before = self.decompress.total_in();
         let written_before = self.decompress.total_out();
-        let held = output.len();
-        output.resize(held.saturating_add(OUTPUT_STEP_BYTES), 0);
-        let result = self.decompress.decompress(
-            input,
-            output.get_mut(held..).unwrap_or_default(),
-            FlushDecompress::None,
-        );
+        let result = self
+            .decompress
+            .decompress(input, &mut self.step, FlushDecompress::None);
         let consumed = usize::try_from(self.decompress.total_in().saturating_sub(read_before))
             .unwrap_or(usize::MAX)
             .min(input.len());
         let produced = usize::try_from(self.decompress.total_out().saturating_sub(written_before))
             .unwrap_or(usize::MAX);
-        output.truncate(held.saturating_add(produced));
+        output.extend_from_slice(self.step.get(..produced).unwrap_or_default());
         let inflation = match result {
             Ok(Status::StreamEnd) => Inflation::Ended,
             Err(_) => Inflation::Broken,

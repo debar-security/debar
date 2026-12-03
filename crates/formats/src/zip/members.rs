@@ -174,7 +174,7 @@ impl<'o> Members<'o> {
             method,
             &data,
             context.largest_file(),
-            context.room_to_produce(),
+            context.room_to_produce_a_part(),
         )?;
         if matches!(extent, Extent::Cut { .. }) {
             context.reached_silently(Limit::LargestFile);

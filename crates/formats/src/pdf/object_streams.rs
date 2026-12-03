@@ -293,7 +293,11 @@ impl<'o> Serving<'o> {
             chunk.clear();
             chunk_start = self.at;
             if !self.decoding.pull(&mut chunk)? {
-                return Ok(copied);
+                return Err(InputError::BeyondTheEnd {
+                    offset: start,
+                    wanted: length,
+                    length: self.at,
+                });
             }
             self.at = self.at.saturating_add(Searchable::length(chunk.as_slice()));
         }
@@ -479,8 +483,12 @@ mod tests {
     use debar_matching::{ByteWork, WorkMeter};
     use debar_platform::input::InputError;
 
+    use debar_image::ObjectKind;
+
     use super::{Decoding, ObjectStreamLayout, ObjectStreams, UNCHARGED_DECODINGS_TO_FIND_OBJECTS};
+    use crate::context::{ContextOfTheObject, ModuleContext};
     use crate::held_bytes::{HeldBytes, ProducedBytesHeld};
+    use crate::limits::Room;
     use crate::pdf::filters::Decoded;
     use crate::pdf::names::DocumentSigns;
     use crate::pdf::objects::Home;
@@ -680,5 +688,82 @@ mod tests {
         );
         assert_eq!(length_value_of_the_first_member(&[b"1 "]), [None; 2]);
         assert_eq!(length_value_of_the_first_member(&[b" 1 "]), [Some(1); 2]);
+    }
+
+    fn room_of(room_to_produce: u64) -> ModuleContext {
+        ModuleContext::new(
+            ContextOfTheObject {
+                room: Room {
+                    scan_time_spent: false,
+                    largest_file: None,
+                    scan_bytes_left: None,
+                    files_left: None,
+                },
+                room_to_produce,
+                most_files: None,
+                deepest_level: 16,
+                most_decoded_script_bytes: None,
+                largest_page_normalised: None,
+                largest_page_without_tags: None,
+                largest_text_normalised: None,
+                largest_vba_module: None,
+                found_inside_another: false,
+                facts_wanted: false,
+                current_kind: ObjectKind::Pdf,
+                text_normalised_in_pieces_of: None,
+            },
+            None,
+            WorkMeter::unlimited(),
+            &ProducedBytesHeld::default(),
+        )
+    }
+
+    #[test]
+    fn an_object_whose_decoding_ends_before_its_recorded_end_is_a_read_error_never_a_shorter_object()
+     {
+        let bodies = vec![b"<< /First 1 >>".to_vec(), b"<< /Second 2 >>".to_vec()];
+        let (stream, layout) = object_stream(&bodies);
+        let measured = u64::try_from(stream.len()).unwrap();
+        let shortened = Rc::new(stream[..stream.len() - 8].to_vec());
+        let whole = Rc::new(stream);
+        let ends_short = Rc::new(Cell::new(false));
+        let work = WorkMeter::unlimited();
+        let decoding: Decoding<'static> = {
+            let ends_short = Rc::clone(&ends_short);
+            let work = work.clone();
+            Rc::new(move || {
+                let bytes = if ends_short.get() { &shortened } else { &whole };
+                Box::new(Pieces {
+                    bytes: Rc::clone(bytes),
+                    at: 0,
+                    work: work.clone(),
+                })
+            })
+        };
+        let mut streams = ObjectStreams::default();
+        let mut table = ObjectTable::default();
+        streams
+            .add_decoded_again(
+                decoding,
+                measured,
+                layout,
+                &mut table,
+                &mut DocumentSigns::default(),
+                &work,
+            )
+            .unwrap();
+        ends_short.set(true);
+        let last = table.get(1).unwrap();
+
+        let past_the_decoding = streams.text_of(0, last.start, last.size, &room_of(1 << 20));
+
+        assert!(
+            matches!(
+                past_the_decoding,
+                Err(InputError::BeyondTheEnd { length, .. }) if length == measured - 8
+            ),
+            "{:?}",
+            past_the_decoding.map(|text| text.is_some())
+        );
     }
 }
