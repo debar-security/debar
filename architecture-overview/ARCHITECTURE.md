@@ -210,7 +210,7 @@ The produced-bytes oracle, under "What A Signature Sees Does Not Depend On How M
 | A | `memory.produced-bytes` unbounded | — |
 | B | `memory.produced-bytes` 0, `temp-file`, `spill.space` ample | exactly A |
 | B′ | as B, with `spill.space` below required content's worst case | A, less the required content the caps cannot hold, each refused at the same point on every run with `spill.space` reached |
-| C | `memory-only`, a cap that holds the largest producer chain | A's records, findings, verdict and ending, or the scan time limit reached; work charged and productions per pass are A's plus the regenerations its residence needs, every one charged (above), so they reach the scan time limit sooner and never silently |
+| C | `memory-only`, a cap that holds the largest producer chain with its histories and intermediates | A's records, findings, verdict and ending, or the scan time limit reached; work charged and productions per pass are A's plus the regenerations its residence needs, every one charged (above), so they reach the scan time limit sooner and never silently |
 | C′ | `memory-only`, `memory.produced-bytes` 0 | as C, or `memory.produced-bytes` reached where producers, histories or an intermediate do not fit |
 | D, E | as a stream, the smallest `stream.memory`, `temp-file` or `memory-only` | exactly A; or, under `memory-only`, a subset with each gap `stream.memory` reached |
 
