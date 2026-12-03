@@ -81,6 +81,7 @@ pub struct FolderBytes<'o> {
     decoded: u64,
     window: u64,
     ending: Ending,
+    ended_short: bool,
     filtered_to_the_end: bool,
 }
 
@@ -152,12 +153,17 @@ impl<'o> FolderBytes<'o> {
             length: source.length,
             decoded: 0,
             window,
+            ended_short: false,
             filtered_to_the_end: false,
         }
     }
 
     pub const fn ending(&self) -> Ending {
         self.ending
+    }
+
+    pub const fn ended_short(&self) -> bool {
+        self.ended_short
     }
 
     pub fn only_zeros_left(&self) -> Option<u64> {
@@ -231,6 +237,7 @@ impl<'o> FolderBytes<'o> {
         let at_the_end = self.decoded.saturating_add(piece.as_slice().length()) >= self.length;
         let lzma_ends_with_its_length = matches!(self.coder, Coder::Lzma(_)) && at_the_end;
         if result.status == Status::StreamEnd || lzma_ends_with_its_length {
+            self.ended_short = !at_the_end;
             self.ending = Ending::Whole;
         } else if result.bytes_consumed == 0 && result.bytes_produced == 0 {
             self.ending = Ending::Failed;

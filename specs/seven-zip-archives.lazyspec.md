@@ -31,6 +31,7 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 ## A 7z Archive Whose Header Cannot Be Read Has No Entry Tested Or Scanned
 
 - A header whose check fails, that runs past the archive's end, or that follows a major version other than 0 makes nothing tested or scanned.
+- A header naming more files with content than the streams it counts makes nothing tested or scanned.
 - The check of the start header is not verified.
 - A start header holding only zeros is recovered: the header is taken to run from the last header mark in the archive's final 500 bytes to its end.
 
@@ -56,6 +57,12 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 - Every file of a solid folder holding 1,000 files of 99 KiB each is scanned, at the default settings and with `memory.produced-bytes` at 64 KiB.
 - Neither scan reaches a limit.
+
+## A 7z Archive Read Past Its Damage Names Damaged Structure
+
+- A folder of several files with no size record for them has its first file scanned as the whole folder and the rest empty.
+- A folder whose stream ends before its declared size has its files cut from what was decoded followed by zeros, and scanned.
+- Either names `damaged-structure` among the limits reached, and the scan is not wholly scanned.
 
 ## A 7z Folder Declaring More Than 1 GiB Has None Of Its Files Scanned
 

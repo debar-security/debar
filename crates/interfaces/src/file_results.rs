@@ -274,6 +274,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::LargestRegularExpressionObject => SettingId::RegularExpressionObjectSize,
         Limit::LargestDecodedFolder
         | Limit::UnsupportedCompression
+        | Limit::DamagedStructure
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes

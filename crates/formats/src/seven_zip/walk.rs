@@ -12,7 +12,11 @@ pub struct FileRecord {
 pub enum Content {
     Directory,
     EmptyFile,
-    Stream { size: u64, check: Option<u32> },
+    Stream {
+        size: u64,
+        size_recorded: bool,
+        check: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +30,13 @@ impl FileRecord {
         match self.content {
             Content::Stream { size, .. } => size,
             Content::Directory | Content::EmptyFile => 0,
+        }
+    }
+
+    pub const fn size_recorded(&self) -> bool {
+        match self.content {
+            Content::Stream { size_recorded, .. } => size_recorded,
+            Content::Directory | Content::EmptyFile => true,
         }
     }
 
@@ -79,11 +90,13 @@ impl Walk {
                 .as_ref()
                 .filter(|streams| streams.count != 0)
                 .ok_or(Unread::Damaged)?;
-            if self.stream_index > streams.count {
+            if self.stream_index >= streams.count {
                 return Err(Unread::Damaged);
             }
+            let size = streams.size(self.stream_index);
             let content = Content::Stream {
-                size: streams.size(self.stream_index),
+                size: size.unwrap_or(0),
+                size_recorded: size.is_some() && streams.sizes_listed,
                 check: streams.check(self.stream_index),
             };
             self.stream_index = self.stream_index.saturating_add(1);

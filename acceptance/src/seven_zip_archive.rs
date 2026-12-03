@@ -124,6 +124,8 @@ pub struct Archive {
     pub names: bool,
     pub header_method: Option<Method>,
     pub declared_unpacked: Vec<(usize, u64)>,
+    pub counted_streams: Vec<(usize, usize)>,
+    pub substream_sizes: bool,
 }
 
 impl Archive {
@@ -136,6 +138,8 @@ impl Archive {
             names: true,
             header_method: None,
             declared_unpacked: Vec::new(),
+            counted_streams: Vec::new(),
+            substream_sizes: true,
         }
     }
 
@@ -161,6 +165,20 @@ impl Archive {
             header_method: Some(method),
             ..self
         }
+    }
+
+    #[must_use]
+    pub fn without_substream_sizes(self) -> Self {
+        Self {
+            substream_sizes: false,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn counting_streams_for_folder(mut self, folder: usize, streams: usize) -> Self {
+        self.counted_streams.push((folder, streams));
+        self
     }
 
     #[must_use]
@@ -211,7 +229,11 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
         0,
         &coded,
         &folder_contents,
-        archive.file_checks,
+        &Substreams {
+            checks: archive.file_checks,
+            sizes: archive.substream_sizes,
+            counted: &archive.counted_streams,
+        },
     );
     files_info(&mut header, archive);
     header.push(END);
@@ -222,7 +244,17 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
             data.extend_from_slice(stream);
         }
         header = vec![ENCODED_HEADER];
-        streams_info(&mut header, offset, &[encoded], &[], false);
+        streams_info(
+            &mut header,
+            offset,
+            &[encoded],
+            &[],
+            &Substreams {
+                checks: false,
+                sizes: true,
+                counted: &[],
+            },
+        );
     }
     let header_at = START_HEADER_BYTES.saturating_add(data.len());
     let mut bytes = start_header(length(data.len()), &header);
@@ -385,12 +417,18 @@ fn coder(id: &[u8], properties: &[u8]) -> Vec<u8> {
     coder
 }
 
+struct Substreams<'c> {
+    checks: bool,
+    sizes: bool,
+    counted: &'c [(usize, usize)],
+}
+
 fn streams_info(
     header: &mut Vec<u8>,
     data_offset: u64,
     folders: &[CodedFolder],
     files: &[Vec<Vec<u8>>],
-    file_checks: bool,
+    substreams: &Substreams<'_>,
 ) {
     if folders.is_empty() {
         return;
@@ -426,9 +464,18 @@ fn streams_info(
     if !files.is_empty() {
         header.push(SUBSTREAMS_INFO);
         let streams = |index: usize, folder: &Vec<Vec<u8>>| {
-            folder.len().saturating_add(usize::from(
-                folders.get(index).is_some_and(|coded| coded.unused_stream),
-            ))
+            substreams
+                .counted
+                .iter()
+                .find(|(counted, _)| *counted == index)
+                .map_or_else(
+                    || {
+                        folder.len().saturating_add(usize::from(
+                            folders.get(index).is_some_and(|coded| coded.unused_stream),
+                        ))
+                    },
+                    |(_, streams)| *streams,
+                )
         };
         if files
             .iter()
@@ -440,10 +487,11 @@ fn streams_info(
                 number(header, length(streams(index, folder)));
             }
         }
-        if files
-            .iter()
-            .enumerate()
-            .any(|(index, folder)| streams(index, folder) > 1)
+        if substreams.sizes
+            && files
+                .iter()
+                .enumerate()
+                .any(|(index, folder)| streams(index, folder) > 1)
         {
             header.push(SIZE);
             for (index, folder) in files.iter().enumerate() {
@@ -453,7 +501,7 @@ fn streams_info(
                 }
             }
         }
-        if file_checks {
+        if substreams.checks {
             let mut defined = Vec::new();
             let mut checks = Vec::new();
             for (index, folder) in files.iter().enumerate() {

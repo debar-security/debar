@@ -45,16 +45,16 @@ pub struct StreamsInfo {
 pub struct UnpackStreams {
     pub count: u32,
     pub sizes: Vec<u64>,
+    pub sizes_listed: bool,
     pub checks: Checks,
 }
 
 impl UnpackStreams {
-    pub fn size(&self, index: u32) -> u64 {
+    pub fn size(&self, index: u32) -> Option<u64> {
         usize::try_from(index)
             .ok()
             .and_then(|index| self.sizes.get(index))
             .copied()
-            .unwrap_or(0)
     }
 
     pub fn check(&self, index: u32) -> Option<u32> {
@@ -357,6 +357,8 @@ fn substreams_info(
         reader.hold(NUMBER_HELD_BYTES)?;
         sizes.push(folder.unpack_size().wrapping_sub(sum));
     }
+    let sizes_listed =
+        property == SIZE || folders.iter().all(|folder| folder.unpack_stream_count <= 1);
     if property == SIZE {
         property = reader.number()?;
     }
@@ -369,6 +371,7 @@ fn substreams_info(
             return Ok(UnpackStreams {
                 count,
                 sizes,
+                sizes_listed,
                 checks,
             });
         } else {

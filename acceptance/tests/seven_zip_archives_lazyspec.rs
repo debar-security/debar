@@ -383,10 +383,26 @@ fn a_7z_archive_whose_header_cannot_be_read_has_no_entry_tested_or_scanned() -> 
     let mut cut = written.bytes.clone();
     cut.truncate(cut.len().saturating_sub(10));
     let version = with_byte(&written.bytes, 6, |byte| *byte = 1)?;
+    let more_files_than_streams = seven_zip_archive(
+        &Archive::new(
+            &[Folder::of(Method::Lzma2)],
+            vec![
+                Entry::file("a.txt", b"first", 0),
+                Entry::file("b.txt", b"second", 0),
+            ],
+        )
+        .counting_streams_for_folder(0, 1)
+        .without_file_checks(),
+    )?
+    .bytes;
     for (damage, bytes) in [
         ("a wrong check", wrong_check),
         ("cut short", cut),
         ("version 1", version),
+        (
+            "more files with content than streams",
+            more_files_than_streams,
+        ),
     ] {
         assert_eq!(
             scanned(&bytes)?,
@@ -637,6 +653,99 @@ fn a_7z_file_over_a_size_limit_is_skipped_without_its_entry_test() -> Outcome<()
 }
 
 #[test]
+fn a_7z_archive_read_past_its_damage_names_damaged_structure() -> Outcome<()> {
+    const REQUIREMENT: &str = "A 7z Archive Read Past Its Damage Names Damaged Structure";
+    const DECLARED_BEYOND_THE_STREAM: u64 = 64 * 1024;
+    let (directory, compiled) = databases("7z-read-past-damage", "")?;
+    let first = text_holding(b"MEMBERBODY", "the first file", 30);
+    let second = text_holding(b"MEMBERBODY", "the second file", 30);
+    let no_sizes = |first: &[u8], second: &[u8]| {
+        Archive::new(
+            &[Folder::of(Method::Lzma2)],
+            vec![
+                Entry::file("a.txt", first, 0),
+                Entry::file("b.txt", second, 0),
+            ],
+        )
+        .without_substream_sizes()
+        .without_file_checks()
+    };
+    let ending_short = |first: &[u8]| {
+        let declared = u64::try_from(first.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(DECLARED_BEYOND_THE_STREAM);
+        Archive::new(
+            &[Folder::of(Method::Lzma2)],
+            vec![Entry::file("a.txt", first, 0)],
+        )
+        .declaring_for_folder(0, declared)
+    };
+
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &seven_zip_archive(&no_sizes(&first, &second))?.bytes,
+        &[],
+    )?;
+    let layout = "no size record for a folder of two files";
+    assert_eq!(
+        member_hashes(&found)?,
+        [sha256(&[first.as_slice(), second.as_slice()].concat())],
+        "{REQUIREMENT}: {layout}"
+    );
+    assert_eq!(
+        limits(archive_object(&found)?),
+        Some(&json!(["damaged-structure"])),
+        "{REQUIREMENT}: {layout}"
+    );
+
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &seven_zip_archive(&ending_short(&first))?.bytes,
+        &[],
+    )?;
+    let layout = "a folder whose stream ends before its declared size";
+    assert_eq!(
+        member_hashes(&found)?,
+        [sha256(&first)],
+        "{REQUIREMENT}: {layout}"
+    );
+    assert_eq!(
+        found
+            .iter()
+            .filter(|object| distinct(object) == [MEMBER])
+            .count(),
+        1,
+        "{REQUIREMENT}: {layout}"
+    );
+    assert_eq!(
+        limits(archive_object(&found)?),
+        Some(&json!(["damaged-structure"])),
+        "{REQUIREMENT}: {layout}"
+    );
+
+    let plain = b"a file no signature matches".to_vec();
+    let input = directory.join("input");
+    for (layout, archive) in [
+        ("no size record", no_sizes(&plain, &plain)),
+        ("a stream ending short", ending_short(&plain)),
+    ] {
+        write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
+        let seen = seen_by_signatures(&compiled.image, &input, "1MiB")?;
+        let [.., report, _ending] = seen.as_slice() else {
+            return Err(missing("report of the scan"));
+        };
+        assert_eq!(
+            report.get("verdict"),
+            Some(&json!("NotWhollyScanned")),
+            "{REQUIREMENT}: {layout}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_7z_folder_declaring_more_than_1_gib_has_none_of_its_files_scanned() -> Outcome<()> {
     const REQUIREMENT: &str = "A 7z Folder Declaring More Than 1 GiB Has None Of Its Files Scanned";
     const TWO_GIBIBYTES: u64 = 2 << 30;
@@ -756,6 +865,7 @@ fn every_file_of_a_solid_7z_folder_is_scanned_in_work_that_grows_linearly_with_t
 fn a_7z_folder_debar_does_not_decode_has_none_of_its_files_scanned_and_names_unsupported_compression()
 -> Outcome<()> {
     const REQUIREMENT: &str = "A 7z Folder Debar Does Not Decode Has None Of Its Files Scanned And Names Unsupported Compression";
+    const FILES: usize = 20_000;
     let (directory, compiled) = databases(
         "7z-not-decoded",
         "Test.NotDecoded:CL_TYPE_7Z:*:^a\\.txt$:*:*:*:1:*:\n\
@@ -803,7 +913,6 @@ fn a_7z_folder_debar_does_not_decode_has_none_of_its_files_scanned_and_names_uns
         );
     }
 
-    const FILES: usize = 20_000;
     let many: Vec<Entry> = (0..FILES)
         .map(|index| {
             let name = if index + 1 == FILES {

@@ -214,6 +214,9 @@ impl<'o> Walking<'o> {
             if record.content == Content::Directory {
                 continue;
             }
+            if !record.size_recorded() {
+                context.reached_silently(Limit::DamagedStructure);
+            }
             let size = record.size();
             if context.admit(size).is_err() {
                 continue;
@@ -378,6 +381,9 @@ impl<'o> Walking<'o> {
         let pass = whole_folder(object, source, members)?;
         let (source, pass, opening) = match (pass.ending, opening) {
             (Ending::Whole, Opening::Decoded) => {
+                if pass.ended_short {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
                 let checked = folder.check.is_none_or(|check| check == pass.check);
                 let opening = if checked {
                     Opening::Decoded
@@ -419,6 +425,7 @@ impl<'o> Walking<'o> {
 
 struct Pass {
     ending: Ending,
+    ended_short: bool,
     length: u64,
     check: u32,
     member_checks: Vec<MemberCheck>,
@@ -506,6 +513,7 @@ fn whole_folder(
     }
     Ok(Pass {
         ending: bytes.ending(),
+        ended_short: bytes.ended_short(),
         length,
         check: crc.sum(),
         member_checks: member_crcs.checks(),
