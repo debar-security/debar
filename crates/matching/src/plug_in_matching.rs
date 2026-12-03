@@ -9,9 +9,7 @@ use regex_automata::dfa::Automaton as _;
 use regex_automata::dfa::regex::Regex;
 use regex_automata::{Anchored, Input, Match};
 
-use crate::backtracking_search::{
-    BacktrackingBounds, BacktrackingSearch, SubjectBytes, search_subject,
-};
+use crate::backtracking_search::{BacktrackingSearch, SubjectBytes, search_subject};
 use zerocopy::IntoBytes;
 
 use crate::byte_values::comparisons_hold;
@@ -459,11 +457,9 @@ fn expression_starts<'m>(
         Anchored::No
     };
     let relative_starts = match object {
-        WholeObject::Held(held) => {
-            held_starts(request.image, record, &subject, held, anchored, work)?
-        }
+        WholeObject::Held(held) => held_starts(request, record, &subject, held, anchored, work)?,
         WholeObject::Paged(pages) => paged_starts(
-            request.image,
+            request,
             record,
             &subject,
             pages,
@@ -492,13 +488,14 @@ fn in_place<'a, 'm: 'a>(
 }
 
 fn held_starts<'m>(
-    image: &Image<'m>,
+    request: &PlugInRequest<'_, 'm>,
     record: &ExpressionRecord<'m>,
     subject: &Subject,
     held: &[u8],
     anchored: Anchored,
     work: &mut WorkMeter,
 ) -> Result<Vec<usize>, ExpressionFailure> {
+    let image = request.image;
     let haystack = held.get(subject.start..subject.end).unwrap_or_default();
     let automaton_search = |found: Option<Match>| found.map(|found| (found.start(), found.end()));
     Ok(match record.form {
@@ -551,7 +548,7 @@ fn held_starts<'m>(
                     &mut &*haystack,
                     from,
                     subject.anchored,
-                    BacktrackingBounds::FOR_SIGNATURES,
+                    request.settings.bounds.backtracking,
                     work,
                 )
                 .map_err(|_| AutomatonMalformed)?
@@ -565,7 +562,7 @@ fn held_starts<'m>(
 }
 
 fn paged_starts<'m>(
-    image: &Image<'m>,
+    request: &PlugInRequest<'_, 'm>,
     record: &ExpressionRecord<'m>,
     subject: &Subject,
     pages: &mut ObjectPages<'_>,
@@ -573,6 +570,7 @@ fn paged_starts<'m>(
     mut known_first_end: FirstMatchEnd,
     work: &mut WorkMeter,
 ) -> Result<Vec<usize>, ExpressionFailure> {
+    let image = request.image;
     let mut searched_bytes: PagedSubject<'_, '_> = pages.subject(
         u64::try_from(subject.start).unwrap_or(u64::MAX),
         u64::try_from(subject.end).unwrap_or(u64::MAX),
@@ -622,7 +620,7 @@ fn paged_starts<'m>(
                     &mut searched_bytes,
                     from,
                     subject.anchored,
-                    BacktrackingBounds::FOR_SIGNATURES,
+                    request.settings.bounds.backtracking,
                     work,
                 )
                 .map_err(|_| AutomatonMalformed)?;

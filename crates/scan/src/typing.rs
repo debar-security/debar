@@ -212,6 +212,7 @@ fn types_found_in(
     let request = PatternRequest {
         selection,
         settings: PatternSettings {
+            bounds: debar_matching::MatchingBounds::default(),
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,

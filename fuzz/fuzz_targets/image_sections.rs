@@ -297,6 +297,7 @@ fuzz_target!(|data: &[u8]| {
         let _ = magic.first_match(MagicTable::Files, OBJECT);
     }
     let settings = PatternSettings {
+        bounds: debar_matching::MatchingBounds::default(),
         potentially_unwanted: true,
         unwanted_categories: UnwantedCategories::Every,
         every_match: true,

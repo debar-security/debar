@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use debar_image::{Image, ObjectKind, SignatureGroup};
-use debar_matching::largest_armed_search_bytes;
+use debar_matching::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
 use debar_platform::command_line::arguments;
 use debar_platform::mapped_file::MappedFile;
 
@@ -58,7 +58,7 @@ fn group_bound(
 fn bound(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let mapped = MappedFile::open(path)?;
     let image = Image::open(mapped.bytes())?;
-    let search = u64::try_from(largest_armed_search_bytes())?;
+    let search = largest_armed_search_bytes(DEFAULT_SECOND_PASS_PROGRAMS);
     let kinds = image
         .object_kinds()?
         .ok_or("the image describes no kinds")?;

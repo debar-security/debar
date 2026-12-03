@@ -12,10 +12,12 @@ use debar_formats::{
     Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
 };
 use debar_image::{
-    ByteSet, Category, Digest, EngineFeature, HashPurpose, HashSignature, HashedSize, Image,
-    ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OwnBytes,
-    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    SignatureGroup, TextNormalisation, TypingRules,
+    ByteSet, Category, ContentSubsignature, Digest, EngineFeature, Expression, ExpressionAnchoring,
+    ExpressionForm, ExpressionMatches, ExpressionTree, Greed, HashPurpose, HashSignature,
+    HashedSize, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
+    LogicalSignature, MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, RecognitionRank, RegularExpressionSubsignature,
+    SignatureGroup, Subsignature, TextNormalisation, TreeRepetition, TypingRules,
 };
 use debar_interfaces::{EffectiveSettings, GivenSettings};
 use debar_matching::{DigestNeed, ObjectDigests};
@@ -951,4 +953,318 @@ fn section_hashing_of_a_program_produced_again_from_a_gzip_member_counts_its_dec
         hashing_it_produced_again >= hashing_the_program_itself + one_decode_past_its_first_window,
         "{hashing_the_program_itself} hashing the program itself, {hashing_it_produced_again} hashing it produced again"
     );
+}
+
+const MARK: &[u8] = b"MARK";
+const BACKTRACKED: &str = "Test.Backtracked";
+const LINEAR: &str = "Test.Linear";
+const IN_THE_SECOND_PASS: &str = "Test.InTheSecondPass";
+
+fn leaf(index: u16) -> Expression {
+    Expression::Subsignature { index, count: None }
+}
+
+fn content(body: &[u8]) -> Subsignature {
+    Subsignature::Content(ContentSubsignature {
+        placement: Placement::Anywhere,
+        patterns: vec![exact(body)],
+    })
+}
+
+fn triggered_by_the_mark(expression: ExpressionForm) -> Vec<Subsignature> {
+    vec![
+        content(MARK),
+        Subsignature::RegularExpression(RegularExpressionSubsignature {
+            trigger: Some(leaf(0)),
+            placement: Placement::Anywhere,
+            expression,
+            anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
+            matches: ExpressionMatches::First,
+            bounded_by_shift: false,
+        }),
+    ]
+}
+
+fn logical_image(signatures: &[(&str, Expression, Vec<Subsignature>)]) -> Vec<u8> {
+    let mut builder = builder_typing(MARK, ObjectKind::BinaryData);
+    builder.describe_object_kind(
+        ObjectKind::BinaryData,
+        KindDescription {
+            format_name: "binary data".to_owned(),
+            groups: vec![RAW],
+            recognition: RecognitionRank::default(),
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: false,
+        },
+    );
+    for (name, expression, subsignatures) in signatures {
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: RAW,
+                category: Category::Malware,
+                name,
+                indicator: Indicator::Strong,
+                expression,
+                subsignatures,
+                conditions: &LogicalConditions::default(),
+            })
+            .unwrap();
+    }
+    builder.finish().unwrap()
+}
+
+fn backtracking_image(tree: ExpressionTree) -> Vec<u8> {
+    logical_image(&[(
+        BACKTRACKED,
+        leaf(1),
+        triggered_by_the_mark(ExpressionForm::Backtracking(tree)),
+    )])
+}
+
+fn byte(value: u8) -> ExpressionTree {
+    ExpressionTree::Byte(ByteSet::of([value]))
+}
+
+fn repeated(min: u32, item: ExpressionTree) -> ExpressionTree {
+    ExpressionTree::Repetition(Box::new(TreeRepetition {
+        min,
+        max: None,
+        greed: Greed::Greedy,
+        item,
+    }))
+}
+
+fn captured(item: ExpressionTree) -> ExpressionTree {
+    ExpressionTree::Capture {
+        group: 1,
+        item: Box::new(item),
+    }
+}
+
+fn marked(pieces: &[&[u8]]) -> Vec<u8> {
+    let mut object = MARK.to_vec();
+    for piece in pieces {
+        object.extend_from_slice(piece);
+    }
+    object
+}
+
+fn backtracked(image: &[u8], object: &[u8], given: &[(&str, String)]) -> bool {
+    let found = detections(image, object, given);
+    assert!(found.iter().all(|name| name == BACKTRACKED), "{found:?}");
+    !found.is_empty()
+}
+
+#[test]
+fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expression_takes_from_one_position()
+ {
+    const REQUIREMENT: &str = "limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position";
+    let a_run_partitioned_every_way = ExpressionTree::Concat(vec![
+        repeated(1, captured(repeated(1, byte(b'a')))),
+        ExpressionTree::Backreference {
+            group: 1,
+            caseless: false,
+        },
+        byte(b'b'),
+    ]);
+    let image = backtracking_image(a_run_partitioned_every_way);
+    let object = marked(&[&[b'a'; 18], b"c aab"]);
+    let setting = "limits.regular-expression-steps";
+    assert!(
+        backtracked(&image, b"MARK aab", &[]),
+        "{REQUIREMENT}: a match within the default"
+    );
+    assert!(
+        !backtracked(&image, &object, &[]),
+        "{REQUIREMENT}: the default"
+    );
+    assert!(
+        !backtracked(&image, &object, &[(setting, "100000".to_owned())]),
+        "{REQUIREMENT}: 100000"
+    );
+    assert!(
+        backtracked(&image, &object, &[(setting, "100000000".to_owned())]),
+        "{REQUIREMENT}: 100000000"
+    );
+}
+
+#[test]
+fn limits_regular_expression_choices_bounds_the_choices_a_backtracking_regular_expression_holds_open()
+ {
+    const REQUIREMENT: &str = "limits.regular-expression-choices Bounds The Choices A Backtracking Regular Expression Holds Open";
+    let two_choices_for_each_a = ExpressionTree::Concat(vec![
+        repeated(
+            0,
+            ExpressionTree::Alternation(vec![
+                ExpressionTree::literal(b"a"),
+                ExpressionTree::literal(b"ab"),
+            ]),
+        ),
+        byte(b'c'),
+    ]);
+    let image = backtracking_image(two_choices_for_each_a);
+    let object = marked(&[&[b'a'; 1_500], b"c"]);
+    let setting = "limits.regular-expression-choices";
+    assert!(
+        !backtracked(&image, &object, &[]),
+        "{REQUIREMENT}: the default"
+    );
+    assert!(
+        !backtracked(&image, &object, &[(setting, "2999".to_owned())]),
+        "{REQUIREMENT}: 2999"
+    );
+    assert!(
+        backtracked(&image, &object, &[(setting, "4000".to_owned())]),
+        "{REQUIREMENT}: 4000"
+    );
+}
+
+#[test]
+fn limits_regular_expression_stack_bounds_the_entries_a_backtracking_regular_expression_holds_to_return_to()
+ {
+    const REQUIREMENT: &str = "limits.regular-expression-stack Bounds The Entries A Backtracking Regular Expression Holds To Return To";
+    let a_choice_and_two_captures_for_each_b =
+        ExpressionTree::Concat(vec![repeated(0, captured(byte(b'b'))), byte(b'c')]);
+    let image = backtracking_image(a_choice_and_two_captures_for_each_b);
+    let object = marked(&[&[b'b'; 100], b"c"]);
+    let setting = "limits.regular-expression-stack";
+    assert!(
+        backtracked(&image, &object, &[]),
+        "{REQUIREMENT}: the default"
+    );
+    assert!(
+        !backtracked(&image, &object, &[(setting, "200".to_owned())]),
+        "{REQUIREMENT}: 200, more than the 100 choices but fewer than the choices and captures"
+    );
+    assert!(
+        backtracked(&image, &object, &[(setting, "400".to_owned())]),
+        "{REQUIREMENT}: 400"
+    );
+}
+
+#[test]
+fn limits_regular_expression_instructions_per_step_bounds_the_instructions_each_step_of_a_backtracking_regular_expression_allows()
+ {
+    const REQUIREMENT: &str = "limits.regular-expression-instructions-per-step Bounds The Instructions Each Step Of A Backtracking Regular Expression Allows";
+    let payload = b"PAYLOAD";
+    let image = backtracking_image(ExpressionTree::literal(payload));
+    let object = marked(&[b"....", payload]);
+    let instructions_with_the_match = payload.len() + 1;
+    let no_step = ("limits.regular-expression-steps", "0".to_owned());
+    let setting = "limits.regular-expression-instructions-per-step";
+    assert!(
+        backtracked(&image, &object, &[]),
+        "{REQUIREMENT}: the default"
+    );
+    assert!(
+        backtracked(
+            &image,
+            &object,
+            &[
+                no_step.clone(),
+                (setting, instructions_with_the_match.to_string())
+            ]
+        ),
+        "{REQUIREMENT}: as many as it runs"
+    );
+    assert!(
+        !backtracked(
+            &image,
+            &object,
+            &[
+                no_step.clone(),
+                (setting, (instructions_with_the_match - 1).to_string())
+            ]
+        ),
+        "{REQUIREMENT}: one fewer than it runs"
+    );
+    assert!(
+        backtracked(&image, &object, &[no_step, (setting, "1000000".to_owned())]),
+        "{REQUIREMENT}: more than its program holds"
+    );
+}
+
+fn regular_expression_image() -> Vec<u8> {
+    let parsed = regex_syntax::ParserBuilder::new()
+        .unicode(false)
+        .utf8(false)
+        .build()
+        .parse("x[0-9]+y")
+        .unwrap();
+    let repeated_word = ExpressionTree::Concat(vec![
+        ExpressionTree::literal(b"var "),
+        captured(repeated(1, ExpressionTree::Byte(ByteSet::of(b'a'..=b'z')))),
+        byte(b'='),
+        ExpressionTree::Backreference {
+            group: 1,
+            caseless: false,
+        },
+    ]);
+    logical_image(&[
+        (
+            LINEAR,
+            leaf(1),
+            triggered_by_the_mark(ExpressionForm::Linear(parsed)),
+        ),
+        (
+            BACKTRACKED,
+            leaf(1),
+            triggered_by_the_mark(ExpressionForm::Backtracking(repeated_word)),
+        ),
+    ])
+}
+
+#[test]
+fn memory_whole_object_bytes_leaves_detections_unchanged_when_regular_expressions_match_a_larger_object()
+ {
+    const REQUIREMENT: &str = "memory.whole-object-bytes Leaves Detections Unchanged When Regular Expressions Match A Larger Object";
+    let image = regular_expression_image();
+    let image = Image::open(&image).unwrap();
+    let filler = vec![b'.'; 300 * 1024];
+    let object = marked(&[&filler, b" x123y var abc=abc;"]);
+    let path = file_holding("whole-object-bytes", &object);
+    let scanned = |given: &[(&str, String)]| {
+        let settings = settings(given);
+        let file = ScannedFile::open(&path, settings.read_allowance()).unwrap();
+        let report = scan(&image, &file, &settings, &mut Unobserved);
+        (complete(report), file.bytes_read_again())
+    };
+    let (held, held_read) = scanned(&[]);
+    let (paged, paged_read) = scanned(&[("memory.whole-object-bytes", "0B".to_owned())]);
+    assert_eq!(held, [BACKTRACKED, LINEAR], "{REQUIREMENT}");
+    assert_eq!(paged, held, "{REQUIREMENT}");
+    assert!(
+        paged_read > held_read,
+        "{REQUIREMENT}: read {paged_read} bytes of the file again at 0B and {held_read} at the default"
+    );
+}
+
+#[test]
+fn memory_second_pass_programs_leaves_detections_unchanged() {
+    const REQUIREMENT: &str = "memory.second-pass-programs Leaves Detections Unchanged";
+    let both = Expression::All(Box::new(leaf(0)), Box::new(leaf(1)));
+    let image = logical_image(&[(
+        IN_THE_SECOND_PASS,
+        both,
+        vec![content(b"RAREBODY"), content(b"OTHERBODY")],
+    )]);
+    let object = marked(&[b"....OTHERBODY....RAREBODY...."]);
+    for value in [None, Some("0"), Some("unbounded")] {
+        let given: Vec<(&str, String)> = value
+            .map(|value| ("memory.second-pass-programs", value.to_owned()))
+            .into_iter()
+            .collect();
+        assert_eq!(
+            detections(&image, &object, &given),
+            [IN_THE_SECOND_PASS],
+            "{REQUIREMENT}: {value:?}"
+        );
+    }
 }

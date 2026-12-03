@@ -46,3 +46,31 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.
 - At `0B` they are decoded again from the file when read, so the scan reads more of the file than at the default.
+
+## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
+
+- A regular expression matched by backtracking that takes more steps than it from one start position is treated as not matching in that object.
+- Allowed more steps, the same object is detected.
+
+## limits.regular-expression-choices Bounds The Choices A Backtracking Regular Expression Holds Open
+
+- A regular expression matched by backtracking that holds more choices open than it is treated as not matching in that object.
+- Allowed more choices, the same object is detected.
+
+## limits.regular-expression-stack Bounds The Entries A Backtracking Regular Expression Holds To Return To
+
+- A regular expression matched by backtracking that holds more entries than it, its open choices and the captures to restore together, is treated as not matching in that object.
+- At the default the same object is detected.
+
+## limits.regular-expression-instructions-per-step Bounds The Instructions Each Step Of A Backtracking Regular Expression Allows
+
+- From one start position, a regular expression matched by backtracking runs at most one more than `limits.regular-expression-steps` times the lesser of it and one more than its program's instructions; one that needs more is treated as not matching in that object.
+
+## memory.whole-object-bytes Leaves Detections Unchanged When Regular Expressions Match A Larger Object
+
+- Regular expressions, those matched by backtracking among them, give the same detections at `0B` as at the default.
+- An object larger than it is matched in 128 KiB pages, as many as fit and at least one, read again from the file when needed, so the scan reads more of the file again than at the default.
+
+## memory.second-pass-programs Leaves Detections Unchanged
+
+- A logical signature whose subsignature is matched in the second pass is detected at `0` as at the default.

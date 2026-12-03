@@ -4,21 +4,29 @@ use debar_image::{
     LookDirection, LookInstruction, RepeatedByte,
 };
 
+pub const DEFAULT_STEPS_PER_START: u64 = 100_000;
+pub const DEFAULT_LIVE_CHOICES: u64 = 2_000;
+pub const DEFAULT_STACK_ENTRIES: u64 = 65_536;
+pub const DEFAULT_INSTRUCTIONS_PER_STEP: u64 = 4_096;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BacktrackingBounds {
-    pub steps_per_start: u32,
-    pub live_choices: u32,
+    pub steps_per_start: u64,
+    pub live_choices: u64,
+    pub stack_entries: u64,
+    pub instructions_per_step: u64,
 }
 
-impl BacktrackingBounds {
-    pub const FOR_SIGNATURES: Self = Self {
-        steps_per_start: 100_000,
-        live_choices: 2_000,
-    };
+impl Default for BacktrackingBounds {
+    fn default() -> Self {
+        Self {
+            steps_per_start: DEFAULT_STEPS_PER_START,
+            live_choices: DEFAULT_LIVE_CHOICES,
+            stack_entries: DEFAULT_STACK_ENTRIES,
+            instructions_per_step: DEFAULT_INSTRUCTIONS_PER_STEP,
+        }
+    }
 }
-
-const MOST_STACK_ENTRIES: usize = 65_536;
-const MOST_INSTRUCTIONS_PER_STEP: u64 = 4_096;
 const UNSET: usize = usize::MAX;
 const NEWLINE: u8 = b'\n';
 
@@ -97,13 +105,11 @@ pub(crate) fn search_subject<S: SubjectBytes>(
         choices: 0,
         fuel: 0,
         fuel_left_in_the_scan: u64::MAX,
-        most_fuel: u64::from(bounds.steps_per_start)
-            .saturating_add(1)
-            .saturating_mul(
-                instruction_count
-                    .saturating_add(1)
-                    .min(MOST_INSTRUCTIONS_PER_STEP),
-            ),
+        most_fuel: bounds.steps_per_start.saturating_add(1).saturating_mul(
+            instruction_count
+                .saturating_add(1)
+                .min(bounds.instructions_per_step),
+        ),
         bounds,
     };
     let may_start: [bool; 256] = std::array::from_fn(|byte| {
@@ -169,8 +175,8 @@ struct Machine<'p, 'm, 's, S> {
     slots: Vec<usize>,
     capture_slots: usize,
     stack: Vec<Entry>,
-    steps: u32,
-    choices: u32,
+    steps: u64,
+    choices: u64,
     fuel: u64,
     fuel_left_in_the_scan: u64,
     most_fuel: u64,
@@ -207,9 +213,11 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
     fn push_choice(&mut self, entry: Entry) -> bool {
         self.choices = self.choices.saturating_add(1);
         self.stack.push(entry);
-        self.step()
-            && self.choices <= self.bounds.live_choices
-            && self.stack.len() <= MOST_STACK_ENTRIES
+        self.step() && self.choices <= self.bounds.live_choices && self.stack_within_its_bound()
+    }
+
+    fn stack_within_its_bound(&self) -> bool {
+        u64::try_from(self.stack.len()).is_ok_and(|entries| entries <= self.bounds.stack_entries)
     }
 
     fn set_slot(
@@ -228,7 +236,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 value: previous,
             });
         }
-        Ok(self.stack.len() <= MOST_STACK_ENTRIES)
+        Ok(self.stack_within_its_bound())
     }
 
     fn truncate(&mut self, base: usize) {
@@ -659,7 +667,7 @@ mod tests {
 
     use debar_image::{BacktrackingProgram, ExpressionTree, compile_backtracking};
 
-    use super::{BacktrackingBounds, BacktrackingSearch, search_subject};
+    use super::{BacktrackingBounds, BacktrackingSearch, Entry, search_subject};
     use crate::work_meter::WorkMeter;
 
     const SUBJECT_LENGTH: u64 = 64 * 1024;
@@ -674,10 +682,15 @@ mod tests {
             &mut subject.as_slice(),
             0,
             false,
-            BacktrackingBounds::FOR_SIGNATURES,
+            BacktrackingBounds::default(),
             work,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn an_entry_a_search_holds_takes_at_most_32_bytes() {
+        assert!(std::mem::size_of::<Entry>() <= 32);
     }
 
     #[test]

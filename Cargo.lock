@@ -166,6 +166,7 @@ dependencies = [
  "debar-platform",
  "debar-scan",
  "flate2",
+ "regex-syntax",
  "serde_json",
  "sha2",
  "toml",

@@ -16,6 +16,7 @@ use crate::executable_layout::{ExecutableLayout, LayoutState, placed_starts};
 use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, UnwantedCategories,
 };
+use crate::matching_bounds::MatchingBounds;
 use crate::part_ends::RememberedEnds;
 use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins};
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
@@ -35,6 +36,7 @@ pub struct PatternSettings<'s> {
     pub unwanted_categories: UnwantedCategories<'s>,
     pub every_match: bool,
     pub largest_object_for_regular_expressions: Option<u64>,
+    pub bounds: MatchingBounds,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1136,7 +1138,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         object: &dyn ObjectBytes,
         work: &mut WorkMeter,
     ) -> Result<(), PatternScanError> {
-        let mut whole = WholeObject::of(object)?;
+        let mut whole = WholeObject::of(object, self.settings.bounds.whole_object_bytes)?;
         let request = PlugInRequest {
             image: self.image,
             windows: self.report_windows,
@@ -1207,7 +1209,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 })
             })
             .collect();
-        self.second_pass_search = SecondPassSearch::for_armed(&armed)?;
+        self.second_pass_search =
+            SecondPassSearch::for_armed(&armed, self.settings.bounds.second_pass_programs)?;
         for group in &mut self.groups {
             group.tables = group.view.anchor_tables(MatchingPass::Second);
             group.chains.clear();

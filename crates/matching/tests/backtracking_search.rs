@@ -74,14 +74,7 @@ fn look(direction: LookDirection, negated: bool, item: ExpressionTree) -> Expres
 fn search(tree: &ExpressionTree, subject: &[u8]) -> BacktrackingSearch {
     let program = compile_backtracking(tree).unwrap();
     let program = BacktrackingProgram::read(&program).unwrap();
-    backtracking_search(
-        &program,
-        subject,
-        0,
-        false,
-        BacktrackingBounds::FOR_SIGNATURES,
-    )
-    .unwrap()
+    backtracking_search(&program, subject, 0, false, BacktrackingBounds::default()).unwrap()
 }
 
 fn found(tree: &ExpressionTree, subject: &[u8]) -> Option<(usize, usize)> {
@@ -289,11 +282,11 @@ fn an_anchored_search_tries_only_its_starting_position() {
     let program = compile_backtracking(&bytes(b"b")).unwrap();
     let program = BacktrackingProgram::read(&program).unwrap();
     assert_eq!(
-        backtracking_search(&program, b"ab", 0, true, BacktrackingBounds::FOR_SIGNATURES).unwrap(),
+        backtracking_search(&program, b"ab", 0, true, BacktrackingBounds::default()).unwrap(),
         BacktrackingSearch::NotFound
     );
     assert_eq!(
-        backtracking_search(&program, b"ab", 1, true, BacktrackingBounds::FOR_SIGNATURES).unwrap(),
+        backtracking_search(&program, b"ab", 1, true, BacktrackingBounds::default()).unwrap(),
         BacktrackingSearch::Found { start: 1, end: 2 }
     );
 }
@@ -310,13 +303,8 @@ fn a_malformed_program_is_refused_or_never_matches_without_panicking() {
             let mut damaged = program.clone();
             damaged[position] = value;
             if let Ok(view) = BacktrackingProgram::read(&damaged) {
-                let _ = backtracking_search(
-                    &view,
-                    b"ababab",
-                    0,
-                    false,
-                    BacktrackingBounds::FOR_SIGNATURES,
-                );
+                let _ =
+                    backtracking_search(&view, b"ababab", 0, false, BacktrackingBounds::default());
             }
         }
     }
@@ -436,7 +424,7 @@ fn the_backtracking_engine_agrees_with_the_linear_engine_where_both_can_match() 
                 &subject,
                 0,
                 false,
-                BacktrackingBounds::FOR_SIGNATURES,
+                BacktrackingBounds::default(),
             )
             .unwrap()
             {

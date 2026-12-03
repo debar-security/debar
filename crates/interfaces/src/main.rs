@@ -91,7 +91,7 @@ impl Unwanted {
         matching: Matching,
         heuristic_precedence: bool,
         largest_object_for_regular_expressions: Option<u64>,
-        scan_limits: ScanLimits,
+        scan_limits: &ScanLimits,
     ) -> ScanSettings<'_> {
         let (potentially_unwanted, unwanted_categories) = match self {
             Self::Off => (false, UnwantedCategories::Every),
@@ -181,7 +181,7 @@ fn main() -> ExitCode {
                 matching,
                 heuristic_precedence,
                 largest_object_for_regular_expressions,
-                *scan_limits,
+                &scan_limits,
             ),
         )
         .map_err(|error| error.to_string()),

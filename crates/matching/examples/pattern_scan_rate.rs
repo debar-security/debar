@@ -38,6 +38,7 @@ fn measure(image_path: &Path, files: &[PathBuf]) -> Result<String, Box<dyn std::
     let mapped = MappedFile::open(image_path)?;
     let image = Image::open(mapped.bytes())?;
     let settings = PatternSettings {
+        bounds: debar_matching::MatchingBounds::default(),
         potentially_unwanted: false,
         unwanted_categories: UnwantedCategories::Every,
         every_match: true,

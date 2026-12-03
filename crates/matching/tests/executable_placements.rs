@@ -120,6 +120,7 @@ fn detected(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(kind),
         settings: PatternSettings {
+            bounds: debar_matching::MatchingBounds::default(),
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -327,6 +328,7 @@ fn without_an_executable_layout_only_absolute_and_unplaced_signatures_match() {
         let request = PatternRequest {
             selection: GroupSelection::ForKind(kind),
             settings: PatternSettings {
+                bounds: debar_matching::MatchingBounds::default(),
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,

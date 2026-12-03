@@ -62,6 +62,12 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ModuleOutputs
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
+            | SettingId::RegularExpressionSteps
+            | SettingId::RegularExpressionChoices
+            | SettingId::RegularExpressionStack
+            | SettingId::RegularExpressionInstructionsPerStep
+            | SettingId::WholeObjectBytes
+            | SettingId::SecondPassPrograms
             | SettingId::ProducedBytes
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
@@ -392,6 +398,7 @@ fn set(entry: &mut EffectiveSetting, value: &str, source: Source) -> Result<(), 
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) {
     let limits: &mut Limits = &mut scan.limits;
     match (id, value) {
@@ -429,6 +436,24 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::SectionHashBytesPerObjectByte, Value::Count(count)) => {
             limits.section_hash_bytes_per_object_byte = count;
         }
+        (SettingId::RegularExpressionSteps, Value::Count(count)) => {
+            limits.matching.backtracking.steps_per_start = count;
+        }
+        (SettingId::RegularExpressionChoices, Value::Count(count)) => {
+            limits.matching.backtracking.live_choices = count;
+        }
+        (SettingId::RegularExpressionStack, Value::Count(count)) => {
+            limits.matching.backtracking.stack_entries = count;
+        }
+        (SettingId::RegularExpressionInstructionsPerStep, Value::Count(count)) => {
+            limits.matching.backtracking.instructions_per_step = count;
+        }
+        (SettingId::WholeObjectBytes, Value::Amount(amount)) => {
+            limits.matching.whole_object_bytes = amount.limit();
+        }
+        (SettingId::SecondPassPrograms, Value::Amount(amount)) => {
+            limits.matching.second_pass_programs = amount.limit();
+        }
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
@@ -463,6 +488,12 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ModuleOutputs
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
+            | SettingId::RegularExpressionSteps
+            | SettingId::RegularExpressionChoices
+            | SettingId::RegularExpressionStack
+            | SettingId::RegularExpressionInstructionsPerStep
+            | SettingId::WholeObjectBytes
+            | SettingId::SecondPassPrograms
             | SettingId::ProducedBytes
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted

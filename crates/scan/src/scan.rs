@@ -883,6 +883,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         PatternRequest {
             selection,
             settings: PatternSettings {
+                bounds: self.settings.limits.matching,
                 potentially_unwanted: self.settings.potentially_unwanted,
                 unwanted_categories: self.settings.unwanted_categories,
                 every_match: self.settings.matching == Matching::EveryMatch,

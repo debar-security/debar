@@ -6,8 +6,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::backtracking_search::SubjectBytes;
 
 const PAGE_LENGTH: usize = 128 * 1024;
-const PAGES_HELD: usize = 32;
-pub const LARGEST_OBJECT_HELD_WHOLE: u64 = 4 * 1024 * 1024;
+pub const DEFAULT_WHOLE_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(crate) enum WholeObject<'o> {
     Held(Vec<u8>),
@@ -15,9 +14,12 @@ pub(crate) enum WholeObject<'o> {
 }
 
 impl<'o> WholeObject<'o> {
-    pub(crate) fn of(object: &'o dyn ObjectBytes) -> Result<Self, InputError> {
+    pub(crate) fn of(
+        object: &'o dyn ObjectBytes,
+        bytes_held: Option<u64>,
+    ) -> Result<Self, InputError> {
         let length = object.length();
-        if length <= LARGEST_OBJECT_HELD_WHOLE
+        if bytes_held.is_none_or(|most| length <= most)
             && let Ok(held_length) = usize::try_from(length)
         {
             let mut held = vec![0u8; held_length];
@@ -27,7 +29,7 @@ impl<'o> WholeObject<'o> {
         Ok(Self::Paged(ObjectPages::new(
             object,
             PAGE_LENGTH,
-            PAGES_HELD,
+            pages_held_within(bytes_held),
         )))
     }
 
@@ -62,6 +64,14 @@ impl<'o> WholeObject<'o> {
             }
         }
     }
+}
+
+fn pages_held_within(bytes_held: Option<u64>) -> usize {
+    bytes_held
+        .and_then(|most| most.checked_div(u64::try_from(PAGE_LENGTH).ok()?))
+        .map_or(usize::MAX, |pages| {
+            usize::try_from(pages).unwrap_or(usize::MAX)
+        })
 }
 
 pub(crate) struct ObjectPages<'o> {

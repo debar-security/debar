@@ -127,6 +127,7 @@ fn detected_with(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            bounds: debar_matching::MatchingBounds::default(),
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -648,6 +649,7 @@ fn a_logical_signature_that_triggers_a_program_reports_the_trigger_and_no_detect
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            bounds: debar_matching::MatchingBounds::default(),
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -794,6 +796,7 @@ fn detected_inside(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            bounds: debar_matching::MatchingBounds::default(),
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
