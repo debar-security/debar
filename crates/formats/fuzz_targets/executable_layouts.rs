@@ -41,7 +41,7 @@ impl ObjectBytes for CountedReads<'_> {
     }
 }
 
-fn context() -> ModuleContext {
+fn fresh_context() -> ModuleContext {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -72,7 +72,7 @@ fn context() -> ModuleContext {
 
 #[expect(clippy::panic, clippy::unwrap_used)]
 fn hashed_sections_stay_inside(object: &[u8]) {
-    let mut context = context();
+    let mut context = fresh_context();
     let mut sections = WINDOWS_EXECUTABLE_SECTIONS
         .open(
             Object::borrowed(&object, WorkMeter::unlimited()),

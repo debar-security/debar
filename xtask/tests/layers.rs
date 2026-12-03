@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use xtask::fuzz_roots::WorkspaceMember;
 use xtask::layers::{
     LayerFinding, deny_wrapper_findings, fuzz_dependency_findings, layer_findings,
 };
@@ -254,6 +255,23 @@ fn a_layer_using_a_signature_format_part_is_reported() {
     assert_eq!(layer_findings(&workspace).len(), 1);
 }
 
+fn fuzz_members() -> Vec<WorkspaceMember> {
+    [
+        ("debar-clamav-signatures", "crates/clamav-signatures"),
+        ("debar-formats", "crates/formats"),
+        ("debar-image", "crates/image"),
+        ("debar-matching", "crates/matching"),
+        ("debar-platform", "crates/platform"),
+        ("debar-scan", "crates/scan"),
+    ]
+    .into_iter()
+    .map(|(name, directory)| WorkspaceMember {
+        name: name.to_owned(),
+        directory: directory.to_owned(),
+    })
+    .collect()
+}
+
 const FUZZ_MANIFEST_WITH: &str = r#"
 [package]
 name = "debar-fuzz"
@@ -267,11 +285,11 @@ libfuzzer-sys = "=0.4.13"
 #[test]
 fn the_fuzz_crate_may_depend_only_on_the_crates_its_entry_lists() {
     assert_eq!(
-        fuzz_dependency_findings(FUZZ_MANIFEST_WITH).unwrap(),
+        fuzz_dependency_findings(FUZZ_MANIFEST_WITH, &fuzz_members()).unwrap(),
         vec![]
     );
     assert_eq!(
-        fuzz_dependency_findings(include_str!("../../fuzz/Cargo.toml")).unwrap(),
+        fuzz_dependency_findings(include_str!("../../fuzz/Cargo.toml"), &fuzz_members()).unwrap(),
         vec![]
     );
 }
@@ -289,7 +307,7 @@ fn a_crate_the_fuzz_entry_does_not_list_is_refused_wherever_it_comes_from() {
         let manifest = format!("{FUZZ_MANIFEST_WITH}{used} = {{ path = \"../{used}\" }}\n");
 
         assert_eq!(
-            fuzz_dependency_findings(&manifest).unwrap(),
+            fuzz_dependency_findings(&manifest, &fuzz_members()).unwrap(),
             vec![LayerFinding::FuzzDependencyNotAllowed {
                 used: used.to_owned()
             }],
@@ -300,7 +318,7 @@ fn a_crate_the_fuzz_entry_does_not_list_is_refused_wherever_it_comes_from() {
 
 #[test]
 fn a_fuzz_manifest_that_is_not_toml_is_an_error() {
-    assert!(fuzz_dependency_findings("[dependencies").is_err());
+    assert!(fuzz_dependency_findings("[dependencies", &fuzz_members()).is_err());
 }
 
 #[test]
@@ -329,7 +347,7 @@ fn a_product_crate_must_be_a_path_and_a_crates_io_crate_an_exact_version() {
         let manifest = format!("[dependencies]\n{line}\n");
 
         assert_eq!(
-            fuzz_dependency_findings(&manifest).unwrap(),
+            fuzz_dependency_findings(&manifest, &fuzz_members()).unwrap(),
             vec![LayerFinding::FuzzDependencyInTheWrongForm {
                 used: used.to_owned(),
                 expected
@@ -354,7 +372,7 @@ fn a_crates_io_crate_in_the_fuzz_manifest_must_name_one_exact_version() {
         let manifest = format!("[dependencies]\n{line}\n");
 
         assert_eq!(
-            fuzz_dependency_findings(&manifest).unwrap(),
+            fuzz_dependency_findings(&manifest, &fuzz_members()).unwrap(),
             vec![LayerFinding::FuzzDependencyInTheWrongForm {
                 used: "cap".to_owned(),
                 expected: "an exact crates.io version"
@@ -363,8 +381,51 @@ fn a_crates_io_crate_in_the_fuzz_manifest_must_name_one_exact_version() {
         );
     }
     assert_eq!(
-        fuzz_dependency_findings("[dependencies]\ncap = { version = \"=0.1.2\", default-features = false }\nflate2 = \"=1.1.11\"\n")
+        fuzz_dependency_findings("[dependencies]\ncap = { version = \"=0.1.2\", default-features = false }\nflate2 = \"=1.1.11\"\n", &fuzz_members())
             .unwrap(),
         vec![]
     );
+}
+
+#[test]
+fn a_fuzz_dependency_is_held_to_the_whole_form_the_manifest_schema_allows() {
+    for (line, used) in [
+        (
+            "debar-formats = { path = \"../crates/matching\" }",
+            "debar-formats",
+        ),
+        (
+            "debar-formats = { path = \"../crates/formats\", features = [\"x\"] }",
+            "debar-formats",
+        ),
+        (
+            "debar-formats = { path = \"../crates/formats\", default-features = false }",
+            "debar-formats",
+        ),
+        (
+            "debar-formats = { path = \"../crates/formats\", package = \"other\" }",
+            "debar-formats",
+        ),
+        (
+            "cap = { version = \"=0.1.2\", git = \"https://example.invalid/cap\" }",
+            "cap",
+        ),
+        (
+            "cap = { version = \"=0.1.2\", registry = \"elsewhere\" }",
+            "cap",
+        ),
+        ("cap = { version = \"=0.1.2\", optional = true }", "cap"),
+    ] {
+        let manifest = format!("[dependencies]\n{line}\n");
+
+        let findings = fuzz_dependency_findings(&manifest, &fuzz_members()).unwrap();
+
+        assert!(
+            matches!(
+                findings.as_slice(),
+                [LayerFinding::FuzzDependencyRefused { used: refused, .. }] if refused == used
+            ),
+            "{line}: {findings:?}"
+        );
+    }
 }

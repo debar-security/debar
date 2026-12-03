@@ -26,7 +26,7 @@ const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
 const SETTINGS_BYTES: usize = 4;
 
 #[expect(clippy::unwrap_used)]
-fn image() -> &'static [u8] {
+fn compiled_image() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
         let mut builder = test_container_image_builder().unwrap();
@@ -66,7 +66,7 @@ fn deepest_level(level: u32) -> DeepestLevel {
 
 #[expect(clippy::unwrap_used)]
 fn opened_image() -> Image<'static> {
-    Image::open(image()).unwrap()
+    Image::open(compiled_image()).unwrap()
 }
 
 #[expect(clippy::unwrap_used)]

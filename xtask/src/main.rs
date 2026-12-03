@@ -117,7 +117,7 @@ impl Check {
             Self::UnsafeCode => check_unsafe_code(root),
             Self::Workflows => run_command(root, "zizmor", &[WORKFLOWS]),
             Self::FuzzTargets => {
-                report_findings(&read_the_fuzz_tree_of(root)?.findings)?;
+                check_lint_tables(root)?;
                 let fuzz = root.join(FUZZ_DIRECTORY);
                 let pinned = format!("+{}", pinned_stable_channel(root)?);
                 run_command(&fuzz, "cargo", &[&pinned, "fmt", "--check"])?;
@@ -439,21 +439,15 @@ fn check_layers(root: &Path) -> Result<(), Failure> {
         root,
         DENY_CONFIGURATION,
     )?)?);
-    findings.extend(fuzz_dependency_findings(&read_text(root, FUZZ_MANIFEST)?)?);
+    findings.extend(fuzz_dependency_findings(
+        &read_text(root, FUZZ_MANIFEST)?,
+        &workspace_members(root)?,
+    )?);
     report_findings(&findings)
 }
 
-fn read_the_fuzz_tree_of(root: &Path) -> Result<FuzzTreeReading, Failure> {
-    let tracked = tracked_paths(root)?;
-    let is_symlinked = |path: &str| lies_under_a_symlink(root, path);
-    let linked = fuzz_tree_symlinks(&tracked, &is_symlinked);
-    if !linked.is_empty() {
-        return Ok(FuzzTreeReading {
-            findings: linked,
-            manifest: None,
-        });
-    }
-    let workspace_members: Vec<WorkspaceMember> = workspace(root)?
+fn workspace_members(root: &Path) -> Result<Vec<WorkspaceMember>, Failure> {
+    Ok(workspace(root)?
         .members
         .iter()
         .filter_map(|member| {
@@ -468,7 +462,20 @@ fn read_the_fuzz_tree_of(root: &Path) -> Result<FuzzTreeReading, Failure> {
                 directory,
             })
         })
-        .collect();
+        .collect())
+}
+
+fn read_the_fuzz_tree_of(root: &Path) -> Result<FuzzTreeReading, Failure> {
+    let tracked = tracked_paths(root)?;
+    let is_symlinked = |path: &str| lies_under_a_symlink(root, path);
+    let linked = fuzz_tree_symlinks(&tracked, &is_symlinked);
+    if !linked.is_empty() {
+        return Ok(FuzzTreeReading {
+            findings: linked,
+            manifest: None,
+        });
+    }
+    let workspace_members = workspace_members(root)?;
     let read = |path: &str| read_text(root, path).ok();
     let list = |directory: &str| list_directory(root, directory);
     Ok(read_the_fuzz_tree(
@@ -672,8 +679,7 @@ fn command_output(root: &Path, program: &str, arguments: &[&str]) -> Result<Stri
 }
 
 fn repository_root() -> Result<PathBuf, Failure> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| Failure("the xtask crate has no parent directory".to_owned()))
+    let directory = std::env::current_dir()?;
+    let toplevel = command_output(&directory, "git", &["rev-parse", "--show-toplevel"])?;
+    Ok(PathBuf::from(toplevel.trim_end()))
 }

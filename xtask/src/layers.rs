@@ -2,7 +2,7 @@ use std::fmt;
 
 use toml::{Table, Value};
 
-use crate::fuzz_roots::is_an_exact_version;
+use crate::fuzz_roots::{WorkspaceMember, dependency_refusal, is_an_exact_version};
 use crate::workspace::{Member, Workspace};
 
 pub const LAYERS_TOP_DOWN: [&str; 6] = [
@@ -71,6 +71,10 @@ pub enum LayerFinding {
         used: String,
         expected: &'static str,
     },
+    FuzzDependencyRefused {
+        used: String,
+        reason: String,
+    },
     DenyWrappersDisagree {
         crate_name: String,
         expected: Vec<String>,
@@ -96,6 +100,10 @@ impl fmt::Display for LayerFinding {
             Self::FuzzDependencyInTheWrongForm { used, expected } => write!(
                 formatter,
                 "fuzz/Cargo.toml takes {used} in a form the entry for debar-fuzz in xtask/src/layers.rs does not allow; it must be {expected}, so that no crates.io crate stands in for it"
+            ),
+            Self::FuzzDependencyRefused { used, reason } => write!(
+                formatter,
+                "fuzz/Cargo.toml declares the dependency {used}, {reason}"
             ),
             Self::DenyWrappersDisagree {
                 crate_name,
@@ -155,6 +163,7 @@ pub fn layer_findings(workspace: &Workspace) -> Vec<LayerFinding> {
 
 pub fn fuzz_dependency_findings(
     fuzz_manifest: &str,
+    members: &[WorkspaceMember],
 ) -> Result<Vec<LayerFinding>, FuzzManifestNotToml> {
     let manifest: Table = fuzz_manifest
         .parse()
@@ -165,7 +174,16 @@ pub fn fuzz_dependency_findings(
         .into_iter()
         .flatten();
     Ok(dependencies
-        .filter_map(|(name, dependency)| fuzz_dependency_finding(name, dependency))
+        .filter_map(|(name, dependency)| {
+            fuzz_dependency_finding(name, dependency).or_else(|| {
+                dependency_refusal(name, dependency, members).map(|reason| {
+                    LayerFinding::FuzzDependencyRefused {
+                        used: name.to_owned(),
+                        reason,
+                    }
+                })
+            })
+        })
         .collect())
 }
 

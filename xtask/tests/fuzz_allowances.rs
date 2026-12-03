@@ -523,6 +523,8 @@ fn the_entry_module_is_exactly_the_fuzz_target_call_by_its_full_path() {
             "super::fuzzed(#[allow(clippy::indexing_slicing)] data)",
         ),
         ("super::fuzzed(data)", "crate::fuzzed(data)"),
+        ("super::fuzzed(data)", "fuzzed(data)"),
+        ("super::fuzzed(data)", "self::fuzzed(data)"),
         ("super::fuzzed(data)", "super::fuzzed(data, data)"),
         (
             call,
@@ -543,10 +545,25 @@ fn the_entry_module_is_exactly_the_fuzz_target_call_by_its_full_path() {
         assert!(!reasons.is_empty(), "{replacement}");
         assert_refused_for(&reasons, "which the list does not allow");
     }
-    assert_accepted(&reasons_in(
-        &A_TARGET.replace("super::fuzzed(data)", "fuzzed(data)"),
-    ));
     assert_accepted(&reasons_in(&A_TARGET.replace("data", "bytes")));
+}
+
+#[test]
+fn only_an_entry_module_at_the_top_of_the_file_counts() {
+    let entry = "#[allow(clippy::disallowed_types)]\nmod entry {\n    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));\n}\n";
+    for text in [
+        format!("fn fuzzed(data: &[u8]) {{ {entry} }}\n"),
+        format!("fn fuzzed(data: &[u8]) {{ if data.is_empty() {{ {entry} }} }}\n"),
+        format!(
+            "struct Holder;\nimpl Holder {{ fn method() {{ {entry} }} }}\nfn fuzzed(data: &[u8]) {{}}\n"
+        ),
+        format!("mod outer {{ {entry} }}\nfn fuzzed(data: &[u8]) {{}}\n"),
+    ] {
+        assert_refused_for(
+            &reasons_in(&text),
+            "declares no `mod entry` of the exact form the list allows",
+        );
+    }
 }
 
 #[test]
@@ -957,6 +974,9 @@ fn a_package_key_the_schema_does_not_hold_or_other_package_metadata_is_refused()
         assert_refused_only_for(&findings, "which the manifest schema does not hold");
         assert_refused_for(&findings, "declares `package.");
     }
+    let without_metadata = A_MANIFEST.replace("[package.metadata]\ncargo-fuzz = true\n", "");
+    let (_, findings) = roots_of(&without_metadata, &[]);
+    assert_refused_only_for(&findings, "declares no `package.metadata`");
     let other_metadata = A_MANIFEST.replace("cargo-fuzz = true", "cargo-fuzz = true\nother = 1");
     let (_, findings) = roots_of(&other_metadata, &[]);
     assert_refused_only_for(&findings, "declares `package.metadata` other than");
@@ -1179,7 +1199,19 @@ fn reading_the_fuzz_tree(
     let reads_of_the_manifest = std::cell::Cell::new(0_u32);
     let read = |path: &str| {
         read_paths.borrow_mut().push(path.to_owned());
-        let text = texts.get(path).cloned()?;
+        let text = texts.get(path).cloned().or_else(|| {
+            on_disk_only.contains(&path).then(|| {
+                if std::path::Path::new(path)
+                    .extension()
+                    .is_some_and(|extension| extension == "rs")
+                {
+                    A_TARGET
+                } else {
+                    ""
+                }
+                .to_owned()
+            })
+        })?;
         if let Some(second) = second_read_of_the_library
             && path == "fuzz/src/lib.rs"
         {
@@ -1285,22 +1317,31 @@ fn a_root_the_manifest_names_that_lies_under_a_symlink_is_refused_before_any_roo
 
 #[test]
 fn a_file_cargo_would_pick_up_that_is_on_disk_but_not_tracked_is_refused() {
-    for on_disk in [
-        "fuzz/src/bin/x.rs",
-        "fuzz/examples/x.rs",
-        "fuzz/tests/x.rs",
-        "fuzz/benches/x.rs",
-        "fuzz/src/main.rs",
-        "fuzz/build.rs",
-        "fuzz/fuzz_targets/extra.rs",
-        "crates/scan/fuzz_targets/extra.rs",
-        "fuzz/.cargo/config.toml",
-        "fuzz/rust-toolchain.toml",
+    let discovered =
+        "which Cargo would discover as a target outside the recognised fuzz-target locations";
+    let undeclared = "in a fuzz_targets directory, which fuzz/Cargo.toml does not declare";
+    for (on_disk, why) in [
+        ("fuzz/src/bin/x.rs", discovered),
+        ("fuzz/examples/x.rs", discovered),
+        ("fuzz/tests/x.rs", discovered),
+        ("fuzz/benches/x.rs", discovered),
+        ("fuzz/src/main.rs", discovered),
+        ("fuzz/build.rs", discovered),
+        ("fuzz/fuzz_targets/extra.rs", undeclared),
+        ("crates/scan/fuzz_targets/extra.rs", undeclared),
+        (
+            "fuzz/.cargo/config.toml",
+            "a Cargo configuration that could change what the fuzz build runs",
+        ),
+        (
+            "fuzz/rust-toolchain.toml",
+            "a toolchain file that could pick another compiler for the fuzz build",
+        ),
     ] {
         let (reading, _) = reading_the_fuzz_tree(&[], &the_fuzz_files(), &[on_disk], None);
 
-        assert!(!texts_of(&reading).is_empty(), "{on_disk}");
-        assert_refused_for(&texts_of(&reading), on_disk);
+        assert_refused_only_for(&texts_of(&reading), &format!("has {on_disk}"));
+        assert_refused_for(&texts_of(&reading), why);
     }
     let (reading, _) = reading_the_fuzz_tree(
         &[],
@@ -1629,6 +1670,8 @@ fn an_expect_stands_only_on_a_top_level_function_that_fuzzed_reaches() {
             "{helper}#[expect(clippy::expect_used)]\nfn outer() {{ helper(); }}\n{}{THE_ENTRY}",
             fuzzed("outer();")
         ),
+        format!("{helper}{}{THE_ENTRY}", fuzzed("crate::helper();")),
+        format!("{helper}{}{THE_ENTRY}", fuzzed("self::helper();")),
     ];
     for text in &accepted {
         assert_accepted(&reasons_in(text));
@@ -1637,6 +1680,9 @@ fn an_expect_stands_only_on_a_top_level_function_that_fuzzed_reaches() {
         format!("{helper}{}{THE_ENTRY}", fuzzed("")),
         format!("{helper}{}{THE_ENTRY}", fuzzed("let _ = \"helper\";")),
         format!("{helper}{}{THE_ENTRY}", fuzzed("data.helper();")),
+        format!("{helper}{}{THE_ENTRY}", fuzzed("other::helper();")),
+        format!("{helper}{}{THE_ENTRY}", fuzzed("super::helper();")),
+        format!("{helper}{}{THE_ENTRY}", fuzzed("crate::other::helper();")),
         format!(
             "{helper}#[expect(clippy::expect_used)]\nfn orphan() {{ helper(); }}\n{}{THE_ENTRY}",
             fuzzed("")
@@ -1673,4 +1719,61 @@ fn each_fuzz_bin_sets_test_doc_and_bench_to_false_explicitly() {
     }
     let (_, findings) = roots_of(A_MANIFEST, &[]);
     assert_accepted(&findings);
+}
+
+#[test]
+fn a_name_a_top_level_function_has_is_not_bound_anywhere_else_in_a_fuzz_target() {
+    let helper = "#[expect(clippy::unwrap_used)]\nfn helper() {}\n";
+    for (shadow, how) in [
+        ("let helper = 1; let _ = helper;", "a let binding"),
+        ("let _ = |helper: u8| helper;", "a closure parameter"),
+        (
+            "let _ = |_: u8| { let helper = 2; helper };",
+            "a binding in a closure",
+        ),
+        ("fn helper() {}", "a nested function"),
+        ("const helper: u8 = 1;", "a nested constant"),
+        ("static helper: u8 = 1;", "a nested static"),
+        ("struct helper;", "a nested unit struct"),
+        ("use std::convert::identity as helper;", "a nested import"),
+        (
+            "use std::convert::identity;\nfn f() { let _ = identity; }\nuse std::mem::drop as helper;",
+            "a nested renamed import",
+        ),
+        (
+            "match data.len() { helper => { let _ = helper; } }",
+            "a match binding",
+        ),
+        ("for helper in data { let _ = helper; }", "a loop binding"),
+        (
+            "if let Some(helper) = data.first() { let _ = helper; }",
+            "a pattern binding",
+        ),
+        (
+            "let _ = matches!(data.len(), helper);",
+            "a binding in a macro's pattern",
+        ),
+    ] {
+        let text = format!("{helper}fn fuzzed(data: &[u8]) {{ helper(); {shadow} }}\n{THE_ENTRY}");
+        let reasons = reasons_in(&text);
+
+        assert_refused_for(&reasons, "binds `helper`, the name of a top-level function");
+        assert!(!reasons.is_empty(), "{how}");
+    }
+    let by_a_parameter = format!(
+        "{helper}fn fuzzed(data: &[u8]) {{ helper(); }}\nfn takes(helper: u8) {{}}\n{THE_ENTRY}"
+    );
+    assert_refused_for(
+        &reasons_in(&by_a_parameter),
+        "binds `helper`, the name of a top-level function",
+    );
+    let other_names = format!(
+        "{helper}fn fuzzed(data: &[u8]) {{ helper(); let other = 1; let _ = |value: u8| value + other; }}\n{THE_ENTRY}"
+    );
+    assert_accepted(&reasons_in(&other_names));
+    let in_the_library = reasons_in_a_lib(
+        "fn helper() {}\nfn other() { let helper = 1; let _ = helper; }\n",
+        &[],
+    );
+    assert_accepted(&in_the_library);
 }

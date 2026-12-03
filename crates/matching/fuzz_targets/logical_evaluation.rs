@@ -45,7 +45,7 @@ fn count(choices: &mut Choices<'_>) -> CountTest {
     }
 }
 
-fn expression(choices: &mut Choices<'_>, depth: u32) -> Expression {
+fn expression_from(choices: &mut Choices<'_>, depth: u32) -> Expression {
     let choice = if depth >= DEEPEST {
         0
     } else {
@@ -60,15 +60,15 @@ fn expression(choices: &mut Choices<'_>, depth: u32) -> Expression {
             count: Some(count(choices)),
         },
         2 => Expression::All(
-            Box::new(expression(choices, deeper)),
-            Box::new(expression(choices, deeper)),
+            Box::new(expression_from(choices, deeper)),
+            Box::new(expression_from(choices, deeper)),
         ),
         3 => Expression::Any(
-            Box::new(expression(choices, deeper)),
-            Box::new(expression(choices, deeper)),
+            Box::new(expression_from(choices, deeper)),
+            Box::new(expression_from(choices, deeper)),
         ),
         _ => Expression::Block {
-            inner: Box::new(expression(choices, deeper)),
+            inner: Box::new(expression_from(choices, deeper)),
             count: count(choices),
         },
     }
@@ -97,7 +97,7 @@ fn subsignature(bytes: &[u8], folded: bool) -> ContentSubsignature {
     }
 }
 
-fn image(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
+fn image_from(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
     let mut builder = ImageBuilder::new();
     let names: Vec<String> = (0..4)
         .map(|index| format!("Fuzz.Logical-{index}"))
@@ -108,7 +108,7 @@ fn image(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
         .collect();
     let conditions = LogicalConditions::default();
     for name in &names {
-        let expression = expression(choices, 0);
+        let expression = expression_from(choices, 0);
         builder
             .add_logical_signature(&LogicalSignature {
                 outcome: LogicalOutcome::Detection,
@@ -191,7 +191,7 @@ fn fuzzed(data: &[u8]) {
     let shape_length = usize::from(shape_length % 64).min(rest.len());
     let (shape, object) = rest.split_at(shape_length);
     let mut choices = Choices { bytes: shape };
-    let Some(bytes) = image(&mut choices) else {
+    let Some(bytes) = image_from(&mut choices) else {
         return;
     };
     let image = opened_image(&bytes);

@@ -24,7 +24,7 @@ Fuzz.Sizes:*:10-0:*:0-20:5:0:2:*:*
 ";
 
 #[expect(clippy::expect_used)]
-fn image() -> &'static [u8] {
+fn compiled_image() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
         let files = [
@@ -45,7 +45,7 @@ fn image() -> &'static [u8] {
 
 #[expect(clippy::expect_used)]
 fn opened_image() -> Image<'static> {
-    Image::open(image()).expect("the fuzz image opens")
+    Image::open(compiled_image()).expect("the fuzz image opens")
 }
 
 #[expect(clippy::expect_used)]

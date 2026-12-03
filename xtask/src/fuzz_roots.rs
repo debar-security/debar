@@ -178,6 +178,11 @@ fn tracked_file_findings(path: &str, roots: &[String], findings: &mut Vec<LintTa
 }
 
 fn package_findings(package: &Table, findings: &mut Vec<LintTableFinding>) {
+    if !package.contains_key("metadata") {
+        findings.push(finding(
+            "declares no `package.metadata` of `cargo-fuzz = true`, which marks the crate as the fuzz crate",
+        ));
+    }
     for (key, value) in package {
         if !PACKAGE_KEYS.contains(&key.as_str()) {
             findings.push(finding(&format!(
@@ -228,19 +233,24 @@ fn dependency_findings(
     findings: &mut Vec<LintTableFinding>,
 ) {
     for (name, value) in dependencies {
-        match value {
-            Value::String(requirement) if is_an_exact_version(requirement) => {}
-            Value::Table(dependency) => {
-                if let Some(refusal) = refusal_of_a_dependency(name, dependency, members) {
-                    findings.push(finding(&format!(
-                        "declares the dependency {name}, {refusal}"
-                    )));
-                }
-            }
-            _ => findings.push(finding(&format!(
-                "declares the dependency {name} as something other than a crates.io `=` version or a workspace path"
-            ))),
+        if let Some(refusal) = dependency_refusal(name, value, members) {
+            findings.push(finding(&format!(
+                "declares the dependency {name}, {refusal}"
+            )));
         }
+    }
+}
+
+#[must_use]
+pub fn dependency_refusal(
+    name: &str,
+    dependency: &Value,
+    members: &[WorkspaceMember],
+) -> Option<String> {
+    match dependency {
+        Value::String(requirement) if is_an_exact_version(requirement) => None,
+        Value::Table(table) => refusal_of_a_dependency(name, table, members),
+        _ => Some("as something other than a crates.io `=` version or a workspace path".to_owned()),
     }
 }
 

@@ -38,7 +38,7 @@ fn mixed_elements() -> Vec<PatternElement> {
     mixed
 }
 
-fn patterns() -> Vec<(Pattern, Placement)> {
+fn fixed_patterns() -> Vec<(Pattern, Placement)> {
     let word_edge = ContextTest {
         sequences: vec![vec![ByteSet::of(*b" .")]],
         negated: false,
@@ -152,11 +152,11 @@ fn plain(elements: Vec<PatternElement>, placement: Placement) -> (Pattern, Place
 }
 
 #[expect(clippy::expect_used)]
-fn image() -> Vec<u8> {
+fn compiled_image() -> Vec<u8> {
     let names: Vec<String> = (0..patterns().len())
         .map(|index| format!("Fuzz.Pattern-{index}"))
         .collect();
-    let patterns = patterns();
+    let patterns = fixed_patterns();
     let mut builder = ImageBuilder::new();
     for ((pattern, placement), name) in patterns.iter().zip(&names) {
         builder
@@ -243,7 +243,7 @@ fn fuzzed(data: &[u8]) {
     let Some((&chunk, object)) = data.split_first() else {
         return;
     };
-    let bytes = image();
+    let bytes = compiled_image();
     let image = opened_image(&bytes);
     let whole = detections(&image, object, object.len());
     assert_eq!(detections(&image, object, usize::from(chunk)), whole);

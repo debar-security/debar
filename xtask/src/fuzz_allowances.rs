@@ -22,7 +22,7 @@ const SETUP_LINTS: [&str; 3] = [
 const ENTRY_LINT: &str = "clippy::disallowed_types";
 const ENTRY_MODULE: &str = "entry";
 const ENTRY_MACRO: [&str; 2] = ["libfuzzer_sys", "fuzz_target"];
-const ENTRY_CALLEES: [&[&str]; 2] = [&["super", "fuzzed"], &["fuzzed"]];
+const ENTRY_CALLEE: [&str; 2] = ["super", "fuzzed"];
 const FUZZED: &str = "fuzzed";
 const STANDARD_DERIVES: [&str; 8] = [
     "Clone",
@@ -166,7 +166,7 @@ struct References {
 
 impl<'ast> Visit<'ast> for References {
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
-        if let Some(name) = single_name(&path.path) {
+        if let Some(name) = top_level_name(&path.path) {
             self.names.insert(name);
         }
         visit::visit_expr_path(self, path);
@@ -188,6 +188,26 @@ impl<'ast> Visit<'ast> for References {
                 self.visit_expr(guard);
             }
         }
+    }
+}
+
+fn top_level_function_names(file: &File) -> BTreeSet<String> {
+    file.items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Fn(function) => Some(plain_name(&function.sig.ident)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn use_bound_names(tree: &UseTree) -> Vec<String> {
+    match tree {
+        UseTree::Name(name) => vec![name.ident.to_string()],
+        UseTree::Rename(rename) => vec![rename.rename.to_string()],
+        UseTree::Path(path) => use_bound_names(&path.tree),
+        UseTree::Glob(_) => Vec::new(),
+        UseTree::Group(group) => group.items.iter().flat_map(use_bound_names).collect(),
     }
 }
 
@@ -231,6 +251,8 @@ struct Reading {
     test_modules: usize,
     is_a_target: bool,
     entries: usize,
+    functions: BTreeSet<String>,
+    body_depth: usize,
     vetted: BTreeSet<usize>,
     kept_alive: Vec<Rc<MacroArguments>>,
 }
@@ -246,6 +268,8 @@ impl Reading {
             test_modules: 0,
             is_a_target: is_a_fuzz_target_file(path),
             entries: 0,
+            functions: BTreeSet::new(),
+            body_depth: 0,
             vetted: BTreeSet::new(),
             kept_alive: Vec::new(),
         }
@@ -259,7 +283,16 @@ impl Reading {
             self.visit_attribute(attribute);
         }
         let helpers = helpers_fuzzed_reaches(file);
+        if self.is_a_target {
+            self.functions = top_level_function_names(file);
+        }
         for item in &file.items {
+            if let Item::Mod(module) = item
+                && is_named(&module.ident, ENTRY_MODULE)
+            {
+                self.entry_module(module);
+                continue;
+            }
             if let Item::Fn(function) = item
                 && !is_named(&function.sig.ident, FUZZED)
                 && helpers.contains(&plain_name(&function.sig.ident))
@@ -272,6 +305,29 @@ impl Reading {
             self.refuse(
                 "declares no `mod entry` of the exact form the list allows, so it is not a fuzz target",
             );
+        }
+    }
+
+    fn entry_module(&mut self, module: &ItemMod) {
+        if is_the_exact_entry_module(module) {
+            self.entries = self.entries.saturating_add(1);
+            self.vet(&module.attrs, is_the_entry_allowance);
+            for attribute in &module.attrs {
+                self.visit_attribute(attribute);
+            }
+            return;
+        }
+        self.refuse(
+            "declares `mod entry` that is not exactly the `fuzz_target!` call the list allows",
+        );
+        self.visit_item_mod(module);
+    }
+
+    fn refuse_a_name_a_top_level_function_has(&mut self, name: &str) {
+        if self.functions.contains(name) {
+            self.refuse(&format!(
+                "binds `{name}`, the name of a top-level function, so the check could not tell which one a use of it reaches"
+            ));
         }
     }
 
@@ -451,25 +507,45 @@ impl<'ast> Visit<'ast> for Reading {
             is_outer_plain(attribute, "must_use")
                 || (in_a_test_module && is_outer_plain(attribute, "test"))
         });
+        if self.body_depth > 0 {
+            self.refuse_a_name_a_top_level_function_has(&plain_name(&function.sig.ident));
+        }
+        self.body_depth = self.body_depth.saturating_add(1);
         visit::visit_item_fn(self, function);
+        self.body_depth = self.body_depth.saturating_sub(1);
     }
 
     fn visit_impl_item_fn(&mut self, function: &'ast ImplItemFn) {
         self.vet(&function.attrs, |attribute| {
             is_outer_plain(attribute, "must_use")
         });
+        self.body_depth = self.body_depth.saturating_add(1);
         visit::visit_impl_item_fn(self, function);
+        self.body_depth = self.body_depth.saturating_sub(1);
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        if self.body_depth > 0 {
+            self.refuse_a_name_a_top_level_function_has(&plain_name(&item.ident));
+        }
+        visit::visit_item_const(self, item);
     }
 
     fn visit_item_static(&mut self, item: &'ast ItemStatic) {
         self.vet(&item.attrs, |attribute| {
             is_outer_plain(attribute, "global_allocator")
         });
+        if self.body_depth > 0 {
+            self.refuse_a_name_a_top_level_function_has(&plain_name(&item.ident));
+        }
         visit::visit_item_static(self, item);
     }
 
     fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
         self.vet(&item.attrs, is_standard_derive);
+        if self.body_depth > 0 {
+            self.refuse_a_name_a_top_level_function_has(&plain_name(&item.ident));
+        }
         visit::visit_item_struct(self, item);
     }
 
@@ -496,6 +572,11 @@ impl<'ast> Visit<'ast> for Reading {
                 "imports from `libfuzzer_sys`, whose public functions only the entry module may reach",
             );
         }
+        if self.body_depth > 0 {
+            for name in use_bound_names(&item.tree) {
+                self.refuse_a_name_a_top_level_function_has(&name);
+            }
+        }
         if !binds_only_plain_names(&item.tree) {
             self.refuse(
                 "imports with a glob, a rename or a name the check reserves (a macro, `libfuzzer_sys`, `fuzzed` or `entry`)",
@@ -506,19 +587,6 @@ impl<'ast> Visit<'ast> for Reading {
 
     fn visit_item_mod(&mut self, module: &'ast ItemMod) {
         let inline = module.content.is_some();
-        if self.nesting == 0 && is_named(&module.ident, ENTRY_MODULE) {
-            if is_the_exact_entry_module(module) {
-                self.entries = self.entries.saturating_add(1);
-                self.vet(&module.attrs, is_the_entry_allowance);
-                for attribute in &module.attrs {
-                    self.visit_attribute(attribute);
-                }
-                return;
-            }
-            self.refuse(
-                "declares `mod entry` that is not exactly the `fuzz_target!` call the list allows",
-            );
-        }
         let is_a_test_module = inline && module.attrs.iter().any(is_a_bare_cfg_test);
         if !inline {
             self.out_of_line_module(module);
@@ -613,6 +681,9 @@ impl<'ast> Visit<'ast> for Reading {
             self.refuse("holds a pattern the check cannot read");
             return;
         }
+        if let Pat::Ident(binding) = pattern {
+            self.refuse_a_name_a_top_level_function_has(&plain_name(&binding.ident));
+        }
         visit::visit_pat(self, pattern);
     }
 
@@ -670,6 +741,20 @@ fn single_name(path: &syn::Path) -> Option<String> {
     };
     (path.leading_colon.is_none() && segment.arguments.is_none() && !is_raw(&segment.ident))
         .then(|| segment.ident.to_string())
+}
+
+fn top_level_name(path: &syn::Path) -> Option<String> {
+    let mut segments = path.segments.iter();
+    match (segments.next(), segments.next(), segments.next()) {
+        (Some(_), None, None) => single_name(path),
+        (Some(root), Some(name), None) => (path.leading_colon.is_none()
+            && (root.ident == "crate" || root.ident == "self")
+            && root.arguments.is_none()
+            && name.arguments.is_none()
+            && !is_raw(&name.ident))
+        .then(|| name.ident.to_string()),
+        _ => None,
+    }
 }
 
 fn describe(attribute: &Attribute) -> String {
@@ -894,9 +979,7 @@ fn is_exactly_the_entry_closure(expression: &Expr) -> bool {
     call.attrs.is_empty()
         && callee.qself.is_none()
         && callee.path.leading_colon.is_none()
-        && ENTRY_CALLEES
-            .iter()
-            .any(|callees| path_is(&callee.path, callees))
+        && path_is(&callee.path, &ENTRY_CALLEE)
         && argument.attrs.is_empty()
         && argument.path.is_ident(&parameter.ident)
 }

@@ -59,7 +59,7 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind, groups: Vec<SignatureG
 }
 
 #[expect(clippy::unwrap_used)]
-fn image() -> &'static [u8] {
+fn compiled_image() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
         let mut builder = ImageBuilder::new();
@@ -120,7 +120,7 @@ fn deepest_level(level: u32) -> DeepestLevel {
 
 #[expect(clippy::unwrap_used)]
 fn opened_image() -> Image<'static> {
-    Image::open(image()).unwrap()
+    Image::open(compiled_image()).unwrap()
 }
 
 #[expect(clippy::unwrap_used)]
