@@ -9,12 +9,16 @@ pub struct MatchingBounds {
     pub second_pass_programs: Option<u64>,
 }
 
+impl MatchingBounds {
+    pub const DEFAULT: Self = Self {
+        backtracking: BacktrackingBounds::DEFAULT,
+        whole_object_bytes: Some(DEFAULT_WHOLE_OBJECT_BYTES),
+        second_pass_programs: Some(DEFAULT_SECOND_PASS_PROGRAMS),
+    };
+}
+
 impl Default for MatchingBounds {
     fn default() -> Self {
-        Self {
-            backtracking: BacktrackingBounds::default(),
-            whole_object_bytes: Some(DEFAULT_WHOLE_OBJECT_BYTES),
-            second_pass_programs: Some(DEFAULT_SECOND_PASS_PROGRAMS),
-        }
+        Self::DEFAULT
     }
 }

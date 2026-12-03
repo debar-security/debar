@@ -888,7 +888,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         PatternRequest {
             selection,
             settings: PatternSettings {
-                bounds: self.settings.limits.matching,
+                bounds: &self.settings.limits.matching,
                 potentially_unwanted: self.settings.potentially_unwanted,
                 unwanted_categories: self.settings.unwanted_categories,
                 every_match: self.settings.matching == Matching::EveryMatch,
@@ -1080,7 +1080,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(kind_from_first_bytes_and_structure(
             self.image,
             &first_bytes,
-            self.settings.limits.matching,
+            &self.settings.limits.matching,
             &|first_bytes| modules.kind_in_binary_data(first_bytes),
         )?)
     }

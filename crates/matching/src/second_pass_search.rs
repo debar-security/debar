@@ -200,6 +200,7 @@ impl SecondPassSearch {
     ) -> Result<Option<Self>, PatternScanError> {
         let mut anchors = Vec::new();
         let mut everywhere = Vec::new();
+        let most_programs = most_programs.unwrap_or(u64::MAX);
         let mut programs = 0u64;
         for group in groups {
             for id in group.armed {
@@ -231,7 +232,7 @@ impl SecondPassSearch {
                                 continue;
                             }
                             programs = programs.saturating_add(1);
-                            if most_programs.is_some_and(|most| programs > most) {
+                            if programs > most_programs {
                                 return Ok(None);
                             }
                             let anchor = header.anchor();

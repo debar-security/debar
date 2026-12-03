@@ -128,7 +128,7 @@ fn detected_with(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
-            bounds: debar_matching::MatchingBounds::default(),
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -304,7 +304,7 @@ fn regular_expressions_skipped(image: &[u8], object: &[u8], largest: u64) -> boo
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
-            bounds: debar_matching::MatchingBounds::default(),
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -714,7 +714,7 @@ fn a_logical_signature_that_triggers_a_program_reports_the_trigger_and_no_detect
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
-            bounds: debar_matching::MatchingBounds::default(),
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -861,7 +861,7 @@ fn detected_inside(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
-            bounds: debar_matching::MatchingBounds::default(),
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -937,7 +937,7 @@ fn a_regular_expression_placed_in_the_version_information_searches_the_whole_exe
         let request = PatternRequest {
             selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
             settings: PatternSettings {
-                bounds: debar_matching::MatchingBounds::default(),
+                bounds: &debar_matching::MatchingBounds::DEFAULT,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,

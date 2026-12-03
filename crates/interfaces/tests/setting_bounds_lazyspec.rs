@@ -1517,7 +1517,7 @@ fn second_pass_route(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
-            bounds: settings.limits.matching,
+            bounds: &settings.limits.matching,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,

@@ -121,7 +121,7 @@ fn detected(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(kind),
         settings: PatternSettings {
-            bounds: debar_matching::MatchingBounds::default(),
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -329,7 +329,7 @@ fn without_an_executable_layout_only_absolute_and_unplaced_signatures_match() {
         let request = PatternRequest {
             selection: GroupSelection::ForKind(kind),
             settings: PatternSettings {
-                bounds: debar_matching::MatchingBounds::default(),
+                bounds: &debar_matching::MatchingBounds::DEFAULT,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,
@@ -446,7 +446,7 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
         let request = PatternRequest {
             selection: GroupSelection::ForKind(kind),
             settings: PatternSettings {
-                bounds: debar_matching::MatchingBounds::default(),
+                bounds: &debar_matching::MatchingBounds::DEFAULT,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,
@@ -506,7 +506,7 @@ fn placed_in_version_information_against_many_keys(work: &WorkMeter) {
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
         settings: PatternSettings {
-            bounds: debar_matching::MatchingBounds::default(),
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,

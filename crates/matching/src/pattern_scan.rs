@@ -35,13 +35,25 @@ const LONGEST_DEFERRED_REACH: u64 = 1 << 16;
 const WORDS_PER_INDEX_BLOCK: usize = 16;
 const PLACED_CANDIDATE_BYTES: u64 = 16;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatternSettings<'s> {
     pub potentially_unwanted: bool,
     pub unwanted_categories: UnwantedCategories<'s>,
     pub every_match: bool,
     pub largest_object_for_regular_expressions: Option<u64>,
-    pub bounds: MatchingBounds,
+    pub bounds: &'s MatchingBounds,
+}
+
+impl Default for PatternSettings<'_> {
+    fn default() -> Self {
+        Self {
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::default(),
+            every_match: false,
+            largest_object_for_regular_expressions: None,
+            bounds: &MatchingBounds::DEFAULT,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

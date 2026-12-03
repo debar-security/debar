@@ -155,7 +155,7 @@ fn kind_of(object: &[u8]) -> ObjectKind {
     kind_from_first_bytes(
         &Image::open(&bytes).unwrap(),
         object,
-        debar_matching::MatchingBounds::default(),
+        &debar_matching::MatchingBounds::DEFAULT,
     )
     .unwrap()
     .kind

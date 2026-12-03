@@ -16,14 +16,18 @@ pub struct BacktrackingBounds {
     pub instructions_per_step: Option<u64>,
 }
 
+impl BacktrackingBounds {
+    pub const DEFAULT: Self = Self {
+        steps_per_start: Some(DEFAULT_STEPS_PER_START),
+        live_choices: Some(DEFAULT_LIVE_CHOICES),
+        stack_entries: DEFAULT_STACK_ENTRIES,
+        instructions_per_step: None,
+    };
+}
+
 impl Default for BacktrackingBounds {
     fn default() -> Self {
-        Self {
-            steps_per_start: Some(DEFAULT_STEPS_PER_START),
-            live_choices: Some(DEFAULT_LIVE_CHOICES),
-            stack_entries: DEFAULT_STACK_ENTRIES,
-            instructions_per_step: None,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -128,7 +132,9 @@ pub(crate) fn search_subject<S: SubjectBytes>(
                 .saturating_mul(instructions_per_step)
         }),
         fuel_bound: instructions_bound,
-        bounds,
+        most_steps: bounds.steps_per_start.unwrap_or(u64::MAX),
+        most_choices: bounds.live_choices.unwrap_or(u64::MAX),
+        most_stack_entries: usize::try_from(bounds.stack_entries).unwrap_or(usize::MAX),
     };
     let may_start: [bool; 256] = std::array::from_fn(|byte| {
         u8::try_from(byte).is_ok_and(|byte| program.may_start_with(byte))
@@ -223,7 +229,9 @@ struct Machine<'p, 'm, 's, S> {
     fuel_left_in_the_scan: u64,
     most_fuel: u64,
     fuel_bound: BacktrackingBound,
-    bounds: BacktrackingBounds,
+    most_steps: u64,
+    most_choices: u64,
+    most_stack_entries: usize,
 }
 
 enum Backtrack {
@@ -249,11 +257,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
 
     fn step(&mut self) -> Result<(), Halt> {
         self.steps = self.steps.saturating_add(1);
-        if self
-            .bounds
-            .steps_per_start
-            .is_some_and(|steps| self.steps > steps)
-        {
+        if self.steps > self.most_steps {
             return Err(reached(BacktrackingBound::Steps));
         }
         Ok(())
@@ -263,19 +267,14 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         self.choices = self.choices.saturating_add(1);
         self.stack.push(entry);
         self.step()?;
-        if self
-            .bounds
-            .live_choices
-            .is_some_and(|choices| self.choices > choices)
-        {
+        if self.choices > self.most_choices {
             return Err(reached(BacktrackingBound::Choices));
         }
         self.stack_within_its_bound()
     }
 
     fn stack_within_its_bound(&self) -> Result<(), Halt> {
-        if u64::try_from(self.stack.len()).is_ok_and(|entries| entries <= self.bounds.stack_entries)
-        {
+        if self.stack.len() <= self.most_stack_entries {
             Ok(())
         } else {
             Err(reached(BacktrackingBound::Stack))

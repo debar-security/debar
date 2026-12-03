@@ -60,7 +60,7 @@ pub struct TypedFromFirstBytes {
 pub fn kind_from_first_bytes(
     image: &Image<'_>,
     object: &[u8],
-    bounds: MatchingBounds,
+    bounds: &MatchingBounds,
 ) -> Result<TypedFromFirstBytes, TypingError> {
     kind_from_first_bytes_and_structure(image, object, bounds, &|_| None)
 }
@@ -68,7 +68,7 @@ pub fn kind_from_first_bytes(
 pub(crate) fn kind_from_first_bytes_and_structure(
     image: &Image<'_>,
     object: &[u8],
-    bounds: MatchingBounds,
+    bounds: &MatchingBounds,
     kind_in_binary_data: &dyn Fn(&[u8]) -> Option<ObjectKind>,
 ) -> Result<TypedFromFirstBytes, TypingError> {
     let mut backtracking_bounds_reached = Vec::new();
@@ -90,7 +90,7 @@ pub(crate) fn kind_from_first_bytes_and_structure(
 fn kind_typed(
     image: &Image<'_>,
     object: &[u8],
-    bounds: MatchingBounds,
+    bounds: &MatchingBounds,
     kind_in_binary_data: &dyn Fn(&[u8]) -> Option<ObjectKind>,
     bounds_reached: &mut Vec<BacktrackingBound>,
 ) -> Result<ObjectKind, TypingError> {
@@ -189,7 +189,7 @@ fn wide_text(first_bytes: &[u8], text_bytes: &ByteSet) -> Option<ObjectKind> {
 
 fn wide_text_kind(
     image: &Image<'_>,
-    bounds: MatchingBounds,
+    bounds: &MatchingBounds,
     bounds_reached: &mut Vec<BacktrackingBound>,
     kinds: &ObjectKinds<'_>,
     rules: &TypingRules,
@@ -222,7 +222,7 @@ fn wide_text_kind(
 
 fn recognised_in(
     image: &Image<'_>,
-    bounds: MatchingBounds,
+    bounds: &MatchingBounds,
     bounds_reached: &mut Vec<BacktrackingBound>,
     kinds: &ObjectKinds<'_>,
     first_bytes: &[u8],
@@ -242,7 +242,7 @@ fn recognised_in(
 
 fn recognition_winner(
     image: &Image<'_>,
-    bounds: MatchingBounds,
+    bounds: &MatchingBounds,
     bounds_reached: &mut Vec<BacktrackingBound>,
     kinds: &ObjectKinds<'_>,
     bytes: &[u8],
@@ -273,7 +273,7 @@ fn recognition_winner(
 
 fn types_found_in(
     image: &Image<'_>,
-    bounds: MatchingBounds,
+    bounds: &MatchingBounds,
     bounds_reached: &mut Vec<BacktrackingBound>,
     bytes: &[u8],
     selection: GroupSelection,
