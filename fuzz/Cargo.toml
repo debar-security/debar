@@ -229,6 +229,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "xz_files"
+path = "../crates/formats/fuzz_targets/xz_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tar_archives"
 path = "../crates/formats/fuzz_targets/tar_archives.rs"
 test = false
