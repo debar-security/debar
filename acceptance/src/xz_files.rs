@@ -79,7 +79,22 @@ pub fn stored_block(contents: &[u8], check: Check) -> XzBlock {
 
 #[must_use]
 pub fn stored_block_with_dictionary(contents: &[u8], check: Check, property: u8) -> XzBlock {
-    let mut header = vec![0u8, 0x00, LZMA2_FILTER, 1, property];
+    stored_block_with_filters(contents, check, property, &[])
+}
+
+#[must_use]
+pub fn stored_block_with_filters(
+    contents: &[u8],
+    check: Check,
+    property: u8,
+    pre_filters: &[u8],
+) -> XzBlock {
+    let filters_less_one = u8::try_from(pre_filters.len()).unwrap_or(u8::MAX);
+    let mut header = vec![0u8, filters_less_one];
+    for id in pre_filters {
+        header.extend_from_slice(&[*id, 0]);
+    }
+    header.extend_from_slice(&[LZMA2_FILTER, 1, property]);
     while header.len() % 4 != 0 {
         header.push(0);
     }

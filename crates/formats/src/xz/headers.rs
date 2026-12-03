@@ -18,8 +18,14 @@ const LARGEST_FILTER_PROPERTIES: u64 = 20;
 
 pub enum Read<T> {
     Found(T),
-    Damaged,
+    Damaged(FoundAt),
     InputEnded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoundAt {
+    TheLastByteRead,
+    TheNextByte,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,19 +85,26 @@ impl BlocksSummary {
 
 pub struct IndexSummary {
     pub blocks: BlocksSummary,
+    pub records_end: u64,
     pub length: u64,
 }
 
 pub fn read_stream_header(
     input: &mut CompressedBytes<'_>,
 ) -> Result<Read<StreamFlags>, InputError> {
-    let mut header = [0u8; STREAM_MAGIC.len() + STREAM_FLAGS_BYTES + CRC_BYTES];
-    if !fill(input, &mut header)? {
+    for wanted in STREAM_MAGIC {
+        match input.next_byte()? {
+            Some(byte) if byte == wanted => {}
+            Some(_) => return Ok(Read::Damaged(FoundAt::TheLastByteRead)),
+            None => return Ok(Read::InputEnded),
+        }
+    }
+    let mut flags_and_crc = [0u8; STREAM_FLAGS_BYTES + CRC_BYTES];
+    if !fill(input, &mut flags_and_crc)? {
         return Ok(Read::InputEnded);
     }
-    let [m0, m1, m2, m3, m4, m5, f0, f1, c0, c1, c2, c3] = header;
-    let holds = [m0, m1, m2, m3, m4, m5] == STREAM_MAGIC
-        && crc32(&[f0, f1]) == u32::from_le_bytes([c0, c1, c2, c3])
+    let [f0, f1, c0, c1, c2, c3] = flags_and_crc;
+    let holds = crc32(&[f0, f1]) == u32::from_le_bytes([c0, c1, c2, c3])
         && f0 == 0
         && f1 & RESERVED_STREAM_FLAGS == 0;
     Ok(if holds {
@@ -100,7 +113,7 @@ pub fn read_stream_header(
             raw: [f0, f1],
         })
     } else {
-        Read::Damaged
+        Read::Damaged(FoundAt::TheNextByte)
     })
 }
 
@@ -124,7 +137,7 @@ pub fn read_stream_footer(
     Ok(if holds {
         Read::Found(())
     } else {
-        Read::Damaged
+        Read::Damaged(FoundAt::TheLastByteRead)
     })
 }
 
@@ -146,13 +159,13 @@ pub fn read_block_header_or_index(
         return Ok(Read::InputEnded);
     }
     let Some((body, stored_crc)) = header.split_last_chunk::<CRC_BYTES>() else {
-        return Ok(Read::Damaged);
+        return Ok(Read::Damaged(FoundAt::TheNextByte));
     };
     if crc32(body) != u32::from_le_bytes(*stored_crc) {
-        return Ok(Read::Damaged);
+        return Ok(Read::Damaged(FoundAt::TheNextByte));
     }
     Ok(
-        parse_block_header(body).map_or(Read::Damaged, |mut parsed| {
+        parse_block_header(body).map_or(Read::Damaged(FoundAt::TheNextByte), |mut parsed| {
             parsed.length = u64::try_from(header_length).unwrap_or(u64::MAX);
             Read::Found(NextInStream::Block(parsed))
         }),
@@ -197,7 +210,7 @@ pub fn read_index(input: &mut CompressedBytes<'_>) -> Result<Read<IndexSummary>,
     read.check.update(&[INDEX_INDICATOR]);
     let count = match read.variable_length()? {
         Read::Found(count) => count,
-        Read::Damaged => return Ok(Read::Damaged),
+        Read::Damaged(found) => return Ok(Read::Damaged(found)),
         Read::InputEnded => return Ok(Read::InputEnded),
     };
     let mut summary = BlocksSummary::default();
@@ -205,12 +218,12 @@ pub fn read_index(input: &mut CompressedBytes<'_>) -> Result<Read<IndexSummary>,
     while counted < count {
         let unpadded_size = match read.variable_length()? {
             Read::Found(size) => size,
-            Read::Damaged => return Ok(Read::Damaged),
+            Read::Damaged(found) => return Ok(Read::Damaged(found)),
             Read::InputEnded => return Ok(Read::InputEnded),
         };
         let uncompressed_size = match read.variable_length()? {
             Read::Found(size) => size,
-            Read::Damaged => return Ok(Read::Damaged),
+            Read::Damaged(found) => return Ok(Read::Damaged(found)),
             Read::InputEnded => return Ok(Read::InputEnded),
         };
         summary.add(IndexRecord {
@@ -222,20 +235,22 @@ pub fn read_index(input: &mut CompressedBytes<'_>) -> Result<Read<IndexSummary>,
     while !read.length.is_multiple_of(4) {
         match read.byte()? {
             Some(0) => {}
-            Some(_) => return Ok(Read::Damaged),
+            Some(_) => return Ok(Read::Damaged(FoundAt::TheLastByteRead)),
             None => return Ok(Read::InputEnded),
         }
     }
+    let records_end = read.input.taken();
     let index_crc = read.check.sum();
     let mut stored = [0u8; CRC_BYTES];
     if !fill(read.input, &mut stored)? {
         return Ok(Read::InputEnded);
     }
     if index_crc != u32::from_le_bytes(stored) {
-        return Ok(Read::Damaged);
+        return Ok(Read::Damaged(FoundAt::TheNextByte));
     }
     Ok(Read::Found(IndexSummary {
         blocks: summary,
+        records_end,
         length: read.length.saturating_add(4),
     }))
 }
@@ -312,7 +327,7 @@ impl IndexBytes<'_, '_> {
             match value.add(byte) {
                 Step::More => {}
                 Step::Done(found) => return Ok(Read::Found(found)),
-                Step::Damaged => return Ok(Read::Damaged),
+                Step::Damaged => return Ok(Read::Damaged(FoundAt::TheLastByteRead)),
             }
         }
     }

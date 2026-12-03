@@ -8,7 +8,10 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use acceptance::xz_files::{Check, stored_block, stored_block_with_dictionary, xz_file, xz_stream};
+use acceptance::xz_files::{
+    Check, stored_block, stored_block_with_dictionary, stored_block_with_filters, xz_file,
+    xz_stream,
+};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
@@ -34,8 +37,40 @@ const TWO_BLOCK_STREAM: &str = "425a683131415926535928e7cfbc0061a304003000200030
 const FIRST_BLOCK_CHECK_AT: usize = 10;
 const PIECE: usize = 8192;
 const XZ_LZMA2_CRC64: &str = "fd377a585a000004e6d6b44604c08901990c21011c00000000000000b037d92be0061800815d00361a4a1f08a026034d069df003dcda668c2e6d39bd165bd53d7c0126139518a1deeb275c81d3956472c3033b82d4cbe478f75189a4626ef1274856e35362e50529232d47e0ac14c14bef4a48e428660cee68d55fb439e079c55919ae0642b56624a052301677a22a63366871ab1ed1291049185f7d763930321b1c8b6eba9fa000000000001670c88902e306d40001a501990c00007a2ab67eb1c467fb020000000004595a";
-const XZ_X86_FILTER_CRC64: &str = "fd377a585a000004e6d6b44604c18901990c04002101160000000000119c1d41e0061800815d00361a4a1f08a026034d069df003dcda668c2e6d39bd165bd53d7c0126139518a1deeb275c81d3956472c3033b82d4cbe478f75189a4626ef1274856e35362e50529232d47e0ac14c14bef4a48e428660cee68d55fb439e079c55919ae0642b56624a052301677a22a63366871ab1ed1291049185f7d763930321b1c8b6eba9fa000000000001670c88902e306d40001a501990c00007a2ab67eb1c467fb020000000004595a";
-const XZ_DELTA_THEN_X86_CRC64: &str = "fd377a585a000004e6d6b44605c2cd01990c03010104002101160000000000003b63e812e0061800c55d00361a3c4fb39f860a42e30b4c723d61f0450e187f6aee48ee87fe3e20a2b056536399f1d15dd160bdf2b59a75df92cbdcbed71196b4f505e2a07815460ad612539f5e06b4447549b0c79220fa04e2ac98307a97ddb623345774cc03fd9686687d912a06a9407768b129916e98ffaed24856719b705334790f9864adc65d7711a80db1c388df4be94057d2c31c5db873b9acd9723dd4095cb10df4d31598878fed9209c97da4ad44cb113ddd72a486b87f2edea0c2315ef71d87303cbe3d29486669fdc1f800000000001670c88902e306d40001ed01990c00007ba2bd9db1c467fb020000000004595a";
+const XZ_FILTERED_BRANCHES: [(&str, &str); 8] = [
+    (
+        "x86",
+        "fd377a585a000004e6d6b44604c15880080400210116000000000000b69dce5ae003ff00505d0074053c198dffc261c1f4db07f81ff5041a6351724054f592600cbda429a7f753d9b3d2708f26a01377887a8270b1ed950167ad28eb85f0997de96edd061ca275db10ad8f1b9fd3b8cba19fdc411fbd5c00ec995f1f0e90306b00017480080000007703b427b1c467fb020000000004595a",
+    ),
+    (
+        "powerpc",
+        "fd377a585a000004e6d6b44604c1578008050021011600000000000080f6d4cde003ff004f5d007403fc199d06216d779d4e11a30d5649a40fa670937d601e28102509ea15c43db3c5f276ca3d56f93002e1246565e509e3cadfa07e1606edbec4a380044939640b0f628251af122c6e0e80cc41ed000000ec995f1f0e90306b0001738008000000cf33b13ab1c467fb020000000004595a",
+    ),
+    (
+        "ia64",
+        "fd377a585a000004e6d6b44604c1358008060021011600000000000005db8539e003ff002d5d007403fc199d06216d779bac5b37372e3d854e6342ef314b9e03d5c1b9108cd9fd1e29ce4b30dd615c7a75b32d0000000000ec995f1f0e90306b0001518008000000f297d570b1c467fb020000000004595a",
+    ),
+    (
+        "arm",
+        "fd377a585a000004e6d6b44604c1568008070021011600000000000037aeb708e003ff004e5d007403fc198e3dc261c1f4db07f81ff5041a6351724054f592600cbda429a7f753d9b3d58f0b7e866ff8e7df1fe44f23120a13036f4984d7779727a28c079f50cb09d372a93bc03dfecea7ce4f6a00000000ec995f1f0e90306b00017280080000006ae0edf1b1c467fb020000000004595a",
+    ),
+    (
+        "armthumb",
+        "fd377a585a000004e6d6b44604c15680080800210116000000000000f15a4f9be003ff004e5d007403fc199d06216d779bac5b37372df08f705966bd453dab24d504f56f113cbfe10f69679ea93fd73aea094df501b2c7097df8fe0e6b2ca757dcb8ee816ae58a56d29cb97ab48ae4258360d64440000000ec995f1f0e90306b00017280080000006ae0edf1b1c467fb020000000004595a",
+    ),
+    (
+        "sparc",
+        "fd377a585a000004e6d6b44604c156800809002101160000000000003185c15ae003ff004e5d007403fc199d06216d779bac5aecbe46c0a56ff8fe768f15fa56d49d1d0ad473a5d5d6d86b7aa45f503cec71526ee1c4ce64bb2c22fa2341cc39ca6ffb2fceaf0958bc48b9c7d57b12ef094fda0b00000000ec995f1f0e90306b00017280080000006ae0edf1b1c467fb020000000004595a",
+    ),
+    (
+        "delta",
+        "fd377a585a000004e6d6b44604c14080080301032101160000000000e44a5bebe003ff00385d007403fc1757b445e90e9703c750c374d6c5a50970e2480a030870193b3c29bf267e731d745fec1e79505cc015d07a2c63d3e3bace2b71920000ec995f1f0e90306b00015c80080000002c844bccb1c467fb020000000004595a",
+    ),
+    (
+        "delta then x86",
+        "fd377a585a000004e6d6b44605c240800803010304002101160000000000000063c56ecbe003ff00385d007403fc1757b445e90e9703c750c374d6c5a50970e2480a030870193b3c29bf267e731d745fec1e79505cc015d07a2c63d3e3bace2b71920000ec995f1f0e90306b0001608008000000fa43f3bfb1c467fb020000000004595a",
+    ),
+];
 const XZ_STREAM_PADDING: [u8; 4] = [0; 4];
 const XZ_INPUT_PIECE: usize = 262_144;
 const XZ_FOOTER_BYTES: usize = 12;
@@ -44,6 +79,11 @@ const XZ_STREAM_AND_BLOCK_HEADER_BYTES: usize = 24;
 const XZ_STORED_CHUNK: usize = 65_536;
 const XZ_THIRTY_TWO_MIB_DICTIONARY: u8 = 26;
 const XZ_TWO_GIB_DICTIONARY: u8 = 38;
+const XZ_ARM64_FILTER: u8 = 0x0a;
+const XZ_BRANCH_MOTIF: &str =
+    "e810000000000000100000eb480000014000000100f000f800000000000000004d454d424552424f44590a0a";
+const XZ_MOTIF_LENGTH: usize = 64;
+const XZ_MOTIF_REPEATS: usize = 16;
 const XZ_HISTORY_BLOCK_DECODES: usize = 8 * 1024 * 1024;
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 
@@ -100,6 +140,12 @@ fn the_child(found: &[Value]) -> &Value {
         .collect();
     assert_eq!(children.len(), 1, "one child in {found:?}");
     children[0]
+}
+
+fn branches() -> Vec<u8> {
+    let mut motif = hex(XZ_BRANCH_MOTIF);
+    motif.resize(XZ_MOTIF_LENGTH, 0);
+    motif.repeat(XZ_MOTIF_REPEATS)
 }
 
 fn xz_text() -> Vec<u8> {
@@ -293,13 +339,6 @@ fn an_xz_files_content_is_scanned_as_one_object() {
     at_a_piece.extend_from_slice(&hex(XZ_LZMA2_CRC64));
 
     let found = objects(&directory, &compiled.image, &file, &[]);
-    let x86 = objects(&directory, &compiled.image, &hex(XZ_X86_FILTER_CRC64), &[]);
-    let chained = objects(
-        &directory,
-        &compiled.image,
-        &hex(XZ_DELTA_THEN_X86_CRC64),
-        &[],
-    );
     let not_reached = objects(&directory, &compiled.image, &at_a_piece, &[]);
 
     assert_eq!(found[0]["type"], "CL_TYPE_XZ", "{REQUIREMENT}");
@@ -316,11 +355,20 @@ fn an_xz_files_content_is_scanned_as_one_object() {
         ["Test.Member.UNOFFICIAL"],
         "{REQUIREMENT}"
     );
-    for (filtered, case) in [(&x86, "x86"), (&chained, "delta then x86")] {
+    for (filters, file) in XZ_FILTERED_BRANCHES {
+        let filtered = objects(&directory, &compiled.image, &hex(file), &[]);
+        let content = the_child(&filtered);
         assert_eq!(
-            the_child(filtered)["sha256"],
-            sha256(&xz_text()),
-            "{REQUIREMENT}: {case}"
+            content["sha256"],
+            sha256(&branches()),
+            "{REQUIREMENT}: {filters}"
+        );
+        let mut found_names = detections(content);
+        found_names.dedup();
+        assert_eq!(
+            found_names,
+            ["Test.Member.UNOFFICIAL"],
+            "{REQUIREMENT}: {filters}"
         );
     }
     let first_only = the_child(&not_reached);
@@ -352,6 +400,19 @@ fn a_damaged_xz_file_is_scanned_only_when_the_damage_follows_a_blocks_end_in_the
         &[stored_block(&text, Check::Crc32), second_block],
         Check::Crc32,
     );
+    let unpadded = text_holding(b"MEMBERBODY", "a block that needs padding", 40);
+    let mut nonzero_padding = xz_file(&unpadded, Check::Crc32);
+    let padding = stored_block(&unpadded, Check::Crc32).padding.len();
+    assert!(padding > 0);
+    let at = check_at(&nonzero_padding) - 1;
+    nonzero_padding[at] = 0x01;
+    let undecoded_filter = xz_stream(
+        &[
+            stored_block(&text, Check::Crc32),
+            stored_block_with_filters(b"MEMBERBODY", Check::Crc32, 0, &[XZ_ARM64_FILTER]),
+        ],
+        Check::Crc32,
+    );
     let cut_short = whole[..whole.len() / 2].to_vec();
     let mut corrupt_data = whole.clone();
     corrupt_data[60] ^= 0xff;
@@ -380,11 +441,25 @@ fn a_damaged_xz_file_is_scanned_only_when_the_damage_follows_a_blocks_end_in_the
             "{REQUIREMENT}: {case}"
         );
     }
-    let first_block = objects(&directory, &compiled.image, &unsupported_second_block, &[]);
+    for (case, file) in [
+        (
+            "a dictionary over 1 GiB in the second block",
+            unsupported_second_block,
+        ),
+        ("a filter not decoded in the second block", undecoded_filter),
+    ] {
+        let first_block = objects(&directory, &compiled.image, &file, &[]);
+        assert_eq!(
+            the_child(&first_block)["sha256"],
+            sha256(&text),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    let padded = objects(&directory, &compiled.image, &nonzero_padding, &[]);
     assert_eq!(
-        the_child(&first_block)["sha256"],
-        sha256(&text),
-        "{REQUIREMENT}: a dictionary over 1 GiB in the second block"
+        the_child(&padded)["sha256"],
+        sha256(&unpadded),
+        "{REQUIREMENT}: nonzero block padding"
     );
     for (case, file) in [
         ("cut short", cut_short),

@@ -1,5 +1,5 @@
 use debar_matching::{ByteWork, WorkMeter};
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes as _};
 use lzma_rust2::filter::StreamFilter;
 use lzma_rust2::{Action, FilterConfig, Lzma2Stream, Status};
 
@@ -10,7 +10,7 @@ use crate::regenerated::ByteStream;
 use crate::xz::block_check::{BlockCheck, CheckKind};
 use crate::xz::filter_chain::FilterChain;
 use crate::xz::headers::{
-    BlockHeader, BlocksSummary, FilterFlags, IndexRecord, NextInStream, Read, StreamFlags,
+    BlockHeader, BlocksSummary, FilterFlags, FoundAt, IndexRecord, NextInStream, Read, StreamFlags,
     read_block_header_or_index, read_index, read_stream_footer, read_stream_header,
 };
 
@@ -46,6 +46,7 @@ const PRE_FILTERS: [(u64, PreFilter); 7] = [
 
 pub struct Unpacked<'o> {
     input: CompressedBytes<'o>,
+    length: u64,
     phase: Phase,
     last_block_ended_in_call: Option<u64>,
     ending: Ending,
@@ -96,6 +97,7 @@ impl<'o> ByteStream<'o> for Unpacked<'o> {
     fn from_the_start(source: &Object<'o>) -> Self {
         Self {
             input: CompressedBytes::new(source.clone()),
+            length: source.length(),
             phase: Phase::StreamHeader,
             last_block_ended_in_call: None,
             ending: Ending::Going,
@@ -152,7 +154,7 @@ impl Unpacked<'_> {
                     flags,
                     blocks: BlocksSummary::default(),
                 }),
-                Read::Damaged => self.damaged(at),
+                Read::Damaged(found) => self.damaged(at, found),
                 Read::InputEnded => self.input_ended(at),
             },
             Phase::BlockOrIndex(stream) => self.block_or_index(stream)?,
@@ -167,7 +169,7 @@ impl Unpacked<'_> {
                         stream.blocks.add(record);
                         Phase::BlockOrIndex(stream)
                     }
-                    Read::Damaged => self.damaged(at),
+                    Read::Damaged(found) => self.damaged(at, found),
                     Read::InputEnded => self.input_ended(at),
                 }
             }
@@ -184,10 +186,10 @@ impl Unpacked<'_> {
                     self.last_block_ended_in_call = None;
                     Phase::BlockData(stream, Box::new(block))
                 }
-                None => self.damaged(at),
+                None => self.damaged(at, FoundAt::TheNextByte),
             },
             Read::Found(NextInStream::Index) => self.index_and_footer(&stream)?,
-            Read::Damaged => self.damaged(at),
+            Read::Damaged(found) => self.damaged(at, found),
             Read::InputEnded => self.input_ended(at),
         })
     }
@@ -222,7 +224,7 @@ impl Unpacked<'_> {
         }
         let mut decoded = vec![0u8; room];
         let Ok(result) = block.decoder.process(input, &mut decoded, Action::Run) else {
-            return Ok((Made::Nothing, self.damaged(at)));
+            return Ok((Made::Nothing, self.damaged(at, FoundAt::TheLastByteRead)));
         };
         self.input.consume(result.bytes_consumed);
         block.filter(decoded.get(..result.bytes_produced).unwrap_or_default());
@@ -230,7 +232,7 @@ impl Unpacked<'_> {
             block.finish_filtering();
             self.last_block_ended_in_call = Some(call_of(self.input.taken().saturating_sub(1)));
         } else if result.bytes_consumed == 0 && result.bytes_produced == 0 {
-            return Ok((Made::Nothing, self.damaged(at)));
+            return Ok((Made::Nothing, self.damaged(at, FoundAt::TheLastByteRead)));
         }
         Ok((Made::Nothing, Phase::BlockData(stream, block)))
     }
@@ -244,7 +246,7 @@ impl Unpacked<'_> {
         for _ in 0..compressed.wrapping_neg() % 4 {
             match self.input.next_byte()? {
                 Some(0) => {}
-                Some(_) => return Ok(Read::Damaged),
+                Some(_) => return Ok(Read::Damaged(FoundAt::TheLastByteRead)),
                 None => return Ok(Read::InputEnded),
             }
         }
@@ -256,7 +258,7 @@ impl Unpacked<'_> {
             *slot = byte;
         }
         if !block.check.holds(&stored) {
-            return Ok(Read::Damaged);
+            return Ok(Read::Damaged(FoundAt::TheNextByte));
         }
         Ok(Read::Found(IndexRecord {
             unpadded_size: block
@@ -271,14 +273,15 @@ impl Unpacked<'_> {
         let at = self.input.taken();
         let index = match read_index(&mut self.input)? {
             Read::Found(index) if index.blocks.matches(&stream.blocks) => index,
-            Read::Found(_) | Read::Damaged => return Ok(self.damaged(at)),
+            Read::Found(index) => return Ok(self.damaged_found_in(at, Some(index.records_end))),
+            Read::Damaged(found) => return Ok(self.damaged(at, found)),
             Read::InputEnded => return Ok(self.input_ended(at)),
         };
         let footer_at = self.input.taken();
         Ok(
             match read_stream_footer(&mut self.input, stream.flags, index.length)? {
                 Read::Found(()) => Phase::StreamPadding,
-                Read::Damaged => self.damaged(footer_at),
+                Read::Damaged(found) => self.damaged(footer_at, found),
                 Read::InputEnded => self.input_ended(footer_at),
             },
         )
@@ -298,16 +301,25 @@ impl Unpacked<'_> {
             for _ in 0..STREAM_PADDING_BYTES {
                 match self.input.next_byte()? {
                     Some(0) => {}
-                    Some(_) => return Ok(self.damaged(at)),
+                    Some(_) => return Ok(self.damaged(at, FoundAt::TheLastByteRead)),
                     None => return Ok(self.input_ended(at)),
                 }
             }
         }
     }
 
-    fn damaged(&mut self, at: u64) -> Phase {
-        let found_in = call_of(self.input.taken().saturating_sub(1));
-        let content = if self.last_block_ended_in_call == Some(found_in) {
+    fn damaged(&mut self, at: u64, found: FoundAt) -> Phase {
+        let taken = self.input.taken();
+        let finding_byte = match found {
+            FoundAt::TheLastByteRead => Some(taken.saturating_sub(1)),
+            FoundAt::TheNextByte => (taken < self.length).then_some(taken),
+        };
+        self.damaged_found_in(at, finding_byte)
+    }
+
+    fn damaged_found_in(&mut self, at: u64, finding_byte: Option<u64>) -> Phase {
+        let found_in = finding_byte.map(call_of);
+        let content = if found_in.is_some() && self.last_block_ended_in_call == found_in {
             DamagedContent::ScannedUpToTheDamage
         } else {
             DamagedContent::NotScanned
