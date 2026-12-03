@@ -5,3 +5,4 @@ pub mod input;
 pub mod mapped_file;
 pub mod stopwatch;
 pub mod threads;
+pub mod walk;

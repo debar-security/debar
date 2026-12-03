@@ -15,6 +15,7 @@ pub enum Limit {
     EmailHeaders,
     EmailMimeArguments,
     EmailMimeParts,
+    LargestRegularExpressionObject,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
