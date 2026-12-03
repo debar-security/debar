@@ -6,10 +6,11 @@ use std::process::{Command, ExitCode};
 
 use xtask::borrowed_pieces::release_blockers;
 use xtask::exact_versions::loose_requirements;
-use xtask::fuzz_allowances::{FuzzSource, fuzz_allowance_findings, is_fuzz_source};
+use xtask::fuzz_allowances::{FuzzSource, FuzzTree, fuzz_allowance_findings, is_fuzz_source};
+use xtask::fuzz_roots::fuzz_roots;
 use xtask::layers::{deny_wrapper_findings, layer_findings};
 use xtask::lint_tables::{
-    MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
+    LintTableFinding, MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
 };
 use xtask::reference_mentions::mentions;
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
@@ -432,9 +433,27 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
     let mut findings = lint_table_findings(&read_text(root, WORKSPACE_MANIFEST)?, &members)?;
     let tracked = tracked_paths(root)?;
     findings.extend(clippy_configurations_outside_the_root(&tracked));
-    let fuzz_sources = tracked
+    let (declared_roots, root_findings) = fuzz_roots(&read_text(root, FUZZ_MANIFEST)?, &tracked);
+    findings.extend(root_findings);
+    let is_symlinked = |path: &str| lies_under_a_symlink(root, path);
+    for path in tracked.iter().filter(|path| path.starts_with("fuzz/")) {
+        if is_symlinked(path) {
+            findings.push(LintTableFinding::FuzzSourceRelaxesALint {
+                path: path.clone(),
+                relaxation: "is, or lies under, a symlink in the fuzz tree".to_owned(),
+            });
+        }
+    }
+    let mut fuzz_paths: Vec<String> = tracked
         .iter()
         .filter(|path| is_fuzz_source(path))
+        .cloned()
+        .chain(declared_roots)
+        .collect();
+    fuzz_paths.sort();
+    fuzz_paths.dedup();
+    let fuzz_sources = fuzz_paths
+        .iter()
         .map(|path| {
             Ok(FuzzSource {
                 text: read_text(root, path)?,
@@ -442,10 +461,23 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
             })
         })
         .collect::<Result<Vec<_>, Failure>>()?;
-    findings.extend(fuzz_allowance_findings(&fuzz_sources, &|path| {
-        read_text(root, path).ok()
-    }));
+    let read = |path: &str| read_text(root, path).ok();
+    findings.extend(fuzz_allowance_findings(
+        &fuzz_sources,
+        &FuzzTree {
+            read: &read,
+            is_symlinked: &is_symlinked,
+        },
+    ));
     report_findings(&findings)
+}
+
+fn lies_under_a_symlink(root: &Path, path: &str) -> bool {
+    let mut walked = root.to_path_buf();
+    path.split('/').any(|step| {
+        walked.push(step);
+        std::fs::symlink_metadata(&walked).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    })
 }
 
 fn check_reference_mentions(root: &Path) -> Result<(), Failure> {

@@ -1,10 +1,14 @@
 use std::collections::BTreeSet;
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+use syn::parse::{ParseStream, Parser};
+use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprCall, ExprClosure, ExprPath, File, Item, ItemExternCrate, ItemFn,
-    ItemMacro, ItemMod, ItemUse, Lit, Macro, Meta, Pat, StmtMacro, UseTree,
+    Attribute, Expr, ExprClosure, ExprMacro, File, ForeignItemMacro, Ident, ImplItem, ImplItemFn,
+    ImplItemMacro, Item, ItemEnum, ItemFn, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemUse,
+    Lit, Macro, MacroDelimiter, Meta, Pat, StmtMacro, Token, TraitItem, TraitItemMacro, Type,
+    TypeMacro, UseTree,
 };
 
 use crate::lint_tables::LintTableFinding;
@@ -16,12 +20,20 @@ const SETUP_LINTS: [&str; 3] = [
 ];
 const ENTRY_LINT: &str = "clippy::disallowed_types";
 const ENTRY_MODULE: &str = "entry";
-const ENTRY_MACRO: &str = "fuzz_target";
-const ENTRY_CALLEE: [&str; 2] = ["super", "fuzzed"];
-const ATTRIBUTES_THAT_STEER_THE_LINTS_OR_THE_SOURCE: [&str; 6] =
-    ["allow", "expect", "warn", "cfg", "cfg_attr", "path"];
-const MACROS_THAT_PULL_IN_FILES: [&str; 3] = ["include", "include_str", "include_bytes"];
-const MACROS_THAT_ONLY_PRODUCE_A_VALUE_OR_A_PANIC: [&str; 14] = [
+const ENTRY_MACRO: [&str; 2] = ["libfuzzer_sys", "fuzz_target"];
+const ENTRY_CALLEES: [&[&str]; 2] = [&["super", "fuzzed"], &["fuzzed"]];
+const FUZZED: &str = "fuzzed";
+const STANDARD_DERIVES: [&str; 8] = [
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "PartialEq",
+    "Eq",
+    "Hash",
+    "PartialOrd",
+];
+const MACROS: [&str; 17] = [
     "assert",
     "assert_eq",
     "assert_ne",
@@ -30,17 +42,27 @@ const MACROS_THAT_ONLY_PRODUCE_A_VALUE_OR_A_PANIC: [&str; 14] = [
     "debug_assert_ne",
     "panic",
     "unreachable",
-    "todo",
-    "unimplemented",
+    "format",
+    "vec",
+    "write",
+    "writeln",
     "print",
     "println",
     "eprint",
     "eprintln",
+    "matches",
 ];
+const NAMES_AN_IMPORT_MAY_NOT_BIND: [&str; 4] =
+    ["libfuzzer_sys", "fuzz_target", FUZZED, ENTRY_MODULE];
 
 pub struct FuzzSource {
     pub path: String,
     pub text: String,
+}
+
+pub struct FuzzTree<'a> {
+    pub read: &'a dyn Fn(&str) -> Option<String>,
+    pub is_symlinked: &'a dyn Fn(&str) -> bool,
 }
 
 #[must_use]
@@ -51,16 +73,18 @@ pub fn is_fuzz_source(path: &str) -> bool {
     is_rust && (path.starts_with("fuzz/") || path.contains("/fuzz_targets/"))
 }
 
-pub fn fuzz_allowance_findings(
-    roots: &[FuzzSource],
-    read: &dyn Fn(&str) -> Option<String>,
-) -> Vec<LintTableFinding> {
+#[must_use]
+pub fn fuzz_allowance_findings(roots: &[FuzzSource], tree: &FuzzTree<'_>) -> Vec<LintTableFinding> {
     let mut findings = Vec::new();
     let mut seen: BTreeSet<String> = roots.iter().map(|root| root.path.clone()).collect();
-    let mut pending: Vec<(String, String)> = roots
-        .iter()
-        .map(|root| (root.path.clone(), root.text.clone()))
-        .collect();
+    let mut pending: Vec<(String, String)> = Vec::new();
+    for root in roots {
+        if (tree.is_symlinked)(&root.path) {
+            findings.push(finding(&root.path, "is, or lies under, a symlink"));
+        } else {
+            pending.push((root.path.clone(), root.text.clone()));
+        }
+    }
     while let Some((path, text)) = pending.pop() {
         let file = match syn::parse_file(&text) {
             Ok(file) => file,
@@ -73,9 +97,21 @@ pub fn fuzz_allowance_findings(
         reading.file(&file);
         findings.extend(reading.findings);
         for candidates in reading.included {
+            if let Some(linked) = candidates
+                .iter()
+                .find(|candidate| (tree.is_symlinked)(candidate))
+            {
+                findings.push(finding(
+                    &path,
+                    &format!("includes {linked}, which is, or lies under, a symlink"),
+                ));
+                continue;
+            }
             let readable: Vec<(String, String)> = candidates
                 .iter()
-                .filter_map(|candidate| read(candidate).map(|text| (candidate.clone(), text)))
+                .filter_map(|candidate| {
+                    (tree.read)(candidate).map(|text| (candidate.clone(), text))
+                })
                 .collect();
             match readable.as_slice() {
                 [(included, _)] if is_a_crate_root(included) => findings.push(finding(
@@ -119,6 +155,8 @@ struct Reading {
     findings: Vec<LintTableFinding>,
     included: Vec<Vec<String>>,
     nesting: usize,
+    test_modules: usize,
+    vetted: BTreeSet<usize>,
 }
 
 impl Reading {
@@ -129,14 +167,24 @@ impl Reading {
             findings: Vec::new(),
             included: Vec::new(),
             nesting: 0,
+            test_modules: 0,
+            vetted: BTreeSet::new(),
         }
     }
 
     fn file(&mut self, file: &File) {
+        self.vet(&file.attrs, |attribute| {
+            is_inner_forbid_of_unsafe_code(attribute) || is_inner_plain(attribute, "no_main")
+        });
         for attribute in &file.attrs {
-            self.attribute(attribute, false);
+            self.visit_attribute(attribute);
         }
         for item in &file.items {
+            if let Item::Fn(function) = item
+                && !is_named(&function.sig.ident, FUZZED)
+            {
+                self.vet(&function.attrs, is_setup_expect);
+            }
             self.visit_item(item);
         }
     }
@@ -145,54 +193,18 @@ impl Reading {
         self.findings.push(finding(&self.path, relaxation));
     }
 
-    fn attribute(&mut self, attribute: &Attribute, the_entry_allowance: bool) {
-        if attribute
-            .path()
-            .segments
-            .iter()
-            .any(|segment| is_raw(&segment.ident))
-        {
-            self.refuse("carries an attribute named with a raw identifier");
-            return;
-        }
-        let Some(name) = attribute.path().get_ident().map(ToString::to_string) else {
-            return;
-        };
-        match name.as_str() {
-            "allow" | "warn" | "expect" => {
-                let Some(lints) = lints_of(attribute) else {
-                    self.refuse(&format!("carries a `{name}` that cannot be read"));
-                    return;
-                };
-                let inner = matches!(attribute.style, syn::AttrStyle::Inner(_));
-                let stands = match name.as_str() {
-                    "expect" => {
-                        !inner
-                            && lints
-                                .iter()
-                                .all(|lint| SETUP_LINTS.contains(&lint.as_str()))
-                    }
-                    "allow" => !inner && the_entry_allowance && lints == [ENTRY_LINT],
-                    _ => false,
-                };
-                if !stands {
-                    let style = if inner { "inner " } else { "" };
-                    self.refuse(&format!(
-                        "carries the {style}`{name}({})`",
-                        lints.join(", ")
-                    ));
-                }
+    fn vet(&mut self, attributes: &[Attribute], allowed: impl Fn(&Attribute) -> bool) {
+        for attribute in attributes {
+            if allowed(attribute) {
+                self.vetted.insert(std::ptr::from_ref(attribute).addr());
             }
-            "cfg" | "cfg_attr" => {
-                self.refuse(&format!(
-                    "carries a `{name}`, which can select source the check does not read"
-                ));
-            }
-            _ => {}
         }
     }
 
     fn out_of_line_module(&mut self, module: &ItemMod) {
+        self.vet(&module.attrs, |attribute| {
+            matches!(attribute.style, syn::AttrStyle::Outer) && attribute.path().is_ident("path")
+        });
         if self.nesting > 0 || !self.crate_root {
             self.refuse(
                 "declares an out-of-line module outside the top level of a crate root, which the check does not resolve as the compiler does",
@@ -207,10 +219,11 @@ impl Reading {
         match paths.as_slice() {
             [] => {
                 let name = module.ident.to_string();
-                let candidates: Option<Vec<String>> = [format!("{name}.rs"), format!("{name}/mod.rs")]
-                    .iter()
-                    .map(|relative| resolved(&self.path, relative))
-                    .collect();
+                let candidates: Option<Vec<String>> =
+                    [format!("{name}.rs"), format!("{name}/mod.rs")]
+                        .iter()
+                        .map(|relative| resolved(&self.path, relative))
+                        .collect();
                 match candidates {
                     Some(candidates) => self.included.push(candidates),
                     None => self.refuse("declares a module whose file the check cannot place"),
@@ -218,9 +231,11 @@ impl Reading {
             }
             [attribute] => match path_literal(attribute) {
                 Some(relative) => match resolved(&self.path, &relative) {
-                    Some(placed) => self.included.push(vec![placed]),
+                    Some(placed) => {
+                        self.included.push(vec![placed]);
+                    }
                     None => self.refuse(
-                        "carries a `path` that is absolute, empty-stepped or leaves the repository, which the check does not resolve as the compiler does",
+                        "carries a `path` that is absolute, empty-stepped, climbs after a plain step or leaves the repository, which the check does not resolve as the compiler does",
                     ),
                 },
                 None => self.refuse("carries a `path` attribute that is not a plain string"),
@@ -228,137 +243,388 @@ impl Reading {
             _ => self.refuse("carries more than one `path` attribute"),
         }
     }
+
+    fn macro_call(&mut self, call: &Macro) {
+        let Some(name) = single_name(&call.path).filter(|name| MACROS.contains(&name.as_str()))
+        else {
+            self.refuse(&format!(
+                "invokes `{}!`, which the list of macros does not hold",
+                path_text(&call.path)
+            ));
+            return;
+        };
+        let Some(arguments) = macro_arguments(&name, call.tokens.clone()) else {
+            self.refuse(&format!(
+                "invokes `{name}!` with arguments that are not plain expressions"
+            ));
+            return;
+        };
+        for expression in &arguments.expressions {
+            self.visit_expr(expression);
+        }
+        if let Some((pattern, guard)) = &arguments.pattern {
+            self.visit_pat(pattern);
+            if let Some(guard) = guard {
+                self.visit_expr(guard);
+            }
+        }
+    }
+}
+
+struct MacroArguments {
+    expressions: Vec<Expr>,
+    pattern: Option<(Pat, Option<Expr>)>,
+}
+
+fn macro_arguments(name: &str, tokens: TokenStream) -> Option<MacroArguments> {
+    match name {
+        "matches" => {
+            let parser = |input: ParseStream<'_>| {
+                let expression: Expr = input.parse()?;
+                input.parse::<Token![,]>()?;
+                let pattern = Pat::parse_multi_with_leading_vert(input)?;
+                let guard = if input.peek(Token![if]) {
+                    input.parse::<Token![if]>()?;
+                    Some(input.parse::<Expr>()?)
+                } else {
+                    None
+                };
+                if input.peek(Token![,]) {
+                    input.parse::<Token![,]>()?;
+                }
+                Ok(MacroArguments {
+                    expressions: vec![expression],
+                    pattern: Some((pattern, guard)),
+                })
+            };
+            parser.parse2(tokens).ok()
+        }
+        "vec" => {
+            let bracketed =
+                TokenStream::from(TokenTree::Group(Group::new(Delimiter::Bracket, tokens)));
+            let expression = syn::parse2::<Expr>(bracketed).ok()?;
+            Some(MacroArguments {
+                expressions: vec![expression],
+                pattern: None,
+            })
+        }
+        _ => {
+            let expressions = Punctuated::<Expr, Token![,]>::parse_terminated
+                .parse2(tokens)
+                .ok()?;
+            Some(MacroArguments {
+                expressions: expressions.into_iter().collect(),
+                pattern: None,
+            })
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for Reading {
     fn visit_attribute(&mut self, attribute: &'ast Attribute) {
-        self.attribute(attribute, false);
+        if !self.vetted.contains(&std::ptr::from_ref(attribute).addr()) {
+            self.refuse(&format!(
+                "carries `{}`, which the list does not allow in this place",
+                describe(attribute)
+            ));
+        }
     }
 
-    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
-        let is_the_entry = self.nesting == 0 && is_the_entry_module(module);
-        let inline = module.content.is_some();
-        for attribute in &module.attrs {
-            if inline && is_a_bare_cfg_test(attribute) {
-                continue;
-            }
-            if attribute.path().is_ident("expect") {
-                self.refuse("carries an `expect` on a module, which would cover its whole body");
-            }
-            self.attribute(attribute, is_the_entry);
+    fn visit_ident(&mut self, identifier: &'ast Ident) {
+        if is_raw(identifier) {
+            self.refuse(
+                "uses a raw identifier, which the check does not read as the compiler does",
+            );
         }
-        let Some((_, items)) = &module.content else {
-            self.out_of_line_module(module);
-            return;
-        };
-        if is_the_entry {
-            if let Some(Item::Macro(call)) = items.first()
-                && names_an_attribute_that_steers(call.mac.tokens.clone())
-            {
-                self.refuse("holds an attribute inside the fuzz_target! call");
-            }
-            return;
+    }
+
+    fn visit_item(&mut self, item: &'ast Item) {
+        match item {
+            Item::Const(_)
+            | Item::Enum(_)
+            | Item::Fn(_)
+            | Item::Impl(_)
+            | Item::Mod(_)
+            | Item::Static(_)
+            | Item::Struct(_)
+            | Item::Trait(_)
+            | Item::Type(_)
+            | Item::Use(_)
+            | Item::Macro(_) => visit::visit_item(self, item),
+            _ => self.refuse(
+                "declares an item the list does not allow (an extern crate, an extern block, a union, a trait alias or syntax the check cannot read)",
+            ),
         }
-        self.nesting = self.nesting.saturating_add(1);
-        for item in items {
-            self.visit_item(item);
-        }
-        self.nesting = self.nesting.saturating_sub(1);
     }
 
     fn visit_item_fn(&mut self, function: &'ast ItemFn) {
-        if function.sig.ident == "fuzzed"
-            && function
-                .attrs
-                .iter()
-                .any(|attribute| attribute.path().is_ident("expect"))
-        {
-            self.refuse("carries an `expect` on `fn fuzzed`, which would cover its whole body");
-        }
+        let in_a_test_module = self.test_modules > 0;
+        self.vet(&function.attrs, |attribute| {
+            is_outer_plain(attribute, "must_use")
+                || (in_a_test_module && is_outer_plain(attribute, "test"))
+        });
         visit::visit_item_fn(self, function);
     }
 
+    fn visit_impl_item_fn(&mut self, function: &'ast ImplItemFn) {
+        self.vet(&function.attrs, |attribute| {
+            is_outer_plain(attribute, "must_use")
+        });
+        visit::visit_impl_item_fn(self, function);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast ItemStatic) {
+        self.vet(&item.attrs, |attribute| {
+            is_outer_plain(attribute, "global_allocator")
+        });
+        visit::visit_item_static(self, item);
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
+        self.vet(&item.attrs, is_standard_derive);
+        visit::visit_item_struct(self, item);
+    }
+
+    fn visit_item_enum(&mut self, item: &'ast ItemEnum) {
+        self.vet(&item.attrs, is_standard_derive);
+        visit::visit_item_enum(self, item);
+    }
+
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
-        if renames_something(&item.tree) {
-            self.refuse("renames an import with `as`, which could hide a macro under another name");
+        if !binds_only_plain_names(&item.tree) {
+            self.refuse(
+                "imports with a glob, a rename or a name the check reserves (a macro, `libfuzzer_sys`, `fuzzed` or `entry`)",
+            );
         }
         visit::visit_item_use(self, item);
     }
 
-    fn visit_item_extern_crate(&mut self, _item: &'ast ItemExternCrate) {
-        self.refuse("declares an `extern crate`, which could rename a crate's macros");
+    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+        let inline = module.content.is_some();
+        if self.nesting == 0 && is_named(&module.ident, ENTRY_MODULE) {
+            if is_the_exact_entry_module(module) {
+                self.vet(&module.attrs, is_the_entry_allowance);
+                for attribute in &module.attrs {
+                    self.visit_attribute(attribute);
+                }
+                return;
+            }
+            self.refuse(
+                "declares `mod entry` that is not exactly the `fuzz_target!` call the list allows",
+            );
+        }
+        let is_a_test_module = inline && module.attrs.iter().any(is_a_bare_cfg_test);
+        if !inline {
+            self.out_of_line_module(module);
+        }
+        self.vet(&module.attrs, |attribute| {
+            inline && is_a_bare_cfg_test(attribute)
+        });
+        for attribute in &module.attrs {
+            self.visit_attribute(attribute);
+        }
+        self.visit_ident(&module.ident);
+        let Some((_, items)) = &module.content else {
+            return;
+        };
+        self.nesting = self.nesting.saturating_add(1);
+        if is_a_test_module {
+            self.test_modules = self.test_modules.saturating_add(1);
+        }
+        for item in items {
+            self.visit_item(item);
+        }
+        if is_a_test_module {
+            self.test_modules = self.test_modules.saturating_sub(1);
+        }
+        self.nesting = self.nesting.saturating_sub(1);
     }
 
     fn visit_item_macro(&mut self, item: &'ast ItemMacro) {
-        let what = if item.mac.path.is_ident("macro_rules") {
-            "defines a macro, which could build a lint attribute"
-        } else {
-            "invokes a macro where items go, which could build a lint attribute"
-        };
-        self.refuse(what);
+        for attribute in &item.attrs {
+            self.visit_attribute(attribute);
+        }
+        self.refuse("defines or invokes a macro where items go, which the list does not allow");
+    }
+
+    fn visit_impl_item_macro(&mut self, item: &'ast ImplItemMacro) {
+        for attribute in &item.attrs {
+            self.visit_attribute(attribute);
+        }
+        self.refuse("invokes a macro inside an impl block, which the list does not allow");
+    }
+
+    fn visit_trait_item_macro(&mut self, item: &'ast TraitItemMacro) {
+        for attribute in &item.attrs {
+            self.visit_attribute(attribute);
+        }
+        self.refuse("invokes a macro inside a trait, which the list does not allow");
+    }
+
+    fn visit_foreign_item_macro(&mut self, item: &'ast ForeignItemMacro) {
+        for attribute in &item.attrs {
+            self.visit_attribute(attribute);
+        }
+        self.refuse("invokes a macro inside an extern block, which the list does not allow");
+    }
+
+    fn visit_type_macro(&mut self, _kind: &'ast TypeMacro) {
+        self.refuse("invokes a macro in a type, which the list does not allow");
+    }
+
+    fn visit_expr_macro(&mut self, expression: &'ast ExprMacro) {
+        for attribute in &expression.attrs {
+            self.visit_attribute(attribute);
+        }
+        self.macro_call(&expression.mac);
     }
 
     fn visit_stmt_macro(&mut self, statement: &'ast StmtMacro) {
-        let produces_only_a_value_or_a_panic = statement.mac.path.get_ident().is_some_and(|name| {
-            MACROS_THAT_ONLY_PRODUCE_A_VALUE_OR_A_PANIC.contains(&name.to_string().as_str())
-        });
-        if !produces_only_a_value_or_a_panic {
-            self.refuse(
-                "invokes a macro as a statement, which could expand to items with lint attributes",
-            );
+        for attribute in &statement.attrs {
+            self.visit_attribute(attribute);
         }
-        visit::visit_stmt_macro(self, statement);
+        self.macro_call(&statement.mac);
     }
 
-    fn visit_macro(&mut self, mac: &'ast Macro) {
-        if mac.path.segments.last().is_some_and(|segment| {
-            let name = segment.ident.to_string();
-            MACROS_THAT_PULL_IN_FILES.contains(&name.trim_start_matches("r#"))
-        }) {
-            self.refuse("invokes a macro that pulls in a file the check does not read");
+    fn visit_macro(&mut self, _call: &'ast Macro) {
+        self.refuse("invokes a macro in a place the list does not allow");
+    }
+
+    fn visit_expr(&mut self, expression: &'ast Expr) {
+        if matches!(expression, Expr::Verbatim(_)) {
+            self.refuse("holds an expression the check cannot read");
+            return;
         }
-        if names_an_attribute_that_steers(mac.tokens.clone()) {
-            self.refuse("holds a lint, `cfg` or `path` attribute inside a macro invocation");
+        visit::visit_expr(self, expression);
+    }
+
+    fn visit_pat(&mut self, pattern: &'ast Pat) {
+        if matches!(pattern, Pat::Macro(_)) {
+            self.refuse("invokes a macro in a pattern, which the list does not allow");
+            return;
         }
-        visit::visit_macro(self, mac);
+        if matches!(pattern, Pat::Verbatim(_)) {
+            self.refuse("holds a pattern the check cannot read");
+            return;
+        }
+        visit::visit_pat(self, pattern);
+    }
+
+    fn visit_type(&mut self, kind: &'ast Type) {
+        if matches!(kind, Type::Verbatim(_)) {
+            self.refuse("holds a type the check cannot read");
+            return;
+        }
+        visit::visit_type(self, kind);
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        if matches!(item, ImplItem::Verbatim(_)) {
+            self.refuse("holds an impl item the check cannot read");
+            return;
+        }
+        visit::visit_impl_item(self, item);
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        if matches!(item, TraitItem::Verbatim(_)) {
+            self.refuse("holds a trait item the check cannot read");
+            return;
+        }
+        visit::visit_trait_item(self, item);
     }
 }
 
-fn names_an_attribute_that_steers(tokens: TokenStream) -> bool {
-    let mut tokens = tokens.into_iter().peekable();
-    while let Some(token) = tokens.next() {
-        match token {
-            TokenTree::Punct(hash) if hash.as_char() == '#' => {
-                if matches!(tokens.peek(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!') {
-                    tokens.next();
-                }
-                if let Some(TokenTree::Group(group)) = tokens.peek()
-                    && group.delimiter() == Delimiter::Bracket
-                    && matches!(
-                        group.stream().into_iter().next(),
-                        Some(TokenTree::Ident(name))
-                            if name.to_string().starts_with("r#")
-                                || ATTRIBUTES_THAT_STEER_THE_LINTS_OR_THE_SOURCE
-                                    .contains(&name.to_string().as_str())
-                    )
-                {
-                    return true;
-                }
-            }
-            TokenTree::Group(group) if names_an_attribute_that_steers(group.stream()) => {
-                return true;
-            }
-            _ => {}
+fn is_raw(identifier: &Ident) -> bool {
+    identifier.to_string().starts_with("r#")
+}
+
+fn is_named(identifier: &Ident, name: &str) -> bool {
+    identifier.to_string().trim_start_matches("r#") == name
+}
+
+fn single_name(path: &syn::Path) -> Option<String> {
+    let mut segments = path.segments.iter();
+    let (Some(segment), None) = (segments.next(), segments.next()) else {
+        return None;
+    };
+    (path.leading_colon.is_none() && segment.arguments.is_none() && !is_raw(&segment.ident))
+        .then(|| segment.ident.to_string())
+}
+
+fn describe(attribute: &Attribute) -> String {
+    let style = if matches!(attribute.style, syn::AttrStyle::Inner(_)) {
+        "#!"
+    } else {
+        "#"
+    };
+    let lints = lints_of(attribute).map_or_else(String::new, |lints| {
+        if lints.is_empty() {
+            String::new()
+        } else {
+            format!("({})", lints.join(", "))
         }
+    });
+    format!("{style}[{}{lints}]", path_text(attribute.path()))
+}
+
+fn is_outer_plain(attribute: &Attribute, name: &str) -> bool {
+    matches!(attribute.style, syn::AttrStyle::Outer)
+        && matches!(attribute.meta, Meta::Path(_))
+        && attribute.path().is_ident(name)
+}
+
+fn is_inner_plain(attribute: &Attribute, name: &str) -> bool {
+    matches!(attribute.style, syn::AttrStyle::Inner(_))
+        && matches!(attribute.meta, Meta::Path(_))
+        && attribute.path().is_ident(name)
+}
+
+fn is_inner_forbid_of_unsafe_code(attribute: &Attribute) -> bool {
+    matches!(attribute.style, syn::AttrStyle::Inner(_))
+        && attribute.path().is_ident("forbid")
+        && lints_of(attribute).is_some_and(|lints| lints == ["unsafe_code"])
+}
+
+fn is_standard_derive(attribute: &Attribute) -> bool {
+    if !(matches!(attribute.style, syn::AttrStyle::Outer) && attribute.path().is_ident("derive")) {
+        return false;
     }
-    false
+    let Ok(derives) =
+        attribute.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)
+    else {
+        return false;
+    };
+    !derives.is_empty()
+        && derives.iter().all(|derive| {
+            STANDARD_DERIVES
+                .iter()
+                .any(|standard| derive.is_ident(standard))
+        })
+}
+
+fn is_setup_expect(attribute: &Attribute) -> bool {
+    matches!(attribute.style, syn::AttrStyle::Outer)
+        && attribute.path().is_ident("expect")
+        && lints_of(attribute).is_some_and(|lints| {
+            !lints.is_empty()
+                && lints
+                    .iter()
+                    .all(|lint| SETUP_LINTS.contains(&lint.as_str()))
+        })
+}
+
+fn is_the_entry_allowance(attribute: &Attribute) -> bool {
+    matches!(attribute.style, syn::AttrStyle::Outer)
+        && attribute.path().is_ident("allow")
+        && lints_of(attribute).is_some_and(|lints| lints == [ENTRY_LINT])
 }
 
 fn is_a_bare_cfg_test(attribute: &Attribute) -> bool {
     matches!(attribute.style, syn::AttrStyle::Outer)
         && attribute.path().is_ident("cfg")
         && attribute
-            .parse_args::<syn::Ident>()
+            .parse_args::<Ident>()
             .is_ok_and(|argument| argument == "test")
 }
 
@@ -398,36 +664,87 @@ fn path_text(path: &syn::Path) -> String {
         .join("::")
 }
 
-fn is_the_entry_module(module: &ItemMod) -> bool {
-    if module.ident != ENTRY_MODULE {
-        return false;
+fn binds_only_plain_names(tree: &UseTree) -> bool {
+    fn names(tree: &UseTree, last: Option<&Ident>, bound: &mut Vec<String>) -> bool {
+        match tree {
+            UseTree::Name(name) => {
+                let binding = if name.ident == "self" {
+                    last.map(ToString::to_string)
+                } else {
+                    Some(name.ident.to_string())
+                };
+                bound.extend(binding);
+                true
+            }
+            UseTree::Path(path) => names(&path.tree, Some(&path.ident), bound),
+            UseTree::Group(group) => group.items.iter().all(|item| names(item, last, bound)),
+            UseTree::Rename(_) | UseTree::Glob(_) => false,
+        }
     }
+    let mut bound = Vec::new();
+    names(tree, None, &mut bound)
+        && bound.iter().all(|name| {
+            let name = name.trim_start_matches("r#");
+            !MACROS.contains(&name) && !NAMES_AN_IMPORT_MAY_NOT_BIND.contains(&name)
+        })
+}
+
+fn is_the_exact_entry_module(module: &ItemMod) -> bool {
     let Some((_, items)) = &module.content else {
         return false;
     };
     let [Item::Macro(call)] = items.as_slice() else {
         return false;
     };
-    let names_the_macro = {
-        let segments: Vec<String> = call
-            .mac
-            .path
-            .segments
-            .iter()
-            .map(|segment| segment.ident.to_string())
-            .collect();
-        segments == [ENTRY_MACRO] || segments == ["libfuzzer_sys", ENTRY_MACRO]
-    };
-    names_the_macro
-        && call.attrs.is_empty()
-        && syn::parse2::<Expr>(call.mac.tokens.clone())
-            .is_ok_and(|expression| is_a_closure_handing_its_input_to_fuzzed(&expression))
-}
-
-fn is_a_closure_handing_its_input_to_fuzzed(expression: &Expr) -> bool {
-    let Expr::Closure(ExprClosure { inputs, body, .. }) = expression else {
+    let [allowance] = module.attrs.as_slice() else {
         return false;
     };
+    is_the_entry_allowance(allowance)
+        && !is_raw(&module.ident)
+        && matches!(module.vis, syn::Visibility::Inherited)
+        && module.unsafety.is_none()
+        && call.attrs.is_empty()
+        && call.ident.is_none()
+        && call.mac.path.leading_colon.is_none()
+        && path_is(&call.mac.path, &ENTRY_MACRO)
+        && matches!(call.mac.delimiter, MacroDelimiter::Paren(_))
+        && syn::parse2::<Expr>(call.mac.tokens.clone())
+            .is_ok_and(|expression| is_exactly_the_entry_closure(&expression))
+}
+
+fn path_is(path: &syn::Path, names: &[&str]) -> bool {
+    path.segments.len() == names.len()
+        && path
+            .segments
+            .iter()
+            .zip(names)
+            .all(|(segment, name)| segment.arguments.is_none() && segment.ident == name)
+}
+
+fn is_exactly_the_entry_closure(expression: &Expr) -> bool {
+    let Expr::Closure(ExprClosure {
+        attrs,
+        lifetimes,
+        constness,
+        movability,
+        asyncness,
+        capture,
+        inputs,
+        body,
+        ..
+    }) = expression
+    else {
+        return false;
+    };
+    if !(attrs.is_empty()
+        && lifetimes.is_none()
+        && constness.is_none()
+        && movability.is_none()
+        && asyncness.is_none()
+        && capture.is_none())
+    {
+        return false;
+    }
     let mut inputs = inputs.iter();
     let (Some(Pat::Type(input)), None) = (inputs.next(), inputs.next()) else {
         return false;
@@ -435,44 +752,60 @@ fn is_a_closure_handing_its_input_to_fuzzed(expression: &Expr) -> bool {
     let Pat::Ident(parameter) = input.pat.as_ref() else {
         return false;
     };
-    let Expr::Call(ExprCall { func, args, .. }) = body.as_ref() else {
+    if !(input.attrs.is_empty()
+        && parameter.by_ref.is_none()
+        && parameter.mutability.is_none()
+        && parameter.subpat.is_none()
+        && !is_raw(&parameter.ident)
+        && is_a_reference_to_a_slice_of_u8(&input.ty))
+    {
+        return false;
+    }
+    let Expr::Call(call) = body.as_ref() else {
         return false;
     };
-    let Expr::Path(ExprPath { path, .. }) = func.as_ref() else {
+    let Expr::Path(callee) = call.func.as_ref() else {
         return false;
     };
-    let mut arguments = args.iter();
+    let mut arguments = call.args.iter();
     let (Some(Expr::Path(argument)), None) = (arguments.next(), arguments.next()) else {
         return false;
     };
-    let callee: Vec<String> = path
-        .segments
-        .iter()
-        .map(|segment| segment.ident.to_string())
-        .collect();
-    callee == ENTRY_CALLEE && argument.attrs.is_empty() && argument.path.is_ident(&parameter.ident)
+    call.attrs.is_empty()
+        && callee.qself.is_none()
+        && callee.path.leading_colon.is_none()
+        && ENTRY_CALLEES
+            .iter()
+            .any(|callees| path_is(&callee.path, callees))
+        && argument.attrs.is_empty()
+        && argument.path.is_ident(&parameter.ident)
 }
 
-fn is_raw(identifier: &syn::Ident) -> bool {
-    identifier.to_string().starts_with("r#")
+fn is_a_reference_to_a_slice_of_u8(kind: &Type) -> bool {
+    let Type::Reference(reference) = kind else {
+        return false;
+    };
+    let Type::Slice(slice) = reference.elem.as_ref() else {
+        return false;
+    };
+    let Type::Path(element) = slice.elem.as_ref() else {
+        return false;
+    };
+    reference.lifetime.is_none() && reference.mutability.is_none() && element.path.is_ident("u8")
 }
 
-fn renames_something(tree: &UseTree) -> bool {
-    match tree {
-        UseTree::Rename(_) => true,
-        UseTree::Path(path) => renames_something(&path.tree),
-        UseTree::Group(group) => group.items.iter().any(renames_something),
-        UseTree::Name(_) | UseTree::Glob(_) => false,
-    }
-}
-
-fn resolved(from: &str, relative: &str) -> Option<String> {
+#[must_use]
+pub fn resolved(from: &str, relative: &str) -> Option<String> {
     let steps: Vec<&str> = relative.split('/').collect();
     let plain = !relative.is_empty()
         && !relative.starts_with('/')
         && !relative.contains(['\\', ':', '\0'])
         && steps.iter().all(|step| !step.is_empty() && *step != ".");
-    if !plain {
+    let climbs_first = steps
+        .iter()
+        .skip_while(|step| **step == "..")
+        .all(|step| *step != "..");
+    if !(plain && climbs_first) {
         return None;
     }
     let directory = from.rsplit_once('/').map_or("", |(directory, _)| directory);

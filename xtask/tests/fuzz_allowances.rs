@@ -2,11 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use xtask::fuzz_allowances::{FuzzSource, fuzz_allowance_findings, is_fuzz_source};
+use xtask::fuzz_allowances::{
+    FuzzSource, FuzzTree, fuzz_allowance_findings, is_fuzz_source, resolved,
+};
+use xtask::fuzz_roots::{fuzz_roots, is_a_recognised_fuzz_target_location};
 
 const TARGET_PATH: &str = "crates/formats/fuzz_targets/zip_members.rs";
 const A_LIB: &str = "fuzz/src/lib.rs";
 const A_ROOT: &str = "crates/scan/fuzz_targets/scan_core.rs";
+
+const NOT_ON_THE_LIST: &str = "which the list does not allow in this place";
 
 const A_TARGET: &str = r"
 #[expect(clippy::unwrap_used, clippy::expect_used)]
@@ -20,7 +25,7 @@ mod entry {
 }
 ";
 
-fn reasons_of(files: &[(&str, &str)], root: &str) -> Vec<String> {
+fn reasons_of(files: &[(&str, &str)], root: &str, symlinks: &[&str]) -> Vec<String> {
     let texts: BTreeMap<String, String> = files
         .iter()
         .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
@@ -29,20 +34,32 @@ fn reasons_of(files: &[(&str, &str)], root: &str) -> Vec<String> {
         path: root.to_owned(),
         text: texts.get(root).cloned().unwrap_or_default(),
     }];
-    fuzz_allowance_findings(&sources, &|path| texts.get(path).cloned())
-        .iter()
-        .map(ToString::to_string)
-        .collect()
+    let read = |path: &str| texts.get(path).cloned();
+    let is_symlinked = |path: &str| {
+        symlinks
+            .iter()
+            .any(|link| path == *link || path.starts_with(&format!("{link}/")))
+    };
+    fuzz_allowance_findings(
+        &sources,
+        &FuzzTree {
+            read: &read,
+            is_symlinked: &is_symlinked,
+        },
+    )
+    .iter()
+    .map(ToString::to_string)
+    .collect()
 }
 
 fn reasons_in(text: &str) -> Vec<String> {
-    reasons_of(&[(TARGET_PATH, text)], TARGET_PATH)
+    reasons_of(&[(TARGET_PATH, text)], TARGET_PATH, &[])
 }
 
 fn reasons_in_a_lib(text: &str, others: &[(&str, &str)]) -> Vec<String> {
     let mut files = vec![(A_LIB, text)];
     files.extend_from_slice(others);
-    reasons_of(&files, A_LIB)
+    reasons_of(&files, A_LIB, &[])
 }
 
 #[track_caller]
@@ -67,85 +84,92 @@ fn assert_accepted(reasons: &[String]) {
     assert!(reasons.is_empty(), "{reasons:#?}");
 }
 
+#[track_caller]
+fn assert_the_attribute_is_refused(text: &str, attribute_prefix: &str) {
+    let reasons = reasons_in(text);
+    assert_refused_for(&reasons, NOT_ON_THE_LIST);
+    assert_refused_for(&reasons, &format!("`{attribute_prefix}"));
+}
+
 #[test]
-fn a_target_that_expects_the_panicking_lints_on_items_and_allows_the_types_on_its_entry_module_is_accepted()
- {
+fn a_target_in_the_shape_the_list_holds_is_accepted() {
     assert_accepted(&reasons_in(A_TARGET));
+    let with_inner_attributes = format!("#![forbid(unsafe_code)]\n#![no_main]\n{A_TARGET}");
+    assert_accepted(&reasons_in(&with_inner_attributes));
 }
 
 #[test]
-fn an_allowance_of_the_types_anywhere_but_the_entry_module_is_refused() {
-    let on_a_function = A_TARGET.replace(
-        "fn fuzzed(data: &[u8]) {}",
-        "#[allow(clippy::disallowed_types)]\nfn fuzzed(data: &[u8]) {}",
-    );
-    let at_the_top = format!("#![allow(clippy::disallowed_types)]\n{A_TARGET}");
+fn an_inner_attribute_beyond_forbid_unsafe_code_and_no_main_is_refused() {
+    for (attribute, prefix) in [
+        (
+            "#![forbid(clippy::unwrap_used)]",
+            "#![forbid(clippy::unwrap_used)]",
+        ),
+        ("#![deny(clippy::unwrap_used)]", "#![deny("),
+        ("#![warn(dead_code)]", "#![warn("),
+        ("#![allow(dead_code)]", "#![allow(dead_code)]"),
+        ("#![expect(clippy::unwrap_used)]", "#![expect("),
+        ("#![cfg(test)]", "#![cfg"),
+        ("#![recursion_limit = \"64\"]", "#![recursion_limit"),
+        ("#![no_std]", "#![no_std]"),
+    ] {
+        let text = format!("{attribute}\n{A_TARGET}");
 
-    assert_refused_only_for(
-        &reasons_in(&on_a_function),
-        "carries the `allow(clippy::disallowed_types)`",
-    );
-    assert_refused_only_for(
-        &reasons_in(&at_the_top),
-        "carries the inner `allow(clippy::disallowed_types)`",
-    );
-}
-
-#[test]
-fn a_module_whose_name_only_begins_with_entry_does_not_take_the_allowance() {
-    let text = A_TARGET.replace("mod entry {", "mod entryway {");
-
-    assert_refused_for(
-        &reasons_in(&text),
-        "carries the `allow(clippy::disallowed_types)`",
-    );
-}
-
-#[test]
-fn an_entry_module_holding_more_than_the_fuzz_target_call_does_not_take_the_allowance() {
-    let more = A_TARGET.replace(
-        "    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));",
-        "    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));\n    fn smuggled() {}",
-    );
-    let another_call = A_TARGET.replace("super::fuzzed(data)", "super::elsewhere(data)");
-    let nested = A_TARGET.replace(
-        "#[allow(clippy::disallowed_types)]\nmod entry {",
-        "mod outer {\n#[allow(clippy::disallowed_types)]\nmod entry {",
-    ) + "}\n";
-
-    for text in [more, another_call, nested] {
-        assert_refused_for(
-            &reasons_in(&text),
-            "carries the `allow(clippy::disallowed_types)`",
-        );
+        assert_the_attribute_is_refused(&text, prefix);
     }
 }
 
 #[test]
-fn an_allowance_that_names_more_than_the_types_on_the_entry_module_is_refused() {
-    let text = A_TARGET.replace(
+fn the_allow_of_the_types_stands_only_on_the_entry_module() {
+    let on_a_function = A_TARGET.replace(
+        "fn fuzzed(data: &[u8]) {}",
+        "#[allow(clippy::disallowed_types)]\nfn fuzzed(data: &[u8]) {}",
+    );
+    let on_another_module =
+        format!("#[allow(clippy::disallowed_types)]\nmod elsewhere {{}}\n{A_TARGET}");
+    let with_more_lints = A_TARGET.replace(
         "#[allow(clippy::disallowed_types)]",
         "#[allow(clippy::disallowed_types, clippy::indexing_slicing)]",
     );
+    let at_the_top = format!("#![allow(clippy::disallowed_types)]\n{A_TARGET}");
 
-    assert_refused_only_for(
-        &reasons_in(&text),
-        "carries the `allow(clippy::disallowed_types, clippy::indexing_slicing)`",
+    assert_the_attribute_is_refused(&on_a_function, "#[allow(clippy::disallowed_types)]");
+    assert_the_attribute_is_refused(&on_another_module, "#[allow(clippy::disallowed_types)]");
+    assert_the_attribute_is_refused(&at_the_top, "#![allow(clippy::disallowed_types)]");
+    assert_the_attribute_is_refused(
+        &with_more_lints,
+        "#[allow(clippy::disallowed_types, clippy::indexing_slicing)]",
     );
 }
 
 #[test]
-fn an_inner_expect_over_the_whole_file_is_refused() {
-    let text = format!("#![expect(clippy::unwrap_used)]\n{A_TARGET}");
-
-    assert_refused_only_for(
-        &reasons_in(&text),
-        "carries the inner `expect(clippy::unwrap_used)`",
-    );
+fn the_setup_expect_stands_only_on_a_top_level_function_other_than_fuzzed() {
+    let unwrapping = "#[expect(clippy::unwrap_used)]";
+    for text in [
+        A_TARGET.replace(
+            "fn fuzzed(data: &[u8]) {}",
+            &format!("{unwrapping}\nfn fuzzed(data: &[u8]) {{}}"),
+        ),
+        format!("{unwrapping}\nmod helpers {{}}\n{A_TARGET}"),
+        format!("struct S;\n{unwrapping}\nimpl S {{}}\n{A_TARGET}"),
+        format!("struct S;\nimpl S {{ {unwrapping} fn f(&self) {{}} }}\n{A_TARGET}"),
+        format!("fn f() {{ {unwrapping} let x = 1; }}\n{A_TARGET}"),
+        format!("fn f() {{ let _ = {unwrapping} 1; }}\n{A_TARGET}"),
+        format!("fn f() {{ let _ = {unwrapping} || 1; }}\n{A_TARGET}"),
+        format!("fn f() {{ {unwrapping} {{ }} }}\n{A_TARGET}"),
+        format!("fn f() {{ {unwrapping} fn g() {{}} }}\n{A_TARGET}"),
+        format!("mod m {{ {unwrapping} fn g() {{}} }}\n{A_TARGET}"),
+    ] {
+        assert_the_attribute_is_refused(&text, "#[expect(clippy::unwrap_used)]");
+    }
+    let inner = format!("#![expect(clippy::unwrap_used)]\n{A_TARGET}");
+    assert_the_attribute_is_refused(&inner, "#![expect(clippy::unwrap_used)]");
+    let raw_name = A_TARGET.replace("fn opened_image", "fn r#opened_image");
+    assert_refused_for(&reasons_in(&raw_name), "uses a raw identifier");
 }
 
 #[test]
-fn an_expect_of_a_lint_beyond_the_panicking_ones_is_refused() {
+fn the_setup_expect_names_only_the_panicking_lints() {
     for lint in [
         "clippy::indexing_slicing",
         "clippy::arithmetic_side_effects",
@@ -155,36 +179,383 @@ fn an_expect_of_a_lint_beyond_the_panicking_ones_is_refused() {
     ] {
         let text = A_TARGET.replace("clippy::expect_used", lint);
 
-        assert_refused_only_for(
-            &reasons_in(&text),
-            &format!("carries the `expect(clippy::unwrap_used, {lint})`"),
-        );
+        assert_the_attribute_is_refused(&text, &format!("#[expect(clippy::unwrap_used, {lint})]"));
     }
-}
-
-#[test]
-fn an_allow_or_warn_of_a_panicking_lint_instead_of_an_expect_is_refused() {
-    for relaxing in ["allow", "warn"] {
-        let text = A_TARGET.replace(
-            "#[expect(clippy::unwrap_used, clippy::expect_used)]",
-            &format!("#[{relaxing}(clippy::unwrap_used)]"),
-        );
-
-        assert_refused_only_for(
-            &reasons_in(&text),
-            &format!("carries the `{relaxing}(clippy::unwrap_used)`"),
-        );
-    }
-}
-
-#[test]
-fn an_expect_with_a_reason_is_read_like_one_without() {
-    let text = A_TARGET.replace(
+    let with_a_reason = A_TARGET.replace(
         "#[expect(clippy::unwrap_used, clippy::expect_used)]",
         "#[expect(clippy::unwrap_used, reason = \"a fixed image opens\")]",
     );
+    assert_accepted(&reasons_in(&with_a_reason));
+}
 
-    assert_accepted(&reasons_in(&text));
+#[test]
+fn a_cfg_stands_only_as_a_bare_test_on_an_inline_module() {
+    let shared = ("fuzz/src/shared.rs", "fn x() {}");
+    let out_of_line = ("fuzz/src/out_of_line.rs", "fn x() {}");
+    for (conditional, prefix, others) in [
+        (
+            "#[cfg(feature = \"other\")]\nfn selected() {}",
+            "#[cfg",
+            vec![],
+        ),
+        ("#[cfg(not(test))]\nmod elsewhere {}", "#[cfg", vec![]),
+        ("#[cfg(test)]\nfn selected() {}", "#[cfg", vec![]),
+        ("#[cfg(test)]\nmod out_of_line;", "#[cfg", vec![out_of_line]),
+        (
+            "#[cfg_attr(feature = \"other\", path = \"other.rs\")]\nmod shared;",
+            "#[cfg_attr",
+            vec![shared],
+        ),
+        (
+            "#[cfg_attr(test, derive(Debug))]\nstruct S;",
+            "#[cfg_attr",
+            vec![],
+        ),
+    ] {
+        let text = format!("{conditional}\n{A_TARGET}");
+        let reasons = reasons_in_a_lib(&text, &others);
+
+        assert_refused_only_for(&reasons, NOT_ON_THE_LIST);
+        assert_refused_for(&reasons, &format!("`{prefix}"));
+    }
+    let accepted =
+        format!("#[cfg(test)]\nmod tests {{\n    #[test]\n    fn it_works() {{}}\n}}\n{A_TARGET}");
+    assert_accepted(&reasons_in(&accepted));
+}
+
+#[test]
+fn a_test_attribute_stands_only_on_a_function_inside_a_test_module() {
+    let outside = format!("#[test]\nfn it_works() {{}}\n{A_TARGET}");
+    let in_a_plain_module = format!("mod plain {{ #[test] fn it_works() {{}} }}\n{A_TARGET}");
+    let on_a_struct = format!("#[cfg(test)]\nmod tests {{ #[test] struct S; }}\n{A_TARGET}");
+
+    assert_the_attribute_is_refused(&outside, "#[test]");
+    assert_the_attribute_is_refused(&in_a_plain_module, "#[test]");
+    assert_the_attribute_is_refused(&on_a_struct, "#[test]");
+}
+
+#[test]
+fn derives_stand_only_as_standard_ones_on_a_struct_or_an_enum() {
+    let accepted = format!(
+        "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd)]\nstruct S;\n#[derive(Debug)]\nenum E {{ A }}\n{A_TARGET}"
+    );
+    assert_accepted(&reasons_in(&accepted));
+
+    let custom = format!("#[derive(Serialize)]\nstruct S;\n{A_TARGET}");
+    let on_a_function = format!("#[derive(Debug)]\nfn f() {{}}\n{A_TARGET}");
+    let on_a_field = format!("struct S {{ #[derive(Debug)] a: u8 }}\n{A_TARGET}");
+    assert_the_attribute_is_refused(&custom, "#[derive");
+    assert_the_attribute_is_refused(&on_a_function, "#[derive");
+    assert_the_attribute_is_refused(&on_a_field, "#[derive");
+}
+
+#[test]
+fn must_use_and_the_global_allocator_stand_only_where_listed() {
+    let accepted = format!(
+        "#[must_use]\nfn f() -> u8 {{ 1 }}\nstruct S;\nimpl S {{ #[must_use] fn g(&self) -> u8 {{ 1 }} }}\n#[global_allocator]\nstatic ALLOCATOR: Allocator = Allocator;\n{A_TARGET}"
+    );
+    assert_accepted(&reasons_in(&accepted));
+
+    let with_an_argument = format!("#[must_use = \"why\"]\nfn f() -> u8 {{ 1 }}\n{A_TARGET}");
+    let allocator_on_a_function = format!("#[global_allocator]\nfn f() {{}}\n{A_TARGET}");
+    let must_use_on_a_struct = format!("#[must_use]\nstruct S;\n{A_TARGET}");
+    assert_the_attribute_is_refused(&with_an_argument, "#[must_use");
+    assert_the_attribute_is_refused(&allocator_on_a_function, "#[global_allocator]");
+    assert_the_attribute_is_refused(&must_use_on_a_struct, "#[must_use");
+}
+
+#[test]
+fn every_attribute_off_the_list_is_refused_in_any_position() {
+    for (text, prefix) in [
+        (format!("#[inline]\nfn f() {{}}\n{A_TARGET}"), "#[inline]"),
+        (
+            format!("#[macro_use]\nmod m {{}}\n{A_TARGET}"),
+            "#[macro_use]",
+        ),
+        (format!("#[doc(hidden)]\nfn f() {{}}\n{A_TARGET}"), "#[doc"),
+        (
+            format!("#[deprecated]\nfn f() {{}}\n{A_TARGET}"),
+            "#[deprecated]",
+        ),
+        (
+            format!("#[rustfmt::skip]\nfn f() {{}}\n{A_TARGET}"),
+            "#[rustfmt::skip]",
+        ),
+        (
+            format!("#[clippy::cognitive_complexity = \"1\"]\nfn f() {{}}\n{A_TARGET}"),
+            "#[clippy::cognitive_complexity",
+        ),
+        (
+            format!("struct S {{ #[allow(dead_code)] a: u8 }}\n{A_TARGET}"),
+            "#[allow(dead_code)]",
+        ),
+        (
+            format!("fn f(#[allow(dead_code)] a: u8) {{}}\n{A_TARGET}"),
+            "#[allow(dead_code)]",
+        ),
+        (
+            format!("enum E {{ #[allow(dead_code)] A }}\n{A_TARGET}"),
+            "#[allow(dead_code)]",
+        ),
+        (
+            format!("fn f() {{ match 1 {{ #[allow(dead_code)] _ => {{}} }} }}\n{A_TARGET}"),
+            "#[allow(dead_code)]",
+        ),
+        (
+            format!("fn f<#[allow(dead_code)] T>() {{}}\n{A_TARGET}"),
+            "#[allow(dead_code)]",
+        ),
+        (
+            format!("#[allow(dead_code)]\nuse std::io::Write;\n{A_TARGET}"),
+            "#[allow(dead_code)]",
+        ),
+        (
+            format!("#[allow(dead_code)]\nconst X: u8 = 1;\n{A_TARGET}"),
+            "#[allow(dead_code)]",
+        ),
+    ] {
+        assert_the_attribute_is_refused(&text, prefix);
+    }
+}
+
+#[test]
+fn a_raw_identifier_is_refused_wherever_it_stands() {
+    for (text, why) in [
+        (
+            format!("#[r#allow(clippy::indexing_slicing)]\nfn relaxed() {{}}\n{A_TARGET}"),
+            "`#[r#allow(clippy::indexing_slicing)]`",
+        ),
+        (
+            format!("#[r#cfg(test)]\nmod m {{}}\n{A_TARGET}"),
+            "`#[r#cfg",
+        ),
+        (format!("#[r#test]\nfn f() {{}}\n{A_TARGET}"), "`#[r#test]`"),
+        (
+            format!("fn r#loop() {{}}\n{A_TARGET}"),
+            "uses a raw identifier",
+        ),
+        (format!("struct r#S;\n{A_TARGET}"), "uses a raw identifier"),
+    ] {
+        assert_refused_for(&reasons_in(&text), why);
+    }
+}
+
+#[test]
+fn only_the_listed_std_macros_are_allowed_and_only_as_expressions_or_statements() {
+    let accepted = format!(
+        "fn f() {{ let v = vec![1, 2]; let w = vec![0u8; 4]; assert!(v.len() == 2, \"{{}}\", 1); assert_eq!(v, v); debug_assert!(true); \
+         let s = format!(\"{{}}\", 1); let _ = matches!(v.len(), 1 | 2 if true); write!(s, \"x\").ok(); println!(\"x\"); eprintln!(\"x\"); \
+         if false {{ panic!(\"x\"); }} if false {{ unreachable!(); }} let _ = (w, s); }}\n{A_TARGET}"
+    );
+    assert_accepted(&reasons_in(&accepted));
+
+    let not_held = "which the list of macros does not hold";
+    let not_plain = "with arguments that are not plain expressions";
+    for (call, why) in [
+        ("elsewhere::generate!();", not_held),
+        ("std::vec![1];", not_held),
+        ("thread_local! { static X: u8 = 0; }", not_held),
+        ("include!(\"x.in\");", not_held),
+        ("let _ = include_str!(\"x.in\");", not_held),
+        ("let _ = r#include!(\"x.in\");", not_held),
+        ("let _ = cfg!(test);", not_held),
+        ("let _ = vec![evil!()];", not_held),
+        ("assert!(include!(\"x.in\"));", not_held),
+        ("assert!(a => b);", not_plain),
+        ("let _ = matches!(1);", not_plain),
+    ] {
+        let text = format!("fn f() {{ {call} }}\n{A_TARGET}");
+
+        assert_refused_only_for(&reasons_in(&text), why);
+    }
+}
+
+#[test]
+fn an_attribute_among_the_arguments_of_an_allowed_macro_is_refused_as_an_attribute() {
+    for hidden in [
+        "let _ = vec![{ #[allow(clippy::indexing_slicing)] 1 }];",
+        "let _ = vec![{ #[expect(clippy::indexing_slicing)] 1 }];",
+        "assert!({ #![allow(clippy::indexing_slicing)] true });",
+        "let _ = format!(\"{}\", { #[cfg(test)] 1 });",
+        "let _ = matches!(1, 1 if { #[allow(dead_code)] true });",
+    ] {
+        let text = format!("fn hiding() {{ {hidden} }}\n{A_TARGET}");
+
+        assert_refused_only_for(&reasons_in(&text), NOT_ON_THE_LIST);
+    }
+}
+
+#[test]
+fn a_macro_is_refused_where_items_impl_items_trait_items_patterns_and_types_go() {
+    for (text, why) in [
+        ("macro_rules! m { () => {}; }", "where items go"),
+        ("m!();", "where items go"),
+        ("vec![1];", "where items go"),
+        ("struct S; impl S { m!(); }", "inside an impl block"),
+        ("trait T { m!(); }", "inside a trait"),
+        ("fn f() { let m!() = 1; }", "in a pattern"),
+        ("fn f(_x: m!()) {}", "in a type"),
+    ] {
+        let text = format!("{text}\n{A_TARGET}");
+
+        assert_refused_only_for(&reasons_in(&text), why);
+    }
+}
+
+#[test]
+fn an_import_stands_only_when_it_binds_plain_names_the_check_does_not_reserve() {
+    assert_accepted(&reasons_in(&format!(
+        "use std::io::{{Read, Write}};\n{A_TARGET}"
+    )));
+    let why = "imports with a glob, a rename or a name the check reserves";
+    for import in [
+        "use std::include as inc;",
+        "use std::include as assert;",
+        "use std::io::Write as _;",
+        "use std::{assert_eq, include as inc};",
+        "use evil::*;",
+        "use evil::assert;",
+        "use evil::{vec, other};",
+        "use evil::libfuzzer_sys;",
+        "use evil::fuzz_target;",
+        "use evil::fuzzed;",
+        "use libfuzzer_sys::{self};",
+        "use evil::matches;",
+    ] {
+        let text = format!("{import}\n{A_TARGET}");
+
+        assert_refused_only_for(&reasons_in(&text), why);
+    }
+}
+
+#[test]
+fn an_extern_crate_a_union_and_an_extern_block_are_refused() {
+    for item in [
+        "extern crate std as elsewhere;",
+        "extern crate alloc;",
+        "union U { a: u8 }",
+        "extern \"C\" { fn f(); }",
+    ] {
+        let text = format!("{item}\n{A_TARGET}");
+
+        assert_refused_only_for(
+            &reasons_in(&text),
+            "declares an item the list does not allow",
+        );
+    }
+}
+
+#[test]
+fn the_entry_module_is_exactly_the_fuzz_target_call_by_its_full_path() {
+    let call = "libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));";
+    for (changed, replacement) in [
+        ("mod entry {", "mod entryway {"),
+        ("libfuzzer_sys::fuzz_target!", "fuzz_target!"),
+        (
+            "libfuzzer_sys::fuzz_target!",
+            "::libfuzzer_sys::fuzz_target!",
+        ),
+        ("libfuzzer_sys::fuzz_target!", "evil::fuzz_target!"),
+        ("|data: &[u8]|", "|data: &'static [u8]|"),
+        ("|data: &[u8]|", "|data: &mut [u8]|"),
+        ("|data: &[u8]|", "|data: &[u8; 4]|"),
+        ("|data: &[u8]|", "|data: &[i8]|"),
+        ("|data: &[u8]|", "|data: &Vec<u8>|"),
+        ("|data: &[u8]|", "move |data: &[u8]|"),
+        ("|data: &[u8]|", "|mut data: &[u8]|"),
+        ("|data: &[u8]|", "|data: &[u8], more: u8|"),
+        (
+            "|data: &[u8]|",
+            "|#[allow(clippy::indexing_slicing)] data: &[u8]|",
+        ),
+        ("|data: &[u8]|", "|data|"),
+        ("|data: &[u8]|", "async |data: &[u8]|"),
+        ("|data: &[u8]|", "static |data: &[u8]|"),
+        ("|data: &[u8]|", "const |data: &[u8]|"),
+        ("|data: &[u8]|", "|ref data: &[u8]|"),
+        ("super::fuzzed(data)", "<u8 as super>::fuzzed(data)"),
+        ("super::fuzzed(data)", "::fuzzed(data)"),
+        ("super::fuzzed(data)", "super::fuzzed(<u8>::data)"),
+        ("|data: &[u8]|", "|data: &[<u8>::u8]|"),
+        ("|data: &[u8]|", "for<'a> |data: &[u8]|"),
+        ("|data: &[u8]|", "|data @ _: &[u8]|"),
+        (
+            "|data: &[u8]| super::fuzzed(data)",
+            "|r#data: &[u8]| super::fuzzed(r#data)",
+        ),
+        (
+            "|data: &[u8]| super::fuzzed(data)",
+            "#[allow(clippy::indexing_slicing)] |data: &[u8]| super::fuzzed(data)",
+        ),
+        (
+            "|data: &[u8]| super::fuzzed(data)",
+            "|data: &[u8]| #[allow(clippy::indexing_slicing)] super::fuzzed(data)",
+        ),
+        ("mod entry {", "unsafe mod entry {"),
+        (
+            "libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));",
+            "libfuzzer_sys::fuzz_target!{|data: &[u8]| super::fuzzed(data)}",
+        ),
+        (
+            "libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));",
+            "libfuzzer_sys::fuzz_target![|data: &[u8]| super::fuzzed(data)];",
+        ),
+        (
+            "libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));",
+            "libfuzzer_sys::fuzz_target! named (|data: &[u8]| super::fuzzed(data));",
+        ),
+        (
+            "libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));",
+            "#[allow(clippy::indexing_slicing)]\n    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));",
+        ),
+        ("super::fuzzed(data)", "super::elsewhere(data)"),
+        ("super::fuzzed(data)", "super::fuzzed(&data)"),
+        ("super::fuzzed(data)", "super::fuzzed(other)"),
+        ("super::fuzzed(data)", "{ super::fuzzed(data) }"),
+        (
+            "super::fuzzed(data)",
+            "super::fuzzed(#[allow(clippy::indexing_slicing)] data)",
+        ),
+        ("super::fuzzed(data)", "crate::fuzzed(data)"),
+        ("super::fuzzed(data)", "super::fuzzed(data, data)"),
+        (
+            call,
+            "libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));\n    fn smuggled() {}",
+        ),
+        (
+            "#[allow(clippy::disallowed_types)]\nmod entry",
+            "#[allow(clippy::disallowed_types)]\n#[expect(clippy::unwrap_used)]\nmod entry",
+        ),
+        (
+            "#[allow(clippy::disallowed_types)]\nmod entry",
+            "#[allow(clippy::disallowed_types)]\npub mod entry",
+        ),
+    ] {
+        let text = A_TARGET.replace(changed, replacement);
+        let reasons = reasons_in(&text);
+
+        assert!(!reasons.is_empty(), "{replacement}");
+        assert_refused_for(&reasons, "which the list does not allow");
+    }
+    assert_accepted(&reasons_in(
+        &A_TARGET.replace("super::fuzzed(data)", "fuzzed(data)"),
+    ));
+    assert_accepted(&reasons_in(&A_TARGET.replace("data", "bytes")));
+}
+
+#[test]
+fn a_nested_or_out_of_line_entry_module_is_refused() {
+    let nested = A_TARGET.replace(
+        "#[allow(clippy::disallowed_types)]\nmod entry {",
+        "mod outer {\n#[allow(clippy::disallowed_types)]\nmod entry {",
+    ) + "}\n";
+    let out_of_line_entry = format!("#[allow(clippy::disallowed_types)]\nmod entry;\n{A_TARGET}");
+
+    assert_refused_for(&reasons_in(&nested), NOT_ON_THE_LIST);
+    assert_refused_for(
+        &reasons_in(&out_of_line_entry),
+        "that is not exactly the `fuzz_target!` call",
+    );
 }
 
 #[test]
@@ -197,71 +568,8 @@ fn a_bracket_hash_inside_a_string_or_a_comment_hides_nothing_after_it() {
     );
 
     for text in [in_a_string, in_a_comment] {
-        assert_refused_only_for(
-            &reasons_in(&text),
-            "carries the `allow(clippy::indexing_slicing)`",
-        );
+        assert_the_attribute_is_refused(&text, "#[allow(clippy::indexing_slicing)]");
     }
-}
-
-#[test]
-fn an_attribute_built_by_a_macro_is_refused_whether_defined_or_invoked() {
-    let text = format!(
-        "macro_rules! relax {{ ($lint:meta) => {{ #[$lint] fn relaxed() {{}} }}; }}\nrelax!(allow(clippy::indexing_slicing));\n{A_TARGET}"
-    );
-
-    let reasons = reasons_in(&text);
-
-    assert_eq!(reasons.len(), 2, "{reasons:#?}");
-    assert_refused_for(&reasons, "defines a macro");
-    assert_refused_for(&reasons, "invokes a macro where items go");
-}
-
-#[test]
-fn conditional_compilation_on_a_module_or_an_item_is_refused_for_the_cfg_itself() {
-    let shared = ("fuzz/src/shared.rs", "fn x() {}");
-    let out_of_line = ("fuzz/src/out_of_line.rs", "fn x() {}");
-    for (conditional, why, others) in [
-        (
-            "#[cfg(feature = \"other\")]\nfn selected() {}",
-            "carries a `cfg`,",
-            vec![],
-        ),
-        (
-            "#[cfg(not(test))]\nmod elsewhere {}",
-            "carries a `cfg`,",
-            vec![],
-        ),
-        (
-            "#[cfg_attr(feature = \"other\", path = \"other.rs\")]\nmod shared;",
-            "carries a `cfg_attr`,",
-            vec![shared],
-        ),
-        (
-            "#[cfg(test)]\nmod out_of_line;",
-            "carries a `cfg`,",
-            vec![out_of_line],
-        ),
-        (
-            "#[cfg_attr(test, derive(Debug))]\nstruct S;",
-            "carries a `cfg_attr`,",
-            vec![],
-        ),
-    ] {
-        let text = format!("{conditional}\n{A_TARGET}");
-
-        assert_refused_only_for(&reasons_in_a_lib(&text, &others), why);
-    }
-    let inner = format!("#![cfg(test)]\n{A_TARGET}");
-    assert_refused_only_for(&reasons_in(&inner), "carries a `cfg`,");
-}
-
-#[test]
-fn a_test_module_written_inline_under_a_bare_cfg_test_is_accepted() {
-    let text =
-        format!("#[cfg(test)]\nmod tests {{\n    #[test]\n    fn it_works() {{}}\n}}\n{A_TARGET}");
-
-    assert_accepted(&reasons_in(&text));
 }
 
 fn root_including(declaration: &str) -> String {
@@ -279,13 +587,15 @@ fn a_module_a_crate_root_includes_by_a_plain_path_is_read_too() {
             (shared_path, "#![allow(dead_code)]\npub fn used() {}"),
         ],
         A_ROOT,
+        &[],
     );
     let clean = reasons_of(
         &[(A_ROOT, &root), (shared_path, "pub fn used() {}")],
         A_ROOT,
+        &[],
     );
 
-    assert_refused_only_for(&relaxed, "carries the inner `allow(dead_code)`");
+    assert_refused_only_for(&relaxed, "`#![allow(dead_code)]`");
     assert_refused_only_for(&relaxed, shared_path);
     assert_accepted(&clean);
 }
@@ -298,7 +608,7 @@ fn a_module_a_crate_root_declares_without_a_path_is_read_from_the_file_the_compi
         assert_accepted(&reasons_in_a_lib(&root, &[(shared_path, "fn x() {}")]));
         let relaxing = "#[allow(clippy::indexing_slicing)]\nfn x() {}";
         let reasons = reasons_in_a_lib(&root, &[(shared_path, relaxing)]);
-        assert_refused_only_for(&reasons, "carries the `allow(clippy::indexing_slicing)`");
+        assert_refused_only_for(&reasons, "`#[allow(clippy::indexing_slicing)]`");
         assert_refused_only_for(&reasons, shared_path);
     }
 }
@@ -339,26 +649,25 @@ fn an_out_of_line_module_inside_an_inline_one_or_outside_a_crate_root_is_refused
     let inside_an_inline_module = root_including("mod outer {\n#[path = \"a.rs\"]\nmod shared;\n}");
     let why = "declares an out-of-line module outside the top level of a crate root";
 
-    assert_refused_only_for(
-        &reasons_of(
-            &[
-                (A_ROOT, &inside_an_inline_module),
-                ("crates/scan/fuzz_targets/a.rs", "fn x() {}"),
-            ],
-            A_ROOT,
-        ),
-        why,
+    let inside = reasons_of(
+        &[
+            (A_ROOT, &inside_an_inline_module),
+            ("crates/scan/fuzz_targets/a.rs", "fn x() {}"),
+        ],
+        A_ROOT,
+        &[],
     );
-    assert_refused_only_for(
-        &reasons_of(
-            &[
-                ("fuzz/src/helper.rs", "mod shared;"),
-                ("fuzz/src/shared.rs", "fn x() {}"),
-            ],
-            "fuzz/src/helper.rs",
-        ),
-        why,
+    let outside = reasons_of(
+        &[
+            ("fuzz/src/helper.rs", "mod shared;"),
+            ("fuzz/src/shared.rs", "fn x() {}"),
+        ],
+        "fuzz/src/helper.rs",
+        &[],
     );
+
+    assert_refused_for(&inside, why);
+    assert_refused_only_for(&outside, why);
 }
 
 #[test]
@@ -384,111 +693,6 @@ fn a_file_a_crate_root_includes_cannot_include_another_or_be_a_crate_root_itself
 }
 
 #[test]
-fn a_lint_cfg_or_path_attribute_inside_a_macro_invocation_is_refused_for_that() {
-    for hidden in [
-        "let _ = vec![{ #[allow(clippy::indexing_slicing)] 1 }];",
-        "let _ = vec![{ #[expect(clippy::indexing_slicing)] 1 }];",
-        "let _ = vec![{ #[warn(clippy::unwrap_used)] 1 }];",
-        "assert!({ #![allow(clippy::indexing_slicing)] true });",
-        "let _ = format!(\"{}\", { #[cfg(test)] 1 });",
-        "let _ = vec![[ #[path = \"x.rs\"] 1 ]];",
-    ] {
-        let text = format!("fn hiding() {{ {hidden} }}\n{A_TARGET}");
-
-        assert_refused_only_for(&reasons_in(&text), "inside a macro invocation");
-    }
-    let plain = format!("fn plain() {{ let _ = vec![1, 2]; assert!(true); }}\n{A_TARGET}");
-    assert_accepted(&reasons_in(&plain));
-}
-
-#[test]
-fn a_macro_that_could_expand_to_attributes_is_refused_as_a_statement() {
-    for macro_call in [
-        "fn f() { elsewhere::generate!(); }",
-        "fn f() { thread_local! { static X: u8 = 0; } }",
-    ] {
-        let text = format!("{macro_call}\n{A_TARGET}");
-
-        assert_refused_only_for(&reasons_in(&text), "invokes a macro as a statement");
-    }
-}
-
-#[test]
-fn a_macro_that_pulls_in_a_file_is_refused_by_any_path_or_spelling() {
-    for call in [
-        "include!(\"x.in\")",
-        "std::include!(\"x.in\")",
-        "r#include!(\"x.in\")",
-        "include_str!(\"x.in\")",
-        "core::include_bytes!(\"x.in\")",
-    ] {
-        let text = format!("fn f() {{ let _ = {call}; }}\n{A_TARGET}");
-
-        assert_refused_only_for(&reasons_in(&text), "invokes a macro that pulls in a file");
-    }
-}
-
-#[test]
-fn a_raw_identifier_in_an_attribute_path_is_refused_for_that() {
-    for attribute in [
-        "#[r#allow(clippy::indexing_slicing)]",
-        "#[r#expect(clippy::indexing_slicing)]",
-        "#[r#cfg(test)]",
-        "#[r#cfg_attr(test, allow(dead_code))]",
-        "#[r#warn(dead_code)]",
-    ] {
-        let text = format!("{attribute}\nfn relaxed() {{}}\n{A_TARGET}");
-
-        assert_refused_only_for(&reasons_in(&text), "named with a raw identifier");
-    }
-    let on_a_module = format!("#[r#path = \"../x.rs\"]\nmod x;\n{A_TARGET}");
-    assert_refused_only_for(
-        &reasons_in_a_lib(&on_a_module, &[("fuzz/src/x.rs", "fn x() {}")]),
-        "named with a raw identifier",
-    );
-}
-
-#[test]
-fn a_raw_identifier_in_a_macro_s_attribute_tokens_is_refused_for_that() {
-    for hidden in [
-        "let _ = vec![{ #[r#allow(clippy::indexing_slicing)] 1 }];",
-        "let _ = vec![{ #[r#cfg(test)] 1 }];",
-        "let _ = vec![{ #[r#path = \"x.rs\"] 1 }];",
-    ] {
-        let text = format!("fn hiding() {{ {hidden} }}\n{A_TARGET}");
-
-        assert_refused_only_for(&reasons_in(&text), "inside a macro invocation");
-    }
-}
-
-#[test]
-fn an_import_renamed_with_as_is_refused_for_that_and_an_extern_crate_for_that() {
-    for import in [
-        "use std::include as inc;",
-        "use std::include as assert;",
-        "use std::{assert_eq, include as inc};",
-        "use std::io::Write as _;",
-    ] {
-        let text = format!("{import}\n{A_TARGET}");
-
-        assert_refused_only_for(&reasons_in(&text), "renames an import with `as`");
-    }
-    let aliased_then_used =
-        format!("use std::include as inc;\nfn f() {{ let _ = inc!(\"x.in\"); }}\n{A_TARGET}");
-    assert_refused_only_for(
-        &reasons_in(&aliased_then_used),
-        "renames an import with `as`",
-    );
-    for import in ["extern crate std as elsewhere;", "extern crate alloc;"] {
-        let text = format!("{import}\n{A_TARGET}");
-
-        assert_refused_only_for(&reasons_in(&text), "declares an `extern crate`");
-    }
-    let plain = format!("use std::io::Write;\n{A_TARGET}");
-    assert_accepted(&reasons_in(&plain));
-}
-
-#[test]
 fn a_path_the_check_resolves_exactly_is_followed_and_any_other_is_refused_for_that() {
     let including = |path: &str| format!("#[path = \"{path}\"]\nmod shared;\n{A_TARGET}");
     assert_accepted(&reasons_in_a_lib(
@@ -503,6 +707,8 @@ fn a_path_the_check_resolves_exactly_is_followed_and_any_other_is_refused_for_th
         "./shared.rs",
         "dir//shared.rs",
         "dir\\\\shared.rs",
+        "dir/../shared.rs",
+        "../dir/../shared.rs",
         "",
     ] {
         let reasons = reasons_in_a_lib(
@@ -512,65 +718,33 @@ fn a_path_the_check_resolves_exactly_is_followed_and_any_other_is_refused_for_th
 
         assert_refused_only_for(
             &reasons,
-            "carries a `path` that is absolute, empty-stepped or leaves the repository",
+            "carries a `path` that is absolute, empty-stepped, climbs after a plain step or leaves the repository",
         );
     }
+    assert_eq!(
+        resolved("fuzz/src/lib.rs", "../x.rs").as_deref(),
+        Some("fuzz/x.rs")
+    );
+    assert_eq!(resolved("fuzz/src/lib.rs", "a/../x.rs"), None);
 }
 
 #[test]
-fn an_expect_on_a_module_or_on_fuzzed_itself_is_refused_for_that() {
-    let on_the_entry_module = A_TARGET.replace(
-        "#[allow(clippy::disallowed_types)]\nmod entry",
-        "#[expect(clippy::unwrap_used)]\n#[allow(clippy::disallowed_types)]\nmod entry",
-    );
-    let on_an_inline_module =
-        format!("#[expect(clippy::unwrap_used)]\nmod helpers {{}}\n{A_TARGET}");
-    let on_fuzzed = A_TARGET.replace(
-        "fn fuzzed(data: &[u8]) {}",
-        "#[expect(clippy::unwrap_used)]\nfn fuzzed(data: &[u8]) {}",
-    );
+fn a_root_or_an_include_that_is_or_lies_under_a_symlink_is_refused_for_that() {
+    let root_text = root_including("#[path = \"../../acceptance/src/shared.rs\"]\nmod shared;");
+    let files = [
+        (A_LIB, root_text.as_str()),
+        ("acceptance/src/shared.rs", "fn x() {}"),
+    ];
 
     assert_refused_only_for(
-        &reasons_in(&on_the_entry_module),
-        "carries an `expect` on a module",
+        &reasons_of(&files, A_LIB, &["acceptance"]),
+        "which is, or lies under, a symlink",
     );
     assert_refused_only_for(
-        &reasons_in(&on_an_inline_module),
-        "carries an `expect` on a module",
+        &reasons_of(&files, A_LIB, &["fuzz/src"]),
+        "is, or lies under, a symlink",
     );
-    assert_refused_only_for(
-        &reasons_in(&on_fuzzed),
-        "carries an `expect` on `fn fuzzed`",
-    );
-}
-
-#[test]
-fn an_attribute_inside_the_fuzz_target_call_is_refused_for_that() {
-    let on_the_closure_parameter = A_TARGET.replace(
-        "|data: &[u8]| super::fuzzed(data)",
-        "|#[allow(clippy::indexing_slicing)] data: &[u8]| super::fuzzed(data)",
-    );
-    let in_the_argument = A_TARGET.replace(
-        "super::fuzzed(data)",
-        "super::fuzzed(#[allow(clippy::indexing_slicing)] data)",
-    );
-    let in_the_closure_body = A_TARGET.replace(
-        "|data: &[u8]| super::fuzzed(data)",
-        "|data: &[u8]| { #[allow(clippy::indexing_slicing)] super::fuzzed(data) }",
-    );
-
-    assert_refused_only_for(
-        &reasons_in(&on_the_closure_parameter),
-        "holds an attribute inside the fuzz_target! call",
-    );
-    assert_refused_for(
-        &reasons_in(&in_the_argument),
-        "carries the `allow(clippy::disallowed_types)`",
-    );
-    assert_refused_for(
-        &reasons_in(&in_the_closure_body),
-        "carries the `allow(clippy::disallowed_types)`",
-    );
+    assert_accepted(&reasons_of(&files, A_LIB, &[]));
 }
 
 #[test]
@@ -585,4 +759,144 @@ fn fuzz_sources_are_the_fuzz_library_and_every_fuzz_target_file() {
     assert!(is_fuzz_source("crates/scan/fuzz_targets/scan_core.rs"));
     assert!(!is_fuzz_source("crates/scan/src/scan.rs"));
     assert!(!is_fuzz_source("fuzz/Cargo.toml"));
+}
+
+const A_MANIFEST: &str = r#"
+[package]
+name = "debar-fuzz"
+
+[[bin]]
+name = "image_open"
+path = "fuzz_targets/image_open.rs"
+
+[[bin]]
+name = "scan_core"
+path = "../crates/scan/fuzz_targets/scan_core.rs"
+"#;
+
+fn roots_of(manifest: &str, tracked: &[&str]) -> (Vec<String>, Vec<String>) {
+    let tracked: Vec<String> = tracked.iter().map(|path| (*path).to_owned()).collect();
+    let (roots, findings) = fuzz_roots(manifest, &tracked);
+    (roots, findings.iter().map(ToString::to_string).collect())
+}
+
+#[test]
+fn the_roots_are_the_library_and_every_declared_target_in_a_recognised_location() {
+    let (roots, findings) = roots_of(
+        A_MANIFEST,
+        &["fuzz/src/lib.rs", "fuzz/fuzz_targets/image_open.rs"],
+    );
+
+    assert_accepted(&findings);
+    assert_eq!(
+        roots,
+        [
+            "crates/scan/fuzz_targets/scan_core.rs",
+            "fuzz/fuzz_targets/image_open.rs",
+            "fuzz/src/lib.rs",
+        ]
+    );
+}
+
+#[test]
+fn a_declared_target_outside_the_recognised_locations_is_refused_whatever_its_kind() {
+    let unrecognised = "which is not in a recognised fuzz-target location";
+    for (declaration, why) in [
+        (
+            "[[bin]]\nname = \"x\"\npath = \"src/bin/x.rs\"",
+            unrecognised,
+        ),
+        (
+            "[[bin]]\nname = \"x\"\npath = \"../acceptance/src/x.rs\"",
+            unrecognised,
+        ),
+        (
+            "[[bin]]\nname = \"x\"\npath = \"fuzz_targets/x.txt\"",
+            unrecognised,
+        ),
+        (
+            "[[bin]]\nname = \"x\"\npath = \"fuzz_targets/a/b.rs\"",
+            unrecognised,
+        ),
+        ("[[bin]]\nname = \"x\"\npath = \"/etc/x.rs\"", unrecognised),
+        (
+            "[[bin]]\nname = \"x\"\npath = \"fuzz_targets/../src/x.rs\"",
+            unrecognised,
+        ),
+        (
+            "[[example]]\nname = \"x\"\npath = \"examples/x.rs\"",
+            unrecognised,
+        ),
+        (
+            "[[test]]\nname = \"x\"\npath = \"tests/x.rs\"",
+            unrecognised,
+        ),
+        (
+            "[[bench]]\nname = \"x\"\npath = \"benches/x.rs\"",
+            unrecognised,
+        ),
+        ("[lib]\npath = \"src/other.rs\"", unrecognised),
+        (
+            "[[bin]]\nname = \"x\"",
+            "declares a target without a plain `path`",
+        ),
+    ] {
+        let manifest = format!("{A_MANIFEST}\n{declaration}\n");
+        let (_, findings) = roots_of(&manifest, &[]);
+
+        assert_refused_only_for(&findings, why);
+    }
+}
+
+#[test]
+fn a_target_cargo_would_discover_or_a_build_script_is_refused() {
+    for tracked in [
+        "fuzz/src/main.rs",
+        "fuzz/src/bin/x.rs",
+        "fuzz/src/bin/x/main.rs",
+        "fuzz/examples/x.rs",
+        "fuzz/tests/x.rs",
+        "fuzz/benches/x.rs",
+        "fuzz/build.rs",
+    ] {
+        let (_, findings) = roots_of(A_MANIFEST, &[tracked]);
+
+        assert_refused_only_for(&findings, "which Cargo would discover as a target");
+    }
+    let with_a_build_script = "[package]\nname = \"debar-fuzz\"\nbuild = \"build.rs\"\n";
+    let (_, findings) = roots_of(with_a_build_script, &[]);
+    assert_refused_only_for(&findings, "declares a build script");
+}
+
+#[test]
+fn a_cargo_configuration_under_the_fuzz_tree_is_refused_and_one_elsewhere_is_not_its_concern() {
+    for tracked in [
+        "fuzz/.cargo/config.toml",
+        "fuzz/.cargo/config",
+        "fuzz/src/.cargo/config.toml",
+    ] {
+        let (_, findings) = roots_of(A_MANIFEST, &[tracked]);
+
+        assert_refused_only_for(&findings, "a Cargo configuration that could change");
+    }
+    let (_, findings) = roots_of(A_MANIFEST, &[".cargo/config.toml", "fuzz/src/lib.rs"]);
+    assert_accepted(&findings);
+}
+
+#[test]
+fn the_recognised_locations_are_the_fuzz_library_and_the_fuzz_targets_directories() {
+    assert!(is_a_recognised_fuzz_target_location("fuzz/src/lib.rs"));
+    assert!(is_a_recognised_fuzz_target_location(
+        "fuzz/fuzz_targets/a.rs"
+    ));
+    assert!(is_a_recognised_fuzz_target_location(
+        "crates/scan/fuzz_targets/a.rs"
+    ));
+    assert!(!is_a_recognised_fuzz_target_location("fuzz/src/other.rs"));
+    assert!(!is_a_recognised_fuzz_target_location(
+        "crates/scan/src/a.rs"
+    ));
+    assert!(!is_a_recognised_fuzz_target_location(
+        "fuzz/fuzz_targets/a.txt"
+    ));
 }
