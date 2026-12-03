@@ -46,3 +46,10 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.
 - At `0B` they are decoded again from the file when read, so the scan reads more of the file than at the default.
+
+## memory.decoder Bounds The History An Xz Block Is Decoded With
+
+- A block keeps the history its content needs, up to the smaller of its declared dictionary and this setting, so a dictionary declared larger than this over less content than this decodes whole.
+- Content that refers back further than this is decoded only up to that reference; `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- It is independent of `memory.produced-bytes`.
+- It takes no `unbounded`, and a value over 1 GiB is refused.

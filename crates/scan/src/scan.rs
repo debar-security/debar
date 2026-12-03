@@ -376,6 +376,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             ContextOfTheObject {
                 room: self.ledger.room(),
                 room_to_produce: self.room_to_produce(),
+                largest_decoder_history: self.settings.limits.largest_decoder_history,
                 most_files: self.settings.limits.most_files,
                 deepest_level: self.settings.limits.deepest_level.level(),
                 most_decoded_script_bytes: self.settings.limits.most_decoded_script_bytes,
@@ -798,6 +799,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             });
         }
         let matched = matched?;
+        if matched.outcomes.regular_expressions_skipped {
+            self.limit_reached_silently(Limit::LargestRegularExpressionObject);
+        }
         if self.ledger.scan_time_spent() {
             return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
         }
@@ -806,9 +810,6 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             layer.digests = layer.digests.joined_with(digests);
         }
         let mut outcomes = matched.outcomes;
-        if outcomes.regular_expressions_skipped {
-            self.limit_reached_silently(Limit::LargestRegularExpressionObject);
-        }
         let matched_groups = std::mem::take(&mut outcomes.matched_groups);
         if outcomes.logical.do_not_cache {
             self.current_mut().do_not_cache = true;
@@ -996,6 +997,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::LargestVbaModule
             | Limit::MostDecodedScriptBytes
             | Limit::MostProducedBytesHeld
+            | Limit::LargestDecoderHistory
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
             | Limit::EmailLineFolds
@@ -1200,6 +1202,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
+        | Limit::LargestDecoderHistory
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds

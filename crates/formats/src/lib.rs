@@ -12,6 +12,7 @@ mod gzip;
 mod html;
 mod limits;
 mod little_endian;
+mod lzma_history;
 mod mail;
 mod module;
 mod object;
@@ -23,6 +24,7 @@ mod pulled;
 mod regenerated;
 mod tar;
 mod windows_executable_sections;
+mod xz;
 mod zip;
 
 pub use context::{ContextOfTheObject, ModuleContext, PartOutcome};
@@ -46,12 +48,14 @@ pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
+pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 
 pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &ZIP_ARCHIVES,
     &GZIP_FILES,
     &BZIP2_FILES,
+    &XZ_FILES,
     &TAR_ARCHIVES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

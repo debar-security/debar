@@ -9,16 +9,17 @@
 
 use debar_image::{
     ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
-    ContentSubsignature, CountComparison, CountTest, Expression, ExpressionAnchoring,
-    ExpressionForm, ExpressionMatches, ExpressionTree, Greed, Image, ImageBuilder, InclusiveRange,
-    Indicator, KindCondition, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
-    LookDirection, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, Placement,
-    RecognitionRank, RegularExpressionSubsignature, ReportWindows, SignatureGroup,
-    SignatureProgramId, SizeCondition, Subsignature, TreeRepetition, ValueComparison,
+    ContentSubsignature, CountComparison, CountTest, ExecutableAnchor, Expression,
+    ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed, Image,
+    ImageBuilder, InclusiveRange, Indicator, KindCondition, KindDescription, LogicalConditions,
+    LogicalOutcome, LogicalSignature, LookDirection, MaskedByte, ObjectKind, OwnBytes, Pattern,
+    PatternElement, Placement, RecognitionRank, RegularExpressionSubsignature, ReportWindows,
+    SignatureGroup, SignatureProgramId, SizeCondition, Subsignature, TreeRepetition,
+    ValueComparison,
 };
 use debar_matching::{
-    ContainerEntry, GroupSelection, ObjectContext, PatternRequest, PatternSettings,
-    UnwantedCategories, container_entry_detections, scan_object,
+    ContainerEntry, ExecutableLayout, GroupSelection, ObjectContext, PatternRequest,
+    PatternSettings, UnwantedCategories, container_entry_detections, scan_object,
 };
 use regex_syntax::hir::Hir;
 
@@ -295,6 +296,69 @@ fn regular_expressions_are_not_matched_in_an_object_larger_than_the_limit() {
         detected_with(&image, object, None, Some(object.len() as u64 - 1)),
         Vec::<String>::new()
     );
+}
+
+fn regular_expressions_skipped(image: &[u8], object: &[u8], largest: u64) -> bool {
+    let image = Image::open(image).unwrap();
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: Some(largest),
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    scan_object(&image, request, || Ok(None), object)
+        .unwrap()
+        .regular_expressions_skipped
+}
+
+#[test]
+fn an_object_over_the_limit_skips_regular_expressions_only_where_one_would_be_searched() {
+    let image = image_of(
+        &[Signature {
+            name: "Test.Regular",
+            expression: leaf(2),
+            subsignatures: vec![
+                content(b"MARK"),
+                content(b"OTHER"),
+                Subsignature::RegularExpression(RegularExpressionSubsignature {
+                    trigger: Some(leaf(1)),
+                    ..regular("abc")
+                }),
+            ],
+        }],
+        None,
+    );
+    assert!(!regular_expressions_skipped(&image, b"MARK.....abc", 1));
+    assert!(regular_expressions_skipped(&image, b"MARK.OTHER....abc", 1));
+
+    let placed_at = |distance| {
+        image_of(
+            &[with_expression(
+                leaf(1),
+                RegularExpressionSubsignature {
+                    placement: Placement::FromStart { distance, shift: 0 },
+                    ..regular("abc")
+                },
+            )],
+            None,
+        )
+    };
+    assert!(regular_expressions_skipped(
+        &placed_at(6),
+        b"MARK....abc!",
+        1
+    ));
+    assert!(!regular_expressions_skipped(
+        &placed_at(32),
+        b"MARK....abc!",
+        1
+    ));
 }
 
 #[test]
@@ -831,4 +895,66 @@ fn a_regular_expression_is_matched_only_where_its_signatures_conditions_can_hold
     };
     assert!(detected_inside(&sized(13, 13), &[], object));
     assert!(!detected_inside(&sized(14, 20), &[], object));
+}
+
+#[test]
+fn a_regular_expression_placed_in_the_version_information_searches_the_whole_executable() {
+    let placed = RegularExpressionSubsignature {
+        placement: Placement::InExecutable {
+            anchor: ExecutableAnchor::VersionInformation,
+            shift: 0,
+        },
+        ..regular("abc")
+    };
+    let mut builder = ImageBuilder::new();
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::Detection,
+            group: GENERIC,
+            category: Category::Malware,
+            name: "Test.VersionExpression",
+            indicator: Indicator::Strong,
+            expression: &leaf(1),
+            subsignatures: &[content(b"MARK"), Subsignature::RegularExpression(placed)],
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+    builder.describe_object_kind(
+        ObjectKind::WindowsExecutable,
+        KindDescription {
+            executable: true,
+            ..binary_data()
+        },
+    );
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let object = b"MARK........abc";
+    let detected = |layout: Option<ExecutableLayout>| {
+        let request = PatternRequest {
+            selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
+            settings: PatternSettings {
+                potentially_unwanted: false,
+                unwanted_categories: UnwantedCategories::Every,
+                every_match: true,
+                largest_object_for_regular_expressions: None,
+            },
+            object_length: object.len() as u64,
+            context: ObjectContext::TOP_LEVEL,
+            image_fuzzy_hash: None,
+        };
+        scan_object(&image, request, || Ok(layout), object)
+            .unwrap()
+            .logical
+            .detections()
+            .count()
+            != 0
+    };
+    let with_a_key_elsewhere = ExecutableLayout {
+        version_information: vec![4],
+        ..ExecutableLayout::default()
+    };
+
+    assert!(detected(Some(with_a_key_elsewhere)));
+    assert!(detected(Some(ExecutableLayout::default())));
+    assert!(!detected(None));
 }

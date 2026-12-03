@@ -7,7 +7,7 @@ use crate::object::Object;
 const DECODED_WINDOW_BYTES: usize = 64 * 1024;
 
 pub trait ByteStream<'o>: Sized {
-    fn from_the_start(source: &Object<'o>) -> Self;
+    fn from_the_start(source: &Object<'o>, largest_history: u64) -> Self;
 
     fn next_bytes(&mut self, into: &mut [u8]) -> Result<usize, InputError>;
 }
@@ -59,15 +59,17 @@ pub fn gather<'o, S: ByteStream<'o>>(
 
 pub struct Regenerated<'o, S> {
     source: Object<'o>,
+    largest_history: u64,
     length: u64,
     reading: RefCell<Reading<S>>,
 }
 
 impl<'o, S: ByteStream<'o>> Regenerated<'o, S> {
-    pub fn new(source: Object<'o>, length: u64) -> Self {
-        let reading = RefCell::new(Reading::from_the_start(&source));
+    pub fn new(source: Object<'o>, largest_history: u64, length: u64) -> Self {
+        let reading = RefCell::new(Reading::from_the_start(&source, largest_history));
         Self {
             source,
+            largest_history,
             length,
             reading,
         }
@@ -80,7 +82,7 @@ impl<'o, S: ByteStream<'o>> ObjectBytes for Regenerated<'o, S> {
     }
 
     fn start_over(&self) {
-        *self.reading.borrow_mut() = Reading::from_the_start(&self.source);
+        *self.reading.borrow_mut() = Reading::from_the_start(&self.source, self.largest_history);
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
@@ -97,7 +99,7 @@ impl<'o, S: ByteStream<'o>> ObjectBytes for Regenerated<'o, S> {
         }
         let mut reading = self.reading.borrow_mut();
         if offset < reading.window_start {
-            *reading = Reading::from_the_start(&self.source);
+            *reading = Reading::from_the_start(&self.source, self.largest_history);
         }
         let mut filled = 0usize;
         while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
@@ -124,9 +126,9 @@ struct Reading<S> {
 }
 
 impl<'o, S: ByteStream<'o>> Reading<S> {
-    fn from_the_start(source: &Object<'o>) -> Self {
+    fn from_the_start(source: &Object<'o>, largest_history: u64) -> Self {
         Self {
-            stream: S::from_the_start(source),
+            stream: S::from_the_start(source, largest_history),
             window: vec![0u8; DECODED_WINDOW_BYTES],
             window_start: 0,
             window_length: 0,
@@ -174,7 +176,7 @@ mod tests {
     }
 
     impl<'o> ByteStream<'o> for NumberedWindows<'o> {
-        fn from_the_start(source: &Object<'o>) -> Self {
+        fn from_the_start(source: &Object<'o>, _largest_history: u64) -> Self {
             Self {
                 source: source.clone(),
                 windows_made: 0,
@@ -199,7 +201,11 @@ mod tests {
         let source = Object::held(vec![0], work.clone());
         let window = u64::try_from(DECODED_WINDOW_BYTES).unwrap_or(u64::MAX);
         let regenerated = Object::regenerable(
-            Box::new(Regenerated::<NumberedWindows<'_>>::new(source, window * 3)),
+            Box::new(Regenerated::<NumberedWindows<'_>>::new(
+                source,
+                0,
+                window * 3,
+            )),
             work.clone(),
         );
         let mut first = [0u8; 4];
