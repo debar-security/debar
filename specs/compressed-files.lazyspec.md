@@ -6,7 +6,7 @@
 
 # Compressed files
 
-What a scan finds inside a gzip or bzip2 file, as a user of the supported signature format observes it.
+What a scan finds inside a gzip, bzip2 or xz file, as a user of the supported signature format observes it.
 
 ## A Gzip File's Content Is Scanned As One Object
 
@@ -27,6 +27,24 @@ What a scan finds inside a gzip or bzip2 file, as a user of the supported signat
 ## A Damaged Bzip2 File Is Scanned As The Whole 8,192-Byte Pieces Decoded Before The Damage
 
 - When a block is corrupt, its check value is wrong or the file ends early, the content is the 8,192-byte pieces completed before then.
+
+## An Xz File's Content Is Scanned As One Object
+
+- The content of every stream, one after another, is one object one level below the file, typed from its bytes.
+- Zero padding between streams is passed over.
+- Blocks filtered by delta, x86, PowerPC, IA-64, ARM, ARM-Thumb or SPARC are decoded through their filters.
+- A stream starting at a multiple of 262,144 bytes into the file, after any padding, is not decoded; the streams before it are.
+- A detection in the content is reported on that object.
+
+## A Damaged Xz File Is Scanned Only When The Damage Follows A Block's End In The Same 262,144 Bytes
+
+- When a block's check value, its padding, the next block's header, the index, the footer or what follows the stream is damaged, the content decoded so far is scanned if that damage ends within the same 262,144-byte piece of the file as the last block decoded.
+- Otherwise, and whenever the file ends early, a block's data is corrupt or the first stream's header is damaged, the content is not scanned.
+- A block whose dictionary is over 1 GiB, or whose filters are not among those decoded, is damage at its header.
+
+## Decoding An Xz Block Holds At Most 16 MiB Of History
+
+- A block whose dictionary is over 16 MiB is decoded to its first 8 MiB, the content ends there, and `held-bytes` is named among the limits reached.
 
 ## A Compressed File Whose Content Is Over A Size Limit Has Its Content Skipped
 

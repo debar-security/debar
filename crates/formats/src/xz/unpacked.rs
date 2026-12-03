@@ -1,0 +1,443 @@
+use debar_matching::{ByteWork, WorkMeter};
+use debar_platform::input::InputError;
+use lzma_rust2::filter::StreamFilter;
+use lzma_rust2::{Action, FilterConfig, Lzma2Stream, Status};
+
+use crate::compressed_bits::CompressedBytes;
+use crate::decoded_child::{DamagedContent, DecodedStream};
+use crate::object::Object;
+use crate::regenerated::ByteStream;
+use crate::xz::block_check::{BlockCheck, CheckKind};
+use crate::xz::filter_chain::FilterChain;
+use crate::xz::headers::{
+    BlockHeader, BlocksSummary, FilterFlags, IndexRecord, NextInStream, Read, StreamFlags,
+    read_block_header_or_index, read_index, read_stream_footer, read_stream_header,
+};
+
+const MEBIBYTE: u64 = 1024 * 1024;
+const INPUT_CALL_BYTES: u64 = 256 * 1024;
+const LARGEST_DICTIONARY: u64 = 1024 * MEBIBYTE;
+const LARGEST_HISTORY: u64 = 16 * MEBIBYTE;
+const LZMA2_FILTER_ID: u64 = 0x21;
+const LARGEST_DICTIONARY_PROPERTY: u8 = 40;
+const DICTIONARY_SHIFT: u32 = 11;
+const STREAM_PADDING_BYTES: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreFilter {
+    Delta,
+    X86,
+    PowerPc,
+    Ia64,
+    Arm,
+    ArmThumb,
+    Sparc,
+}
+
+const PRE_FILTERS: [(u64, PreFilter); 7] = [
+    (0x03, PreFilter::Delta),
+    (0x04, PreFilter::X86),
+    (0x05, PreFilter::PowerPc),
+    (0x06, PreFilter::Ia64),
+    (0x07, PreFilter::Arm),
+    (0x08, PreFilter::ArmThumb),
+    (0x09, PreFilter::Sparc),
+];
+
+pub struct Unpacked<'o> {
+    input: CompressedBytes<'o>,
+    phase: Phase,
+    last_block_ended_in_call: Option<u64>,
+    ending: Ending,
+    work: WorkMeter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Going,
+    Whole,
+    HistoryOutgrown,
+    Damaged { at: u64, content: DamagedContent },
+}
+
+enum Phase {
+    StreamHeader,
+    BlockOrIndex(Stream),
+    BlockData(Stream, Box<Block>),
+    BlockEnd(Stream, Box<Block>),
+    StreamPadding,
+    Ended,
+}
+
+struct Stream {
+    flags: StreamFlags,
+    blocks: BlocksSummary,
+}
+
+struct Block {
+    header_length: u64,
+    decoder: Lzma2Stream,
+    dictionary: u64,
+    filters: FilterChain,
+    settled: Vec<u8>,
+    handed_out: usize,
+    check: BlockCheck,
+    uncompressed: u64,
+    lzma2_ended: bool,
+}
+
+enum Made {
+    Bytes(usize),
+    Nothing,
+    Ended,
+}
+
+impl<'o> ByteStream<'o> for Unpacked<'o> {
+    fn from_the_start(source: &Object<'o>) -> Self {
+        Self {
+            input: CompressedBytes::new(source.clone()),
+            phase: Phase::StreamHeader,
+            last_block_ended_in_call: None,
+            ending: Ending::Going,
+            work: source.work(),
+        }
+    }
+
+    fn next_bytes(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
+        let mut written = 0usize;
+        while written < into.len() {
+            let rest = into.get_mut(written..).unwrap_or_default();
+            match self.step(rest)? {
+                Made::Bytes(made) => written = written.saturating_add(made),
+                Made::Nothing => {}
+                Made::Ended => break,
+            }
+        }
+        Ok(written)
+    }
+}
+
+impl<'o> DecodedStream<'o> for Unpacked<'o> {
+    const LIMITS_CHECKED_EVERY: u64 = MEBIBYTE;
+
+    fn damaged_at(&self) -> Option<u64> {
+        match self.ending {
+            Ending::Damaged { at, .. } => Some(at),
+            Ending::Going | Ending::Whole | Ending::HistoryOutgrown => None,
+        }
+    }
+
+    fn damaged_content(&self) -> DamagedContent {
+        match self.ending {
+            Ending::Damaged { content, .. } => content,
+            Ending::Going | Ending::Whole | Ending::HistoryOutgrown => {
+                DamagedContent::ScannedUpToTheDamage
+            }
+        }
+    }
+
+    fn history_outgrown(&self) -> bool {
+        self.ending == Ending::HistoryOutgrown
+    }
+}
+
+impl Unpacked<'_> {
+    fn step(&mut self, into: &mut [u8]) -> Result<Made, InputError> {
+        let at = self.input.taken();
+        let phase = std::mem::replace(&mut self.phase, Phase::Ended);
+        self.phase = match phase {
+            Phase::Ended => return Ok(Made::Ended),
+            Phase::StreamHeader => match read_stream_header(&mut self.input)? {
+                Read::Found(flags) => Phase::BlockOrIndex(Stream {
+                    flags,
+                    blocks: BlocksSummary::default(),
+                }),
+                Read::Damaged => self.damaged(at),
+                Read::InputEnded => self.input_ended(at),
+            },
+            Phase::BlockOrIndex(stream) => self.block_or_index(stream)?,
+            Phase::BlockData(stream, block) => {
+                let (made, phase) = self.decode(stream, block, into)?;
+                self.phase = phase;
+                return Ok(made);
+            }
+            Phase::BlockEnd(mut stream, block) => {
+                match self.block_end(stream.flags.check, *block)? {
+                    Read::Found(record) => {
+                        stream.blocks.add(record);
+                        Phase::BlockOrIndex(stream)
+                    }
+                    Read::Damaged => self.damaged(at),
+                    Read::InputEnded => self.input_ended(at),
+                }
+            }
+            Phase::StreamPadding => self.stream_padding()?,
+        };
+        Ok(Made::Nothing)
+    }
+
+    fn block_or_index(&mut self, stream: Stream) -> Result<Phase, InputError> {
+        let at = self.input.taken();
+        Ok(match read_block_header_or_index(&mut self.input)? {
+            Read::Found(NextInStream::Block(header)) => match block(&header, stream.flags.check) {
+                Some(block) => {
+                    self.last_block_ended_in_call = None;
+                    Phase::BlockData(stream, Box::new(block))
+                }
+                None => self.damaged(at),
+            },
+            Read::Found(NextInStream::Index) => self.index_and_footer(&stream)?,
+            Read::Damaged => self.damaged(at),
+            Read::InputEnded => self.input_ended(at),
+        })
+    }
+
+    fn decode(
+        &mut self,
+        stream: Stream,
+        mut block: Box<Block>,
+        into: &mut [u8],
+    ) -> Result<(Made, Phase), InputError> {
+        if block.handed_out < block.settled.len() {
+            let handed = block.hand_out(into);
+            self.work.charge_bytes_within_the_budget(
+                ByteWork::Decoded,
+                u64::try_from(handed).unwrap_or(u64::MAX),
+            )?;
+            return Ok((Made::Bytes(handed), Phase::BlockData(stream, block)));
+        }
+        block.settled.clear();
+        block.handed_out = 0;
+        if block.lzma2_ended {
+            return Ok((Made::Nothing, Phase::BlockEnd(stream, block)));
+        }
+        let Some(room) = room_within_the_history(&block, into.len()) else {
+            self.ending = Ending::HistoryOutgrown;
+            return Ok((Made::Ended, Phase::Ended));
+        };
+        let at = self.input.taken();
+        let input = self.input.unused()?;
+        if input.is_empty() {
+            return Ok((Made::Nothing, self.input_ended(at)));
+        }
+        let mut decoded = vec![0u8; room];
+        let Ok(result) = block.decoder.process(input, &mut decoded, Action::Run) else {
+            return Ok((Made::Nothing, self.damaged(at)));
+        };
+        self.input.consume(result.bytes_consumed);
+        block.filter(decoded.get(..result.bytes_produced).unwrap_or_default());
+        if result.status == Status::StreamEnd {
+            block.finish_filtering();
+            self.last_block_ended_in_call = Some(call_of(self.input.taken().saturating_sub(1)));
+        } else if result.bytes_consumed == 0 && result.bytes_produced == 0 {
+            return Ok((Made::Nothing, self.damaged(at)));
+        }
+        Ok((Made::Nothing, Phase::BlockData(stream, block)))
+    }
+
+    fn block_end(
+        &mut self,
+        check: CheckKind,
+        block: Block,
+    ) -> Result<Read<IndexRecord>, InputError> {
+        let compressed = block.decoder.total_in();
+        for _ in 0..compressed.wrapping_neg() % 4 {
+            match self.input.next_byte()? {
+                Some(0) => {}
+                Some(_) => return Ok(Read::Damaged),
+                None => return Ok(Read::InputEnded),
+            }
+        }
+        let mut stored = vec![0u8; check.length()];
+        for slot in &mut stored {
+            let Some(byte) = self.input.next_byte()? else {
+                return Ok(Read::InputEnded);
+            };
+            *slot = byte;
+        }
+        if !block.check.holds(&stored) {
+            return Ok(Read::Damaged);
+        }
+        Ok(Read::Found(IndexRecord {
+            unpadded_size: block
+                .header_length
+                .saturating_add(compressed)
+                .saturating_add(u64::try_from(stored.len()).unwrap_or(u64::MAX)),
+            uncompressed_size: block.uncompressed,
+        }))
+    }
+
+    fn index_and_footer(&mut self, stream: &Stream) -> Result<Phase, InputError> {
+        let at = self.input.taken();
+        let index = match read_index(&mut self.input)? {
+            Read::Found(index) if index.blocks.matches(&stream.blocks) => index,
+            Read::Found(_) | Read::Damaged => return Ok(self.damaged(at)),
+            Read::InputEnded => return Ok(self.input_ended(at)),
+        };
+        let footer_at = self.input.taken();
+        Ok(
+            match read_stream_footer(&mut self.input, stream.flags, index.length)? {
+                Read::Found(()) => Phase::StreamPadding,
+                Read::Damaged => self.damaged(footer_at),
+                Read::InputEnded => self.input_ended(footer_at),
+            },
+        )
+    }
+
+    fn stream_padding(&mut self) -> Result<Phase, InputError> {
+        loop {
+            let at = self.input.taken();
+            let first = self.input.unused()?.first().copied();
+            if at.is_multiple_of(INPUT_CALL_BYTES) || first.is_none() {
+                self.ending = Ending::Whole;
+                return Ok(Phase::Ended);
+            }
+            if first != Some(0) {
+                return Ok(Phase::StreamHeader);
+            }
+            for _ in 0..STREAM_PADDING_BYTES {
+                match self.input.next_byte()? {
+                    Some(0) => {}
+                    Some(_) => return Ok(self.damaged(at)),
+                    None => return Ok(self.input_ended(at)),
+                }
+            }
+        }
+    }
+
+    fn damaged(&mut self, at: u64) -> Phase {
+        let found_in = call_of(self.input.taken().saturating_sub(1));
+        let content = if self.last_block_ended_in_call == Some(found_in) {
+            DamagedContent::ScannedUpToTheDamage
+        } else {
+            DamagedContent::NotScanned
+        };
+        self.ending = Ending::Damaged { at, content };
+        Phase::Ended
+    }
+
+    fn input_ended(&mut self, at: u64) -> Phase {
+        self.ending = Ending::Damaged {
+            at,
+            content: DamagedContent::NotScanned,
+        };
+        Phase::Ended
+    }
+}
+
+impl Block {
+    fn hand_out(&mut self, into: &mut [u8]) -> usize {
+        let waiting = self.settled.get(self.handed_out..).unwrap_or_default();
+        let count = waiting.len().min(into.len());
+        let (Some(to), Some(from)) = (into.get_mut(..count), waiting.get(..count)) else {
+            return 0;
+        };
+        to.copy_from_slice(from);
+        self.check.update(from);
+        self.handed_out = self.handed_out.saturating_add(count);
+        self.uncompressed = self
+            .uncompressed
+            .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        count
+    }
+
+    fn filter(&mut self, decoded: &[u8]) {
+        self.filters.push(decoded, &mut self.settled);
+    }
+
+    fn finish_filtering(&mut self) {
+        self.filters.finish(&mut self.settled);
+        self.lzma2_ended = true;
+    }
+}
+
+const fn call_of(offset: u64) -> u64 {
+    offset / INPUT_CALL_BYTES
+}
+
+fn room_within_the_history(block: &Block, wanted: usize) -> Option<usize> {
+    if block.dictionary <= LARGEST_HISTORY {
+        return Some(wanted);
+    }
+    let most_held_while_growing = LARGEST_HISTORY / 2;
+    let room = most_held_while_growing.checked_sub(block.decoder.total_out())?;
+    let room = usize::try_from(room).unwrap_or(usize::MAX).min(wanted);
+    (room > 0).then_some(room)
+}
+
+fn block(header: &BlockHeader, check: CheckKind) -> Option<Block> {
+    let (lzma2, pre_filters) = header.filters.split_last()?;
+    if lzma2.id != LZMA2_FILTER_ID {
+        return None;
+    }
+    let [dictionary_property] = lzma2.properties.as_slice() else {
+        return None;
+    };
+    let dictionary = dictionary_size(*dictionary_property)?;
+    let filters = pre_filters
+        .iter()
+        .rev()
+        .map(|flags| pre_filter(flags).and_then(|config| StreamFilter::new(&config).ok()))
+        .collect::<Option<Vec<StreamFilter>>>()?;
+    Some(Block {
+        header_length: header.length,
+        decoder: Lzma2Stream::new(u32::try_from(dictionary).unwrap_or(u32::MAX)),
+        dictionary,
+        filters: FilterChain::decoding_in_order(filters),
+        settled: Vec::new(),
+        handed_out: 0,
+        check: BlockCheck::new(check),
+        uncompressed: 0,
+        lzma2_ended: false,
+    })
+}
+
+fn dictionary_size(property: u8) -> Option<u64> {
+    if property > LARGEST_DICTIONARY_PROPERTY {
+        return None;
+    }
+    let size = if property == LARGEST_DICTIONARY_PROPERTY {
+        u64::from(u32::MAX)
+    } else {
+        (2u64 | u64::from(property & 1))
+            .checked_shl(u32::from(property / 2).saturating_add(DICTIONARY_SHIFT))?
+    };
+    (size <= LARGEST_DICTIONARY).then_some(size)
+}
+
+fn pre_filter(flags: &FilterFlags) -> Option<FilterConfig> {
+    let (_, kind) = PRE_FILTERS.iter().find(|(id, _)| *id == flags.id)?;
+    if *kind == PreFilter::Delta {
+        let [distance_less_one] = flags.properties.as_slice() else {
+            return None;
+        };
+        return Some(FilterConfig::new_delta(
+            u32::from(*distance_less_one).saturating_add(1),
+        ));
+    }
+    let start = match flags.properties.as_slice() {
+        [] => 0,
+        [a, b, c, d] => u32::from_le_bytes([*a, *b, *c, *d]),
+        _ => return None,
+    };
+    if !start.is_multiple_of(alignment(*kind)) {
+        return None;
+    }
+    Some(match kind {
+        PreFilter::X86 | PreFilter::Delta => FilterConfig::new_bcj_x86(start),
+        PreFilter::PowerPc => FilterConfig::new_bcj_ppc(start),
+        PreFilter::Ia64 => FilterConfig::new_bcj_ia64(start),
+        PreFilter::Arm => FilterConfig::new_bcj_arm(start),
+        PreFilter::ArmThumb => FilterConfig::new_bcj_arm_thumb(start),
+        PreFilter::Sparc => FilterConfig::new_bcj_sparc(start),
+    })
+}
+
+const fn alignment(kind: PreFilter) -> u32 {
+    match kind {
+        PreFilter::Delta | PreFilter::X86 => 1,
+        PreFilter::ArmThumb => 2,
+        PreFilter::PowerPc | PreFilter::Arm | PreFilter::Sparc => 4,
+        PreFilter::Ia64 => 16,
+    }
+}
