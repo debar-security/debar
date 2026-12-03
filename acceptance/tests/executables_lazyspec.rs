@@ -137,6 +137,8 @@ const ELF_PLACED: [Placed; 3] = [
 const SECTION_COUNTS: &str = "\
 Test.TwoSections;Engine:51-255,Target:1,NumberOfSections:2-2;0;4d5a0000
 Test.ThreeSections;Engine:51-255,Target:1,NumberOfSections:3-3;0;4d5a0000
+Test.ElfVersionExpression;Engine:81-255,Target:6;0&1;454c46454e545259;VI:0/ELF__END/
+Test.ElfVersionPattern;Engine:51-255,Target:6;0;VI:454c46454e545259
 ";
 
 fn databases(test: &str) -> (PathBuf, CompiledImage) {
@@ -254,7 +256,10 @@ fn a_signature_placed_at_an_executables_entry_point_or_sections_is_detected_wher
 
     let found = detected(&directory, &compiled.image, &elf_file());
     let placed: Vec<&Placed> = ELF_PLACED.iter().collect();
-    assert_eq!(found, names(&placed), "{REQUIREMENT}");
+    let mut expected = names(&placed);
+    expected.push("Test.ElfVersionExpression.UNOFFICIAL".to_owned());
+    expected.sort();
+    assert_eq!(found, expected, "{REQUIREMENT}");
 }
 
 #[test]
@@ -272,6 +277,14 @@ fn no_placed_signature_is_detected_in_an_executable_whose_header_does_not_parse(
         .filter(|placed| ["0", "*"].contains(&placed.offset))
         .collect();
     assert_eq!(found, names(&still), "{REQUIREMENT}");
+
+    let mut broken_elf = elf_file();
+    broken_elf[44..46].copy_from_slice(&200u16.to_le_bytes());
+    let found = detected(&directory, &compiled.image, &broken_elf);
+    assert!(
+        !found.contains(&"Test.ElfVersionExpression.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT}"
+    );
 }
 
 fn section_hash_databases(test: &str, executable: &[u8]) -> (PathBuf, CompiledImage) {

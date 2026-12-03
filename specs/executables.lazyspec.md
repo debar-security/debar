@@ -16,12 +16,14 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - A Windows executable's section starts are rounded down to its file alignment, and its sizes rounded up, as the reference scanner rounds them.
 - `EOF-n` counts back from the end of the file, as in any other file.
 - A logical signature's `NumberOfSections` condition holds when the executable has that many sections.
+- In an ELF file, a regular expression placed at `VI` is searched for across the whole file, and a pattern placed at `VI` never matches.
 
 ## No Placed Signature Is Detected In An Executable Whose Header Does Not Parse
 
 - Where the reference scanner cannot read an executable's header, no signature placed at its entry point, a section or its end is detected.
 - That includes a signature for any kind of object placed before the end.
 - Signatures at an absolute offset or anywhere are still detected.
+- In an ELF file whose header does not parse, a regular expression placed at `VI` is not detected.
 
 ## A Signature Placed In A Windows Executable's Version Information Is Detected Where The Reference Scanner Places It
 

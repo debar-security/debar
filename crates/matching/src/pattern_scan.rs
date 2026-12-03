@@ -23,13 +23,14 @@ use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins}
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
 use crate::verification::{PositionSet, RetainedBytes, anchor_rules_out, earliest_end};
 use crate::whole_object::WholeObject;
-use crate::work_meter::WorkMeter;
+use crate::work_meter::{ByteWork, WorkMeter};
 
 const POSITIONS_PER_PASS: u64 = 4096;
 const CHUNK_LENGTH: usize = 128 * 1024;
 const ARMED_FILTER_WORDS: usize = 1 << 10;
 const LONGEST_DEFERRED_REACH: u64 = 1 << 16;
 const WORDS_PER_INDEX_BLOCK: usize = 16;
+const PLACED_CANDIDATE_BYTES: u64 = 16;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PatternSettings<'s> {
@@ -856,6 +857,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     lookback: u32,
     executable_layout: Option<ExecutableLayout>,
     layout_need: LayoutNeed,
+    work: WorkMeter,
     retained: Vec<u8>,
     first_retained: u64,
     fed: u64,
@@ -916,7 +918,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
         matched_before: &MatchedGroups,
     ) -> Result<Self, PatternScanError> {
-        Self::reusing_with_layout_for(image, request, |_| executable_layout(), matched_before)
+        Self::reusing_with_layout_for(
+            image,
+            request,
+            |_| executable_layout(),
+            matched_before,
+            &WorkMeter::unlimited(),
+        )
     }
 
     #[inline(never)]
@@ -927,6 +935,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             VersionInformationNeed,
         ) -> Result<Option<ExecutableLayout>, InputError>,
         matched_before: &MatchedGroups,
+        work: &WorkMeter,
     ) -> Result<Self, PatternScanError> {
         let selected = selected_groups(image, request.selection)?;
         let version_information = selected.version_information_need();
@@ -989,6 +998,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             lookback,
             executable_layout,
             layout_need: selected.layout,
+            work: work.clone(),
             retained: Vec::new(),
             first_retained: 0,
             fed: 0,
@@ -1367,7 +1377,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let mut placed = Vec::new();
         let mut starts = Vec::new();
         let mut signatures = Vec::new();
-        for (group_index, group) in self.groups.iter().enumerate() {
+        'groups: for (group_index, group) in self.groups.iter().enumerate() {
             signatures.clear();
             signatures.extend(group.view.positional());
             group.view.placed_by_anchor_that_may_match(
@@ -1384,6 +1394,18 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 placed_starts(record.placement, self.object_length, layout, &mut starts);
                 if starts.is_empty() {
                     continue;
+                }
+                if self
+                    .work
+                    .charge_bytes_within_the_budget(
+                        ByteWork::Decoded,
+                        u64::try_from(starts.len())
+                            .unwrap_or(u64::MAX)
+                            .saturating_mul(PLACED_CANDIDATE_BYTES),
+                    )
+                    .is_err()
+                {
+                    break 'groups;
                 }
                 let program = group.view.program_header(record.first_program)?;
                 for (first_start, last_start) in starts.iter().copied() {

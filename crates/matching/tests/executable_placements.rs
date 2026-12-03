@@ -16,6 +16,7 @@ use debar_image::{
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, MatchedGroups, ObjectContext,
     PatternRequest, PatternScan, PatternSettings, UnwantedCategories, VersionInformationNeed,
+    WorkMeter,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -461,6 +462,7 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
                 Ok(None)
             },
             &MatchedGroups::default(),
+            &WorkMeter::unlimited(),
         )
         .unwrap();
         asked
@@ -477,4 +479,70 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
         Some(VersionInformationNeed::NotWanted)
     );
     assert_eq!(need(in_version_information, ObjectKind::BinaryData), None);
+}
+
+fn placed_in_version_information_against_many_keys(work: &WorkMeter) {
+    const SIGNATURES: u8 = 8;
+    const KEYS: u64 = 1 << 16;
+    let patterns: Vec<Pattern> = (0..SIGNATURES)
+        .map(|index| exact(&[b'K', b'E', b'Y', b'0' + index]))
+        .collect();
+    let signatures: Vec<(SignatureGroup, Placement, Pattern)> = patterns
+        .into_iter()
+        .map(|pattern| {
+            (
+                EXECUTABLES,
+                in_executable(ExecutableAnchor::VersionInformation, 0),
+                pattern,
+            )
+        })
+        .collect();
+    let image = image_with(&signatures);
+    let image = Image::open(&image).unwrap();
+    let object = vec![0u8; usize::try_from(KEYS).unwrap()];
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
+        settings: PatternSettings {
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+        },
+        object_length: KEYS,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    let every_position_a_key = ExecutableLayout {
+        version_information: (0..KEYS).collect(),
+        ..layout()
+    };
+    let mut scan = PatternScan::reusing_with_layout_for(
+        &image,
+        request,
+        |_| Ok(Some(every_position_a_key)),
+        &MatchedGroups::default(),
+        work,
+    )
+    .unwrap();
+    scan.feed(&object).unwrap();
+}
+
+#[test]
+fn placing_signatures_at_every_version_information_key_is_charged_to_the_work_budget() {
+    let work = WorkMeter::allowing(1 << 40);
+
+    placed_in_version_information_against_many_keys(&work);
+
+    let eight_signatures_at_each_of_65536_keys = 8 * 65_536;
+    assert!(work.spent() >= eight_signatures_at_each_of_65536_keys / 16);
+}
+
+#[test]
+fn placing_signatures_at_version_information_keys_stops_within_the_work_budget() {
+    let work = WorkMeter::allowing(10_000);
+
+    placed_in_version_information_against_many_keys(&work);
+
+    assert!(work.ran_out());
+    assert!(work.spent() <= 10_000);
 }

@@ -31,6 +31,7 @@ pub(crate) fn match_own_bytes(
         request,
         |version_information| executable_layout(kind, bytes, &layout_work, version_information),
         matched_before,
+        work,
     )?;
     let mut digesting =
         (!digest_need.is_empty()).then(|| DigestsInProgress::new(digest_need, work.clone()));
