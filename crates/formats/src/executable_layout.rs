@@ -1,19 +1,25 @@
+mod address_index;
 mod elf;
 mod header_fields;
+mod version_information;
 mod windows_executable;
 
 pub(crate) use windows_executable::hashed_sections;
 
 use debar_image::ObjectKind;
-use debar_matching::ExecutableLayout;
+use debar_matching::{ExecutableLayout, VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 pub fn executable_layout(
     kind: ObjectKind,
     object: &dyn ObjectBytes,
+    work: &WorkMeter,
+    version_information: VersionInformationNeed,
 ) -> Result<Option<ExecutableLayout>, InputError> {
     match kind {
-        ObjectKind::WindowsExecutable => windows_executable::layout(object),
+        ObjectKind::WindowsExecutable => {
+            windows_executable::layout(object, work, version_information)
+        }
         ObjectKind::Elf => elf::layout(object),
         _ => Ok(None),
     }

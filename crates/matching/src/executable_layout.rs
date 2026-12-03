@@ -4,7 +4,13 @@ use debar_image::{ExecutableAnchor, Placement};
 pub struct ExecutableLayout {
     pub entry_point: u32,
     pub sections: Vec<ExecutableSection>,
-    pub version_information: Vec<u32>,
+    pub version_information: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionInformationNeed {
+    Wanted,
+    NotWanted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +120,7 @@ fn executable_ranges(
         ExecutableAnchor::VersionInformation => layout
             .version_information
             .iter()
-            .map(|offset| (u64::from(*offset), u64::from(*offset)))
+            .map(|offset| (*offset, *offset))
             .collect(),
     };
     starts.extend(ranges);

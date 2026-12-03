@@ -1,8 +1,8 @@
 use debar_image::{
-    AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExpressionAnchoring,
-    ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError, InPlaceAutomaton,
-    MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm, ReportWindows,
-    SignatureGroup, automaton_in_place, compile_text, compile_text_lazily,
+    AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExecutableAnchor,
+    ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError,
+    InPlaceAutomaton, MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm,
+    ReportWindows, SignatureGroup, automaton_in_place, compile_text, compile_text_lazily,
 };
 use debar_platform::input::InputError;
 use regex_automata::dfa::Automaton as _;
@@ -96,14 +96,7 @@ pub(crate) fn match_plug_ins<'m>(
         .largest_object_for_regular_expressions
         .is_some_and(|largest| object_length > largest)
     {
-        let any_armed = plug_ins
-            .expression_triggers()
-            .any(|trigger| armed_to_run(trigger, state));
-        return Ok(if any_armed {
-            RegularExpressions::SkippedForSize
-        } else {
-            RegularExpressions::Searched
-        });
+        return any_would_be_searched(group, plug_ins, state, request, object_length);
     }
     let known_first_ends = match object {
         WholeObject::Paged(pages) => {
@@ -147,6 +140,39 @@ pub(crate) fn match_plug_ins<'m>(
                 &CountedMatches::EachStart(starts),
                 MatchingPass::Main,
             )?;
+        }
+    }
+    Ok(RegularExpressions::Searched)
+}
+
+fn any_would_be_searched<'m>(
+    group: SignatureGroup,
+    plug_ins: &PlugInSubsignatures<'m>,
+    state: &LogicalState<'_>,
+    request: &PlugInRequest<'_, 'm>,
+    object_length: u64,
+) -> Result<RegularExpressions, PatternScanError> {
+    for (index, trigger) in plug_ins.expression_triggers().enumerate() {
+        if armed_to_run(trigger, state)
+            && expression_to_search(
+                group,
+                plug_ins,
+                index,
+                trigger,
+                state,
+                request,
+                object_length,
+            )?
+            .is_some_and(|record| {
+                subject_of(
+                    &record,
+                    request,
+                    usize::try_from(object_length).unwrap_or(usize::MAX),
+                )
+                .is_some()
+            })
+        {
+            return Ok(RegularExpressions::SkippedForSize);
         }
     }
     Ok(RegularExpressions::Searched)
@@ -377,6 +403,13 @@ fn subject_of(
             START_WRAPPED_TO_ANYWHERE => (0, 0, true),
             START_WRAPPED_TO_NOWHERE => return None,
             start => (start, shift, false),
+        },
+        Placement::InExecutable {
+            anchor: ExecutableAnchor::VersionInformation,
+            ..
+        } => match request.layout {
+            LayoutState::Known(_) => (0, 0, true),
+            LayoutState::Missing | LayoutState::NotExecutable => return None,
         },
         Placement::InExecutable { .. } => {
             let mut ranges = Vec::new();

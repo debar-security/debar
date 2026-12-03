@@ -14,7 +14,10 @@ use serde_json::Value;
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
-use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
+use acceptance::windows_executable::{
+    VERSION_LANGUAGES_AT, VERSION_NAMES_AT, VersionResource, WindowsExecutable, WindowsSection,
+    utf16, version_resources, version_string_from_its_key, with_resource_directory,
+};
 use acceptance::{
     CompiledImage, comparison_report_with, compile, detections, lowercase_hex, scratch_directory,
     write_file,
@@ -134,6 +137,8 @@ const ELF_PLACED: [Placed; 3] = [
 const SECTION_COUNTS: &str = "\
 Test.TwoSections;Engine:51-255,Target:1,NumberOfSections:2-2;0;4d5a0000
 Test.ThreeSections;Engine:51-255,Target:1,NumberOfSections:3-3;0;4d5a0000
+Test.ElfVersionExpression;Engine:81-255,Target:6;0&1;454c46454e545259;VI:0/ELF__END/
+Test.ElfVersionPattern;Engine:51-255,Target:6;0;VI:454c46454e545259
 ";
 
 fn databases(test: &str) -> (PathBuf, CompiledImage) {
@@ -251,7 +256,10 @@ fn a_signature_placed_at_an_executables_entry_point_or_sections_is_detected_wher
 
     let found = detected(&directory, &compiled.image, &elf_file());
     let placed: Vec<&Placed> = ELF_PLACED.iter().collect();
-    assert_eq!(found, names(&placed), "{REQUIREMENT}");
+    let mut expected = names(&placed);
+    expected.push("Test.ElfVersionExpression.UNOFFICIAL".to_owned());
+    expected.sort();
+    assert_eq!(found, expected, "{REQUIREMENT}");
 }
 
 #[test]
@@ -269,6 +277,14 @@ fn no_placed_signature_is_detected_in_an_executable_whose_header_does_not_parse(
         .filter(|placed| ["0", "*"].contains(&placed.offset))
         .collect();
     assert_eq!(found, names(&still), "{REQUIREMENT}");
+
+    let mut broken_elf = elf_file();
+    broken_elf[44..46].copy_from_slice(&200u16.to_le_bytes());
+    let found = detected(&directory, &compiled.image, &broken_elf);
+    assert!(
+        !found.contains(&"Test.ElfVersionExpression.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT}"
+    );
 }
 
 fn section_hash_databases(test: &str, executable: &[u8]) -> (PathBuf, CompiledImage) {
@@ -611,4 +627,178 @@ fn a_section_over_one_gibibyte_is_not_hashed(requirement: &str) {
         ),
         "{requirement}"
     );
+}
+
+const RESOURCES_ADDRESS: u32 = 0x2000;
+const RESOURCES_AT: usize = 0x600;
+
+fn with_version_resources(resources: &[VersionResource<'_>]) -> Vec<u8> {
+    let executable = WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: 0x400,
+        sections: vec![
+            WindowsSection {
+                virtual_address: 0x1000,
+                virtual_size: 0x200,
+                raw_pointer: 0x400,
+                raw_size: 0x200,
+            },
+            WindowsSection {
+                virtual_address: RESOURCES_ADDRESS,
+                virtual_size: 0x1000,
+                raw_pointer: 0x600,
+                raw_size: 0x1000,
+            },
+        ],
+        length: 0x1600,
+    };
+    let mut bytes = executable.bytes();
+    let tree = version_resources(RESOURCES_ADDRESS, resources);
+    bytes[RESOURCES_AT..RESOURCES_AT + tree.len()].copy_from_slice(&tree);
+    with_resource_directory(
+        &mut bytes,
+        RESOURCES_ADDRESS,
+        u32::try_from(tree.len()).unwrap(),
+    );
+    bytes
+}
+
+fn version_databases(test: &str, placed: &[(&str, &str, Vec<u8>)]) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let mut lines = String::new();
+    for (name, offset, body) in placed {
+        writeln!(
+            lines,
+            "{name};Engine:51-255,Target:1;0;{offset}:{}",
+            lowercase_hex(body)
+        )
+        .unwrap();
+    }
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ldb"), lines.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn unofficial(names: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = names
+        .iter()
+        .map(|name| format!("{name}.UNOFFICIAL"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_signature_placed_in_a_windows_executables_version_information_is_detected_where_the_reference_scanner_places_it()
+ {
+    const REQUIREMENT: &str = "A Signature Placed In A Windows Executable's Version Information Is Detected Where The Reference Scanner Places It";
+    let keys: Vec<String> = (1..=17).map(|index| format!("Key{index:02}")).collect();
+    let mut placed = vec![
+        (
+            "Test.VersionKey",
+            "VI",
+            version_string_from_its_key("CompanyName", "Acme Widgets"),
+        ),
+        (
+            "Test.SecondVersionKey",
+            "VI",
+            version_string_from_its_key("ProductName", "Gizmo"),
+        ),
+        ("Test.VersionValue", "VI", utf16("Acme Widgets")),
+        ("Test.InsideVersionKey", "VI", utf16("mpanyName")),
+        ("Test.VersionValueAnywhere", "*", utf16("Acme Widgets")),
+        (
+            "Test.AfterDamage",
+            "VI",
+            version_string_from_its_key("Comments", "never"),
+        ),
+        ("Test.AfterDamageAnywhere", "*", utf16("Comments")),
+    ];
+    for (name, key) in [
+        ("Test.FirstResource", &keys[0]),
+        ("Test.SixteenthResource", &keys[15]),
+        ("Test.SeventeenthResource", &keys[16]),
+    ] {
+        placed.push((name, "VI", version_string_from_its_key(key, "value")));
+    }
+    let (directory, compiled) = version_databases("executable-version-information", &placed);
+
+    let company = [("CompanyName", "Acme Widgets")];
+    let executable = with_version_resources(&[
+        VersionResource::PastTheEnd,
+        VersionResource::StringsThenDamage(&company, ("Comments", "never")),
+        VersionResource::Strings(&[("ProductName", "Gizmo")]),
+    ]);
+    let in_the_version_information = [
+        "Test.VersionKey",
+        "Test.SecondVersionKey",
+        "Test.VersionValueAnywhere",
+        "Test.AfterDamageAnywhere",
+    ];
+    assert_eq!(
+        detected(&directory, &compiled.image, &executable),
+        unofficial(&in_the_version_information),
+        "{REQUIREMENT}"
+    );
+
+    for damaged in damaged_directories(&executable) {
+        assert_eq!(
+            detected(&directory, &compiled.image, &damaged),
+            unofficial(&in_the_version_information),
+            "{REQUIREMENT}"
+        );
+    }
+
+    let strings: Vec<[(&str, &str); 1]> =
+        keys.iter().map(|key| [(key.as_str(), "value")]).collect();
+    let resources: Vec<VersionResource<'_>> = strings
+        .iter()
+        .map(|strings| VersionResource::Strings(strings))
+        .collect();
+    assert_eq!(
+        detected(
+            &directory,
+            &compiled.image,
+            &with_version_resources(&resources)
+        ),
+        unofficial(&[
+            "Test.FirstResource",
+            "Test.SixteenthResource",
+            "Test.SeventeenthResource"
+        ]),
+        "{REQUIREMENT}"
+    );
+
+    let mut broken = executable;
+    broken[0x3c..0x40].copy_from_slice(&0x000f_fff0u32.to_le_bytes());
+    assert_eq!(
+        detected(&directory, &compiled.image, &broken),
+        unofficial(&["Test.VersionValueAnywhere", "Test.AfterDamageAnywhere"]),
+        "{REQUIREMENT}"
+    );
+}
+
+fn damaged_directories(executable: &[u8]) -> Vec<Vec<u8>> {
+    let languages = RESOURCES_AT + VERSION_LANGUAGES_AT;
+    let first_name_offset = RESOURCES_AT + VERSION_NAMES_AT + 16 + 4;
+    let back_to_the_names = 0x8000_0000u32 | u32::try_from(VERSION_NAMES_AT).unwrap();
+    let patches: [(usize, [u8; 4]); 4] = [
+        (languages + 12, [0, 0, 0xff, 0xff]),
+        (languages + 12, [0, 0x80, 0, 0x80]),
+        (first_name_offset, back_to_the_names.to_le_bytes()),
+        (first_name_offset, 0xffff_fff0u32.to_le_bytes()),
+    ];
+    patches
+        .iter()
+        .map(|(at, bytes)| {
+            let mut damaged = executable.to_vec();
+            damaged[*at..*at + 4].copy_from_slice(bytes);
+            damaged
+        })
+        .collect()
 }
