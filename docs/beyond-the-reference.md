@@ -1,61 +1,65 @@
 # Beyond the reference scanner
 
-Debar loads ClamAV signature databases unchanged, and every detection ClamAV makes, Debar makes (Constitution §1). ClamAV's detections are a floor, not a ceiling: where it misses something because of a defect or a limit set for its own design, Debar may report more. A detection beyond ClamAV's is never a false positive.
+Debar loads the signature databases of each supported signature format unchanged (`PRODUCT.md`). Every detection the reference scanner makes, Debar makes (Constitution §1). The reference scanner's detections are a floor, not a ceiling: where it misses something because of a defect or a limit set for its own design, Debar may report more. A detection beyond the reference scanner's is never a false positive.
 
-This page lists every case where Debar, as it is now, reports more than ClamAV at its pinned version for the same file, databases and settings: a detection ClamAV does not make, or a file reported as not wholly scanned where ClamAV prints `OK`. A change that adds or removes such a case updates this page in the same pull request.
+This page lists every case where Debar, as it is now, reports more than the reference scanner at its pinned version for the same file, databases and settings: a detection the reference scanner does not make, or a file reported as not wholly scanned where the reference scanner reports it clean. A change that adds or removes such a case updates this page in the same pull request.
 
 Each case is one `##` section with the same fields, in this order:
 
 - **Debar reports**: what Debar reports, and through which interface.
-- **ClamAV reports**: what `clamscan` and `clamd` print at default settings.
+- **The reference scanner reports**: what it prints for the file at default settings.
 - **Settings that matter**: the options or settings the difference depends on.
 - **Proved by**: the requirement in `specs/` that proves Debar's side, or the test where no requirement covers it yet.
-- **Never a false positive because**: why what Debar adds is something ClamAV itself reports or would report, or what proof is still owed.
+- **Never a false positive because**: why what Debar adds is something the reference scanner itself reports or would report, or what proof is still owed.
 
 ## A file a limit left partly unscanned is reported as not wholly scanned
 
-- **Debar reports**: in native mode, a scan that detected nothing and was stopped by a limit has the verdict `NotWhollyScanned` and names each limit reached. So does a scan that failed in Debar itself, for example a read error or one of Debar's own bounds. Debar's own failures do not include damaged content: a damaged archive is reported as a fact and still ends with nothing found.
-- **ClamAV reports**: `OK` with exit status 0. With `--alert-exceeds-max` (`AlertExceedsMax`) it reports `Heuristics.Limits.Exceeded.<Name> FOUND` for the first limit reached only. Some limits never alert, even with that option. These include a PE section over 1 GiB, which needs the size limits raised before such a file is scanned at all, the mail parsing limits, and the VBA module size.
-- **Settings that matter**: native mode only. Compatibility mode, and the comparison report (`debar comparison-report`), give the scan ClamAV's verdict, nothing found. Any limit can cause it: the file size, the scan size, the depth, the file count, the scan time, `limits.vba-module-size`, the `limits.email-*` limits, and the largest hashed section. It can also come from Debar's own bounds, `limits.section-hash-bytes-per-object-byte`, the decoded script size and `memory.produced-bytes`. Those own bounds can also lose a detection ClamAV makes, so for them this verdict is what makes the loss visible, not a gain.
+- **Debar reports**: in native mode, a scan that detected nothing and was stopped by a limit has the verdict `NotWhollyScanned`, naming each limit reached. A scan that failed in Debar itself gets the same verdict; damaged content is not such a failure.
+- **The reference scanner reports**: `OK`, with exit status 0. With `--alert-exceeds-max` (`AlertExceedsMax`) it reports `Heuristics.Limits.Exceeded.<Name> FOUND` for some limits, the first one reached only. For other limits it reports `OK` even with that option. Those include a PE section over 1 GiB, the mail parsing limits and the VBA module size.
+- **Settings that matter**: native mode only. Compatibility mode and the comparison report (`debar comparison-report`) report nothing found, as the reference scanner does. The verdict can come from any limit: file size, scan size, depth, file count, scan time, `limits.vba-module-size`, the `limits.email-*` limits or the largest hashed section. It can also come from Debar's own bounds: `limits.section-hash-bytes-per-object-byte`, the decoded script size and `memory.produced-bytes`. Those own bounds can also lose a detection the reference scanner makes; there this verdict makes the loss visible rather than adding anything.
 - **Proved by**: `specs/scan-limits.lazyspec.md`, "A Scan That Leaves Content Unscanned Is Never Reported As Nothing Found".
-- **Never a false positive because**: it is not a detection. No signature name is reported and the verdict is not a threat class. It only says which limits left content unscanned.
+- **Never a false positive because**: it is not a detection. No signature name is reported and the verdict is not a threat class; it names the limits that left content unscanned.
 
 ## A file identical to one the scan time limit cut short is still scanned
 
-- **Debar reports**: every file is scanned on its own, so a file is detected even when an identical file was cut short by the scan time limit earlier in the same run.
-- **ClamAV reports**: it can cache a file its time limit cut short as clean. An identical file later in the same `clamscan` run, or the same `clamd` process, then prints `OK` without being scanned. It needs a file that runs past the time limit, 120 seconds by default.
-- **Settings that matter**: ClamAV's scan cache is on by default (`--disable-cache`, `DisableCache`), and so is its time limit (`--max-scantime`, `MaxScanTime`). Debar keeps no clean cache.
-- **Proved by**: `specs/scan-verdicts.lazyspec.md`, "Every File Gets The Same Verdict And Detections However Many Files Are Scanned At Once". It proves that each file gets the result it gets when scanned alone. No requirement names the cut-short case yet.
-- **Never a false positive because**: the detection is the one ClamAV makes when it scans that file first, or with `--disable-cache`.
+- **Debar reports**: each file's own verdict and detections, as when it is scanned alone, even when an identical file earlier in the same run reached the scan time limit.
+- **The reference scanner reports**: `OK` for the later file, in the same command run or the same daemon, even when that file is detected when scanned on its own. It needs a file that runs past the time limit, 120 seconds by default.
+- **Settings that matter**: the reference scanner's scan cache (`--disable-cache`, `DisableCache`, on by default) and its time limit (`--max-scantime`, `MaxScanTime`).
+- **Proved by**: `specs/scan-verdicts.lazyspec.md`, "Every File Gets The Same Verdict And Detections However Many Files Are Scanned At Once", which covers it only in general (see Gaps).
+- **Never a false positive because**: the detection is the one the reference scanner makes when it scans that file on its own, or with `--disable-cache`.
 
-## A regular expression that exhausts ClamAV's matching limits still matches
+## A regular expression that exhausts the reference scanner's matching limits still matches
 
-- **Debar reports**: the logical signature whose regular expression matches the content is detected, whatever the expression's backtracking would cost.
-- **ClamAV reports**: no match for that regular expression, with nothing reported, when matching runs past its match or recursion limit. The file prints `OK` unless another signature matches.
-- **Settings that matter**: ClamAV's `--pcre-match-limit` and `--pcre-recmatch-limit` (`PCREMatchLimit`, `PCRERecMatchLimit`) at their defaults.
-- **Proved by**: no requirement yet. The test is `an_expression_that_exhausts_a_backtracking_engines_step_limit_still_matches` in `crates/matching/tests/plug_in_subsignatures.rs`.
-- **Never a false positive because**: the expression does match the content. ClamAV makes the same detection with its match limits raised through those options.
+- **Debar reports**: the logical signature whose regular expression matches the content, whatever matching the expression costs.
+- **The reference scanner reports**: `OK` unless another signature matches, when matching that expression passes its match or recursion limit.
+- **Settings that matter**: `--pcre-match-limit` and `--pcre-recmatch-limit` (`PCREMatchLimit`, `PCRERecMatchLimit`) at their defaults.
+- **Proved by**: the test `an_expression_that_exhausts_a_backtracking_engines_step_limit_still_matches` in `crates/matching/tests/plug_in_subsignatures.rs`; no requirement yet (see Gaps).
+- **Never a false positive because**: the expression does match the content. The reference scanner makes the same detection with those limits raised.
 
 ## A regular expression with the global flag that can match empty text does not stop the scan
 
-- **Debar reports**: an empty match counts once and matching goes on, so the rest of the file is scanned and detected as usual.
-- **ClamAV reports**: it repeats the empty match at the same place until the scan time limit, then stops the whole scan. It prints `OK` unless something was found before, or `Heuristics.Limits.Exceeded.MaxScanTime` with `--alert-exceeds-max`.
-- **Settings that matter**: a logical signature whose regular expression has the `g` flag and can match empty text, and ClamAV's scan time limit.
-- **Proved by**: no requirement or test yet.
-- **Never a false positive because**: the detections it allows are those of signatures matching content after that point, which ClamAV makes on that content when the stalling signature is not loaded. No option lifts the stall, so this kind is admitted only by a person's decision with its evidence (Constitution §1), and that decision is not yet recorded.
+- **Debar reports**: the rest of the file scanned and detected as usual.
+- **The reference scanner reports**: nothing found from that point on, after running to its scan time limit: `OK`, or `Heuristics.Limits.Exceeded.MaxScanTime FOUND` with `--alert-exceeds-max`, unless something was detected before.
+- **Settings that matter**: a logical signature whose regular expression has the `g` flag and can match empty text, and the reference scanner's scan time limit.
+- **Proved by**: no requirement or test yet (see Gaps).
+- **Never a false positive because**: the detections are of signatures matching the file's later content as written, which the reference scanner makes on that content when the stalling signature is not loaded. No option lifts the miss, and keeping this kind is a person's decision, recorded on [#152](https://github.com/debar-security/debar/pull/152#issuecomment-7367664576). The proof of each such detection is still outstanding (Constitution §1).
 
 ## An Excel workbook with an unreadable macro sheet still has its streams matched
 
-- **Debar reports**: each stream of the workbook is matched as an object of its own, as in any OLE2 document.
-- **ClamAV reports**: none of the document's streams are matched when its macro sheet's records cannot be read. The file prints `OK` unless its own bytes match.
-- **Settings that matter**: OLE2 scanning and macro reading at their defaults. Debar does not read macro sheets yet, which is why its streams are still matched.
-- **Proved by**: `specs/ole2-documents.lazyspec.md`, "An OLE2 Document's Streams Are Scanned As Objects Of Their Own". No requirement names this case yet.
-- **Never a false positive because**: the streams are the ones ClamAV matches in a workbook whose macro sheet it can read. No option lifts the miss, so this kind is admitted only by a person's decision with its evidence (Constitution §1), and that decision is not yet recorded.
+- **Debar reports**: each stream of the workbook matched as an object of its own, as in any OLE2 document.
+- **The reference scanner reports**: `OK` for such a workbook unless the file's own bytes match, even when one of its streams holds a signature's content.
+- **Settings that matter**: OLE2 scanning and macro reading at their defaults. Debar does not read macro sheets yet.
+- **Proved by**: `specs/ole2-documents.lazyspec.md`, "An OLE2 Document's Streams Are Scanned As Objects Of Their Own", which covers it only in general (see Gaps).
+- **Never a false positive because**: the streams are the ones the reference scanner matches in a workbook whose macro sheet it can read. No option lifts the miss, and keeping this kind is a person's decision, recorded on [#152](https://github.com/debar-security/debar/pull/152#issuecomment-7367664576). The proof of each such detection is still outstanding (Constitution §1).
 
-## Inputs that stop ClamAV report a verdict
+## Inputs that stop the reference scanner get a verdict
 
 - **Debar reports**: a verdict for every file, as for any other input.
-- **ClamAV reports**: no result line for that file, because the process stops. One example is an `SL+n` signature on an ELF file with no sections.
-- **Settings that matter**: custom databases only. No signature in the official databases does this.
-- **Proved by**: no requirement names this case yet. Constitution §8 forbids Debar from aborting on any input, and every format module is fuzzed against it.
+- **The reference scanner reports**: no result line for the file, because it stops. One case is an `SL+n` signature scanned against an ELF file with no sections.
+- **Settings that matter**: custom databases only. No signature in the official databases causes this.
+- **Proved by**: no requirement yet (see Gaps). Constitution §8 forbids Debar from aborting on any input, and every format module is fuzzed against it.
 - **Never a false positive because**: no detection is added. A signature placed in a section the file does not have does not match.
+
+# Gaps
+
+Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/debar-security/debar/issues/155) lists what each needs.
