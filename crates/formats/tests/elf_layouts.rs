@@ -9,7 +9,7 @@
 
 use debar_formats::executable_layout;
 use debar_image::ObjectKind;
-use debar_matching::{ExecutableLayout, ExecutableSection};
+use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
 
 const HEADER_32: usize = 52;
 const HEADER_64: usize = 64;
@@ -196,7 +196,13 @@ impl Elf {
 }
 
 fn layout_of(bytes: &[u8]) -> Option<ExecutableLayout> {
-    executable_layout(ObjectKind::Elf, &bytes).unwrap()
+    executable_layout(
+        ObjectKind::Elf,
+        &bytes,
+        &WorkMeter::unlimited(),
+        VersionInformationNeed::Wanted,
+    )
+    .unwrap()
 }
 
 fn sections(pairs: &[(u32, u32)]) -> Vec<ExecutableSection> {

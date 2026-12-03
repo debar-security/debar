@@ -2,18 +2,21 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
 use debar_image::{
-    AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement, GroupMalformed,
-    Image, ImageError, Indicator, KindsMalformed, LONG_ANCHOR_LENGTH, LogicalGroup,
-    LogicalSignatureId, LongAnchorFilter, LongAnchorTable, MatchingPass, ObjectKind, PartMemory,
-    PatternGroup, PatternSignatureId, PatternSignatureRecord, PlugInSubsignatures, ProgramHeader,
-    ProgramId, ProgramMalformed, ProgramView, RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH,
-    SelectionFilter, ShortAnchorFilter, SignatureGroup, ascii_lowercase,
+    AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
+    ExecutableAnchor, GroupMalformed, Image, ImageError, Indicator, KindsMalformed,
+    LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
+    MatchingPass, ObjectKind, PartMemory, PatternGroup, PatternSignatureId, PatternSignatureRecord,
+    Placement, PlugInSubsignatures, ProgramHeader, ProgramId, ProgramMalformed, ProgramView,
+    RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter, ShortAnchorFilter,
+    SignatureGroup, ascii_lowercase,
 };
 
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::backtracking_search::BacktrackingBound;
-use crate::executable_layout::{ExecutableLayout, LayoutState, placed_starts};
+use crate::executable_layout::{
+    ExecutableLayout, LayoutState, VersionInformationNeed, placed_starts,
+};
 use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, UnwantedCategories,
 };
@@ -23,13 +26,14 @@ use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins}
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
 use crate::verification::{PositionSet, RetainedBytes, anchor_rules_out, earliest_end};
 use crate::whole_object::WholeObject;
-use crate::work_meter::WorkMeter;
+use crate::work_meter::{ByteWork, WorkMeter};
 
 const POSITIONS_PER_PASS: u64 = 4096;
 const CHUNK_LENGTH: usize = 128 * 1024;
 const ARMED_FILTER_WORDS: usize = 1 << 10;
 const LONGEST_DEFERRED_REACH: u64 = 1 << 16;
 const WORDS_PER_INDEX_BLOCK: usize = 16;
+const PLACED_CANDIDATE_BYTES: u64 = 16;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PatternSettings<'s> {
@@ -865,6 +869,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     lookback: u32,
     executable_layout: Option<ExecutableLayout>,
     layout_need: LayoutNeed,
+    version_information_work: Option<Box<WorkMeter>>,
     retained: Vec<u8>,
     first_retained: u64,
     fed: u64,
@@ -920,14 +925,33 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         Self::reusing(image, request, executable_layout, &MatchedGroups::default())
     }
 
-    #[inline(never)]
     pub fn reusing(
         image: &'i Image<'m>,
         request: PatternRequest<'r>,
         executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
         matched_before: &MatchedGroups,
     ) -> Result<Self, PatternScanError> {
+        Self::reusing_with_layout_for(
+            image,
+            request,
+            |_| executable_layout(),
+            matched_before,
+            &WorkMeter::unlimited(),
+        )
+    }
+
+    #[inline(never)]
+    pub fn reusing_with_layout_for(
+        image: &'i Image<'m>,
+        request: PatternRequest<'r>,
+        executable_layout: impl FnOnce(
+            VersionInformationNeed,
+        ) -> Result<Option<ExecutableLayout>, InputError>,
+        matched_before: &MatchedGroups,
+        work: &WorkMeter,
+    ) -> Result<Self, PatternScanError> {
         let selected = selected_groups(image, request.selection)?;
+        let version_information = selected.version_information_need();
         let report_windows = combined_report_windows(
             selected
                 .groups
@@ -972,7 +996,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .max()
             .unwrap_or(0);
         let executable_layout = match selected.layout {
-            LayoutNeed::Executable => executable_layout()?,
+            LayoutNeed::Executable => executable_layout(version_information)?,
             LayoutNeed::NotExecutable | LayoutNeed::NeverResolved => None,
         };
         Ok(Self {
@@ -987,6 +1011,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             lookback,
             executable_layout,
             layout_need: selected.layout,
+            version_information_work: (version_information == VersionInformationNeed::Wanted)
+                .then(|| Box::new(work.clone())),
             retained: Vec::new(),
             first_retained: 0,
             fed: 0,
@@ -1374,7 +1400,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let mut placed = Vec::new();
         let mut starts = Vec::new();
         let mut signatures = Vec::new();
-        for (group_index, group) in self.groups.iter().enumerate() {
+        'groups: for (group_index, group) in self.groups.iter().enumerate() {
             signatures.clear();
             signatures.extend(group.view.positional());
             group.view.placed_by_anchor_that_may_match(
@@ -1391,6 +1417,24 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 placed_starts(record.placement, self.object_length, layout, &mut starts);
                 if starts.is_empty() {
                     continue;
+                }
+                if let (
+                    Some(work),
+                    Placement::InExecutable {
+                        anchor: ExecutableAnchor::VersionInformation,
+                        ..
+                    },
+                ) = (self.version_information_work.as_deref(), record.placement)
+                    && work
+                        .charge_bytes_within_the_budget(
+                            ByteWork::Decoded,
+                            u64::try_from(starts.len())
+                                .unwrap_or(u64::MAX)
+                                .saturating_mul(PLACED_CANDIDATE_BYTES),
+                        )
+                        .is_err()
+                {
+                    break 'groups;
                 }
                 let program = group.view.program_header(record.first_program)?;
                 for (first_start, last_start) in starts.iter().copied() {
@@ -2101,6 +2145,21 @@ type SelectedViews<'m> = Vec<(
 struct Selected<'m> {
     groups: SelectedViews<'m>,
     layout: LayoutNeed,
+}
+
+impl Selected<'_> {
+    fn version_information_need(&self) -> VersionInformationNeed {
+        let wanted = self.layout == LayoutNeed::Executable
+            && self
+                .groups
+                .iter()
+                .any(|(_, view, _, _)| view.has_version_information_placements());
+        if wanted {
+            VersionInformationNeed::Wanted
+        } else {
+            VersionInformationNeed::NotWanted
+        }
+    }
 }
 
 fn selected_groups<'m>(

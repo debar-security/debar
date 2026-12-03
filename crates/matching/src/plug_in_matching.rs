@@ -1,8 +1,8 @@
 use debar_image::{
-    AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExpressionAnchoring,
-    ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError, InPlaceAutomaton,
-    MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm, ReportWindows,
-    SignatureGroup, automaton_in_place, compile_text, compile_text_lazily,
+    AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExecutableAnchor,
+    ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError,
+    InPlaceAutomaton, MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm,
+    ReportWindows, SignatureGroup, automaton_in_place, compile_text, compile_text_lazily,
 };
 use debar_platform::input::InputError;
 use regex_automata::dfa::Automaton as _;
@@ -420,6 +420,13 @@ fn subject_of(
             START_WRAPPED_TO_ANYWHERE => (0, 0, true),
             START_WRAPPED_TO_NOWHERE => return None,
             start => (start, shift, false),
+        },
+        Placement::InExecutable {
+            anchor: ExecutableAnchor::VersionInformation,
+            ..
+        } => match request.layout {
+            LayoutState::Known(_) => (0, 0, true),
+            LayoutState::Missing | LayoutState::NotExecutable => return None,
         },
         Placement::InExecutable { .. } => {
             let mut ranges = Vec::new();

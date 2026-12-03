@@ -25,11 +25,13 @@ pub(crate) fn match_own_bytes(
     work: &mut WorkMeter,
 ) -> Result<OwnBytesMatched, ScanFailure> {
     let kind = request.selection.kind();
-    let mut scan = PatternScan::reusing(
+    let layout_work = work.clone();
+    let mut scan = PatternScan::reusing_with_layout_for(
         image,
         request,
-        || executable_layout(kind, bytes),
+        |version_information| executable_layout(kind, bytes, &layout_work, version_information),
         matched_before,
+        work,
     )?;
     let mut digesting =
         (!digest_need.is_empty()).then(|| DigestsInProgress::new(digest_need, work.clone()));
