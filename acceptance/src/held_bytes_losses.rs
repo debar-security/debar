@@ -11,6 +11,7 @@ pub enum Holder {
 pub enum Seen {
     Matched,
     Hashed,
+    SectionHashed,
     Alert,
     ScriptFact,
     OtherFact,

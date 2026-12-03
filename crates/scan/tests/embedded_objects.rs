@@ -12,8 +12,8 @@ use debar_image::{
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectBytes, ObjectObserver,
-    ScanReport, ScanSettings, Verdict, scan,
+    AlertClass, Completion, DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectBytes,
+    ObjectObserver, ScanReport, ScanSettings, Sight, Verdict, matched_content, scan,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -604,4 +604,54 @@ fn a_false_positive_hash_of_a_child_suppresses_only_its_own_detections() {
     assert_eq!(scanned.names_on(0), ["Test.Embedded"]);
     assert_eq!(scanned.names_on(1), Vec::<&str>::new());
     assert_eq!(scanned.report.verdict, Verdict::StrongIndicator);
+}
+
+fn alerts_sighted(image: &[u8], object: &[u8]) -> Vec<(String, AlertClass, bool)> {
+    let image = Image::open(image).unwrap();
+    let matched = matched_content(|observer| scan(&image, &Held(object), &every_match(), observer));
+    let mut alerts: Vec<_> = matched
+        .seen
+        .into_iter()
+        .filter_map(|sighting| match sighting.sight {
+            Sight::Alert {
+                name,
+                class,
+                trusted,
+            } => Some((name, class, trusted)),
+            _ => None,
+        })
+        .collect();
+    alerts.sort_by_key(|(name, _, trusted)| (name.clone(), *trusted));
+    alerts
+}
+
+#[test]
+fn an_alert_in_an_object_the_databases_trust_is_sighted_as_trusted() {
+    let object = binary_with(&[ARCHIVE_MARK, EMBEDDED_BODY]);
+
+    let alerts = alerts_sighted(&image(&[&object]), &object);
+
+    assert_eq!(
+        alerts,
+        [
+            ("Test.Embedded".to_owned(), AlertClass::Strong, true),
+            ("Test.Embedded".to_owned(), AlertClass::Strong, true),
+        ]
+    );
+}
+
+#[test]
+fn an_alert_beside_a_trusted_child_s_own_is_sighted_as_counting_toward_the_verdict() {
+    let object = binary_with(&[ARCHIVE_MARK, EMBEDDED_BODY]);
+    let start = usize::try_from(offset_of(&object, ARCHIVE_MARK)).unwrap();
+
+    let alerts = alerts_sighted(&image(&[&object[start..]]), &object);
+
+    assert_eq!(
+        alerts,
+        [
+            ("Test.Embedded".to_owned(), AlertClass::Strong, false),
+            ("Test.Embedded".to_owned(), AlertClass::Strong, true),
+        ]
+    );
 }

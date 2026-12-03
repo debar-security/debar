@@ -15,8 +15,8 @@ use debar_matching::{DigestNeed, ExecutableSection, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
     Completion, FinishedObject, FormatModules, LayerId, Limit, Limits, Matching, ObjectBytes,
-    ObjectObserver, ScanReport, ScanSettings, ScanTime, Unobserved, Verdict, scan,
-    scan_with_modules,
+    ObjectObserver, ScanReport, ScanSettings, ScanTime, Sight, Unobserved, Verdict,
+    matched_content, scan, scan_with_modules,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -1457,5 +1457,38 @@ fn skipping_a_section_over_one_gibibyte_ends_the_scan_at_a_limit_and_is_never_ca
     assert_eq!(names, ["Test.First"]);
     assert_eq!(limits, []);
     assert_eq!(told, [true]);
+    Ok(())
+}
+
+#[test]
+fn each_hashed_section_window_is_sighted_with_its_start_length_and_digests() -> Outcome {
+    let object = Pe::new().bytes()?;
+    let second = part(&object, 0x400..0x800)?;
+    let image = image(&[section("Test.Second", second)?], true)?;
+    let image = Image::open(&image)?;
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        ..ScanSettings::default()
+    };
+
+    let matched = matched_content(|observer| scan(&image, &object.as_slice(), &settings, observer));
+
+    let sections: Vec<(u32, u32, ObjectDigests)> = matched
+        .seen
+        .iter()
+        .filter_map(|sighting| match &sighting.sight {
+            Sight::SectionHashed {
+                start,
+                length,
+                digests,
+            } => Some((*start, *length, *digests)),
+            _ => None,
+        })
+        .collect();
+    let md5 = DigestNeed {
+        md5: true,
+        ..DigestNeed::default()
+    };
+    assert_eq!(sections, [(0x400, 0x400, ObjectDigests::of(second, md5))]);
     Ok(())
 }

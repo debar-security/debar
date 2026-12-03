@@ -341,6 +341,7 @@ fn as_sighted(line: &Value) -> Result<Sighted, String> {
     let seen = match line["sight"].as_str().unwrap_or_default() {
         "matched" => Seen::Matched,
         "hashed" => Seen::Hashed,
+        "section-hashed" => Seen::SectionHashed,
         "alert" => Seen::Alert,
         "entry" => Seen::Entry,
         "fact" if is_a_script_fact(line) => Seen::ScriptFact,
@@ -569,6 +570,11 @@ fn report_differs_only_by(
             lost_not_yet_used.remove(at);
         }
     }
+    if named_only_with_none_held > 0 {
+        return Err(format!(
+            "{named_only_with_none_held} objects name the held-bytes limit only with none held, and its report leaves the limit out"
+        ));
+    }
     let (held_names, none_held_names) = (names(held, "reported"), names(none_held, "reported"));
     let some_name_lost = none_held_names.len() < held_names.len();
     let every_name_lost = none_held_names.is_empty() && !held_names.is_empty();
@@ -588,15 +594,29 @@ fn report_differs_only_by(
     let none_held_found_nothing = none_held["verdict"] == "NothingFound"
         || (none_held["verdict"] == "NotWhollyScanned"
             && what_none_held_left_unscanned_is_explained);
-    let the_verdict_left = held["verdict"] == none_held["verdict"]
+    let unchanged_with_the_names_that_remain = held["verdict"] == none_held["verdict"]
+        && match none_held["verdict"].as_str() {
+            Some("StrongIndicator") => none_held_seen
+                .iter()
+                .any(|line| counts_toward_the_verdict(line, "Strong")),
+            Some("PotentiallyUnwanted") => none_held_seen
+                .iter()
+                .any(|line| counts_toward_the_verdict(line, "PotentiallyUnwanted")),
+            _ => true,
+        };
+    let the_verdict_left = unchanged_with_the_names_that_remain
         || (held["verdict"] == "NothingFound" && none_held_found_nothing)
         || (every_name_lost
             && none_held_found_nothing
             && (held["verdict"] == "StrongIndicator" || held["verdict"] == "PotentiallyUnwanted"))
         || (some_name_lost
             && !none_held_names.is_empty()
-            && lost.iter().any(|line| is_a_strong_alert(line))
-            && !none_held_seen.iter().any(is_a_strong_alert)
+            && lost
+                .iter()
+                .any(|line| counts_toward_the_verdict(line, "Strong"))
+            && !none_held_seen
+                .iter()
+                .any(|line| counts_toward_the_verdict(line, "Strong"))
             && held["verdict"] == "StrongIndicator"
             && none_held["verdict"] == "PotentiallyUnwanted");
     if !the_verdict_left {
@@ -607,8 +627,8 @@ fn report_differs_only_by(
     Ok(())
 }
 
-fn is_a_strong_alert(line: &Value) -> bool {
-    line["sight"] == "alert" && line["class"] == "Strong"
+fn counts_toward_the_verdict(line: &Value, class: &str) -> bool {
+    line["sight"] == "alert" && line["class"] == class && line["trusted"] == false
 }
 
 fn seen_alike(line: &Value, other: &Value) -> bool {
@@ -800,11 +820,28 @@ mod tests {
     }
 
     fn alert(object: &Object, name: &str, class: &str) -> Value {
+        alert_sighted(object, name, class, false)
+    }
+
+    fn trusted_alert(object: &Object, name: &str, class: &str) -> Value {
+        alert_sighted(object, name, class, true)
+    }
+
+    fn alert_sighted(object: &Object, name: &str, class: &str, trusted: bool) -> Value {
         sighted(
             object,
             object.depth,
             object.kind,
-            &json!({ "sight": "alert", "name": name, "class": class }),
+            &json!({ "sight": "alert", "name": name, "class": class, "trusted": trusted }),
+        )
+    }
+
+    fn section_hashed(object: &Object, start: u64, md5: &str) -> Value {
+        sighted(
+            object,
+            object.depth,
+            object.kind,
+            &json!({ "sight": "section-hashed", "start": start, "length": 512, "md5": md5, "sha1": null, "sha256": null }),
         )
     }
 
@@ -1035,8 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_holding_none_not_wholly_scanned_without_naming_a_limit_is_not_left_by_nothing_found()
-    {
+    fn a_scan_holding_none_not_wholly_scanned_without_naming_a_limit_is_refused() {
         let (held, none_held) = the_object_stream_pdf_left_out_not_wholly_scanned(&[]);
 
         let refused = shows(OBJECT_STREAMS, &held, &none_held);
@@ -1044,7 +1080,7 @@ mod tests {
         assert!(
             refused
                 .as_ref()
-                .is_err_and(|reason| reason.contains("the verdict differs")),
+                .is_err_and(|reason| reason.contains("leaves the limit out")),
             "{refused:?}"
         );
     }
@@ -1062,7 +1098,8 @@ mod tests {
      {
         let held = json!({ "verdict": "StrongIndicator", "reported": ["Test.Vba"], "limits": ["MostProducedBytesHeld"] });
         let none_held = json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": ["MostProducedBytesHeld"] });
-        let lost_alert = json!({ "sight": "alert", "name": "Test.Vba", "class": "Strong" });
+        let lost_alert =
+            json!({ "sight": "alert", "name": "Test.Vba", "class": "Strong", "trusted": false });
 
         assert_eq!(
             report_differs_only_by(
@@ -1314,7 +1351,7 @@ mod tests {
                     &document,
                     1,
                     "Script",
-                    &json!({ "sight": "alert", "name": "Test.Macro", "class": "Strong" }),
+                    &json!({ "sight": "alert", "name": "Test.Macro", "class": "Strong", "trusted": false }),
                 ),
                 matched(&document, 7),
             ]),
@@ -1792,7 +1829,7 @@ mod tests {
                     &document,
                     1,
                     "Script",
-                    &json!({ "sight": "alert", "name": "Test.Macro", "class": "Strong" }),
+                    &json!({ "sight": "alert", "name": "Test.Macro", "class": "Strong", "trusted": false }),
                 ),
                 matched(&document, 7),
                 alert(&document, "Test.Unwanted", kept_class),
@@ -1944,5 +1981,258 @@ mod tests {
         let (held, none_held) = the_object_stream_pdf_losing(&[]);
 
         assert!(shows(VBA, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn a_scan_holding_none_that_names_the_limit_in_a_sighting_but_not_in_its_report_is_not_the_known_vba_difference()
+     {
+        let document = top_level(0, "Ole2");
+        let stream = part_of(&document, 2, "BinaryData");
+        let held = complete(vec![
+            vba_project_text(&document),
+            matched(&stream, 7),
+            matched(&document, 7),
+        ]);
+        let seen = vec![
+            held_bytes_named(&document),
+            matched(&numbered(&stream, 1), 7),
+            matched(&document, 7),
+        ];
+        let report_naming_it = held_bytes_reached(seen.clone());
+        let report_leaving_it_out = ended(seen, &[], json!({ "ending": "limit-reached" }));
+
+        assert_eq!(shows(VBA, &held, &report_naming_it), Ok(()));
+        assert!(shows(VBA, &held, &report_leaving_it_out).is_err());
+    }
+
+    #[test]
+    fn an_object_naming_the_limit_beside_one_the_held_scan_reports_adds_it_to_the_report_of_the_scan_holding_none()
+     {
+        let zip = top_level(0, "Zip");
+        let first = part_of(&zip, 1, "Ole2");
+        let second = part_of(&zip, 3, "Ole2");
+        let held = complete_reporting(
+            vec![
+                vba_project_text(&first),
+                held_bytes_named(&first),
+                vba_project_text(&second),
+                matched(&second, 8),
+            ],
+            1,
+        );
+        let seen = vec![
+            held_bytes_named(&first),
+            held_bytes_named(&numbered(&second, 2)),
+            matched(&numbered(&second, 2), 8),
+        ];
+
+        assert_eq!(
+            shows(VBA, &held, &held_bytes_reached_reporting(seen.clone(), 2)),
+            Ok(())
+        );
+        assert!(shows(VBA, &held, &held_bytes_reached_reporting(seen, 1)).is_err());
+    }
+
+    fn vba_text_with_a_strong_alert_lost(
+        kept: Vec<Value>,
+        none_held_reported: &[&str],
+    ) -> (Vec<Value>, Vec<Value>) {
+        let document = top_level(0, "Ole2");
+        let mut held_reported = vec!["Test.Macro"];
+        held_reported.extend_from_slice(none_held_reported);
+        let held = with_report(
+            complete(vec![
+                vba_project_text(&document),
+                sighted(
+                    &document,
+                    1,
+                    "Script",
+                    &json!({ "sight": "alert", "name": "Test.Macro", "class": "Strong", "trusted": false }),
+                ),
+                matched(&document, 7),
+            ]
+            .into_iter()
+            .chain(kept.clone())
+            .collect()),
+            "StrongIndicator",
+            &held_reported,
+        );
+        let mut seen = vec![held_bytes_named(&document), matched(&document, 7)];
+        seen.extend(kept);
+        let none_held = with_report(
+            held_bytes_reached(seen),
+            "StrongIndicator",
+            none_held_reported,
+        );
+        (held, none_held)
+    }
+
+    #[test]
+    fn an_unchanged_strong_verdict_after_the_only_strong_name_is_lost_is_not_the_known_vba_difference()
+     {
+        let (held, none_held) = vba_text_with_a_strong_alert_lost(Vec::new(), &[]);
+
+        assert!(shows(VBA, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn an_unchanged_strong_verdict_while_a_strong_name_remains_is_the_known_vba_difference() {
+        let document = top_level(0, "Ole2");
+        let (held, none_held) = vba_text_with_a_strong_alert_lost(
+            vec![alert(&document, "Test.Other", "Strong")],
+            &["Test.Other"],
+        );
+
+        assert_eq!(shows(VBA, &held, &none_held), Ok(()));
+    }
+
+    #[test]
+    fn an_unchanged_strong_verdict_whose_only_remaining_strong_alert_is_trusted_is_not_the_known_vba_difference()
+     {
+        let document = top_level(0, "Ole2");
+        let (held, none_held) = vba_text_with_a_strong_alert_lost(
+            vec![trusted_alert(&document, "Test.Other", "Strong")],
+            &[],
+        );
+
+        assert!(shows(VBA, &held, &none_held).is_err());
+    }
+
+    fn vba_text_with_a_potentially_unwanted_alert_lost(
+        kept: Vec<Value>,
+        none_held_reported: &[&str],
+    ) -> (Vec<Value>, Vec<Value>) {
+        let document = top_level(0, "Ole2");
+        let mut held_reported = vec!["Test.Unwanted"];
+        held_reported.extend_from_slice(none_held_reported);
+        let held = with_report(
+            complete(vec![
+                vba_project_text(&document),
+                sighted(
+                    &document,
+                    1,
+                    "Script",
+                    &json!({ "sight": "alert", "name": "Test.Unwanted", "class": "PotentiallyUnwanted", "trusted": false }),
+                ),
+                matched(&document, 7),
+            ]
+            .into_iter()
+            .chain(kept.clone())
+            .collect()),
+            "PotentiallyUnwanted",
+            &held_reported,
+        );
+        let mut seen = vec![held_bytes_named(&document), matched(&document, 7)];
+        seen.extend(kept);
+        let none_held = with_report(
+            held_bytes_reached(seen),
+            "PotentiallyUnwanted",
+            none_held_reported,
+        );
+        (held, none_held)
+    }
+
+    #[test]
+    fn an_unchanged_potentially_unwanted_verdict_after_the_only_such_name_is_lost_is_not_the_known_vba_difference()
+     {
+        let (held, none_held) = vba_text_with_a_potentially_unwanted_alert_lost(Vec::new(), &[]);
+
+        assert!(shows(VBA, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn an_unchanged_potentially_unwanted_verdict_while_such_a_name_remains_is_the_known_vba_difference()
+     {
+        let document = top_level(0, "Ole2");
+        let (held, none_held) = vba_text_with_a_potentially_unwanted_alert_lost(
+            vec![alert(&document, "Test.Other", "PotentiallyUnwanted")],
+            &["Test.Other"],
+        );
+
+        assert_eq!(shows(VBA, &held, &none_held), Ok(()));
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_beside_a_kept_trusted_strong_alert_is_the_known_vba_difference()
+     {
+        let document = top_level(0, "Ole2");
+        let (mut held, mut none_held) = vba_text_with_its_alert_lost(
+            "PotentiallyUnwanted",
+            "PotentiallyUnwanted",
+            &["Test.Unwanted"],
+        );
+        held.insert(1, trusted_alert(&document, "Test.Trusted", "Strong"));
+        none_held.insert(1, trusted_alert(&document, "Test.Trusted", "Strong"));
+
+        assert_eq!(shows(VBA, &held, &none_held), Ok(()));
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_as_the_lost_strong_alert_was_trusted_is_not_the_known_vba_difference()
+     {
+        let document = top_level(0, "Ole2");
+        let held = with_report(
+            complete(vec![
+                vba_project_text(&document),
+                sighted(
+                    &document,
+                    1,
+                    "Script",
+                    &json!({ "sight": "alert", "name": "Test.Macro", "class": "Strong", "trusted": true }),
+                ),
+                matched(&document, 7),
+                alert(&document, "Test.Unwanted", "PotentiallyUnwanted"),
+            ]),
+            "StrongIndicator",
+            &["Test.Macro", "Test.Unwanted"],
+        );
+        let none_held = with_report(
+            held_bytes_reached(vec![
+                held_bytes_named(&document),
+                matched(&document, 7),
+                alert(&document, "Test.Unwanted", "PotentiallyUnwanted"),
+            ]),
+            "PotentiallyUnwanted",
+            &["Test.Unwanted"],
+        );
+
+        assert!(shows(VBA, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn section_digests_that_differ_with_none_held_are_a_difference() {
+        let executable = top_level(0, "WindowsExecutable");
+        let held = complete(vec![
+            matched(&executable, 7),
+            section_hashed(&executable, 512, "aa"),
+        ]);
+        let none_held = complete(vec![
+            matched(&executable, 7),
+            section_hashed(&executable, 512, "bb"),
+        ]);
+
+        assert!(first_difference(&held, &none_held).is_some());
+        assert!(first_difference(&held, &held.clone()).is_none());
+    }
+
+    #[test]
+    fn a_section_digest_lost_with_none_held_is_not_the_known_vba_difference_even_where_a_vba_loss_is()
+     {
+        let document = top_level(0, "Ole2");
+        let held = complete(vec![
+            vba_project_text(&document),
+            section_hashed(&document, 512, "aa"),
+            matched(&document, 7),
+        ]);
+        let vba_alone = held_bytes_reached(vec![
+            held_bytes_named(&document),
+            section_hashed(&document, 512, "aa"),
+            matched(&document, 7),
+        ]);
+        let with_the_digest_lost =
+            held_bytes_reached(vec![held_bytes_named(&document), matched(&document, 7)]);
+
+        assert_eq!(shows(VBA, &held, &vba_alone), Ok(()));
+        assert!(shows(VBA, &held, &with_the_digest_lost).is_err());
     }
 }
