@@ -85,10 +85,10 @@ fn hashed_sections_stay_inside(object: &[u8]) {
     assert!(sections.next(&mut context).unwrap().is_none());
 }
 
-fn version_keys_lie_inside(object: &[u8], keys: &[u32]) {
+fn version_keys_lie_inside(object: &[u8], keys: &[u64]) {
     assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
     for key in keys {
-        assert!(u64::from(*key) + 2 <= object.len() as u64);
+        assert!(*key + 2 <= object.len() as u64);
     }
 }
 

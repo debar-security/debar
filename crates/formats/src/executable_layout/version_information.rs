@@ -3,12 +3,11 @@ mod resource_tree;
 mod version_blocks;
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::executable_layout::header_fields::low_32_bits;
 use resource_pages::ResourcePages;
 use resource_tree::version_data_entries;
 use version_blocks::{VersionBlocks, VersionResource};
@@ -32,7 +31,7 @@ pub fn string_keys(
     resources: &ResourceDirectory,
     addresses: &dyn AddressMap,
     work: &WorkMeter,
-) -> Result<Vec<u32>, InputError> {
+) -> Result<Vec<u64>, InputError> {
     if resources.size == 0 {
         return Ok(Vec::new());
     }
@@ -41,6 +40,7 @@ pub fn string_keys(
     let mut blocks = VersionBlocks::new(&mut pages);
     let mut resources_read: HashMap<u64, Option<VersionResource>> = HashMap::new();
     let mut keys = BTreeSet::new();
+    let mut starts_whose_keys_are_kept = HashSet::new();
     for data_entry in data_entries {
         let Some((start, available)) = resource_data(blocks.pages(), addresses, data_entry)? else {
             continue;
@@ -51,8 +51,10 @@ pub fn string_keys(
         };
         if let Some(resource) = resource
             && u64::from(resource.length) <= available
+            && starts_whose_keys_are_kept.insert(start)
         {
-            keys.extend(resource.string_keys.iter().copied().map(low_32_bits));
+            blocks.pages().charge_keys(resource.string_keys.len())?;
+            keys.extend(resource.string_keys.iter().copied());
         }
     }
     Ok(keys.into_iter().collect())

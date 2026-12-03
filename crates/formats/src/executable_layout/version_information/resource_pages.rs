@@ -8,6 +8,7 @@ use crate::executable_layout::version_information::AddressMap;
 
 const PAGE_BYTES: u64 = 4096;
 const ADDRESS_LOOKUP_BYTES: u64 = 16;
+const KEY_RECORD_BYTES: u64 = 8;
 
 pub struct ResourcePages<'o> {
     object: &'o dyn ObjectBytes,
@@ -69,6 +70,15 @@ impl<'o> ResourcePages<'o> {
         self.work
             .charge_bytes_within_the_budget(ByteWork::Decoded, ADDRESS_LOOKUP_BYTES)?;
         Ok(addresses.file_offset(address).map(u64::from))
+    }
+
+    pub fn charge_keys(&self, keys: usize) -> Result<(), InputError> {
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::Decoded,
+            u64::try_from(keys)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(KEY_RECORD_BYTES),
+        )
     }
 
     pub fn u16_at(&mut self, at: u64) -> Result<Option<u16>, InputError> {

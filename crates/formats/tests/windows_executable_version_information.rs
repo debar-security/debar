@@ -591,7 +591,7 @@ fn language_directories_overlapping_in_one_run_are_read_once_in_work_bounded_by_
     .ok_or("the header parses")?;
 
     let length = u64::try_from(pe.len())?;
-    assert_eq!(layout.version_information, Vec::<u32>::new());
+    assert_eq!(layout.version_information, Vec::<u64>::new());
     assert!(
         counted.read.get() <= length.saturating_mul(2),
         "{} bytes read from a {length}-byte file",
@@ -617,7 +617,7 @@ fn version_information_is_not_read_unless_wanted() -> Outcome {
     )?
     .ok_or("the header parses")?;
 
-    assert_eq!(layout.version_information, Vec::<u32>::new());
+    assert_eq!(layout.version_information, Vec::<u64>::new());
     assert_eq!(layout.sections.len(), 2);
     Ok(())
 }
@@ -635,7 +635,7 @@ fn running_out_of_work_in_the_version_information_keeps_the_rest_of_the_layout()
     )?
     .ok_or("the header parses")?;
 
-    assert_eq!(layout.version_information, Vec::<u32>::new());
+    assert_eq!(layout.version_information, Vec::<u64>::new());
     assert_eq!(layout.entry_point, 0x200);
     assert_eq!(layout.sections.len(), 2);
     assert!(work.ran_out());
@@ -689,5 +689,154 @@ fn a_language_directory_that_cannot_be_read_or_is_cut_short_is_passed_over() -> 
     pe.truncate(RESOURCES_AT.saturating_add(resources.len()));
 
     assert_eq!(keys_found(&pe)?, ["CompanyName", "ProductName", "Comments"]);
+    Ok(())
+}
+
+fn work_spent_with_aliases(aliases: u32) -> Outcome<u64> {
+    let strings: Vec<(String, String)> = (0..100)
+        .map(|index| (format!("Key{index:03}"), "value".to_owned()))
+        .collect();
+    let strings: Vec<(&str, &str)> = strings
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let resource = version_resource(&strings)?;
+    let language_directory_at = 48u32;
+    let blob_at = language_directory_at
+        .saturating_add(16)
+        .saturating_add(aliases.saturating_add(1).saturating_mul(8))
+        .saturating_add(16);
+    let size = u32::try_from(resource.len())?;
+    let mut languages = vec![Entry::Data(ENGLISH, resource)];
+    languages.extend(
+        (0..aliases)
+            .map(|_| Entry::DataPointer(ENGLISH, RESOURCES_ADDRESS.saturating_add(blob_at), size)),
+    );
+    let pe = pe_with(&versions(languages))?;
+    let work = WorkMeter::unlimited();
+    let layout = executable_layout(
+        ObjectKind::WindowsExecutable,
+        &pe.as_slice(),
+        &work,
+        VersionInformationNeed::Wanted,
+    )?
+    .ok_or("the header parses")?;
+    assert_eq!(layout.version_information.len(), 100);
+    Ok(work.spent())
+}
+
+#[test]
+fn a_resource_listed_many_times_has_its_keys_kept_once() -> Outcome {
+    let aliases = 4000u32;
+    let once = work_spent_with_aliases(0)?;
+    let many = work_spent_with_aliases(aliases)?;
+
+    assert!(
+        many.saturating_sub(once) <= u64::from(aliases) / 2,
+        "{many} units of work with {aliases} aliases, {once} with none"
+    );
+    Ok(())
+}
+
+struct Sparse {
+    length: u64,
+    regions: Vec<(u64, Vec<u8>)>,
+}
+
+impl ObjectBytes for Sparse {
+    fn length(&self) -> u64 {
+        self.length
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        into.fill(0);
+        for (start, bytes) in &self.regions {
+            for (index, byte) in into.iter_mut().enumerate() {
+                let at = offset.saturating_add(u64::try_from(index).unwrap_or(u64::MAX));
+                if let Some(found) = at
+                    .checked_sub(*start)
+                    .and_then(|inside| usize::try_from(inside).ok())
+                    .and_then(|inside| bytes.get(inside))
+                {
+                    *byte = *found;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+const BEYOND_FOUR_GIB_SECTION: u32 = 0x1000_0000;
+const BEYOND_FOUR_GIB_RAW: u32 = 0x7fff_fe00;
+const BEYOND_FOUR_GIB_DATA_AT: u64 = 0xffff_fd00;
+
+fn executable_with_a_key_beyond_four_gibibytes() -> Outcome<Sparse> {
+    let strings: Vec<(String, String)> = (0..40)
+        .map(|index| (format!("Key{index:02}"), "value".to_owned()))
+        .collect();
+    let strings: Vec<(&str, &str)> = strings
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let resource = version_resource(&strings)?;
+    let data_address = BEYOND_FOUR_GIB_SECTION.saturating_add(u32::try_from(
+        BEYOND_FOUR_GIB_DATA_AT.saturating_sub(u64::from(BEYOND_FOUR_GIB_RAW)),
+    )?);
+    let size = u32::try_from(resource.len())?;
+    let tree = versions(vec![Entry::DataPointer(ENGLISH, data_address, size)]).laid_out()?;
+    let mut headers = pe_with_resources(&tree, u32::try_from(tree.len())?, 16)?;
+    let new_header = 0x80usize;
+    put(
+        &mut headers,
+        new_header.saturating_add(6),
+        &3u16.to_le_bytes(),
+    )?;
+    let third_section = new_header
+        .saturating_add(24)
+        .saturating_add(0xe0)
+        .saturating_add(80);
+    for (at, value) in [
+        (8, 0x1000u32),
+        (12, BEYOND_FOUR_GIB_SECTION),
+        (16, 0x7fff_ffff),
+        (20, BEYOND_FOUR_GIB_RAW),
+    ] {
+        put(
+            &mut headers,
+            third_section.saturating_add(at),
+            &value.to_le_bytes(),
+        )?;
+    }
+    let length = BEYOND_FOUR_GIB_DATA_AT.saturating_add(u64::try_from(resource.len())?);
+    Ok(Sparse {
+        length,
+        regions: vec![(0, headers), (BEYOND_FOUR_GIB_DATA_AT, resource)],
+    })
+}
+
+#[test]
+fn a_key_beyond_four_gibibytes_keeps_its_whole_offset() -> Outcome {
+    let executable = executable_with_a_key_beyond_four_gibibytes()?;
+
+    let layout = executable_layout(
+        ObjectKind::WindowsExecutable,
+        &executable,
+        &WorkMeter::unlimited(),
+        VersionInformationNeed::Wanted,
+    )?
+    .ok_or("the header parses")?;
+
+    assert_eq!(layout.version_information.len(), 40);
+    let beyond = layout
+        .version_information
+        .iter()
+        .filter(|at| **at > u64::from(u32::MAX))
+        .count();
+    assert!(beyond > 0, "{:x?}", layout.version_information);
+    for at in &layout.version_information {
+        let mut key = [0u8; 6];
+        executable.read_at(*at, &mut key)?;
+        assert_eq!(&key, b"K\0e\0y\0");
+    }
     Ok(())
 }

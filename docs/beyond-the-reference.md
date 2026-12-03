@@ -66,7 +66,7 @@ Each case is one `##` section with the same fields, in this order:
 - **The reference scanner reports**: `OK` unless another signature matches, when the only matching key lies in one of those three places.
 - **Settings that matter**: none; any `.ldb` or `.ndb` signature with offset `VI`.
 - **Proved by**: `specs/executables.lazyspec.md`, "A Signature Placed In A Windows Executable's Version Information Is Detected Where The Reference Scanner Places It".
-- **Never a false positive because**: the pattern matches at a version-information key, as the signature is written. The reference scanner detects the same key when the resource sits among the first sixteen its directory lists, behind a directory it can count and read.
+- **Never a false positive because**: the pattern matches at a version-information key, as the signature is written. The reference scanner detects the same signature on a file whose only version resource holds that key.
 
 # Gaps
 
