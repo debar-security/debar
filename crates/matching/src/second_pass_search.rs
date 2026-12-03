@@ -200,8 +200,7 @@ impl SecondPassSearch {
     ) -> Result<Option<Self>, PatternScanError> {
         let mut anchors = Vec::new();
         let mut everywhere = Vec::new();
-        let most_programs = most_programs.unwrap_or(u64::MAX);
-        let mut programs = 0u64;
+        let mut room_for_programs = most_programs.unwrap_or(u64::MAX);
         for group in groups {
             for id in group.armed {
                 let record = group
@@ -231,10 +230,10 @@ impl SecondPassSearch {
                             if segment > 0 && header.is_armed_by_predecessor() {
                                 continue;
                             }
-                            programs = programs.saturating_add(1);
-                            if programs > most_programs {
+                            let Some(room_left) = room_for_programs.checked_sub(1) else {
                                 return Ok(None);
-                            }
+                            };
+                            room_for_programs = room_left;
                             let anchor = header.anchor();
                             let entry = Entry {
                                 group: group.index,

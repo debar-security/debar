@@ -9,6 +9,7 @@ mod decoding;
 mod executable_layout;
 mod facts;
 mod gzip;
+mod held_bytes;
 mod html;
 mod limits;
 mod little_endian;
@@ -32,6 +33,7 @@ pub use executable_layout::executable_layout;
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
+pub use held_bytes::{HeldBytes, ProducedBytesHeld};
 pub use limits::{Limit, Reached, Room};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use module::{

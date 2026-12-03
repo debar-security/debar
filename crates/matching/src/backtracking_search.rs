@@ -39,6 +39,7 @@ pub enum BacktrackingBound {
     InstructionsPerStep,
 }
 const UNSET: usize = usize::MAX;
+const FIRST_STACK_ENTRIES_HELD: usize = 4;
 const NEWLINE: u8 = b'\n';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,74 +100,7 @@ pub(crate) fn search_subject<S: SubjectBytes>(
     bounds: BacktrackingBounds,
     work: &mut WorkMeter,
 ) -> Result<BacktrackingSearch, BacktrackingProgramMalformed> {
-    let slot_count = usize::try_from(program.capture_groups())
-        .ok()
-        .and_then(|groups| groups.checked_mul(2))
-        .and_then(|slots| slots.checked_add(usize::try_from(program.register_count()).ok()?))
-        .ok_or(BacktrackingProgramMalformed)?;
-    let instruction_count = u64::try_from(program.instruction_count()).unwrap_or(u64::MAX);
-    let (instructions_per_step, instructions_bound) = match bounds.instructions_per_step {
-        Some(allowed) if allowed <= instruction_count => {
-            (allowed, BacktrackingBound::InstructionsPerStep)
-        }
-        Some(_) | None => (
-            instruction_count.saturating_add(1),
-            BacktrackingBound::Steps,
-        ),
-    };
-    let last = if anchored { from } else { subject.length() };
-    let mut machine = Machine {
-        program,
-        subject,
-        slots: vec![UNSET; slot_count],
-        capture_slots: slot_count
-            .saturating_sub(usize::try_from(program.register_count()).unwrap_or(0)),
-        stack: Vec::new(),
-        steps: 0,
-        choices: 0,
-        fuel: 0,
-        fuel_left_in_the_scan: u64::MAX,
-        most_fuel: bounds.steps_per_start.map_or(u64::MAX, |steps| {
-            steps
-                .saturating_add(1)
-                .saturating_mul(instructions_per_step)
-        }),
-        fuel_bound: instructions_bound,
-        most_steps: bounds.steps_per_start.unwrap_or(u64::MAX),
-        most_choices: bounds.live_choices.unwrap_or(u64::MAX),
-        most_stack_entries: usize::try_from(bounds.stack_entries).unwrap_or(usize::MAX),
-    };
-    let may_start: [bool; 256] = std::array::from_fn(|byte| {
-        u8::try_from(byte).is_ok_and(|byte| program.may_start_with(byte))
-    });
-    let mut start = from;
-    while start <= last {
-        if program.filters_start_bytes() {
-            match machine.subject.first_from(start, |byte| {
-                may_start.get(usize::from(byte)).copied().unwrap_or(false)
-            }) {
-                Some(possible) if possible <= last => start = possible,
-                Some(_) | None => break,
-            }
-        }
-        machine.restart(work.left());
-        let run = machine.run(0, start, None);
-        work.charge(machine.fuel);
-        if work.ran_out() {
-            return Ok(BacktrackingSearch::OutOfWork);
-        }
-        match run {
-            Ok(Run::Matched(end)) => return Ok(BacktrackingSearch::Found { start, end }),
-            Ok(Run::Failed) => {}
-            Err(Halt::Reached(Exhaustion::Bound(bound))) => {
-                return Ok(BacktrackingSearch::GaveUp(bound));
-            }
-            Err(Halt::Reached(Exhaustion::ScanWork)) => return Ok(BacktrackingSearch::OutOfWork),
-            Err(Halt::Malformed) => return Err(BacktrackingProgramMalformed),
-        }
-        start = start.saturating_add(1);
-    }
-    Ok(BacktrackingSearch::NotFound)
+    Machine::new(program, subject, bounds)?.search(from, anchored, work)
 }
 
 enum Run {
@@ -245,6 +179,98 @@ enum Flow {
     Finished(Run),
 }
 
+impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
+    fn new(
+        program: &'p BacktrackingProgram<'m>,
+        subject: &'s mut S,
+        bounds: BacktrackingBounds,
+    ) -> Result<Self, BacktrackingProgramMalformed> {
+        let slot_count = usize::try_from(program.capture_groups())
+            .ok()
+            .and_then(|groups| groups.checked_mul(2))
+            .and_then(|slots| slots.checked_add(usize::try_from(program.register_count()).ok()?))
+            .ok_or(BacktrackingProgramMalformed)?;
+        let instruction_count = u64::try_from(program.instruction_count()).unwrap_or(u64::MAX);
+        let (instructions_per_step, instructions_bound) = match bounds.instructions_per_step {
+            Some(allowed) if allowed <= instruction_count => {
+                (allowed, BacktrackingBound::InstructionsPerStep)
+            }
+            Some(_) | None => (
+                instruction_count.saturating_add(1),
+                BacktrackingBound::Steps,
+            ),
+        };
+        Ok(Self {
+            program,
+            subject,
+            slots: vec![UNSET; slot_count],
+            capture_slots: slot_count
+                .saturating_sub(usize::try_from(program.register_count()).unwrap_or(0)),
+            stack: Vec::new(),
+            steps: 0,
+            choices: 0,
+            fuel: 0,
+            fuel_left_in_the_scan: u64::MAX,
+            most_fuel: bounds.steps_per_start.map_or(u64::MAX, |steps| {
+                steps
+                    .saturating_add(1)
+                    .saturating_mul(instructions_per_step)
+            }),
+            fuel_bound: instructions_bound,
+            most_steps: bounds.steps_per_start.unwrap_or(u64::MAX),
+            most_choices: bounds.live_choices.unwrap_or(u64::MAX),
+            most_stack_entries: usize::try_from(bounds.stack_entries).unwrap_or(usize::MAX),
+        })
+    }
+
+    fn search(
+        &mut self,
+        from: usize,
+        anchored: bool,
+        work: &mut WorkMeter,
+    ) -> Result<BacktrackingSearch, BacktrackingProgramMalformed> {
+        let last = if anchored {
+            from
+        } else {
+            self.subject.length()
+        };
+        let program = self.program;
+        let may_start: [bool; 256] = std::array::from_fn(|byte| {
+            u8::try_from(byte).is_ok_and(|byte| program.may_start_with(byte))
+        });
+        let mut start = from;
+        while start <= last {
+            if program.filters_start_bytes() {
+                match self.subject.first_from(start, |byte| {
+                    may_start.get(usize::from(byte)).copied().unwrap_or(false)
+                }) {
+                    Some(possible) if possible <= last => start = possible,
+                    Some(_) | None => break,
+                }
+            }
+            self.restart(work.left());
+            let run = self.run(0, start, None);
+            work.charge(self.fuel);
+            if work.ran_out() {
+                return Ok(BacktrackingSearch::OutOfWork);
+            }
+            match run {
+                Ok(Run::Matched(end)) => return Ok(BacktrackingSearch::Found { start, end }),
+                Ok(Run::Failed) => {}
+                Err(Halt::Reached(Exhaustion::Bound(bound))) => {
+                    return Ok(BacktrackingSearch::GaveUp(bound));
+                }
+                Err(Halt::Reached(Exhaustion::ScanWork)) => {
+                    return Ok(BacktrackingSearch::OutOfWork);
+                }
+                Err(Halt::Malformed) => return Err(BacktrackingProgramMalformed),
+            }
+            start = start.saturating_add(1);
+        }
+        Ok(BacktrackingSearch::NotFound)
+    }
+}
+
 impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
     fn restart(&mut self, fuel_left_in_the_scan: Option<u64>) {
         self.fuel_left_in_the_scan = fuel_left_in_the_scan.unwrap_or(u64::MAX);
@@ -265,20 +291,27 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
 
     fn push_choice(&mut self, entry: Entry) -> Result<(), Halt> {
         self.choices = self.choices.saturating_add(1);
-        self.stack.push(entry);
         self.step()?;
         if self.choices > self.most_choices {
             return Err(reached(BacktrackingBound::Choices));
         }
-        self.stack_within_its_bound()
+        self.push_within_the_stack_bound(entry)
     }
 
-    fn stack_within_its_bound(&self) -> Result<(), Halt> {
-        if self.stack.len() <= self.most_stack_entries {
-            Ok(())
-        } else {
-            Err(reached(BacktrackingBound::Stack))
+    fn push_within_the_stack_bound(&mut self, entry: Entry) -> Result<(), Halt> {
+        let held = self.stack.len();
+        if held >= self.most_stack_entries {
+            return Err(reached(BacktrackingBound::Stack));
         }
+        if held == self.stack.capacity() {
+            let grown = held
+                .saturating_mul(2)
+                .max(FIRST_STACK_ENTRIES_HELD)
+                .min(self.most_stack_entries);
+            self.stack.reserve_exact(grown.saturating_sub(held));
+        }
+        self.stack.push(entry);
+        Ok(())
     }
 
     fn set_slot(&mut self, slot: usize, value: usize) -> Result<(), Halt> {
@@ -288,12 +321,12 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             .ok_or(BacktrackingProgramMalformed)?;
         let previous = std::mem::replace(old, value);
         if self.choices > 0 {
-            self.stack.push(Entry::Restore {
+            self.push_within_the_stack_bound(Entry::Restore {
                 slot,
                 value: previous,
-            });
+            })?;
         }
-        self.stack_within_its_bound()
+        Ok(())
     }
 
     fn truncate(&mut self, base: usize) {
@@ -561,11 +594,11 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     self.step()?;
                     let shorter = at.saturating_sub(1);
                     if shorter > lowest {
-                        self.stack.push(Entry::Greedy {
+                        self.push_within_the_stack_bound(Entry::Greedy {
                             pc,
                             lowest,
                             at: shorter,
-                        });
+                        })?;
                     } else {
                         self.choices = self.choices.saturating_sub(1);
                     }
@@ -592,12 +625,12 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     if remaining == Some(0) {
                         self.choices = self.choices.saturating_sub(1);
                     } else {
-                        self.stack.push(Entry::Lazy {
+                        self.push_within_the_stack_bound(Entry::Lazy {
                             pc,
                             at: longer,
                             remaining,
                             set,
-                        });
+                        })?;
                     }
                     return Ok(Backtrack::Resume(pc, longer));
                 }
@@ -678,9 +711,14 @@ fn is_word(byte: Option<u8>) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use debar_image::{BacktrackingProgram, ExpressionTree, compile_backtracking};
+    use debar_image::{
+        BacktrackingProgram, ExpressionTree, Greed, TreeRepetition, compile_backtracking,
+    };
 
-    use super::{BacktrackingBounds, BacktrackingSearch, Entry, search_subject};
+    use super::{
+        BacktrackingBound, BacktrackingBounds, BacktrackingSearch, DEFAULT_STACK_ENTRIES, Entry,
+        Machine, search_subject,
+    };
     use crate::work_meter::WorkMeter;
 
     const SUBJECT_LENGTH: u64 = 64 * 1024;
@@ -704,6 +742,50 @@ mod tests {
     #[test]
     fn an_entry_a_search_holds_takes_at_most_32_bytes() {
         assert!(std::mem::size_of::<Entry>() <= 32);
+    }
+
+    #[test]
+    fn a_search_never_allocates_more_stack_than_its_bound_allows() {
+        let captured_a = ExpressionTree::Repetition(Box::new(TreeRepetition {
+            min: 0,
+            max: None,
+            greed: Greed::Greedy,
+            item: ExpressionTree::Capture {
+                group: 1,
+                item: Box::new(ExpressionTree::literal(b"a")),
+            },
+        }));
+        let compiled = compile_backtracking(&ExpressionTree::Concat(vec![
+            captured_a,
+            ExpressionTree::literal(b"b"),
+        ]))
+        .unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        for most_entries in [1, 3, 4, 5, 1_000, 1_024, 1_025, DEFAULT_STACK_ENTRIES] {
+            let entries = usize::try_from(most_entries).unwrap();
+            let subject = vec![b'a'; entries.saturating_mul(2)];
+            let mut subject = subject.as_slice();
+            let bounds = BacktrackingBounds {
+                steps_per_start: None,
+                live_choices: None,
+                stack_entries: most_entries,
+                instructions_per_step: None,
+            };
+            let mut machine = Machine::new(&program, &mut subject, bounds).unwrap();
+            assert_eq!(
+                machine
+                    .search(0, true, &mut WorkMeter::unlimited())
+                    .unwrap(),
+                BacktrackingSearch::GaveUp(BacktrackingBound::Stack),
+                "{most_entries} entries"
+            );
+            let allocated = machine.stack.capacity() * std::mem::size_of::<Entry>();
+            assert!(
+                machine.stack.capacity() <= entries && allocated <= entries * 32,
+                "{most_entries} entries allowed, {} held room for, {allocated} bytes",
+                machine.stack.capacity()
+            );
+        }
     }
 
     #[test]

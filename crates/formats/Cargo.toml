@@ -15,5 +15,8 @@ lzma-rust2.workspace = true
 memchr.workspace = true
 sha2.workspace = true
 
+[dev-dependencies]
+cap.workspace = true
+
 [lints]
 workspace = true

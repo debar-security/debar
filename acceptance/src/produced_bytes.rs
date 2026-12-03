@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -22,9 +21,8 @@ pub const NONE_HELD: &str = "0B";
 
 const MEBIBYTE: usize = 1024 * 1024;
 const LARGE_STREAM_LINE: &[u8] = b"some text of a page ";
-const OBJECT_PAST_THE_ROOM_LENGTH: u64 = 17;
 const OBJECT_STREAM_BYTES: usize = 63 * 1024;
-const OBJECT_STREAMS_PAST_EIGHT_MEBIBYTES: usize = 150;
+const OBJECT_STREAMS_PAST_THE_DEFAULT_ROOM: usize = 270;
 const OBJECT_NUMBERS_IN_STREAMS: usize = 1000;
 const TRAILER: &[u8] = b"trailer\n<</Root 1 0 R>>\n%%EOF\n";
 const MODULE_SOURCE: &[u8] = b"Attribute VB_Name = \"Module1\"\r\nSub AutoOpen()\r\n    MsgBox \"Hello World\"\r\nEnd Sub\r\n";
@@ -39,7 +37,6 @@ const ALLOWANCE_SPENT_END: &str = " bytes this scan is allowed to read";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnownDifference {
     VbaProjectTextLeftOut,
-    PdfObjectStreamsPastTheFixedRoomLeftOut,
     ReadAllowanceSpentProducingAgain,
 }
 
@@ -50,9 +47,6 @@ impl KnownDifference {
             Self::VbaProjectTextLeftOut => {
                 "audit A1 and A6: VBA project text whose dir stream cannot be held is left out, and the OLE2 names the held-bytes limit"
             }
-            Self::PdfObjectStreamsPastTheFixedRoomLeftOut => {
-                "audit A2: the object in a PDF object stream past the fixed 8 MiB room, and the script fact it gives, are left out, and the PDF names the held-bytes limit"
-            }
             Self::ReadAllowanceSpentProducingAgain => {
                 "content produced again reads its source again, and those reads spend the read allowance, so the scan holding none stops early"
             }
@@ -62,9 +56,7 @@ impl KnownDifference {
     #[must_use]
     pub const fn issue(self) -> &'static str {
         match self {
-            Self::VbaProjectTextLeftOut | Self::PdfObjectStreamsPastTheFixedRoomLeftOut => {
-                PRODUCERS_ONLY
-            }
+            Self::VbaProjectTextLeftOut => PRODUCERS_ONLY,
             Self::ReadAllowanceSpentProducingAgain => DECODED_AGAIN_ON_EVERY_READ,
         }
     }
@@ -72,7 +64,7 @@ impl KnownDifference {
     #[must_use]
     pub const fn once_seen_alike(self) -> &'static str {
         match self {
-            Self::VbaProjectTextLeftOut | Self::PdfObjectStreamsPastTheFixedRoomLeftOut => {
+            Self::VbaProjectTextLeftOut => {
                 "remove its mark from acceptance/src/produced_bytes.rs and its producer's rule from is_left_out_of in acceptance/src/held_bytes_losses.rs, which the fuzz oracle shares"
             }
             Self::ReadAllowanceSpentProducingAgain => {
@@ -86,10 +78,6 @@ impl KnownDifference {
             Self::VbaProjectTextLeftOut => {
                 let left_out = left_out_and_named(unbounded, none_held)?;
                 vba_project_text_alone(&left_out)
-            }
-            Self::PdfObjectStreamsPastTheFixedRoomLeftOut => {
-                let left_out = left_out_and_named(unbounded, none_held)?;
-                the_object_past_the_room_and_its_script_fact(&left_out)
             }
             Self::ReadAllowanceSpentProducingAgain => {
                 stopped_on_the_read_allowance(unbounded, none_held)
@@ -122,18 +110,11 @@ pub fn produced_bytes_corpus(into: &Path) -> Outcome<Vec<CorpusFile>> {
             }
         }));
     }
-    let built_files = [
-        (
-            "vba-project.doc",
-            vba_document(),
-            KnownDifference::VbaProjectTextLeftOut,
-        ),
-        (
-            "object-streams-past-8-mib.pdf",
-            pdf_with_object_streams_past_eight_mebibytes()?,
-            KnownDifference::PdfObjectStreamsPastTheFixedRoomLeftOut,
-        ),
-    ];
+    let built_files = [(
+        "vba-project.doc",
+        vba_document(),
+        KnownDifference::VbaProjectTextLeftOut,
+    )];
     for (name, contents, known_difference) in built_files {
         let path = built.join(name);
         write_file(&path, &contents)?;
@@ -146,6 +127,11 @@ pub fn produced_bytes_corpus(into: &Path) -> Outcome<Vec<CorpusFile>> {
     let large_stream_text = large_stream_text();
     for (name, contents, part_matched_whole) in [
         ("script.pdf", pdf_with_a_script(), None),
+        (
+            "object-streams-past-the-default-room.pdf",
+            pdf_with_object_streams_past_the_default_room()?,
+            None,
+        ),
         (
             "script-pdf-in-a.zip",
             zip_archive(&[Member::deflated("script.pdf", &pdf_with_a_script())]),
@@ -272,16 +258,12 @@ fn scanned(lines: &[Value]) -> Result<Scanned<'_>, String> {
     })
 }
 
-struct LeftOut<'v> {
-    seen: &'v [Value],
+struct LeftOut {
     sighted: Vec<Sighted>,
     lost: Vec<usize>,
 }
 
-fn left_out_and_named<'v>(
-    unbounded: &'v [Value],
-    none_held: &[Value],
-) -> Result<LeftOut<'v>, String> {
+fn left_out_and_named(unbounded: &[Value], none_held: &[Value]) -> Result<LeftOut, String> {
     let (held, none) = (scanned(unbounded)?, scanned(none_held)?);
     let ends_on_the_limit =
         held.ending["ending"] == "complete" && none.ending["ending"] == "limit-reached";
@@ -316,7 +298,6 @@ fn left_out_and_named<'v>(
         NoneHeldStopped::OnTheHeldBytesLimit,
     )?;
     Ok(LeftOut {
-        seen: held.seen,
         sighted: held_sighted,
         lost: losses.lost,
     })
@@ -354,7 +335,6 @@ fn as_sighted(line: &Value) -> Result<Sighted, String> {
         parent,
         within: match line["within"].as_str().unwrap_or_default() {
             "Ole2" => Holder::Ole2,
-            "Pdf" => Holder::Pdf,
             _ => Holder::Other,
         },
         a_script: line["kind"] == "Script",
@@ -362,7 +342,7 @@ fn as_sighted(line: &Value) -> Result<Sighted, String> {
     })
 }
 
-fn vba_project_text_alone(left_out: &LeftOut<'_>) -> Result<(), String> {
+fn vba_project_text_alone(left_out: &LeftOut) -> Result<(), String> {
     match left_out
         .lost
         .iter()
@@ -374,47 +354,6 @@ fn vba_project_text_alone(left_out: &LeftOut<'_>) -> Result<(), String> {
         )),
         None => Ok(()),
     }
-}
-
-fn the_object_past_the_room_and_its_script_fact(left_out: &LeftOut<'_>) -> Result<(), String> {
-    let lost = || {
-        left_out
-            .lost
-            .iter()
-            .filter_map(|index| Some((left_out.sighted.get(*index)?, left_out.seen.get(*index)?)))
-    };
-    let [(fact, _)] = lost()
-        .filter(|(sighted, _)| sighted.seen == Seen::ScriptFact)
-        .collect::<Vec<_>>()[..]
-    else {
-        return Err("not exactly one script fact of the PDF is left out".to_owned());
-    };
-    let objects: BTreeSet<u64> = lost()
-        .filter(|(sighted, _)| sighted.seen != Seen::ScriptFact)
-        .map(|(sighted, _)| sighted.object)
-        .collect();
-    let [object] = objects.iter().copied().collect::<Vec<_>>()[..] else {
-        return Err(format!(
-            "the PDF leaves out objects {objects:?}, not exactly one"
-        ));
-    };
-    let the_last_part = left_out
-        .sighted
-        .iter()
-        .filter(|sighted| sighted.parent == Some(fact.object))
-        .map(|sighted| sighted.object)
-        .max();
-    let its_length = lost().any(|(sighted, line)| {
-        sighted.object == object
-            && sighted.seen == Seen::Matched
-            && line["length"] == OBJECT_PAST_THE_ROOM_LENGTH
-    });
-    if the_last_part != Some(object) || !its_length {
-        return Err(format!(
-            "the PDF leaves out object {object}, not its last part, the object of {OBJECT_PAST_THE_ROOM_LENGTH} bytes in the stream past the room"
-        ));
-    }
-    Ok(())
 }
 
 fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
@@ -647,11 +586,11 @@ fn vba_document() -> Vec<u8> {
     )])
 }
 
-fn pdf_with_object_streams_past_eight_mebibytes() -> Outcome<Vec<u8>> {
+fn pdf_with_object_streams_past_the_default_room() -> Outcome<Vec<u8>> {
     let mut document = b"%PDF-1.5\n".to_vec();
-    for stream in 1..=OBJECT_STREAMS_PAST_EIGHT_MEBIBYTES {
+    for stream in 1..=OBJECT_STREAMS_PAST_THE_DEFAULT_ROOM {
         let header = format!("{} 0 ", stream.saturating_add(OBJECT_NUMBERS_IN_STREAMS));
-        let object: &[u8] = if stream == OBJECT_STREAMS_PAST_EIGHT_MEBIBYTES {
+        let object: &[u8] = if stream == OBJECT_STREAMS_PAST_THE_DEFAULT_ROOM {
             b"<</S/JavaScript/JS(app.alert\\(1\\))>>"
         } else {
             b"<</Type/Filler>>"
@@ -941,8 +880,6 @@ mod tests {
     }
 
     const VBA: KnownDifference = KnownDifference::VbaProjectTextLeftOut;
-    const OBJECT_STREAMS: KnownDifference =
-        KnownDifference::PdfObjectStreamsPastTheFixedRoomLeftOut;
     const READ_ALLOWANCE: KnownDifference = KnownDifference::ReadAllowanceSpentProducingAgain;
 
     #[test]
@@ -972,81 +909,6 @@ mod tests {
         let none_held = complete(vec![matched(&document, 7)]);
 
         assert!(shows(VBA, &held, &none_held).is_err());
-    }
-
-    #[test]
-    fn a_pdf_object_and_script_fact_left_out_where_the_pdf_names_the_held_bytes_limit_is_the_known_object_stream_difference()
-     {
-        let pdf = top_level(0, "Pdf");
-        let stream = part_of(&pdf, 1, "Text");
-        let object = part_of(&pdf, 2, "Text");
-        let held = complete(vec![
-            matched(&pdf, 7),
-            matched(&stream, 64),
-            matched(&object, 17),
-            view(&object, "Text", 17),
-            script_fact(&pdf),
-        ]);
-        let none_held = held_bytes_reached(vec![
-            matched(&pdf, 7),
-            held_bytes_named(&pdf),
-            matched(&stream, 64),
-        ]);
-
-        assert_eq!(shows(OBJECT_STREAMS, &held, &none_held), Ok(()));
-    }
-
-    fn the_object_stream_pdf_left_out_not_wholly_scanned(
-        limits: &[&str],
-    ) -> (Vec<Value>, Vec<Value>) {
-        let pdf = top_level(0, "Pdf");
-        let stream = part_of(&pdf, 1, "Text");
-        let object = part_of(&pdf, 2, "Text");
-        let held = complete(vec![
-            matched(&pdf, 7),
-            matched(&stream, 64),
-            matched(&object, 17),
-            view(&object, "Text", 17),
-            script_fact(&pdf),
-        ]);
-        let none_held = with_report(
-            ended(
-                vec![
-                    matched(&pdf, 7),
-                    held_bytes_named(&pdf),
-                    matched(&stream, 64),
-                ],
-                limits,
-                json!({ "ending": "limit-reached" }),
-            ),
-            "NotWhollyScanned",
-            &[],
-        );
-        (held, none_held)
-    }
-
-    #[test]
-    fn a_scan_holding_none_not_wholly_scanned_where_it_names_the_held_bytes_limit_leaves_nothing_found()
-     {
-        let (held, none_held) =
-            the_object_stream_pdf_left_out_not_wholly_scanned(&["MostProducedBytesHeld"]);
-
-        assert_eq!(shows(OBJECT_STREAMS, &held, &none_held), Ok(()));
-    }
-
-    #[test]
-    fn a_scan_holding_none_not_wholly_scanned_without_naming_a_limit_is_not_left_by_nothing_found()
-    {
-        let (held, none_held) = the_object_stream_pdf_left_out_not_wholly_scanned(&[]);
-
-        let refused = shows(OBJECT_STREAMS, &held, &none_held);
-
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|reason| reason.contains("the verdict differs")),
-            "{refused:?}"
-        );
     }
 
     fn nothing_found_against_not_wholly_scanned_stopped(
@@ -1107,40 +969,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pdf_object_left_out_without_a_script_fact_is_not_the_known_object_stream_difference() {
-        let pdf = top_level(0, "Pdf");
-        let held = complete(vec![
-            matched(&pdf, 7),
-            matched(&part_of(&pdf, 1, "Text"), 17),
-        ]);
-        let none_held = held_bytes_reached(vec![matched(&pdf, 7), held_bytes_named(&pdf)]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
-    }
-
-    #[test]
-    fn a_limit_named_by_one_pdf_does_not_excuse_what_a_sibling_pdf_leaves_out() {
-        let zip = top_level(0, "Zip");
-        let naming = part_of(&zip, 1, "Pdf");
-        let sibling = part_of(&zip, 2, "Pdf");
-        let held = complete(vec![
-            matched(&zip, 7),
-            matched(&naming, 7),
-            matched(&sibling, 8),
-            matched(&part_of(&sibling, 3, "Text"), 9),
-            script_fact(&sibling),
-        ]);
-        let none_held = held_bytes_reached(vec![
-            matched(&zip, 7),
-            matched(&naming, 7),
-            held_bytes_named(&naming),
-            matched(&sibling, 8),
-        ]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
-    }
-
-    #[test]
     fn a_stop_on_the_read_allowance_that_sees_the_same_up_to_it_is_the_known_read_allowance_difference()
      {
         let archive = top_level(0, "Bzip2");
@@ -1185,14 +1013,6 @@ mod tests {
     }
 
     #[test]
-    fn a_page_stream_left_out_beside_the_object_stream_object_is_not_the_known_object_stream_difference()
-     {
-        let (held, none_held) = the_object_stream_pdf_losing(&[0, 1, 2, 3]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
-    }
-
-    #[test]
     fn a_changed_sighting_is_never_the_known_vba_difference() {
         let document = top_level(0, "Ole2");
         let held = complete(vec![vba_project_text(&document), matched(&document, 7)]);
@@ -1227,29 +1047,6 @@ mod tests {
     }
 
     #[test]
-    fn the_object_stream_object_with_its_hash_and_view_is_the_known_object_stream_difference() {
-        let (held, none_held) = the_object_stream_pdf_losing(&[]);
-
-        assert_eq!(shows(OBJECT_STREAMS, &held, &none_held), Ok(()));
-    }
-
-    #[test]
-    fn another_part_s_hash_left_out_beside_the_object_stream_object_is_not_the_known_object_stream_difference()
-     {
-        let (held, none_held) = the_object_stream_pdf_losing(&[1]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
-    }
-
-    #[test]
-    fn another_part_s_view_left_out_beside_the_object_stream_object_is_not_the_known_object_stream_difference()
-     {
-        let (held, none_held) = the_object_stream_pdf_losing(&[2, 3]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
-    }
-
-    #[test]
     fn an_archive_left_out_inside_an_ole2_is_not_the_known_vba_difference() {
         let document = top_level(0, "Ole2");
         let archive = part_of(&document, 1, "Zip");
@@ -1268,40 +1065,6 @@ mod tests {
         ]);
 
         assert!(shows(VBA, &held, &none_held).is_err());
-    }
-
-    #[test]
-    fn what_lies_inside_a_part_of_the_pdf_is_not_the_known_object_stream_difference() {
-        let pdf = top_level(0, "Pdf");
-        let attachment = part_of(&pdf, 1, "Zip");
-        let held = complete(vec![
-            matched(&pdf, 7),
-            matched(&attachment, 17),
-            matched(&part_of(&attachment, 2, "Text"), 7),
-            script_fact(&pdf),
-        ]);
-        let none_held = held_bytes_reached(vec![
-            matched(&pdf, 7),
-            held_bytes_named(&pdf),
-            matched(&attachment, 17),
-        ]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
-    }
-
-    #[test]
-    fn a_fact_other_than_a_script_left_out_is_not_the_known_object_stream_difference() {
-        let pdf = top_level(0, "Pdf");
-        let object = part_of(&pdf, 1, "Text");
-        let held = complete(vec![
-            matched(&pdf, 7),
-            matched(&object, 17),
-            fact(&object, "ExternalLink"),
-            script_fact(&pdf),
-        ]);
-        let none_held = held_bytes_reached(vec![matched(&pdf, 7), held_bytes_named(&pdf)]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
     }
 
     #[test]
@@ -1442,113 +1205,6 @@ mod tests {
         assert_eq!(shows(VBA, &held, &named_by_the_ole2_alone), Ok(()));
         assert!(shows(VBA, &held, &named_by_the_pdf_too).is_err());
         assert!(shows(VBA, &held, &named_by_the_pdf_alone).is_err());
-    }
-
-    #[test]
-    fn a_second_pdf_naming_the_held_bytes_limit_without_a_loss_of_its_own_is_not_the_known_object_stream_difference()
-     {
-        let zip = top_level(0, "Zip");
-        let naming = part_of(&zip, 1, "Pdf");
-        let idle = part_of(&zip, 3, "Pdf");
-        let held = complete(vec![
-            matched(&zip, 7),
-            matched(&naming, 7),
-            matched(&part_of(&naming, 2, "Text"), 17),
-            script_fact(&naming),
-            matched(&idle, 8),
-        ]);
-        let none_held = held_bytes_reached(vec![
-            matched(&zip, 7),
-            matched(&naming, 7),
-            held_bytes_named(&naming),
-            matched(&numbered(&idle, 2), 8),
-            held_bytes_named(&numbered(&idle, 2)),
-        ]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
-    }
-
-    #[test]
-    fn one_pdf_naming_the_held_bytes_limit_once_per_object_stream_is_the_known_object_stream_difference()
-     {
-        let pdf = top_level(0, "Pdf");
-        let stream = part_of(&pdf, 1, "Text");
-        let object = part_of(&pdf, 2, "Text");
-        let held = complete(vec![
-            matched(&pdf, 7),
-            matched(&stream, 64),
-            hashed(&matched(&stream, 64)),
-            matched(&object, 17),
-            hashed(&matched(&object, 17)),
-            script_fact(&pdf),
-        ]);
-        let none_held = held_bytes_reached(vec![
-            matched(&pdf, 7),
-            held_bytes_named(&pdf),
-            matched(&stream, 64),
-            hashed(&matched(&stream, 64)),
-            held_bytes_named(&pdf),
-        ]);
-
-        assert_eq!(shows(OBJECT_STREAMS, &held, &none_held), Ok(()));
-    }
-
-    #[test]
-    fn the_object_stream_pdf_keeping_the_lost_object_s_hash_is_not_the_known_object_stream_difference()
-     {
-        let pdf = object_stream_pdf();
-        let held = the_object_stream_pdf_held(&pdf);
-        let none_held = held_bytes_reached(vec![
-            matched(&pdf.pdf, 7),
-            held_bytes_named(&pdf.pdf),
-            matched(&pdf.page, 999),
-            hashed(&matched(&pdf.page, 999)),
-            view(&pdf.page, "Text", 999),
-            hashed(&view(&pdf.page, "Text", 999)),
-            hashed(&matched(&pdf.object, 17)),
-        ]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
-    }
-
-    #[test]
-    fn the_object_stream_pdf_keeping_the_lost_object_s_view_is_not_the_known_object_stream_difference()
-     {
-        let pdf = object_stream_pdf();
-        let held = the_object_stream_pdf_held(&pdf);
-        let none_held = held_bytes_reached(vec![
-            matched(&pdf.pdf, 7),
-            held_bytes_named(&pdf.pdf),
-            matched(&pdf.page, 999),
-            hashed(&matched(&pdf.page, 999)),
-            view(&pdf.page, "Text", 999),
-            hashed(&view(&pdf.page, "Text", 999)),
-            view(&pdf.object, "Text", 17),
-            hashed(&view(&pdf.object, "Text", 17)),
-        ]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
-    }
-
-    #[test]
-    fn the_object_stream_pdf_keeping_the_lost_object_s_hash_after_its_alert_is_not_the_known_object_stream_difference()
-     {
-        let pdf = object_stream_pdf();
-        let object = matched(&pdf.object, 17);
-        let held = complete(vec![
-            matched(&pdf.pdf, 7),
-            object.clone(),
-            alert(&pdf.object, "Test.Object", "Strong"),
-            hashed(&object),
-            script_fact(&pdf.pdf),
-        ]);
-        let none_held = held_bytes_reached(vec![
-            matched(&pdf.pdf, 7),
-            held_bytes_named(&pdf.pdf),
-            hashed(&object),
-        ]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
     }
 
     #[test]
@@ -1730,30 +1386,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pdf_part_lost_while_a_child_embedded_in_it_is_still_scanned_is_not_the_known_object_stream_difference()
-     {
-        let pdf = top_level(0, "Pdf");
-        let stream = part_of(&pdf, 1, "Text");
-        let embedded = part_of(&stream, 2, "BinaryData");
-        let held = complete(vec![
-            matched(&pdf, 7),
-            matched(&stream, 17),
-            hashed(&matched(&stream, 17)),
-            matched(&embedded, 9),
-            hashed(&matched(&embedded, 9)),
-            script_fact(&pdf),
-        ]);
-        let none_held = held_bytes_reached(vec![
-            matched(&pdf, 7),
-            held_bytes_named(&pdf),
-            matched(&embedded, 9),
-            hashed(&matched(&embedded, 9)),
-        ]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
-    }
-
-    #[test]
     fn vba_project_text_lost_while_its_digests_are_still_tested_is_not_the_known_vba_difference() {
         let document = top_level(0, "Ole2");
         let text = vba_project_text(&document);
@@ -1911,23 +1543,6 @@ mod tests {
         assert!(trace_of("").is_err());
         assert!(trace_of(report).is_err());
         assert!(trace_of(&format!("{report}\n{ending}\n")).is_ok());
-    }
-
-    #[test]
-    fn the_object_stream_pdf_losing_its_page_in_place_of_the_object_is_not_the_known_object_stream_difference()
-     {
-        let pdf = object_stream_pdf();
-        let held = the_object_stream_pdf_held(&pdf);
-        let none_held = held_bytes_reached(vec![
-            matched(&pdf.pdf, 7),
-            held_bytes_named(&pdf.pdf),
-            matched(&pdf.object, 17),
-            hashed(&matched(&pdf.object, 17)),
-            view(&pdf.object, "Text", 17),
-            hashed(&view(&pdf.object, "Text", 17)),
-        ]);
-
-        assert!(shows(OBJECT_STREAMS, &held, &none_held).is_err());
     }
 
     #[test]

@@ -7,6 +7,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
 use crate::facts::Fact;
+use crate::held_bytes::HeldBytes;
 use crate::object::Object;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +95,7 @@ pub enum PartBytes<'o> {
     },
     Produced(Vec<u8>),
     HeldElsewhere {
-        bytes: Rc<Vec<u8>>,
+        bytes: Rc<HeldBytes>,
         offset: u64,
         length: u64,
     },

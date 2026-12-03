@@ -1,7 +1,7 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, ContextOfTheObject, Fact, FormatModule, HeaderCheck, Limit,
     ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
-    Reached, Stage,
+    ProducedBytesHeld, Reached, Stage,
 };
 use debar_image::{
     EngineAlert, EngineFeature, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes,
@@ -95,6 +95,7 @@ pub fn scan_with_modules(
         limit_alerted: false,
         facts: Vec::new(),
         produced_held: 0,
+        held_by_modules: ProducedBytesHeld::default(),
         uncounted_outputs: 0,
         uncounted_outputs_allowed: settings.limits.most_uncounted_module_outputs,
         observer,
@@ -151,6 +152,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     limit_alerted: bool,
     facts: Vec<ObjectFact>,
     produced_held: u64,
+    held_by_modules: ProducedBytesHeld,
     uncounted_outputs: u64,
     uncounted_outputs_allowed: u64,
     observer: &'b mut dyn ObjectObserver,
@@ -257,9 +259,14 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         if let Err(limit) = self.ledger.count(length) {
             return self.limit_reached(limit);
         }
-        let kind = match given_kind {
-            Some(kind) => kind,
-            None => self.kind_of_the_object()?,
+        let kind = if let Some(kind) = given_kind {
+            kind
+        } else {
+            let kind = self.kind_of_the_object()?;
+            if self.ledger.scan_time_spent() {
+                return self.limit_reached(Limit::ScanTime);
+            }
+            kind
         };
         self.current_mut().kind = Some(kind);
         if self.settings.object_steps == ObjectSteps::RawOnly {
@@ -377,7 +384,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(ModuleContext::new(
             ContextOfTheObject {
                 room: self.ledger.room(),
-                room_to_produce: self.room_to_produce(),
+                room_to_produce: self.room_beside_what_modules_hold(),
                 largest_decoder_history: self.settings.limits.largest_decoder_history,
                 most_files: self.settings.limits.most_files,
                 deepest_level: self.settings.limits.deepest_level.level(),
@@ -393,10 +400,16 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             },
             last_part,
             self.ledger.shared_work(),
+            &self.held_by_modules,
         ))
     }
 
     fn room_to_produce(&self) -> u64 {
+        self.room_beside_what_modules_hold()
+            .saturating_sub(self.held_by_modules.bytes())
+    }
+
+    fn room_beside_what_modules_hold(&self) -> u64 {
         self.settings
             .limits
             .most_produced_bytes_held
@@ -496,7 +509,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn held_if_it_fits(&self, window: Object<'o>) -> Result<(Object<'o>, u64), ScanFailure> {
         let length = window.length();
-        let room = self.room_to_produce();
+        let room = self
+            .room_to_produce()
+            .min(self.ledger.room().largest_admitted().unwrap_or(u64::MAX));
         let Some(fitting) = usize::try_from(length).ok().filter(|_| length <= room) else {
             return Ok((window, 0));
         };

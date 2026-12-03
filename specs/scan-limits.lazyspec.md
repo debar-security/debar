@@ -65,7 +65,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - An OLE2 stream declaring more than both the file-size limit and what remains of the scan-size limit is skipped and names `file-size`.
 - An OLE2 document whose own length uses up the scan-size limit has none of its streams scanned and names `scan-size`.
 - A page's script cut by the decoded-script limit names `decoded-script-size`.
-- A VBA project or PDF object stream left out because it would not fit the memory Debar holds for produced bytes names `held-bytes`.
+- A VBA project left out because it would not fit the memory Debar holds for produced bytes names `held-bytes`.
 - None of these raises a limit alert.
 - A compressed OLE2 stream inflated past the file-size limit or what remains of the scan-size limit is cut; it names `scan-size` when the first 8,192-byte chunk it drops ends past what remains of the scan-size limit, and `file-size` otherwise.
 - With limit alerts asked for, that cut is reported as its limit's alert.

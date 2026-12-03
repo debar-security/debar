@@ -1177,7 +1177,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     pub fn match_whole_object(
-        self,
+        self: Box<Self>,
         object: &dyn ObjectBytes,
     ) -> Result<ScanEnd<'i, 'm, 'r>, PatternScanError> {
         match self.match_whole_object_within(
@@ -1193,23 +1193,26 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     #[inline(never)]
     pub fn match_whole_object_within(
-        self,
+        mut self: Box<Self>,
         object: &dyn ObjectBytes,
         reads: ReadCharges,
         work: &mut WorkMeter,
     ) -> Result<WholeObjectEnd, PatternScanError> {
         self.declared_length_is(object.length())?;
-        let whole = WholeObject::of(object, reads, self.settings.bounds.whole_object_bytes, work);
-        self.match_the_whole(whole, work)
+        let matched = WholeObject::of(object, reads, self.settings.bounds.whole_object_bytes, work)
+            .map_err(PatternScanError::Input)
+            .and_then(|mut whole| self.match_plug_ins_on(&mut whole, work));
+        self.ended_after(matched, work)
     }
 
     pub fn match_bytes_in_memory_within(
-        self,
+        mut self: Box<Self>,
         bytes: &[u8],
         work: &mut WorkMeter,
     ) -> Result<WholeObjectEnd, PatternScanError> {
         self.declared_length_is(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
-        self.match_the_whole(Ok(WholeObject::in_memory(bytes)), work)
+        let matched = self.match_plug_ins_on(&mut WholeObject::in_memory(bytes), work);
+        self.ended_after(matched, work)
     }
 
     const fn declared_length_is(&self, length: u64) -> Result<(), PatternScanError> {
@@ -1222,18 +1225,15 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         Ok(())
     }
 
-    fn match_the_whole(
-        mut self,
-        whole: Result<WholeObject<'_>, InputError>,
-        work: &mut WorkMeter,
+    fn ended_after(
+        self: Box<Self>,
+        matched: Result<(), PatternScanError>,
+        work: &WorkMeter,
     ) -> Result<WholeObjectEnd, PatternScanError> {
-        let matched = whole
-            .map_err(PatternScanError::Input)
-            .and_then(|mut whole| self.match_plug_ins_on(&mut whole, work));
         match matched {
-            Ok(()) if !work.ran_out() => Ok(WholeObjectEnd::Complete(self.outcomes()?)),
+            Ok(()) if !work.ran_out() => Ok(WholeObjectEnd::Complete((*self).outcomes()?)),
             Ok(()) | Err(PatternScanError::Input(InputError::WorkSpent)) => {
-                Ok(WholeObjectEnd::OutOfWork(self.cut_short()?))
+                Ok(WholeObjectEnd::OutOfWork((*self).cut_short()?))
             }
             Err(error) => Err(error),
         }

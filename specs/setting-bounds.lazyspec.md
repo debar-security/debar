@@ -30,6 +30,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## limits.reads-per-scanned-byte Bounds The Bytes One Scan Reads From The File
 
 - A scan reads at most this many times `limits.scan-size` from the file; one that would read more ends incomplete.
+- A PDF's stream content read again reads the scanned file outside `limits.reads-per-scanned-byte`, each byte charged to `limits.scan-time`; each decoding of a stream builds its source at most once more for each of its filters.
 
 ## limits.section-hash-bytes-per-object-byte Bounds The Bytes Hashed For One Windows Program's Sections
 
@@ -69,12 +70,14 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - From one start position, a regular expression matched by backtracking runs at most one more than `limits.regular-expression-steps` times the lesser of it and one more than its program's instructions; one that needs more finds no further match in that object; the matches it found before are kept, `regular-expression-instructions-per-step` is named among the limits reached and the scan is not complete.
 - Its default is `unbounded`, under which the same search matches.
+- With `limits.regular-expression-steps` `unbounded` it sets no ceiling: the search runs to its match or to the scan time limit, and `scan-time` is then named among the limits reached.
 - It takes a whole number of at least 1, or `unbounded`.
 
 ## memory.whole-object-bytes Leaves Detections Unchanged And Counts Reading Or Producing An Object Again Against The Scan Time
 
 - Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default.
-- An object larger than it is not held whole while it is matched, and the scan reads more of the file again than at the default.
+- An object larger than it whose bytes are not already in memory is not held whole while it is matched, and the scan reads more of the file again than at the default.
+- An object whose bytes are already in memory, such as one produced and held, is matched where they are at any value.
 - Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-time`, so a smaller setting can reach the scan time limit sooner.
 - A scan that reaches the scan time limit names `scan-time` among the limits reached; at no setting does it end with fewer detections without naming it.
 - A plain file, or an object held once produced, whose searches read no part of it twice reaches the scan time limit with the same detections and limits named at `0B` as at the default.
@@ -83,6 +86,13 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - With at most this many programs armed by the first pass, the second pass searches them through an index of its own; with more, it searches every anchor table of the second pass.
 - A logical signature whose subsignature is matched in the second pass is detected either way, at `0`, `1`, the default and `unbounded`.
+
+## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
+
+- Scripts in a PDF object stream give the same detections and verdict at any value of `memory.produced-bytes`, holding the whole stream, only each object, or nothing, and name no limit, unless the scan-time limit is reached.
+- Known exception, a defect (#72): a PDF inside a member that is itself produced again, such as a gzip member not held, reads that member's source again, and those reads count against `limits.reads-per-scanned-byte`, so a scan holding fewer produced bytes can stop on that limit, named, seeing alike up to the stop.
+- An object stream not held is decoded again from the file to find its objects and to read those that fit the produced bytes held, however many objects and indirect lengths it holds, and none of its objects is left out.
+- Every decoding of it again, to find its objects or to read them, is charged to `limits.scan-time`, as its first decoding is, and so is producing again a member that holds the PDF; a scan that reaches the limit doing so names it.
 
 ## memory.decoder Bounds The History An Xz Block Is Decoded With
 

@@ -13,9 +13,9 @@ use debar_image::{
     ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed, Image,
     ImageBuilder, InclusiveRange, Indicator, KindCondition, KindDescription, LogicalConditions,
     LogicalOutcome, LogicalSignature, LookDirection, MaskedByte, ObjectKind, OwnBytes, Pattern,
-    PatternElement, Placement, RecognitionRank, RegularExpressionSubsignature, ReportWindows,
-    SignatureGroup, SignatureProgramId, SizeCondition, Subsignature, TreeRepetition,
-    ValueComparison,
+    PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    RegularExpressionSubsignature, ReportWindows, SignatureGroup, SignatureProgramId,
+    SizeCondition, Subsignature, TreeRepetition, ValueComparison,
 };
 use debar_matching::{
     ContainerEntry, ExecutableLayout, GroupSelection, ObjectContext, PatternRequest,
@@ -970,6 +970,15 @@ fn matched_in_memory(
     object: &[u8],
     whole_object_bytes: Option<u64>,
 ) -> (Vec<String>, u64) {
+    matched_in_memory_wanting(image, object, whole_object_bytes, true)
+}
+
+fn matched_in_memory_wanting(
+    image: &[u8],
+    object: &[u8],
+    whole_object_bytes: Option<u64>,
+    every_match: bool,
+) -> (Vec<String>, u64) {
     let image = Image::open(image).unwrap();
     let bounds = debar_matching::MatchingBounds {
         whole_object_bytes,
@@ -981,7 +990,7 @@ fn matched_in_memory(
             bounds: &bounds,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
-            every_match: true,
+            every_match,
             largest_object_for_regular_expressions: None,
         },
         object_length: object.len() as u64,
@@ -989,13 +998,18 @@ fn matched_in_memory(
         image_fuzzy_hash: None,
     };
     let mut work = debar_matching::WorkMeter::unlimited();
-    let mut found: Vec<String> =
-        scan_object_within(&image, request, || Ok(None), object, &mut work)
-            .unwrap()
-            .logical
-            .detections()
-            .map(|detection| detection.name.clone())
-            .collect();
+    let outcomes = scan_object_within(&image, request, || Ok(None), object, &mut work).unwrap();
+    let mut found: Vec<String> = outcomes
+        .logical
+        .detections()
+        .map(|detection| detection.name.clone())
+        .chain(
+            outcomes
+                .detections
+                .iter()
+                .map(|detection| detection.name.clone()),
+        )
+        .collect();
     found.sort();
     (found, work.spent())
 }
@@ -1021,4 +1035,77 @@ fn bytes_in_memory_are_matched_whole_and_charged_alike_whatever_is_held() {
             "{whole_object_bytes:?}"
         );
     }
+    let stopping_early = image_with_an_early_body(&large_object_signatures());
+    let marked_again_past_the_first_window = large_object(&[(READ_BOUNDARY, b"MARK")]);
+    let stopped_early = matched_in_memory_wanting(
+        &stopping_early,
+        &marked_again_past_the_first_window,
+        None,
+        false,
+    );
+    assert_eq!(stopped_early.0, ["Test.Early"]);
+    assert!(
+        stopped_early.1 < LARGE_OBJECT_LENGTH as u64 / 2,
+        "a first pass that stops early matches nothing whole, so no byte it left unread is matched: {} work for {LARGE_OBJECT_LENGTH} bytes",
+        stopped_early.1
+    );
+    for whole_object_bytes in [Some(0), Some(1024), Some(4 * 1024 * 1024)] {
+        assert_eq!(
+            matched_in_memory_wanting(
+                &stopping_early,
+                &marked_again_past_the_first_window,
+                whole_object_bytes,
+                false
+            ),
+            stopped_early,
+            "stopped early at {whole_object_bytes:?}"
+        );
+    }
+}
+
+fn image_with_an_early_body(signatures: &[Signature]) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    for signature in signatures {
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: GENERIC,
+                category: Category::Malware,
+                name: signature.name,
+                indicator: Indicator::Strong,
+                expression: &signature.expression,
+                subsignatures: &signature.subsignatures,
+                conditions: &LogicalConditions::default(),
+            })
+            .unwrap();
+    }
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &Pattern {
+                before: None,
+                elements: b"MARK"
+                    .iter()
+                    .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                    .collect(),
+                after: None,
+            },
+            outcome: PatternOutcome::Detection {
+                name: "Test.Early",
+                indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+    builder.set_report_windows(
+        GENERIC,
+        ReportWindows {
+            length: 64 * 1024,
+            overlap: 0,
+        },
+    );
+    builder.describe_object_kind(ObjectKind::BinaryData, binary_data());
+    builder.finish().unwrap()
 }
