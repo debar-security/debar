@@ -338,8 +338,8 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ReadsPerScannedByte, Value::Count(count)) => {
             limits.reads_of_each_counted_byte = count;
         }
-        (SettingId::SectionHashBytesPerObjectByte, Value::Amount(amount)) => {
-            limits.section_hash_bytes_per_object_byte = amount.limit();
+        (SettingId::SectionHashBytesPerObjectByte, Value::Count(count)) => {
+            limits.section_hash_bytes_per_object_byte = count;
         }
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();

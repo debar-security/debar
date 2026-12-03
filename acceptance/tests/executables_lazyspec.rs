@@ -521,19 +521,29 @@ fn sections_are_hashed_within_the_section_hash_limit(requirement: &str) {
 
     let past_the_section_hash_limit = with_long_sections_then_a_listed_one(24);
     let (directory, compiled) = long_section_databases(&past_the_section_hash_limit, 24);
-    assert_eq!(
-        reported_for(
-            &directory,
-            &compiled.image,
-            &past_the_section_hash_limit,
-            &["--every-match", "--alert-exceeds-max"]
-        ),
-        (
-            vec!["Test.FirstLongSection.UNOFFICIAL".to_owned()],
-            serde_json::json!(["section-hash-bytes-per-object-byte"])
-        ),
-        "{requirement}"
-    );
+    for scan_time in [
+        &["--every-match", "--alert-exceeds-max"][..],
+        &[
+            "--every-match",
+            "--alert-exceeds-max",
+            "--max-scan-time",
+            "0",
+        ],
+    ] {
+        assert_eq!(
+            reported_for(
+                &directory,
+                &compiled.image,
+                &past_the_section_hash_limit,
+                scan_time
+            ),
+            (
+                vec!["Test.FirstLongSection.UNOFFICIAL".to_owned()],
+                serde_json::json!(["section-hash-bytes-per-object-byte"])
+            ),
+            "{requirement}: {scan_time:?}"
+        );
+    }
 
     let (directory, compiled) = long_section_databases(&past_the_section_hash_limit, 1);
     assert_eq!(

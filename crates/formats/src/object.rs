@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 #[derive(Clone)]
@@ -8,6 +9,7 @@ pub struct Object<'o> {
     source: Source,
     start: u64,
     length: u64,
+    work: WorkMeter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,33 +19,46 @@ enum Source {
 }
 
 impl<'o> Object<'o> {
-    pub fn borrowed(bytes: &'o dyn ObjectBytes) -> Self {
-        Self::whole(Rc::new(bytes), Source::Positional)
+    pub fn borrowed(bytes: &'o dyn ObjectBytes, work: WorkMeter) -> Self {
+        Self::whole(Rc::new(bytes), Source::Positional, work)
     }
 
     #[must_use]
-    pub fn held(bytes: Vec<u8>) -> Self {
-        Self::whole(Rc::new(Held(bytes)), Source::Positional)
+    pub fn held(bytes: Vec<u8>, work: WorkMeter) -> Self {
+        Self::whole(Rc::new(Held(bytes)), Source::Positional, work)
     }
 
     #[must_use]
-    pub fn shared(bytes: Rc<Vec<u8>>) -> Self {
-        Self::whole(Rc::new(Shared(bytes)), Source::Positional)
+    pub fn shared(bytes: Rc<Vec<u8>>, work: WorkMeter) -> Self {
+        Self::whole(Rc::new(Shared(bytes)), Source::Positional, work)
     }
 
     #[must_use]
-    pub fn regenerable(producer: Box<dyn ObjectBytes + 'o>) -> Self {
-        Self::whole(Rc::from(producer), Source::Regenerated)
+    pub fn regenerable(producer: Box<dyn ObjectBytes + 'o>, work: WorkMeter) -> Self {
+        Self::whole(Rc::from(producer), Source::Regenerated, work)
     }
 
-    fn whole(whole: Rc<dyn ObjectBytes + 'o>, source: Source) -> Self {
+    fn whole(whole: Rc<dyn ObjectBytes + 'o>, source: Source, work: WorkMeter) -> Self {
         let length = whole.length();
         Self {
             whole,
             source,
             start: 0,
             length,
+            work,
         }
+    }
+
+    #[must_use]
+    pub fn work(&self) -> WorkMeter {
+        self.work.clone()
+    }
+
+    pub fn charge_decoded(&self, decoded: usize) -> Result<(), InputError> {
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::Decoded,
+            u64::try_from(decoded).unwrap_or(u64::MAX),
+        )
     }
 
     #[must_use]
@@ -61,6 +76,7 @@ impl<'o> Object<'o> {
             source: self.source,
             start: self.start.checked_add(offset)?,
             length,
+            work: self.work.clone(),
         })
     }
 
@@ -76,17 +92,43 @@ impl ObjectBytes for Object<'_> {
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        let at = self.within_the_whole(offset, into.len())?;
-        self.whole.read_at(at, into)
+        let at = self.charged_read_within_the_whole(offset, into.len())?;
+        match self.whole.read_at(at, into) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.started_over_after(error)),
+        }
     }
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        let at = self.within_the_whole(offset, into.len())?;
-        self.whole.read_again_at(at, into)
+        let at = self.charged_read_within_the_whole(offset, into.len())?;
+        match self.whole.read_again_at(at, into) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.started_over_after(error)),
+        }
+    }
+
+    fn start_over(&self) {
+        self.whole.start_over();
     }
 }
 
 impl Object<'_> {
+    #[cold]
+    #[inline(never)]
+    fn started_over_after(&self, error: InputError) -> InputError {
+        self.whole.start_over();
+        error
+    }
+
+    fn charged_read_within_the_whole(&self, offset: u64, wanted: usize) -> Result<u64, InputError> {
+        let at = self.within_the_whole(offset, wanted)?;
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::Read,
+            u64::try_from(wanted).unwrap_or(u64::MAX),
+        )?;
+        Ok(at)
+    }
+
     fn within_the_whole(&self, offset: u64, wanted: usize) -> Result<u64, InputError> {
         let wanted = u64::try_from(wanted).unwrap_or(u64::MAX);
         let beyond_the_end = || InputError::BeyondTheEnd {

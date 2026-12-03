@@ -79,6 +79,10 @@ impl<'o, S: ByteStream<'o>> ObjectBytes for Regenerated<'o, S> {
         self.length
     }
 
+    fn start_over(&self) {
+        *self.reading.borrow_mut() = Reading::from_the_start(&self.source);
+    }
+
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let wanted = into.length();
         if offset
@@ -153,5 +157,61 @@ impl<'o, S: ByteStream<'o>> Reading<S> {
             self.window_start = window_end;
             self.window_length = produced;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+    use debar_platform::input::{InputError, ObjectBytes};
+
+    use super::{ByteStream, DECODED_WINDOW_BYTES, Regenerated};
+    use crate::object::Object;
+
+    struct NumberedWindows<'o> {
+        source: Object<'o>,
+        windows_made: u8,
+    }
+
+    impl<'o> ByteStream<'o> for NumberedWindows<'o> {
+        fn from_the_start(source: &Object<'o>) -> Self {
+            Self {
+                source: source.clone(),
+                windows_made: 0,
+            }
+        }
+
+        fn next_bytes(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
+            self.windows_made = self.windows_made.wrapping_add(1);
+            into.fill(self.windows_made);
+            self.source.charge_decoded(into.len())?;
+            Ok(into.len())
+        }
+    }
+
+    #[test]
+    fn a_regenerated_object_whose_read_failed_starts_over_so_no_window_stands_in_for_another()
+    -> Result<(), InputError> {
+        let one_window_of_work = u64::try_from(DECODED_WINDOW_BYTES / 256)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let work = WorkMeter::allowing(one_window_of_work);
+        let source = Object::held(vec![0], work.clone());
+        let window = u64::try_from(DECODED_WINDOW_BYTES).unwrap_or(u64::MAX);
+        let regenerated = Object::regenerable(
+            Box::new(Regenerated::<NumberedWindows<'_>>::new(source, window * 3)),
+            work.clone(),
+        );
+        let mut first = [0u8; 4];
+        regenerated.read_at(0, &mut first)?;
+
+        let second = regenerated.read_at(window, &mut [0u8; 4]);
+        let mut first_again = [0u8; 4];
+        work.uncharged_while(|| regenerated.read_at(0, &mut first_again))?;
+
+        assert!(matches!(second, Err(InputError::WorkSpent)));
+        assert_eq!(first, [1; 4]);
+        assert_eq!(first_again, [1; 4]);
+        Ok(())
     }
 }

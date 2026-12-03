@@ -19,6 +19,7 @@ There is no decision log: never create one, write to one, or treat one as settle
 | What | Where |
 | --- | --- |
 | What Debar is and promises | `PRODUCT.md` |
+| Who may reach Debar, through which entry points, and what must hold at each | `PRODUCT.md`, "Security model" |
 | Hard requirements | `CONSTITUTION.md` |
 | How to write the code | `CODING-GUIDELINES.md` |
 | Layers, what each may use, and the designs that span them | `architecture-overview/ARCHITECTURE.md` |
@@ -50,6 +51,7 @@ There is no decision log: never create one, write to one, or treat one as settle
 | open a file, map memory, open a socket or read the clock | Constitution §9. Ask the platform layer for it |
 | write a committed file that mentions a reference scanner | Constitution §4. A committed file may name its signature format as supported and the surface Debar is compatible with (commands, parameters, protocol messages, configuration options, output). How it works inside goes in `study/` |
 | start a piece of work | `architecture-overview/ROADMAP.md` for where it sits, and `PRODUCT.md` and `specs/` for what is already settled |
+| design a piece, or change what an entry point accepts or who may use it | `PRODUCT.md`, "Security model". The design names the entry points it touches, adds any it opens, and says which requirements it upholds at each, before any code |
 
 ## Terminology
 

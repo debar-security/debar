@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::{Decompress, FlushDecompress};
 
@@ -106,6 +107,11 @@ impl ObjectBytes for Regenerated<'_> {
         self.length
     }
 
+    fn start_over(&self) {
+        *self.reading.borrow_mut() =
+            Reading::from_the_start(self.method, &self.compressed, self.length);
+    }
+
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let wanted = into.length();
         if offset
@@ -189,6 +195,7 @@ struct Stream<'o> {
     most_produced: u64,
     ended: bool,
     failed: bool,
+    work: WorkMeter,
 }
 
 enum Decoder<'o> {
@@ -200,6 +207,7 @@ enum Decoder<'o> {
 
 impl<'o> Stream<'o> {
     fn new(method: Method, compressed: Object<'o>, most_produced: u64) -> Self {
+        let work = compressed.work();
         let decoder = match method {
             Method::Deflate => Decoder::Deflate(Deflate::new(compressed)),
             Method::Deflate64 => Decoder::Deflate64(Box::new(Deflate64::new(compressed))),
@@ -212,6 +220,7 @@ impl<'o> Stream<'o> {
             most_produced,
             ended: false,
             failed: false,
+            work,
         }
     }
 
@@ -234,6 +243,10 @@ impl<'o> Stream<'o> {
                 Decoder::Implode(decoder) => decoder.fill(rest)?,
             };
             written = written.saturating_add(filled.written);
+            self.work.charge_bytes_within_the_budget(
+                ByteWork::Decoded,
+                u64::try_from(filled.written).unwrap_or(u64::MAX),
+            )?;
             match filled.decoding {
                 Decoding::Going => {}
                 Decoding::Ended => self.ended = true,
