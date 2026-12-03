@@ -100,7 +100,11 @@ pub fn measure_scan(
         scanned_bytes = scanned_bytes.saturating_add(bytes);
         bytes_read = bytes_read.saturating_add(read);
         bytes_read_again = bytes_read_again.saturating_add(read_again);
-        if !report.reported.is_empty() || report.verdict != Verdict::NothingFound {
+        let found = match report.verdict {
+            Verdict::StrongIndicator | Verdict::PotentiallyUnwanted | Verdict::Trusted => true,
+            Verdict::NothingFound | Verdict::NotWhollyScanned => false,
+        };
+        if found || !report.reported.is_empty() {
             detected.push(json!({
                 "path": path.to_string_lossy(),
                 "verdict": verdict_name(report.verdict),

@@ -255,7 +255,7 @@ impl<'o> Pass<'o> {
     ) -> Result<(), InputError> {
         let stream = ChainedStream::measured(Rc::clone(&self.sectors), chain)?;
         if !self.findings.is_hangul && carries_the_compressed_stream_mark(&stream)? {
-            let compressed = Object::regenerable(Box::new(stream));
+            let compressed = Object::regenerable(Box::new(stream), context.work());
             if let Some(inflated) = compressed.onward_from(COMPRESSED_STREAM_MARK_AT) {
                 inflated_stream(inflated, context, pending)?;
             }

@@ -290,7 +290,7 @@ const fn limit_name(limit: Limit) -> &'static str {
 
 pub(crate) fn verdict_name(verdict: Verdict) -> &'static str {
     match verdict {
-        Verdict::NothingFound => "nothing_found",
+        Verdict::NothingFound | Verdict::NotWhollyScanned => "nothing_found",
         Verdict::Trusted => "trusted",
         Verdict::StrongIndicator => "strong_indicator",
         Verdict::PotentiallyUnwanted => "potentially_unwanted",

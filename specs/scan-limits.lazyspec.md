@@ -15,7 +15,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## A File Larger Than The File-Size Limit Is Not Scanned
 
-- With the default limit of 100 MiB, a larger file has no detection and no type, and the verdict is nothing found.
+- With the default limit of 100 MiB, a larger file has no detection and no type, and the reference's report gives the verdict nothing found.
 - A file of exactly the limit is scanned.
 
 ## A File Up To The File-Size Limit Is Scanned To Its End
@@ -50,14 +50,14 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## A File Many Times Larger Than The Scan-Size Limit Is Still Reported
 
-- With a scan-size limit of 200,000 bytes and a file-size limit of 2,000,000 bytes, a file of 3 MiB is reported with its size and SHA-256, no detection and no type, and the verdict nothing found.
+- With a scan-size limit of 200,000 bytes and a file-size limit of 2,000,000 bytes, a file of 3 MiB is reported with its size and SHA-256, no detection and no type, and the reference's report gives the verdict nothing found.
 
 ## At Most One Limit Alert Is Reported, And Only When Asked For
 
 - With limit alerts asked for, the first limit reached that the reference scanner alerts on is reported as a potentially unwanted detection named for that limit.
 - A second such limit reached in the same scan reports nothing more.
 - A limit the reference scanner does not alert on is reported only among the limits reached, never as a detection.
-- Without limit alerts asked for, a limit reached reports nothing.
+- Without limit alerts asked for, a limit reached raises no alert; it is still named among the limits reached.
 
 ## Content A Limit Cuts Or Skips Is Named Among The Limits Reached
 
@@ -78,7 +78,20 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## A Scan That Would Exceed Its Time Limit Stops, Keeps What It Found, And Alerts Only When Asked
 
-- The whole scan stops where its time limit is reached; nothing after that point is scanned.
-- Detections found before it stopped are reported, and the scan completes with its verdict.
-- With limit alerts asked for, it is reported as a potentially unwanted detection named for the scan time limit; without, it reports nothing more.
+- The whole scan stops where its time limit is reached; nothing after that point is scanned, except two pieces of work that decide something already started: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`; and the trust check of a detection found before the limit always completes, reading the object once through each level that produces it and taking the digests that check needs.
+- Detections found before it stopped are reported with the scan's verdict, and `scan-time` is named among the limits reached.
+- With limit alerts asked for, it is reported as a potentially unwanted detection named for the scan time limit; without, it raises no alert.
 - A scan time limit of 0 switches it off.
+
+## Every Stage That Works On Scanned Content Counts Against The Scan Time Limit
+
+- Decoding compressed content, digesting it and matching it each count against the scan time limit as they are done, every time they are done.
+- Decoding counts one unit of the limit's work for each 256 bytes it writes out, and digesting one for each 256 bytes each digest takes in.
+- A gzip file whose decoding alone needs more than the scan time limit stops where the limit is reached and names `scan-time` among the limits reached; with the limit switched off, its decoded content is scanned to its end.
+
+## A Scan That Leaves Content Unscanned Is Never Reported As Nothing Found
+
+- A scan that reaches the scan time limit, or another limit that leaves content unscanned such as `limits.depth`, with nothing detected reports the verdict that the file was not wholly scanned, names each limit reached, and ends limit-reached.
+- A scan that fails with nothing detected reports the verdict that the file was not wholly scanned, and ends incomplete.
+- Nothing found is reported only when the whole file was scanned, or when the file is five bytes or less and so is never scanned.
+- The reference's report (`debar comparison-report`) gives such a scan the reference scanner's verdict, nothing found.

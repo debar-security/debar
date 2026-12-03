@@ -48,7 +48,7 @@ fn context() -> ModuleContext {
 fn hashed_sections_stay_inside(object: &[u8]) {
     let mut context = context();
     let mut sections = WINDOWS_EXECUTABLE_SECTIONS
-        .open(Object::borrowed(&object), &mut context)
+        .open(Object::borrowed(&object, WorkMeter::unlimited()), &mut context)
         .unwrap();
     let Some(output) = sections.next(&mut context).unwrap() else {
         panic!("the section table is given");

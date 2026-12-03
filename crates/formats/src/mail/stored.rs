@@ -276,7 +276,7 @@ mod tests {
     use super::*;
 
     fn stored(bytes: &[u8], keeps_blank_runs: bool) -> Vec<Option<Vec<u8>>> {
-        let object = Object::held(bytes.to_vec());
+        let object = Object::held(bytes.to_vec(), debar_matching::WorkMeter::unlimited());
         let span = Span {
             from: Mark {
                 position: 0,

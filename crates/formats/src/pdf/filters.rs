@@ -8,6 +8,7 @@ mod run_length;
 use std::cell::Cell;
 use std::rc::Rc;
 
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::pdf::objects::Filter;
@@ -92,6 +93,7 @@ struct FilterStage<'a> {
     upstream_finished: bool,
     produced: u64,
     report: Rc<Cell<StageReport>>,
+    work: WorkMeter,
 }
 
 impl FilterStage<'_> {
@@ -138,8 +140,12 @@ impl Pull for FilterStage<'_> {
                 )
                 .min(self.pending.len());
             self.pending.drain(..consumed);
-            into.extend_from_slice(&self.decoded_in_this_step);
             let appended = self.decoded_in_this_step.len();
+            self.work.charge_bytes_within_the_budget(
+                ByteWork::Decoded,
+                u64::try_from(appended).unwrap_or(u64::MAX),
+            )?;
+            into.extend_from_slice(&self.decoded_in_this_step);
             if appended > 0 {
                 self.produced = self
                     .produced
@@ -166,6 +172,7 @@ pub fn pipeline<'a>(
     source: Box<dyn Pull + 'a>,
     filters: &[Filter],
     limit: Option<u64>,
+    work: &WorkMeter,
 ) -> Pipeline<'a> {
     let mut output = source;
     let mut reports = Vec::with_capacity(filters.len());
@@ -180,6 +187,7 @@ pub fn pipeline<'a>(
             upstream_finished: false,
             produced: 0,
             report,
+            work: work.clone(),
         });
     }
     Pipeline { output, reports }
@@ -218,10 +226,13 @@ mod tests {
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
 
+    use debar_matching::WorkMeter;
+    use debar_platform::input::{InputError, ObjectBytes};
+
     use super::pipeline;
     use crate::object::Object;
     use crate::pdf::objects::Filter;
-    use crate::pulled::{Reading, WindowSource};
+    use crate::pulled::{PullFactory, Reading, Regenerated, WindowSource};
 
     #[test]
     fn a_stage_pulled_into_bytes_already_held_decodes_the_whole_stream() {
@@ -230,13 +241,71 @@ mod tests {
         encoder.write_all(&decoded).unwrap();
         let compressed = encoder.finish().unwrap();
         let length = u64::try_from(compressed.len()).unwrap();
-        let source = WindowSource::new(Object::held(compressed), 0, length, Reading::First);
-        let mut stage = pipeline(Box::new(source), &[Filter::Flate], None).output;
+        let source = WindowSource::new(
+            Object::held(compressed, debar_matching::WorkMeter::unlimited()),
+            0,
+            length,
+            Reading::First,
+        );
+        let mut stage = pipeline(
+            Box::new(source),
+            &[Filter::Flate],
+            None,
+            &debar_matching::WorkMeter::unlimited(),
+        )
+        .output;
         let already_held = 100 * 1024;
         let mut into = vec![0u8; already_held];
 
         while stage.pull(&mut into).unwrap() {}
 
         assert_eq!(into.len() - already_held, decoded.len());
+    }
+
+    #[test]
+    fn a_regenerated_pdf_stream_whose_decode_ran_out_of_work_reads_again_from_its_start() {
+        let decoded: Vec<u8> = (0..1usize << 20)
+            .map(|at| {
+                u8::try_from(at % 251)
+                    .unwrap()
+                    .wrapping_add(u8::try_from(at >> 16).unwrap())
+            })
+            .collect();
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&decoded).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let length = u64::try_from(decoded.len()).unwrap();
+        let stream_of = |work: &WorkMeter| {
+            let compressed = Object::held(compressed.clone(), work.clone());
+            let work_of_the_stream = work.clone();
+            let factory: PullFactory<'_> = Box::new(move || {
+                let length = compressed.length();
+                let source = WindowSource::new(compressed.clone(), 0, length, Reading::Again);
+                pipeline(
+                    Box::new(source),
+                    &[Filter::Flate],
+                    None,
+                    &work_of_the_stream,
+                )
+                .output
+            });
+            Object::regenerable(Box::new(Regenerated::new(factory, length)), work.clone())
+        };
+        let measuring = WorkMeter::unlimited();
+        stream_of(&measuring).read_at(0, &mut [0u8; 4]).unwrap();
+        let work = WorkMeter::allowing(measuring.spent() + 1);
+        let stream = stream_of(&work);
+        stream.read_at(0, &mut [0u8; 4]).unwrap();
+
+        let past_the_work = stream.read_at(length - 4, &mut [0u8; 4]);
+        let tail_from = decoded.len() - (256 << 10);
+        let mut tail_read_again = vec![0u8; decoded.len() - tail_from];
+        let read_again = work.uncharged_while(|| {
+            stream.read_at(u64::try_from(tail_from).unwrap(), &mut tail_read_again)
+        });
+
+        assert!(matches!(past_the_work, Err(InputError::WorkSpent)));
+        assert!(read_again.is_ok(), "{read_again:?}");
+        assert!(tail_read_again == decoded[tail_from..]);
     }
 }

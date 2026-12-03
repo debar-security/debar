@@ -149,7 +149,10 @@ impl Pe {
             WorkMeter::unlimited(),
         );
         let mut sections = WINDOWS_EXECUTABLE_SECTIONS
-            .open(Object::borrowed(&object), &mut context)
+            .open(
+                Object::borrowed(&object, WorkMeter::unlimited()),
+                &mut context,
+            )
             .unwrap();
         let mut windows = Vec::new();
         while let Some(output) = sections.next(&mut context).unwrap() {
