@@ -272,7 +272,10 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::LargestDecoderHistory => SettingId::Decoder,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::LargestRegularExpressionObject => SettingId::RegularExpressionObjectSize,
-        Limit::LargestHashedSection
+        Limit::LargestDecodedFolder
+        | Limit::UnsupportedCompression
+        | Limit::DamagedStructure
+        | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
         | Limit::EmailHeaders
