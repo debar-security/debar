@@ -39,7 +39,7 @@ enum Call {
 }
 
 impl<'o> ByteStream<'o> for WrittenOut<'o> {
-    fn from_the_start(source: &Object<'o>) -> Self {
+    fn from_the_start(source: &Object<'o>, _largest_history: u64) -> Self {
         Self {
             decoder: Bzip2::new(source.clone()),
             compressed_length: source.length(),

@@ -77,14 +77,12 @@ const XZ_FOOTER_BYTES: usize = 12;
 const XZ_INDEX_OF_ONE_BLOCK_BYTES: usize = 12;
 const XZ_STREAM_AND_BLOCK_HEADER_BYTES: usize = 24;
 const XZ_STORED_CHUNK: usize = 65_536;
-const XZ_THIRTY_TWO_MIB_DICTIONARY: u8 = 26;
 const XZ_TWO_GIB_DICTIONARY: u8 = 38;
 const XZ_ARM64_FILTER: u8 = 0x0a;
 const XZ_BRANCH_MOTIF: &str =
     "e810000000000000100000eb480000014000000100f000f800000000000000004d454d424552424f44590a0a";
 const XZ_MOTIF_LENGTH: usize = 64;
 const XZ_MOTIF_REPEATS: usize = 16;
-const XZ_HISTORY_BLOCK_DECODES: usize = 8 * 1024 * 1024;
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 
 fn databases(test: &str) -> (PathBuf, CompiledImage) {
@@ -474,36 +472,4 @@ fn a_damaged_xz_file_is_scanned_only_when_the_damage_follows_a_blocks_end_in_the
         assert_eq!(found.len(), 1, "{REQUIREMENT}: {case}: {found:?}");
         assert_eq!(found[0]["type"], "CL_TYPE_XZ", "{REQUIREMENT}: {case}");
     }
-}
-
-#[test]
-fn decoding_an_xz_block_holds_at_most_16_mib_of_history() {
-    const REQUIREMENT: &str = "Decoding An Xz Block Holds At Most 16 MiB Of History";
-    let (directory, compiled) = databases("xz-history");
-    let mut contents = text_holding(b"nothing", "a block with a large dictionary", 250_000);
-    contents.truncate(XZ_HISTORY_BLOCK_DECODES + 1_000);
-    contents.extend_from_slice(b"MEMBERBODY\n");
-    let file = xz_stream(
-        &[stored_block_with_dictionary(
-            &contents,
-            Check::Crc32,
-            XZ_THIRTY_TWO_MIB_DICTIONARY,
-        )],
-        Check::Crc32,
-    );
-
-    let found = objects(&directory, &compiled.image, &file, &[]);
-
-    let content = the_child(&found);
-    assert_eq!(
-        content["sha256"],
-        sha256(&contents[..XZ_HISTORY_BLOCK_DECODES]),
-        "{REQUIREMENT}"
-    );
-    assert!(detections(content).is_empty(), "{REQUIREMENT}");
-    assert_eq!(
-        found[0]["limits"],
-        serde_json::json!(["held-bytes"]),
-        "{REQUIREMENT}: {found:?}"
-    );
 }

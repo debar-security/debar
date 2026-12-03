@@ -31,7 +31,7 @@ enum Phase {
 }
 
 impl<'o> ByteStream<'o> for Decompressed<'o> {
-    fn from_the_start(source: &Object<'o>) -> Self {
+    fn from_the_start(source: &Object<'o>, _largest_history: u64) -> Self {
         Self {
             input: CompressedBytes::new(source.clone()),
             inflater: Decompress::new(RAW_DEFLATE),

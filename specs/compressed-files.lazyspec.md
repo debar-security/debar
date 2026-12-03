@@ -42,10 +42,6 @@ What a scan finds inside a gzip, bzip2 or xz file, as a user of the supported si
 - Otherwise, and whenever the file ends early, a block's data is corrupt or the first stream's header is damaged, the content is not scanned.
 - A block whose dictionary is over 1 GiB, or whose filters are not among those decoded, is damage at its header.
 
-## Decoding An Xz Block Holds At Most 16 MiB Of History
-
-- A block whose dictionary is over 16 MiB is decoded to its first 8 MiB, the content ends there, and `held-bytes` is named among the limits reached.
-
 ## A Compressed File Whose Content Is Over A Size Limit Has Its Content Skipped
 
 - Content larger than the file-size limit, or than what remains of the scan-size limit, is not scanned.

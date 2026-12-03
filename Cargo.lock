@@ -168,6 +168,7 @@ dependencies = [
  "debar-platform",
  "debar-scan",
  "flate2",
+ "lzma-rust2",
  "serde_json",
  "sha2",
  "toml",

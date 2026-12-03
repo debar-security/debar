@@ -278,6 +278,7 @@ const fn limit_name(limit: Limit) -> &'static str {
         Limit::LargestVbaModule => "vba-module-size",
         Limit::MostDecodedScriptBytes => "decoded-script-size",
         Limit::MostProducedBytesHeld => "held-bytes",
+        Limit::LargestDecoderHistory => "decoder",
         Limit::SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
         Limit::LargestHashedSection => "largest-hashed-section",
         Limit::EmailLineFolds => "email-line-folds",

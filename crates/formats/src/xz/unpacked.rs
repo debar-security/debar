@@ -17,7 +17,6 @@ use crate::xz::headers::{
 const MEBIBYTE: u64 = 1024 * 1024;
 const INPUT_CALL_BYTES: u64 = 256 * 1024;
 const LARGEST_DICTIONARY: u64 = 1024 * MEBIBYTE;
-const LARGEST_HISTORY: u64 = 16 * MEBIBYTE;
 const LZMA2_FILTER_ID: u64 = 0x21;
 const LARGEST_DICTIONARY_PROPERTY: u8 = 40;
 const DICTIONARY_SHIFT: u32 = 11;
@@ -47,6 +46,7 @@ const PRE_FILTERS: [(u64, PreFilter); 7] = [
 pub struct Unpacked<'o> {
     input: CompressedBytes<'o>,
     length: u64,
+    largest_history: u64,
     phase: Phase,
     last_block_ended_in_call: Option<u64>,
     ending: Ending,
@@ -94,10 +94,11 @@ enum Made {
 }
 
 impl<'o> ByteStream<'o> for Unpacked<'o> {
-    fn from_the_start(source: &Object<'o>) -> Self {
+    fn from_the_start(source: &Object<'o>, largest_history: u64) -> Self {
         Self {
             input: CompressedBytes::new(source.clone()),
             length: source.length(),
+            largest_history,
             phase: Phase::StreamHeader,
             last_block_ended_in_call: None,
             ending: Ending::Going,
@@ -181,13 +182,15 @@ impl Unpacked<'_> {
     fn block_or_index(&mut self, stream: Stream) -> Result<Phase, InputError> {
         let at = self.input.taken();
         Ok(match read_block_header_or_index(&mut self.input)? {
-            Read::Found(NextInStream::Block(header)) => match block(&header, stream.flags.check) {
-                Some(block) => {
-                    self.last_block_ended_in_call = None;
-                    Phase::BlockData(stream, Box::new(block))
+            Read::Found(NextInStream::Block(header)) => {
+                match block(&header, stream.flags.check, self.largest_history) {
+                    Some(block) => {
+                        self.last_block_ended_in_call = None;
+                        Phase::BlockData(stream, Box::new(block))
+                    }
+                    None => self.damaged(at, FoundAt::TheNextByte),
                 }
-                None => self.damaged(at, FoundAt::TheNextByte),
-            },
+            }
             Read::Found(NextInStream::Index) => self.index_and_footer(&stream)?,
             Read::Damaged(found) => self.damaged(at, found),
             Read::InputEnded => self.input_ended(at),
@@ -213,17 +216,19 @@ impl Unpacked<'_> {
         if block.lzma2_ended {
             return Ok((Made::Nothing, Phase::BlockEnd(stream, block)));
         }
-        let Some(room) = room_within_the_history(&block, into.len()) else {
-            self.ending = Ending::HistoryOutgrown;
-            return Ok((Made::Ended, Phase::Ended));
-        };
         let at = self.input.taken();
         let input = self.input.unused()?;
         if input.is_empty() {
             return Ok((Made::Nothing, self.input_ended(at)));
         }
-        let mut decoded = vec![0u8; room];
+        let mut decoded = vec![0u8; into.len()];
         let Ok(result) = block.decoder.process(input, &mut decoded, Action::Run) else {
+            if block.dictionary > self.largest_history
+                && block.decoder.total_out() >= self.largest_history
+            {
+                self.ending = Ending::HistoryOutgrown;
+                return Ok((Made::Ended, Phase::Ended));
+            }
             return Ok((Made::Nothing, self.damaged(at, FoundAt::TheLastByteRead)));
         };
         self.input.consume(result.bytes_consumed);
@@ -367,17 +372,7 @@ const fn call_of(offset: u64) -> u64 {
     offset / INPUT_CALL_BYTES
 }
 
-fn room_within_the_history(block: &Block, wanted: usize) -> Option<usize> {
-    if block.dictionary <= LARGEST_HISTORY {
-        return Some(wanted);
-    }
-    let most_held_while_growing = LARGEST_HISTORY / 2;
-    let room = most_held_while_growing.checked_sub(block.decoder.total_out())?;
-    let room = usize::try_from(room).unwrap_or(usize::MAX).min(wanted);
-    (room > 0).then_some(room)
-}
-
-fn block(header: &BlockHeader, check: CheckKind) -> Option<Block> {
+fn block(header: &BlockHeader, check: CheckKind, largest_history: u64) -> Option<Block> {
     let (lzma2, pre_filters) = header.filters.split_last()?;
     if lzma2.id != LZMA2_FILTER_ID {
         return None;
@@ -393,7 +388,9 @@ fn block(header: &BlockHeader, check: CheckKind) -> Option<Block> {
         .collect::<Option<Vec<StreamFilter>>>()?;
     Some(Block {
         header_length: header.length,
-        decoder: Lzma2Stream::new(u32::try_from(dictionary).unwrap_or(u32::MAX)),
+        decoder: Lzma2Stream::new(
+            u32::try_from(dictionary.min(largest_history)).unwrap_or(u32::MAX),
+        ),
         dictionary,
         filters: FilterChain::decoding_in_order(filters),
         settled: Vec::new(),

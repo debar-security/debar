@@ -79,7 +79,8 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
-        let mut stream = S::from_the_start(&self.source);
+        let largest_history = context.largest_decoder_history();
+        let mut stream = S::from_the_start(&self.source, largest_history);
         let gathered = gather(
             &mut stream,
             first_check_past(context.room_to_decode(), S::LIMITS_CHECKED_EVERY),
@@ -88,7 +89,7 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         let length = gathered.length();
         let damaged_at = stream.damaged_at();
         if stream.history_outgrown() {
-            context.reached_silently(Limit::MostProducedBytesHeld);
+            context.reached_silently(Limit::LargestDecoderHistory);
         }
         let scanned = damaged_at.is_none()
             || stream.damaged_content() == DamagedContent::ScannedUpToTheDamage;
@@ -106,9 +107,11 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         }
         Ok(Some(match gathered {
             Gathered::Held(bytes) => PartBytes::Produced(bytes),
-            Gathered::Measured(length) => {
-                PartBytes::Regenerable(Box::new(Regenerated::<S>::new(self.source.clone(), length)))
-            }
+            Gathered::Measured(length) => PartBytes::Regenerable(Box::new(Regenerated::<S>::new(
+                self.source.clone(),
+                largest_history,
+                length,
+            ))),
         }))
     }
 }
