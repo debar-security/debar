@@ -230,9 +230,8 @@ fn folder(reader: &mut HeaderReader<'_>) -> Result<Folder, Unread> {
     }
     let mut coders = Vec::new();
     for _ in 0..coder_count {
-        let coder = coder(reader)?;
-        reader.hold(held_bytes::<Coder>().saturating_add(coder.properties.as_slice().length()))?;
-        coders.push(coder);
+        reader.hold(held_bytes::<Coder>())?;
+        coders.push(coder(reader)?);
     }
     let in_streams: u32 = coders.iter().map(|coder| coder.in_streams).sum();
     let out_streams: u32 = coders.iter().map(|coder| coder.out_streams).sum();
@@ -293,6 +292,7 @@ fn coder(reader: &mut HeaderReader<'_>) -> Result<Coder, Unread> {
         Vec::new()
     } else {
         let size = reader.number()?;
+        reader.hold(size)?;
         reader.bytes(size)?.to_vec()
     };
     while flags & 0x80 != 0 {
@@ -506,7 +506,6 @@ fn names(reader: &mut HeaderReader<'_>, utf16: &[u8], count: u32) -> Result<Name
     for _ in 0..count {
         let mut name_ended = false;
         let mut cut = false;
-        let mut length = 0u64;
         for unit in units.by_ref() {
             if *unit == [0, 0] {
                 name_ended = true;
@@ -517,14 +516,14 @@ fn names(reader: &mut HeaderReader<'_>, utf16: &[u8], count: u32) -> Result<Name
                 cut = true;
             }
             if !cut {
+                reader.hold(1)?;
                 names.low_bytes.push(low);
-                length = length.saturating_add(1);
             }
         }
         if !name_ended {
             return Err(Unread::Damaged);
         }
-        reader.hold(NAME_END_HELD_BYTES.saturating_add(length))?;
+        reader.hold(NAME_END_HELD_BYTES)?;
         let end = u32::try_from(names.low_bytes.len()).map_err(|_| Unread::Damaged)?;
         names.ends.push(end);
     }
@@ -532,16 +531,6 @@ fn names(reader: &mut HeaderReader<'_>, utf16: &[u8], count: u32) -> Result<Name
         return Err(Unread::Damaged);
     }
     Ok(names)
-}
-
-trait Length {
-    fn length(&self) -> u64;
-}
-
-impl Length for [u8] {
-    fn length(&self) -> u64 {
-        u64::try_from(self.len()).unwrap_or(u64::MAX)
-    }
 }
 
 #[cfg(test)]

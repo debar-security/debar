@@ -1651,11 +1651,59 @@ fn seven_zip_number(into: &mut Vec<u8>, value: usize) {
 }
 
 fn seven_zip_with_one_file(contents: &[u8], name_units: usize) -> Vec<u8> {
+    let (packed, header) = seven_zip_one_file_and_its_header(contents, name_units);
+    seven_zip_of(&packed, &header)
+}
+
+fn seven_zip_with_one_file_and_an_encoded_header(contents: &[u8], name_units: usize) -> Vec<u8> {
+    let (mut packed, plain_header) = seven_zip_one_file_and_its_header(contents, name_units);
+    let packed_header = lzma2_packed(&plain_header);
+    let mut header = vec![0x17, 0x06];
+    seven_zip_number(&mut header, packed.len());
+    header.extend_from_slice(&[0x01, 0x09]);
+    seven_zip_number(&mut header, packed_header.len());
+    header.extend_from_slice(&[
+        0x00,
+        0x07,
+        0x0b,
+        0x01,
+        0x00,
+        0x01,
+        0x21,
+        0x21,
+        0x01,
+        SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY,
+        0x0c,
+    ]);
+    seven_zip_number(&mut header, plain_header.len());
+    header.extend_from_slice(&[0x00, 0x00]);
+    packed.extend_from_slice(&packed_header);
+    seven_zip_of(&packed, &header)
+}
+
+fn lzma2_packed(contents: &[u8]) -> Vec<u8> {
     let mut options = Lzma2Options::with_preset(6);
     options.lzma_options.dict_size = ENCODED_WITH_DICTIONARY;
     let mut writer = Lzma2Writer::new(Vec::new(), options);
     writer.write_all(contents).unwrap();
-    let packed = writer.finish().unwrap();
+    writer.finish().unwrap()
+}
+
+fn seven_zip_of(packed: &[u8], header: &[u8]) -> Vec<u8> {
+    let mut fields = u64::try_from(packed.len()).unwrap().to_le_bytes().to_vec();
+    fields.extend_from_slice(&u64::try_from(header.len()).unwrap().to_le_bytes());
+    fields.extend_from_slice(&crc32(header));
+    let mut archive = SEVEN_ZIP_MAGIC.to_vec();
+    archive.extend_from_slice(&[0, 4]);
+    archive.extend_from_slice(&crc32(&fields));
+    archive.extend_from_slice(&fields);
+    archive.extend_from_slice(packed);
+    archive.extend_from_slice(header);
+    archive
+}
+
+fn seven_zip_one_file_and_its_header(contents: &[u8], name_units: usize) -> (Vec<u8>, Vec<u8>) {
+    let packed = lzma2_packed(contents);
     let mut header = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
     seven_zip_number(&mut header, packed.len());
     header.extend_from_slice(&[
@@ -1679,16 +1727,7 @@ fn seven_zip_with_one_file(contents: &[u8], name_units: usize) -> Vec<u8> {
     seven_zip_number(&mut header, names.len());
     header.extend_from_slice(&names);
     header.extend_from_slice(&[0x00, 0x00]);
-    let mut fields = u64::try_from(packed.len()).unwrap().to_le_bytes().to_vec();
-    fields.extend_from_slice(&u64::try_from(header.len()).unwrap().to_le_bytes());
-    fields.extend_from_slice(&crc32(&header));
-    let mut archive = SEVEN_ZIP_MAGIC.to_vec();
-    archive.extend_from_slice(&[0, 4]);
-    archive.extend_from_slice(&crc32(&fields));
-    archive.extend_from_slice(&fields);
-    archive.extend_from_slice(&packed);
-    archive.extend_from_slice(&header);
-    archive
+    (packed, header)
 }
 
 fn seven_zip_solid_x86_folder(files: &[&[u8]]) -> Vec<u8> {
@@ -1738,16 +1777,7 @@ fn seven_zip_solid_x86_folder(files: &[&[u8]]) -> Vec<u8> {
     seven_zip_number(&mut header, names.len());
     header.extend_from_slice(&names);
     header.extend_from_slice(&[0x00, 0x00]);
-    let mut fields = u64::try_from(packed.len()).unwrap().to_le_bytes().to_vec();
-    fields.extend_from_slice(&u64::try_from(header.len()).unwrap().to_le_bytes());
-    fields.extend_from_slice(&crc32(&header));
-    let mut archive = SEVEN_ZIP_MAGIC.to_vec();
-    archive.extend_from_slice(&[0, 4]);
-    archive.extend_from_slice(&crc32(&fields));
-    archive.extend_from_slice(&fields);
-    archive.extend_from_slice(&packed);
-    archive.extend_from_slice(&header);
-    archive
+    seven_zip_of(&packed, &header)
 }
 
 fn seven_zip_image() -> Vec<u8> {
@@ -1844,6 +1874,28 @@ fn memory_decoder_bounds_the_history_a_7z_folder_is_decoded_with_and_the_7z_head
     );
     let report = scanned(&long_named, &[("memory.decoder", "100KiB".to_owned())]);
     assert!(cut_short(&report), "{REQUIREMENT}: {report:?}");
+    let encoded_long_named =
+        seven_zip_with_one_file_and_an_encoded_header(&repeated_far_apart(NEAR_TOGETHER), 65_536);
+    assert!(
+        encoded_long_named.len() < 100 * 1024,
+        "{REQUIREMENT}: the encoded header is stored in fewer bytes than the setting"
+    );
+    let report = scanned(
+        &encoded_long_named,
+        &[("memory.decoder", "100KiB".to_owned())],
+    );
+    assert!(
+        cut_short(&report),
+        "{REQUIREMENT}: an encoded header {report:?}"
+    );
+    assert_eq!(
+        complete(scanned(
+            &encoded_long_named,
+            &[("memory.decoder", "1MiB".to_owned())]
+        )),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: an encoded header"
+    );
     assert_eq!(
         complete(scanned(
             &long_named,

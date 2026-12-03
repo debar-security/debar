@@ -311,7 +311,6 @@ impl<'o> FolderBytes<'o> {
             let produced = usize::try_from(coder.total_out().saturating_sub(before_the_call))
                 .unwrap_or(0)
                 .min(out.len());
-            self.archive.charge_decoded(produced)?;
             let already_handed = usize::try_from(self.decoded.saturating_sub(before_the_call))
                 .unwrap_or(usize::MAX)
                 .min(produced);

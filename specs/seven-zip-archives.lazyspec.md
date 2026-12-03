@@ -60,7 +60,7 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 ## A 7z Archive Read Past Its Damage Names Damaged Structure
 
-- A folder of several files with no size record for them has its first file scanned as the whole folder and the rest empty.
+- With no size record, each folder holding files gives its whole size to one file, in header order, and the files after the last folder's are empty: folders of 10 and 20 bytes holding 2 and 1 files give files of 10, 20 and 0 bytes, and only the first is scanned.
 - A folder whose stream ends before its declared size has its files cut from what was decoded followed by zeros, and scanned.
 - Either names `damaged-structure` among the limits reached, and the scan is not wholly scanned.
 

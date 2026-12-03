@@ -299,6 +299,7 @@ impl<'o> Walking<'o> {
         &self,
         object: &Object<'o>,
         folder: u32,
+        folder_length: u64,
         first: &FileRecord,
     ) -> Result<Vec<Member>, InputError> {
         let mut members = Vec::new();
@@ -307,7 +308,11 @@ impl<'o> Walking<'o> {
         while let Some(found) = record {
             match found.place {
                 Some(place) if place.folder == folder => {
-                    if found.size() != 0 {
+                    let within_the_folder = place
+                        .offset
+                        .checked_add(found.size())
+                        .is_some_and(|end| end <= folder_length);
+                    if found.size() != 0 && within_the_folder {
                         members.push(Member {
                             offset: place.offset,
                             size: found.size(),
@@ -376,7 +381,7 @@ impl<'o> Walking<'o> {
                 return Ok(self.not_decoded(index));
             }
         };
-        let members = self.members_of(object, index, first)?;
+        let members = self.members_of(object, index, length, first)?;
         let members = members.as_slice();
         let pass = whole_folder(object, source, members)?;
         let (source, pass, opening) = match (pass.ending, opening) {
@@ -409,16 +414,14 @@ impl<'o> Walking<'o> {
                 }
             }
         };
-        if length != 0 {
-            self.decoded_folder = Some(DecodedFolder {
-                index,
-                content: FolderContent::Cut {
-                    cursor: Rc::new(RefCell::new(FolderCursor::new(object.clone(), source))),
-                    available: pass.length,
-                    member_checks: pass.member_checks,
-                },
-            });
-        }
+        self.decoded_folder = Some(DecodedFolder {
+            index,
+            content: FolderContent::Cut {
+                cursor: Rc::new(RefCell::new(FolderCursor::new(object.clone(), source))),
+                available: pass.length,
+                member_checks: pass.member_checks,
+            },
+        });
         Ok(opening)
     }
 }

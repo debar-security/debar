@@ -86,6 +86,16 @@ fn missing(what: &str) -> Failure {
     Failure(format!("the report has no {what}"))
 }
 
+fn native_report(directory: &Path, image: &Path, archive: &Archive) -> Outcome<Value> {
+    let input = directory.join("input");
+    write_file(&input, &seven_zip_archive(archive)?.bytes)?;
+    let seen = seen_by_signatures(image, &input, "1MiB")?;
+    let [.., report, _ending] = seen.as_slice() else {
+        return Err(missing("report of the scan"));
+    };
+    Ok(report.clone())
+}
+
 fn archive_object(found: &[Value]) -> Outcome<&Value> {
     found.first().ok_or_else(|| missing("object"))
 }
@@ -652,6 +662,56 @@ fn a_7z_file_over_a_size_limit_is_skipped_without_its_entry_test() -> Outcome<()
     Ok(())
 }
 
+fn sizes_of_folders_without_a_size_record(requirement: &str) -> Outcome<()> {
+    let (sized_directory, sized) = databases(
+        "7z-read-past-damage-sizes",
+        "Test.TenBytes:CL_TYPE_7Z:*:^a\\.txt$:*:10:*:*:*:\n\
+         Test.TwentyBytes:CL_TYPE_7Z:*:^b\\.txt$:*:20:*:*:*:\n\
+         Test.NoBytes:CL_TYPE_7Z:*:^c\\.txt$:*:0:*:*:*:\n",
+    )?;
+    let ten = b"0123456789".as_slice();
+    let twenty = b"abcdefghijklmnopqrst".as_slice();
+    let (a, b) = ten.split_at(4);
+    let two_folders = Archive::new(
+        &[Folder::of(Method::Copy), Folder::of(Method::Copy)],
+        vec![
+            Entry::file("a.txt", a, 0),
+            Entry::file("b.txt", b, 0),
+            Entry::file("c.txt", twenty, 1),
+        ],
+    )
+    .without_substream_sizes()
+    .without_file_checks();
+    let found = objects(
+        &sized_directory,
+        &sized.image,
+        &seven_zip_archive(&two_folders)?.bytes,
+        &[],
+    )?;
+    let layout = "no size record for folders of 10 and 20 bytes holding 2 and 1 files";
+    assert_eq!(
+        member_hashes(&found)?,
+        [sha256(ten)],
+        "{requirement}: {layout}"
+    );
+    let archive = archive_object(&found)?;
+    assert_eq!(
+        distinct(archive),
+        [
+            "Test.NoBytes.UNOFFICIAL",
+            "Test.TenBytes.UNOFFICIAL",
+            "Test.TwentyBytes.UNOFFICIAL"
+        ],
+        "{requirement}: {layout}"
+    );
+    assert_eq!(
+        limits(archive),
+        Some(&json!(["damaged-structure"])),
+        "{requirement}: {layout}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_7z_archive_read_past_its_damage_names_damaged_structure() -> Outcome<()> {
     const REQUIREMENT: &str = "A 7z Archive Read Past Its Damage Names Damaged Structure";
@@ -699,6 +759,8 @@ fn a_7z_archive_read_past_its_damage_names_damaged_structure() -> Outcome<()> {
         "{REQUIREMENT}: {layout}"
     );
 
+    sizes_of_folders_without_a_size_record(REQUIREMENT)?;
+
     let found = objects(
         &directory,
         &compiled.image,
@@ -726,16 +788,11 @@ fn a_7z_archive_read_past_its_damage_names_damaged_structure() -> Outcome<()> {
     );
 
     let plain = b"a file no signature matches".to_vec();
-    let input = directory.join("input");
     for (layout, archive) in [
         ("no size record", no_sizes(&plain, &plain)),
         ("a stream ending short", ending_short(&plain)),
     ] {
-        write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
-        let seen = seen_by_signatures(&compiled.image, &input, "1MiB")?;
-        let [.., report, _ending] = seen.as_slice() else {
-            return Err(missing("report of the scan"));
-        };
+        let report = native_report(&directory, &compiled.image, &archive)?;
         assert_eq!(
             report.get("verdict"),
             Some(&json!("NotWhollyScanned")),
@@ -782,6 +839,27 @@ fn a_7z_folder_declaring_more_than_1_gib_has_none_of_its_files_scanned() -> Outc
         limits(archive),
         Some(&json!(["decoded-folder-size"])),
         "{REQUIREMENT}"
+    );
+
+    let plain = b"a file no signature matches";
+    let report = native_report(
+        &directory,
+        &compiled.image,
+        &Archive::new(
+            &[Folder::of(Method::Lzma2)],
+            vec![Entry::file("b.txt", plain, 0)],
+        )
+        .declaring_for_folder(0, TWO_GIBIBYTES),
+    )?;
+    assert_eq!(
+        report.get("verdict"),
+        Some(&json!("NotWhollyScanned")),
+        "{REQUIREMENT}: native mode"
+    );
+    assert_eq!(
+        limits(&report),
+        Some(&json!(["LargestDecodedFolder"])),
+        "{REQUIREMENT}: native mode"
     );
     Ok(())
 }
@@ -910,6 +988,23 @@ fn a_7z_folder_debar_does_not_decode_has_none_of_its_files_scanned_and_names_uns
             limits(archive),
             Some(&json!(["unsupported-compression"])),
             "{REQUIREMENT}: {layout}"
+        );
+
+        let plain = b"a file no signature matches";
+        let report = native_report(
+            &directory,
+            &compiled.image,
+            &Archive::new(&[folder], vec![Entry::file("b.txt", plain, 0)]),
+        )?;
+        assert_eq!(
+            report.get("verdict"),
+            Some(&json!("NotWhollyScanned")),
+            "{REQUIREMENT}: {layout} in native mode"
+        );
+        assert_eq!(
+            limits(&report),
+            Some(&json!(["UnsupportedCompression"])),
+            "{REQUIREMENT}: {layout} in native mode"
         );
     }
 
