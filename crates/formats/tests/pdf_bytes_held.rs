@@ -21,6 +21,7 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 const KIBIBYTE: usize = 1024;
 const MEBIBYTE: usize = 1024 * KIBIBYTE;
 const WORKING_STATE_BYTES: usize = 256 * KIBIBYTE;
+static MEASURING_THE_ALLOCATOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -128,6 +129,9 @@ fn walked_holding(
     layout: &ObjectStreams,
     room: usize,
 ) -> Result<Walked, Box<dyn std::error::Error>> {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let document = pdf_of(layout)?;
     let room = u64::try_from(room)?;
     let held = ProducedBytesHeld::default();

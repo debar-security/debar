@@ -591,7 +591,6 @@ const MOST_SCRIPTS: usize = 32;
 const LENGTH_OBJECT: u32 = 999;
 const WIDE_DICTIONARIES: usize = 12;
 const WIDE_DICTIONARY_BYTES: usize = 400 * 1024;
-const UNCHARGED_DECODINGS_TO_FIND_OBJECTS: u64 = 4;
 const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
 
 fn work_to_decode(bytes: usize) -> u64 {
@@ -600,8 +599,9 @@ fn work_to_decode(bytes: usize) -> u64 {
 
 fn pdf_image() -> Vec<u8> {
     let mut builder = builder_typing(PDF_MAGIC, ObjectKind::Pdf);
+    builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
     describe(&mut builder, ObjectKind::Pdf, vec![RAW]);
-    for kind in [ObjectKind::Text, ObjectKind::BinaryData] {
+    for kind in [ObjectKind::Gzip, ObjectKind::Text, ObjectKind::BinaryData] {
         builder.describe_object_kind(
             kind,
             KindDescription {
@@ -763,7 +763,7 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_pdfs_object_streams() 
         let one_decoding = work_to_decode(scripts * SCRIPT_BYTES);
         let charged_beyond_holding = objects_only.work_spent - whole.work_spent;
         assert!(
-            charged_beyond_holding < 3 * one_decoding,
+            charged_beyond_holding >= one_decoding,
             "{REQUIREMENT}: {test} charged {charged_beyond_holding} more work units holding each object than holding the stream, for {one_decoding} a decoding"
         );
         let stream_and_lengths = u64::try_from(document.len()).unwrap();
@@ -803,12 +803,16 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_pdfs_object_streams() 
         charged_beyond_holding > 2 * one_decoding + one_decoding / 2,
         "{REQUIREMENT}: {test} charged {charged_beyond_holding} more work units holding each object than holding the stream, for {one_decoding} a decoding"
     );
-    let decodings_beyond_the_uncharged =
-        (UNCHARGED_DECODINGS_TO_FIND_OBJECTS + 2) * u64::try_from(stream_length).unwrap();
     assert!(
-        objects_only.bytes_read_again > decodings_beyond_the_uncharged,
+        objects_only.bytes_read_again > u64::try_from(stream_length).unwrap(),
         "{REQUIREMENT}: {test} read {} bytes of its {stream_length}-byte stream again",
         objects_only.bytes_read_again
+    );
+
+    a_pdf_in_a_member_produced_again_stops_on_scan_time_named(&image, REQUIREMENT);
+    a_pdf_in_a_member_produced_again_sees_alike_or_stops_on_the_read_allowance_named(
+        &image,
+        REQUIREMENT,
     );
 }
 
@@ -1188,5 +1192,190 @@ fn section_hashing_of_a_program_produced_again_from_a_gzip_member_counts_its_dec
     assert!(
         hashing_it_produced_again >= hashing_the_program_itself + one_decode_past_its_first_window,
         "{hashing_the_program_itself} hashing the program itself, {hashing_it_produced_again} hashing it produced again"
+    );
+}
+
+const SCRIPTS_AFTER_THE_DECOY: usize = 24;
+const DECOY_BYTES: usize = 1024 * 1024;
+
+fn pdf_of_scripts_after_a_decoy() -> Vec<u8> {
+    let mut document = b"%PDF-1.5\n".to_vec();
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let decoy: Vec<u8> = (0..DECOY_BYTES)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            0x80 | u8::try_from(state >> 57).unwrap()
+        })
+        .collect();
+    document
+        .extend_from_slice(format!("1 0 obj\n<< /Length {DECOY_BYTES} >>\nstream\n").as_bytes());
+    document.extend_from_slice(&decoy);
+    document.extend_from_slice(b"\nendstream\nendobj\n");
+    for script in 0..SCRIPTS_AFTER_THE_DECOY {
+        let body = format!(
+            "<< /S /JavaScript /JS (var x = '{}';) >>",
+            script_body(script)
+        );
+        let header = format!("{} 0 ", 1000 + script);
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(header.as_bytes()).unwrap();
+        encoder.write_all(body.as_bytes()).unwrap();
+        let data = encoder.finish().unwrap();
+        document.extend_from_slice(
+            format!(
+                "{} 0 obj\n<< /Type/ObjStm /N 1 /First {} /Filter /FlateDecode /Length {}>>\nstream\n",
+                script + 2,
+                header.len(),
+                data.len()
+            )
+            .as_bytes(),
+        );
+        document.extend_from_slice(&data);
+        document.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    document.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    gzip_file(&document)
+}
+
+struct ReportFromTheFile {
+    report: ScanReport,
+    bytes_read: u64,
+}
+
+fn report_from_the_file(
+    image: &Image<'_>,
+    test: &str,
+    contents: &[u8],
+    given: &[(&str, String)],
+) -> ReportFromTheFile {
+    let path = file_holding(test, contents);
+    let settings = settings(given);
+    let file = ScannedFile::open(&path, settings.read_allowance()).unwrap();
+    let report = scan(image, &file, &settings, &mut Unobserved);
+    ReportFromTheFile {
+        report,
+        bytes_read: file.bytes_read(),
+    }
+}
+
+fn detected(report: &ScanReport) -> Vec<String> {
+    let mut names: Vec<String> = report
+        .reported
+        .iter()
+        .map(|reported| reported.name.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn a_pdf_in_a_member_produced_again_stops_on_scan_time_named(image: &Image<'_>, requirement: &str) {
+    let file = pdf_of_scripts_after_a_decoy();
+    let test = "object-streams-in-a-gzip-member-scan-time";
+    let held_nowhere = || ("memory.produced-bytes", "0B".to_owned());
+    let unbounded = report_from_the_file(
+        image,
+        test,
+        &file,
+        &[held_nowhere(), ("limits.scan-time", "unbounded".to_owned())],
+    )
+    .report;
+    let mut every_script: Vec<String> =
+        (0..SCRIPTS_AFTER_THE_DECOY).map(script_signature).collect();
+    every_script.sort();
+    assert_eq!(detected(&unbounded), every_script, "{requirement}: {test}");
+    assert!(
+        matches!(unbounded.completion, Completion::Complete),
+        "{requirement}: {test} {:?}",
+        unbounded.completion
+    );
+    for quarters in 1..=3 {
+        let scan_time = format!(
+            "{}ms",
+            (unbounded.work_spent * quarters / 4 / WORK_UNITS_A_MILLISECOND).max(1)
+        );
+        let stopped = report_from_the_file(
+            image,
+            test,
+            &file,
+            &[held_nowhere(), ("limits.scan-time", scan_time.clone())],
+        )
+        .report;
+        assert!(
+            !matches!(stopped.completion, Completion::Complete)
+                && stopped
+                    .limits
+                    .iter()
+                    .any(|reached| reached.limit == Limit::ScanTime),
+            "{requirement}: {test} at {scan_time} of {} work units: {:?} {:?}",
+            unbounded.work_spent,
+            stopped.completion,
+            stopped.limits
+        );
+    }
+}
+
+fn a_pdf_in_a_member_produced_again_sees_alike_or_stops_on_the_read_allowance_named(
+    image: &Image<'_>,
+    requirement: &str,
+) {
+    let file = pdf_of_scripts_after_a_decoy();
+    let test = "object-streams-in-a-gzip-member-reads";
+    let scan_size = || ("limits.scan-size", "4MiB".to_owned());
+    let held = report_from_the_file(image, test, &file, &[scan_size()]);
+    assert!(
+        matches!(held.report.completion, Completion::Complete),
+        "{requirement}: {test} {:?}",
+        held.report.completion
+    );
+    let mut stops = 0;
+    let mut alike = 0;
+    let mut read_holding_nothing = Vec::new();
+    for reads in ["1", "2", "4", "8"] {
+        let produced_again = report_from_the_file(
+            image,
+            test,
+            &file,
+            &[
+                scan_size(),
+                ("memory.produced-bytes", "0B".to_owned()),
+                ("limits.reads-per-scanned-byte", reads.to_owned()),
+            ],
+        );
+        read_holding_nothing.push(produced_again.bytes_read);
+        let completion = &produced_again.report.completion;
+        let complete = matches!(completion, Completion::Complete);
+        let stopped_on_the_allowance = matches!(
+            completion,
+            Completion::Incomplete(ScanFailure::Input(InputError::AllowanceSpent { .. }))
+        );
+        assert!(
+            complete || stopped_on_the_allowance,
+            "{requirement}: {test} at {reads} reads, read {} bytes against {} at the default: {completion:?} {:?}",
+            produced_again.bytes_read,
+            held.bytes_read,
+            produced_again.report.limits
+        );
+        if complete {
+            alike += 1;
+            assert_eq!(
+                detected(&produced_again.report),
+                detected(&held.report),
+                "{requirement}: {test} at {reads} reads"
+            );
+            assert_eq!(
+                produced_again.report.verdict, held.report.verdict,
+                "{requirement}: {test} at {reads} reads"
+            );
+        } else {
+            stops += 1;
+        }
+    }
+    assert!(
+        stops > 0 && alike > 0,
+        "{requirement}: {test} stopped {stops} times and saw alike {alike} times, reading {} bytes at the default and {read_holding_nothing:?} at 0B",
+        held.bytes_read
     );
 }

@@ -50,6 +50,6 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
 
 - Scripts in a PDF object stream give the same detections and verdict at any value of `memory.produced-bytes`, holding the whole stream, only each object, or nothing, and name no limit, unless the scan-time limit is reached.
-- A PDF inside a member that is itself produced again, such as a gzip member not held, may also reach `limits.reads-per-scanned-byte` producing that member again.
+- Known exception, a defect (#72): a PDF inside a member that is itself produced again, such as a gzip member not held, reads that member's source again, and those reads count against `limits.reads-per-scanned-byte`, so a scan holding fewer produced bytes can stop on that limit, named, seeing alike up to the stop.
 - An object stream not held is decoded again from the file to find its objects and to read those that fit the produced bytes held, however many objects and indirect lengths it holds, and none of its objects is left out.
-- Its first 4 decodings to find objects are not charged to `limits.scan-time`; any more are, as its first decoding is.
+- Every decoding of it again, to find its objects or to read them, is charged to `limits.scan-time`, as its first decoding is, and so is producing again a member that holds the PDF; a scan that reaches the limit doing so names it.

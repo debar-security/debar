@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::rc::Rc;
 
 use debar_matching::WorkMeter;
@@ -19,7 +18,6 @@ use crate::pdf::tokens::{
 };
 use crate::pulled::{Pull, PullFactory, Regenerated};
 
-pub const UNCHARGED_DECODINGS_TO_FIND_OBJECTS: u32 = 4;
 const OBJECT_STREAM_TYPE: &[u8] = b"/Type/ObjStm";
 const FIRST_KEY: &[u8] = b"/First";
 const LENGTH_KEY: &[u8] = b"/Length";
@@ -148,14 +146,10 @@ impl<'o> ObjectStreams<'o> {
         layout: ObjectStreamLayout,
         table: &mut ObjectTable,
         signs: &mut DocumentSigns,
-        work: &WorkMeter,
     ) -> Result<(), InputError> {
         let stream = self.streams.len();
         let text = DocumentBytes::new(Object::regenerable(
-            Box::new(Regenerated::new(
-                uncharged_at_first(Rc::clone(&decoding), work.clone()),
-                length,
-            )),
+            Box::new(Regenerated::new(pulls_of(&decoding), length)),
             WorkMeter::unlimited(),
         ));
         let mut length_values = Vec::new();
@@ -315,31 +309,6 @@ pub fn pulls_of<'o>(decoding: &Decoding<'o>) -> PullFactory<'o> {
     Box::new(move || decoding())
 }
 
-fn uncharged_at_first(decoding: Decoding<'_>, work: WorkMeter) -> PullFactory<'_> {
-    let uncharged_left = Cell::new(UNCHARGED_DECODINGS_TO_FIND_OBJECTS);
-    Box::new(move || {
-        let Some(left) = uncharged_left.get().checked_sub(1) else {
-            return decoding();
-        };
-        uncharged_left.set(left);
-        Box::new(Uncharged {
-            decoding: decoding(),
-            work: work.clone(),
-        })
-    })
-}
-
-struct Uncharged<'o> {
-    decoding: Box<dyn Pull + 'o>,
-    work: WorkMeter,
-}
-
-impl Pull for Uncharged<'_> {
-    fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
-        self.work.uncharged_while(|| self.decoding.pull(into))
-    }
-}
-
 fn window_of(decoding: Decoding<'_>, start: u64, length: u64) -> Decoding<'_> {
     Rc::new(move || {
         Box::new(WindowOfTheDecoding {
@@ -485,7 +454,7 @@ mod tests {
 
     use debar_image::ObjectKind;
 
-    use super::{Decoding, ObjectStreamLayout, ObjectStreams, UNCHARGED_DECODINGS_TO_FIND_OBJECTS};
+    use super::{Decoding, ObjectStreamLayout, ObjectStreams};
     use crate::context::{ContextOfTheObject, ModuleContext};
     use crate::held_bytes::{HeldBytes, ProducedBytesHeld};
     use crate::limits::Room;
@@ -579,7 +548,6 @@ mod tests {
             layout,
             &mut table,
             &mut DocumentSigns::default(),
-            work,
         );
         Found {
             outcome,
@@ -604,40 +572,38 @@ mod tests {
     }
 
     #[test]
-    fn the_objects_of_an_ordinary_stream_decoded_again_are_found_without_charge() {
+    fn every_decoding_that_finds_the_objects_of_a_stream_is_charged() {
+        const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
         let bodies = ordinary_objects();
+        let stream_length = u64::try_from(object_stream(&bodies).0.len()).unwrap();
 
         let found = found_decoding_again(&bodies, &WorkMeter::unlimited());
 
         assert!(found.outcome.is_ok());
         assert_eq!(found.objects, bodies.len());
+        let one_decoding = stream_length / BYTES_DECODED_FOR_A_WORK_UNIT;
         assert!(
-            found.decodings <= UNCHARGED_DECODINGS_TO_FIND_OBJECTS,
-            "{} decodings",
+            found.work_spent >= one_decoding,
+            "{} work units charged over {} decodings, for {one_decoding} a decoding",
+            found.work_spent,
             found.decodings
         );
-        assert_eq!(found.work_spent, 0);
     }
 
     #[test]
-    fn decodings_past_the_uncharged_ones_are_charged_and_every_object_is_still_found() {
+    fn a_stream_decoded_again_many_times_to_find_its_objects_gives_every_object() {
         let bodies = wide_dictionaries();
 
         let found = found_decoding_again(&bodies, &WorkMeter::unlimited());
 
         assert!(found.outcome.is_ok());
-        assert!(
-            found.decodings > UNCHARGED_DECODINGS_TO_FIND_OBJECTS,
-            "{} decodings",
-            found.decodings
-        );
+        assert!(found.decodings > 2, "{} decodings", found.decodings);
         assert_eq!(found.objects, bodies.len());
-        assert!(found.work_spent > 0);
     }
 
     #[test]
-    fn decodings_past_the_uncharged_ones_stop_at_the_scan_time_limit() {
-        let bodies = wide_dictionaries();
+    fn decodings_to_find_objects_stop_at_the_scan_time_limit() {
+        let bodies = ordinary_objects();
 
         let found = found_decoding_again(&bodies, &WorkMeter::allowing(1));
 
@@ -669,7 +635,6 @@ mod tests {
                 layout,
                 &mut table,
                 &mut DocumentSigns::default(),
-                &work,
             )
             .unwrap();
         [(&held, &held_table), (&decoded_again, &table)].map(|(streams, table)| {
@@ -749,7 +714,6 @@ mod tests {
                 layout,
                 &mut table,
                 &mut DocumentSigns::default(),
-                &work,
             )
             .unwrap();
         ends_short.set(true);

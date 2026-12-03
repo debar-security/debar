@@ -127,7 +127,6 @@ impl<'o> Extraction<'_, 'o> {
                         window.decoded_again(&[]),
                         window.length,
                         layout,
-                        context,
                     )?;
                 }
                 if context.admit(length).is_err() {
@@ -159,7 +158,6 @@ impl<'o> Extraction<'_, 'o> {
                         window.decoded_again(through_filters),
                         length,
                         layout,
-                        context,
                     )?;
                 }
                 if context.admit(length).is_err() {
@@ -191,20 +189,13 @@ impl<'o> Extraction<'_, 'o> {
         decoding: Decoding<'o>,
         length: u64,
         layout: ObjectStreamLayout,
-        context: &ModuleContext,
     ) -> Result<(), InputError> {
         if let Some(bytes) = held {
             self.streams.add_held(bytes, layout, self.table, self.signs);
             return Ok(());
         }
-        self.streams.add_decoded_again(
-            decoding,
-            length,
-            layout,
-            self.table,
-            self.signs,
-            &context.work(),
-        )?;
+        self.streams
+            .add_decoded_again(decoding, length, layout, self.table, self.signs)?;
         Ok(())
     }
 

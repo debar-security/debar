@@ -107,25 +107,23 @@ pub type SourceFactory<'a> = Rc<dyn Fn(Reading) -> Box<dyn Decoded + 'a> + 'a>;
 
 struct Chain<'a> {
     source: SourceFactory<'a>,
-    filters: Vec<Filter>,
+    places: Vec<PlaceInTheChain>,
     limit: Option<u64>,
     work: WorkMeter,
-    begins_again_at: Vec<Cell<Option<u64>>>,
+}
+
+struct PlaceInTheChain {
+    filter: Filter,
+    report: Rc<Cell<StageReport>>,
+    begins_again_at: Cell<Option<u64>>,
 }
 
 impl<'a> Chain<'a> {
-    fn stages(
-        self: &Rc<Self>,
-        through: usize,
-        reading: Reading,
-        reports: &mut Vec<Rc<Cell<StageReport>>>,
-    ) -> Box<dyn Decoded + 'a> {
+    fn stages(self: &Rc<Self>, through: usize, reading: Reading) -> Box<dyn Decoded + 'a> {
         let mut output = (self.source)(reading);
-        for (position, filter) in self.filters.iter().enumerate().take(through) {
-            let report = Rc::new(Cell::new(StageReport::UNFINISHED));
-            reports.push(Rc::clone(&report));
-            let mut decoder = decoder(*filter, self.limit);
-            let begins_again_at = self.begins_again_at.get(position).and_then(Cell::get);
+        for (position, place) in self.places.iter().enumerate().take(through) {
+            let mut decoder = decoder(place.filter, self.limit);
+            let begins_again_at = place.begins_again_at.get();
             if let Some(offset) = begins_again_at {
                 decoder.begin_again_at(offset);
             }
@@ -136,23 +134,15 @@ impl<'a> Chain<'a> {
                 upstream: output,
                 left_to_skip: begins_at,
                 input_at: begins_at,
-                replay: None,
-                after_the_replay: Vec::new(),
                 decoder,
                 pending: Vec::new(),
                 upstream_finished: false,
                 produced: 0,
-                report,
+                report: Rc::clone(&place.report),
             });
         }
         output
     }
-}
-
-struct Replay<'a> {
-    source: Box<dyn Decoded + 'a>,
-    left_to_skip: u64,
-    left_to_take: u64,
 }
 
 struct FilterStage<'a> {
@@ -161,8 +151,6 @@ struct FilterStage<'a> {
     upstream: Box<dyn Decoded + 'a>,
     left_to_skip: u64,
     input_at: u64,
-    replay: Option<Replay<'a>>,
-    after_the_replay: Vec<u8>,
     decoder: Box<dyn Decoder>,
     pending: Vec<u8>,
     upstream_finished: bool,
@@ -171,14 +159,7 @@ struct FilterStage<'a> {
 }
 
 impl FilterStage<'_> {
-    fn no_more_input(&self) -> bool {
-        self.upstream_finished && self.replay.is_none()
-    }
-
     fn refill(&mut self) -> Result<(), InputError> {
-        if self.replay.is_some() {
-            return self.refill_from_the_replay();
-        }
         while !self.upstream_finished {
             let held = self.pending.len();
             if !self.upstream.pull(&mut self.pending)? {
@@ -193,50 +174,29 @@ impl FilterStage<'_> {
                 break;
             }
         }
-        Ok(())
-    }
-
-    fn refill_from_the_replay(&mut self) -> Result<(), InputError> {
-        let Some(replay) = &mut self.replay else {
-            return Ok(());
-        };
-        let mut fresh = Vec::new();
-        let more = replay.source.pull(&mut fresh)?;
-        let skipped = skippable(replay.left_to_skip, fresh.len());
-        fresh.drain(..skipped);
-        replay.left_to_skip = replay
-            .left_to_skip
-            .saturating_sub(u64::try_from(skipped).unwrap_or(u64::MAX));
-        fresh.truncate(skippable(replay.left_to_take, fresh.len()));
-        replay.left_to_take = replay
-            .left_to_take
-            .saturating_sub(u64::try_from(fresh.len()).unwrap_or(u64::MAX));
-        self.pending.append(&mut fresh);
-        if replay.left_to_take == 0 || !more {
-            self.replay = None;
-            self.pending.append(&mut self.after_the_replay);
+        if self.left_to_skip > 0 {
+            let received = self.input_at.saturating_sub(self.left_to_skip);
+            return Err(InputError::BeyondTheEnd {
+                offset: received,
+                wanted: self.left_to_skip,
+                length: received,
+            });
         }
         Ok(())
     }
 
     fn read_again_from(&mut self, offset: u64) {
-        if let Some(begins_again_at) = self.chain.begins_again_at.get(self.position) {
-            begins_again_at.set(Some(offset));
+        if let Some(place) = self.chain.places.get(self.position) {
+            place.begins_again_at.set(Some(offset));
         }
-        let replayed = self.input_at.saturating_sub(offset);
-        self.after_the_replay = std::mem::take(&mut self.pending);
-        self.replay = Some(Replay {
-            source: self
-                .chain
-                .stages(self.position, Reading::Again, &mut Vec::new()),
-            left_to_skip: offset,
-            left_to_take: replayed,
-        });
+        if offset >= self.input_at {
+            return;
+        }
+        self.upstream = self.chain.stages(self.position, Reading::Again);
+        self.upstream_finished = false;
+        self.left_to_skip = offset;
         self.input_at = offset;
-        if replayed == 0 {
-            self.replay = None;
-            self.pending.append(&mut self.after_the_replay);
-        }
+        self.pending = Vec::new();
     }
 
     fn finish(&mut self, outcome: StageOutcome) -> Result<(), InputError> {
@@ -245,8 +205,6 @@ impl FilterStage<'_> {
             produced: self.produced,
             needed_beyond_the_limit: self.decoder.needed_beyond_the_limit(),
         });
-        self.replay = None;
-        self.after_the_replay.clear();
         self.pending.clear();
         while !self.upstream_finished {
             self.pending.clear();
@@ -264,14 +222,8 @@ fn capacity_of(bytes: &Vec<u8>) -> u64 {
 impl Decoded for FilterStage<'_> {
     fn kept_bytes(&self) -> u64 {
         capacity_of(&self.pending)
-            .saturating_add(capacity_of(&self.after_the_replay))
             .saturating_add(self.decoder.kept_bytes())
             .saturating_add(self.upstream.kept_bytes())
-            .saturating_add(
-                self.replay
-                    .as_ref()
-                    .map_or(0, |replay| replay.source.kept_bytes()),
-            )
     }
 }
 
@@ -295,7 +247,7 @@ impl Pull for FilterStage<'_> {
                 .decoder
                 .decode(
                     &self.pending,
-                    self.no_more_input(),
+                    self.upstream_finished,
                     &mut decoded_in_this_step,
                 )
                 .min(self.pending.len());
@@ -319,7 +271,7 @@ impl Pull for FilterStage<'_> {
                 return Ok(true);
             }
             if consumed == 0 && self.decoder.finished().is_none() {
-                if self.no_more_input() {
+                if self.upstream_finished {
                     self.finish(StageOutcome::Failed)?;
                     return Ok(false);
                 }
@@ -343,13 +295,23 @@ pub fn pipeline<'a>(
 ) -> Pipeline<'a> {
     let chain = Rc::new(Chain {
         source,
-        filters: filters.to_vec(),
+        places: filters
+            .iter()
+            .map(|filter| PlaceInTheChain {
+                filter: *filter,
+                report: Rc::new(Cell::new(StageReport::UNFINISHED)),
+                begins_again_at: Cell::new(None),
+            })
+            .collect(),
         limit,
         work: work.clone(),
-        begins_again_at: filters.iter().map(|_| Cell::new(None)).collect(),
     });
-    let mut reports = Vec::with_capacity(filters.len());
-    let output = chain.stages(filters.len(), reading, &mut reports);
+    let reports = chain
+        .places
+        .iter()
+        .map(|place| Rc::clone(&place.report))
+        .collect();
+    let output = chain.stages(filters.len(), reading);
     Pipeline { output, reports }
 }
 
@@ -648,6 +610,97 @@ mod tests {
                 >= u64::try_from(decoded_once + replayed_at_least).unwrap()
                     - BYTES_DECODED_FOR_A_WORK_UNIT * 64,
             "charged {charged} decoded bytes, for {decoded_once} decoded once and at least {replayed_at_least} decoded again"
+        );
+    }
+
+    #[test]
+    fn a_chain_whose_stages_read_again_keeps_no_more_stages_than_its_filters_however_the_retries_nest()
+     {
+        const FILTERS: usize = 64;
+        const MOST_KEPT_BY_ONE_STAGE: u64 = 256 * 1024;
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let payload: Vec<u8> = (0..256 * 1024)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                u8::try_from(state >> 56).unwrap()
+            })
+            .collect();
+        let mut stream = payload.clone();
+        for _ in 0..FILTERS {
+            stream = after_a_first_line_that_inflates_to_nothing(&zlib(&stream));
+        }
+        let mut decoding = pipeline(
+            held(stream),
+            &[Filter::Flate; FILTERS],
+            None,
+            Reading::First,
+            &WorkMeter::unlimited(),
+        )
+        .output;
+        let mut output = Vec::new();
+        let mut most_kept = decoding.kept_bytes();
+
+        while decoding.pull(&mut output).unwrap() {
+            most_kept = most_kept.max(decoding.kept_bytes());
+        }
+
+        assert!(output == payload);
+        let bound = u64::try_from(FILTERS).unwrap() * MOST_KEPT_BY_ONE_STAGE;
+        assert!(
+            most_kept <= bound,
+            "{most_kept} bytes kept by a chain of {FILTERS} filters, past {bound}"
+        );
+    }
+
+    #[test]
+    fn a_stage_whose_source_built_again_ends_before_the_offset_it_reads_again_from_is_a_read_error()
+    {
+        let stream = after_a_first_line_that_inflates_to_nothing(&zlib(b"the second line"));
+        let built = Rc::new(Cell::new(0u32));
+        let first_build = stream.clone();
+        let ends_before_the_second_line = stream[..2].to_vec();
+        let source: SourceFactory<'static> = {
+            let built = Rc::clone(&built);
+            Rc::new(move |reading| {
+                built.set(built.get() + 1);
+                let bytes = if built.get() == 1 {
+                    first_build.clone()
+                } else {
+                    ends_before_the_second_line.clone()
+                };
+                let length = u64::try_from(bytes.len()).unwrap();
+                Box::new(WindowSource::new(
+                    Object::held(bytes, WorkMeter::unlimited()),
+                    0,
+                    length,
+                    reading,
+                ))
+            })
+        };
+        let mut decoding = pipeline(
+            source,
+            &[Filter::Flate],
+            None,
+            Reading::First,
+            &WorkMeter::unlimited(),
+        )
+        .output;
+        let mut output = Vec::new();
+
+        let pulled = loop {
+            match decoding.pull(&mut output) {
+                Ok(true) => {}
+                ended => break ended,
+            }
+        };
+
+        assert!(built.get() > 1, "the stage never read again");
+        assert!(
+            matches!(pulled, Err(InputError::BeyondTheEnd { length: 2, .. })),
+            "{pulled:?}, after {} bytes",
+            output.len()
         );
     }
 
