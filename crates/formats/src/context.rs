@@ -7,6 +7,7 @@ use crate::limits::{Limit, Reached, Room};
 pub struct ModuleContext {
     room: Room,
     room_to_produce: u64,
+    largest_decoder_history: u64,
     most_files: Option<u64>,
     deepest_level: u32,
     most_decoded_script_bytes: Option<u64>,
@@ -27,6 +28,7 @@ pub struct ModuleContext {
 pub struct ContextOfTheObject {
     pub room: Room,
     pub room_to_produce: u64,
+    pub largest_decoder_history: u64,
     pub most_files: Option<u64>,
     pub deepest_level: u32,
     pub most_decoded_script_bytes: Option<u64>,
@@ -57,6 +59,7 @@ impl ModuleContext {
         Self {
             room: object.room,
             room_to_produce: object.room_to_produce,
+            largest_decoder_history: object.largest_decoder_history,
             most_files: object.most_files,
             deepest_level: object.deepest_level,
             most_decoded_script_bytes: object.most_decoded_script_bytes,
@@ -72,6 +75,11 @@ impl ModuleContext {
             work,
             refusals: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub const fn largest_decoder_history(&self) -> u64 {
+        self.largest_decoder_history
     }
 
     #[must_use]

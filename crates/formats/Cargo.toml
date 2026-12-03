@@ -11,7 +11,9 @@ debar-image.workspace = true
 debar-matching.workspace = true
 debar-platform.workspace = true
 flate2.workspace = true
+lzma-rust2.workspace = true
 memchr.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true
