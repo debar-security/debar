@@ -84,7 +84,7 @@ A requirement that quotes a heading in `specs/` is proved by its test on every c
 
 Files, streamed bytes, and every object extracted from them. **Who:** anyone; every byte is the attacker's. **Wants:** evasion, false positive, crash, exhaustion, code execution, disclosure.
 
-- **Bounded.** As Constitution §8 requires, with its bounds set as §20 requires and §20's exceptions; every format module is fuzzed. One scan's memory: "Scanning One File Holds At Most 32 MiB Of Memory".
+- **Bounded.** As Constitution §8 requires, with its bounds set as §20 requires and §20's exceptions; every format module is fuzzed. One scan's memory is held within limits each scan accounts for and enforces, whatever the content (#98's design, built in piece 9); today the budget is a regression measure of one prescribed workload ("Scanning One File Holds At Most 32 MiB Of Memory"), not that bound.
 - **Limits reported as each mode reports them.** Compatibility mode reports a limit as the reference scanner does: a default scan that reaches one reports what it found, nothing found included, and alerts on a limit only when asked ("At Most One Limit Alert Is Reported, And Only When Asked For"; "A Scan That Would Exceed Its Time Limit Stops, Keeps What It Found, And Alerts Only When Asked"), this is the reference scanner's default, kept on purpose. Debar's comparison report names content a limit cuts or skips among the limits reached ("Content A Limit Cuts Or Skips Is Named Among The Limits Reached"). Native mode reports a scan a limit cut as incomplete, and a file it cannot read or scan as an error, never as clean ("Three verdicts" above; piece 9 builds native mode's reports).
 - **Detections the reference makes, and only proved ones beyond.** Matching gets at least what the reference scanner hands it, so a file built to parse differently in Debar evades nothing, and a detection beyond the reference's is admitted only once proved (§1, §2).
 - **Trusted only by the databases.** An object is trusted, allowlisted or skipped only as the databases and settings say, and trust covers the object named and what it contains, never the object that contains it ("A File Whose Hash Is Listed As A False Positive Is Trusted, Whatever Detected It"; "A False-Positive Hash Of An Object Inside Another Trusts Only That Object").
@@ -167,7 +167,7 @@ Content a scan sets aside on disk, through the filesystem gate. **Who:** only th
 Where one hostile file meets the scans beside it. **Wants:** exhaustion of what scans share, evasion or disclosure through shared state, a race that changes a verdict.
 
 - **Independent.** "Every File Gets The Same Verdict And Detections However Many Files Are Scanned At Once"; time, randomness and scheduling never change a verdict (§16).
-- **Bounded each.** Each scan keeps its own memory and time limits ("Scanning One File Holds At Most 32 MiB Of Memory"; "A Scan's Time Limit Gives The Same Verdict At Any Machine Speed"), and threads are started only through the platform crate's threads gate, which `clippy.toml` enforces.
+- **Bounded each.** Each scan keeps its own time limit ("A Scan's Time Limit Gives The Same Verdict At Any Machine Speed") and its own memory, accounted per scan so that one scan's use never takes another's (#98's design, built in piece 9), and threads are started only through the platform crate's threads gate, which `clippy.toml` enforces.
 - **No shared memory changes.** Nothing reads memory that changes beneath a shared reference (§18).
 
 ### Contributions and the agents that act on them
