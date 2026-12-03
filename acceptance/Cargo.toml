@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 flate2.workspace = true
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 serde_json.workspace = true
 sha2.workspace = true
 

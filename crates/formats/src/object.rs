@@ -63,6 +63,13 @@ impl<'o> Object<'o> {
         )
     }
 
+    pub fn count_decoded_after_the_budget(&self, decoded: usize) {
+        self.work.charge_bytes(
+            ByteWork::Decoded,
+            u64::try_from(decoded).unwrap_or(u64::MAX),
+        );
+    }
+
     #[must_use]
     pub fn is_regenerated(&self) -> bool {
         self.source == Source::Regenerated

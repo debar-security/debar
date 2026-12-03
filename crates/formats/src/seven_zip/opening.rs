@@ -1,0 +1,229 @@
+use debar_platform::input::{InputError, ObjectBytes};
+use flate2::Crc;
+
+use crate::object::Object;
+use crate::pulled::{Pull, Reading};
+use crate::seven_zip::archive_header::{
+    ArchiveHeader, FirstProperty, archive_header, first_property, streams_info,
+};
+use crate::seven_zip::folder::Decoding;
+use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, PackedStream};
+use crate::seven_zip::header_reader::{HeaderReader, Unread};
+use crate::seven_zip::walk::Walk;
+
+pub const SIGNATURE: &[u8] = b"7z\xbc\xaf\x27\x1c";
+pub const START_HEADER_BYTES: u64 = 32;
+pub const LARGEST_ALLOCATION: u64 = 1 << 30;
+const MAJOR_VERSION: u8 = 0;
+const RECOVERY_SEARCH_BYTES: u64 = 500;
+const HELD_PER_HEADER_BYTE: u64 = 16;
+const HEADER_MARKS: [[u8; 2]; 2] = [[0x17, 0x06], [0x01, 0x04]];
+
+pub enum Opened {
+    Archive(Box<Archive>),
+    Nothing,
+    Damaged { at: u64 },
+    Encrypted,
+    NotDecodedByDebar,
+    HeaderBeyondTheDecoderLimit,
+}
+
+pub struct Archive {
+    pub header: ArchiveHeader,
+    pub data_start: u64,
+    pub header_ended_short: bool,
+}
+
+struct NextHeader {
+    offset: u64,
+    length: u64,
+    check: u32,
+}
+
+pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, InputError> {
+    let Some(next) = next_header(archive)? else {
+        return Ok(Opened::Damaged { at: 0 });
+    };
+    if next.length == 0 {
+        return Ok(Opened::Nothing);
+    }
+    let Some(header_at) = START_HEADER_BYTES.checked_add(next.offset).filter(|at| {
+        at.checked_add(next.length)
+            .is_some_and(|end| end <= archive.length())
+    }) else {
+        return Ok(Opened::Damaged { at: 0 });
+    };
+    if next.length > LARGEST_ALLOCATION {
+        return Ok(Opened::Damaged { at: header_at });
+    }
+    if next.length > largest_history {
+        return Ok(Opened::HeaderBeyondTheDecoderLimit);
+    }
+    let mut header = vec![0u8; usize::try_from(next.length).unwrap_or(0)];
+    archive.read_at(header_at, &mut header)?;
+    if crc32(&header) != next.check {
+        return Ok(Opened::Damaged { at: header_at });
+    }
+    let damaged = Opened::Damaged { at: header_at };
+    archive.charge_decoded(header.len())?;
+    let mut reader = HeaderReader::new(&header, allowance(&header, largest_history));
+    let decoded;
+    let mut header_ended_short = false;
+    match first_property(&mut reader) {
+        Ok(FirstProperty::Header) => {}
+        Ok(FirstProperty::EncodedHeader) => {
+            match encoded_header(archive, &mut reader, largest_history)? {
+                Decoded::Header { bytes, ended_short } => {
+                    decoded = bytes;
+                    header_ended_short = ended_short;
+                }
+                Decoded::Refused(refused) => return Ok(refused),
+            }
+            archive.charge_decoded(decoded.len())?;
+            reader = HeaderReader::new(&decoded, allowance(&decoded, largest_history));
+            if !matches!(first_property(&mut reader), Ok(FirstProperty::Header)) {
+                return Ok(damaged);
+            }
+        }
+        Ok(FirstProperty::Other) | Err(Unread::Damaged) => return Ok(damaged),
+        Err(Unread::BeyondTheAllowance) => return Ok(Opened::HeaderBeyondTheDecoderLimit),
+    }
+    let header = match archive_header(&mut reader) {
+        Ok(header) => header,
+        Err(Unread::Damaged) => return Ok(damaged),
+        Err(Unread::BeyondTheAllowance) => return Ok(Opened::HeaderBeyondTheDecoderLimit),
+    };
+    archive.charge_decoded(usize::try_from(header.files.count).unwrap_or(usize::MAX))?;
+    if Walk::validated(&header).is_err() {
+        return Ok(damaged);
+    }
+    let data_start = header.streams.data_offset.wrapping_add(START_HEADER_BYTES);
+    Ok(Opened::Archive(Box::new(Archive {
+        header,
+        data_start,
+        header_ended_short,
+    })))
+}
+
+fn next_header(archive: &Object<'_>) -> Result<Option<NextHeader>, InputError> {
+    if archive.length() < START_HEADER_BYTES {
+        return Ok(None);
+    }
+    let mut start = [0u8; 32];
+    archive.read_at(0, &mut start)?;
+    if !start.starts_with(SIGNATURE) || start.get(6) != Some(&MAJOR_VERSION) {
+        return Ok(None);
+    }
+    let field = |at: usize, length: usize| -> u64 {
+        start
+            .get(at..at.saturating_add(length))
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .fold(0u64, |value, byte| value << 8 | u64::from(*byte))
+    };
+    let next = NextHeader {
+        offset: field(12, 8),
+        length: field(20, 8),
+        check: u32::try_from(field(28, 4)).unwrap_or(0),
+    };
+    if field(8, 4) == 0 && next.offset == 0 && next.length == 0 && next.check == 0 {
+        return recovered_from_the_end(archive);
+    }
+    Ok(Some(next))
+}
+
+fn recovered_from_the_end(archive: &Object<'_>) -> Result<Option<NextHeader>, InputError> {
+    let searched = archive
+        .length()
+        .saturating_sub(START_HEADER_BYTES)
+        .min(RECOVERY_SEARCH_BYTES);
+    let from = archive.length().saturating_sub(searched);
+    let mut tail = vec![0u8; usize::try_from(searched).unwrap_or(0)];
+    archive.read_at(from, &mut tail)?;
+    let Some(mark) = tail
+        .windows(2)
+        .rposition(|pair| HEADER_MARKS.iter().any(|mark| pair == mark))
+    else {
+        return Ok(None);
+    };
+    let header = tail.get(mark..).unwrap_or_default();
+    Ok(Some(NextHeader {
+        offset: from
+            .saturating_add(u64::try_from(mark).unwrap_or(0))
+            .saturating_sub(START_HEADER_BYTES),
+        length: header.length(),
+        check: crc32(header),
+    }))
+}
+
+enum Decoded {
+    Header { bytes: Vec<u8>, ended_short: bool },
+    Refused(Opened),
+}
+
+fn encoded_header(
+    archive: &Object<'_>,
+    reader: &mut HeaderReader<'_>,
+    largest_history: u64,
+) -> Result<Decoded, InputError> {
+    let damaged = Decoded::Refused(Opened::Damaged { at: 0 });
+    let streams = match streams_info(reader) {
+        Ok(streams) => streams,
+        Err(Unread::Damaged) => return Ok(damaged),
+        Err(Unread::BeyondTheAllowance) => {
+            return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
+        }
+    };
+    let ([folder], Some(pack_sizes)) = (streams.folders.as_slice(), &streams.pack_sizes) else {
+        return Ok(damaged);
+    };
+    let plan = match folder.decoding() {
+        Decoding::Decoded(plan) => plan,
+        Decoding::Fails => return Ok(damaged),
+        Decoding::Encrypted => return Ok(Decoded::Refused(Opened::Encrypted)),
+        Decoding::NotDecodedByDebar => return Ok(Decoded::Refused(Opened::NotDecodedByDebar)),
+    };
+    let length = folder.unpack_size();
+    if length == 0 || length > LARGEST_ALLOCATION {
+        return Ok(damaged);
+    }
+    if length > largest_history {
+        return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
+    }
+    let packed = PackedStream {
+        offset: streams.data_offset.wrapping_add(START_HEADER_BYTES),
+        length: pack_sizes.first().copied().unwrap_or(0),
+    };
+    let source = FolderSource::of(plan, packed, length, largest_history);
+    let mut bytes = FolderBytes::new(archive.clone(), source, Reading::First);
+    let mut decoded = Vec::new();
+    while bytes.pull(&mut decoded)? {}
+    match bytes.ending() {
+        Ending::Whole => {}
+        Ending::HistoryOutgrown => {
+            return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
+        }
+        Ending::Going | Ending::Failed => return Ok(damaged),
+    }
+    if folder.check.is_some_and(|check| crc32(&decoded) != check) {
+        return Ok(damaged);
+    }
+    Ok(Decoded::Header {
+        bytes: decoded,
+        ended_short: bytes.ended_short(),
+    })
+}
+
+fn allowance(header: &[u8], largest_history: u64) -> u64 {
+    u64::try_from(header.len())
+        .unwrap_or(u64::MAX)
+        .saturating_mul(HELD_PER_HEADER_BYTE)
+        .min(largest_history)
+}
+
+pub fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = Crc::new();
+    crc.update(bytes);
+    crc.sum()
+}
