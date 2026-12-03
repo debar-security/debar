@@ -12,8 +12,8 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver, ScanSettings, ScanTime,
-    scan_with_modules,
+    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
+    ScanSettings, ScanTime, scan_with_modules,
 };
 
 #[global_allocator]
