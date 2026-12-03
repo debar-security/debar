@@ -30,6 +30,21 @@ const START_WRAPPED_TO_ANYWHERE: u32 = u32::MAX;
 const START_WRAPPED_TO_NOWHERE: u32 = u32::MAX - 1;
 const BYTES_SEARCHED_PER_WORK_UNIT: usize = 256;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegularExpressions {
+    Searched,
+    SkippedForSize,
+}
+
+impl RegularExpressions {
+    pub(crate) const fn or(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::SkippedForSize, _) | (_, Self::SkippedForSize) => Self::SkippedForSize,
+            (Self::Searched, Self::Searched) => Self::Searched,
+        }
+    }
+}
+
 pub(crate) struct PlugInRequest<'l, 'm> {
     pub image: &'l Image<'m>,
     pub windows: Option<ReportWindows>,
@@ -51,7 +66,7 @@ pub(crate) fn match_plug_ins<'m>(
     request: &PlugInRequest<'_, 'm>,
     object: &mut WholeObject<'_>,
     work: &mut WorkMeter,
-) -> Result<(), PatternScanError> {
+) -> Result<RegularExpressions, PatternScanError> {
     let object_length = object.length();
     let windows = Windows::of(
         request.windows,
@@ -81,7 +96,14 @@ pub(crate) fn match_plug_ins<'m>(
         .largest_object_for_regular_expressions
         .is_some_and(|largest| object_length > largest)
     {
-        return Ok(());
+        let any_armed = plug_ins
+            .expression_triggers()
+            .any(|trigger| armed_to_run(trigger, state));
+        return Ok(if any_armed {
+            RegularExpressions::SkippedForSize
+        } else {
+            RegularExpressions::Searched
+        });
     }
     let known_first_ends = match object {
         WholeObject::Paged(pages) => {
@@ -91,7 +113,7 @@ pub(crate) fn match_plug_ins<'m>(
     };
     for (index, trigger) in plug_ins.expression_triggers().enumerate() {
         if work.ran_out() {
-            return Ok(());
+            return Ok(RegularExpressions::Searched);
         }
         if !armed_to_run(trigger, state) {
             continue;
@@ -127,7 +149,7 @@ pub(crate) fn match_plug_ins<'m>(
             )?;
         }
     }
-    Ok(())
+    Ok(RegularExpressions::Searched)
 }
 
 fn armed_to_run(trigger: ExpressionTrigger, state: &LogicalState<'_>) -> bool {

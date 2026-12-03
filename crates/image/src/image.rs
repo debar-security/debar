@@ -181,6 +181,7 @@ pub struct SectionExtent {
 
 pub struct Image<'m> {
     bytes: &'m [u8],
+    digest: &'m [u8],
     sections: Vec<SectionExtent>,
     automata: ValidatedAutomata<'m>,
 }
@@ -225,9 +226,15 @@ impl<'m> Image<'m> {
         let sections = section_extents(directory, bytes.len(), directory_end)?;
         Ok(Self {
             bytes,
+            digest: checksum,
             sections,
             automata: ValidatedAutomata::default(),
         })
+    }
+
+    #[must_use]
+    pub fn digest(&self) -> &'m [u8] {
+        self.digest
     }
 
     #[must_use]
