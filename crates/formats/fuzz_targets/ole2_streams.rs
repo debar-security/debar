@@ -123,19 +123,34 @@ impl ObjectObserver for Bounds {
 }
 
 #[expect(clippy::unwrap_used)]
+fn deepest_level(level: u32) -> DeepestLevel {
+    DeepestLevel::new(level).unwrap()
+}
+
+#[expect(clippy::unwrap_used)]
+fn opened_image() -> Image<'static> {
+    Image::open(image()).unwrap()
+}
+
+#[expect(clippy::unwrap_used)]
+fn set_memory_limit(bytes: usize) {
+    ALLOCATOR.set_limit(bytes).unwrap();
+}
+
 fn fuzzed(input: &[u8]) {
     let Some((chosen, object)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
     };
     let [flags, file_steps, scan_steps, files] = *chosen;
+    let most_files = u64::from(files % 64).saturating_add(1);
     let limits = Limits {
         longest_scan: Some(ScanTime::from_milliseconds(
             u64::from(files).saturating_add(1),
         )),
         largest_file: Some(FILE_SIZE_STEP.saturating_mul(u64::from(file_steps) + 1)),
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
-        most_files: Some(u64::from(files % 64) + 1),
-        deepest_level: DeepestLevel::new(u32::from(flags >> 3) % 8).unwrap(),
+        most_files: Some(most_files),
+        deepest_level: deepest_level(u32::from(flags >> 3) % 8),
         largest_vba_module: if flags & 1 == 1 {
             Some(u64::from(file_steps).saturating_mul(4096).saturating_add(1))
         } else {
@@ -154,15 +169,13 @@ fn fuzzed(input: &[u8]) {
         limits,
         ..ScanSettings::default()
     };
-    let image = Image::open(image()).unwrap();
+    let image = opened_image();
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),
-        most_files: limits.most_files.unwrap_or(u64::MAX),
+        most_files,
         finished: 0,
     };
-    ALLOCATOR
-        .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
-        .unwrap();
+    set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
         &image,
         &object,
@@ -180,7 +193,7 @@ fn fuzzed(input: &[u8]) {
             observer,
         )
     });
-    ALLOCATOR.set_limit(usize::MAX).unwrap();
+    set_memory_limit(usize::MAX);
 }
 
 #[allow(clippy::disallowed_types)]

@@ -6,10 +6,10 @@ use std::process::{Command, ExitCode};
 
 use xtask::borrowed_pieces::release_blockers;
 use xtask::exact_versions::loose_requirements;
+use xtask::fuzz_allowances::{FuzzSource, fuzz_allowance_findings, is_fuzz_source};
 use xtask::layers::{deny_wrapper_findings, layer_findings};
 use xtask::lint_tables::{
-    FuzzSource, MemberManifest, clippy_configurations_outside_the_root, fuzz_allowance_findings,
-    is_fuzz_source, lint_table_findings,
+    MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
 };
 use xtask::reference_mentions::mentions;
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
@@ -442,7 +442,9 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
             })
         })
         .collect::<Result<Vec<_>, Failure>>()?;
-    findings.extend(fuzz_allowance_findings(&fuzz_sources));
+    findings.extend(fuzz_allowance_findings(&fuzz_sources, &|path| {
+        read_text(root, path).ok()
+    }));
     report_findings(&findings)
 }
 

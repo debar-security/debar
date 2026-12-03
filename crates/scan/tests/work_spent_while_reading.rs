@@ -7,6 +7,7 @@
 )]
 
 #[path = "modules/test_container.rs"]
+#[allow(dead_code)]
 mod test_container;
 
 use debar_formats::FormatModule;

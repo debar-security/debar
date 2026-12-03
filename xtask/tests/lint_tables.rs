@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
 
 use xtask::lint_tables::{
-    FuzzSource, LintTableFinding, MemberManifest, clippy_configurations_outside_the_root,
-    fuzz_allowance_findings, is_fuzz_source, lint_table_findings,
+    LintTableFinding, MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
 };
 
 const WORKSPACE_FORBIDDING_UNSAFE: &str = r#"
@@ -303,110 +302,4 @@ fn a_clippy_configuration_beside_a_crate_is_reported() {
             },
         ]
     );
-}
-
-fn fuzz_source(text: &str) -> Vec<FuzzSource> {
-    vec![FuzzSource {
-        path: "crates/formats/fuzz_targets/zip_members.rs".to_owned(),
-        text: text.to_owned(),
-    }]
-}
-
-const ENTRY_MODULE: &str = r"
-#![no_main]
-
-#[expect(clippy::unwrap_used, clippy::expect_used)]
-fn fuzzed(data: &[u8]) {}
-
-#[allow(clippy::disallowed_types)]
-mod entry {
-    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
-}
-";
-
-#[test]
-fn a_fuzz_target_allowing_the_types_only_on_its_entry_module_and_expecting_the_panicking_lints_is_accepted()
- {
-    assert_eq!(fuzz_allowance_findings(&fuzz_source(ENTRY_MODULE)), vec![]);
-}
-
-#[test]
-fn a_fuzz_target_allowing_the_types_anywhere_but_its_entry_module_is_reported() {
-    let elsewhere = ENTRY_MODULE.replace(
-        "#[allow(clippy::disallowed_types)]\nmod entry",
-        "#[allow(clippy::disallowed_types)]\nfn other() {}\nmod entry",
-    );
-    let at_the_top = format!("#![allow(clippy::disallowed_types)]\n{ENTRY_MODULE}");
-
-    for text in [elsewhere, at_the_top] {
-        assert_eq!(
-            fuzz_allowance_findings(&fuzz_source(&text)).len(),
-            1,
-            "{text}"
-        );
-    }
-}
-
-#[test]
-fn a_fuzz_target_allowing_a_panicking_lint_instead_of_expecting_it_is_reported() {
-    let text = ENTRY_MODULE.replace(
-        "#[expect(clippy::unwrap_used",
-        "#[allow(clippy::unwrap_used",
-    );
-
-    assert_eq!(fuzz_allowance_findings(&fuzz_source(&text)).len(), 1);
-}
-
-#[test]
-fn a_fuzz_target_expecting_a_lint_beyond_the_panicking_ones_is_reported() {
-    for lint in [
-        "clippy::indexing_slicing",
-        "clippy::arithmetic_side_effects",
-        "clippy::as_conversions",
-        "clippy::too_many_lines",
-        "dead_code",
-    ] {
-        let text = ENTRY_MODULE.replace("clippy::expect_used", lint);
-
-        assert_eq!(
-            fuzz_allowance_findings(&fuzz_source(&text)).len(),
-            1,
-            "{lint}"
-        );
-    }
-}
-
-#[test]
-fn a_fuzz_target_expecting_the_panicking_lints_over_several_lines_is_accepted() {
-    let text = ENTRY_MODULE.replace(
-        "#[expect(clippy::unwrap_used, clippy::expect_used)]",
-        "#![expect(\n    clippy::unwrap_used,\n    clippy::expect_used,\n    clippy::panic,\n)]",
-    );
-
-    assert_eq!(fuzz_allowance_findings(&fuzz_source(&text)), vec![]);
-}
-
-#[test]
-fn a_fuzz_target_relaxing_a_lint_through_warn_or_cfg_attr_is_reported() {
-    for relaxing in [
-        "#[warn(clippy::unwrap_used)]",
-        "#[cfg_attr(not(test), allow(clippy::indexing_slicing))]",
-    ] {
-        let text = format!("{relaxing}\n{ENTRY_MODULE}");
-
-        assert_eq!(
-            fuzz_allowance_findings(&fuzz_source(&text)).len(),
-            1,
-            "{relaxing}"
-        );
-    }
-}
-
-#[test]
-fn fuzz_sources_are_the_fuzz_library_and_every_fuzz_target_file() {
-    assert!(is_fuzz_source("fuzz/src/produced_bytes_oracle.rs"));
-    assert!(is_fuzz_source("fuzz/fuzz_targets/image_open.rs"));
-    assert!(is_fuzz_source("crates/scan/fuzz_targets/scan_core.rs"));
-    assert!(!is_fuzz_source("crates/scan/src/scan.rs"));
-    assert!(!is_fuzz_source("fuzz/Cargo.toml"));
 }

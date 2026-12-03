@@ -177,7 +177,7 @@ fn the_verdict_the_lost_names_leave(
             sighting.sight,
             Sight::Alert {
                 class,
-                trusted: false,
+                trusted: Some(false),
                 ..
             } if class == wanted
         )
@@ -354,7 +354,7 @@ mod tests {
             Sight::Alert {
                 name: name.to_owned(),
                 class,
-                trusted,
+                trusted: Some(trusted),
             },
         )
     }
@@ -547,7 +547,7 @@ mod tests {
             Sight::Alert {
                 name: "Test.Vba".to_owned(),
                 class: AlertClass::Strong,
-                trusted: false,
+                trusted: Some(false),
             },
         );
 
@@ -701,7 +701,7 @@ mod tests {
                 Sight::Alert {
                     name: "Test.Macro".to_owned(),
                     class: AlertClass::Strong,
-                    trusted: false,
+                    trusted: Some(false),
                 },
             ),
             matched(&document, 7),
@@ -759,7 +759,7 @@ mod tests {
                 Sight::Alert {
                     name: "Test.Macro".to_owned(),
                     class: AlertClass::Strong,
-                    trusted: false,
+                    trusted: Some(false),
                 },
             ),
             matched(&document, 7),
@@ -1120,7 +1120,7 @@ mod tests {
                 Sight::Alert {
                     name: "Test.Macro".to_owned(),
                     class: AlertClass::Strong,
-                    trusted: false,
+                    trusted: Some(false),
                 },
             ),
             matched(&document, 7),
@@ -1314,7 +1314,7 @@ mod tests {
             Sight::Alert {
                 name: "Test.Macro".to_owned(),
                 class: AlertClass::Strong,
-                trusted: false,
+                trusted: Some(false),
             },
         )
     }
@@ -1366,7 +1366,7 @@ mod tests {
                 Sight::Alert {
                     name: "Test.Unwanted".to_owned(),
                     class: AlertClass::PotentiallyUnwanted,
-                    trusted: false,
+                    trusted: Some(false),
                 },
             ),
             matched(&document, 7),
@@ -1439,7 +1439,7 @@ mod tests {
                 Sight::Alert {
                     name: "Test.Macro".to_owned(),
                     class: AlertClass::Strong,
-                    trusted: true,
+                    trusted: Some(true),
                 },
             ),
             matched(&document, 7),
@@ -1506,7 +1506,7 @@ mod tests {
                 Sight::Alert {
                     name: name.to_owned(),
                     class,
-                    trusted: false,
+                    trusted: Some(false),
                 },
             )
         };
@@ -1556,6 +1556,26 @@ mod tests {
             "Test.TrustedUnwanted",
             AlertClass::PotentiallyUnwanted,
         ));
+        assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn an_unchanged_strong_verdict_whose_only_remaining_alert_is_weak_and_never_trust_checked_is_not_a_known_defect()
+     {
+        let document = top_level(0, OLE2);
+        let weak = sighted(
+            &document,
+            document.depth,
+            document.kind,
+            Sight::Alert {
+                name: "Test.Weak".to_owned(),
+                class: AlertClass::Weak,
+                trusted: None,
+            },
+        );
+        let (held, none_held) =
+            vba_text_with_a_strong_alert_lost(vec![weak], Verdict::StrongIndicator, &[]);
+
         assert!(!a_known_defect_explains(&held, &none_held));
     }
 }

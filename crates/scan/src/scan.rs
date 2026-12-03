@@ -917,10 +917,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             AlertClass::Strong => Some(Alerting::Strong),
             AlertClass::PotentiallyUnwanted => Some(Alerting::PotentiallyUnwanted),
         };
-        let trusted = match alerting {
-            Some(_) => self.trusted_by_a_layer_each_from_the_current_up()?,
-            None => false,
-        };
+        let trusted = alerting
+            .map(|_| self.trusted_by_a_layer_each_from_the_current_up())
+            .transpose()?;
         if self.observer.records_sightings() {
             self.sighted(Sight::Alert {
                 name: name.clone(),
@@ -931,7 +930,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         let Some(alerting) = alerting else {
             return Ok(Flow::Continue);
         };
-        if trusted {
+        if trusted == Some(true) {
             return Ok(Flow::Continue);
         }
         let layer = self.current().id;

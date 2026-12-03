@@ -27,6 +27,7 @@ const INSTALLER_MARK: &[u8] = b"INSTALLERMARK";
 const DISK_MARK: &[u8] = b"DISKIMAGEMARK";
 const RECORDED_MARK: &[u8] = b"RECORDEDMARK";
 const EMBEDDED_BODY: &[u8] = b"EMBEDDEDBODY";
+const WEAK_BODY: &[u8] = b"WEAKBODY";
 const RESCAN_BODY: &[u8] = b"RESCANBODY";
 const INSIDE_BODY: &[u8] = b"INSIDEBINARYBODY";
 const INSTALLER_SHIFT: u16 = 4;
@@ -92,6 +93,22 @@ fn add_body(builder: &mut ImageBuilder, name: &str, body: &[u8]) {
             outcome: PatternOutcome::Detection {
                 name,
                 indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+}
+
+fn add_weak_body(builder: &mut ImageBuilder, name: &str, body: &[u8]) {
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &exact(body),
+            outcome: PatternOutcome::Detection {
+                name,
+                indicator: Indicator::Weak,
             },
         })
         .unwrap();
@@ -200,6 +217,7 @@ fn image(trusted: &[&[u8]]) -> Vec<u8> {
     recognise(&mut builder, DISK_MARK, ObjectKind::AppleDiskImage);
     recognise(&mut builder, RECORDED_MARK, ObjectKind::ZipSelfExtracting);
     add_body(&mut builder, "Test.Embedded", EMBEDDED_BODY);
+    add_weak_body(&mut builder, "Test.Weak", WEAK_BODY);
     add_logical(
         &mut builder,
         "Test.Rescanned",
@@ -606,7 +624,7 @@ fn a_false_positive_hash_of_a_child_suppresses_only_its_own_detections() {
     assert_eq!(scanned.report.verdict, Verdict::StrongIndicator);
 }
 
-fn alerts_sighted(image: &[u8], object: &[u8]) -> Vec<(String, AlertClass, bool)> {
+fn alerts_sighted(image: &[u8], object: &[u8]) -> Vec<(String, AlertClass, Option<bool>)> {
     let image = Image::open(image).unwrap();
     let matched = matched_content(|observer| scan(&image, &Held(object), &every_match(), observer));
     let mut alerts: Vec<_> = matched
@@ -634,8 +652,8 @@ fn an_alert_in_an_object_the_databases_trust_is_sighted_as_trusted() {
     assert_eq!(
         alerts,
         [
-            ("Test.Embedded".to_owned(), AlertClass::Strong, true),
-            ("Test.Embedded".to_owned(), AlertClass::Strong, true),
+            ("Test.Embedded".to_owned(), AlertClass::Strong, Some(true)),
+            ("Test.Embedded".to_owned(), AlertClass::Strong, Some(true)),
         ]
     );
 }
@@ -650,8 +668,17 @@ fn an_alert_beside_a_trusted_child_s_own_is_sighted_as_counting_toward_the_verdi
     assert_eq!(
         alerts,
         [
-            ("Test.Embedded".to_owned(), AlertClass::Strong, false),
-            ("Test.Embedded".to_owned(), AlertClass::Strong, true),
+            ("Test.Embedded".to_owned(), AlertClass::Strong, Some(false)),
+            ("Test.Embedded".to_owned(), AlertClass::Strong, Some(true)),
         ]
     );
+}
+
+#[test]
+fn a_weak_alert_is_sighted_with_no_trust_check_even_in_an_object_the_databases_trust() {
+    let object = binary_with(&[WEAK_BODY]);
+
+    let alerts = alerts_sighted(&image(&[&object]), &object);
+
+    assert_eq!(alerts, [("Test.Weak".to_owned(), AlertClass::Weak, None)]);
 }

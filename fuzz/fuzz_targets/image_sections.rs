@@ -15,6 +15,7 @@ use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
     PatternScan, PatternSettings, UnwantedCategories,
 };
+use debar_platform::input::ObjectBytes;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const EXECUTABLES: SignatureGroup = SignatureGroup(1);
@@ -321,7 +322,7 @@ fn fuzzed(data: &[u8]) {
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::WindowsExecutable),
         settings,
-        object_length: u64::try_from(OBJECT.len()).unwrap_or(u64::MAX),
+        object_length: ObjectBytes::length(OBJECT),
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };

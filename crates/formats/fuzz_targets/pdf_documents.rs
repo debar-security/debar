@@ -112,6 +112,20 @@ impl ObjectObserver for Bounds {
 }
 
 #[expect(clippy::unwrap_used)]
+fn deepest_level(level: u32) -> DeepestLevel {
+    DeepestLevel::new(level).unwrap()
+}
+
+#[expect(clippy::unwrap_used)]
+fn opened_image() -> Image<'static> {
+    Image::open(image()).unwrap()
+}
+
+#[expect(clippy::unwrap_used)]
+fn set_memory_limit(bytes: usize) {
+    ALLOCATOR.set_limit(bytes).unwrap();
+}
+
 fn fuzzed(input: &[u8]) {
     let Some((chosen, rest)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
@@ -120,7 +134,7 @@ fn fuzzed(input: &[u8]) {
     let limits = Limits {
         longest_scan: Some(ScanTime::from_milliseconds(1_000)),
         largest_scan: Some(1024u64.saturating_mul(u64::from(scan_kilobytes).saturating_add(1))),
-        deepest_level: DeepestLevel::new(u32::from(flags >> 4) % 4).unwrap(),
+        deepest_level: deepest_level(u32::from(flags >> 4) % 4),
         ..Limits::default()
     };
     let settings = ScanSettings {
@@ -134,13 +148,11 @@ fn fuzzed(input: &[u8]) {
         ..ScanSettings::default()
     };
     let document = [DOCUMENT_START, rest].concat();
-    let image = Image::open(image()).unwrap();
+    let image = opened_image();
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),
     };
-    ALLOCATOR
-        .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
-        .unwrap();
+    set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
         &image,
         &document.as_slice(),
@@ -158,7 +170,7 @@ fn fuzzed(input: &[u8]) {
             observer,
         )
     });
-    ALLOCATOR.set_limit(usize::MAX).unwrap();
+    set_memory_limit(usize::MAX);
 }
 
 #[allow(clippy::disallowed_types)]

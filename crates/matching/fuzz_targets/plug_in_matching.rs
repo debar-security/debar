@@ -7,6 +7,7 @@ use debar_matching::{
     ContainerEntry, GroupSelection, ObjectContext, PatternRequest, PatternSettings,
     UnwantedCategories, container_entry_detections, scan_object,
 };
+use debar_platform::input::ObjectBytes;
 use std::sync::OnceLock;
 
 const SIGNATURES: &str = "\
@@ -43,8 +44,18 @@ fn image() -> &'static [u8] {
 }
 
 #[expect(clippy::expect_used)]
+fn opened_image() -> Image<'static> {
+    Image::open(image()).expect("the fuzz image opens")
+}
+
+#[expect(clippy::expect_used)]
+fn matched_entry(image: &Image<'_>, entry: &ContainerEntry<'_>, potentially_unwanted: bool) {
+    container_entry_detections(image, entry, potentially_unwanted)
+        .expect("container entries match");
+}
+
 fn fuzzed(data: &[u8]) {
-    let image = Image::open(image()).expect("the fuzz image opens");
+    let image = opened_image();
     let Some((&choice, object)) = data.split_first() else {
         return;
     };
@@ -56,7 +67,7 @@ fn fuzzed(data: &[u8]) {
             every_match: true,
             largest_object_for_regular_expressions: (choice & 1 == 0).then_some(64),
         },
-        object_length: u64::try_from(object.len()).unwrap_or(u64::MAX),
+        object_length: ObjectBytes::length(object),
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: (choice & 2 == 0).then_some(0x0102_0304_0506_0708),
     };
@@ -65,12 +76,12 @@ fn fuzzed(data: &[u8]) {
         container: ObjectKind::Zip,
         container_size: u64::from(choice),
         name: Some(object),
-        compressed_size: u64::try_from(object.len()).unwrap_or(u64::MAX),
+        compressed_size: ObjectBytes::length(object),
         real_size: u64::from(choice >> 2),
         encrypted: choice & 4 == 0,
         position: u64::from(choice & 3),
     };
-    container_entry_detections(&image, &entry, choice & 8 == 0).expect("container entries match");
+    matched_entry(&image, &entry, choice & 8 == 0);
 }
 
 #[allow(clippy::disallowed_types)]

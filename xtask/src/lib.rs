@@ -8,6 +8,7 @@ pub mod borrowed_pieces;
 pub mod claiming;
 pub mod claims;
 pub mod exact_versions;
+pub mod fuzz_allowances;
 pub mod github;
 pub mod github_responses;
 pub mod issue_brief;

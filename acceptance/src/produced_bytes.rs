@@ -2296,4 +2296,19 @@ mod tests {
         });
         assert!(shows(VBA, &held, &none_held).is_err());
     }
+
+    #[test]
+    fn an_unchanged_strong_verdict_whose_only_remaining_alert_is_weak_and_never_trust_checked_is_not_the_known_vba_difference()
+     {
+        let document = top_level(0, "Ole2");
+        let weak = sighted(
+            &document,
+            document.depth,
+            document.kind,
+            &json!({ "sight": "alert", "name": "Test.Weak", "class": "Weak" }),
+        );
+        let (held, none_held) = vba_text_with_a_strong_alert_lost(vec![weak], &[]);
+
+        assert!(shows(VBA, &held, &none_held).is_err());
+    }
 }

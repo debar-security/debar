@@ -155,10 +155,15 @@ fn sight_fields(sight: &Sight) -> (&'static str, Value) {
             name,
             class,
             trusted,
-        } => (
-            "alert",
-            json!({ "name": name, "class": format!("{class:?}"), "trusted": trusted }),
-        ),
+        } => {
+            let mut fields = Map::new();
+            fields.insert("name".to_owned(), json!(name));
+            fields.insert("class".to_owned(), json!(format!("{class:?}")));
+            if let Some(trusted) = trusted {
+                fields.insert("trusted".to_owned(), json!(trusted));
+            }
+            ("alert", Value::Object(fields))
+        }
         Sight::Limit(limit) => ("limit", json!({ "limit": format!("{limit:?}") })),
     }
 }

@@ -53,7 +53,7 @@ pub enum Sight {
     Alert {
         name: String,
         class: AlertClass,
-        trusted: bool,
+        trusted: Option<bool>,
     },
     Limit(Limit),
 }

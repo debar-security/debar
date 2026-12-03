@@ -11,6 +11,7 @@ use debar_matching::{
     GroupSelection, ObjectContext, PatternRequest, PatternScan, PatternSettings, ScanEnd,
     UnwantedCategories,
 };
+use debar_platform::input::ObjectBytes;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const SUBSIGNATURES: [&[u8]; 4] = [b"abc", b"bcab", b"cabca", b"ABC"];
@@ -150,7 +151,7 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
             every_match: true,
             largest_object_for_regular_expressions: None,
         },
-        object_length: u64::try_from(object.len()).unwrap_or(u64::MAX),
+        object_length: ObjectBytes::length(object),
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
@@ -179,6 +180,10 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
 }
 
 #[expect(clippy::expect_used)]
+fn opened_image(bytes: &[u8]) -> Image<'_> {
+    Image::open(bytes).expect("the built image opens")
+}
+
 fn fuzzed(data: &[u8]) {
     let Some((&shape_length, rest)) = data.split_first() else {
         return;
@@ -189,7 +194,7 @@ fn fuzzed(data: &[u8]) {
     let Some(bytes) = image(&mut choices) else {
         return;
     };
-    let image = Image::open(&bytes).expect("the built image opens");
+    let image = opened_image(&bytes);
     let whole = detections(&image, object, object.len());
     let chunk = usize::from(choices.next()).max(1);
     assert_eq!(detections(&image, object, chunk), whole);

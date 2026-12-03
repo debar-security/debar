@@ -10,6 +10,7 @@ use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
     PatternScan, PatternSettings, UnwantedCategories,
 };
+use debar_platform::input::ObjectBytes;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 
@@ -202,7 +203,7 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
         settings,
-        object_length: u64::try_from(object.len()).unwrap_or(u64::MAX),
+        object_length: ObjectBytes::length(object),
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
@@ -234,12 +235,16 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
 }
 
 #[expect(clippy::expect_used)]
+fn opened_image(bytes: &[u8]) -> Image<'_> {
+    Image::open(bytes).expect("the fixed image opens")
+}
+
 fn fuzzed(data: &[u8]) {
     let Some((&chunk, object)) = data.split_first() else {
         return;
     };
     let bytes = image();
-    let image = Image::open(&bytes).expect("the fixed image opens");
+    let image = opened_image(&bytes);
     let whole = detections(&image, object, object.len());
     assert_eq!(detections(&image, object, usize::from(chunk)), whole);
 }

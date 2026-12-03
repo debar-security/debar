@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
+use debar_platform::input::ObjectBytes;
 use std::alloc::System;
 
 use cap::Cap;
@@ -9,7 +10,7 @@ use debar_formats::{
     WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use debar_matching::{ExecutableLayout, WorkMeter};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -63,12 +64,21 @@ fn hashed_sections_stay_inside(object: &[u8]) {
     for section in table {
         assert!(section.length != 0);
         let end = u64::from(section.start).saturating_add(u64::from(section.length));
-        assert!(end <= u64::try_from(object.len()).unwrap_or(u64::MAX));
+        assert!(end <= ObjectBytes::length(object));
     }
     assert!(sections.next(&mut context).unwrap().is_none());
 }
 
 #[expect(clippy::unwrap_used)]
+fn layout_of(kind: ObjectKind, object: &[u8]) -> Option<ExecutableLayout> {
+    executable_layout(kind, &object).unwrap()
+}
+
+#[expect(clippy::unwrap_used)]
+fn set_memory_limit(bytes: usize) {
+    ALLOCATOR.set_limit(bytes).unwrap();
+}
+
 fn fuzzed(input: &[u8]) {
     let Some((chosen, object)) = input.split_first() else {
         return;
@@ -78,14 +88,12 @@ fn fuzzed(input: &[u8]) {
     } else {
         ObjectKind::Elf
     };
-    ALLOCATOR
-        .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
-        .unwrap();
-    let layout = executable_layout(kind, &object).unwrap();
+    set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
+    let layout = layout_of(kind, object);
     if kind == ObjectKind::WindowsExecutable {
         hashed_sections_stay_inside(object);
     }
-    ALLOCATOR.set_limit(usize::MAX).unwrap();
+    set_memory_limit(usize::MAX);
     if let Some(layout) = layout {
         assert!(layout.sections.len() <= MOST_SECTIONS);
     }

@@ -5,7 +5,8 @@ use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::ImageBuilder;
 
 const FILE_SEPARATOR: &[u8] = b"\xff\x00\xff";
-const FILE_NAMES: [&str; 19] = [
+const FILE_COUNT: usize = 19;
+const FILE_NAMES: [&str; FILE_COUNT] = [
     "a.hdb", "a.hsb", "a.hdu", "a.hsu", "a.mdb", "a.msb", "a.mdu", "a.msu", "a.fp", "a.sfp",
     "a.ign", "a.ign2", "b.ign2", "b.hdb", "a.ndb", "a.cbc", "a.ftm", "a.ldb", "a.ndu",
 ];
@@ -19,13 +20,9 @@ fn fuzzed(data: &[u8]) {
             .position(|window| window == FILE_SEPARATOR)
             .unwrap_or(after.len());
         let (contents, next) = after.split_at(end);
-        let Some(name) = usize::from(choice)
-            .checked_rem(FILE_NAMES.len())
-            .and_then(|at| FILE_NAMES.get(at))
-            .copied()
-        else {
-            return;
-        };
+        let mut names = FILE_NAMES;
+        names.rotate_left(usize::from(choice) % FILE_COUNT);
+        let [name, ..] = names;
         files.push(DatabaseFile { name, contents });
         rest = next.get(FILE_SEPARATOR.len()..).unwrap_or_default();
     }
