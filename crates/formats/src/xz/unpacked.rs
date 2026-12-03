@@ -5,6 +5,7 @@ use lzma_rust2::{Action, FilterConfig, Lzma2Stream, Status};
 
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::{DamagedContent, DecodedStream};
+use crate::lzma_history::refers_back_beyond_the_window;
 use crate::object::Object;
 use crate::regenerated::ByteStream;
 use crate::xz::block_check::{BlockCheck, CheckKind};
@@ -85,6 +86,7 @@ struct Block {
     check: BlockCheck,
     uncompressed: u64,
     lzma2_ended: bool,
+    history_outgrown: bool,
 }
 
 enum Made {
@@ -213,6 +215,10 @@ impl Unpacked<'_> {
         }
         block.settled.clear();
         block.handed_out = 0;
+        if block.history_outgrown {
+            self.ending = Ending::HistoryOutgrown;
+            return Ok((Made::Ended, Phase::Ended));
+        }
         if block.lzma2_ended {
             return Ok((Made::Nothing, Phase::BlockEnd(stream, block)));
         }
@@ -222,14 +228,19 @@ impl Unpacked<'_> {
             return Ok((Made::Nothing, self.input_ended(at)));
         }
         let mut decoded = vec![0u8; into.len()];
-        let Ok(result) = block.decoder.process(input, &mut decoded, Action::Run) else {
-            if block.dictionary > self.largest_history
-                && block.decoder.total_out() >= self.largest_history
-            {
-                self.ending = Ending::HistoryOutgrown;
-                return Ok((Made::Ended, Phase::Ended));
+        let produced_before = block.decoder.total_out();
+        let result = match block.decoder.process(input, &mut decoded, Action::Run) {
+            Ok(result) => result,
+            Err(error) if self.history_refused(&block, &error) => {
+                let produced =
+                    usize::try_from(block.decoder.total_out().saturating_sub(produced_before))
+                        .unwrap_or(0)
+                        .min(decoded.len());
+                block.filter(decoded.get(..produced).unwrap_or_default());
+                block.history_outgrown = true;
+                return Ok((Made::Nothing, Phase::BlockData(stream, block)));
             }
-            return Ok((Made::Nothing, self.damaged(at, FoundAt::TheLastByteRead)));
+            Err(_) => return Ok((Made::Nothing, self.damaged(at, FoundAt::TheLastByteRead))),
         };
         self.input.consume(result.bytes_consumed);
         block.filter(decoded.get(..result.bytes_produced).unwrap_or_default());
@@ -240,6 +251,12 @@ impl Unpacked<'_> {
             return Ok((Made::Nothing, self.damaged(at, FoundAt::TheLastByteRead)));
         }
         Ok((Made::Nothing, Phase::BlockData(stream, block)))
+    }
+
+    fn history_refused(&self, block: &Block, error: &std::io::Error) -> bool {
+        block.dictionary > self.largest_history
+            && block.decoder.total_out() >= self.largest_history
+            && refers_back_beyond_the_window(error)
     }
 
     fn block_end(
@@ -398,6 +415,7 @@ fn block(header: &BlockHeader, check: CheckKind, largest_history: u64) -> Option
         check: BlockCheck::new(check),
         uncompressed: 0,
         lzma2_ended: false,
+        history_outgrown: false,
     })
 }
 
@@ -416,37 +434,28 @@ fn dictionary_size(property: u8) -> Option<u64> {
 
 fn pre_filter(flags: &FilterFlags) -> Option<FilterConfig> {
     let (_, kind) = PRE_FILTERS.iter().find(|(id, _)| *id == flags.id)?;
-    if *kind == PreFilter::Delta {
-        let [distance_less_one] = flags.properties.as_slice() else {
-            return None;
-        };
-        return Some(FilterConfig::new_delta(
-            u32::from(*distance_less_one).saturating_add(1),
-        ));
-    }
+    let (branches, alignment): (fn(u32) -> FilterConfig, u32) = match kind {
+        PreFilter::Delta => return delta(flags),
+        PreFilter::X86 => (FilterConfig::new_bcj_x86, 1),
+        PreFilter::ArmThumb => (FilterConfig::new_bcj_arm_thumb, 2),
+        PreFilter::PowerPc => (FilterConfig::new_bcj_ppc, 4),
+        PreFilter::Arm => (FilterConfig::new_bcj_arm, 4),
+        PreFilter::Sparc => (FilterConfig::new_bcj_sparc, 4),
+        PreFilter::Ia64 => (FilterConfig::new_bcj_ia64, 16),
+    };
     let start = match flags.properties.as_slice() {
         [] => 0,
         [a, b, c, d] => u32::from_le_bytes([*a, *b, *c, *d]),
         _ => return None,
     };
-    if !start.is_multiple_of(alignment(*kind)) {
-        return None;
-    }
-    Some(match kind {
-        PreFilter::X86 | PreFilter::Delta => FilterConfig::new_bcj_x86(start),
-        PreFilter::PowerPc => FilterConfig::new_bcj_ppc(start),
-        PreFilter::Ia64 => FilterConfig::new_bcj_ia64(start),
-        PreFilter::Arm => FilterConfig::new_bcj_arm(start),
-        PreFilter::ArmThumb => FilterConfig::new_bcj_arm_thumb(start),
-        PreFilter::Sparc => FilterConfig::new_bcj_sparc(start),
-    })
+    start.is_multiple_of(alignment).then(|| branches(start))
 }
 
-const fn alignment(kind: PreFilter) -> u32 {
-    match kind {
-        PreFilter::Delta | PreFilter::X86 => 1,
-        PreFilter::ArmThumb => 2,
-        PreFilter::PowerPc | PreFilter::Arm | PreFilter::Sparc => 4,
-        PreFilter::Ia64 => 16,
-    }
+fn delta(flags: &FilterFlags) -> Option<FilterConfig> {
+    let [distance_less_one] = flags.properties.as_slice() else {
+        return None;
+    };
+    Some(FilterConfig::new_delta(
+        u32::from(*distance_less_one).saturating_add(1),
+    ))
 }

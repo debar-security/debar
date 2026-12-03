@@ -326,7 +326,7 @@ fn an_xz_files_content_is_scanned_as_one_object() {
         xz_stream(
             &[
                 stored_block(&third, Check::Crc32),
-                stored_block(&second, Check::Crc64),
+                stored_block(&second, Check::Crc32),
             ],
             Check::Crc32,
         ),

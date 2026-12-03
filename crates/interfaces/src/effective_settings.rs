@@ -63,6 +63,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::ProducedBytes
+            | SettingId::Decoder
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence

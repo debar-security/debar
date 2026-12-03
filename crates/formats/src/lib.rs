@@ -12,6 +12,7 @@ mod gzip;
 mod html;
 mod limits;
 mod little_endian;
+mod lzma_history;
 mod mail;
 mod module;
 mod object;

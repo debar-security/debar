@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 use flate2::Crc;
+use sha2::{Digest as _, Sha256};
 
 use crate::compressed_bits::CompressedBytes;
 use crate::xz::block_check::CheckKind;
@@ -59,14 +60,14 @@ pub struct IndexRecord {
 
 pub struct BlocksSummary {
     count: u64,
-    records: Crc,
+    records: Sha256,
 }
 
 impl Default for BlocksSummary {
     fn default() -> Self {
         Self {
             count: 0,
-            records: Crc::new(),
+            records: Sha256::new(),
         }
     }
 }
@@ -74,12 +75,13 @@ impl Default for BlocksSummary {
 impl BlocksSummary {
     pub fn add(&mut self, record: IndexRecord) {
         self.count = self.count.saturating_add(1);
-        self.records.update(&record.unpadded_size.to_le_bytes());
-        self.records.update(&record.uncompressed_size.to_le_bytes());
+        self.records.update(record.unpadded_size.to_le_bytes());
+        self.records.update(record.uncompressed_size.to_le_bytes());
     }
 
     pub fn matches(&self, other: &Self) -> bool {
-        self.count == other.count && self.records.sum() == other.records.sum()
+        self.count == other.count
+            && self.records.clone().finalize() == other.records.clone().finalize()
     }
 }
 
