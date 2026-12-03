@@ -66,15 +66,14 @@ pub struct ObjectStreams<'o> {
     serving: Option<KeptServing<'o>>,
 }
 
-enum Stream<'o> {
-    Held(Rc<HeldBytes>),
-    DecodedAgain(DecodedAgain<'o>),
+struct Stream<'o> {
+    content: StreamContent<'o>,
+    length_values: Vec<(u64, u64)>,
 }
 
-struct DecodedAgain<'o> {
-    decoding: Decoding<'o>,
-    length: u64,
-    length_values: Vec<(u64, u64)>,
+enum StreamContent<'o> {
+    Held(Rc<HeldBytes>),
+    DecodedAgain { decoding: Decoding<'o>, length: u64 },
 }
 
 struct Serving<'o> {
@@ -106,16 +105,13 @@ pub enum ObjectText<'o> {
 }
 
 impl ObjectStreamText for ObjectStreams<'_> {
-    fn length_value(&self, stream: usize, start: u64, size: u64) -> Option<u64> {
-        match self.streams.get(stream)? {
-            Stream::Held(bytes) => length_object_value(bytes.as_slice(), start, size),
-            Stream::DecodedAgain(decoded) => decoded
-                .length_values
-                .binary_search_by_key(&start, |(object_start, _)| *object_start)
-                .ok()
-                .and_then(|found| decoded.length_values.get(found))
-                .map(|(_, value)| *value),
-        }
+    fn length_value(&self, stream: usize, start: u64) -> Option<u64> {
+        let length_values = &self.streams.get(stream)?.length_values;
+        length_values
+            .binary_search_by_key(&start, |(object_start, _)| *object_start)
+            .ok()
+            .and_then(|found| length_values.get(found))
+            .map(|(_, value)| *value)
     }
 }
 
@@ -124,19 +120,15 @@ impl<'o> ObjectStreams<'o> {
         &mut self,
         content: Rc<HeldBytes>,
         layout: ObjectStreamLayout,
-        table: &mut ObjectTable,
-        signs: &mut DocumentSigns,
-    ) {
-        let stream = self.streams.len();
-        objects_within(
-            content.as_slice(),
-            layout,
-            stream,
-            table,
-            signs,
-            |_, _, _| {},
-        );
-        self.streams.push(Stream::Held(content));
+        found: &mut FoundObjects<'_>,
+    ) -> Result<(), InputError> {
+        let text = DocumentBytes::new(Object::shared(Rc::clone(&content), found.work.clone()));
+        let length_values = objects_found_in(&text, layout, self.streams.len(), found)?;
+        self.streams.push(Stream {
+            content: StreamContent::Held(content),
+            length_values,
+        });
+        Ok(())
     }
 
     pub fn add_decoded_again(
@@ -144,26 +136,17 @@ impl<'o> ObjectStreams<'o> {
         decoding: Decoding<'o>,
         length: u64,
         layout: ObjectStreamLayout,
-        table: &mut ObjectTable,
-        signs: &mut DocumentSigns,
+        found: &mut FoundObjects<'_>,
     ) -> Result<(), InputError> {
-        let stream = self.streams.len();
         let text = DocumentBytes::new(Object::regenerable(
             Box::new(Regenerated::new(pulls_of(&decoding), length)),
-            WorkMeter::unlimited(),
+            found.work.clone(),
         ));
-        let mut length_values = Vec::new();
-        objects_within(&text, layout, stream, table, signs, |text, start, size| {
-            if let Some(value) = length_object_value(text, start, size) {
-                length_values.push((start, value));
-            }
-        });
-        text.take_failure()?;
-        self.streams.push(Stream::DecodedAgain(DecodedAgain {
-            decoding,
-            length,
+        let length_values = objects_found_in(&text, layout, self.streams.len(), found)?;
+        self.streams.push(Stream {
+            content: StreamContent::DecodedAgain { decoding, length },
             length_values,
-        }));
+        });
         Ok(())
     }
 
@@ -174,11 +157,11 @@ impl<'o> ObjectStreams<'o> {
         size: u64,
         context: &ModuleContext,
     ) -> Result<Option<ObjectText<'o>>, InputError> {
-        let (whole, decoding) = match self.streams.get(stream) {
+        let (whole, decoding) = match self.streams.get(stream).map(|found| &found.content) {
             None => return Ok(None),
-            Some(Stream::Held(bytes)) => (bytes.length(), None),
-            Some(Stream::DecodedAgain(decoded)) => {
-                (decoded.length, Some(Rc::clone(&decoded.decoding)))
+            Some(StreamContent::Held(bytes)) => (bytes.length(), None),
+            Some(StreamContent::DecodedAgain { decoding, length }) => {
+                (*length, Some(Rc::clone(decoding)))
             }
         };
         let length = start.saturating_add(size).min(whole).saturating_sub(start);
@@ -186,7 +169,9 @@ impl<'o> ObjectStreams<'o> {
             return Ok(None);
         }
         let Some(decoding) = decoding else {
-            let Some(Stream::Held(bytes)) = self.streams.get(stream) else {
+            let Some(StreamContent::Held(bytes)) =
+                self.streams.get(stream).map(|found| &found.content)
+            else {
                 return Ok(None);
             };
             return Ok(Some(ObjectText::InAHeldStream {
@@ -356,38 +341,47 @@ impl Pull for WindowOfTheDecoding<'_> {
     }
 }
 
-fn objects_within<T: Searchable + ?Sized>(
-    content: &T,
+pub struct FoundObjects<'f> {
+    pub table: &'f mut ObjectTable,
+    pub signs: &'f mut DocumentSigns,
+    pub work: WorkMeter,
+}
+
+fn objects_found_in(
+    text: &DocumentBytes<'_>,
     layout: ObjectStreamLayout,
     stream: usize,
-    table: &mut ObjectTable,
-    signs: &mut DocumentSigns,
-    mut found_at: impl FnMut(&T, u64, u64),
-) {
-    let length = Searchable::length(content);
+    found: &mut FoundObjects<'_>,
+) -> Result<Vec<(u64, u64)>, InputError> {
+    let mut length_values = Vec::new();
+    let length = Searchable::length(text);
     if layout.first == 0 || length == 0 || layout.count == 0 || layout.first >= length {
-        return;
+        return Ok(length_values);
     }
     let mut pair = 0u64;
-    let mut found = 0u64;
+    let mut counted = 0u64;
     for _ in 0..layout.count {
-        if table.is_full() {
-            return;
+        if found.table.is_full() {
+            break;
         }
-        let Some(object) = next_in_stream(content, layout, &mut pair, &mut found) else {
-            return;
+        let Some(object) = next_in_stream(text, layout, &mut pair, &mut counted) else {
+            break;
         };
-        let Some(index) = table.push(
+        let Some(index) = found.table.push(
             object.id,
             object.start,
             object.size,
             Home::ObjectStream(stream),
         ) else {
-            return;
+            break;
         };
-        read_object(content, table, index, signs);
-        found_at(content, object.start, object.size);
+        read_object(text, found.table, index, found.signs);
+        if let Some(value) = length_object_value(text, object.start, object.size) {
+            length_values.push((object.start, value));
+        }
     }
+    text.take_failure()?;
+    Ok(length_values)
 }
 
 struct InStream {
@@ -454,7 +448,7 @@ mod tests {
 
     use debar_image::ObjectKind;
 
-    use super::{Decoding, ObjectStreamLayout, ObjectStreams};
+    use super::{Decoding, FoundObjects, ObjectStreamLayout, ObjectStreams};
     use crate::context::{ContextOfTheObject, ModuleContext};
     use crate::held_bytes::{HeldBytes, ProducedBytesHeld};
     use crate::limits::Room;
@@ -466,6 +460,9 @@ mod tests {
     use crate::pulled::Pull;
 
     const PIECE: usize = 64 * 1024;
+    const PARTS_OF_A_WORK_UNIT: u64 = 1024;
+    const PARTS_FOR_A_BYTE_DECODED: u64 = 4;
+    const PARTS_FOR_A_BYTE_READ: u64 = 1;
 
     struct Pieces {
         bytes: Rc<Vec<u8>>,
@@ -557,8 +554,11 @@ mod tests {
             counted_decoding(stream, &decodings, &emitted, work),
             length,
             layout,
-            &mut table,
-            &mut DocumentSigns::default(),
+            &mut FoundObjects {
+                table: &mut table,
+                signs: &mut DocumentSigns::default(),
+                work: work.clone(),
+            },
         );
         Found {
             outcome,
@@ -584,9 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn every_decoding_that_finds_the_objects_of_a_stream_is_charged() {
-        const PARTS_OF_A_WORK_UNIT: u64 = 1024;
-        const PARTS_FOR_A_BYTE_DECODED: u64 = 4;
+    fn every_decoding_that_finds_the_objects_of_a_stream_is_charged_and_so_is_parsing_it() {
         let bodies = ordinary_objects();
         let stream_length = u64::try_from(object_stream(&bodies).0.len()).unwrap();
 
@@ -600,13 +598,61 @@ mod tests {
             found.decodings,
             found.emitted
         );
-        assert_eq!(
+        assert!(
+            found.work_spent
+                >= (found.emitted * PARTS_FOR_A_BYTE_DECODED
+                    + stream_length * PARTS_FOR_A_BYTE_READ)
+                    / PARTS_OF_A_WORK_UNIT,
+            "{} work units for {} decodings that emitted {} bytes, and parsing {stream_length} bytes",
             found.work_spent,
-            found.emitted * PARTS_FOR_A_BYTE_DECODED / PARTS_OF_A_WORK_UNIT,
-            "{} decodings emitted {} bytes",
             found.decodings,
             found.emitted
         );
+    }
+
+    #[test]
+    fn finding_the_objects_of_a_held_stream_charges_reading_it() {
+        let bodies = ordinary_objects();
+        let (stream, layout) = object_stream(&bodies);
+        let stream_length = u64::try_from(stream.len()).unwrap();
+        let work = WorkMeter::unlimited();
+        let mut table = ObjectTable::default();
+
+        ObjectStreams::default()
+            .add_held(
+                Rc::new(HeldBytes::charged_to(&ProducedBytesHeld::default(), stream)),
+                layout,
+                &mut FoundObjects {
+                    table: &mut table,
+                    signs: &mut DocumentSigns::default(),
+                    work: work.clone(),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(table.len(), bodies.len());
+        assert!(
+            work.spent() >= stream_length * PARTS_FOR_A_BYTE_READ / PARTS_OF_A_WORK_UNIT,
+            "{} work units parsing a {stream_length}-byte stream",
+            work.spent()
+        );
+    }
+
+    #[test]
+    fn finding_the_objects_of_a_held_stream_stops_at_the_scan_time_limit() {
+        let (stream, layout) = object_stream(&ordinary_objects());
+
+        let found = ObjectStreams::default().add_held(
+            Rc::new(HeldBytes::charged_to(&ProducedBytesHeld::default(), stream)),
+            layout,
+            &mut FoundObjects {
+                table: &mut ObjectTable::default(),
+                signs: &mut DocumentSigns::default(),
+                work: WorkMeter::allowing(1),
+            },
+        );
+
+        assert!(matches!(found, Err(InputError::WorkSpent)));
     }
 
     #[test]
@@ -637,16 +683,20 @@ mod tests {
         let mut decoded_again = ObjectStreams::default();
         let mut held_table = ObjectTable::default();
         let mut table = ObjectTable::default();
+        let work = WorkMeter::unlimited();
         held.add_held(
             Rc::new(HeldBytes::charged_to(
                 &ProducedBytesHeld::default(),
                 stream.clone(),
             )),
             layout,
-            &mut held_table,
-            &mut DocumentSigns::default(),
-        );
-        let work = WorkMeter::unlimited();
+            &mut FoundObjects {
+                table: &mut held_table,
+                signs: &mut DocumentSigns::default(),
+                work: work.clone(),
+            },
+        )
+        .unwrap();
         decoded_again
             .add_decoded_again(
                 counted_decoding(
@@ -657,14 +707,17 @@ mod tests {
                 ),
                 length,
                 layout,
-                &mut table,
-                &mut DocumentSigns::default(),
+                &mut FoundObjects {
+                    table: &mut table,
+                    signs: &mut DocumentSigns::default(),
+                    work: work.clone(),
+                },
             )
             .unwrap();
         [(&held, &held_table), (&decoded_again, &table)].map(|(streams, table)| {
             let member = table.get(0).unwrap();
             assert_eq!(member.home, Home::ObjectStream(0));
-            streams.length_value(0, member.start, member.size)
+            streams.length_value(0, member.start)
         })
     }
 
@@ -738,8 +791,11 @@ mod tests {
                 decoding,
                 measured,
                 layout,
-                &mut table,
-                &mut DocumentSigns::default(),
+                &mut FoundObjects {
+                    table: &mut table,
+                    signs: &mut DocumentSigns::default(),
+                    work: work.clone(),
+                },
             )
             .unwrap();
         ends_short.set(true);
