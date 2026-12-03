@@ -164,7 +164,7 @@ A file that changes in place while keeping its length is not detected, and is ou
 
 ### What is not scanned, and how it is reported
 
-Everything Debar knows it did not hand to matching is a **record** with its cause, folded to one per parent object and cause, with a count and the first and last index; `extra-not-scanned` findings fold the same way. A scan ends limit-reached when a limit is reached, naming it, incomplete when it fails, naming the failure, and complete otherwise. Its verdict is **trusted** when the databases trust the file, with no detection reported; otherwise **detected** when anything was detected; otherwise **nothing found** only when the whole file was scanned (no limit reached, no failure and no record) or the file is too small to scan; and otherwise **not wholly scanned**, save that a load failure carries no verdict unless its answer was already final (below).
+Everything Debar knows it did not hand to matching is a **record** with its cause, folded to one per parent object, kind (`what`) and cause, with a count and the first and last index; `extra-not-scanned` findings fold the same way. A scan ends limit-reached when a limit is reached, naming it, incomplete when it fails, naming the failure, and complete otherwise. Its verdict is **trusted** when the databases trust the file, with no detection reported; otherwise **detected** when anything was detected; otherwise **nothing found** only when the whole file was scanned (no limit reached, no failure and no record) or the file is too small to scan; and otherwise **not wholly scanned**, save that a load failure carries no verdict unless its answer was already final (below).
 
 | Cause | Meaning | How the scan ends |
 | --- | --- | --- |
