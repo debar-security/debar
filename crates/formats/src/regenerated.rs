@@ -79,6 +79,10 @@ impl<'o, S: ByteStream<'o>> ObjectBytes for Regenerated<'o, S> {
         self.length
     }
 
+    fn start_over(&self) {
+        *self.reading.borrow_mut() = Reading::from_the_start(&self.source);
+    }
+
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let wanted = into.length();
         if offset
@@ -98,13 +102,7 @@ impl<'o, S: ByteStream<'o>> ObjectBytes for Regenerated<'o, S> {
         let mut filled = 0usize;
         while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
             let at = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
-            let copied = match reading.copy_from(at, rest) {
-                Ok(copied) => copied,
-                Err(error) => {
-                    *reading = Reading::from_the_start(&self.source);
-                    return Err(error);
-                }
-            };
+            let copied = reading.copy_from(at, rest)?;
             if copied == 0 {
                 return Err(InputError::BeyondTheEnd {
                     offset: at,
@@ -192,13 +190,18 @@ mod tests {
     }
 
     #[test]
-    fn a_window_whose_decoding_ran_out_of_work_never_stands_in_for_the_window_before_it()
+    fn a_regenerated_object_whose_read_failed_starts_over_so_no_window_stands_in_for_another()
     -> Result<(), InputError> {
-        let one_window_of_work = u64::try_from(DECODED_WINDOW_BYTES / 256).unwrap_or(u64::MAX);
+        let one_window_of_work = u64::try_from(DECODED_WINDOW_BYTES / 256)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
         let work = WorkMeter::allowing(one_window_of_work);
         let source = Object::held(vec![0], work.clone());
         let window = u64::try_from(DECODED_WINDOW_BYTES).unwrap_or(u64::MAX);
-        let regenerated = Regenerated::<NumberedWindows<'_>>::new(source, window * 3);
+        let regenerated = Object::regenerable(
+            Box::new(Regenerated::<NumberedWindows<'_>>::new(source, window * 3)),
+            work.clone(),
+        );
         let mut first = [0u8; 4];
         regenerated.read_at(0, &mut first)?;
 

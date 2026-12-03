@@ -276,6 +276,10 @@ impl ObjectBytes for Regenerated<'_> {
         self.length
     }
 
+    fn start_over(&self) {
+        *self.reading.borrow_mut() = Reading::from_the_start(&self.page, self.decoding_allowance);
+    }
+
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let wanted = into.length();
         let beyond_the_end = |at: u64, wanted: u64| InputError::BeyondTheEnd {

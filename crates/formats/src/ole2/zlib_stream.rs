@@ -92,6 +92,10 @@ impl ObjectBytes for Inflated<'_> {
         self.length
     }
 
+    fn start_over(&self) {
+        *self.reading.borrow_mut() = Reading::from_the_start(&self.compressed, self.length);
+    }
+
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let wanted = into.length();
         if offset
@@ -111,13 +115,7 @@ impl ObjectBytes for Inflated<'_> {
         let mut filled = 0usize;
         while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
             let at = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
-            let copied = match reading.copy_from(at, rest) {
-                Ok(copied) => copied,
-                Err(error) => {
-                    *reading = Reading::from_the_start(&self.compressed, self.length);
-                    return Err(error);
-                }
-            };
+            let copied = reading.copy_from(at, rest)?;
             if copied == 0 {
                 return Err(InputError::BeyondTheEnd {
                     offset: at,
@@ -292,9 +290,12 @@ mod tests {
         let compressed = encoder.finish()?;
         let one_window_of_work = u64::try_from(DECODED_WINDOW_BYTES / 256)? + 1;
         let work = WorkMeter::allowing(one_window_of_work);
-        let inflated = Inflated::new(
-            Object::held(compressed, work.clone()),
-            decoded.as_slice().length(),
+        let inflated = Object::regenerable(
+            Box::new(Inflated::new(
+                Object::held(compressed, work.clone()),
+                decoded.as_slice().length(),
+            )),
+            work.clone(),
         );
         let window = u64::try_from(DECODED_WINDOW_BYTES)?;
         let mut first = [0u8; 4];

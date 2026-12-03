@@ -93,16 +93,33 @@ impl ObjectBytes for Object<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let at = self.charged_read_within_the_whole(offset, into.len())?;
-        self.whole.read_at(at, into)
+        match self.whole.read_at(at, into) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.started_over_after(error)),
+        }
     }
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let at = self.charged_read_within_the_whole(offset, into.len())?;
-        self.whole.read_again_at(at, into)
+        match self.whole.read_again_at(at, into) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.started_over_after(error)),
+        }
+    }
+
+    fn start_over(&self) {
+        self.whole.start_over();
     }
 }
 
 impl Object<'_> {
+    #[cold]
+    #[inline(never)]
+    fn started_over_after(&self, error: InputError) -> InputError {
+        self.whole.start_over();
+        error
+    }
+
     fn charged_read_within_the_whole(&self, offset: u64, wanted: usize) -> Result<u64, InputError> {
         let at = self.within_the_whole(offset, wanted)?;
         self.work.charge_bytes_within_the_budget(

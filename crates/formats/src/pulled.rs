@@ -153,6 +153,11 @@ impl ObjectBytes for Regenerated<'_> {
         self.length
     }
 
+    fn start_over(&self) {
+        *self.reading.borrow_mut() = Window::from_the_start(&self.factory);
+        *self.reading_again.borrow_mut() = None;
+    }
+
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let mut window = self.reading.borrow_mut();
         self.read_through(&mut window, offset, into)

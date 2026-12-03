@@ -107,6 +107,11 @@ impl ObjectBytes for Regenerated<'_> {
         self.length
     }
 
+    fn start_over(&self) {
+        *self.reading.borrow_mut() =
+            Reading::from_the_start(self.method, &self.compressed, self.length);
+    }
+
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let wanted = into.length();
         if offset
@@ -126,13 +131,7 @@ impl ObjectBytes for Regenerated<'_> {
         let mut filled = 0usize;
         while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
             let at = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
-            let copied = match reading.copy_from(at, rest) {
-                Ok(copied) => copied,
-                Err(error) => {
-                    *reading = Reading::from_the_start(self.method, &self.compressed, self.length);
-                    return Err(error);
-                }
-            };
+            let copied = reading.copy_from(at, rest)?;
             if copied == 0 {
                 return Err(InputError::BeyondTheEnd {
                     offset: at,
