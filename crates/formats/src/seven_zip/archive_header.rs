@@ -1,3 +1,4 @@
+use crate::seven_zip::entries::held_for_each_folder_member;
 use crate::seven_zip::folder::{Coder, Folder};
 use crate::seven_zip::header_reader::{Bits, Checks, Flags, HeaderReader, Unread};
 
@@ -340,6 +341,7 @@ fn substreams_info(
         }
         reader.sized_data_skipped()?;
     }
+    reader.hold(u64::from(count).saturating_mul(held_for_each_folder_member()))?;
     let mut sizes = Vec::new();
     for folder in folders.iter() {
         if folder.unpack_stream_count == 0 {

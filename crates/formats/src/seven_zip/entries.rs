@@ -53,6 +53,7 @@ enum FolderContent<'o> {
         cursor: Rc<RefCell<FolderCursor<'o>>>,
         available: u64,
         member_checks: Vec<MemberCheck>,
+        cut_by_the_history: bool,
     },
     Encrypted,
     NotDecoded,
@@ -62,6 +63,18 @@ enum FolderContent<'o> {
 struct Member {
     offset: u64,
     size: u64,
+}
+
+pub(super) fn held_for_each_folder_member() -> u64 {
+    [
+        size_of::<Member>(),
+        size_of::<MemberCheck>(),
+        size_of::<Crc>(),
+    ]
+    .into_iter()
+    .fold(0u64, |held, bytes| {
+        held.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +157,9 @@ impl Entries<'_> {
         match opened(&self.object, context.largest_decoder_history())? {
             Opened::Archive(archive) => {
                 let archive = *archive;
+                if archive.header_ended_short {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
                 let packed_streams = packed_streams(&archive);
                 self.state = State::Walking(Box::new(Walking {
                     archive,
@@ -404,10 +420,7 @@ impl<'o> Walking<'o> {
                 };
                 (source, pass, opening)
             }
-            (Ending::HistoryOutgrown, _) => {
-                context.reached_silently(Limit::LargestDecoderHistory);
-                (source, pass, Opening::Decoded)
-            }
+            (Ending::HistoryOutgrown, _) => (source, pass, Opening::Decoded),
             (Ending::Going | Ending::Failed | Ending::Whole, _) => {
                 if source.branches.is_some() {
                     let unfiltered = source.unfiltered();
@@ -421,11 +434,16 @@ impl<'o> Walking<'o> {
                 }
             }
         };
+        let cut_by_the_history = pass.ending == Ending::HistoryOutgrown;
+        if cut_by_the_history {
+            context.reached_silently(Limit::LargestDecoderHistory);
+        }
         self.decoded_folder = Some(DecodedFolder {
             index,
             content: FolderContent::Cut {
                 cursor: Rc::new(RefCell::new(FolderCursor::new(object.clone(), source))),
                 available: pass.length,
+                cut_by_the_history,
                 member_checks: pass.member_checks,
             },
         });
@@ -537,12 +555,13 @@ fn cut<'o>(
     record: &FileRecord,
     room_to_produce: u64,
 ) -> Result<Extraction<'o>, InputError> {
-    let (cursor, available, member_checks) = match content {
+    let (cursor, available, member_checks, cut_by_the_history) = match content {
         FolderContent::Cut {
             cursor,
             available,
             member_checks,
-        } => (cursor, available, member_checks),
+            cut_by_the_history,
+        } => (cursor, available, member_checks, *cut_by_the_history),
         FolderContent::Encrypted => return Ok(Extraction::Encrypted),
         FolderContent::NotDecoded => return Ok(Extraction::NotDecoded),
     };
@@ -552,7 +571,11 @@ fn cut<'o>(
         .checked_add(size)
         .is_none_or(|end| end > *available)
     {
-        return Ok(Extraction::Failed);
+        return Ok(if cut_by_the_history {
+            Extraction::NotDecoded
+        } else {
+            Extraction::Failed
+        });
     }
     if size == 0 {
         return Ok(Extraction::Empty);

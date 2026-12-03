@@ -127,6 +127,7 @@ pub struct Archive {
     pub counted_streams: Vec<(usize, usize)>,
     pub substream_sizes: bool,
     pub folder_checks: Vec<(usize, u32)>,
+    pub header_declared_beyond: u64,
 }
 
 impl Archive {
@@ -142,6 +143,7 @@ impl Archive {
             counted_streams: Vec::new(),
             substream_sizes: true,
             folder_checks: Vec::new(),
+            header_declared_beyond: 0,
         }
     }
 
@@ -165,6 +167,15 @@ impl Archive {
     pub fn with_an_encoded_header(self, method: Method) -> Self {
         Self {
             header_method: Some(method),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_an_encoded_header_declaring_more(self, method: Method, beyond: u64) -> Self {
+        Self {
+            header_method: Some(method),
+            header_declared_beyond: beyond,
             ..self
         }
     }
@@ -247,7 +258,10 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
     files_info(&mut header, archive);
     header.push(END);
     if let Some(method) = archive.header_method {
-        let encoded = coded_folder(Folder::of(method), &header)?;
+        let mut encoded = coded_folder(Folder::of(method), &header)?;
+        encoded.unpacked_length = encoded
+            .unpacked_length
+            .saturating_add(archive.header_declared_beyond);
         let offset = length(data.len());
         for stream in &encoded.pack_streams {
             data.extend_from_slice(stream);

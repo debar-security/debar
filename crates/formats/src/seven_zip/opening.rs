@@ -31,6 +31,7 @@ pub enum Opened {
 pub struct Archive {
     pub header: ArchiveHeader,
     pub data_start: u64,
+    pub header_ended_short: bool,
 }
 
 struct NextHeader {
@@ -67,11 +68,15 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
     archive.charge_decoded(header.len())?;
     let mut reader = HeaderReader::new(&header, allowance(&header, largest_history));
     let decoded;
+    let mut header_ended_short = false;
     match first_property(&mut reader) {
         Ok(FirstProperty::Header) => {}
         Ok(FirstProperty::EncodedHeader) => {
             match encoded_header(archive, &mut reader, largest_history)? {
-                Decoded::Header(bytes) => decoded = bytes,
+                Decoded::Header { bytes, ended_short } => {
+                    decoded = bytes;
+                    header_ended_short = ended_short;
+                }
                 Decoded::Refused(refused) => return Ok(refused),
             }
             archive.charge_decoded(decoded.len())?;
@@ -93,7 +98,11 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
         return Ok(damaged);
     }
     let data_start = header.streams.data_offset.wrapping_add(START_HEADER_BYTES);
-    Ok(Opened::Archive(Box::new(Archive { header, data_start })))
+    Ok(Opened::Archive(Box::new(Archive {
+        header,
+        data_start,
+        header_ended_short,
+    })))
 }
 
 fn next_header(archive: &Object<'_>) -> Result<Option<NextHeader>, InputError> {
@@ -149,7 +158,7 @@ fn recovered_from_the_end(archive: &Object<'_>) -> Result<Option<NextHeader>, In
 }
 
 enum Decoded {
-    Header(Vec<u8>),
+    Header { bytes: Vec<u8>, ended_short: bool },
     Refused(Opened),
 }
 
@@ -200,7 +209,10 @@ fn encoded_header(
     if folder.check.is_some_and(|check| crc32(&decoded) != check) {
         return Ok(damaged);
     }
-    Ok(Decoded::Header(decoded))
+    Ok(Decoded::Header {
+        bytes: decoded,
+        ended_short: bytes.ended_short(),
+    })
 }
 
 fn allowance(header: &[u8], largest_history: u64) -> u64 {

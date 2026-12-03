@@ -1822,7 +1822,8 @@ fn memory_decoder_bounds_the_history_a_7z_folder_is_decoded_with_and_the_7z_head
             && report
                 .limits
                 .iter()
-                .any(|reached| reached.limit == Limit::LargestDecoderHistory)
+                .all(|reached| reached.limit == Limit::LargestDecoderHistory)
+            && !report.limits.is_empty()
             && report.verdict == Verdict::NotWhollyScanned
     };
     let far = seven_zip_with_one_file(&repeated_far_apart(FAR_APART), 1);
@@ -1843,13 +1844,14 @@ fn memory_decoder_bounds_the_history_a_7z_folder_is_decoded_with_and_the_7z_head
         [IN_A_MEMBER],
         "{REQUIREMENT}: a file filtered before the refused reference is scanned"
     );
-    assert!(
+    assert_eq!(
         marked_then_cut
             .limits
             .iter()
-            .any(|reached| reached.limit == Limit::LargestDecoderHistory),
-        "{REQUIREMENT}: {:?}",
-        marked_then_cut.limits
+            .map(|reached| reached.limit)
+            .collect::<Vec<_>>(),
+        [Limit::LargestDecoderHistory],
+        "{REQUIREMENT}: only the decoder history is named"
     );
 
     for holding in ["0B", "16MiB"] {

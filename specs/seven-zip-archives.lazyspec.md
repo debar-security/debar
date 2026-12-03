@@ -10,7 +10,7 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 ## A 7z Archive's Files Are Scanned As Objects Of Their Own
 
-- Each file holding data is an object one level below the archive, in the order of the archive's header.
+- Each file of more than five bytes is an object one level below the archive, in the order of the archive's header.
 - Files stored, or compressed with LZMA or LZMA2, alone or after the x86 or ARM branch filter, are decoded, whether each has a folder of its own or many share one.
 - A header that is itself compressed is decoded first.
 - Directories and empty files are not objects.
@@ -63,6 +63,7 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 - With no size record, each folder holding files gives its whole size to one file, in header order, and the files after the last folder's are empty: folders of 10 and 20 bytes holding 2 and 1 files give files of 10, 20 and 0 bytes, and only the first is scanned.
 - A folder whose stream ends before its declared size has its files cut from what was decoded followed by zeros, and scanned.
+- A compressed header whose stream ends before its declared size is read with zeros after it, and its files are tested and scanned.
 - Either names `damaged-structure` among the limits reached, and the scan is not wholly scanned.
 
 ## A 7z Folder Declaring More Than 1 GiB Has None Of Its Files Scanned

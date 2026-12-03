@@ -170,6 +170,7 @@ fn three_files(folders: &[Folder], solid: bool) -> (Archive, [Vec<u8>; 3]) {
 fn a_7z_archives_files_are_scanned_as_objects_of_their_own() -> Outcome<()> {
     const REQUIREMENT: &str = "A 7z Archive's Files Are Scanned As Objects Of Their Own";
     let (directory, compiled) = databases("7z-files", "")?;
+    files_of_five_and_six_bytes(REQUIREMENT, &directory, &compiled.image)?;
     let first = text_holding(b"MEMBERBODY", "the first file", 60);
     let second = text_holding(b"INNERBODYTEXT", "the second file", 60);
     let solid = Archive::new(
@@ -762,6 +763,53 @@ fn a_7z_file_over_a_size_limit_is_skipped_without_its_entry_test() -> Outcome<()
     Ok(())
 }
 
+fn files_of_five_and_six_bytes(requirement: &str, directory: &Path, image: &Path) -> Outcome<()> {
+    let archive = Archive::new(
+        &[Folder::of(Method::Copy)],
+        vec![
+            Entry::file("five.txt", b"12345", 0),
+            Entry::file("six.txt", b"123456", 0),
+        ],
+    );
+    let found = objects(directory, image, &seven_zip_archive(&archive)?.bytes, &[])?;
+    assert_eq!(
+        member_hashes(&found)?,
+        [sha256(b"123456")],
+        "{requirement}: a file of five bytes is not an object, one of six is"
+    );
+    Ok(())
+}
+
+fn a_short_compressed_header(requirement: &str, directory: &Path, image: &Path) -> Outcome<()> {
+    const DECLARED_BEYOND_THE_HEADER: u64 = 64;
+    let file = text_holding(b"MEMBERBODY", "a file under a short header", 30);
+    let archive = Archive::new(
+        &[Folder::of(Method::Lzma2)],
+        vec![Entry::file("a.txt", &file, 0)],
+    );
+    let scanned = |archive: &Archive| -> Outcome<(Vec<String>, Option<Value>)> {
+        let found = objects(directory, image, &seven_zip_archive(archive)?.bytes, &[])?;
+        Ok((
+            member_hashes(&found)?,
+            limits(archive_object(&found)?).cloned(),
+        ))
+    };
+    assert_eq!(
+        scanned(&archive.clone().with_an_encoded_header(Method::Lzma2))?,
+        (vec![sha256(&file)], Some(json!([]))),
+        "{requirement}: a compressed header of its declared size"
+    );
+    assert_eq!(
+        scanned(
+            &archive
+                .with_an_encoded_header_declaring_more(Method::Lzma2, DECLARED_BEYOND_THE_HEADER)
+        )?,
+        (vec![sha256(&file)], Some(json!(["damaged-structure"]))),
+        "{requirement}: a compressed header ending before its declared size"
+    );
+    Ok(())
+}
+
 fn sizes_of_folders_without_a_size_record(requirement: &str) -> Outcome<()> {
     let (sized_directory, sized) = databases(
         "7z-read-past-damage-sizes",
@@ -860,6 +908,7 @@ fn a_7z_archive_read_past_its_damage_names_damaged_structure() -> Outcome<()> {
     );
 
     sizes_of_folders_without_a_size_record(REQUIREMENT)?;
+    a_short_compressed_header(REQUIREMENT, &directory, &compiled.image)?;
 
     let found = objects(
         &directory,
@@ -1149,6 +1198,7 @@ fn a_7z_folder_debar_does_not_decode_has_none_of_its_files_scanned_and_names_uns
         &[],
     )?;
     let layout = "a PPMd folder holding 20,000 files";
+    assert!(members(&found)?.is_empty(), "{REQUIREMENT}: {layout}");
     let archive = archive_object(&found)?;
     assert_eq!(
         limits(archive),

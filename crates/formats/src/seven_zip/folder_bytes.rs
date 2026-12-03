@@ -256,10 +256,12 @@ impl<'o> FolderBytes<'o> {
         error: &std::io::Error,
     ) -> Result<(), InputError> {
         self.recovered_by_a_counted_replay = true;
+        let most = piece.len();
+        self.coder = Coder::Done;
         *piece = if self.decoded >= self.length {
             Vec::new()
         } else {
-            self.decoded_again_up_to_the_failure()?
+            self.decoded_again_up_to_the_failure(most)?
         };
         piece.truncate(
             usize::try_from(self.length.saturating_sub(self.decoded)).unwrap_or(usize::MAX),
@@ -276,7 +278,7 @@ impl<'o> FolderBytes<'o> {
         Ok(())
     }
 
-    fn decoded_again_up_to_the_failure(&self) -> Result<Vec<u8>, InputError> {
+    fn decoded_again_up_to_the_failure(&self, most: usize) -> Result<Vec<u8>, InputError> {
         let mut before_the_failure = Vec::new();
         let Some(mut coder) = main_coder(&self.source, self.window) else {
             return Ok(before_the_failure);
@@ -325,8 +327,12 @@ impl<'o> FolderBytes<'o> {
             let already_handed = usize::try_from(self.decoded.saturating_sub(before_the_call))
                 .unwrap_or(usize::MAX)
                 .min(produced);
-            before_the_failure
-                .extend_from_slice(out.get(already_handed..produced).unwrap_or_default());
+            let room = most.saturating_sub(before_the_failure.len());
+            let kept = produced.min(already_handed.saturating_add(room));
+            before_the_failure.extend_from_slice(out.get(already_handed..kept).unwrap_or_default());
+            if before_the_failure.len() >= most {
+                break;
+            }
             let Ok(result) = processed else {
                 break;
             };
