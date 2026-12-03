@@ -110,14 +110,7 @@ pub(crate) fn match_plug_ins<'m>(
         .largest_object_for_regular_expressions
         .is_some_and(|largest| object_length > largest)
     {
-        let any_armed = plug_ins
-            .expression_triggers()
-            .any(|trigger| armed_to_run(trigger, state));
-        return Ok(if any_armed {
-            RegularExpressions::skipped_for_size()
-        } else {
-            RegularExpressions::default()
-        });
+        return any_would_be_searched(group, plug_ins, state, request, object_length);
     }
     let mut searched = RegularExpressions::default();
     let known_first_ends = match object {
@@ -167,6 +160,39 @@ pub(crate) fn match_plug_ins<'m>(
         }
     }
     Ok(searched)
+}
+
+fn any_would_be_searched<'m>(
+    group: SignatureGroup,
+    plug_ins: &PlugInSubsignatures<'m>,
+    state: &LogicalState<'_>,
+    request: &PlugInRequest<'_, 'm>,
+    object_length: u64,
+) -> Result<RegularExpressions, PatternScanError> {
+    for (index, trigger) in plug_ins.expression_triggers().enumerate() {
+        if armed_to_run(trigger, state)
+            && expression_to_search(
+                group,
+                plug_ins,
+                index,
+                trigger,
+                state,
+                request,
+                object_length,
+            )?
+            .is_some_and(|record| {
+                subject_of(
+                    &record,
+                    request,
+                    usize::try_from(object_length).unwrap_or(usize::MAX),
+                )
+                .is_some()
+            })
+        {
+            return Ok(RegularExpressions::skipped_for_size());
+        }
+    }
+    Ok(RegularExpressions::default())
 }
 
 fn armed_to_run(trigger: ExpressionTrigger, state: &LogicalState<'_>) -> bool {

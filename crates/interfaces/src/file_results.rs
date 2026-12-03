@@ -6,7 +6,9 @@ use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::threads::{Continue, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
-use debar_scan::{Completion, Limit, ScanFailure, ScanReport, Unobserved, Verdict, scan};
+use debar_scan::{
+    Completion, LayerId, Limit, ScanFailure, ScanReport, ScanSettings, Unobserved, Verdict, scan,
+};
 use serde_json::{Map, Value, json};
 
 use crate::comparison_report::{limit_name, lowercase_hex};
@@ -33,6 +35,7 @@ pub enum FileVerdict {
 pub struct NotScanned {
     pub limit: &'static str,
     pub setting: Option<String>,
+    part: Option<LayerId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +149,7 @@ pub fn scan_paths(
             Walked::File(opened) => {
                 let path = opened.path().to_path_buf();
                 match ScannedFile::from_walk(opened, settings.read_allowance()) {
+                    Ok(file) if over_the_file_size(&file, &settings) => refused_for_its_size(path),
                     Ok(file) => result_of(path, scan(image, &file, &settings, &mut Unobserved)),
                     Err(error) => failed_by_input(path, &error, Vec::new(), Vec::new()),
                 }
@@ -158,6 +162,26 @@ pub fn scan_paths(
     )
 }
 
+fn over_the_file_size(file: &ScannedFile, settings: &ScanSettings<'_>) -> bool {
+    settings
+        .limits
+        .largest_file
+        .is_some_and(|largest| file.length() > largest)
+}
+
+fn refused_for_its_size(path: PathBuf) -> FileResult {
+    FileResult::Scanned {
+        path,
+        verdict: FileVerdict::Incomplete,
+        detections: Vec::new(),
+        not_scanned: vec![NotScanned {
+            limit: limit_name(Limit::LargestFile),
+            setting: setting_bounding(Limit::LargestFile),
+            part: None,
+        }],
+    }
+}
+
 fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
     let detections: Vec<String> = report
         .reported
@@ -165,18 +189,26 @@ fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
         .map(|reported| reported.name)
         .collect();
     let mut not_scanned: Vec<NotScanned> = Vec::new();
-    let mut add = |limit: &'static str, setting: Option<String>| {
-        let finding = NotScanned { limit, setting };
+    let mut add = |limit: &'static str, setting: Option<String>, part: Option<LayerId>| {
+        let finding = NotScanned {
+            limit,
+            setting,
+            part,
+        };
         if !not_scanned.contains(&finding) {
             not_scanned.push(finding);
         }
     };
     for reached in &report.limits {
-        add(limit_name(reached.limit), setting_bounding(reached.limit));
+        add(
+            limit_name(reached.limit),
+            setting_bounding(reached.limit),
+            Some(reached.layer),
+        );
     }
     if let Completion::Incomplete(failure) = report.completion {
         match bound_that_ended(&failure) {
-            Some((limit, setting)) => add(limit, setting_named(setting)),
+            Some((limit, setting)) => add(limit, setting_named(setting), None),
             None => {
                 return match failure {
                     ScanFailure::Input(error) => {
@@ -591,6 +623,7 @@ mod tests {
             not_scanned: vec![NotScanned {
                 limit: "file-size",
                 setting: Some("limits.file-size".to_owned()),
+                part: None,
             }],
         };
         assert_eq!(result.outcome(), Outcome::Detected);

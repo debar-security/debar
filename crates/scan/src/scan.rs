@@ -798,6 +798,12 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             });
         }
         let matched = matched?;
+        if matched.outcomes.regular_expressions_skipped {
+            self.limit_reached_silently(Limit::LargestRegularExpressionObject);
+        }
+        for bound in &matched.outcomes.backtracking_bounds_reached {
+            self.limit_reached_silently(limit_of_the_bound(*bound));
+        }
         if self.ledger.scan_time_spent() {
             return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
         }
@@ -806,12 +812,6 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             layer.digests = layer.digests.joined_with(digests);
         }
         let mut outcomes = matched.outcomes;
-        if outcomes.regular_expressions_skipped {
-            self.limit_reached_silently(Limit::LargestRegularExpressionObject);
-        }
-        for bound in std::mem::take(&mut outcomes.backtracking_bounds_reached) {
-            self.limit_reached_silently(limit_of_the_bound(bound));
-        }
         let matched_groups = std::mem::take(&mut outcomes.matched_groups);
         if outcomes.logical.do_not_cache {
             self.current_mut().do_not_cache = true;
