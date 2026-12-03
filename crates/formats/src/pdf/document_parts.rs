@@ -46,8 +46,7 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
         loop {
             match std::mem::replace(self, Self::Finished(Vec::new())) {
                 Self::Unopened(object) => {
-                    let streams = ObjectStreams::new(context.most_pdf_object_stream_bytes_held());
-                    if let Some(open) = open(&object, streams)? {
+                    if let Some(open) = open(&object)? {
                         *self = Self::Open(Box::new(open));
                     }
                 }
@@ -78,10 +77,7 @@ enum Next<'o> {
     Ended,
 }
 
-fn open<'o>(
-    object: &Object<'o>,
-    streams: ObjectStreams<'o>,
-) -> Result<Option<OpenDocument<'o>>, ModuleError> {
+fn open<'o>(object: &Object<'o>) -> Result<Option<OpenDocument<'o>>, ModuleError> {
     let searched = object.length().min(HEADER_SEARCHED_WITHIN);
     let mut first = vec![0u8; usize::try_from(searched).unwrap_or(0)];
     object.read_at(0, &mut first)?;
@@ -106,7 +102,7 @@ fn open<'o>(
         document,
         header,
         table,
-        streams,
+        streams: ObjectStreams::default(),
         signs,
         next: 0,
         waiting: Waiting::Nothing,
@@ -144,7 +140,6 @@ impl<'o> OpenDocument<'o> {
             }
             .extract(index, context);
             self.document.take_failure()?;
-            self.streams.take_failure()?;
             if let Extracted::Part { bytes, page_text } = extracted? {
                 self.waiting = Waiting::ForTheObject(page_text);
                 return Ok(Next::Output(child(bytes)));

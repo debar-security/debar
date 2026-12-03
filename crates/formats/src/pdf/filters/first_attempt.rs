@@ -182,6 +182,13 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
     fn read_again_from(&mut self) -> Option<u64> {
         self.read_again_from.take()
     }
+
+    fn begin_again_at(&mut self, offset: u64) {
+        self.inflater.restart();
+        self.consumed = offset;
+        self.second_line = SecondLine::StartsAt(offset);
+        self.phase = Phase::Decoding(Attempt::Second);
+    }
 }
 
 impl<I: Inflater> FirstAttempt<I> {

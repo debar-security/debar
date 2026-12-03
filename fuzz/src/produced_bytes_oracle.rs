@@ -1,4 +1,4 @@
-use debar_formats::Limit;
+use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
 use debar_scan::{
     AlertClass, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits, MatchedContent, Matching,
@@ -16,27 +16,33 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
     settings: &ScanSettings<'_>,
     scanning: impl Fn(&ScanSettings<'_>, &mut dyn ObjectObserver) -> ScanReport,
 ) {
-    let scanned_holding = |most_produced_bytes_held| {
+    let scanned_holding = |most_produced_bytes_held: Option<u64>| {
         let settings = ScanSettings {
             matching: Matching::EveryMatch,
             facts: Facts::Gathered,
             limits: Limits {
-                most_produced_bytes_held: Some(most_produced_bytes_held),
+                most_produced_bytes_held,
                 ..settings.limits
             },
             ..*settings
         };
         matched_content(|observer| scanning(&settings, observer))
     };
-    let held = scanned_holding(DEFAULT_MOST_PRODUCED_BYTES_HELD);
-    let none_held = scanned_holding(NONE_HELD);
-    let Some(difference) = first_difference(&held, &none_held) else {
-        return;
-    };
-    assert!(
-        a_known_defect_explains(&held, &none_held),
-        "what a signature sees depends on how many produced bytes are held: {difference}\nheld: {held:#?}\nnone held: {none_held:#?}"
-    );
+    let unbounded = scanned_holding(None);
+    let given = settings
+        .limits
+        .most_produced_bytes_held
+        .filter(|room| ![NONE_HELD, DEFAULT_MOST_PRODUCED_BYTES_HELD].contains(room));
+    for room in [Some(NONE_HELD), given].into_iter().flatten() {
+        let fewer_held = scanned_holding(Some(room));
+        let Some(difference) = first_difference(&unbounded, &fewer_held) else {
+            continue;
+        };
+        assert!(
+            a_known_defect_explains(&unbounded, &fewer_held),
+            "what a signature sees depends on how many produced bytes are held: {difference}\nunbounded: {unbounded:#?}\nholding {room} bytes: {fewer_held:#?}"
+        );
+    }
 }
 
 fn first_difference(held: &MatchedContent, none_held: &MatchedContent) -> Option<String> {
@@ -91,7 +97,8 @@ fn as_sighted(sighting: &Sighting) -> Sighted {
             Sight::Matched { .. } => Seen::Matched,
             Sight::Hashed(_) => Seen::Hashed,
             Sight::Alert { .. } => Seen::Alert,
-            Sight::Fact(_) => Seen::Fact,
+            Sight::Fact(Fact::Script(_)) => Seen::ScriptFact,
+            Sight::Fact(_) => Seen::OtherFact,
             Sight::Entry(_) => Seen::Entry,
             Sight::Limit(Limit::MostProducedBytesHeld) => Seen::HeldBytesLimit,
             Sight::Limit(_) => Seen::OtherLimit,
@@ -147,15 +154,22 @@ fn report_differs_only_by(
     );
     let limits_explained =
         only_these_extra(held.limits.iter().copied(), &none_held_limits, &lost_limits);
+    let none_held_named_the_held_bytes_limit = held_bytes_limits(&none_held.limits) > 0;
     reported_explained
         && limits_explained
-        && the_verdict_the_lost_names_leave(held, none_held, lost)
+        && the_verdict_the_lost_names_leave(
+            held,
+            none_held,
+            lost,
+            none_held_named_the_held_bytes_limit,
+        )
 }
 
 fn the_verdict_the_lost_names_leave(
     held: &MatchedContent,
     none_held: &MatchedContent,
     lost: &[&Sighting],
+    none_held_named_the_held_bytes_limit: bool,
 ) -> bool {
     let strong = |sighting: &Sighting| {
         matches!(
@@ -170,9 +184,15 @@ fn the_verdict_the_lost_names_leave(
     let a_strong_alert_kept = none_held.seen.iter().any(strong);
     let some_name_lost = none_held.reported.len() < held.reported.len();
     let every_name_lost = none_held.reported.is_empty() && !held.reported.is_empty();
+    let none_held_found_nothing = match none_held.verdict {
+        Verdict::NothingFound => true,
+        Verdict::NotWhollyScanned => none_held_named_the_held_bytes_limit,
+        Verdict::StrongIndicator | Verdict::PotentiallyUnwanted | Verdict::Trusted => false,
+    };
     held.verdict == none_held.verdict
+        || (held.verdict == Verdict::NothingFound && none_held_found_nothing)
         || (every_name_lost
-            && none_held.verdict == Verdict::NothingFound
+            && none_held_found_nothing
             && matches!(
                 held.verdict,
                 Verdict::StrongIndicator | Verdict::PotentiallyUnwanted
@@ -213,7 +233,7 @@ mod tests {
         AlertClass, ContentRead, LayerId, MatchedContent, ScanEnding, Sight, Sighting, Verdict,
     };
 
-    use super::{a_known_defect_explains, first_difference};
+    use super::{a_known_defect_explains, first_difference, report_differs_only_by};
 
     const OLE2: ObjectKind = ObjectKind::Ole2;
     const PDF: ObjectKind = ObjectKind::Pdf;
@@ -397,27 +417,65 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_pdf_object_and_script_fact_left_out_where_the_pdf_names_the_held_bytes_limit_is_not_a_known_defect()
-     {
+    fn the_pdf_left_out_not_wholly_scanned(limits: Vec<Limit>) -> (MatchedContent, MatchedContent) {
         let pdf = top_level(0, PDF);
         let stream = part_of(&pdf, 1, TEXT);
         let object = part_of(&pdf, 2, TEXT);
+        let held = complete(vec![
+            matched(&pdf, 7),
+            matched(&stream, 64),
+            matched(&object, 17),
+            view(&object, TEXT, 17),
+            script_fact(&pdf),
+        ]);
+        let none_held = MatchedContent {
+            verdict: Verdict::NotWhollyScanned,
+            limits,
+            ..scanned(
+                vec![
+                    matched(&pdf, 7),
+                    held_bytes_named(&pdf),
+                    matched(&stream, 64),
+                ],
+                ScanEnding::LimitReached,
+            )
+        };
+        (held, none_held)
+    }
 
-        assert!(!a_known_defect_explains(
-            &complete(vec![
-                matched(&pdf, 7),
-                matched(&stream, 64),
-                matched(&object, 17),
-                view(&object, TEXT, 17),
-                script_fact(&pdf),
-            ]),
-            &held_bytes_reached(vec![
-                matched(&pdf, 7),
-                held_bytes_named(&pdf),
-                matched(&stream, 64),
-            ]),
-        ));
+    #[test]
+    fn not_wholly_scanned_where_the_scan_holding_none_names_no_limit_is_not_a_known_defect() {
+        let (held, none_held) = the_pdf_left_out_not_wholly_scanned(Vec::new());
+
+        assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn not_wholly_scanned_where_both_scans_name_the_held_bytes_limit_is_left_by_an_alert_lost_to_it()
+     {
+        let held = MatchedContent {
+            verdict: Verdict::StrongIndicator,
+            reported: vec!["Test.Vba".to_owned()],
+            limits: vec![Limit::MostProducedBytesHeld],
+            ..scanned(Vec::new(), ScanEnding::LimitReached)
+        };
+        let none_held = MatchedContent {
+            verdict: Verdict::NotWhollyScanned,
+            limits: vec![Limit::MostProducedBytesHeld],
+            ..scanned(Vec::new(), ScanEnding::LimitReached)
+        };
+        let document = top_level(0, OLE2);
+        let lost_alert = sighted(
+            &document,
+            0,
+            OLE2,
+            Sight::Alert {
+                name: "Test.Vba".to_owned(),
+                class: AlertClass::Strong,
+            },
+        );
+
+        assert!(report_differs_only_by(&held, &none_held, &[&lost_alert], 0));
     }
 
     #[test]

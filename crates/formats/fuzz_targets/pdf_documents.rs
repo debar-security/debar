@@ -22,6 +22,7 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
 const MEMORY_BOUND_BYTES: usize = 32 * 1024 * 1024;
 const SETTINGS_BYTES: usize = 2;
+const SMALLEST_ROOM_CHOSEN: u64 = 512;
 const DOCUMENT_START: &[u8] = b"%PDF-1.4\n";
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const DOCUMENTS: SignatureGroup = SignatureGroup(10);
@@ -120,6 +121,7 @@ fuzz_target!(|input: &[u8]| {
         longest_scan: Some(ScanTime::from_milliseconds(1_000)),
         largest_scan: Some(1024 * (u64::from(scan_kilobytes) + 1)),
         deepest_level: DeepestLevel::new(u32::from(flags >> 4) % 4).unwrap(),
+        most_produced_bytes_held: Some(SMALLEST_ROOM_CHOSEN << ((flags >> 1) & 7)),
         ..Limits::default()
     };
     let settings = ScanSettings {

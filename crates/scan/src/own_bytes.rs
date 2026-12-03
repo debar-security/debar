@@ -1,8 +1,9 @@
 use debar_formats::executable_layout;
 use debar_image::Image;
 use debar_matching::{
-    DigestNeed, DigestsInProgress, MatchedGroups, ObjectDigests, PatternOutcomes, PatternRequest,
-    PatternScan, PatternScanError, ScanEnd, ScanProgress, WholeObjectEnd, WorkMeter,
+    ByteWork, DigestNeed, DigestsInProgress, MatchedGroups, ObjectDigests, PatternOutcomes,
+    PatternRequest, PatternScan, PatternScanError, ScanEnd, ScanProgress, WholeObjectEnd,
+    WorkMeter,
 };
 
 use debar_platform::input::InputError;
@@ -30,7 +31,8 @@ pub(crate) fn match_own_bytes(
         || executable_layout(kind, bytes),
         matched_before,
     )?;
-    let mut digesting = (!digest_need.is_empty()).then(|| DigestsInProgress::new(digest_need));
+    let mut digesting =
+        (!digest_need.is_empty()).then(|| DigestsInProgress::new(digest_need, work.clone()));
     let mut digests_while_read = None;
     loop {
         if scan.needs_the_bytes() || digesting.is_some() {
@@ -85,13 +87,23 @@ fn feed_the_object(
     work: &mut WorkMeter,
 ) -> Result<Fed, ScanFailure> {
     let mut refused: Option<PatternScanError> = None;
+    let mut digest_stopped: Option<InputError> = None;
+    let matching = scan.needs_the_bytes();
     let read_through = read_in_chunks(bytes, Reading::Counted, |chunk| {
-        work.charge(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        if matching {
+            work.charge_bytes(
+                ByteWork::MatchedBeyondItsRead,
+                u64::try_from(chunk.len()).unwrap_or(u64::MAX),
+            );
+        }
         if work.ran_out() {
             return ChunkUse::Stop;
         }
-        if let Some(digesting) = digesting.as_deref_mut() {
-            digesting.update(chunk);
+        if let Some(digesting) = digesting.as_deref_mut()
+            && let Err(error) = digesting.update(chunk)
+        {
+            digest_stopped = Some(error);
+            return ChunkUse::Stop;
         }
         match scan.feed(chunk) {
             Ok(ScanProgress::Continue) => ChunkUse::Continue,
@@ -102,6 +114,10 @@ fn feed_the_object(
             }
         }
     });
+    let read_through = match digest_stopped {
+        Some(error) => Err(error),
+        None => read_through,
+    };
     let read_through = match read_through {
         Ok(read_through) => read_through,
         Err(InputError::WorkSpent) => return Ok(Fed::OutOfWork),

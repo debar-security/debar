@@ -14,6 +14,8 @@ Run the `claim` skill: find or create the issue (its body says the outcome wante
 
 Read `architecture-overview/ROADMAP.md` for where the work sits and `PRODUCT.md` and `specs/` for what is settled. A new piece, or a choice they do not settle that a person would want to make (a new layer, crate or dependency, a difference a signature can observe, a budget), needs a person's agreement first, written where it belongs (a principle in `PRODUCT.md`, what is built as requirements in `specs/`): stop and ask (unattended: hand back). Choices inside a settled design are yours; the pull request says the ones a reviewer needs.
 
+The design is checked against the security model (`PRODUCT.md`, "Security model") before any code: it names the entry points it touches and the requirements it upholds at each. An entry point it opens, or anyone it newly lets use one, is a change to the model, agreed with a person as above. A requirement there that names this piece is written into `specs/` in this work. The pull request lists them under **Entry points** (`pr` skill).
+
 ## 3. What the reference does
 
 When the behaviour depends on a reference scanner, read that format's notes in `study/`, and ask the `signature-expert` agent for anything missing. Whatever is learned is written into `study/` before the task ends.

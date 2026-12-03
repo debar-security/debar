@@ -4,6 +4,7 @@ use debar_platform::input::InputError;
 
 use crate::object::Object;
 use crate::pdf::filters::{SourceFactory, StageOutcome, StageReport, pipeline};
+use crate::pdf::object_streams::Decoding;
 use crate::pdf::objects::Filter;
 use crate::pulled::{Pull, PullFactory, PulledWhole, Reading, WindowSource, pull_all};
 
@@ -84,13 +85,19 @@ impl<'o> StreamWindow<'o> {
     }
 
     pub fn decoding(&self, filters: &[Filter], reading: Reading) -> Box<dyn Pull + 'o> {
-        pipeline(&self.source(), filters, None, reading).output
+        pipeline(self.source(), filters, None, reading, &self.document.work()).output
     }
 
     pub fn regenerating(&self, filters: &[Filter]) -> PullFactory<'o> {
         let window = self.clone();
         let filters = filters.to_vec();
         Box::new(move || window.decoding(&filters, Reading::Again))
+    }
+
+    pub fn decoded_again(&self, filters: &[Filter]) -> Decoding<'o> {
+        let window = self.clone();
+        let filters = filters.to_vec();
+        Rc::new(move || window.decoding(&filters, Reading::Again))
     }
 }
 
@@ -111,7 +118,13 @@ pub fn measure(
             held: None,
         });
     }
-    let mut decoding = pipeline(&stream.source(), filters, limit, Reading::First);
+    let mut decoding = pipeline(
+        stream.source(),
+        filters,
+        limit,
+        Reading::First,
+        &stream.document.work(),
+    );
     let whole = pull_all(decoding.output.as_mut(), most_held)?;
     let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
     let verdict = verdict(&reports);

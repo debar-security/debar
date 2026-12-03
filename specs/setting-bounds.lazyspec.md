@@ -33,9 +33,11 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## limits.section-hash-bytes-per-object-byte Bounds The Bytes Hashed For One Windows Program's Sections
 
-- Sections are hashed while the bytes hashed stay within this many times the program's size; past it the rest are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete.
-- `unbounded` removes this bound.
-- Under `unbounded` a section over 1 GiB is still not hashed, and `largest-hashed-section` is still named among the limits reached.
+- Sections are hashed while the bytes hashed stay within this many times the program's size, whatever the scan time limit, switched off included; past it the rest are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete.
+- It takes no `unbounded`.
+- Hashing that starts within the scan time limit runs on past it, hashing every section within this bound however far apart the sections lie; they keep their detections, and `scan-time` is named among the limits reached.
+- Past the scan time limit, hashing a program that is the scanned file spends at most the work of reading the program once and taking three digests of this many times its size.
+- A section over 1 GiB is not hashed, and `largest-hashed-section` is named among the limits reached.
 - Hashing reads the program in one forward pass, however its sections overlap.
 - Hashing a program that is the scanned file reads it outside `limits.reads-per-scanned-byte`.
 - A program produced again from a compressed member is decoded at most once more for hashing, its compressed bytes read like any other decode.
@@ -45,7 +47,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.
 - At `0B` they are decoded again from the file when read, so the scan reads more of the file than at the default.
 
-## memory.pdf-object-stream-bytes Bounds The Memory A PDF Holds For Its Object Streams
+## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
 
-- A PDF document holds its decoded object streams in memory only while together they fit it, however many object streams it has.
-- An object stream beyond it is decoded again from the file each time its objects are read, so at `0B` a PDF gives the same detections and verdict as at the default, names no limit, and reads more of the file.
+- Scripts in a PDF object stream give the same detections and verdict at any value of `memory.produced-bytes`, holding the whole stream, only each object, or nothing, and name no limit, unless the scan-time limit is reached.
+- An object stream not held is decoded again from the file to find its objects and to read those that fit the produced bytes held, however many objects and indirect lengths it holds, and none of its objects is left out.
+- Its first 4 decodings to find objects are not charged to `limits.scan-time`; any more are, as its first decoding is.

@@ -96,6 +96,8 @@ pub trait ObjectBytes {
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.read_at(offset, into)
     }
+
+    fn start_over(&self) {}
 }
 
 impl ObjectBytes for [u8] {
@@ -129,6 +131,10 @@ impl<T: ObjectBytes + ?Sized> ObjectBytes for &T {
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         T::read_again_at(self, offset, into)
+    }
+
+    fn start_over(&self) {
+        T::start_over(self);
     }
 }
 

@@ -7,7 +7,7 @@ const SHORTEST_DICTIONARY_WITH_LENGTH: u64 = 8;
 const KEPT_BEFORE_THE_END: u64 = 5;
 
 pub trait ObjectStreamText {
-    fn length_object_value(&self, stream: usize, start: u64, size: u64) -> Option<u64>;
+    fn length_value(&self, stream: usize, start: u64, size: u64) -> Option<u64>;
 }
 
 pub fn declared_length<T: Searchable + ?Sized>(
@@ -90,7 +90,7 @@ fn read_length<T: Searchable + ?Sized>(
         length = match object.home {
             Home::Document => length_object_value(document, object.start, object.size)?,
             Home::ObjectStream(stream) => {
-                object_streams.length_object_value(stream, object.start, object.size)?
+                object_streams.length_value(stream, object.start, object.size)?
             }
         };
     }

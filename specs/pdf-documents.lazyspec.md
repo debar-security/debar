@@ -14,7 +14,7 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 - A stream with no filter is an object holding the stream's bytes.
 - A stream whose filters are only `LZWDecode` or `RunLengthDecode` is not an object.
 - A stream whose first filter cannot be decoded is an object holding the stream's bytes as stored.
-- A `FlateDecode` stream whose decoding fails before producing anything is decoded again from the start of its second line, however much of it the failed attempt read.
+- A `FlateDecode` stream whose decoding fails before producing anything is decoded again from the start of its second line, however much of it the failed attempt read, and whichever filters come before it.
 - An image stream that is not a JPEG is not an object.
 
 ## A PDF's Scripts Are Scanned As Objects Of Their Own
@@ -24,6 +24,7 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 ## Objects Inside A PDF Object Stream Are Scanned Like Any Other Object
 
 - The objects an object stream holds are found in its decoded bytes, and a script among them is an object one level below the document.
+- An object stream whose `FlateDecode` filter is decoded again from its second line, after another filter, holds the objects that decoding gives.
 
 ## A PDF Page's Text Is Scanned As An Object Of Its Own
 

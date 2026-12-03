@@ -2,8 +2,7 @@ use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
     DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN,
     DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN,
-    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES,
-    DEFAULT_MOST_PDF_OBJECT_STREAM_BYTES_HELD, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
 };
@@ -45,7 +44,6 @@ pub enum SettingId {
     ReadsPerScannedByte,
     SectionHashBytesPerObjectByte,
     ProducedBytes,
-    PdfObjectStreamBytes,
     EveryMatch,
     PotentiallyUnwanted,
     HeuristicPrecedence,
@@ -112,7 +110,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 20] {
+pub fn settings_table() -> [Setting; 19] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -182,7 +180,7 @@ pub fn settings_table() -> [Setting; 20] {
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_LONGEST_SCAN.milliseconds()),
             },
-            does: "The work one scan may do, counted as work done and converted from this time by a fixed rate, never read from a clock; a scan that spends it stops and keeps what it found.",
+            does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; two pieces of work that decide something already started finish first: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`, and the trust check of a detection already found completes; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found.",
             bound: Bound::Resource {
                 bounds: "the processor work of one scan",
                 sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner",
@@ -316,14 +314,14 @@ pub fn settings_table() -> [Setting; 20] {
             id: SettingId::SectionHashBytesPerObjectByte,
             scope: Scope::Limits,
             setting: "section-hash-bytes-per-object-byte",
-            kind: Kind::Count {
+            kind: Kind::BoundedCount {
                 unit: "bytes per object byte",
-                default: Amount::Bounded(DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE),
+                default: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             },
-            does: "How many times its own size a Windows program's sections may be hashed, for section-hash signatures; past it the remaining sections are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete. A real program hashes about its own size once. `unbounded` removes this per-object budget; a section over 1 GiB is still not hashed, and `largest-hashed-section` is still named.",
+            does: "How many times its own size a Windows program's sections may be hashed, for section-hash signatures, whatever `limits.scan-time` is; past it the remaining sections are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete. A real program hashes about its own size once. Hashing starts only while the scan time limit allows; once started it runs on within this bound even past that limit, and then names `scan-time`. It takes no `unbounded`. A section over 1 GiB is not hashed, and `largest-hashed-section` is named.",
             bound: Bound::Resource {
                 bounds: "the bytes hashed for one object's sections",
-                sizing: "processor time grows with the bytes hashed; sections are read in one forward pass, so hashing costs one more read of the program, or one more decode of a program produced again from a compressed member, plus the digests; reading the scanned file itself is outside `limits.reads-per-scanned-byte`, and none of it is counted by `limits.scan-time`",
+                sizing: "processor time grows with the bytes hashed; sections are read in one forward pass, so hashing costs one more read of the program, or one more decode of a program produced again from a compressed member, plus the digests, all counted by `limits.scan-time`; reading the scanned file itself is outside `limits.reads-per-scanned-byte`",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -335,25 +333,10 @@ pub fn settings_table() -> [Setting; 20] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD),
             },
-            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it they are produced again when read, which costs time, not detections. A decoded or decompressed object produced again from the file, such as a gzip, bzip2 or ZIP member, counts those reads against `limits.reads-per-scanned-byte`, so a lower value can end a scan early, before a later match; the scan then ends incomplete, naming the bytes it was allowed to read, never silently. Normalised views are produced again from bytes read outside that allowance. One known exception leaves content out and names `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit. A PDF's object streams are held within `memory.pdf-object-stream-bytes` instead.",
+            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it they are produced again when read, which costs time, not detections. A decoded or decompressed object produced again from the file, such as a gzip, bzip2 or ZIP member, counts those reads against `limits.reads-per-scanned-byte`, so a lower value can end a scan early, before a later match; the scan then ends incomplete, naming the bytes it was allowed to read, never silently. Normalised views are produced again from bytes read outside that allowance. One known exception leaves content out and names `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit.",
             bound: Bound::Resource {
                 bounds: "the memory one scan holds for produced content",
-                sizing: "peak memory per scan grows by up to this amount; a lower value costs processor time to produce content again. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
-            },
-            per_request: PerRequest::NotAllowed,
-            applies: Applies::Live,
-        },
-        Setting {
-            id: SettingId::PdfObjectStreamBytes,
-            scope: Scope::Memory,
-            setting: "pdf-object-stream-bytes",
-            kind: Kind::Size {
-                default: Amount::Bounded(DEFAULT_MOST_PDF_OBJECT_STREAM_BYTES_HELD),
-            },
-            does: "The most bytes of a PDF document's object streams held in memory, for the rest of the document, to find and read the objects inside them; an object stream beyond it is decoded again from the file each time its objects are read, which costs time, not detections.",
-            bound: Bound::Resource {
-                bounds: "the memory one PDF document holds for its object streams",
-                sizing: "peak memory per PDF document being scanned grows by up to this amount; a lower value costs processor time and reads of the file, decoding each object stream beyond it again whenever its objects are read",
+                sizing: "peak memory per scan grows by up to this amount, a PDF's object streams held for the rest of their document included; a lower value costs processor time to produce content again: a PDF of 40 object streams of 1MiB each takes 1.6 times the processor instructions at 16MiB and 1.9 times at 2MiB or 0B that it takes at `unbounded`, and one object stream of 32 scripts of 64KiB takes 1.4 times at 2MiB and 4.1 times at 0B, where each script larger than the room is decoded from its stream's start, as counted by `valgrind --tool=cachegrind` over `debar matched-content`. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

@@ -32,17 +32,14 @@ impl std::error::Error for MatchedContentError {}
 pub fn matched_content_lines(
     image_path: &Path,
     input: &Path,
-    most_produced_bytes_held: Option<u64>,
+    limits: Limits,
 ) -> Result<String, MatchedContentError> {
     let mapped = MappedFile::open(image_path).map_err(MatchedContentError::Mapping)?;
     let image = ready_image(&mapped).map_err(MatchedContentError::Image)?;
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
         facts: Facts::Gathered,
-        limits: Limits {
-            most_produced_bytes_held,
-            ..Limits::default()
-        },
+        limits,
         ..ScanSettings::default()
     };
     let file =

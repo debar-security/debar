@@ -5,11 +5,9 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::alloc::System;
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
-
-use cap::Cap;
 
 use debar_formats::{
     Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
@@ -45,12 +43,6 @@ const GZIP_MAGIC: &[u8] = &[0x1f, 0x8b, 0x08];
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 const IN_A_MEMBER: &str = "Test.InAMember";
 const MEMBER_LINES: u32 = 20_000;
-const PDF_MAGIC: &[u8] = b"%PDF-";
-const IN_AN_OBJECT_STREAM: &str = "Test.InAnObjectStream";
-const OBJECT_STREAM_BYTES: usize = 1024 * 1024;
-
-#[global_allocator]
-static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -527,6 +519,7 @@ struct ScannedFromTheFile {
     limits_reached: usize,
     bytes_read: u64,
     bytes_read_again: u64,
+    work_spent: u64,
 }
 
 fn scanned_from_the_file(
@@ -535,25 +528,9 @@ fn scanned_from_the_file(
     contents: &[u8],
     produced_bytes: Option<&str>,
 ) -> ScannedFromTheFile {
-    scanned_with_the_memory_setting(
-        image,
-        test,
-        contents,
-        "memory.produced-bytes",
-        produced_bytes,
-    )
-}
-
-fn scanned_with_the_memory_setting(
-    image: &Image<'_>,
-    test: &str,
-    contents: &[u8],
-    setting: &str,
-    value: Option<&str>,
-) -> ScannedFromTheFile {
     let path = file_holding(test, contents);
-    let given: Vec<(&str, String)> = value
-        .map(|value| (setting, value.to_owned()))
+    let given: Vec<(&str, String)> = produced_bytes
+        .map(|value| ("memory.produced-bytes", value.to_owned()))
         .into_iter()
         .collect();
     let settings = settings(&given);
@@ -561,10 +538,12 @@ fn scanned_with_the_memory_setting(
     let report = scan(image, &file, &settings, &mut Unobserved);
     let verdict = report.verdict;
     let limits_reached = report.limits.len();
+    let work_spent = report.work_spent;
     ScannedFromTheFile {
+        work_spent,
         verdict,
-        limits_reached,
         detections: complete(report),
+        limits_reached,
         bytes_read: file.bytes_read(),
         bytes_read_again: file.bytes_read_again(),
     }
@@ -604,6 +583,20 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_decompressed_gzip_or_z
     }
 }
 
+const PDF_MAGIC: &[u8] = b"%PDF-";
+const IN_AN_OBJECT_STREAM: &str = "Test.InAnObjectStream";
+const SCRIPT_IN_AN_OBJECT_STREAM: &[u8] = b"SCRIPT-IN-AN-OBJECT-STREAM";
+const SCRIPT_BYTES: usize = 64 * 1024;
+const LENGTH_OBJECT: u32 = 999;
+const WIDE_DICTIONARIES: usize = 12;
+const WIDE_DICTIONARY_BYTES: usize = 400 * 1024;
+const UNCHARGED_DECODINGS_TO_FIND_OBJECTS: u64 = 4;
+const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
+
+fn work_to_decode(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT
+}
+
 fn pdf_image() -> Vec<u8> {
     let mut builder = builder_typing(PDF_MAGIC, ObjectKind::Pdf);
     describe(&mut builder, ObjectKind::Pdf, vec![RAW]);
@@ -629,110 +622,174 @@ fn pdf_image() -> Vec<u8> {
         &mut builder,
         RAW,
         IN_AN_OBJECT_STREAM,
-        b"SCRIPT-IN-AN-OBJECT-STREAM",
+        SCRIPT_IN_AN_OBJECT_STREAM,
     );
     builder.finish().unwrap()
 }
 
-#[derive(Clone, Copy)]
-enum Padding {
-    Spaces,
-    Incompressible,
-}
-
-fn padded(decoded: &mut Vec<u8>, padding: Padding) {
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-    while decoded.len() < OBJECT_STREAM_BYTES {
-        decoded.push(match padding {
-            Padding::Spaces => b' ',
-            Padding::Incompressible => {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                b'a' + u8::try_from(state % 26).unwrap()
-            }
-        });
+fn pdf_with_a_script_after_wide_dictionaries() -> (Vec<u8>, usize) {
+    let wide = " ".repeat(WIDE_DICTIONARY_BYTES);
+    let mut bodies: Vec<Vec<u8>> = (0..WIDE_DICTIONARIES)
+        .map(|object| format!("<< /Number {object} {wide} >>").into_bytes())
+        .collect();
+    bodies.push(
+        format!("<< /S /JavaScript /JS (var x = 'SCRIPT-IN-AN-OBJECT-STREAM';) {wide} >>")
+            .into_bytes(),
+    );
+    let mut header = String::new();
+    let mut offset = 0usize;
+    for (number, body) in (1000..).zip(&bodies) {
+        write!(header, "{number} {offset} ").unwrap();
+        offset += body.len();
     }
+    let mut decoded = header.clone().into_bytes();
+    decoded.extend(bodies.concat());
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&decoded).unwrap();
+    let data = encoder.finish().unwrap();
+    let mut document = b"%PDF-1.5\n".to_vec();
+    document.extend_from_slice(
+        format!(
+            "1 0 obj\n<< /Type/ObjStm /N {} /First {} /Filter /FlateDecode /Length {}>>\nstream\n",
+            bodies.len(),
+            header.len(),
+            data.len()
+        )
+        .as_bytes(),
+    );
+    document.extend_from_slice(&data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    (document, data.len())
 }
 
-fn pdf_with_object_streams(streams: usize, padding: Padding) -> Vec<u8> {
+fn pdf_with_scripts_in_one_object_stream(scripts: usize, indirect_lengths: usize) -> Vec<u8> {
+    let mut bodies = Vec::new();
+    for script in 0..scripts {
+        let mut body = b"<< /S /JavaScript /JS (var x = 'SCRIPT-IN-AN-OBJECT-STREAM'; '".to_vec();
+        let filler = format!("{script:08} ");
+        while body.len() < SCRIPT_BYTES {
+            body.extend_from_slice(filler.as_bytes());
+        }
+        body.extend_from_slice(b"';) >>\n");
+        bodies.push((1000 + script, body));
+    }
+    bodies.push((usize::try_from(LENGTH_OBJECT).unwrap(), b"1 ".to_vec()));
+    let mut header = String::new();
+    let mut offset = 0usize;
+    for (number, body) in &bodies {
+        write!(header, "{number} {offset} ").unwrap();
+        offset += body.len();
+    }
+    let mut decoded = header.clone().into_bytes();
+    for (_, body) in &bodies {
+        decoded.extend_from_slice(body);
+    }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&decoded).unwrap();
+    let data = encoder.finish().unwrap();
     let mut document = b"%PDF-1.5\n".to_vec();
-    for stream in 1..=streams {
-        let header = format!("{} 0 ", 1000 + stream);
-        let mut decoded = header.clone().into_bytes();
-        decoded
-            .extend_from_slice(b"<< /S /JavaScript /JS (var x = 'SCRIPT-IN-AN-OBJECT-STREAM';) >>");
-        padded(&mut decoded, padding);
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&decoded).unwrap();
-        let data = encoder.finish().unwrap();
+    document.extend_from_slice(
+        format!(
+            "1 0 obj\n<< /Type/ObjStm /N {} /First {} /Filter /FlateDecode /Length {}>>\nstream\n",
+            bodies.len(),
+            header.len(),
+            data.len()
+        )
+        .as_bytes(),
+    );
+    document.extend_from_slice(&data);
+    document.extend_from_slice(b"\nendstream\nendobj\n");
+    for stream in 0..indirect_lengths {
         document.extend_from_slice(
             format!(
-                "{stream} 0 obj\n<< /Type/ObjStm /N 1 /First {} /Filter /FlateDecode /Length {}>>\nstream\n",
-                header.len(),
-                data.len()
+                "{} 0 obj\n<< /Length {LENGTH_OBJECT} 0 R >>\nstream\nX\nendstream\nendobj\n",
+                stream + 2
             )
             .as_bytes(),
         );
-        document.extend_from_slice(&data);
-        document.extend_from_slice(b"\nendstream\nendobj\n");
     }
     document.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
     document
 }
 
-fn peak_heap_growth_scanning(image: &Image<'_>, test: &str, contents: &[u8], held: &str) -> u64 {
-    let before = ALLOCATOR.max_allocated();
-    let scanned = scanned_with_the_memory_setting(
-        image,
-        test,
-        contents,
-        "memory.pdf-object-stream-bytes",
-        Some(held),
-    );
-    assert_eq!(scanned.detections, [IN_AN_OBJECT_STREAM], "{test}");
-    u64::try_from(ALLOCATOR.max_allocated().saturating_sub(before)).unwrap()
-}
-
 #[test]
-fn memory_pdf_object_stream_bytes_bounds_the_memory_a_pdf_holds_for_its_object_streams() {
+fn memory_produced_bytes_leaves_detections_unchanged_in_a_pdfs_object_streams() {
     const REQUIREMENT: &str =
-        "memory.pdf-object-stream-bytes Bounds The Memory A PDF Holds For Its Object Streams";
+        "memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams";
     let image = pdf_image();
     let image = Image::open(&image).unwrap();
-    let few = pdf_with_object_streams(4, Padding::Incompressible);
-    let many = pdf_with_object_streams(40, Padding::Spaces);
+    for (scripts, indirect_lengths) in [(8usize, 0usize), (32, 40)] {
+        let document = pdf_with_scripts_in_one_object_stream(scripts, indirect_lengths);
+        let test = format!("object-stream-{scripts}-scripts-{indirect_lengths}-lengths");
+        let whole = scanned_from_the_file(&image, &test, &document, Some("unbounded"));
+        let objects_only = scanned_from_the_file(&image, &test, &document, Some("128KiB"));
+        let nothing = scanned_from_the_file(&image, &test, &document, Some("0B"));
+        assert_eq!(
+            whole.detections,
+            [IN_AN_OBJECT_STREAM],
+            "{REQUIREMENT}: {test}"
+        );
+        for (held, scanned) in [("128KiB", &objects_only), ("0B", &nothing)] {
+            assert_eq!(
+                scanned.detections, whole.detections,
+                "{REQUIREMENT}: {test} at {held}"
+            );
+            assert_eq!(
+                scanned.verdict, whole.verdict,
+                "{REQUIREMENT}: {test} at {held}"
+            );
+            assert_eq!(scanned.limits_reached, 0, "{REQUIREMENT}: {test} at {held}");
+        }
+        assert_eq!(whole.limits_reached, 0, "{REQUIREMENT}: {test}");
+        let one_decoding = work_to_decode(scripts * SCRIPT_BYTES);
+        let charged_beyond_holding = objects_only.work_spent - whole.work_spent;
+        assert!(
+            charged_beyond_holding < 3 * one_decoding,
+            "{REQUIREMENT}: {test} charged {charged_beyond_holding} more work units holding each object than holding the stream, for {one_decoding} a decoding"
+        );
+        let stream_and_lengths = u64::try_from(document.len()).unwrap();
+        assert!(
+            objects_only.bytes_read_again > whole.bytes_read_again
+                && objects_only.bytes_read_again <= 5 * stream_and_lengths,
+            "{REQUIREMENT}: {test} read {} bytes of a {stream_and_lengths}-byte file again holding each object, and {} holding the whole stream",
+            objects_only.bytes_read_again,
+            whole.bytes_read_again
+        );
+    }
 
-    let held = scanned_with_the_memory_setting(
-        &image,
-        "object-streams-held",
-        &few,
-        "memory.pdf-object-stream-bytes",
-        None,
+    let (document, stream_length) = pdf_with_a_script_after_wide_dictionaries();
+    let test = "object-stream-of-wide-dictionaries";
+    let whole = scanned_from_the_file(&image, test, &document, Some("unbounded"));
+    let objects_only = scanned_from_the_file(&image, test, &document, Some("1MiB"));
+    let nothing = scanned_from_the_file(&image, test, &document, Some("0B"));
+    assert_eq!(
+        whole.detections,
+        [IN_AN_OBJECT_STREAM],
+        "{REQUIREMENT}: {test}"
     );
-    let decoded_again = scanned_with_the_memory_setting(
-        &image,
-        "object-streams-decoded-again",
-        &few,
-        "memory.pdf-object-stream-bytes",
-        Some("0B"),
-    );
-    assert_eq!(held.detections, [IN_AN_OBJECT_STREAM], "{REQUIREMENT}");
-    assert_eq!(decoded_again.detections, held.detections, "{REQUIREMENT}");
-    assert_eq!(decoded_again.verdict, held.verdict, "{REQUIREMENT}");
-    assert_eq!(decoded_again.limits_reached, 0, "{REQUIREMENT}");
+    for (held, scanned) in [("1MiB", &objects_only), ("0B", &nothing)] {
+        assert_eq!(
+            scanned.detections, whole.detections,
+            "{REQUIREMENT}: {test} at {held}"
+        );
+        assert_eq!(
+            scanned.verdict, whole.verdict,
+            "{REQUIREMENT}: {test} at {held}"
+        );
+        assert_eq!(scanned.limits_reached, 0, "{REQUIREMENT}: {test} at {held}");
+    }
+    let one_decoding = work_to_decode((WIDE_DICTIONARIES + 1) * WIDE_DICTIONARY_BYTES);
+    let charged_beyond_holding = objects_only.work_spent - whole.work_spent;
     assert!(
-        decoded_again.bytes_read_again > held.bytes_read_again,
-        "{REQUIREMENT}: read {} bytes of the file again at 0B and {} at the default",
-        decoded_again.bytes_read_again,
-        held.bytes_read_again
+        charged_beyond_holding > 2 * one_decoding + one_decoding / 2,
+        "{REQUIREMENT}: {test} charged {charged_beyond_holding} more work units holding each object than holding the stream, for {one_decoding} a decoding"
     );
-
-    let after_few = peak_heap_growth_scanning(&image, "object-streams-few", &few, "2MiB");
-    let after_many = peak_heap_growth_scanning(&image, "object-streams-many", &many, "2MiB");
+    let decodings_beyond_the_uncharged =
+        (UNCHARGED_DECODINGS_TO_FIND_OBJECTS + 2) * u64::try_from(stream_length).unwrap();
     assert!(
-        after_many < u64::try_from(4 * OBJECT_STREAM_BYTES).unwrap(),
-        "{REQUIREMENT}: the peak heap grew by {after_many} bytes more scanning 40 object streams of {OBJECT_STREAM_BYTES} bytes than the {after_few} scanning 4 grew it by"
+        objects_only.bytes_read_again > decodings_beyond_the_uncharged,
+        "{REQUIREMENT}: {test} read {} bytes of its {stream_length}-byte stream again",
+        objects_only.bytes_read_again
     );
 }
 
@@ -867,74 +924,172 @@ fn section_name(index: u32) -> String {
     format!("Test.Section{index}")
 }
 
+const WIDE: Layout = Layout {
+    length: 0x40_0000,
+    sections: 64,
+    spacing: 0x200,
+};
+const WORK_UNITS_A_MILLISECOND: u64 = 31_590;
+const PARTS_OF_A_UNIT: u64 = 1024;
+const THREE_DIGESTS_PARTS_A_BYTE: u64 = 3 * 4;
+const ONE_READ_PARTS_A_BYTE: u64 = 1;
+
+fn scan_time_reached_after_matching(program: &[u8]) -> String {
+    let unlisted = WIDE.image(program, 0);
+    let unlisted = Image::open(&unlisted).unwrap();
+    let report = scan(
+        &unlisted,
+        &Held(program),
+        &settings(&[("limits.scan-time", "unbounded".to_owned())]),
+        &mut Unobserved,
+    );
+    format!("{}ms", report.work_spent / WORK_UNITS_A_MILLISECOND + 1)
+}
+
+fn hashes_at_most_its_bound_whatever_the_scan_time(
+    program: &[u8],
+    image: &Image<'_>,
+    requirement: &str,
+) {
+    let every_section = usize::try_from(OVERLAPPING.sections).unwrap();
+    for scan_time in ["unbounded", "3600000ms"] {
+        for (per_object_byte, most_hashed) in [("1", 1usize), ("4", 4)] {
+            let report = scan(
+                image,
+                &Held(program),
+                &settings(&[
+                    ("limits.scan-time", scan_time.to_owned()),
+                    (
+                        "limits.section-hash-bytes-per-object-byte",
+                        per_object_byte.to_owned(),
+                    ),
+                ]),
+                &mut Unobserved,
+            );
+            assert!(
+                matches!(report.completion, Completion::LimitReached)
+                    && report
+                        .limits
+                        .iter()
+                        .any(|reached| reached.limit == Limit::SectionHashBytesPerObjectByte),
+                "{requirement}: {scan_time} {:?} {:?}",
+                report.completion,
+                report.limits
+            );
+            let found: Vec<String> = report
+                .reported
+                .into_iter()
+                .map(|found| found.name)
+                .collect();
+            let hashed: usize = (1..=OVERLAPPING.sections)
+                .filter(|index| found.contains(&section_name(*index)))
+                .map(|index| usize::try_from(OVERLAPPING.section_length(index)).unwrap())
+                .sum();
+            assert!(
+                !found.is_empty()
+                    && found.len() < every_section
+                    && hashed <= most_hashed * usize::try_from(OVERLAPPING.length).unwrap(),
+                "{requirement}: {scan_time} {found:?}"
+            );
+        }
+    }
+}
+
+type SectionsHashed = (Vec<String>, Vec<Limit>, u64);
+
+fn spends_at_most_the_limit_and_its_room(
+    scanned: &dyn Fn(&str) -> SectionsHashed,
+    scan_time: &str,
+    length: u64,
+    requirement: &str,
+) {
+    let allowed: u64 =
+        scan_time.trim_end_matches("ms").parse::<u64>().unwrap() * WORK_UNITS_A_MILLISECOND;
+    for per_object_byte in [1u64, 4] {
+        let room_bytes = per_object_byte * length;
+        let room = (room_bytes * THREE_DIGESTS_PARTS_A_BYTE + length * ONE_READ_PARTS_A_BYTE)
+            / PARTS_OF_A_UNIT;
+        let (_, limits, spent) = scanned(&per_object_byte.to_string());
+        assert!(
+            spent <= allowed + room,
+            "{requirement}: {per_object_byte} {spent} {allowed} {room} {limits:?}"
+        );
+    }
+}
+
 #[test]
 fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_windows_programs_sections()
  {
     const REQUIREMENT: &str = "limits.section-hash-bytes-per-object-byte Bounds The Bytes Hashed For One Windows Program's Sections";
-    let program = OVERLAPPING.program();
-    let image = OVERLAPPING.image(&program, OVERLAPPING.sections);
-    let image = Image::open(&image).unwrap();
-    let every_section = usize::try_from(OVERLAPPING.sections).unwrap();
+    let program = WIDE.program();
+    let listed = WIDE.image(&program, WIDE.sections);
+    let image = Image::open(&listed).unwrap();
+    let every_section = usize::try_from(WIDE.sections).unwrap();
+    let scan_time = scan_time_reached_after_matching(&program);
     let scanned = |per_object_byte: &str| {
-        scan(
+        let report = scan(
             &image,
             &Held(&program),
-            &settings(&[(
-                "limits.section-hash-bytes-per-object-byte",
-                per_object_byte.to_owned(),
-            )]),
+            &settings(&[
+                ("limits.scan-time", scan_time.clone()),
+                (
+                    "limits.section-hash-bytes-per-object-byte",
+                    per_object_byte.to_owned(),
+                ),
+            ]),
             &mut Unobserved,
-        )
-    };
-
-    for (per_object_byte, most_hashed) in [("1", 1usize), ("4", 4)] {
-        let report = scanned(per_object_byte);
-        assert!(
-            matches!(report.completion, Completion::LimitReached)
-                && report
-                    .limits
-                    .iter()
-                    .any(|reached| reached.limit == Limit::SectionHashBytesPerObjectByte),
-            "{REQUIREMENT}: {:?} {:?}",
-            report.completion,
-            report.limits
         );
+        let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
         let found: Vec<String> = report
             .reported
             .into_iter()
             .map(|found| found.name)
             .collect();
-        let hashed: usize = (1..=OVERLAPPING.sections)
-            .filter(|index| found.contains(&section_name(*index)))
-            .map(|index| usize::try_from(OVERLAPPING.section_length(index)).unwrap())
-            .sum();
-        assert!(
-            !found.is_empty()
-                && found.len() < every_section
-                && hashed <= most_hashed * usize::try_from(OVERLAPPING.length).unwrap(),
-            "{REQUIREMENT}: {found:?}"
-        );
-    }
+        (found, limits, report.work_spent)
+    };
 
-    assert_eq!(
-        complete(scanned("unbounded")).len(),
-        every_section,
-        "{REQUIREMENT}"
+    spends_at_most_the_limit_and_its_room(
+        &scanned,
+        &scan_time,
+        u64::try_from(program.len()).unwrap(),
+        REQUIREMENT,
     );
 
+    let room_for_every_section = WIDE.sections.to_string();
+    let (with_room, limits, _) = scanned(&room_for_every_section);
+    assert!(
+        with_room.len() == every_section && limits == [Limit::ScanTime],
+        "{REQUIREMENT}: {with_room:?} {limits:?}"
+    );
+
+    let refused = EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: vec![(
+            "limits.section-hash-bytes-per-object-byte".to_owned(),
+            "unbounded".to_owned(),
+        )],
+    });
+    assert!(refused.is_err(), "{REQUIREMENT}");
+
+    let program = OVERLAPPING.program();
+    let image = OVERLAPPING.image(&program, OVERLAPPING.sections);
+    let image = Image::open(&image).unwrap();
+    let every_section = usize::try_from(OVERLAPPING.sections).unwrap();
+    hashes_at_most_its_bound_whatever_the_scan_time(&program, &image, REQUIREMENT);
     a_section_over_one_gibibyte_is_still_skipped_and_named(&image, REQUIREMENT);
 
     let path = file_holding("section-hash-bytes-per-object-byte", &program);
     let low_allowance = settings(&[
         (
-            "limits.section-hash-bytes-per-object-byte",
-            "unbounded".to_owned(),
-        ),
-        (
             "limits.scan-size",
             bytes(usize::try_from(OVERLAPPING.length).unwrap()),
         ),
         ("limits.reads-per-scanned-byte", "4".to_owned()),
+        (
+            "limits.section-hash-bytes-per-object-byte",
+            OVERLAPPING.sections.to_string(),
+        ),
     ]);
     let file = ScannedFile::open(&path, low_allowance.read_allowance()).unwrap();
     let report = scan(&image, &file, &low_allowance, &mut Unobserved);
@@ -943,13 +1098,7 @@ fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_win
     let spread = SPREAD.program();
     let compressed = gzip_file(&spread);
     let gzip = file_holding("section-hashes-in-one-pass", &compressed);
-    let produced_again = settings(&[
-        ("memory.produced-bytes", "0B".to_owned()),
-        (
-            "limits.section-hash-bytes-per-object-byte",
-            "unbounded".to_owned(),
-        ),
-    ]);
+    let produced_again = settings(&[("memory.produced-bytes", "0B".to_owned())]);
     let read_from_the_file = |listed: u32| {
         let compiled = SPREAD.image(&spread, listed);
         let image = Image::open(&compiled).unwrap();
@@ -980,10 +1129,6 @@ fn a_section_over_one_gibibyte_is_still_skipped_and_named(image: &Image<'_>, req
         image,
         &over_one_gibibyte,
         &settings(&[
-            (
-                "limits.section-hash-bytes-per-object-byte",
-                "unbounded".to_owned(),
-            ),
             ("limits.file-size", "unbounded".to_owned()),
             ("limits.scan-size", "unbounded".to_owned()),
         ]),
@@ -1003,24 +1148,26 @@ fn a_section_over_one_gibibyte_is_still_skipped_and_named(image: &Image<'_>, req
 }
 
 #[test]
-fn section_hashing_of_a_program_produced_again_from_a_gzip_member_spends_no_scan_time() {
-    let program = OVERLAPPING.program();
-    let image = OVERLAPPING.image(&program, OVERLAPPING.sections);
-    let image = Image::open(&image).unwrap();
+fn section_hashing_of_a_program_produced_again_from_a_gzip_member_counts_its_decode() {
+    let program = SPREAD.program();
     let gzip = gzip_file(&program);
-    let settings = settings(&[
-        ("memory.produced-bytes", "0B".to_owned()),
-        ("limits.scan-time", "1ms".to_owned()),
-        (
-            "limits.section-hash-bytes-per-object-byte",
-            "unbounded".to_owned(),
-        ),
-    ]);
+    let settings = settings(&[("memory.produced-bytes", "0B".to_owned())]);
+    let work_with = |scanned: &[u8], listed: u32| {
+        let image = SPREAD.image(&program, listed);
+        let image = Image::open(&image).unwrap();
+        let report = scan(&image, &Held(scanned), &settings, &mut Unobserved);
+        report.work_spent
+    };
+    let hashing_work = |scanned: &[u8]| work_with(scanned, SPREAD.sections) - work_with(scanned, 0);
 
-    let report = scan(&image, &Held(&gzip), &settings, &mut Unobserved);
+    let hashing_the_program_itself = hashing_work(&program);
+    let hashing_it_produced_again = hashing_work(&gzip);
 
-    assert_eq!(
-        complete(report).len(),
-        usize::try_from(OVERLAPPING.sections).unwrap()
+    let decoded_window = 64 * 1024;
+    let one_decode_past_its_first_window =
+        (u64::try_from(program.len()).unwrap() - decoded_window) / 256;
+    assert!(
+        hashing_it_produced_again >= hashing_the_program_itself + one_decode_past_its_first_window,
+        "{hashing_the_program_itself} hashing the program itself, {hashing_it_produced_again} hashing it produced again"
     );
 }

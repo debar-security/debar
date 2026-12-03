@@ -26,7 +26,7 @@ use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
-use crate::section_digests::{Hashed, SectionWindow, WindowsToHash};
+use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
@@ -80,12 +80,14 @@ pub fn scan_with_modules(
     modules: FormatModules<'_>,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
+    let ledger = Ledger::new(settings.limits);
+    let layers = Layers::with_top_level(object, ledger.shared_work());
     let mut scan = Scan {
         image,
         settings,
         modules,
-        ledger: Ledger::new(settings.limits),
-        layers: Layers::with_top_level(object),
+        ledger,
+        layers,
         reported: Vec::new(),
         limits: Vec::new(),
         limit_alerted: false,
@@ -155,6 +157,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
 impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     fn scan_top_level(&mut self) -> Result<Flow, ScanFailure> {
         let flow = self.top_level_steps();
+        let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
         flow
     }
@@ -297,12 +300,24 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn run_module(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
+        let mut kept_by_the_module = 0;
+        let flow = self.run_module_keeping(module, &mut kept_by_the_module);
+        self.produced_held = self.produced_held.saturating_sub(kept_by_the_module);
+        flow
+    }
+
+    fn run_module_keeping(
+        &mut self,
+        module: &'r dyn FormatModule,
+        kept_by_the_module: &mut u64,
+    ) -> Result<Flow, ScanFailure> {
         let object = self.current().bytes.clone();
         self.uncounted_outputs_allowed = self
             .uncounted_outputs_allowed
             .saturating_add(object.length());
         let mut context = self.module_context(None)?;
         let opened = module.open(object, &mut context);
+        self.hold_what_the_module_keeps(&context, kept_by_the_module);
         if self.limits_the_module_reached(context)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
@@ -314,6 +329,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         loop {
             let mut context = self.module_context(last_part)?;
             let output = parts.next(&mut context);
+            self.hold_what_the_module_keeps(&context, kept_by_the_module);
             if self.limits_the_module_reached(context)? == Flow::Abort {
                 return Ok(Flow::Abort);
             }
@@ -344,6 +360,15 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 return Ok(Flow::Abort);
             }
         }
+    }
+
+    fn hold_what_the_module_keeps(
+        &mut self,
+        context: &ModuleContext,
+        kept_by_the_module: &mut u64,
+    ) {
+        *kept_by_the_module = kept_by_the_module.saturating_add(context.kept());
+        self.produced_held = self.produced_held.saturating_add(context.kept());
     }
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {
@@ -380,10 +405,6 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 largest_page_without_tags: self.settings.limits.largest_page_without_tags,
                 largest_text_normalised: self.settings.limits.largest_text_normalised,
                 largest_vba_module: self.settings.limits.largest_vba_module,
-                most_pdf_object_stream_bytes_held: self
-                    .settings
-                    .limits
-                    .most_pdf_object_stream_bytes_held,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
                 facts_wanted: self.settings.facts == Facts::Gathered,
                 current_kind: self.current().kind.unwrap_or(ObjectKind::Untyped),
@@ -469,14 +490,14 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 if length > room {
                     return Err(ScanFailure::ProducedBeyondRoom { length, room });
                 }
-                Ok((Object::held(produced), length))
+                Ok((Object::held(produced, self.ledger.shared_work()), length))
             }
             PartBytes::HeldElsewhere {
                 bytes,
                 offset,
                 length,
             } => {
-                let held = Object::shared(bytes);
+                let held = Object::shared(bytes, self.ledger.shared_work());
                 let window =
                     held.window(offset, length)
                         .ok_or(ScanFailure::PartOutsideItsObject {
@@ -486,7 +507,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                         })?;
                 Ok((window, 0))
             }
-            PartBytes::Regenerable(producer) => Ok((Object::regenerable(producer), 0)),
+            PartBytes::Regenerable(producer) => {
+                Ok((Object::regenerable(producer, self.ledger.shared_work()), 0))
+            }
         }
     }
 
@@ -498,7 +521,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         };
         let mut held = vec![0u8; fitting];
         window.read_at(0, &mut held)?;
-        Ok((Object::held(held), length))
+        Ok((Object::held(held, self.ledger.shared_work()), length))
     }
 
     fn current_kind(&self) -> ObjectKind {
@@ -549,35 +572,40 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 to_hash.add(window, need);
             }
         }
+        if self.ledger.scan_time_spent() {
+            return self.limit_reached(Limit::ScanTime);
+        }
         let layer = self.current();
         let hashed_before = layer.section_bytes_hashed;
-        let mut hashed_left =
-            self.settings
-                .limits
-                .section_hash_bytes_per_object_byte
-                .map(|per_byte| {
-                    per_byte
-                        .saturating_mul(layer.bytes.length())
-                        .saturating_sub(hashed_before)
-                });
-        let left_before = hashed_left;
-        let (digests, how_far) = to_hash.digests(&layer.bytes, &mut hashed_left)?;
-        if let (Some(before), Some(after)) = (left_before, hashed_left) {
-            self.current_mut().section_bytes_hashed =
-                hashed_before.saturating_add(before.saturating_sub(after));
-        }
-        if how_far == Hashed::UpToTheLimit {
+        let bytes_left = self
+            .settings
+            .limits
+            .section_hash_bytes_per_object_byte
+            .saturating_mul(layer.bytes.length())
+            .saturating_sub(hashed_before);
+        let selected = to_hash.within(bytes_left);
+        let work = self.ledger.shared_work();
+        let hashed_windows = work.unstopped_while(|| selected.digests(&layer.bytes))?;
+        self.current_mut().section_bytes_hashed = hashed_before.saturating_add(selected.bytes);
+        if selected.cut_at_the_cap {
             self.limit_reached_silently(Limit::SectionHashBytesPerObjectByte);
         }
+        let cut_by_the_scan_time = self.ledger.scan_time_spent();
         for &(length, window) in &windows {
-            let Some(found) = digests.of(window) else {
+            let Some(found) = hashed_windows.of(window) else {
                 continue;
             };
             for detection in executable_section_detections(self.image, length, found, hashes)? {
                 if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                    if cut_by_the_scan_time {
+                        self.record_the_limit(Limit::ScanTime);
+                    }
                     return Ok(Flow::Abort);
                 }
             }
+        }
+        if cut_by_the_scan_time {
+            return self.limit_reached(Limit::ScanTime);
         }
         Ok(Flow::Continue)
     }
@@ -854,6 +882,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     ) -> Result<PassEnd, ScanFailure> {
         for detection in found_before {
             if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                self.record_the_limit(Limit::ScanTime);
                 return Ok(PassEnd::Aborted);
             }
         }
@@ -942,7 +971,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             if need.is_empty() {
                 continue;
             }
-            let digests = layer.digests(need)?;
+            let work = layer.bytes.work();
+            let digests = work.unstopped_while(|| layer.digests(need))?;
             if whole_object_trust(image, length, &digests)? == Trust::Trusted {
                 trusted_from = Some(layer.id);
                 break;
@@ -1090,7 +1120,12 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn report(self, completion: Completion) -> ScanReport {
         let top_level = self.layers.top_level();
-        let verdict = top_level.verdict();
+        let verdict = match (top_level.verdict(), &completion) {
+            (Verdict::NothingFound, Completion::LimitReached | Completion::Incomplete(_)) => {
+                Verdict::NotWhollyScanned
+            }
+            (verdict, _) => verdict,
+        };
         let mut reported = self.reported;
         let deferred = top_level
             .evidence

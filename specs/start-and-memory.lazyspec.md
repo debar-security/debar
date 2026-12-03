@@ -24,6 +24,11 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 
 - It is measured as the peak heap while scanning a file of 100 MiB whose regular expressions are matched over the whole of it, less the peak heap when the file is too small to be scanned.
 
+## A PDF's Object Streams Are Held Among The Produced Bytes
+
+- The decoded object streams a PDF holds count among the produced bytes held, for as long as the document is scanned, and an object stream that does not fit is decoded again from the file when its objects are found or read.
+- Scanning a PDF of 40 object streams of 1 MiB with `memory.produced-bytes` at 2 MiB holds less than 4 MiB more than scanning 4 of them, each measured as that scan's own peak heap; with no bound it holds more than 32 MiB more.
+
 ## What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held
 
 - Produced bytes are content Debar decompresses, decodes or normalises. A scan holds at most a set number of them at once (16 MiB by default) and produces the rest again each time it is read.

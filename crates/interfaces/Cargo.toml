@@ -20,7 +20,6 @@ sha2.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
-cap.workspace = true
 debar-formats.workspace = true
 flate2.workspace = true
 

@@ -417,7 +417,30 @@ pub fn peak_heap_bytes_to_scan(image: &Path, input: &Path, into: &Path) -> Outco
         .arg("--every-match")
         .arg(input)
         .arg(into.join("report.jsonl")))?;
-    let text = fs::read_to_string(&profile)?;
+    peak_heap_of(&profile)
+}
+
+pub fn peak_heap_bytes_holding_produced_bytes(
+    image: &Path,
+    held: &str,
+    input: &Path,
+    into: &Path,
+) -> Outcome<u64> {
+    let profile = into.join("massif.out");
+    run(Command::new("valgrind")
+        .arg("--tool=massif")
+        .arg(format!("--massif-out-file={}", profile.display()))
+        .arg(&release_binaries()?.debar)
+        .arg("matched-content")
+        .arg("--image")
+        .arg(image)
+        .arg(format!("--memory.produced-bytes={held}"))
+        .arg(input))?;
+    peak_heap_of(&profile)
+}
+
+fn peak_heap_of(profile: &Path) -> Outcome<u64> {
+    let text = fs::read_to_string(profile)?;
     let mut peak = None;
     let mut useful = 0u64;
     for line in text.lines() {

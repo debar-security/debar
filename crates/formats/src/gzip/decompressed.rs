@@ -1,3 +1,4 @@
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
 use flate2::{Crc, Decompress, FlushDecompress, Status};
 
@@ -17,6 +18,7 @@ pub struct Decompressed<'o> {
     members_started: u64,
     phase: Phase,
     damaged_at: Option<u64>,
+    work: WorkMeter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,7 @@ impl<'o> ByteStream<'o> for Decompressed<'o> {
             members_started: 0,
             phase: Phase::Header,
             damaged_at: None,
+            work: source.work(),
         }
     }
 
@@ -97,6 +100,10 @@ impl Decompressed<'_> {
         self.input
             .consume(usize::try_from(consumed).unwrap_or(usize::MAX));
         self.check.update(into.get(..made).unwrap_or_default());
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::Decoded,
+            u64::try_from(made).unwrap_or(u64::MAX),
+        )?;
         match outcome {
             Ok(Status::StreamEnd) => self.phase = Phase::Trailer,
             Ok(Status::Ok | Status::BufError) if consumed > 0 || made > 0 => {}

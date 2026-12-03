@@ -11,7 +11,7 @@ use debar_image::{
     Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
     SignatureGroup, TypeFinding, TypingRules,
 };
-use debar_matching::WorkMeter;
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,6 +35,7 @@ const INVERTED_VIEW: u8 = 1;
 pub const REPEATED: u8 = b'R';
 pub const REGENERATED: u8 = b'G';
 pub const CHARGED: u8 = b'C';
+pub const DECODED: u8 = b'D';
 pub const STORED: u8 = b'S';
 pub const VIEW: u8 = b'V';
 pub const ENTRY: u8 = b'E';
@@ -159,6 +160,15 @@ impl<'o> PartSource<'o> for Records<'o> {
                     PartBytes::Regenerable(Box::new(ReadsCounted {
                         bytes,
                         furthest_read: Cell::new(0),
+                    }))
+                    .into_part(None)
+                }
+                DECODED => {
+                    let filters = self.byte()?;
+                    PartBytes::Regenerable(Box::new(DecodedThroughFilters {
+                        filters: u64::from(filters),
+                        bytes: self.counted_bytes()?,
+                        work: context.work(),
                     }))
                     .into_part(None)
                 }
@@ -397,6 +407,26 @@ impl ObjectBytes for ChargedOnEveryRead {
     }
 }
 
+struct DecodedThroughFilters {
+    filters: u64,
+    bytes: Vec<u8>,
+    work: WorkMeter,
+}
+
+impl ObjectBytes for DecodedThroughFilters {
+    fn length(&self) -> u64 {
+        self.bytes.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::Decoded,
+            into.length().saturating_mul(self.filters),
+        )?;
+        self.bytes.as_slice().read_at(offset, into)
+    }
+}
+
 pub fn exact(text: &[u8]) -> Pattern {
     Pattern {
         before: None,
@@ -546,6 +576,12 @@ impl ContainerWriter {
 
     pub fn regenerated(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(REGENERATED);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    pub fn decoded_through_filters(mut self, bytes: &[u8], filters: u8) -> Self {
+        self.bytes.push(DECODED);
+        self.bytes.push(filters);
         self.number(bytes.length()).raw(bytes)
     }
 

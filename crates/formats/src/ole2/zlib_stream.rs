@@ -92,6 +92,10 @@ impl ObjectBytes for Inflated<'_> {
         self.length
     }
 
+    fn start_over(&self) {
+        *self.reading.borrow_mut() = Reading::from_the_start(&self.compressed, self.length);
+    }
+
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let wanted = into.length();
         if offset
@@ -226,6 +230,8 @@ impl<'o> Stream<'o> {
                 .input_used
                 .saturating_add(usize::try_from(consumed).unwrap_or(usize::MAX));
             written = written.saturating_add(usize::try_from(made).unwrap_or(usize::MAX));
+            self.compressed
+                .charge_decoded(usize::try_from(made).unwrap_or(usize::MAX))?;
             match outcome {
                 Ok(flate2::Status::Ok) => {}
                 Ok(flate2::Status::BufError) if consumed > 0 || made > 0 => {}
@@ -257,5 +263,51 @@ impl<'o> Stream<'o> {
             .saturating_add(u64::try_from(take).unwrap_or(u64::MAX));
         self.input_used = 0;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use debar_matching::WorkMeter;
+    use debar_platform::input::{InputError, ObjectBytes};
+    use flate2::Compression;
+    use flate2::write::ZlibEncoder;
+
+    use super::{DECODED_WINDOW_BYTES, Inflated};
+    use crate::object::Object;
+
+    #[test]
+    fn a_window_whose_inflating_ran_out_of_work_never_stands_in_for_the_window_before_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let decoded: Vec<u8> = [1u8, 2, 3]
+            .into_iter()
+            .flat_map(|byte| std::iter::repeat_n(byte, DECODED_WINDOW_BYTES))
+            .collect();
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&decoded)?;
+        let compressed = encoder.finish()?;
+        let one_window_of_work = u64::try_from(DECODED_WINDOW_BYTES / 256)? + 1;
+        let work = WorkMeter::allowing(one_window_of_work);
+        let inflated = Object::regenerable(
+            Box::new(Inflated::new(
+                Object::held(compressed, work.clone()),
+                decoded.as_slice().length(),
+            )),
+            work.clone(),
+        );
+        let window = u64::try_from(DECODED_WINDOW_BYTES)?;
+        let mut first = [0u8; 4];
+        inflated.read_at(0, &mut first)?;
+
+        let second = inflated.read_at(window, &mut [0u8; 4]);
+        let mut first_again = [0u8; 4];
+        work.uncharged_while(|| inflated.read_at(0, &mut first_again))?;
+
+        assert!(matches!(second, Err(InputError::WorkSpent)));
+        assert_eq!(first, [1; 4]);
+        assert_eq!(first_again, [1; 4]);
+        Ok(())
     }
 }

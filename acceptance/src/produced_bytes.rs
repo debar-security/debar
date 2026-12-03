@@ -22,7 +22,7 @@ pub const NONE_HELD: &str = "0B";
 const MEBIBYTE: usize = 1024 * 1024;
 const LARGE_STREAM_LINE: &[u8] = b"some text of a page ";
 const OBJECT_STREAM_BYTES: usize = 63 * 1024;
-const OBJECT_STREAMS_PAST_EIGHT_MEBIBYTES: usize = 150;
+const OBJECT_STREAMS_PAST_THE_DEFAULT_ROOM: usize = 270;
 const OBJECT_NUMBERS_IN_STREAMS: usize = 1000;
 const TRAILER: &[u8] = b"trailer\n<</Root 1 0 R>>\n%%EOF\n";
 const MODULE_SOURCE: &[u8] = b"Attribute VB_Name = \"Module1\"\r\nSub AutoOpen()\r\n    MsgBox \"Hello World\"\r\nEnd Sub\r\n";
@@ -128,8 +128,8 @@ pub fn produced_bytes_corpus(into: &Path) -> Outcome<Vec<CorpusFile>> {
     for (name, contents, part_matched_whole) in [
         ("script.pdf", pdf_with_a_script(), None),
         (
-            "object-streams-past-8-mib.pdf",
-            pdf_with_object_streams_past_eight_mebibytes()?,
+            "object-streams-past-the-default-room.pdf",
+            pdf_with_object_streams_past_the_default_room()?,
             None,
         ),
         (
@@ -295,6 +295,7 @@ fn left_out_and_named(unbounded: &[Value], none_held: &[Value]) -> Result<LeftOu
         none.seen,
         &lost_lines,
         losses.objects_adding_the_limit,
+        NoneHeldStopped::OnTheHeldBytesLimit,
     )?;
     Ok(LeftOut {
         sighted: held_sighted,
@@ -323,7 +324,8 @@ fn as_sighted(line: &Value) -> Result<Sighted, String> {
         "hashed" => Seen::Hashed,
         "alert" => Seen::Alert,
         "entry" => Seen::Entry,
-        "fact" => Seen::Fact,
+        "fact" if is_a_script_fact(line) => Seen::ScriptFact,
+        "fact" => Seen::OtherFact,
         "limit" if line["limit"] == HELD_BYTES_LIMIT => Seen::HeldBytesLimit,
         "limit" => Seen::OtherLimit,
         _ => return Err(format!("a sighting of no known sight: {line}")),
@@ -356,12 +358,7 @@ fn vba_project_text_alone(left_out: &LeftOut) -> Result<(), String> {
 
 fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
     let (held, none) = (scanned(unbounded)?, scanned(none_held)?);
-    let failure = none.ending["failure"].as_str().unwrap_or_default();
-    let on_the_allowance = failure
-        .strip_prefix(ALLOWANCE_SPENT_START)
-        .and_then(|rest| rest.strip_suffix(ALLOWANCE_SPENT_END))
-        .is_some_and(|allowance| allowance.parse::<u64>().is_ok());
-    if !on_the_allowance {
+    if !ended_on_the_read_allowance(none.ending) {
         return Err(format!(
             "the scan with none held ended otherwise: {}",
             none.ending
@@ -413,7 +410,14 @@ fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Re
         .unwrap_or_default()
         .iter()
         .collect();
-    report_differs_only_by(held.report, none.report, none.seen, &lost, 0)
+    report_differs_only_by(
+        held.report,
+        none.report,
+        none.seen,
+        &lost,
+        0,
+        NoneHeldStopped::OnTheReadAllowance(none.ending),
+    )
 }
 
 fn is_the_same_pass_cut_short(whole: &Value, cut_short: &Value) -> bool {
@@ -445,12 +449,28 @@ fn is_the_same_pass_cut_short(whole: &Value, cut_short: &Value) -> bool {
     without_reads(whole) == without_reads(cut_short) && reads_cut_short
 }
 
+fn ended_on_the_read_allowance(ending: &Value) -> bool {
+    ending["ending"] == "incomplete"
+        && ending["failure"]
+            .as_str()
+            .and_then(|failure| failure.strip_prefix(ALLOWANCE_SPENT_START))
+            .and_then(|rest| rest.strip_suffix(ALLOWANCE_SPENT_END))
+            .is_some_and(|allowance| allowance.parse::<u64>().is_ok())
+}
+
+#[derive(Clone, Copy)]
+enum NoneHeldStopped<'v> {
+    OnTheHeldBytesLimit,
+    OnTheReadAllowance(&'v Value),
+}
+
 fn report_differs_only_by(
     held: &Value,
     none_held: &Value,
     none_held_seen: &[Value],
     lost: &[&Value],
     objects_adding_the_limit: usize,
+    stopped: NoneHeldStopped<'_>,
 ) -> Result<(), String> {
     let names = |report: &Value, field: &str| -> Vec<String> {
         report[field]
@@ -491,9 +511,26 @@ fn report_differs_only_by(
     let (held_names, none_held_names) = (names(held, "reported"), names(none_held, "reported"));
     let some_name_lost = none_held_names.len() < held_names.len();
     let every_name_lost = none_held_names.is_empty() && !held_names.is_empty();
+    let none_held_named_the_held_bytes_limit = {
+        let held_bytes_named_by = |report: &Value| {
+            names(report, "limits")
+                .iter()
+                .filter(|limit| **limit == held_bytes)
+                .count()
+        };
+        held_bytes_named_by(none_held) > 0
+    };
+    let what_none_held_left_unscanned_is_explained = match stopped {
+        NoneHeldStopped::OnTheHeldBytesLimit => none_held_named_the_held_bytes_limit,
+        NoneHeldStopped::OnTheReadAllowance(ending) => ended_on_the_read_allowance(ending),
+    };
+    let none_held_found_nothing = none_held["verdict"] == "NothingFound"
+        || (none_held["verdict"] == "NotWhollyScanned"
+            && what_none_held_left_unscanned_is_explained);
     let the_verdict_left = held["verdict"] == none_held["verdict"]
+        || (held["verdict"] == "NothingFound" && none_held_found_nothing)
         || (every_name_lost
-            && none_held["verdict"] == "NothingFound"
+            && none_held_found_nothing
             && (held["verdict"] == "StrongIndicator" || held["verdict"] == "PotentiallyUnwanted"))
         || (some_name_lost
             && !none_held_names.is_empty()
@@ -526,6 +563,14 @@ fn without_identity(line: &Value) -> Value {
     line
 }
 
+fn is_a_script_fact(line: &Value) -> bool {
+    line["within"] == "Pdf"
+        && line["sight"] == "fact"
+        && line["fact"]
+            .as_str()
+            .is_some_and(|fact| fact.starts_with("Script("))
+}
+
 fn vba_document() -> Vec<u8> {
     let module = Module {
         name: "Module1".to_owned(),
@@ -541,11 +586,11 @@ fn vba_document() -> Vec<u8> {
     )])
 }
 
-fn pdf_with_object_streams_past_eight_mebibytes() -> Outcome<Vec<u8>> {
+fn pdf_with_object_streams_past_the_default_room() -> Outcome<Vec<u8>> {
     let mut document = b"%PDF-1.5\n".to_vec();
-    for stream in 1..=OBJECT_STREAMS_PAST_EIGHT_MEBIBYTES {
+    for stream in 1..=OBJECT_STREAMS_PAST_THE_DEFAULT_ROOM {
         let header = format!("{} 0 ", stream.saturating_add(OBJECT_NUMBERS_IN_STREAMS));
-        let object: &[u8] = if stream == OBJECT_STREAMS_PAST_EIGHT_MEBIBYTES {
+        let object: &[u8] = if stream == OBJECT_STREAMS_PAST_THE_DEFAULT_ROOM {
             b"<</S/JavaScript/JS(app.alert\\(1\\))>>"
         } else {
             b"<</Type/Filler>>"
@@ -604,8 +649,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        KnownDifference, first_difference, hands_matching_a_part_whole,
-        spends_the_read_allowance_producing_again, trace_of,
+        KnownDifference, NoneHeldStopped, first_difference, hands_matching_a_part_whole,
+        report_differs_only_by, spends_the_read_allowance_producing_again, trace_of,
     };
 
     #[derive(Clone)]
@@ -706,6 +751,19 @@ mod tests {
         view(document, "Script", 7)
     }
 
+    fn fact(object: &Object, fact: &str) -> Value {
+        sighted(
+            object,
+            object.depth,
+            object.kind,
+            &json!({ "sight": "fact", "fact": fact }),
+        )
+    }
+
+    fn script_fact(pdf: &Object) -> Value {
+        fact(pdf, "Script(JavaScript)")
+    }
+
     fn held_bytes_named(object: &Object) -> Value {
         sighted(
             object,
@@ -765,6 +823,58 @@ mod tests {
         scanned
     }
 
+    struct ObjectStreamPdf {
+        pdf: Object,
+        page: Object,
+        object: Object,
+    }
+
+    fn object_stream_pdf() -> ObjectStreamPdf {
+        let pdf = top_level(0, "Pdf");
+        ObjectStreamPdf {
+            page: part_of(&pdf, 1, "Text"),
+            object: part_of(&pdf, 2, "Text"),
+            pdf,
+        }
+    }
+
+    fn the_object_stream_pdf_held(pdf: &ObjectStreamPdf) -> Vec<Value> {
+        complete(vec![
+            matched(&pdf.pdf, 7),
+            matched(&pdf.page, 999),
+            hashed(&matched(&pdf.page, 999)),
+            view(&pdf.page, "Text", 999),
+            hashed(&view(&pdf.page, "Text", 999)),
+            matched(&pdf.object, 17),
+            hashed(&matched(&pdf.object, 17)),
+            view(&pdf.object, "Text", 17),
+            hashed(&view(&pdf.object, "Text", 17)),
+            script_fact(&pdf.pdf),
+        ])
+    }
+
+    fn the_object_stream_pdf_losing(also_lost: &[usize]) -> (Vec<Value>, Vec<Value>) {
+        let pdf = object_stream_pdf();
+        let held = the_object_stream_pdf_held(&pdf);
+        let still_seen = [
+            matched(&pdf.page, 999),
+            hashed(&matched(&pdf.page, 999)),
+            view(&pdf.page, "Text", 999),
+            hashed(&view(&pdf.page, "Text", 999)),
+        ]
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| !also_lost.contains(index))
+        .map(|(_, line)| line);
+        let none_held = held_bytes_reached(
+            [matched(&pdf.pdf, 7), held_bytes_named(&pdf.pdf)]
+                .into_iter()
+                .chain(still_seen)
+                .collect(),
+        );
+        (held, none_held)
+    }
+
     fn shows(known: KnownDifference, held: &[Value], none_held: &[Value]) -> Result<(), String> {
         known.shows_in(held, none_held)
     }
@@ -799,6 +909,63 @@ mod tests {
         let none_held = complete(vec![matched(&document, 7)]);
 
         assert!(shows(VBA, &held, &none_held).is_err());
+    }
+
+    fn nothing_found_against_not_wholly_scanned_stopped(
+        stopped: NoneHeldStopped<'_>,
+    ) -> Result<(), String> {
+        let held = json!({ "verdict": "NothingFound", "reported": [], "limits": [] });
+        let none_held = json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": [] });
+        report_differs_only_by(&held, &none_held, &[], &[], 0, stopped)
+    }
+
+    #[test]
+    fn not_wholly_scanned_where_both_scans_name_the_held_bytes_limit_is_left_by_an_alert_lost_to_it()
+     {
+        let held = json!({ "verdict": "StrongIndicator", "reported": ["Test.Vba"], "limits": ["MostProducedBytesHeld"] });
+        let none_held = json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": ["MostProducedBytesHeld"] });
+        let lost_alert = json!({ "sight": "alert", "name": "Test.Vba", "class": "Strong" });
+
+        assert_eq!(
+            report_differs_only_by(
+                &held,
+                &none_held,
+                &[],
+                &[&lost_alert],
+                0,
+                NoneHeldStopped::OnTheHeldBytesLimit
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn not_wholly_scanned_on_the_read_allowance_is_left_by_nothing_found() {
+        let on_the_allowance = json!({ "ending": "incomplete", "failure": "scanning read more than the 3355443200 bytes this scan is allowed to read" });
+
+        assert_eq!(
+            nothing_found_against_not_wholly_scanned_stopped(NoneHeldStopped::OnTheReadAllowance(
+                &on_the_allowance
+            )),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn not_wholly_scanned_ending_otherwise_than_on_the_read_allowance_is_not_left_by_nothing_found()
+    {
+        let otherwise = json!({ "ending": "incomplete", "failure": "a read failed" });
+
+        let refused = nothing_found_against_not_wholly_scanned_stopped(
+            NoneHeldStopped::OnTheReadAllowance(&otherwise),
+        );
+
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|reason| reason.contains("the verdict differs")),
+            "{refused:?}"
+        );
     }
 
     #[test]
@@ -1383,6 +1550,13 @@ mod tests {
      {
         let (held, none_held) =
             vba_text_with_its_alert_lost("Strong", "PotentiallyUnwanted", &["Test.Unwanted"]);
+
+        assert!(shows(VBA, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn a_pdf_part_and_script_fact_left_out_are_not_the_known_vba_difference() {
+        let (held, none_held) = the_object_stream_pdf_losing(&[]);
 
         assert!(shows(VBA, &held, &none_held).is_err());
     }

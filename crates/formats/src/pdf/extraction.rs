@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_matching::WorkMeter;
+use debar_platform::input::InputError;
 
 use crate::context::ModuleContext;
 use crate::module::PartBytes;
@@ -10,9 +11,9 @@ use crate::pdf::filter_chain::{Content, StreamWindow, measure};
 use crate::pdf::javascript::{ScriptPiece, ScriptWalk, gathered_scripts};
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_streams::{
-    DecodedAgain, ObjectStreamBytes, ObjectStreamLayout, ObjectStreams, object_stream_layout,
+    Decoding, ObjectStreamLayout, ObjectStreams, ObjectText, object_stream_layout, pulls_of,
 };
-use crate::pdf::objects::{Filter, Home, Mark, ObjectTable, PdfObject, StreamBounds};
+use crate::pdf::objects::{Home, Mark, ObjectTable, PdfObject, StreamBounds};
 use crate::pdf::page_text::{PageTextOf, page_text_of};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::declared_length;
@@ -70,7 +71,7 @@ impl<'o> Extraction<'_, 'o> {
                 self.stream(index, &object, stream, context)
             }
             _ if object.marks.has(Mark::JavaScript) => self.scripts(&object, context),
-            _ => Ok(self.whole_object(&object, context)),
+            _ => self.whole_object(&object, context),
         }
     }
 
@@ -102,9 +103,12 @@ impl<'o> Extraction<'_, 'o> {
         if let Some(needed) = measured.verdict.needed_beyond_the_limit {
             let _ = context.admit(needed);
         }
-        if let (Some(layout), Some(content)) = (layout, measured.verdict.object_stream) {
-            self.object_stream(layout, content, &window, filters, measured.held.as_ref())?;
-        }
+        let layout = layout.filter(|_| {
+            matches!(
+                measured.verdict.object_stream,
+                Some(Content::Raw | Content::Decoded { .. })
+            )
+        });
         let wants_page_text = object.marks.has(Mark::Contents);
         Ok(match measured.verdict.scanned {
             Content::Nothing => {
@@ -112,41 +116,56 @@ impl<'o> Extraction<'_, 'o> {
                 Extracted::Nothing
             }
             Content::Raw => {
+                if let Some(layout) = layout {
+                    let held = (window.length <= context.room_to_produce())
+                        .then(|| Rc::new(self.held_window(&window)));
+                    self.keep_object_stream(
+                        held,
+                        window.decoded_again(&[]),
+                        window.length,
+                        layout,
+                        context,
+                    )?;
+                }
                 if context.admit(length).is_err() {
                     return Ok(Extracted::Nothing);
                 }
-                let page_text = if wants_page_text {
-                    let reread = window.clone();
-                    PageText::Regenerated(Box::new(move || {
-                        Box::new(PageTextOf::new(Box::new(WindowSource::new(
-                            reread.document.clone(),
-                            reread.offset,
-                            reread.length,
-                            Reading::Again,
-                        ))))
-                    }))
-                } else {
-                    PageText::NotWanted
-                };
                 Extracted::Part {
                     bytes: PartBytes::Window {
                         offset: self.header.saturating_add(stream.start),
                         length,
                     },
-                    page_text,
+                    page_text: stored_page_text(&window, wants_page_text),
                 }
             }
             Content::Decoded { through, length } => {
+                let through_filters = filters.get(..through).unwrap_or_default();
+                let mut held = measured.held.map(Rc::new);
+                let mut kept = false;
+                if let Some(layout) = layout {
+                    if held.is_none() && length <= context.room_to_produce() {
+                        held = held_decoding(&window, through_filters)?.map(Rc::new);
+                    }
+                    kept = self.keep_object_stream(
+                        held.clone(),
+                        window.decoded_again(through_filters),
+                        length,
+                        layout,
+                        context,
+                    )?;
+                }
                 if context.admit(length).is_err() {
                     return Ok(Extracted::Nothing);
                 }
-                let through_filters = filters.get(..through).unwrap_or_default();
-                let held = match measured.held {
-                    Some(bytes) => Some(bytes),
-                    None if length <= context.room_to_produce() => {
-                        held_decoding(&window, through_filters)?
-                    }
-                    None => None,
+                if held.is_none() && length <= context.room_to_produce() {
+                    held = held_decoding(&window, through_filters)?.map(Rc::new);
+                }
+                let held = match held {
+                    Some(bytes) if kept => Held::Kept(bytes),
+                    Some(bytes) => Held::ForThePart(
+                        Rc::try_unwrap(bytes).unwrap_or_else(|bytes| bytes.to_vec()),
+                    ),
+                    None => Held::Not,
                 };
                 decoded_part(
                     &window,
@@ -160,40 +179,29 @@ impl<'o> Extraction<'_, 'o> {
         })
     }
 
-    fn object_stream(
+    fn keep_object_stream(
         &mut self,
+        held: Option<Rc<Vec<u8>>>,
+        decoding: Decoding<'o>,
+        length: u64,
         layout: ObjectStreamLayout,
-        content: Content,
-        window: &StreamWindow<'o>,
-        filters: &[Filter],
-        decoded_whole: Option<&Vec<u8>>,
-    ) -> Result<(), InputError> {
-        let (through, length) = match content {
-            Content::Nothing => return Ok(()),
-            Content::Raw => (0, window.length),
-            Content::Decoded { through, length } => (through, length),
-        };
-        let through_filters = filters.get(..through).unwrap_or_default();
-        let held = match (content, decoded_whole) {
-            _ if !self.streams.holds(length) => None,
-            (Content::Raw, _) => Some(self.held_window(window)),
-            (_, Some(bytes)) => Some(bytes.clone()),
-            (_, None) => held_decoding(window, through_filters)?,
-        };
-        match held {
-            Some(bytes) => self.streams.add_held(bytes, layout, self.table, self.signs),
-            None => self.streams.add_decoded_again(
-                DecodedAgain {
-                    window: window.clone(),
-                    filters: through_filters.to_vec(),
-                    length,
-                },
-                layout,
-                self.table,
-                self.signs,
-            )?,
+        context: &mut ModuleContext,
+    ) -> Result<bool, InputError> {
+        if let Some(bytes) = held
+            && context.keep(length)
+        {
+            self.streams.add_held(bytes, layout, self.table, self.signs);
+            return Ok(true);
         }
-        Ok(())
+        self.streams.add_decoded_again(
+            decoding,
+            length,
+            layout,
+            self.table,
+            self.signs,
+            &context.work(),
+        )?;
+        Ok(false)
     }
 
     fn stream_length(
@@ -249,90 +257,133 @@ impl<'o> Extraction<'_, 'o> {
         context: &mut ModuleContext,
     ) -> Result<Extracted<'o>, InputError> {
         let room = context.room_to_produce();
-        let mut admitted = |so_far: u64| context.admit(so_far).is_ok();
-        let (text, gathered) = match object.home {
+        let (text, start, size) = match object.home {
             Home::Document => (
                 ScriptText::Document(self.document.object().clone()),
-                gathered_scripts(
-                    self.document,
-                    object.start,
-                    object.size,
-                    room,
-                    &mut admitted,
-                ),
+                object.start,
+                object.size,
             ),
-            Home::ObjectStream(stream) => match self.streams.bytes(stream) {
-                None => return Ok(Extracted::Nothing),
-                Some(ObjectStreamBytes::Held(text)) => {
-                    let gathered = gathered_scripts(
-                        text.as_slice(),
-                        object.start,
-                        object.size,
-                        room,
-                        &mut admitted,
-                    );
-                    (ScriptText::ObjectStream(text), gathered)
+            Home::ObjectStream(stream) => {
+                match self
+                    .streams
+                    .text_of(stream, object.start, object.size, room)?
+                {
+                    None => return Ok(Extracted::Nothing),
+                    Some(ObjectText::InAHeldStream { bytes, .. }) => {
+                        (ScriptText::ObjectStream(bytes), object.start, object.size)
+                    }
+                    Some(ObjectText::Copied(bytes)) => {
+                        let length = Searchable::length(bytes.as_slice());
+                        (ScriptText::ObjectStream(Rc::new(bytes)), 0, length)
+                    }
+                    Some(ObjectText::DecodedAgain { decoding, length }) => (
+                        ScriptText::Document(Object::regenerable(
+                            Box::new(Regenerated::new(pulls_of(&decoding), length)),
+                            context.work(),
+                        )),
+                        0,
+                        length,
+                    ),
                 }
-                Some(ObjectStreamBytes::DecodedAgain(text)) => {
-                    let searched = DocumentBytes::reading_again(text.clone());
-                    let gathered =
-                        gathered_scripts(&searched, object.start, object.size, room, &mut admitted);
-                    searched.take_failure()?;
-                    (ScriptText::Document(text), gathered)
-                }
-            },
+            }
+        };
+        let mut admitted = |so_far: u64| context.admit(so_far).is_ok();
+        let gathered = match (&text, object.home) {
+            (ScriptText::Document(_), Home::Document) => {
+                gathered_scripts(self.document, start, size, room, &mut admitted)
+            }
+            (ScriptText::Document(produced), Home::ObjectStream(_)) => {
+                let produced = DocumentBytes::new(produced.clone());
+                let gathered = gathered_scripts(&produced, start, size, room, &mut admitted);
+                produced.take_failure()?;
+                gathered
+            }
+            (ScriptText::ObjectStream(bytes), _) => {
+                gathered_scripts(bytes.as_slice(), start, size, room, &mut admitted)
+            }
         };
         Ok(match gathered.held {
             Some(bytes) => held_part(bytes, object, context),
-            None => regenerated_scripts(&text, object, gathered.length, gathered.pieces),
+            None => {
+                regenerated_scripts(&text, object, start, size, gathered.length, gathered.pieces)
+            }
         })
     }
 
-    fn whole_object(&mut self, object: &PdfObject, context: &mut ModuleContext) -> Extracted<'o> {
+    fn whole_object(
+        &mut self,
+        object: &PdfObject,
+        context: &mut ModuleContext,
+    ) -> Result<Extracted<'o>, InputError> {
         if context.admit(0).is_err() {
-            return Extracted::Nothing;
+            return Ok(Extracted::Nothing);
         }
-        match object.home {
-            Home::Document => {
+        let Home::ObjectStream(stream) = object.home else {
+            let page_text = if object.marks.has(Mark::Contents) {
+                let document = self.document.object().clone();
+                let (start, size) = (object.start, object.size);
+                PageText::Regenerated(Box::new(move || {
+                    Box::new(PageTextOf::new(Box::new(WindowSource::new(
+                        document.clone(),
+                        start,
+                        size,
+                        Reading::Again,
+                    ))))
+                }))
+            } else {
+                PageText::NotWanted
+            };
+            return Ok(Extracted::Part {
+                bytes: PartBytes::Window {
+                    offset: self.header.saturating_add(object.start),
+                    length: object.size,
+                },
+                page_text,
+            });
+        };
+        let text =
+            self.streams
+                .text_of(stream, object.start, object.size, context.room_to_produce())?;
+        Ok(match text {
+            None => Extracted::Nothing,
+            Some(ObjectText::InAHeldStream {
+                bytes,
+                start,
+                length,
+            }) => held_elsewhere(bytes, start, length, object, context.work()),
+            Some(ObjectText::Copied(bytes)) => held_part(bytes, object, context),
+            Some(ObjectText::DecodedAgain { decoding, length }) => {
                 let page_text = if object.marks.has(Mark::Contents) {
-                    let document = self.document.object().clone();
-                    let (start, size) = (object.start, object.size);
-                    PageText::Regenerated(Box::new(move || {
-                        Box::new(PageTextOf::new(Box::new(WindowSource::new(
-                            document.clone(),
-                            start,
-                            size,
-                            Reading::Again,
-                        ))))
-                    }))
+                    let text = pulls_of(&decoding);
+                    PageText::Regenerated(Box::new(move || Box::new(PageTextOf::new(text()))))
                 } else {
                     PageText::NotWanted
                 };
                 Extracted::Part {
-                    bytes: PartBytes::Window {
-                        offset: self.header.saturating_add(object.start),
-                        length: object.size,
-                    },
+                    bytes: PartBytes::Regenerable(Box::new(Regenerated::new(
+                        pulls_of(&decoding),
+                        length,
+                    ))),
                     page_text,
                 }
             }
-            Home::ObjectStream(stream) => {
-                let Some(text) = self.streams.bytes(stream) else {
-                    return Extracted::Nothing;
-                };
-                let text_length = match &text {
-                    ObjectStreamBytes::Held(bytes) => Searchable::length(bytes.as_slice()),
-                    ObjectStreamBytes::DecodedAgain(bytes) => bytes.length(),
-                };
-                let end = object.start.saturating_add(object.size).min(text_length);
-                let length = end.saturating_sub(object.start);
-                if length == 0 {
-                    return Extracted::Nothing;
-                }
-                in_an_object_stream(text, object.start, length, object)
-            }
-        }
+        })
     }
+}
+
+fn stored_page_text<'o>(window: &StreamWindow<'o>, wanted: bool) -> PageText<'o> {
+    if !wanted {
+        return PageText::NotWanted;
+    }
+    let reread = window.clone();
+    PageText::Regenerated(Box::new(move || {
+        Box::new(PageTextOf::new(Box::new(WindowSource::new(
+            reread.document.clone(),
+            reread.offset,
+            reread.length,
+            Reading::Again,
+        ))))
+    }))
 }
 
 fn dumped(object: &PdfObject) -> bool {
@@ -358,41 +409,66 @@ fn held_decoding(
     })
 }
 
+enum Held {
+    Kept(Rc<Vec<u8>>),
+    ForThePart(Vec<u8>),
+    Not,
+}
+
 fn decoded_part<'o>(
     window: &StreamWindow<'o>,
     filters: &[crate::pdf::objects::Filter],
     length: u64,
-    held: Option<Vec<u8>>,
+    held: Held,
     wants_page_text: bool,
     context: &ModuleContext,
 ) -> Extracted<'o> {
-    if let Some(bytes) = held {
-        let doubled = u64::try_from(bytes.len())
-            .unwrap_or(u64::MAX)
-            .saturating_mul(2);
-        let page_text = if !wants_page_text {
-            PageText::NotWanted
-        } else if doubled <= context.room_to_produce() {
-            PageText::Held(page_text_of(&bytes))
-        } else {
-            regenerated_page_text(window, filters)
-        };
-        return Extracted::Part {
-            bytes: PartBytes::Produced(bytes),
-            page_text,
-        };
-    }
-    let page_text = if wants_page_text {
-        regenerated_page_text(window, filters)
-    } else {
-        PageText::NotWanted
-    };
-    Extracted::Part {
-        bytes: PartBytes::Regenerable(Box::new(Regenerated::new(
-            window.regenerating(filters),
-            length,
-        ))),
-        page_text,
+    match held {
+        Held::Kept(bytes) => {
+            let page_text = if !wants_page_text {
+                PageText::NotWanted
+            } else if length <= context.room_to_produce() {
+                PageText::Held(page_text_of(&bytes))
+            } else {
+                regenerated_page_text(window, filters)
+            };
+            Extracted::Part {
+                bytes: PartBytes::HeldElsewhere {
+                    bytes,
+                    offset: 0,
+                    length,
+                },
+                page_text,
+            }
+        }
+        Held::ForThePart(bytes) => {
+            let doubled = length.saturating_mul(2);
+            let page_text = if !wants_page_text {
+                PageText::NotWanted
+            } else if doubled <= context.room_to_produce() {
+                PageText::Held(page_text_of(&bytes))
+            } else {
+                regenerated_page_text(window, filters)
+            };
+            Extracted::Part {
+                bytes: PartBytes::Produced(bytes),
+                page_text,
+            }
+        }
+        Held::Not => {
+            let page_text = if wants_page_text {
+                regenerated_page_text(window, filters)
+            } else {
+                PageText::NotWanted
+            };
+            Extracted::Part {
+                bytes: PartBytes::Regenerable(Box::new(Regenerated::new(
+                    window.regenerating(filters),
+                    length,
+                ))),
+                page_text,
+            }
+        }
     }
 }
 
@@ -404,17 +480,15 @@ fn regenerated_page_text<'o>(
     PageText::Regenerated(Box::new(move || Box::new(PageTextOf::new(decoding()))))
 }
 
-fn in_an_object_stream<'o>(
-    text: ObjectStreamBytes<'o>,
+fn held_elsewhere<'o>(
+    text: Rc<Vec<u8>>,
     offset: u64,
     length: u64,
     object: &PdfObject,
+    work: WorkMeter,
 ) -> Extracted<'o> {
-    let reread = match &text {
-        ObjectStreamBytes::Held(bytes) => Object::shared(Rc::clone(bytes)),
-        ObjectStreamBytes::DecodedAgain(bytes) => bytes.clone(),
-    };
     let page_text = if object.marks.has(Mark::Contents) {
+        let reread = Object::shared(Rc::clone(&text), work);
         PageText::Regenerated(Box::new(move || {
             Box::new(PageTextOf::new(Box::new(WindowSource::new(
                 reread.clone(),
@@ -426,18 +500,14 @@ fn in_an_object_stream<'o>(
     } else {
         PageText::NotWanted
     };
-    let bytes = match text {
-        ObjectStreamBytes::Held(bytes) => PartBytes::HeldElsewhere {
-            bytes,
+    Extracted::Part {
+        bytes: PartBytes::HeldElsewhere {
+            bytes: text,
             offset,
             length,
         },
-        ObjectStreamBytes::DecodedAgain(bytes) => match bytes.window(offset, length) {
-            Some(window) => PartBytes::Regenerable(Box::new(window)),
-            None => return Extracted::Nothing,
-        },
-    };
-    Extracted::Part { bytes, page_text }
+        page_text,
+    }
 }
 
 #[derive(Clone)]
@@ -449,6 +519,8 @@ enum ScriptText<'o> {
 fn regenerated_scripts<'o>(
     text: &ScriptText<'o>,
     object: &PdfObject,
+    start: u64,
+    size: u64,
     length: u64,
     pieces: u64,
 ) -> Extracted<'o> {
@@ -456,14 +528,14 @@ fn regenerated_scripts<'o>(
         return Extracted::Nothing;
     }
     let page_text = if object.marks.has(Mark::Contents) {
-        let scripts = scripts_pulled(text.clone(), object.start, object.size, pieces);
+        let scripts = scripts_pulled(text.clone(), start, size, pieces);
         PageText::Regenerated(Box::new(move || Box::new(PageTextOf::new(scripts()))))
     } else {
         PageText::NotWanted
     };
     Extracted::Part {
         bytes: PartBytes::Regenerable(Box::new(Regenerated::new(
-            scripts_pulled(text.clone(), object.start, object.size, pieces),
+            scripts_pulled(text.clone(), start, size, pieces),
             length,
         ))),
         page_text,

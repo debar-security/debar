@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     fn lines_of(bytes: &[u8]) -> Vec<Vec<u8>> {
-        let object = Object::held(bytes.to_vec());
+        let object = Object::held(bytes.to_vec(), debar_matching::WorkMeter::unlimited());
         let mut reader = LineReader::new(&object, 0, object.length(), Reading::First);
         let mut lines = Vec::new();
         while let Some(line) = reader.next_line().unwrap() {
