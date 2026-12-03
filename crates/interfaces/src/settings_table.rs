@@ -8,13 +8,16 @@ use debar_scan::{
     LARGEST_DECODER_HISTORY_TAKEN,
 };
 
-use crate::setting_values::{Amount, Kind};
+use crate::setting_values::{Amount, Kind, OutputFormat};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Limits,
     Memory,
     Matching,
+    Output,
+    Threads,
+    Walk,
 }
 
 impl Scope {
@@ -24,6 +27,25 @@ impl Scope {
             Self::Limits => "limits",
             Self::Memory => "memory",
             Self::Matching => "matching",
+            Self::Output => "output",
+            Self::Threads => "threads",
+            Self::Walk => "walk",
+        }
+    }
+
+    #[must_use]
+    pub const fn changes_results(self) -> bool {
+        match self {
+            Self::Limits | Self::Memory | Self::Matching | Self::Walk => true,
+            Self::Output | Self::Threads => false,
+        }
+    }
+
+    #[must_use]
+    pub const fn reaches_the_scan_core(self) -> bool {
+        match self {
+            Self::Limits | Self::Memory | Self::Matching => true,
+            Self::Output | Self::Threads | Self::Walk => false,
         }
     }
 }
@@ -50,6 +72,9 @@ pub enum SettingId {
     PotentiallyUnwanted,
     HeuristicPrecedence,
     RawOnly,
+    OutputFormat,
+    ScansAtOnce,
+    WalkDepth,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,11 +133,13 @@ fn environment_word(word: &str) -> String {
     word.to_ascii_uppercase().replace('-', "_")
 }
 
+pub const DEFAULT_WALK_DEPTH: u64 = 64;
+
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 20] {
+pub fn settings_table() -> [Setting; 23] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -397,6 +424,50 @@ pub fn settings_table() -> [Setting; 20] {
             does: "Types each object and matches its raw bytes once against the signatures for any kind, with no format module, no object found inside it and no other pass.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::OutputFormat,
+            scope: Scope::Output,
+            setting: "format",
+            kind: Kind::OutputFormat {
+                default: OutputFormat::Auto,
+            },
+            does: "How `debar scan` writes each file's result: `json-lines`, one JSON object per line; `text`, one line per file for a person to read; or `auto`, text when standard output is a terminal and JSON Lines otherwise.",
+            bound: Bound::Resource {
+                bounds: "how each result is written to standard output, one line per file in either format",
+                sizing: "either format costs about the same, a few hundred bytes of output and of processor work per file, and neither changes what is scanned",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ScansAtOnce,
+            scope: Scope::Threads,
+            setting: "scans",
+            kind: Kind::Threads,
+            does: "How many files are scanned at once, at most 4096; `auto` is the cores this process may use, no more than that. It never changes a result, only the order results are written in.",
+            bound: Bound::Resource {
+                bounds: "the threads scanning at once, and the files held open waiting for one",
+                sizing: "each scan at once holds its own scan memory and one processor; twice this many files are held open, the walk's directories besides",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::WalkDepth,
+            scope: Scope::Walk,
+            setting: "depth",
+            kind: Kind::BoundedCount {
+                unit: "levels",
+                default: DEFAULT_WALK_DEPTH,
+            },
+            does: "How many levels of directories below a path named `debar scan` walks into; a directory deeper than this is not walked, and gets an error record naming this setting.",
+            bound: Bound::Resource {
+                bounds: "the directories a walk holds open at once, one for each level",
+                sizing: "each level holds two open file descriptors and a directory buffer of a few KiB",
+            },
+            per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
         },
     ]

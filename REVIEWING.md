@@ -36,7 +36,7 @@ Also flag:
 ## 4. Functional accuracy and preservation
 
 - Every detection the reference scanner makes, Debar still makes, with the same verdict class (Constitution §1, §2). A change that hands matching less than before is a defect unless a person kept it as Constitution §2 requires.
-- A detection beyond the reference's must be a kind admitted with proof (Constitution §1).
+- A detection beyond the reference's must be a kind admitted with proof (Constitution §1). Adding or removing one, or a case of not wholly scanned where the reference reports nothing found, updates `docs/beyond-the-reference.md` in the same change.
 - Same input, same verdict, on every platform.
 
 ## 5. Specifications

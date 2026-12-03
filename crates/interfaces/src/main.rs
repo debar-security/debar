@@ -1,15 +1,20 @@
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::ffi::OsString;
+use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use debar_interfaces::{
-    EffectiveSettings, GivenSettings, Listing, matched_content_lines, measure_scan,
-    settings_listing, write_comparison_report,
+    EffectiveSettings, FileResult, GivenSettings, Listing, Outcome, OutputFormat, Provenance,
+    ScanEnd, image_digest, json_line, matched_content_lines, measure_scan, ready_image,
+    scan_exit_code, scan_paths, settings_listing, text_line, write_comparison_report,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
+use debar_platform::mapped_file::MappedFile;
+use debar_platform::threads::Continue;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
@@ -25,6 +30,15 @@ const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--de
   is taken from the command line, then the DEBAR_SCOPE__SETTING environment variable, then the\n\
   settings file, then its default. --describe also prints what each setting does. --help prints\n\
   this text.";
+
+const SCAN_USAGE: &str = "usage: debar scan --image IMAGE [--settings-file FILE] [--SCOPE.SETTING=VALUE]... [--] PATH...\n\
+  Scans each file named, and each regular file under each directory named, with the compiled\n\
+  IMAGE, and writes one result per file as that file finishes: as JSON Lines, or as text on a\n\
+  terminal (output.format). A symbolic link is followed only when it is named. Settings are\n\
+  given as debar settings takes them. A link or an entry that is not a file met inside a\n\
+  directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
+  could not be scanned; otherwise 2 when any is incomplete; otherwise 0. Exits 4 when the\n\
+  options, the settings or the image are refused, and 5 when the results cannot be written.";
 
 const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
   Scans INPUT as one top-level object with the compiled IMAGE and writes REPORT in the\n\
@@ -139,6 +153,11 @@ fn main() -> ExitCode {
     {
         return print_settings(options);
     }
+    if let Some((command, options)) = arguments.split_first()
+        && command == "scan"
+    {
+        return scan_command(options);
+    }
     let Some(request) = request_from(&arguments) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -220,6 +239,141 @@ fn print_settings(options: &[OsString]) -> ExitCode {
     }
 }
 
+enum ScanRequest {
+    Help,
+    Scan {
+        image: PathBuf,
+        given: GivenSettings,
+        paths: Vec<PathBuf>,
+    },
+}
+
+fn scan_request_from(mut options: &[OsString]) -> Result<ScanRequest, String> {
+    let mut image = None;
+    let mut given = given_from_the_environment();
+    let mut paths = Vec::new();
+    while let Some((option, rest)) = options.split_first() {
+        options = rest;
+        if option == "--" {
+            paths.extend(options.iter().map(PathBuf::from));
+            break;
+        }
+        if !option.as_encoded_bytes().starts_with(b"--") {
+            paths.push(PathBuf::from(option));
+            continue;
+        }
+        let option = option_text(option)?;
+        if option == "--help" {
+            return Ok(ScanRequest::Help);
+        } else if option == IMAGE_OPTION {
+            if image.is_some() {
+                return Err(format!("{IMAGE_OPTION} is given more than once"));
+            }
+            let Some((file, rest)) = options.split_first() else {
+                return Err(format!("{IMAGE_OPTION} has no image after it"));
+            };
+            image = Some(PathBuf::from(file));
+            options = rest;
+        } else if !read_setting_option(option, &mut options, &mut given)? {
+            return Err(format!("{option} is not an option of debar scan"));
+        }
+    }
+    let image = image.ok_or_else(|| format!("{IMAGE_OPTION} IMAGE is needed"))?;
+    if paths.is_empty() {
+        return Err("no path to scan is given".to_owned());
+    }
+    Ok(ScanRequest::Scan {
+        image,
+        given,
+        paths,
+    })
+}
+
+const IMAGE_OPTION: &str = "--image";
+
+fn scan_command(options: &[OsString]) -> ExitCode {
+    let (image_path, given, paths) = match scan_request_from(options) {
+        Ok(ScanRequest::Help) => {
+            println!("{SCAN_USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(ScanRequest::Scan {
+            image,
+            given,
+            paths,
+        }) => (image, given, paths),
+        Err(refusal) => {
+            eprintln!("debar: {refusal}\n{SCAN_USAGE}");
+            return ExitCode::from(SETTINGS_REFUSED);
+        }
+    };
+    let effective = match EffectiveSettings::from_given(&given) {
+        Ok(effective) => effective,
+        Err(error) => {
+            eprintln!("debar: {error}");
+            return ExitCode::from(SETTINGS_REFUSED);
+        }
+    };
+    let mapped = match MappedFile::open(&image_path) {
+        Ok(mapped) => mapped,
+        Err(error) => {
+            eprintln!("debar: cannot map the image: {error}");
+            return ExitCode::from(SETTINGS_REFUSED);
+        }
+    };
+    let image = match ready_image(&mapped) {
+        Ok(image) => image,
+        Err(error) => {
+            eprintln!(
+                "debar: cannot use the image {}: {error:?}",
+                image_path.display()
+            );
+            return ExitCode::from(SETTINGS_REFUSED);
+        }
+    };
+    let provenance = Provenance {
+        image: image_digest(&image),
+        settings: effective.digest_of_what_changes_results(),
+    };
+    let as_text = match effective.command_settings().output_format {
+        OutputFormat::Text => true,
+        OutputFormat::JsonLines => false,
+        OutputFormat::Auto => std::io::stdout().is_terminal(),
+    };
+    let worst = Cell::new(Outcome::Clean);
+    let fold = |result: &FileResult| worst.set(worst.get().max(result.outcome()));
+    let mut unwritable = None;
+    let mut output = std::io::stdout().lock();
+    let written = |result: &FileResult| {
+        fold(result);
+        let line = if as_text {
+            text_line(result, &provenance)
+        } else {
+            json_line(result, &provenance)
+        };
+        match writeln!(output, "{line}").and_then(|()| output.flush()) {
+            Ok(()) => Continue::Next,
+            Err(error) => {
+                unwritable = Some(error);
+                Continue::Stop
+            }
+        }
+    };
+    let scanned = scan_paths(&image, paths, &effective, written, &fold);
+    let end = match (scanned, unwritable) {
+        (_, Some(error)) => {
+            eprintln!("debar: cannot write the results: {error}");
+            ScanEnd::ResultsUnwritable
+        }
+        (Err(error), None) => {
+            eprintln!("debar: {error}");
+            ScanEnd::ScanFailed
+        }
+        (Ok(()), None) => ScanEnd::Finished,
+    };
+    ExitCode::from(scan_exit_code(worst.get(), end))
+}
+
 enum SettingsRequest {
     Help,
     List(Listing, GivenSettings),
@@ -229,48 +383,67 @@ const SETTINGS_FILE_OPTION: &str = "--settings-file";
 
 fn settings_request_from(mut options: &[OsString]) -> Result<SettingsRequest, String> {
     let mut listing = Listing::Values;
-    let mut given = GivenSettings {
-        settings_file: None,
-        environment: environment_variables(),
-        command_line: Vec::new(),
-    };
+    let mut given = given_from_the_environment();
     loop {
         let Some((option, rest)) = options.split_first() else {
             return Ok(SettingsRequest::List(listing, given));
         };
-        let option = option
-            .to_str()
-            .ok_or_else(|| format!("the option {} is not UTF-8 text", option.to_string_lossy()))?;
+        let option = option_text(option)?;
         options = rest;
         if option == "--help" {
             return Ok(SettingsRequest::Help);
         } else if option == "--describe" {
             listing = Listing::Described;
-        } else if option == SETTINGS_FILE_OPTION {
-            if given.settings_file.is_some() {
-                return Err(format!("{SETTINGS_FILE_OPTION} is given more than once"));
-            }
-            let Some((file, rest)) = options.split_first() else {
-                return Err(format!("{SETTINGS_FILE_OPTION} has no file after it"));
-            };
-            given.settings_file = Some(PathBuf::from(file));
-            options = rest;
-        } else if option.starts_with(&format!("{SETTINGS_FILE_OPTION}=")) {
-            return Err(format!(
-                "{SETTINGS_FILE_OPTION} takes its file as the next argument: {SETTINGS_FILE_OPTION} FILE"
-            ));
-        } else if let Some(setting) = option.strip_prefix("--") {
-            let Some((name, value)) = setting.split_once('=') else {
-                return Err(the_value_is_not_joined(
-                    option,
-                    options.first().and_then(|next| next.to_str()),
-                ));
-            };
-            given.command_line.push((name.to_owned(), value.to_owned()));
-        } else {
+        } else if !read_setting_option(option, &mut options, &mut given)? {
             return Err(format!("{option} is not an option of debar settings"));
         }
     }
+}
+
+fn given_from_the_environment() -> GivenSettings {
+    GivenSettings {
+        settings_file: None,
+        environment: environment_variables(),
+        command_line: Vec::new(),
+    }
+}
+
+fn option_text(option: &OsString) -> Result<&str, String> {
+    option
+        .to_str()
+        .ok_or_else(|| format!("the option {} is not UTF-8 text", option.to_string_lossy()))
+}
+
+fn read_setting_option(
+    option: &str,
+    options: &mut &[OsString],
+    given: &mut GivenSettings,
+) -> Result<bool, String> {
+    if option == SETTINGS_FILE_OPTION {
+        if given.settings_file.is_some() {
+            return Err(format!("{SETTINGS_FILE_OPTION} is given more than once"));
+        }
+        let Some((file, rest)) = options.split_first() else {
+            return Err(format!("{SETTINGS_FILE_OPTION} has no file after it"));
+        };
+        given.settings_file = Some(PathBuf::from(file));
+        *options = rest;
+    } else if option.starts_with(&format!("{SETTINGS_FILE_OPTION}=")) {
+        return Err(format!(
+            "{SETTINGS_FILE_OPTION} takes its file as the next argument: {SETTINGS_FILE_OPTION} FILE"
+        ));
+    } else if let Some(setting) = option.strip_prefix("--") {
+        let Some((name, value)) = setting.split_once('=') else {
+            return Err(the_value_is_not_joined(
+                option,
+                options.first().and_then(|next| next.to_str()),
+            ));
+        };
+        given.command_line.push((name.to_owned(), value.to_owned()));
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn request_from(arguments: &[OsString]) -> Option<Request> {

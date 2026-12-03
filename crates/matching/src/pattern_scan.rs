@@ -17,7 +17,7 @@ use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, UnwantedCategories,
 };
 use crate::part_ends::RememberedEnds;
-use crate::plug_in_matching::{PlugInRequest, match_plug_ins};
+use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins};
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
 use crate::verification::{PositionSet, RetainedBytes, anchor_rules_out, earliest_end};
 use crate::whole_object::WholeObject;
@@ -84,6 +84,7 @@ pub struct PatternOutcomes {
     pub types_found: Vec<TypeFound>,
     pub logical: LogicalFindings,
     pub matched_groups: MatchedGroups,
+    pub regular_expressions_skipped: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -872,6 +873,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     type_weighing: TypeWeighing,
     stop_once_past: Option<u64>,
     stopped: bool,
+    regular_expressions: RegularExpressions,
     image_fuzzy_hash: Option<u64>,
 }
 
@@ -1005,6 +1007,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             },
             stop_once_past: None,
             stopped: false,
+            regular_expressions: RegularExpressions::Searched,
             image_fuzzy_hash: request.image_fuzzy_hash,
         })
     }
@@ -1150,7 +1153,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         for group in &mut self.groups {
             if let (Some(plug_ins), Some(state)) = (&group.plug_ins, group.logical.as_mut()) {
-                match_plug_ins(group.id, plug_ins, state, &request, &mut whole, work)?;
+                let searched =
+                    match_plug_ins(group.id, plug_ins, state, &request, &mut whole, work)?;
+                self.regular_expressions = self.regular_expressions.or(searched);
             }
             if work.ran_out() {
                 return Ok(());
@@ -1236,6 +1241,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 types_found: self.types_found,
                 logical: LogicalFindings::default(),
                 matched_groups: MatchedGroups::default(),
+                regular_expressions_skipped: self.regular_expressions
+                    == RegularExpressions::SkippedForSize,
             });
         }
         let each_group_logical = self.each_group_logical_findings()?;
@@ -1246,6 +1253,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             types_found: self.types_found,
             logical,
             matched_groups,
+            regular_expressions_skipped: self.regular_expressions
+                == RegularExpressions::SkippedForSize,
         })
     }
 
