@@ -74,8 +74,8 @@ Every task runs through the repository's skills; each `SKILL.md` carries its own
 
 - **Work starts by claiming its issue.** No change starts until its GitHub issue is claimed: find it (the work in hand, open issues, open pull requests) or create one, then `./in-toolchain cargo xtask claim <issue>...` (with `GH_TOKEN` exported). One branch holds an issue at a time; exit 3 means someone else holds it: stop, report the holder, never take over their branch. Steps: `.claude/skills/claim/SKILL.md` (Claude: `/claim`).
 - **Handing work in follows `.claude/skills/pr/SKILL.md`** (Claude: `/pr`), always as a pull request: `main` takes no direct pushes, and a pull request merges only when its required checks pass. It closes the issues the branch holds.
-- One piece at a time, in the order in `architecture-overview/ROADMAP.md`.
-- A piece starts with its design agreed with a person: its principles in `PRODUCT.md`, what it builds as requirements in `specs/`.
+- One piece of work at a time within each of the three tracks in `architecture-overview/ROADMAP.md`, in the order it gives; the tracks run together.
+- A piece starts with its design agreed with a person: its principles in `PRODUCT.md`, how it spans the layers in `architecture-overview/ARCHITECTURE.md`, what it builds as requirements in `specs/`.
 - Requirements are written through `/lazyspec`, each married to its test. Before finishing any task, run `/lazyspec-validate`.
 - Tests come before the code they prove.
 - Anything learned about a reference scanner on the way is written into `study/` before the task ends.

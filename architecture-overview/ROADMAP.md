@@ -36,7 +36,7 @@ Each item is one line: the piece, its state (Done, In progress or Not started), 
 3. **Signature compiler**. Done. Done when: Every database file of the format compiles into an image, every signature in the pinned databases is accounted for in it, and the start-time and memory budgets are requirements whose tests pass on every change.
 4. **Matching engine**. Done. Done when: Given raw bytes, it reports the same signatures the reference scanner does, and the scan-speed budget is a requirement whose test passes on every change.
 5. **Scan core**. Done. Done when: A file of a kind needing no format module is scanned end to end with the reference scanner's limits and verdicts, within every budget.
-6. **Format modules**. In progress (ZIP and Office Open XML: stored and deflated members; OLE2: streams, not yet the macro readers, the XLM listing or decryption; plain text: its normalised text; web pages: the page without comments and the page without tags, not yet the normalised scripts, `data:` URIs or UTF-16 pages; mail: MIME parts, transfer encodings, mailboxes and uuencoded blocks, not yet bounces found by typing lines; PDF: objects, object streams, stream filters, scripts and page text, not yet decryption or the bytecode hooks; gzip, bzip2 and TAR: their members; executables: the PE and ELF header facts placed signatures use and PE section hashes, not yet version information, icons, Authenticode, unpackers or Mach-O; not yet xz, 7z, RAR, CAB, CPIO and the other archives). Done when: Each module matches the reference scanner on its own inputs in the harness, within every budget, and records the facts native mode reports as findings. Built one at a time, the most common formats first.
+6. **Format modules**. In progress (ZIP and Office Open XML: stored and deflated members; OLE2: streams, not yet the macro readers, the XLM listing or decryption; plain text: its normalised text; web pages: the page without comments, the page without tags and the normalised scripts, not yet `data:` URIs or UTF-16 pages; mail: MIME parts, transfer encodings, mailboxes and uuencoded blocks, not yet bounces found by typing lines; PDF: objects, object streams, stream filters, scripts and page text, not yet decryption or the bytecode hooks; gzip, bzip2 and TAR: their members; executables: the PE and ELF header facts placed signatures use and PE section hashes, not yet version information, icons, Authenticode, unpackers or Mach-O; not yet xz, 7z, RAR, CAB, CPIO and the other archives). Done when: Each module matches the reference scanner on its own inputs in the harness, within every budget, and records the facts native mode reports as findings. Built in the order of the signatures each brings within reach (the detection-reach track, below).
 7. **Signature programs**. Not started. Done when: Signatures that are programs run and produce the reference scanner's detections.
 8. **Updater and live update**. Not started. Done when: Published databases are fetched, verified and compiled, and a running scanner switches image with no scan lost and within the memory budget.
 9. **Interfaces**. In progress (native mode step 1, the settings table and `debar settings`). Done when: Native mode is complete (the commands, the daemon with streamed scans, and a stable library interface carrying every setting and result detail a compatibility package needs), with its findings, refusals, whole-file reach, per-file results as a stream, and hardened deployment setups (a systemd unit and a container profile); and the compatibility package for the first format's scanner, in its own repository over the native library, passes the harness for its daemon protocol, its commands' exit codes and result lines, its configuration keys that change behaviour, and its commonly used options. Native mode is built in this order: (1) the settings table and `debar settings`; (2) `debar scan` with the result stream; (3) streamed input and spill; (4) the daemon runtime; (5) HTTP; (6) early verdict; (7) the deployment setups; (8) the documentation site; (9) threads within one scan, last, with a design of its own.
@@ -45,6 +45,27 @@ Each item is one line: the piece, its state (Done, In progress or Not started), 
 12. **Hash and indicator feeds**. Not started. Done when: Published lists of known-bad hashes and similar indicators are sources, compiled into the image's hash tables, checked by lookup, and refreshed on the feed's own cadence.
 
 Pieces 10 to 12 come after the first release. Pieces 1 and 2 come first whatever else changes: every later piece is checked against the notes and the harness.
+
+## Three tracks
+
+Three tracks run at the same time, one piece of work at a time within each, each piece in its own worktree, and whoever directs the work reviews every merge against the whole design:
+
+- **Native mode**: piece 9, in the step order its line gives. Steps 2 and 3 are built on the byte store, below.
+- **Detection reach**: pieces 6 and 7, in the order of the signatures each brings within reach, by the study's count of signatures per missing part: the VBA macro readers (module source and project text), PE icons, SWF, signature programs, then the other archives and installers. The PE and ELF header facts and PE section hashes are done. Every reach item that produces bytes is built on the byte store's interface, or waits for it.
+- **Performance**: the standing track below.
+
+Anything two tracks build on, such as the format-module interface, the scan report or the settings table, is designed once, in [ARCHITECTURE.md](./ARCHITECTURE.md) and `specs/`, before either builds on it.
+
+## Where an object's bytes live: build order
+
+The design is in [ARCHITECTURE.md](./ARCHITECTURE.md), "Where an object's bytes live". Not started. Each step writes its requirements through `/lazyspec` with the code that meets them.
+
+1. **The spill gate**, in the platform layer: the randomness gate, the encrypted spill with its cipher crate measured on both architectures and its unsafe code reviewed, the private spill directory and its start checks. A cipher costing more than 1 % of a spilled byte's scan on any corpus kind comes back to the owner.
+2. **The byte store** in the scan core, with `limits.kept-size`, web-page views on demand, `memory.decoder`, `memory.page-pool` and `memory.whole-object-search` as settings, and the produced-bytes oracle extended to records, work charged, read allowance used, the time limit's cut and productions per pass. Format modules stop deciding for themselves what is held or dropped, and decoded PDF object streams come under its bounds (#92, #112, #83's two bounds).
+3. **Records and alerts**: every cause of content not scanned, the signature-format part's alerts, `limits.added-scan-time`, and `limits.module-outputs` giving a record (#95).
+4. **Native step 2**, `debar scan` with the result stream, then **native step 3**, streamed input and the spill wait.
+
+The re-reading of large compressed files and regenerated PDF parts (#72, #81) ends with step 2. #86, #93 and #103 run beside these.
 
 ## The performance track
 

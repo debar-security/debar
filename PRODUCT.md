@@ -61,6 +61,17 @@ Native mode also tells a caller what a file holds, not only whether it is known 
 
 Both are faces of one engine.
 
+## Where a scan's bytes live
+
+- **Two caps, set by the user for the machine they have, decide where bytes live:** `memory.produced-bytes`, the memory a scan may hold its produced content in, in both modes, and `spill.space`, the disk space all of one process's scans may spill to at once. In the default mode content beyond the memory cap spills to disk; in memory-only mode it is decoded again from its start, and that work counts against the scan time limit, so a file whose content needs more than the user chose can end *incomplete*, always reported. The documentation and its sizing calculator say what caps a user's files need.
+- **Disk is claimed only when a scan spills,** so a deployment that scans small files spends nothing on it, even where its temporary space is memory.
+- **The spill is always encrypted,** with a key that never leaves memory, and no setting turns that off.
+- **Load never changes a verdict.** A scan short of room waits a bounded time, oldest first, then ends with an error the caller may retry, never a verdict.
+- **What the signatures expect to see is never given up for what Debar adds.** Content Debar adds beyond it has its own headroom and work budget; when some is left out, that is a finding and the verdict is unchanged.
+- **Everything not scanned is reported with its cause,** and a file with required content not scanned is never reported as nothing found.
+
+How this is built is in [ARCHITECTURE.md](./architecture-overview/ARCHITECTURE.md), "Where an object's bytes live".
+
 ## Where Debar differs on purpose
 
 Whatever a signature cannot observe is Debar's to do better: memory held, time taken, limits enforced, and files that make other scanners fail. Whatever the scanner a signature was written for hands to matching, Debar hands it too, because that is what the signature was tested against; where that scanner hands matching less than the file holds, because of its own defects or limits, Debar may hand it more. The rules are Constitution §1 and §2.
