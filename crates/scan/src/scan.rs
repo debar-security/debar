@@ -806,6 +806,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             layer.digests = layer.digests.joined_with(digests);
         }
         let mut outcomes = matched.outcomes;
+        if outcomes.regular_expressions_skipped {
+            self.limit_reached_silently(Limit::LargestRegularExpressionObject);
+        }
         let matched_groups = std::mem::take(&mut outcomes.matched_groups);
         if outcomes.logical.do_not_cache {
             self.current_mut().do_not_cache = true;
@@ -999,7 +1002,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders
             | Limit::EmailMimeArguments
-            | Limit::EmailMimeParts => flow,
+            | Limit::EmailMimeParts
+            | Limit::LargestRegularExpressionObject => flow,
         })
     }
 
@@ -1202,6 +1206,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::EmailHeaderBytes
         | Limit::EmailHeaders
         | Limit::EmailMimeArguments
-        | Limit::EmailMimeParts => None,
+        | Limit::EmailMimeParts
+        | Limit::LargestRegularExpressionObject => None,
     }
 }

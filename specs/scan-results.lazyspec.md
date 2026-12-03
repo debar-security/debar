@@ -13,7 +13,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - Each regular file named, and each regular file under a directory named, gets one result.
 - A result is written, and reaches whoever reads the output, as soon as its file is scanned, before the next file is opened when `threads.scans` is 1.
 - With `output.format` `json-lines`, or `auto` when standard output is not a terminal, each result is one line holding one JSON object.
-- With `output.format` `text`, each result is one line starting with the file's path.
+- With `output.format` `text`, each result is one line starting with the file's path and ending with the image and the settings digest.
 
 ## A Result Names The File, Its Verdict, Its Detections, Its Findings, The Image And The Settings
 
@@ -28,6 +28,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - A file with a detection is `detected`, and its result still names each part not scanned.
 - A file with no detection and a part not scanned is `incomplete`, never `clean`.
 - A file larger than `limits.file-size` is `incomplete`, naming `limits.file-size`.
+- A file whose regular-expression signatures are not matched because it is larger than `limits.regular-expression-object-size` is `incomplete`, naming that setting.
 - A file whose hash is listed as a false positive is `clean`.
 
 ## A File That Cannot Be Scanned Gets An Error Record, And Is Never Clean

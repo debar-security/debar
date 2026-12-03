@@ -103,6 +103,30 @@ impl FileResult {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanEnd {
+    Finished,
+    ScanFailed,
+    ResultsUnwritable,
+}
+
+const SCANNED_ALL_CLEAN: u8 = 0;
+const SCANNED_DETECTED: u8 = 1;
+const SCANNED_INCOMPLETE: u8 = 2;
+const SCANNED_WITH_ERRORS: u8 = 3;
+const RESULTS_UNWRITABLE: u8 = 5;
+
+#[must_use]
+pub const fn scan_exit_code(worst: Outcome, end: ScanEnd) -> u8 {
+    match (worst, end) {
+        (Outcome::Detected, _) => SCANNED_DETECTED,
+        (_, ScanEnd::ResultsUnwritable) => RESULTS_UNWRITABLE,
+        (_, ScanEnd::ScanFailed) | (Outcome::Error, ScanEnd::Finished) => SCANNED_WITH_ERRORS,
+        (Outcome::Incomplete, ScanEnd::Finished) => SCANNED_INCOMPLETE,
+        (Outcome::Clean | Outcome::Skipped, ScanEnd::Finished) => SCANNED_ALL_CLEAN,
+    }
+}
+
 pub fn scan_paths(
     image: &Image<'_>,
     paths: Vec<PathBuf>,
@@ -206,6 +230,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
+        Limit::LargestRegularExpressionObject => SettingId::RegularExpressionObjectSize,
         Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
@@ -346,7 +371,7 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
 }
 
 #[must_use]
-pub fn text_line(result: &FileResult) -> String {
+pub fn text_line(result: &FileResult, provenance: &Provenance) -> String {
     let mut line = format!("{}: ", text_of_path(result.path()));
     match result {
         FileResult::Scanned {
@@ -382,6 +407,12 @@ pub fn text_line(result: &FileResult) -> String {
             let _ = write!(line, "skipped: {}", skip_reason_word(*reason));
         }
     }
+    let _ = write!(
+        line,
+        " [image {}, settings {}]",
+        escaped_for_text(&provenance.image),
+        escaped_for_text(&provenance.settings)
+    );
     line
 }
 
@@ -505,7 +536,11 @@ mod tests {
             retryable: false,
             detections: Vec::new(),
         };
-        assert!(!text_line(&result).chars().any(needs_escaping));
+        assert!(
+            !text_line(&result, &provenance())
+                .chars()
+                .any(needs_escaping)
+        );
     }
 
     #[test]
@@ -522,7 +557,10 @@ mod tests {
         assert_eq!(parsed["verdict"], "detected");
         assert_eq!(parsed["error"]["kind"], "scan-failed");
         assert_eq!(parsed["detections"][0]["name"], "Found");
-        assert_eq!(text_line(&result), "\"p\": detected Found (error: failed)");
+        assert_eq!(
+            text_line(&result, &provenance()),
+            "\"p\": detected Found (error: failed) [image , settings ]"
+        );
     }
 
     #[test]
@@ -531,5 +569,32 @@ mod tests {
         assert!(Outcome::Error > Outcome::Incomplete);
         assert!(Outcome::Incomplete > Outcome::Skipped);
         assert!(Outcome::Skipped > Outcome::Clean);
+    }
+
+    #[test]
+    fn a_detection_exits_one_however_the_scan_ends() {
+        for end in [
+            ScanEnd::Finished,
+            ScanEnd::ScanFailed,
+            ScanEnd::ResultsUnwritable,
+        ] {
+            assert_eq!(scan_exit_code(Outcome::Detected, end), SCANNED_DETECTED);
+        }
+        assert_eq!(
+            scan_exit_code(Outcome::Clean, ScanEnd::ScanFailed),
+            SCANNED_WITH_ERRORS
+        );
+        assert_eq!(
+            scan_exit_code(Outcome::Incomplete, ScanEnd::ResultsUnwritable),
+            RESULTS_UNWRITABLE
+        );
+        assert_eq!(
+            scan_exit_code(Outcome::Error, ScanEnd::Finished),
+            SCANNED_WITH_ERRORS
+        );
+        assert_eq!(
+            scan_exit_code(Outcome::Skipped, ScanEnd::Finished),
+            SCANNED_ALL_CLEAN
+        );
     }
 }

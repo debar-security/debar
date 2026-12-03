@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use debar_interfaces::{
-    EffectiveSettings, GivenSettings, Listing, Outcome, OutputFormat, Provenance, image_digest,
-    json_line, matched_content_lines, measure_scan, ready_image, scan_paths, settings_listing,
-    text_line, write_comparison_report,
+    EffectiveSettings, GivenSettings, Listing, Outcome, OutputFormat, Provenance, ScanEnd,
+    image_digest, json_line, matched_content_lines, measure_scan, ready_image, scan_exit_code,
+    scan_paths, settings_listing, text_line, write_comparison_report,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
@@ -38,12 +38,6 @@ const SCAN_USAGE: &str = "usage: debar scan --image IMAGE [--settings-file FILE]
   directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
   could not be scanned; otherwise 2 when any is incomplete; otherwise 0. Exits 4 when the\n\
   options, the settings or the image are refused, and 5 when the results cannot be written.";
-
-const SCANNED_ALL_CLEAN: u8 = 0;
-const SCANNED_DETECTED: u8 = 1;
-const SCANNED_INCOMPLETE: u8 = 2;
-const SCANNED_WITH_ERRORS: u8 = 3;
-const RESULTS_UNWRITABLE: u8 = 5;
 
 const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
   Scans INPUT as one top-level object with the compiled IMAGE and writes REPORT in the\n\
@@ -350,7 +344,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
     let scanned = scan_paths(&image, paths, &effective, |result| {
         worst = worst.max(result.outcome());
         let line = if as_text {
-            text_line(result)
+            text_line(result, &provenance)
         } else {
             json_line(result, &provenance)
         };
@@ -362,20 +356,18 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             }
         }
     });
-    if let Err(error) = scanned {
-        eprintln!("debar: {error}");
-        return ExitCode::from(SCANNED_WITH_ERRORS);
-    }
-    if let Some(error) = unwritable {
-        eprintln!("debar: cannot write the results: {error}");
-        return ExitCode::from(RESULTS_UNWRITABLE);
-    }
-    ExitCode::from(match worst {
-        Outcome::Clean | Outcome::Skipped => SCANNED_ALL_CLEAN,
-        Outcome::Incomplete => SCANNED_INCOMPLETE,
-        Outcome::Error => SCANNED_WITH_ERRORS,
-        Outcome::Detected => SCANNED_DETECTED,
-    })
+    let end = match (scanned, unwritable) {
+        (_, Some(error)) => {
+            eprintln!("debar: cannot write the results: {error}");
+            ScanEnd::ResultsUnwritable
+        }
+        (Err(error), None) => {
+            eprintln!("debar: {error}");
+            ScanEnd::ScanFailed
+        }
+        (Ok(()), None) => ScanEnd::Finished,
+    };
+    ExitCode::from(scan_exit_code(worst, end))
 }
 
 enum SettingsRequest {

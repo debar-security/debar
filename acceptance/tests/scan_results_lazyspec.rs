@@ -19,6 +19,7 @@ use serde_json::Value;
 const BODY: &[u8] = b"BCDE";
 const DATABASE: &str = "Test.Body:0:0:42434445\nTest.Anywhere:0:*:414e5957484552452d424f4459\n";
 const ANYWHERE: &[u8] = b"ANYWHERE-BODY";
+const EXPRESSION: &str = "Test.Expression;Target:0;0&1;4d41524b;0/abc/\n";
 const ZIP_FILE_TYPE: &str = "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n";
 const DETECTION: &str = "Test.Body.UNOFFICIAL";
 const LONGEST_WAIT: Duration = Duration::from_secs(120);
@@ -29,6 +30,7 @@ fn images(test: &str, false_positive: Option<&[u8]>) -> (PathBuf, CompiledImage)
     std::fs::create_dir(&databases).unwrap();
     write_file(&databases.join("local.ndb"), DATABASE.as_bytes()).unwrap();
     write_file(&databases.join("types.ftm"), ZIP_FILE_TYPE.as_bytes()).unwrap();
+    write_file(&databases.join("local.ldb"), EXPRESSION.as_bytes()).unwrap();
     if let Some(contents) = false_positive {
         let listed = format!(
             "{}:{}:Test.Trusted\n",
@@ -192,13 +194,26 @@ fn debar_scan_writes_one_result_per_file_as_that_file_finishes() {
                 .any(|path| line.starts_with(&format!("\"{path}\": "))),
             "{REQUIREMENT}: {line}"
         );
+        assert!(
+            line.ends_with(']') && line.contains(" [image ") && line.contains(", settings "),
+            "{REQUIREMENT}: {line}"
+        );
     }
 
+    the_first_result_arrives_before_the_next_path_is_opened(REQUIREMENT, &files, &compiled, &named);
+}
+
+fn the_first_result_arrives_before_the_next_path_is_opened(
+    requirement: &str,
+    files: &Path,
+    compiled: &CompiledImage,
+    named: &Path,
+) {
     let waiting = files.join("waiting");
     make_fifo(&waiting);
     let mut child = debar_scan(&compiled.image)
         .arg("--threads.scans=1")
-        .arg(&named)
+        .arg(named)
         .arg(&waiting)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -224,7 +239,7 @@ fn debar_scan_writes_one_result_per_file_as_that_file_finishes() {
     }
     assert!(
         first.is_ok(),
-        "{REQUIREMENT}: no result before the FIFO was written"
+        "{requirement}: no result before the FIFO was written"
     );
     let waiting_for_writer = waiting.clone();
     std::thread::spawn(move || {
@@ -240,9 +255,9 @@ fn debar_scan_writes_one_result_per_file_as_that_file_finishes() {
     if status.is_err() {
         kill();
     }
-    assert!(status.is_ok(), "{REQUIREMENT}: debar scan did not end");
+    assert!(status.is_ok(), "{requirement}: debar scan did not end");
     let first: Value = serde_json::from_str(&first.unwrap()).unwrap();
-    assert_eq!(first["path"], named.to_str().unwrap(), "{REQUIREMENT}");
+    assert_eq!(first["path"], named.to_str().unwrap(), "{requirement}");
 }
 
 #[test]
@@ -383,6 +398,37 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() {
     assert!(
         findings(large).contains(&("file-size".to_owned(), Some("limits.file-size".to_owned()))),
         "{REQUIREMENT}: {large}"
+    );
+
+    a_skipped_regular_expression_leaves_the_file_incomplete(REQUIREMENT, &files, &compiled);
+}
+
+fn a_skipped_regular_expression_leaves_the_file_incomplete(
+    requirement: &str,
+    files: &Path,
+    compiled: &CompiledImage,
+) {
+    let marked = files.join("marked");
+    write_file(&marked, b"MARK and no expression").unwrap();
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)
+            .arg("--limits.regular-expression-object-size=10B")
+            .arg(&marked),
+    );
+    let skipped = record_for(&records, &marked);
+    assert_eq!(skipped["verdict"], "incomplete", "{requirement}: {skipped}");
+    assert!(
+        findings(skipped).contains(&(
+            "regular-expression-object-size".to_owned(),
+            Some("limits.regular-expression-object-size".to_owned())
+        )),
+        "{requirement}: {skipped}"
+    );
+    let (_, records) = scanned(debar_scan(&compiled.image).arg(&marked));
+    assert_eq!(
+        record_for(&records, &marked)["verdict"],
+        "clean",
+        "{requirement}"
     );
 }
 
