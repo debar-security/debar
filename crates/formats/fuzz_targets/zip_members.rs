@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![no_main]
+#![allow(clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::alloc::System;
 use std::sync::OnceLock;
@@ -13,8 +14,8 @@ use debar_image::{
     TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver, ScanSettings, ScanTime,
-    scan_with_modules,
+    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
+    ScanSettings, ScanTime, scan_with_modules,
 };
 use libfuzzer_sys::fuzz_target;
 

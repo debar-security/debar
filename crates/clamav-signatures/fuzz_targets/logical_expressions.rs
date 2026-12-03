@@ -8,13 +8,16 @@ use libfuzzer_sys::fuzz_target;
 const SUBSIGNATURES: usize = 64;
 
 fuzz_target!(|expression: &[u8]| {
-    if expression.iter().any(|byte| matches!(byte, b';' | b'\n' | b'/')) {
+    if expression
+        .iter()
+        .any(|byte| matches!(byte, b';' | b'\n' | b'/'))
+    {
         return;
     }
     let mut line = b"Fuzz.Expression;Target:0;".to_vec();
     line.extend_from_slice(expression);
     for index in 0..SUBSIGNATURES {
-        line.extend_from_slice(format!(";4142{:04x}", index).as_bytes());
+        line.extend_from_slice(format!(";4142{index:04x}").as_bytes());
     }
     line.push(b'\n');
     let files = [DatabaseFile {
@@ -25,7 +28,7 @@ fuzz_target!(|expression: &[u8]| {
         let mut trimmed = b"Fuzz.Expression;Target:0;".to_vec();
         trimmed.extend_from_slice(expression);
         for index in 0..subsignatures {
-            trimmed.extend_from_slice(format!(";4142{:04x}", index).as_bytes());
+            trimmed.extend_from_slice(format!(";4142{index:04x}").as_bytes());
         }
         trimmed.push(b'\n');
         let files = [DatabaseFile {

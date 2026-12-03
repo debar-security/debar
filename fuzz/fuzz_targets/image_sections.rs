@@ -1,5 +1,11 @@
 #![forbid(unsafe_code)]
 #![no_main]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::indexing_slicing,
+    clippy::too_many_lines
+)]
 
 use debar_image::{
     ByteSet, Category, CertificateRule, CertificateTrust, Digest, DigestAlgorithm, EngineFeature,
@@ -261,10 +267,11 @@ fuzz_target!(|data: &[u8]| {
         .iter()
         .flat_map(|section| section.range.clone())
         .collect();
-    for pair in data.chunks_exact(3) {
-        let at = usize::from(u16::from_le_bytes([pair[0], pair[1]]));
+    let (changes, _) = data.as_chunks::<3>();
+    for &[low, high, flip] in changes {
+        let at = usize::from(u16::from_le_bytes([low, high]));
         if let Some(offset) = section_bytes.get(at % section_bytes.len().max(1)) {
-            bytes[*offset] ^= pair[2];
+            bytes[*offset] ^= flip;
         }
     }
     let Ok(image) = Image::open(&bytes) else {

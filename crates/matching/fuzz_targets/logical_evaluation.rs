@@ -1,11 +1,16 @@
 #![forbid(unsafe_code)]
 #![no_main]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::expect_used
+)]
 
 use debar_image::{
-    LogicalOutcome,
-    Category, ContentSubsignature, Subsignature, CountComparison, CountTest, Expression, Image, ImageBuilder,
-    Indicator, KindDescription, LogicalConditions, LogicalSignature, MaskedByte, ObjectKind,
-    OwnBytes, Pattern, PatternElement, Placement, RecognitionRank, SignatureGroup,
+    Category, ContentSubsignature, CountComparison, CountTest, Expression, Image, ImageBuilder,
+    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte,
+    ObjectKind, OwnBytes, Pattern, PatternElement, Placement, RecognitionRank, SignatureGroup,
+    Subsignature,
 };
 use debar_matching::{
     GroupSelection, ObjectContext, PatternRequest, PatternScan, PatternSettings, ScanEnd,
@@ -46,7 +51,11 @@ fn count(choices: &mut Choices<'_>) -> CountTest {
 }
 
 fn expression(choices: &mut Choices<'_>, depth: u32) -> Expression {
-    let choice = if depth >= DEEPEST { 0 } else { choices.next() % 5 };
+    let choice = if depth >= DEEPEST {
+        0
+    } else {
+        choices.next() % 5
+    };
     let index = u16::from(choices.next() % 4);
     match choice {
         0 => Expression::Subsignature { index, count: None },
@@ -94,10 +103,12 @@ fn subsignature(bytes: &[u8], folded: bool) -> ContentSubsignature {
 
 fn image(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
     let mut builder = ImageBuilder::new();
-    let names: Vec<String> = (0..4).map(|index| format!("Fuzz.Logical-{index}")).collect();
+    let names: Vec<String> = (0..4)
+        .map(|index| format!("Fuzz.Logical-{index}"))
+        .collect();
     let subsignatures: Vec<Subsignature> = SUBSIGNATURES
         .iter()
-        .map(|bytes| Subsignature::Content(subsignature(bytes, choices.next() % 2 == 0)))
+        .map(|bytes| Subsignature::Content(subsignature(bytes, choices.next().is_multiple_of(2))))
         .collect();
     let conditions = LogicalConditions::default();
     for name in &names {

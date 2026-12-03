@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![no_main]
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::ImageBuilder;

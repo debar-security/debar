@@ -1,5 +1,11 @@
 #![forbid(unsafe_code)]
 #![no_main]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 
 use std::alloc::System;
 
@@ -48,7 +54,10 @@ fn context() -> ModuleContext {
 fn hashed_sections_stay_inside(object: &[u8]) {
     let mut context = context();
     let mut sections = WINDOWS_EXECUTABLE_SECTIONS
-        .open(Object::borrowed(&object, WorkMeter::unlimited()), &mut context)
+        .open(
+            Object::borrowed(&object, WorkMeter::unlimited()),
+            &mut context,
+        )
         .unwrap();
     let Some(output) = sections.next(&mut context).unwrap() else {
         panic!("the section table is given");

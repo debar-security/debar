@@ -24,7 +24,7 @@ pub const FORBIDDEN_OUTSIDE_THE_EXEMPTIONS: [(&str, &str); 3] = [
     ("clippy", "disallowed_types"),
 ];
 
-pub const LINT_EXEMPTIONS: [LintExemption; 3] = [
+pub const LINT_EXEMPTIONS: [LintExemption; 4] = [
     LintExemption {
         member: "debar-platform",
         lints: &[
@@ -52,6 +52,14 @@ pub const LINT_EXEMPTIONS: [LintExemption; 3] = [
     LintExemption {
         member: "acceptance",
         lints: OUTSIDE_THE_PRODUCT_EXEMPTIONS,
+    },
+    LintExemption {
+        member: "debar-fuzz",
+        lints: &[ExemptLint {
+            tool: "clippy",
+            lint: "disallowed_types",
+            level: "allow",
+        }],
     },
 ];
 
@@ -99,7 +107,7 @@ impl fmt::Display for LintTableFinding {
             ),
             Self::CopyDiffers { member } => write!(
                 formatter,
-                "{member} is its own workspace and cannot inherit [workspace.lints], so its lint table must equal [workspace.lints] exactly"
+                "{member} is its own workspace and cannot inherit [workspace.lints], so its lint table must equal [workspace.lints] but for its exemptions in xtask/src/lint_tables.rs"
             ),
             Self::ClippyConfigurationOutsideTheRoot { path } => write!(
                 formatter,
@@ -170,15 +178,19 @@ fn member_lint_finding(
     member_lints: &Table,
     workspace_lints: &Table,
 ) -> Option<LintTableFinding> {
+    let exemption = LINT_EXEMPTIONS
+        .iter()
+        .find(|exemption| exemption.member == member.name);
     if OUTSIDE_THE_WORKSPACE.contains(&member.name.as_str()) {
-        return (member_lints != workspace_lints).then(|| LintTableFinding::CopyDiffers {
+        let expected = exemption.map_or_else(
+            || workspace_lints.clone(),
+            |exemption| exempted(workspace_lints, exemption),
+        );
+        return (*member_lints != expected).then(|| LintTableFinding::CopyDiffers {
             member: member.name.clone(),
         });
     }
-    match LINT_EXEMPTIONS
-        .iter()
-        .find(|exemption| exemption.member == member.name)
-    {
+    match exemption {
         Some(exemption) => (*member_lints != exempted(workspace_lints, exemption)).then(|| {
             LintTableFinding::ExemptionDiffers {
                 member: member.name.clone(),

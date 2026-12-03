@@ -33,7 +33,6 @@ const MIRI_FLAGS_FOR_THE_FILESYSTEM_GATE: &str = "-Zmiri-disable-isolation";
 const FUZZ_DIRECTORY: &str = "fuzz";
 const FUZZ_MANIFEST: &str = "fuzz/Cargo.toml";
 const FUZZ_PACKAGE: &str = "debar-fuzz";
-const FUZZ_LIBRARY_ROOT: &str = "src/lib.rs";
 const FUZZ_SECONDS_PER_TARGET: u32 = 60;
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
@@ -113,17 +112,17 @@ impl Check {
             Self::Workflows => run_command(root, "zizmor", &[WORKFLOWS]),
             Self::FuzzTargets => {
                 let fuzz = root.join(FUZZ_DIRECTORY);
-                run_command(&fuzz, "cargo", &["check", "--bins", "--locked"])?;
-                run_command(
-                    &fuzz,
-                    "rustfmt",
-                    &["--check", "--edition", "2024", FUZZ_LIBRARY_ROOT],
-                )?;
+                run_command(&fuzz, "cargo", &["fmt", "--check"])?;
                 run_command(
                     &fuzz,
                     "cargo",
                     &[
-                        "clippy", "--lib", "--tests", "--locked", "--", "-D", "warnings",
+                        "clippy",
+                        "--all-targets",
+                        "--locked",
+                        "--",
+                        "-D",
+                        "warnings",
                     ],
                 )?;
                 run_command(&fuzz, "cargo", &["test", "--lib", "--locked"])

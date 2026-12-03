@@ -1,14 +1,15 @@
 #![forbid(unsafe_code)]
 #![no_main]
+#![allow(clippy::as_conversions, clippy::expect_used, clippy::too_many_lines)]
 
 use debar_image::{
     ByteSet, Category, ContextTest, ExecutableAnchor, Image, ImageBuilder, Indicator,
     KindDescription, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, RecognitionRank, SignatureGroup,
 };
-use debar_matching::{ObjectContext, UnwantedCategories, 
-    ExecutableLayout, ExecutableSection, GroupSelection, PatternRequest, PatternScan,
-    PatternSettings,
+use debar_matching::{
+    ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
+    PatternScan, PatternSettings, UnwantedCategories,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);

@@ -1,11 +1,17 @@
 #![forbid(unsafe_code)]
 #![no_main]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::expect_used,
+    clippy::indexing_slicing
+)]
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::{Image, ImageBuilder, ObjectKind};
-use debar_matching::{ObjectContext, UnwantedCategories, 
-    ExecutableLayout, ExecutableSection, GroupSelection, PatternRequest, PatternScan,
-    PatternSettings,
+use debar_matching::{
+    ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
+    PatternScan, PatternSettings, UnwantedCategories,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -65,7 +71,8 @@ fuzz_target!(|data: &[u8]| {
             image_fuzzy_hash: None,
         };
         let layout = layout.clone();
-        let mut scan = PatternScan::new(&image, request, || Ok(Some(layout))).expect("the scan starts");
+        let mut scan =
+            PatternScan::new(&image, request, || Ok(Some(layout))).expect("the scan starts");
         for chunk in object.chunks(7) {
             scan.feed(chunk).expect("a chunk is accepted");
         }

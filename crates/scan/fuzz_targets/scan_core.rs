@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![no_main]
+#![allow(clippy::unwrap_used)]
 
 #[path = "../tests/modules/test_container.rs"]
 mod test_container;
@@ -12,8 +13,8 @@ use debar_formats::FormatModule;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::Image;
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver, ScanSettings, ScanTime,
-    scan_with_modules,
+    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
+    ScanSettings, ScanTime, scan_with_modules,
 };
 use libfuzzer_sys::fuzz_target;
 use test_container::{MAGIC, TEST_CONTAINER_MODULE, add_body, test_container_image_builder};

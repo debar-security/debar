@@ -12,11 +12,18 @@ const SEPARATOR: u8 = 0xff;
 fn header(kind_signature: &[u8], payload: &[u8]) -> Vec<u8> {
     let digest: String = Md5::digest(payload)
         .iter()
-        .map(|byte| format!("{byte:02x}"))
+        .flat_map(|byte| {
+            [byte >> 4, byte & 0x0f].map(|nibble| char::from_digit(u32::from(nibble), 16))
+        })
+        .flatten()
         .collect();
-    let mut container =
-        format!("ClamAV-VDB:01 Jan 2026 00-00 +0000:1:1:90:{digest}:").into_bytes();
-    container.extend(kind_signature.iter().filter(|byte| **byte != b':').take(200));
+    let mut container = format!("ClamAV-VDB:01 Jan 2026 00-00 +0000:1:1:90:{digest}:").into_bytes();
+    container.extend(
+        kind_signature
+            .iter()
+            .filter(|byte| **byte != b':')
+            .take(200),
+    );
     container.extend_from_slice(b":fuzz:1");
     container.resize(HEADER_LENGTH, b' ');
     container.truncate(HEADER_LENGTH);

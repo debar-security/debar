@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
 #![no_main]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing
+)]
 
 use debar_image::{
     Assertion, BacktrackingProgram, ByteSet, ExpressionTree, Greed, LookDirection, TreeRepetition,
@@ -41,7 +46,11 @@ impl Bytes<'_> {
     }
 
     fn tree(&mut self, depth: u32) -> ExpressionTree {
-        let choice = if depth >= DEEPEST { self.next() % 3 } else { self.next() % 12 };
+        let choice = if depth >= DEEPEST {
+            self.next() % 3
+        } else {
+            self.next() % 12
+        };
         let child = |bytes: &mut Self| Box::new(bytes.tree(depth + 1));
         match choice {
             0 => ExpressionTree::Byte(ByteSet::of([self.next() % 4 + b'a'])),
@@ -51,15 +60,22 @@ impl Bytes<'_> {
                 ExpressionTree::Byte(ByteSet::of(low..=high))
             }
             2 => ExpressionTree::Assertion(ASSERTIONS[usize::from(self.next()) % ASSERTIONS.len()]),
-            3 | 4 => ExpressionTree::Concat((0..self.next() % 4).map(|_| self.tree(depth + 1)).collect()),
-            5 => ExpressionTree::Alternation((0..=self.next() % 3).map(|_| self.tree(depth + 1)).collect()),
+            3 | 4 => {
+                ExpressionTree::Concat((0..self.next() % 4).map(|_| self.tree(depth + 1)).collect())
+            }
+            5 => ExpressionTree::Alternation(
+                (0..=self.next() % 3)
+                    .map(|_| self.tree(depth + 1))
+                    .collect(),
+            ),
             6 => {
                 let min = u32::from(self.next() % 4);
                 let max = match self.next() % 3 {
                     0 => None,
                     _ => Some(min + u32::from(self.next() % 4)),
                 };
-                let greed = [Greed::Greedy, Greed::Lazy, Greed::Possessive][usize::from(self.next() % 3)];
+                let greed =
+                    [Greed::Greedy, Greed::Lazy, Greed::Possessive][usize::from(self.next() % 3)];
                 ExpressionTree::Repetition(Box::new(TreeRepetition {
                     min,
                     max,
@@ -76,11 +92,15 @@ impl Bytes<'_> {
             }
             8 if self.groups > 0 => ExpressionTree::Backreference {
                 group: 1 + u32::from(self.next()) % self.groups,
-                caseless: self.next() % 2 == 0,
+                caseless: self.next().is_multiple_of(2),
             },
             9 => ExpressionTree::Lookaround {
-                direction: if self.next() % 2 == 0 { LookDirection::Ahead } else { LookDirection::Behind },
-                negated: self.next() % 2 == 0,
+                direction: if self.next().is_multiple_of(2) {
+                    LookDirection::Ahead
+                } else {
+                    LookDirection::Behind
+                },
+                negated: self.next().is_multiple_of(2),
                 item: child(self),
             },
             10 => ExpressionTree::Atomic(child(self)),
@@ -102,7 +122,10 @@ fuzz_target!(|data: &[u8]| {
         }
         return;
     }
-    let mut bytes = Bytes { data: shape, groups: 0 };
+    let mut bytes = Bytes {
+        data: shape,
+        groups: 0,
+    };
     let tree = bytes.tree(0);
     let Ok(program) = compile_backtracking(&tree) else {
         return;

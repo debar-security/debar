@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![no_main]
+#![allow(clippy::as_conversions, clippy::expect_used)]
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::{Image, ImageBuilder, ObjectKind};
