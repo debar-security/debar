@@ -6,7 +6,7 @@ use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::threads::{Continue, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
-use debar_scan::{Completion, Limit, ScanFailure, ScanReport, Unobserved, Verdict, scan};
+use debar_scan::{Completion, LayerId, Limit, ScanFailure, ScanReport, Unobserved, Verdict, scan};
 use serde_json::{Map, Value, json};
 
 use crate::comparison_report::{limit_name, lowercase_hex};
@@ -33,6 +33,7 @@ pub enum FileVerdict {
 pub struct NotScanned {
     pub limit: &'static str,
     pub setting: Option<String>,
+    part: Option<LayerId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,18 +166,26 @@ fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
         .map(|reported| reported.name)
         .collect();
     let mut not_scanned: Vec<NotScanned> = Vec::new();
-    let mut add = |limit: &'static str, setting: Option<String>| {
-        let finding = NotScanned { limit, setting };
+    let mut add = |limit: &'static str, setting: Option<String>, part: Option<LayerId>| {
+        let finding = NotScanned {
+            limit,
+            setting,
+            part,
+        };
         if !not_scanned.contains(&finding) {
             not_scanned.push(finding);
         }
     };
     for reached in &report.limits {
-        add(limit_name(reached.limit), setting_bounding(reached.limit));
+        add(
+            limit_name(reached.limit),
+            setting_bounding(reached.limit),
+            Some(reached.layer),
+        );
     }
     if let Completion::Incomplete(failure) = report.completion {
         match bound_that_ended(&failure) {
-            Some((limit, setting)) => add(limit, setting_named(setting)),
+            Some((limit, setting)) => add(limit, setting_named(setting), None),
             None => {
                 return match failure {
                     ScanFailure::Input(error) => {
@@ -585,6 +594,7 @@ mod tests {
             not_scanned: vec![NotScanned {
                 limit: "file-size",
                 setting: Some("limits.file-size".to_owned()),
+                part: None,
             }],
         };
         assert_eq!(result.outcome(), Outcome::Detected);
