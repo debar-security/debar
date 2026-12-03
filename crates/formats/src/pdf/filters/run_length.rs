@@ -27,6 +27,10 @@ impl RunLength {
 }
 
 impl Decoder for RunLength {
+    fn kept_bytes(&self) -> u64 {
+        0
+    }
+
     fn decode(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
         let mut at = 0usize;
         loop {

@@ -669,7 +669,6 @@ const DECLARED_SIZE_AT: usize = 120;
 const DECLARED_BEYOND_EVERY_LIMIT: u32 = 0x7fff_ffff;
 const COMPRESSED_STREAM_HEADER: &[u8] = b"\x00\x00\x00\x00";
 const BEYOND_THE_HELD_PRODUCED_BYTES: usize = 17 * 1024 * 1024;
-const BEYOND_THE_HELD_OBJECT_STREAMS: usize = 9 * 1024 * 1024;
 const SCAN_SIZE_UNDER_THE_DECODED: &str = "250000";
 const SCAN_SIZE_LEFT_INSIDE_THE_DROPPED_CHUNK: usize = 202_000;
 const INCOMPRESSIBLE_DIR_STREAM: usize = 6 * 1024 * 1024;
@@ -705,37 +704,6 @@ fn ole2_stream_declaring_beyond_every_limit() -> Vec<u8> {
     let declared = DECLARED_BEYOND_EVERY_LIMIT.to_le_bytes();
     let at = directory_entry_offset(layout, 1).saturating_add(DECLARED_SIZE_AT);
     document[at..at.saturating_add(declared.len())].copy_from_slice(&declared);
-    document
-}
-
-fn object_stream_holding_a_script(length: usize) -> Vec<u8> {
-    let mut held = b"7 0 << /S /JavaScript /JS (var x = 1;) >>".to_vec();
-    held.resize(length, b' ');
-    held
-}
-
-fn pdf_with_a_raw_object_stream_of(length: usize) -> Vec<u8> {
-    pdf_with_an_object_stream("", &object_stream_holding_a_script(length))
-}
-
-fn pdf_with_a_flate_object_stream_decoding_to(length: usize) -> Vec<u8> {
-    pdf_with_an_object_stream(
-        " /Filter /FlateDecode",
-        &zlib_stream(&object_stream_holding_a_script(length)),
-    )
-}
-
-fn pdf_with_an_object_stream(filter: &str, data: &[u8]) -> Vec<u8> {
-    let mut document = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n2 0 obj\n".to_vec();
-    document.extend_from_slice(
-        format!(
-            "<< /Type/ObjStm /N 1 /First 4{filter} /Length {}>>\nstream\n",
-            data.len()
-        )
-        .as_bytes(),
-    );
-    document.extend_from_slice(data);
-    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
     document
 }
 
@@ -959,25 +927,9 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
         serde_json::json!(["held-bytes"]),
         "{REQUIREMENT}: a VBA project whose dir stream itself does not fit the held bytes"
     );
-    assert_eq!(
-        limits_reached(
-            &pdf_with_a_raw_object_stream_of(BEYOND_THE_HELD_OBJECT_STREAMS),
-            &[]
-        ),
-        serde_json::json!(["held-bytes"]),
-        "{REQUIREMENT}: a PDF object stream too large to hold"
-    );
 
     the_compressed_ole2_stream_cut_alerts_when_asked(REQUIREMENT, &scanned);
     the_mail_limits_are_named_without_an_alert(REQUIREMENT, &scanned);
-    assert_eq!(
-        limits_reached(
-            &pdf_with_a_flate_object_stream_decoding_to(BEYOND_THE_HELD_PRODUCED_BYTES),
-            &[]
-        ),
-        serde_json::json!(["held-bytes"]),
-        "{REQUIREMENT}: a PDF object stream decoding past the held bytes"
-    );
     a_regular_expression_skipped_for_size_is_named(REQUIREMENT);
 }
 

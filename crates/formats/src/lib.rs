@@ -8,7 +8,9 @@ mod decoded_child;
 mod decoding;
 mod executable_layout;
 mod facts;
+mod filter_chain;
 mod gzip;
+mod held_bytes;
 mod html;
 mod limits;
 mod little_endian;
@@ -22,6 +24,7 @@ mod plain_text;
 mod prefix_codes;
 mod pulled;
 mod regenerated;
+mod seven_zip;
 mod tar;
 mod windows_executable_sections;
 mod xz;
@@ -32,6 +35,7 @@ pub use executable_layout::executable_layout;
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
+pub use held_bytes::{HeldBytes, ProducedBytesHeld};
 pub use limits::{Limit, Reached, Room};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use module::{
@@ -46,6 +50,7 @@ pub use html::{HTML_PAGES, HtmlPages};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
+pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use xz::{XZ_FILES, XzFiles};
@@ -56,6 +61,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &GZIP_FILES,
     &BZIP2_FILES,
     &XZ_FILES,
+    &SEVEN_ZIP_ARCHIVES,
     &TAR_ARCHIVES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

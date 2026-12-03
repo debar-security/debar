@@ -5,11 +5,11 @@ use lzma_rust2::{Action, FilterConfig, Lzma2Stream, Status};
 
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::{DamagedContent, DecodedStream};
+use crate::filter_chain::FilterChain;
 use crate::lzma_history::refers_back_beyond_the_window;
 use crate::object::Object;
 use crate::regenerated::ByteStream;
 use crate::xz::block_check::{BlockCheck, CheckKind};
-use crate::xz::filter_chain::FilterChain;
 use crate::xz::headers::{
     BlockHeader, BlocksSummary, FilterFlags, FoundAt, IndexRecord, NextInStream, Read, StreamFlags,
     read_block_header_or_index, read_index, read_stream_footer, read_stream_header,

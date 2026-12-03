@@ -39,6 +39,7 @@ const COMPRESSED_CONTAINER: u8 = 0x01;
 const COMPRESSED_CHUNK: u16 = 0b1011 << 12;
 const CHUNK_BYTES: usize = 4096;
 const LITERALS_PER_FLAG_BYTE: usize = 8;
+const LONG_DOCSTRING_BYTES: usize = 1500;
 
 fn image() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
@@ -111,13 +112,52 @@ fn compressed(source: &[u8]) -> Vec<u8> {
     container
 }
 
+fn compressed_with_runs_copied(source: &[u8]) -> Vec<u8> {
+    const SHORTEST_COPY: usize = 3;
+    let mut container = vec![COMPRESSED_CONTAINER];
+    for chunk in source.chunks(CHUNK_BYTES) {
+        let mut body = Vec::new();
+        let mut at = 0;
+        while at < chunk.len() {
+            let flags_at = body.len();
+            body.push(0u8);
+            for token in 0..LITERALS_PER_FLAG_BYTE {
+                if at == chunk.len() {
+                    break;
+                }
+                let bit_count = (at.max(1) - 1).bit_width().max(4);
+                let longest = (0xffff_usize >> bit_count) + SHORTEST_COPY;
+                let run = chunk[at..]
+                    .iter()
+                    .take(longest)
+                    .take_while(|byte| at > 0 && **byte == chunk[at - 1])
+                    .count();
+                if run >= SHORTEST_COPY {
+                    body[flags_at] |= 1 << token;
+                    body.extend_from_slice(
+                        &u16::try_from(run - SHORTEST_COPY).unwrap().to_le_bytes(),
+                    );
+                    at += run;
+                } else {
+                    body.push(chunk[at]);
+                    at += 1;
+                }
+            }
+        }
+        let size_less_three = u16::try_from(body.len() + 2 - 3).unwrap();
+        container.extend_from_slice(&(COMPRESSED_CHUNK | size_less_three).to_le_bytes());
+        container.extend_from_slice(&body);
+    }
+    container
+}
+
 fn record(into: &mut Vec<u8>, id: u16, data: &[u8]) {
     into.extend_from_slice(&id.to_le_bytes());
     into.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
     into.extend_from_slice(data);
 }
 
-fn dir_stream_of_one_module(module: &str) -> Vec<u8> {
+fn dir_stream_of_one_module(module: &str, docstring: &[u8]) -> Vec<u8> {
     let unicode: Vec<u8> = module.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut records = Vec::new();
     record(&mut records, 0x0001, &1u32.to_le_bytes());
@@ -125,7 +165,7 @@ fn dir_stream_of_one_module(module: &str) -> Vec<u8> {
     record(&mut records, 0x0014, &0x409u32.to_le_bytes());
     record(&mut records, 0x0003, &1252u16.to_le_bytes());
     record(&mut records, 0x0004, b"VBAProject");
-    record(&mut records, 0x0005, b"");
+    record(&mut records, 0x0005, docstring);
     record(&mut records, 0x0040, b"");
     record(&mut records, 0x0006, b"");
     record(&mut records, 0x003d, b"");
@@ -198,6 +238,10 @@ fn unused_directory_entry() -> [u8; DIRECTORY_ENTRY_BYTES] {
 }
 
 fn word_macro_document() -> Vec<u8> {
+    word_macro_document_with_a_dir_of(compressed(&dir_stream_of_one_module("Module1", b"")))
+}
+
+fn word_macro_document_with_a_dir_of(compressed_dir: Vec<u8>) -> Vec<u8> {
     let entries = [
         Entry {
             name: "Root Entry",
@@ -225,7 +269,7 @@ fn word_macro_document() -> Vec<u8> {
             kind: STREAM,
             right: 4,
             child: NO_ENTRY,
-            contents: compressed(&dir_stream_of_one_module("Module1")),
+            contents: compressed_dir,
         },
         Entry {
             name: "Module1",
@@ -362,5 +406,54 @@ fn a_vba_project_scanned_holding_no_produced_bytes_is_left_out_and_names_held_by
             .any(|reached| reached.limit == Limit::MostProducedBytesHeld),
         "#92: the project text left out names held-bytes among the limits reached: {:?}",
         holding_none.limits
+    );
+}
+
+fn scanned_within_the_scan_size(document: &[u8], largest_scan: usize) -> ScanReport {
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    let settings = EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: vec![
+            ("matching.every-match".to_owned(), "true".to_owned()),
+            ("limits.scan-size".to_owned(), format!("{largest_scan}B")),
+        ],
+    })
+    .unwrap()
+    .scan_settings();
+    scan(&image, &Held(document), &settings, &mut Unobserved)
+}
+
+#[test]
+fn a_dir_stream_larger_than_the_scan_size_left_still_gives_the_project_text() {
+    let dir = dir_stream_of_one_module("Module1", &[b'd'; LONG_DOCSTRING_BYTES]);
+    let compressed_dir = compressed_with_runs_copied(&dir);
+    let streams =
+        compressed_dir.len() + compressed(MODULE_SOURCE).len() + MINIMAL_VBA_PROJECT_STREAM.len();
+    let document = word_macro_document_with_a_dir_of(compressed_dir);
+    let room_for_every_stream_and_the_dir_twice = streams + 2 * dir.len();
+    let mut detected = false;
+
+    for left in (0..=room_for_every_stream_and_the_dir_twice).step_by(64) {
+        let report = scanned_within_the_scan_size(&document, document.len() + left);
+        detected = detections(&report).contains(&IN_THE_PROJECT_TEXT);
+        let named = |limit: Limit| report.limits.iter().any(|reached| reached.limit == limit);
+        assert!(
+            !named(Limit::MostProducedBytesHeld),
+            "{left} bytes of scan size left beyond the file name held-bytes: {:?}",
+            report.limits
+        );
+        assert!(
+            detected || named(Limit::LargestScan),
+            "{left} bytes of scan size left beyond the file neither give the project text nor name scan-size: {:?}, {:?}",
+            report.reported,
+            report.limits
+        );
+    }
+
+    assert!(
+        detected,
+        "the project text is given once the scan size leaves room for every stream"
     );
 }

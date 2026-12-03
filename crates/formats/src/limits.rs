@@ -9,6 +9,9 @@ pub enum Limit {
     MostDecodedScriptBytes,
     MostProducedBytesHeld,
     LargestDecoderHistory,
+    LargestDecodedFolder,
+    UnsupportedCompression,
+    DamagedStructure,
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
     EmailLineFolds,
@@ -48,6 +51,14 @@ impl Room {
             return Err(Limit::MostFiles);
         }
         Ok(())
+    }
+
+    #[must_use]
+    pub fn largest_admitted(&self) -> Option<u64> {
+        match (self.largest_file, self.scan_bytes_left) {
+            (Some(largest), Some(left)) => Some(largest.min(left)),
+            (largest, left) => largest.or(left),
+        }
     }
 }
 

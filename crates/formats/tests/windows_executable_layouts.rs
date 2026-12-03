@@ -8,7 +8,7 @@
 )]
 
 use debar_formats::{
-    ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object, Room,
+    ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
     WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
@@ -148,6 +148,7 @@ impl Pe {
             },
             None,
             WorkMeter::unlimited(),
+            &ProducedBytesHeld::default(),
         );
         let mut sections = WINDOWS_EXECUTABLE_SECTIONS
             .open(

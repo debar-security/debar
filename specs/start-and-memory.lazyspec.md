@@ -24,12 +24,17 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 
 - It is measured as the peak heap while scanning a file of 100 MiB whose regular expressions are matched over the whole of it, less the peak heap when the file is too small to be scanned.
 
+## A PDF's Object Streams Are Held Among The Produced Bytes
+
+- The decoded object streams a PDF holds count among the produced bytes held, for as long as the document is scanned, and an object stream that does not fit is decoded again from the file when its objects are found or read.
+- A PDF of 40 object streams of 1 MiB, each holding its own script, scanned with `memory.produced-bytes` at 2 MiB or with no bound, has every script detected.
+- At 2 MiB, that scan's own peak heap is less than 4.25 MiB above scanning a PDF of no object streams, and less than 1 MiB above scanning 4 of its object streams; with no bound it is more than 32 MiB above scanning 4 of them.
+
 ## What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held
 
 - Produced bytes are content Debar decompresses, decodes or normalises. A scan holds at most a set number of them at once (16 MiB by default) and produces the rest again each time it is read.
 - A file scanned holding no produced bytes and holding them without bound is seen alike by every signature, in the same order: the same objects and views handed to matching (every read matching makes of them, their depth, enclosing kinds and the kind they are matched as), the same digests tested against hash signatures, the same container entries, the same facts, the same signature matches and the same limits reached.
 - Both scans report the same verdict, detections and limits, and finish alike: complete, ended on a limit reached, or stopped by the same failure.
 - Both scans keep their time limit and limit on reading, so a scan that stops only because fewer produced bytes are held is seen differently.
-- Known exceptions, each a defect (#92): an OLE2 whose VBA `dir` stream cannot be held leaves out its VBA project text, and a PDF whose object streams pass a fixed room of 8 MiB per document leaves out their objects and the script facts they give; each names the held-bytes limit, and the scan holding none may end on that limit where the other completes.
-- An object-stream object looks to a signature like any other part of its PDF, so a PDF that names the held-bytes limit may leave out any of its own parts whole, with their views, digests and signature matches, but never part of one while the part is still seen, what lies deeper, nor a part's own facts.
+- Known exception, a defect (#92): an OLE2 whose VBA `dir` stream cannot be held leaves out its VBA project text; it names the held-bytes limit, and the scan holding none may end on that limit where the other completes.
 - Known exception, a defect (#72): content produced again reads its source again, and those reads count against the scan's limit on reading, so a scan holding fewer produced bytes can stop on that limit, seeing alike up to the stop.

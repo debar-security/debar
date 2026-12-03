@@ -30,6 +30,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## limits.reads-per-scanned-byte Bounds The Bytes One Scan Reads From The File
 
 - A scan reads at most this many times `limits.scan-size` from the file; one that would read more ends incomplete.
+- A PDF's stream content read again reads the scanned file outside `limits.reads-per-scanned-byte`, each byte charged to `limits.scan-time`; each decoding of a stream builds its source at most once more for each of its filters.
 
 ## limits.section-hash-bytes-per-object-byte Bounds The Bytes Hashed For One Windows Program's Sections
 
@@ -47,9 +48,22 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.
 - At `0B` they are decoded again from the file when read, so the scan reads more of the file than at the default.
 
+## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
+
+- Scripts in a PDF object stream give the same detections and verdict at any value of `memory.produced-bytes`, holding the whole stream, only each object, or nothing, and name no limit, unless the scan-time limit is reached.
+- Known exception, a defect (#72): a PDF inside a member that is itself produced again, such as a gzip member not held, reads that member's source again, and those reads count against `limits.reads-per-scanned-byte`, so a scan holding fewer produced bytes can stop on that limit, named, seeing alike up to the stop.
+- An object stream not held is decoded again from the file to find its objects and to read those that fit the produced bytes held, however many objects and indirect lengths it holds, and none of its objects is left out.
+- Every decoding of it again, to find its objects or to read them, is charged to `limits.scan-time`, as its first decoding is, and so is producing again a member that holds the PDF; a scan that reaches the limit doing so names it.
+
 ## memory.decoder Bounds The History An Xz Block Is Decoded With
 
 - A block keeps the history its content needs, up to the smaller of its declared dictionary and this setting, so a dictionary declared larger than this over less content than this decodes whole.
 - Content that refers back further than this is decoded only up to that reference; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - It is independent of `memory.produced-bytes`.
 - It takes no `unbounded`, and a value over 1 GiB is refused.
+
+## memory.decoder Bounds The History A 7z Folder Is Decoded With And The 7z Header Read
+
+- A folder keeps the history its content needs, up to the smaller of its declared size and this setting.
+- Content that refers back further than this is decoded only up to that reference; files that end beyond it are not scanned, `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- An archive whose header, stored or decoded, is larger than this has no entry tested or scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.

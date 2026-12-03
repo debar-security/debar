@@ -1,0 +1,82 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# 7z archives
+
+What a scan finds inside a 7z archive, and how each entry is tested, as a user of the supported signature format observes it.
+
+## A 7z Archive's Files Are Scanned As Objects Of Their Own
+
+- Each file of more than five bytes is an object one level below the archive, in the order of the archive's header.
+- Files stored, or compressed with LZMA or LZMA2, alone or after the x86 or ARM branch filter, are decoded, whether each has a folder of its own or many share one.
+- A header that is itself compressed is decoded first.
+- Directories and empty files are not objects.
+- A detection in a file is reported on the file.
+
+## Each 7z Entry Is Tested Against Container Signatures By Its Name, Size And Position
+
+- Every entry but a directory is tested, empty files included.
+- The name tested is the low byte of each UTF-16 unit of the entry's name, up to the first unit whose low byte is zero, and empty when the archive holds no names.
+- The compressed size tested is zero, and the real size is the size the header declares.
+- The position counts every entry from 0, directories included.
+- The container tested is the archive, of its own kind.
+
+## A 7z Archive After Other Bytes Is Scanned From Its Signature
+
+- An object that is not a 7z archive and holds the 7z signature has a 7z archive one level below it, from the signature to the object's end, and that archive's files are scanned.
+
+## A 7z Archive Whose Header Cannot Be Read Has No Entry Tested Or Scanned
+
+- A header whose check fails, that runs past the archive's end, or that follows a major version other than 0 makes nothing tested or scanned.
+- A header naming more files with content than the streams it counts makes nothing tested or scanned.
+- The check of the start header is not verified.
+- A start header holding only zeros is recovered: the header is taken to run from the last header mark in the archive's final 500 bytes to its end.
+
+## A 7z Folder That Fails To Decode Has Its First File Unscanned And The Rest Cut From What Was Decoded
+
+- The file that starts a folder's decoding is not scanned when the folder fails to decode, fails its own check, or uses a method Debar treats as a failed decode, such as Deflate, rather than as unsupported compression.
+- Each later file of that folder is cut from what was decoded before the failure, followed by zeros, and is scanned when its own check holds or it has none.
+- A file whose own check fails is not scanned, and the files after it still are.
+- Each file left unscanned names `damaged-structure` among the limits reached, and the scan is not wholly scanned.
+
+## An Encrypted 7z File Is Not Scanned, And It And Every Later Entry Are Tested As Encrypted
+
+- No file of an encrypted folder is scanned, the later files of a solid one included.
+- Files of folders that are not encrypted are still scanned.
+- An archive whose header is encrypted has no entry tested or scanned.
+
+## A 7z File Over A Size Limit Is Skipped Without Its Entry Test
+
+- A file whose declared size is over the file-size limit, or over what remains of the scan-size limit, is neither tested nor scanned, and the files after it still are.
+- The file-count limit ends the archive.
+- The limit is reported when limit alerts are asked for.
+
+## Every File Of A Solid 7z Folder Is Scanned In Work That Grows Linearly With The Folder
+
+- Every file of a solid folder holding 1,000 files of 99 KiB each is scanned, at the default settings and with `memory.produced-bytes` at 64 KiB.
+- Neither scan reaches a limit.
+
+## A 7z Archive Read Past Its Damage Names Damaged Structure
+
+- With no size record, each folder holding files gives its whole size to one file, in header order, and the files after the last folder's are empty: folders of 10 and 20 bytes holding 2 and 1 files give files of 10, 20 and 0 bytes, and only the first is scanned.
+- A folder whose stream ends before its declared size has its files cut from what was decoded followed by zeros, and scanned.
+- A compressed header whose stream ends before its declared size is read with zeros after it, and its files are tested and scanned.
+- Either names `damaged-structure` among the limits reached, and the scan is not wholly scanned.
+
+## A 7z Folder Declaring More Than 1 GiB Has None Of Its Files Scanned
+
+- Each of its files is still tested against container signatures.
+- Files of the archive's other folders are scanned.
+- `decoded-folder-size` is named among the limits reached, and the scan is not wholly scanned.
+- An encrypted folder declaring more than 1 GiB has its files tested as not encrypted.
+
+## A 7z Folder Debar Does Not Decode Has None Of Its Files Scanned And Names Unsupported Compression
+
+- A folder compressed with PPMd, or after the BCJ2 filter, is not decoded.
+- Each of its files is still tested against container signatures.
+- Files of the archive's other folders are scanned.
+- `unsupported-compression` is named among the limits reached, and the scan is not wholly scanned.
+- A PPMd folder holding 20,000 files has its last file tested against container signatures, and `unsupported-compression` is the only limit reached.
