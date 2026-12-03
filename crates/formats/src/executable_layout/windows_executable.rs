@@ -1,4 +1,4 @@
-use debar_matching::{ExecutableLayout, ExecutableSection};
+use debar_matching::{ExecutableLayout, ExecutableSection, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields};
@@ -70,12 +70,17 @@ enum SectionsBeyondTheEnd {
     Removed,
 }
 
-pub fn layout(object: &dyn ObjectBytes) -> Result<Option<ExecutableLayout>, InputError> {
+pub fn layout(
+    object: &dyn ObjectBytes,
+    work: &WorkMeter,
+) -> Result<Option<ExecutableLayout>, InputError> {
     let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
         return Ok(None);
     };
     let version_information = match &parsed.headers.resource_directory {
-        Some(resources) => string_keys(object, resources, &parsed.addresses(object.length()))?,
+        Some(resources) => {
+            string_keys(object, resources, &parsed.addresses(object.length()), work)?
+        }
         None => Vec::new(),
     };
     Ok(Some(ExecutableLayout {

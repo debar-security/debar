@@ -6,15 +6,16 @@ mod windows_executable;
 pub(crate) use windows_executable::hashed_sections;
 
 use debar_image::ObjectKind;
-use debar_matching::ExecutableLayout;
+use debar_matching::{ExecutableLayout, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 pub fn executable_layout(
     kind: ObjectKind,
     object: &dyn ObjectBytes,
+    work: &WorkMeter,
 ) -> Result<Option<ExecutableLayout>, InputError> {
     match kind {
-        ObjectKind::WindowsExecutable => windows_executable::layout(object),
+        ObjectKind::WindowsExecutable => windows_executable::layout(object, work),
         ObjectKind::Elf => elf::layout(object),
         _ => Ok(None),
     }

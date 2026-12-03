@@ -684,7 +684,7 @@ fn unofficial(names: &[&str]) -> Vec<String> {
 fn a_signature_placed_in_a_windows_executables_version_information_is_detected_where_the_reference_scanner_places_it()
  {
     const REQUIREMENT: &str = "A Signature Placed In A Windows Executable's Version Information Is Detected Where The Reference Scanner Places It";
-    let sixteen_keys: Vec<String> = (1..=17).map(|index| format!("Key{index:02}")).collect();
+    let keys: Vec<String> = (1..=17).map(|index| format!("Key{index:02}")).collect();
     let mut placed = vec![
         (
             "Test.VersionKey",
@@ -699,36 +699,52 @@ fn a_signature_placed_in_a_windows_executables_version_information_is_detected_w
         ("Test.VersionValue", "VI", utf16("Acme Widgets")),
         ("Test.InsideVersionKey", "VI", utf16("mpanyName")),
         ("Test.VersionValueAnywhere", "*", utf16("Acme Widgets")),
+        (
+            "Test.AfterDamage",
+            "VI",
+            version_string_from_its_key("Comments", "never"),
+        ),
+        ("Test.AfterDamageAnywhere", "*", utf16("Comments")),
     ];
     for (name, key) in [
-        ("Test.FirstResource", &sixteen_keys[0]),
-        ("Test.SixteenthResource", &sixteen_keys[15]),
-        ("Test.SeventeenthResource", &sixteen_keys[16]),
+        ("Test.FirstResource", &keys[0]),
+        ("Test.SixteenthResource", &keys[15]),
+        ("Test.SeventeenthResource", &keys[16]),
     ] {
         placed.push((name, "VI", version_string_from_its_key(key, "value")));
     }
-    placed.push(("Test.SeventeenthAnywhere", "*", utf16(&sixteen_keys[16])));
     let (directory, compiled) = version_databases("executable-version-information", &placed);
 
-    let company = [("CompanyName", "Acme Widgets"), ("ProductName", "Gizmo")];
+    let company = [("CompanyName", "Acme Widgets")];
     let executable = with_version_resources(&[
         VersionResource::PastTheEnd,
-        VersionResource::Strings(&company),
+        VersionResource::StringsThenDamage(&company, ("Comments", "never")),
+        VersionResource::Strings(&[("ProductName", "Gizmo")]),
     ]);
+    let in_the_version_information = [
+        "Test.VersionKey",
+        "Test.SecondVersionKey",
+        "Test.VersionValueAnywhere",
+        "Test.AfterDamageAnywhere",
+    ];
     assert_eq!(
         detected(&directory, &compiled.image, &executable),
-        unofficial(&[
-            "Test.VersionKey",
-            "Test.SecondVersionKey",
-            "Test.VersionValueAnywhere"
-        ]),
+        unofficial(&in_the_version_information),
         "{REQUIREMENT}"
     );
 
-    let strings: Vec<[(&str, &str); 1]> = sixteen_keys
-        .iter()
-        .map(|key| [(key.as_str(), "value")])
-        .collect();
+    let mut claiming_too_many = executable.clone();
+    let language_count_at = RESOURCES_AT + 0x30 + 14;
+    claiming_too_many[language_count_at..language_count_at + 2]
+        .copy_from_slice(&u16::MAX.to_le_bytes());
+    assert_eq!(
+        detected(&directory, &compiled.image, &claiming_too_many),
+        unofficial(&in_the_version_information),
+        "{REQUIREMENT}"
+    );
+
+    let strings: Vec<[(&str, &str); 1]> =
+        keys.iter().map(|key| [(key.as_str(), "value")]).collect();
     let resources: Vec<VersionResource<'_>> = strings
         .iter()
         .map(|strings| VersionResource::Strings(strings))
@@ -742,21 +758,7 @@ fn a_signature_placed_in_a_windows_executables_version_information_is_detected_w
         unofficial(&[
             "Test.FirstResource",
             "Test.SixteenthResource",
-            "Test.SeventeenthAnywhere"
-        ]),
-        "{REQUIREMENT}"
-    );
-
-    let mut claiming_too_many = executable.clone();
-    let language_count_at = RESOURCES_AT + 0x30 + 14;
-    claiming_too_many[language_count_at..language_count_at + 2]
-        .copy_from_slice(&u16::MAX.to_le_bytes());
-    assert_eq!(
-        detected(&directory, &compiled.image, &claiming_too_many),
-        unofficial(&[
-            "Test.VersionKey",
-            "Test.SecondVersionKey",
-            "Test.VersionValueAnywhere"
+            "Test.SeventeenthResource"
         ]),
         "{REQUIREMENT}"
     );
@@ -765,7 +767,7 @@ fn a_signature_placed_in_a_windows_executables_version_information_is_detected_w
     broken[0x3c..0x40].copy_from_slice(&0x000f_fff0u32.to_le_bytes());
     assert_eq!(
         detected(&directory, &compiled.image, &broken),
-        unofficial(&["Test.VersionValueAnywhere"]),
+        unofficial(&["Test.VersionValueAnywhere", "Test.AfterDamageAnywhere"]),
         "{REQUIREMENT}"
     );
 }

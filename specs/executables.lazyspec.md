@@ -25,10 +25,13 @@ What a scan finds at the places an extended signature names inside a Windows exe
 
 ## A Signature Placed In A Windows Executable's Version Information Is Detected Where The Reference Scanner Places It
 
-- `VI` matches only where the key of a string in the executable's version information starts.
-- The strings are read from the first `StringFileInfo` of each version resource the resource directory lists, up to the first 16 listed.
-- A version resource that cannot be read is skipped, and still counts towards the 16.
-- A damaged resource directory or version resource keeps the strings read before the damage.
+- A pattern placed at `VI` matches only where the key of a string in the executable's version information starts.
+- A regular expression placed at `VI` is searched for across the whole executable when its header parses.
+- The strings are read from the first `StringFileInfo` of every version resource the resource directory lists.
+- An executable whose resource directory has size 0 has no version information.
+- A version resource that cannot be read is skipped, and the others are still read.
+- A damaged version resource keeps the strings read before the damage.
+- A damaged, looping or cut-short resource directory keeps the version resources listed before the damage.
 - Where the executable's header does not parse, nothing placed at `VI` is detected.
 
 ## A Windows Executable Whose Section Is Listed By Its Size And Hash Is Detected

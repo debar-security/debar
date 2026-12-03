@@ -2,6 +2,7 @@
 #![no_main]
 
 use std::alloc::System;
+use std::cell::Cell;
 
 use cap::Cap;
 use debar_formats::{
@@ -10,6 +11,7 @@ use debar_formats::{
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
+use debar_platform::input::{InputError, ObjectBytes};
 use libfuzzer_sys::fuzz_target;
 
 #[global_allocator]
@@ -17,6 +19,24 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
 const MEMORY_BOUND_BYTES: usize = 16 * 1024 * 1024;
 const MOST_SECTIONS: usize = 65_535;
+const HEADER_READ_ALLOWANCE: u64 = 64 * 1024;
+const DECODED_BYTES_PER_WORK_UNIT: u64 = 256;
+
+struct CountedReads<'b> {
+    bytes: &'b [u8],
+    read: Cell<u64>,
+}
+
+impl ObjectBytes for CountedReads<'_> {
+    fn length(&self) -> u64 {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.read.set(self.read.get() + into.len() as u64);
+        self.bytes.read_at(offset, into)
+    }
+}
 
 fn context() -> ModuleContext {
     ModuleContext::new(
@@ -128,7 +148,15 @@ fuzz_target!(|input: &[u8]| {
     ALLOCATOR
         .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
         .unwrap();
-    let layout = executable_layout(kind, &object).unwrap();
+    let counted = CountedReads {
+        bytes: object,
+        read: Cell::new(0),
+    };
+    let work = WorkMeter::unlimited();
+    let layout = executable_layout(kind, &counted, &work).unwrap();
+    let length = object.len() as u64;
+    assert!(counted.read.get() <= 2 * length + HEADER_READ_ALLOWANCE);
+    assert!(work.spent() <= length + HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT);
     if kind == ObjectKind::WindowsExecutable {
         hashed_sections_stay_inside(object);
     }

@@ -105,6 +105,7 @@ const ENGLISH: u32 = 0x409;
 
 pub enum VersionResource<'s> {
     Strings(&'s [(&'s str, &'s str)]),
+    StringsThenDamage(&'s [(&'s str, &'s str)], (&'s str, &'s str)),
     PastTheEnd,
 }
 
@@ -145,8 +146,8 @@ pub fn version_resources(address: u32, resources: &[VersionResource<'_>]) -> Vec
             u32::try_from(data_entry).unwrap_or(0),
         );
         let (contents_address, size) = match resource {
-            VersionResource::Strings(strings) => {
-                let contents = version_information(strings);
+            VersionResource::Strings(_) | VersionResource::StringsThenDamage(..) => {
+                let contents = version_information(resource);
                 let contents_at = bytes.len();
                 bytes.extend_from_slice(&contents);
                 bytes.resize(bytes.len().next_multiple_of(4), 0);
@@ -182,17 +183,38 @@ pub fn version_string_from_its_key(key: &str, value: &str) -> Vec<u8> {
     bytes
 }
 
-fn version_information(strings: &[(&str, &str)]) -> Vec<u8> {
-    let strings: Vec<u8> = strings
-        .iter()
-        .flat_map(|(key, value)| {
-            let mut value = utf16(value);
-            value.extend([0, 0]);
-            let mut string = block(key, &value, value.len() / 2, &[]);
-            string.resize(string.len().next_multiple_of(4), 0);
-            string
-        })
-        .collect();
+const DAMAGED_STRING_LENGTH: u16 = 16;
+
+fn version_string(key: &str, value: &str) -> Vec<u8> {
+    let mut value = utf16(value);
+    value.extend([0, 0]);
+    let mut string = block(key, &value, value.len() / 2, &[]);
+    string.resize(string.len().next_multiple_of(4), 0);
+    string
+}
+
+fn damaged_string() -> Vec<u8> {
+    let mut string = vec![0u8; usize::from(DAMAGED_STRING_LENGTH)];
+    if let Some(length) = string.get_mut(..2) {
+        length.copy_from_slice(&DAMAGED_STRING_LENGTH.to_le_bytes());
+    }
+    string
+}
+
+fn version_information(resource: &VersionResource<'_>) -> Vec<u8> {
+    let mut strings: Vec<u8> = Vec::new();
+    let (before, after) = match resource {
+        VersionResource::Strings(strings) => (*strings, None),
+        VersionResource::StringsThenDamage(strings, after) => (*strings, Some(*after)),
+        VersionResource::PastTheEnd => (&[][..], None),
+    };
+    for (key, value) in before {
+        strings.extend(version_string(key, value));
+    }
+    if let Some((key, value)) = after {
+        strings.extend(damaged_string());
+        strings.extend(version_string(key, value));
+    }
     let table = block("040904b0", &[], 0, &strings);
     let string_file_info = block("StringFileInfo", &[], 0, &table);
     let mut fixed = vec![0u8; 0x34];

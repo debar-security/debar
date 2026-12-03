@@ -169,7 +169,12 @@ impl Pe {
     }
 
     fn layout(&self) -> Option<ExecutableLayout> {
-        executable_layout(ObjectKind::WindowsExecutable, &self.bytes().as_slice()).unwrap()
+        executable_layout(
+            ObjectKind::WindowsExecutable,
+            &self.bytes().as_slice(),
+            &WorkMeter::unlimited(),
+        )
+        .unwrap()
     }
 
     fn entry_point(&self) -> Option<u32> {
@@ -277,7 +282,12 @@ fn a_header_without_its_magics_sections_or_new_header_fails() {
     assert_eq!(pe.entry_point(), None);
     let short = &Pe::new().bytes()[..0x3f];
     assert_eq!(
-        executable_layout(ObjectKind::WindowsExecutable, &short).unwrap(),
+        executable_layout(
+            ObjectKind::WindowsExecutable,
+            &short,
+            &WorkMeter::unlimited()
+        )
+        .unwrap(),
         None
     );
 }
