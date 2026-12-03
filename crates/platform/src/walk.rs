@@ -47,7 +47,17 @@ pub struct Unwalked {
     pub failure: WalkFailure,
 }
 
-pub type Walked = Result<OpenedFile, Unwalked>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    Link,
+    NotAFile,
+}
+
+pub enum Walked {
+    File(OpenedFile),
+    Skipped { path: PathBuf, reason: SkipReason },
+    Unwalked(Unwalked),
+}
 
 pub struct Walk {
     named: std::vec::IntoIter<PathBuf>,
@@ -71,6 +81,10 @@ pub fn walk(named: Vec<PathBuf>, deepest_level: u64) -> Walk {
     }
 }
 
+fn unwalked(path: PathBuf, failure: WalkFailure) -> Walked {
+    Walked::Unwalked(Unwalked { path, failure })
+}
+
 impl Iterator for Walk {
     type Item = Walked;
 
@@ -87,30 +101,34 @@ impl Iterator for Walk {
                 self.open_directories.pop();
                 continue;
             };
-            let parent_level = directory.level;
+            let level = directory.level.saturating_add(1);
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(reason) => {
                     let path = directory.path.clone();
                     self.open_directories.pop();
-                    return Some(Err(Unwalked {
-                        path,
-                        failure: WalkFailure::UnreadableDirectory(reason),
-                    }));
+                    return Some(unwalked(path, WalkFailure::UnreadableDirectory(reason)));
                 }
             };
             let path = directory.path.join(entry.file_name());
             let kind = match entry.file_type() {
                 Ok(kind) => kind,
-                Err(reason) => {
-                    return Some(Err(Unwalked {
-                        path,
-                        failure: WalkFailure::Unopenable(reason),
-                    }));
-                }
+                Err(reason) => return Some(unwalked(path, WalkFailure::Unopenable(reason))),
             };
+            if kind.is_symlink() {
+                return Some(Walked::Skipped {
+                    path,
+                    reason: SkipReason::Link,
+                });
+            }
             if !kind.is_file() && !kind.is_dir() {
-                continue;
+                return Some(Walked::Skipped {
+                    path,
+                    reason: SkipReason::NotAFile,
+                });
+            }
+            if kind.is_dir() && level > self.deepest_level {
+                return Some(self.too_deep(path));
             }
             let through_handle = PathBuf::from(format!(
                 "{OPEN_DESCRIPTORS}/{}",
@@ -119,64 +137,60 @@ impl Iterator for Walk {
             .join(entry.file_name());
             let opened = match open_not_following(&through_handle) {
                 Ok(opened) => opened,
-                Err(reason) if reason.raw_os_error() == Some(libc::ELOOP) => continue,
-                Err(reason) => {
-                    return Some(Err(Unwalked {
+                Err(reason) if reason.raw_os_error() == Some(libc::ELOOP) => {
+                    return Some(Walked::Skipped {
                         path,
-                        failure: WalkFailure::Unopenable(reason),
-                    }));
+                        reason: SkipReason::Link,
+                    });
                 }
+                Err(reason) => return Some(unwalked(path, WalkFailure::Unopenable(reason))),
             };
             match opened.metadata() {
                 Ok(metadata) if metadata.is_file() => {
-                    return Some(Ok(OpenedFile { file: opened, path }));
+                    return Some(Walked::File(OpenedFile { file: opened, path }));
                 }
                 Ok(metadata) if metadata.is_dir() => {
-                    let level = parent_level.saturating_add(1);
                     if level > self.deepest_level {
-                        return Some(Err(Unwalked {
-                            path,
-                            failure: WalkFailure::DeeperThanAllowed {
-                                deepest_level: self.deepest_level,
-                            },
-                        }));
+                        return Some(self.too_deep(path));
                     }
-                    if let Err(unwalked) = self.enter_directory(opened, path, level) {
-                        return Some(Err(unwalked));
+                    if let Err(failure) = self.enter_directory(opened, path, level) {
+                        return Some(Walked::Unwalked(failure));
                     }
                 }
-                Ok(_) => {}
-                Err(reason) => {
-                    return Some(Err(Unwalked {
+                Ok(_) => {
+                    return Some(Walked::Skipped {
                         path,
-                        failure: WalkFailure::Unopenable(reason),
-                    }));
+                        reason: SkipReason::NotAFile,
+                    });
                 }
+                Err(reason) => return Some(unwalked(path, WalkFailure::Unopenable(reason))),
             }
         }
     }
 }
 
 impl Walk {
+    fn too_deep(&self, path: PathBuf) -> Walked {
+        unwalked(
+            path,
+            WalkFailure::DeeperThanAllowed {
+                deepest_level: self.deepest_level,
+            },
+        )
+    }
+
     fn enter_named(&mut self, path: PathBuf) -> Option<Walked> {
         let opened = match File::open(&path) {
             Ok(opened) => opened,
-            Err(reason) => {
-                return Some(Err(Unwalked {
-                    path,
-                    failure: WalkFailure::Unopenable(reason),
-                }));
-            }
+            Err(reason) => return Some(unwalked(path, WalkFailure::Unopenable(reason))),
         };
         match opened.metadata() {
-            Ok(metadata) if metadata.is_dir() => {
-                self.enter_directory(opened, path, 0).err().map(Err)
-            }
-            Ok(_) => Some(Ok(OpenedFile { file: opened, path })),
-            Err(reason) => Some(Err(Unwalked {
-                path,
-                failure: WalkFailure::Unopenable(reason),
-            })),
+            Ok(metadata) if metadata.is_dir() => self
+                .enter_directory(opened, path, 0)
+                .err()
+                .map(Walked::Unwalked),
+            Ok(_) => Some(Walked::File(OpenedFile { file: opened, path })),
+            Err(reason) => Some(unwalked(path, WalkFailure::Unopenable(reason))),
         }
     }
 
@@ -219,18 +233,29 @@ mod tests {
         directory
     }
 
-    fn walked_paths(named: Vec<PathBuf>, deepest_level: u64) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        let mut files = Vec::new();
-        let mut unwalked = Vec::new();
+    struct Reached {
+        files: Vec<PathBuf>,
+        skipped: Vec<(PathBuf, SkipReason)>,
+        unwalked: Vec<PathBuf>,
+    }
+
+    fn reached(named: Vec<PathBuf>, deepest_level: u64) -> Reached {
+        let mut reached = Reached {
+            files: Vec::new(),
+            skipped: Vec::new(),
+            unwalked: Vec::new(),
+        };
         for walked in walk(named, deepest_level) {
             match walked {
-                Ok(file) => files.push(file.path),
-                Err(failure) => unwalked.push(failure.path),
+                Walked::File(file) => reached.files.push(file.path),
+                Walked::Skipped { path, reason } => reached.skipped.push((path, reason)),
+                Walked::Unwalked(failure) => reached.unwalked.push(failure.path),
             }
         }
-        files.sort();
-        unwalked.sort();
-        (files, unwalked)
+        reached.files.sort();
+        reached.skipped.sort_by(|left, right| left.0.cmp(&right.0));
+        reached.unwalked.sort();
+        reached
     }
 
     #[test]
@@ -245,28 +270,52 @@ mod tests {
         std::os::unix::fs::symlink(root.join("outside"), root.join("tree/to-outside")).unwrap();
         std::os::unix::fs::symlink(root.join("outside/c"), root.join("tree/to-c")).unwrap();
 
-        let (files, unwalked) = walked_paths(vec![root.join("tree")], 8);
+        let reached = reached(vec![root.join("tree")], 8);
 
-        assert_eq!(files, [root.join("tree/a"), root.join("tree/inner/b")]);
-        assert_eq!(unwalked, Vec::<PathBuf>::new());
+        assert_eq!(
+            reached.files,
+            [root.join("tree/a"), root.join("tree/inner/b")]
+        );
+        assert_eq!(
+            reached.skipped,
+            [
+                (root.join("tree/to-c"), SkipReason::Link),
+                (root.join("tree/to-outside"), SkipReason::Link),
+            ]
+        );
+        assert_eq!(reached.unwalked, Vec::<PathBuf>::new());
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn a_link_swapped_in_after_listing_is_not_followed() {
+    fn an_entry_swapped_for_a_link_after_listing_is_skipped_as_a_link() {
         let root = scratch("swapped");
         std::fs::create_dir_all(root.join("tree")).unwrap();
         std::fs::write(root.join("secret"), b"secret").unwrap();
-        std::fs::write(root.join("tree/file"), b"file").unwrap();
-        let handle = File::open(root.join("tree")).unwrap();
-        std::fs::remove_file(root.join("tree/file")).unwrap();
-        std::os::unix::fs::symlink(root.join("secret"), root.join("tree/file")).unwrap();
-        let through_handle =
-            PathBuf::from(format!("{OPEN_DESCRIPTORS}/{}", handle.as_raw_fd())).join("file");
+        std::fs::write(root.join("tree/first"), b"first").unwrap();
+        std::fs::write(root.join("tree/second"), b"second").unwrap();
+        let mut walking = walk(vec![root.join("tree")], 8);
+        let Some(Walked::File(first)) = walking.next() else {
+            panic!("the first entry is a file");
+        };
+        let other = if first.path.ends_with("first") {
+            "second"
+        } else {
+            "first"
+        };
+        std::fs::remove_file(root.join("tree").join(other)).unwrap();
+        std::os::unix::fs::symlink(root.join("secret"), root.join("tree").join(other)).unwrap();
 
-        let refused = open_not_following(&through_handle).unwrap_err();
+        let swapped = walking.next();
 
-        assert_eq!(refused.raw_os_error(), Some(libc::ELOOP));
+        assert!(
+            matches!(
+                &swapped,
+                Some(Walked::Skipped { path, reason: SkipReason::Link }) if path.ends_with(other)
+            ),
+            "the swapped entry is skipped as a link"
+        );
+        assert!(walking.next().is_none());
     }
 
     #[test]
@@ -277,9 +326,9 @@ mod tests {
         std::fs::write(root.join("one/two/deep"), b"deep").unwrap();
         std::fs::write(root.join("one/shallow"), b"shallow").unwrap();
 
-        let (files, unwalked) = walked_paths(vec![root.clone()], 1);
+        let reached = reached(vec![root.clone()], 1);
 
-        assert_eq!(files, [root.join("one/shallow")]);
-        assert_eq!(unwalked, [root.join("one/two")]);
+        assert_eq!(reached.files, [root.join("one/shallow")]);
+        assert_eq!(reached.unwalked, [root.join("one/two")]);
     }
 }

@@ -1,6 +1,6 @@
 use std::fmt;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
@@ -89,10 +89,10 @@ pub fn cores_available() -> ThreadCount {
 }
 
 pub fn each_as_it_finishes<T, R>(
-    items: impl Iterator<Item = T> + Send,
+    mut items: impl Iterator<Item = T> + Send,
     threads: ThreadCount,
     work: impl Fn(T) -> R + Sync,
-    mut finished: impl FnMut(R),
+    mut finished: impl FnMut(R) -> Continue,
 ) -> Result<(), ThreadsError>
 where
     T: Send,
@@ -100,14 +100,18 @@ where
 {
     if threads.get() <= 1 {
         for item in items {
-            finished(work(item));
+            if finished(work(item)) == Continue::Stop {
+                break;
+            }
         }
         return Ok(());
     }
     let (item_sender, item_receiver) = mpsc::sync_channel::<T>(threads.get());
     let item_receiver = Arc::new(Mutex::new(item_receiver));
-    let (result_sender, result_receiver) = mpsc::channel::<R>();
+    let (result_sender, result_receiver) = mpsc::sync_channel::<R>(threads.get());
+    let stopped = AtomicBool::new(false);
     let work = &work;
+    let stopped_ref = &stopped;
     thread::scope(|scope| {
         let mut running = Vec::with_capacity(threads.get().saturating_add(1));
         for _ in 0..threads.get() {
@@ -135,7 +139,10 @@ where
         let feeder = thread::Builder::new()
             .stack_size(WORKER_STACK_BYTES)
             .spawn_scoped(scope, move || {
-                for item in items {
+                while !stopped_ref.load(Ordering::Acquire) {
+                    let Some(item) = items.next() else {
+                        return;
+                    };
                     if item_sender.send(item).is_err() {
                         return;
                     }
@@ -144,8 +151,12 @@ where
             .map_err(ThreadsError::CannotStart)?;
         running.push(feeder);
         for result in &result_receiver {
-            finished(result);
+            if finished(result) == Continue::Stop {
+                stopped.store(true, Ordering::Release);
+                break;
+            }
         }
+        drop(result_receiver);
         let mut panicked = false;
         for running in running {
             panicked |= running.join().is_err();
@@ -156,6 +167,12 @@ where
             Ok(())
         }
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Continue {
+    Next,
+    Stop,
 }
 
 fn next_item<T>(items: &Mutex<mpsc::Receiver<T>>) -> Option<T> {
@@ -174,7 +191,10 @@ mod tests {
                 0..100_u32,
                 ThreadCount::new(threads).unwrap(),
                 |item| item.saturating_mul(2),
-                |result| finished.push(result),
+                |result| {
+                    finished.push(result);
+                    Continue::Next
+                },
             )
             .unwrap();
             finished.sort_unstable();
@@ -191,9 +211,36 @@ mod tests {
             |item| item,
             |result| {
                 finished.push(result);
+                Continue::Next
             },
         )
         .unwrap();
         assert_eq!(finished, (0..10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn once_stopped_no_further_item_is_taken_and_no_result_delivered() {
+        for threads in [1, 4] {
+            let taken = AtomicUsize::new(0);
+            let mut delivered = 0_u32;
+            let items = (0..1_000_u32).inspect(|_| {
+                taken.fetch_add(1, Ordering::Relaxed);
+            });
+            each_as_it_finishes(
+                items,
+                ThreadCount::new(threads).unwrap(),
+                |item| item,
+                |_| {
+                    delivered += 1;
+                    Continue::Stop
+                },
+            )
+            .unwrap();
+            assert_eq!(delivered, 1);
+            assert!(
+                taken.load(Ordering::Relaxed) <= 2 + 3 * threads,
+                "{threads}"
+            );
+        }
     }
 }

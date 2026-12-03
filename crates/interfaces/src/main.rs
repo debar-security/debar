@@ -13,6 +13,7 @@ use debar_interfaces::{
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::mapped_file::MappedFile;
+use debar_platform::threads::Continue;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
@@ -33,8 +34,9 @@ const SCAN_USAGE: &str = "usage: debar scan --image IMAGE [--settings-file FILE]
   Scans each file named, and each regular file under each directory named, with the compiled\n\
   IMAGE, and writes one result per file as that file finishes: as JSON Lines, or as text on a\n\
   terminal (output.format). A symbolic link is followed only when it is named. Settings are\n\
-  given as debar settings takes them. Exits 0 when every file is clean, 1 when any is detected,\n\
-  2 when any is incomplete and none detected, 3 when any file could not be scanned, 4 when the\n\
+  given as debar settings takes them. A link or an entry that is not a file met inside a\n\
+  directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
+  could not be scanned; otherwise 2 when any is incomplete; otherwise 0. Exits 4 when the\n\
   options, the settings or the image are refused, and 5 when the results cannot be written.";
 
 const SCANNED_ALL_CLEAN: u8 = 0;
@@ -337,7 +339,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         image: image_digest(&image),
         settings: effective.digest_of_what_changes_results(),
     };
-    let as_text = match effective.output_format() {
+    let as_text = match effective.command_settings().output_format {
         OutputFormat::Text => true,
         OutputFormat::JsonLines => false,
         OutputFormat::Auto => std::io::stdout().is_terminal(),
@@ -353,10 +355,10 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             json_line(result, &provenance)
         };
         match writeln!(output, "{line}").and_then(|()| output.flush()) {
-            Ok(()) => true,
+            Ok(()) => Continue::Next,
             Err(error) => {
                 unwritable = Some(error);
-                false
+                Continue::Stop
             }
         }
     });
@@ -369,10 +371,10 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         return ExitCode::from(RESULTS_UNWRITABLE);
     }
     ExitCode::from(match worst {
-        Outcome::Clean => SCANNED_ALL_CLEAN,
+        Outcome::Clean | Outcome::Skipped => SCANNED_ALL_CLEAN,
         Outcome::Incomplete => SCANNED_INCOMPLETE,
-        Outcome::Detected => SCANNED_DETECTED,
         Outcome::Error => SCANNED_WITH_ERRORS,
+        Outcome::Detected => SCANNED_DETECTED,
     })
 }
 

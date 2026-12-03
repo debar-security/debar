@@ -133,12 +133,19 @@ fn every_setting_has_a_scoped_name_a_type_a_default_a_unit_and_a_description() {
             fields["line"].starts_with(&format!("{name} = {} # ", fields["default"])),
             "{REQUIREMENT}: {name}"
         );
-        if fields.contains_key("bounds") || !["switch", "choice"].contains(&fields["type"].as_str())
+        let choice_bounding_nothing = fields["type"] == "choice" && !fields.contains_key("bounds");
+        if (fields.contains_key("bounds") || fields["type"] != "switch") && !choice_bounding_nothing
         {
             assert!(
                 fields.get("bounds").is_some_and(|text| !text.is_empty())
                     && fields.get("sizing").is_some_and(|text| !text.is_empty()),
                 "{REQUIREMENT}: {name} bounds a resource and says neither what nor how it sizes the machine"
+            );
+        }
+        if fields["type"] == "choice" && fields.contains_key("bounds") {
+            assert!(
+                fields.get("sizing").is_some_and(|text| !text.is_empty()),
+                "{REQUIREMENT}: {name} is a choice that bounds a resource and says not how it sizes the machine"
             );
         }
     }

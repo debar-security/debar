@@ -187,7 +187,9 @@ fn debar_scan_writes_one_result_per_file_as_that_file_finishes() {
     assert_eq!(text.lines().count(), 3, "{REQUIREMENT}: {text}");
     for line in text.lines() {
         assert!(
-            expected.iter().any(|path| line.starts_with(path.as_str())),
+            expected
+                .iter()
+                .any(|path| line.starts_with(&format!("\"{path}\": "))),
             "{REQUIREMENT}: {line}"
         );
     }
@@ -212,15 +214,34 @@ fn debar_scan_writes_one_result_per_file_as_that_file_finishes() {
         let mut rest = String::new();
         reader.read_to_string(&mut rest).unwrap();
     });
+    let id = child.id();
+    let kill = || {
+        let _ = Command::new("kill").arg("-9").arg(id.to_string()).status();
+    };
     let first = receiver.recv_timeout(LONGEST_WAIT);
-    let mut writer = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&waiting)
-        .unwrap();
-    writer.write_all(&clean_contents()).unwrap();
-    drop(writer);
-    child.wait().unwrap();
-    let first: Value = serde_json::from_str(&first.expect(REQUIREMENT)).unwrap();
+    if first.is_err() {
+        kill();
+    }
+    assert!(
+        first.is_ok(),
+        "{REQUIREMENT}: no result before the FIFO was written"
+    );
+    let waiting_for_writer = waiting.clone();
+    std::thread::spawn(move || {
+        let mut writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&waiting_for_writer)
+            .unwrap();
+        writer.write_all(&clean_contents()).unwrap();
+    });
+    let (ended_sender, ended) = mpsc::channel();
+    std::thread::spawn(move || ended_sender.send(child.wait().unwrap()));
+    let status = ended.recv_timeout(LONGEST_WAIT);
+    if status.is_err() {
+        kill();
+    }
+    assert!(status.is_ok(), "{REQUIREMENT}: debar scan did not end");
+    let first: Value = serde_json::from_str(&first.unwrap()).unwrap();
     assert_eq!(first["path"], named.to_str().unwrap(), "{REQUIREMENT}");
 }
 
@@ -265,6 +286,11 @@ fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and
     );
     assert_ne!(
         result(&compiled.image, &["--matching.every-match=true"])["settings"],
+        record["settings"],
+        "{REQUIREMENT}"
+    );
+    assert_ne!(
+        result(&compiled.image, &["--walk.depth=3"])["settings"],
         record["settings"],
         "{REQUIREMENT}"
     );
@@ -361,8 +387,9 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() {
 }
 
 #[test]
-fn a_file_that_cannot_be_scanned_gets_an_error_record_never_a_verdict() {
-    const REQUIREMENT: &str = "A File That Cannot Be Scanned Gets An Error Record, Never A Verdict";
+fn a_file_that_cannot_be_scanned_gets_an_error_record_and_is_never_clean() {
+    const REQUIREMENT: &str =
+        "A File That Cannot Be Scanned Gets An Error Record, And Is Never Clean";
     let (files, compiled) = images("scan-results-error-record", None);
     let missing = files.join("missing");
     let detected = files.join("detected");
@@ -425,8 +452,34 @@ fn debar_scan_exits_with_the_worst_outcome_of_its_files() {
     );
     assert_eq!(
         code(debar_scan(image).arg(&detected).arg(&missing).arg(&clean)),
+        Some(1),
+        "{REQUIREMENT}: a detection outranks an error"
+    );
+    assert_eq!(
+        code(debar_scan(image).arg(&missing).arg(&clean)),
         Some(3),
         "{REQUIREMENT}"
+    );
+    assert_eq!(
+        code(
+            debar_scan(image)
+                .arg("--limits.scan-time=0ms")
+                .arg(&missing)
+                .arg(&clean)
+        ),
+        Some(3),
+        "{REQUIREMENT}: an error outranks incomplete"
+    );
+    let tree = files.join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    std::os::unix::fs::symlink(&detected, tree.join("link")).unwrap();
+    let skipped_only = output_within(debar_scan(image).arg(&tree));
+    assert_eq!(skipped_only.status.code(), Some(0), "{REQUIREMENT}");
+    assert!(
+        String::from_utf8(skipped_only.stdout)
+            .unwrap()
+            .contains("\"skipped\""),
+        "{REQUIREMENT}: a tree of links shows what it skipped"
     );
     for refused in [
         debar_scan(image).arg("--no-such-option").arg(&clean),
@@ -445,7 +498,8 @@ fn debar_scan_exits_with_the_worst_outcome_of_its_files() {
 fn a_name_in_a_result_cannot_end_it_forge_another_or_reach_a_terminal() {
     const REQUIREMENT: &str = "A Name In A Result Cannot End It, Forge Another Or Reach A Terminal";
     let (files, compiled) = images("scan-results-names", None);
-    let hostile = files.join("a\nforged\x1b[31m\u{202e}\u{9b}b");
+    let hostile = files.join("a\nforged\x1b[31m\u{202e}\u{9b}\u{2028}\u{2029}b");
+    let missing = files.join("missing\nforged\x1b[31m\u{202e}\u{9b}\u{2028}");
     let byte_names =
         std::env::temp_dir().join(format!("debar-scan-results-names-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&byte_names);
@@ -459,11 +513,12 @@ fn a_name_in_a_result_cannot_end_it_forge_another_or_reach_a_terminal() {
             debar_scan(&compiled.image)
                 .arg(format!("--output.format={format}"))
                 .arg(&files)
-                .arg(&byte_names),
+                .arg(&byte_names)
+                .arg(&missing),
         );
         let text = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(text.lines().count(), 2, "{REQUIREMENT}: {format}: {text}");
-        for forbidden in ['\x1b', '\u{202e}', '\u{9b}'] {
+        assert_eq!(text.lines().count(), 3, "{REQUIREMENT}: {format}: {text}");
+        for forbidden in ['\x1b', '\u{202e}', '\u{9b}', '\u{2028}', '\u{2029}'] {
             assert!(
                 !text.contains(forbidden),
                 "{REQUIREMENT}: {format}: {text:?}"
@@ -471,11 +526,20 @@ fn a_name_in_a_result_cannot_end_it_forge_another_or_reach_a_terminal() {
         }
     }
 
-    let (_, records) = scanned(debar_scan(&compiled.image).arg(&files).arg(&byte_names));
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)
+            .arg(&files)
+            .arg(&byte_names)
+            .arg(&missing),
+    );
     assert_eq!(
         record_for(&records, &hostile)["verdict"],
         "detected",
         "{REQUIREMENT}"
+    );
+    assert!(
+        record_for(&records, &missing)["error"]["message"].is_string(),
+        "{REQUIREMENT}: an error record for a hostile path is one escaped line"
     );
     let not_text_record = records
         .iter()
@@ -510,12 +574,24 @@ fn a_walk_follows_a_link_only_when_it_is_named() {
 
     let (code, records) = scanned(debar_scan(&compiled.image).arg(&tree));
     assert_eq!(code, Some(0), "{REQUIREMENT}: {records:?}");
-    assert_eq!(records.len(), 1, "{REQUIREMENT}: {records:?}");
+    assert_eq!(records.len(), 4, "{REQUIREMENT}: {records:?}");
     assert_eq!(
         record_for(&records, &tree.join("clean"))["verdict"],
         "clean",
         "{REQUIREMENT}"
     );
+    for (entry, reason) in [
+        ("file-link", "link"),
+        ("directory-link", "link"),
+        ("fifo", "not-a-file"),
+    ] {
+        let skipped = record_for(&records, &tree.join(entry));
+        assert_eq!(
+            skipped["skipped"]["reason"], reason,
+            "{REQUIREMENT}: {skipped}"
+        );
+        assert_eq!(skipped["verdict"], Value::Null, "{REQUIREMENT}: {skipped}");
+    }
 
     let named_file = tree.join("file-link");
     let named_directory = tree.join("directory-link");
@@ -619,10 +695,13 @@ fn debar_scan_gives_each_file_the_same_result_at_any_threads_scans() {
     assert_eq!(one.len(), 12, "{REQUIREMENT}");
     assert_eq!(sorted("4"), one, "{REQUIREMENT}");
     assert_eq!(sorted("auto"), one, "{REQUIREMENT}");
-    let refused = output_within(
-        debar_scan(&compiled.image)
-            .arg("--threads.scans=0")
-            .arg(&files),
-    );
-    assert_eq!(refused.status.code(), Some(4), "{REQUIREMENT}");
+    for count in ["0", "4097", "99999999999999999999999"] {
+        let refused = output_within(
+            debar_scan(&compiled.image)
+                .arg(format!("--threads.scans={count}"))
+                .arg(&files),
+        );
+        assert_eq!(refused.status.code(), Some(4), "{REQUIREMENT}: {count}");
+        assert!(refused.stdout.is_empty(), "{REQUIREMENT}: {count}");
+    }
 }

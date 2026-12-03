@@ -10,16 +10,66 @@ use sha2::{Digest as _, Sha256};
 use toml::{Table, Value as TomlValue};
 
 use crate::comparison_report::lowercase_hex;
-use crate::setting_values::{Threads, Value, ValueNotTaken};
+use crate::setting_values::{MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken};
 use crate::settings_table::{
     DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutputFormat {
-    Auto,
-    JsonLines,
-    Text,
+pub struct CommandSettings {
+    pub output_format: OutputFormat,
+    pub scans_at_once: Threads,
+    pub deepest_level: u64,
+}
+
+impl CommandSettings {
+    #[must_use]
+    pub fn scans_at_once(&self) -> ThreadCount {
+        match self.scans_at_once {
+            Threads::Count(count) => count,
+            Threads::Auto => ThreadCount::new(cores_available().get().min(MOST_SCANS_AT_ONCE))
+                .unwrap_or(ThreadCount::ONE),
+        }
+    }
+}
+
+fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) {
+    match (id, value) {
+        (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
+        (SettingId::ScansAtOnce, Value::Threads(threads)) => command.scans_at_once = threads,
+        (SettingId::WalkDepth, Value::Count(levels)) => command.deepest_level = levels,
+        (
+            SettingId::OutputFormat | SettingId::ScansAtOnce | SettingId::WalkDepth,
+            Value::Amount(_)
+            | Value::Count(_)
+            | Value::Depth(_)
+            | Value::Switch(_)
+            | Value::OutputFormat(_)
+            | Value::Threads(_),
+        )
+        | (
+            SettingId::FileSize
+            | SettingId::ScanSize
+            | SettingId::Files
+            | SettingId::Depth
+            | SettingId::ScanTime
+            | SettingId::DecodedScriptSize
+            | SettingId::VbaModuleSize
+            | SettingId::RegularExpressionObjectSize
+            | SettingId::NormalisedPageSize
+            | SettingId::PageWithoutTagsSize
+            | SettingId::NormalisedTextSize
+            | SettingId::ModuleOutputs
+            | SettingId::ReadsPerScannedByte
+            | SettingId::SectionHashBytesPerObjectByte
+            | SettingId::ProducedBytes
+            | SettingId::EveryMatch
+            | SettingId::PotentiallyUnwanted
+            | SettingId::HeuristicPrecedence
+            | SettingId::RawOnly,
+            _,
+        ) => {}
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,36 +346,17 @@ impl EffectiveSettings {
         scan
     }
 
-    fn value_of(&self, id: SettingId) -> Option<Value> {
-        self.settings
-            .iter()
-            .find(|entry| entry.setting.id == id)
-            .map(|entry| entry.value)
-    }
-
     #[must_use]
-    pub fn output_format(&self) -> OutputFormat {
-        match self.value_of(SettingId::OutputFormat) {
-            Some(Value::Choice("json-lines")) => OutputFormat::JsonLines,
-            Some(Value::Choice("text")) => OutputFormat::Text,
-            _ => OutputFormat::Auto,
+    pub fn command_settings(&self) -> CommandSettings {
+        let mut command = CommandSettings {
+            output_format: OutputFormat::Auto,
+            scans_at_once: Threads::Auto,
+            deepest_level: DEFAULT_WALK_DEPTH,
+        };
+        for entry in &self.settings {
+            apply_to_command(entry.setting.id, entry.value, &mut command);
         }
-    }
-
-    #[must_use]
-    pub fn scans_at_once(&self) -> ThreadCount {
-        match self.value_of(SettingId::ScansAtOnce) {
-            Some(Value::Threads(Threads::Count(count))) => count,
-            _ => cores_available(),
-        }
-    }
-
-    #[must_use]
-    pub fn walk_depth(&self) -> u64 {
-        match self.value_of(SettingId::WalkDepth) {
-            Some(Value::Count(levels)) => levels,
-            _ => DEFAULT_WALK_DEPTH,
-        }
+        command
     }
 
     #[must_use]
@@ -441,7 +472,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Count(_)
             | Value::Depth(_)
             | Value::Switch(_)
-            | Value::Choice(_)
+            | Value::OutputFormat(_)
             | Value::Threads(_),
         )
         | (SettingId::OutputFormat | SettingId::ScansAtOnce | SettingId::WalkDepth, _) => {}
@@ -470,7 +501,7 @@ mod tests {
         for index in 0..defaults.settings.len() {
             let mut changed = defaults.clone();
             let entry = changed.settings.get_mut(index).unwrap();
-            if !entry.setting.scope.changes_results() {
+            if !entry.setting.scope.reaches_the_scan_core() {
                 continue;
             }
             let name = entry.setting.name();
@@ -484,7 +515,7 @@ mod tests {
                 Value::Depth(level) => Value::Depth(
                     debar_scan::DeepestLevel::new(level.level().checked_sub(1).unwrap()).unwrap(),
                 ),
-                Value::Choice(_) | Value::Threads(_) => continue,
+                Value::OutputFormat(_) | Value::Threads(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");
         }
