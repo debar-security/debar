@@ -58,7 +58,7 @@ pub const LINT_EXEMPTIONS: [LintExemption; 4] = [
         lints: &[ExemptLint {
             tool: "clippy",
             lint: "disallowed_types",
-            level: "allow",
+            level: "deny",
         }],
     },
 ];
@@ -78,6 +78,13 @@ const OUTSIDE_THE_PRODUCT_EXEMPTIONS: &[ExemptLint] = &[
     },
 ];
 
+const FUZZ_SETUP_LINTS: [&str; 3] = [
+    "clippy::unwrap_used",
+    "clippy::expect_used",
+    "clippy::panic",
+];
+const FUZZ_ENTRY_LINT: &str = "clippy::disallowed_types";
+const FUZZ_ENTRY_MODULE: &str = "mod entry";
 const CLIPPY_CONFIGURATION_NAMES: [&str; 2] = ["clippy.toml", ".clippy.toml"];
 const ROOT_CLIPPY_CONFIGURATION: &str = "clippy.toml";
 
@@ -88,6 +95,7 @@ pub enum LintTableFinding {
     ExemptionDiffers { member: String },
     CopyDiffers { member: String },
     ClippyConfigurationOutsideTheRoot { path: String },
+    FuzzAllowanceOutsideWhatItMayHold { path: String, attribute: String },
 }
 
 impl fmt::Display for LintTableFinding {
@@ -108,6 +116,10 @@ impl fmt::Display for LintTableFinding {
             Self::CopyDiffers { member } => write!(
                 formatter,
                 "{member} is its own workspace and cannot inherit [workspace.lints], so its lint table must equal [workspace.lints] but for its exemptions in xtask/src/lint_tables.rs"
+            ),
+            Self::FuzzAllowanceOutsideWhatItMayHold { path, attribute } => write!(
+                formatter,
+                "{path} carries `{attribute}`; fuzz code may only `expect` clippy::unwrap_used, clippy::expect_used and clippy::panic for its setup, and `allow` clippy::disallowed_types on the `mod entry` that holds the fuzz_target! call (Constitution §9)"
             ),
             Self::ClippyConfigurationOutsideTheRoot { path } => write!(
                 formatter,
@@ -160,6 +172,119 @@ pub fn clippy_configurations_outside_the_root(tracked_paths: &[String]) -> Vec<L
         })
         .map(|path| LintTableFinding::ClippyConfigurationOutsideTheRoot { path: path.clone() })
         .collect()
+}
+
+pub struct FuzzSource {
+    pub path: String,
+    pub text: String,
+}
+
+#[must_use]
+pub fn is_fuzz_source(path: &str) -> bool {
+    let is_rust = std::path::Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension == "rs");
+    is_rust && (path.starts_with("fuzz/") || path.contains("/fuzz_targets/"))
+}
+
+#[must_use]
+pub fn fuzz_allowance_findings(sources: &[FuzzSource]) -> Vec<LintTableFinding> {
+    sources
+        .iter()
+        .flat_map(|source| {
+            attributes_in(&source.text)
+                .into_iter()
+                .filter(|attribute| !may_stand_in_fuzz_code(attribute))
+                .map(
+                    |attribute| LintTableFinding::FuzzAllowanceOutsideWhatItMayHold {
+                        path: source.path.clone(),
+                        attribute: attribute
+                            .text
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    },
+                )
+        })
+        .collect()
+}
+
+struct Attribute<'t> {
+    text: &'t str,
+    inner: bool,
+    followed_by: &'t str,
+}
+
+fn attributes_in(source: &str) -> Vec<Attribute<'_>> {
+    let mut found = Vec::new();
+    let mut rest = source;
+    while let Some((_, after_hash)) = rest.split_once('#') {
+        let (inner, opened) = match after_hash.strip_prefix('!') {
+            Some(opened) => (true, opened),
+            None => (false, after_hash),
+        };
+        let Some(body) = opened.strip_prefix('[') else {
+            rest = after_hash;
+            continue;
+        };
+        let mut depth = 1usize;
+        let closes = body.char_indices().find_map(|(offset, character)| {
+            match character {
+                '[' => depth = depth.saturating_add(1),
+                ']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            (depth == 0).then_some(offset)
+        });
+        let Some((text, after)) = closes.and_then(|closes| body.split_at_checked(closes)) else {
+            break;
+        };
+        found.push(Attribute {
+            text,
+            inner,
+            followed_by: after.get(1..).unwrap_or_default(),
+        });
+        rest = after;
+    }
+    found
+}
+
+fn may_stand_in_fuzz_code(attribute: &Attribute<'_>) -> bool {
+    let text = attribute.text.trim();
+    let name = text
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .next()
+        .unwrap_or_default();
+    let relaxes = |text: &str| {
+        ["allow", "expect", "warn"]
+            .iter()
+            .any(|word| text.contains(word))
+    };
+    if name == "cfg_attr" {
+        return !relaxes(text);
+    }
+    if !relaxes(name) {
+        return true;
+    }
+    let lints: Vec<&str> = text
+        .split_once('(')
+        .map_or("", |(_, rest)| rest.trim_end().trim_end_matches(')'))
+        .split(',')
+        .map(str::trim)
+        .filter(|lint| !lint.is_empty())
+        .collect();
+    match name {
+        "expect" => lints.iter().all(|lint| FUZZ_SETUP_LINTS.contains(lint)),
+        "allow" => {
+            lints == [FUZZ_ENTRY_LINT]
+                && !attribute.inner
+                && attribute
+                    .followed_by
+                    .trim_start()
+                    .starts_with(FUZZ_ENTRY_MODULE)
+        }
+        _ => false,
+    }
 }
 
 fn missing_workspace_prohibitions(workspace_lints: &Table) -> Vec<LintTableFinding> {

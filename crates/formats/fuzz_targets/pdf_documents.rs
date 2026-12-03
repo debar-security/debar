@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 #![no_main]
-#![allow(clippy::arithmetic_side_effects, clippy::unwrap_used)]
 
 use std::alloc::System;
 use std::sync::OnceLock;
@@ -16,7 +15,6 @@ use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
     ScanSettings, ScanTime, scan_with_modules,
 };
-use libfuzzer_sys::fuzz_target;
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -58,6 +56,7 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind, groups: Vec<SignatureG
     );
 }
 
+#[expect(clippy::unwrap_used)]
 fn image() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
@@ -112,14 +111,15 @@ impl ObjectObserver for Bounds {
     }
 }
 
-fuzz_target!(|input: &[u8]| {
+#[expect(clippy::unwrap_used)]
+fn fuzzed(input: &[u8]) {
     let Some((chosen, rest)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
     };
     let [flags, scan_kilobytes] = *chosen;
     let limits = Limits {
         longest_scan: Some(ScanTime::from_milliseconds(1_000)),
-        largest_scan: Some(1024 * (u64::from(scan_kilobytes) + 1)),
+        largest_scan: Some(1024u64.saturating_mul(u64::from(scan_kilobytes).saturating_add(1))),
         deepest_level: DeepestLevel::new(u32::from(flags >> 4) % 4).unwrap(),
         ..Limits::default()
     };
@@ -159,4 +159,9 @@ fuzz_target!(|input: &[u8]| {
         )
     });
     ALLOCATOR.set_limit(usize::MAX).unwrap();
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

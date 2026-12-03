@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
 #![no_main]
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::expect_used
-)]
 
 use debar_image::{
     Category, ContentSubsignature, CountComparison, CountTest, Expression, Image, ImageBuilder,
@@ -16,7 +11,6 @@ use debar_matching::{
     GroupSelection, ObjectContext, PatternRequest, PatternScan, PatternSettings, ScanEnd,
     UnwantedCategories,
 };
-use libfuzzer_sys::fuzz_target;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const SUBSIGNATURES: [&[u8]; 4] = [b"abc", b"bcab", b"cabca", b"ABC"];
@@ -57,6 +51,7 @@ fn expression(choices: &mut Choices<'_>, depth: u32) -> Expression {
         choices.next() % 5
     };
     let index = u16::from(choices.next() % 4);
+    let deeper = depth.saturating_add(1);
     match choice {
         0 => Expression::Subsignature { index, count: None },
         1 => Expression::Subsignature {
@@ -64,15 +59,15 @@ fn expression(choices: &mut Choices<'_>, depth: u32) -> Expression {
             count: Some(count(choices)),
         },
         2 => Expression::All(
-            Box::new(expression(choices, depth + 1)),
-            Box::new(expression(choices, depth + 1)),
+            Box::new(expression(choices, deeper)),
+            Box::new(expression(choices, deeper)),
         ),
         3 => Expression::Any(
-            Box::new(expression(choices, depth + 1)),
-            Box::new(expression(choices, depth + 1)),
+            Box::new(expression(choices, deeper)),
+            Box::new(expression(choices, deeper)),
         ),
         _ => Expression::Block {
-            inner: Box::new(expression(choices, depth + 1)),
+            inner: Box::new(expression(choices, deeper)),
             count: count(choices),
         },
     }
@@ -145,6 +140,7 @@ fn image(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
     builder.finish().ok()
 }
 
+#[expect(clippy::expect_used)]
 fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
@@ -154,7 +150,7 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
             every_match: true,
             largest_object_for_regular_expressions: None,
         },
-        object_length: object.len() as u64,
+        object_length: u64::try_from(object.len()).unwrap_or(u64::MAX),
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
@@ -182,7 +178,8 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
         .collect()
 }
 
-fuzz_target!(|data: &[u8]| {
+#[expect(clippy::expect_used)]
+fn fuzzed(data: &[u8]) {
     let Some((&shape_length, rest)) = data.split_first() else {
         return;
     };
@@ -196,4 +193,9 @@ fuzz_target!(|data: &[u8]| {
     let whole = detections(&image, object, object.len());
     let chunk = usize::from(choices.next()).max(1);
     assert_eq!(detections(&image, object, chunk), whole);
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

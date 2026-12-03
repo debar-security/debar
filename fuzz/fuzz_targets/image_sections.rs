@@ -1,11 +1,5 @@
 #![forbid(unsafe_code)]
 #![no_main]
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::indexing_slicing,
-    clippy::too_many_lines
-)]
 
 use debar_image::{
     ByteSet, Category, CertificateRule, CertificateTrust, Digest, DigestAlgorithm, EngineFeature,
@@ -25,7 +19,6 @@ use debar_matching::{
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const EXECUTABLES: SignatureGroup = SignatureGroup(1);
 const RECOGNITION: SignatureGroup = SignatureGroup(2);
-use libfuzzer_sys::fuzz_target;
 
 const SIGNATURE_COUNT: u8 = 24;
 
@@ -103,10 +96,18 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
 }
 
 fn valid_image() -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    add_hash_signatures(&mut builder);
+    add_pattern_signatures(&mut builder);
+    describe_executables(&mut builder);
+    add_carried_sections(&mut builder);
+    builder.finish().unwrap_or_default()
+}
+
+fn add_hash_signatures(builder: &mut ImageBuilder) {
     let names: Vec<String> = (0..SIGNATURE_COUNT)
         .map(|index| format!("Fuzz.Name-{index}"))
         .collect();
-    let mut builder = ImageBuilder::new();
     for (index, name) in (0..SIGNATURE_COUNT).zip(&names) {
         let size = if index % 5 == 0 {
             HashedSize::Any
@@ -122,6 +123,9 @@ fn valid_image() -> Vec<u8> {
             indicator: Indicator::Strong,
         });
     }
+}
+
+fn add_pattern_signatures(builder: &mut ImageBuilder) {
     let exact = |text: &[u8]| -> Vec<PatternElement> {
         text.iter()
             .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
@@ -220,6 +224,9 @@ fn valid_image() -> Vec<u8> {
         }),
     });
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+}
+
+fn describe_executables(builder: &mut ImageBuilder) {
     builder.describe_object_kind(
         ObjectKind::WindowsExecutable,
         KindDescription {
@@ -252,13 +259,11 @@ fn valid_image() -> Vec<u8> {
         }),
     });
     builder.add_type_magic(MagicTable::Files, 0, b"head", ObjectKind::WindowsExecutable);
-    add_carried_sections(&mut builder);
-    builder.finish().unwrap_or_default()
 }
 
 const OBJECT: &[u8] = b"head of a fuzz object, zzuf, a-ab and more; it ends xy";
 
-fuzz_target!(|data: &[u8]| {
+fn fuzzed(data: &[u8]) {
     let mut bytes = valid_image();
     let Ok(sections) = Image::open(&bytes).map(|image| image.sections().to_vec()) else {
         return;
@@ -270,8 +275,12 @@ fuzz_target!(|data: &[u8]| {
     let (changes, _) = data.as_chunks::<3>();
     for &[low, high, flip] in changes {
         let at = usize::from(u16::from_le_bytes([low, high]));
-        if let Some(offset) = section_bytes.get(at % section_bytes.len().max(1)) {
-            bytes[*offset] ^= flip;
+        let byte_to_flip = at
+            .checked_rem(section_bytes.len())
+            .and_then(|at| section_bytes.get(at))
+            .and_then(|offset| bytes.get_mut(*offset));
+        if let Some(byte) = byte_to_flip {
+            *byte ^= flip;
         }
     }
     let Ok(image) = Image::open(&bytes) else {
@@ -312,7 +321,7 @@ fuzz_target!(|data: &[u8]| {
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::WindowsExecutable),
         settings,
-        object_length: OBJECT.len() as u64,
+        object_length: u64::try_from(OBJECT.len()).unwrap_or(u64::MAX),
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
@@ -346,4 +355,9 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

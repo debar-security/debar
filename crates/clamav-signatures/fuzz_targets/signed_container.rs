@@ -3,7 +3,6 @@
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::ImageBuilder;
-use libfuzzer_sys::fuzz_target;
 use md5::{Digest as _, Md5};
 
 const HEADER_LENGTH: usize = 512;
@@ -31,7 +30,7 @@ fn header(kind_signature: &[u8], payload: &[u8]) -> Vec<u8> {
     container
 }
 
-fuzz_target!(|data: &[u8]| {
+fn fuzzed(data: &[u8]) {
     let mut parts = data.splitn(3, |byte| *byte == SEPARATOR);
     let signature = parts.next().unwrap_or_default();
     let detached = parts.next().unwrap_or_default();
@@ -53,4 +52,9 @@ fuzz_target!(|data: &[u8]| {
             let _ = builder.finish();
         }
     }
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

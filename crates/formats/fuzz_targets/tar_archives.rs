@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
 #![no_main]
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
-    clippy::unwrap_used
-)]
 
 use std::alloc::System;
 use std::sync::OnceLock;
@@ -20,7 +15,6 @@ use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
     ScanSettings, ScanTime, scan_with_modules,
 };
-use libfuzzer_sys::fuzz_target;
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -38,7 +32,6 @@ const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const BLOCK: usize = 512;
 const SIZE_AT: usize = 124;
 const CHECKSUM_AT: usize = 148;
-const CHECKSUM_END: usize = 156;
 const MAGIC_AT: usize = 257;
 
 fn exact(text: &[u8]) -> Pattern {
@@ -74,6 +67,7 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind) {
     );
 }
 
+#[expect(clippy::unwrap_used)]
 fn image() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
@@ -122,14 +116,22 @@ fn image() -> &'static [u8] {
 
 fn wrapped(contents: &[u8]) -> Vec<u8> {
     let mut header = vec![0u8; BLOCK];
-    header[..6].copy_from_slice(b"member");
+    put(&mut header, 0, b"member");
     let size = format!("{:011o}", contents.len());
-    header[SIZE_AT..SIZE_AT + size.len()].copy_from_slice(size.as_bytes());
-    header[MAGIC_AT..MAGIC_AT + TAR_MAGIC.len()].copy_from_slice(TAR_MAGIC);
-    header[CHECKSUM_AT..CHECKSUM_END].copy_from_slice(b"        ");
+    put(&mut header, SIZE_AT, size.as_bytes());
+    put(&mut header, MAGIC_AT, TAR_MAGIC);
+    put(&mut header, CHECKSUM_AT, b"        ");
     let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
-    header[CHECKSUM_AT..CHECKSUM_END].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    put(&mut header, CHECKSUM_AT, format!("{sum:06o}\0 ").as_bytes());
     [header.as_slice(), contents].concat()
+}
+
+#[expect(clippy::expect_used)]
+fn put(header: &mut [u8], at: usize, field: &[u8]) {
+    header
+        .get_mut(at..at.saturating_add(field.len()))
+        .expect("the field lies within the header")
+        .copy_from_slice(field);
 }
 
 struct Bounds {
@@ -156,7 +158,8 @@ impl ObjectObserver for Bounds {
     }
 }
 
-fuzz_target!(|input: &[u8]| {
+#[expect(clippy::unwrap_used)]
+fn fuzzed(input: &[u8]) {
     let Some((chosen, object)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
     };
@@ -214,4 +217,9 @@ fuzz_target!(|input: &[u8]| {
         )
     });
     ALLOCATOR.set_limit(usize::MAX).unwrap();
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 #![no_main]
-#![allow(clippy::unwrap_used)]
 
 use std::alloc::System;
 use std::sync::OnceLock;
@@ -16,7 +15,6 @@ use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
     ScanSettings, ScanTime, scan_with_modules,
 };
-use libfuzzer_sys::fuzz_target;
 
 use std::io::Write as _;
 
@@ -70,6 +68,7 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind) {
     );
 }
 
+#[expect(clippy::unwrap_used)]
 fn image() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
@@ -116,6 +115,7 @@ fn image() -> &'static [u8] {
     })
 }
 
+#[expect(clippy::unwrap_used)]
 fn wrapped(contents: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     encoder.write_all(contents).unwrap();
@@ -146,7 +146,8 @@ impl ObjectObserver for Bounds {
     }
 }
 
-fuzz_target!(|input: &[u8]| {
+#[expect(clippy::unwrap_used)]
+fn fuzzed(input: &[u8]) {
     let Some((chosen, object)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
     };
@@ -204,4 +205,9 @@ fuzz_target!(|input: &[u8]| {
         )
     });
     ALLOCATOR.set_limit(usize::MAX).unwrap();
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

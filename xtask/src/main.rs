@@ -8,7 +8,8 @@ use xtask::borrowed_pieces::release_blockers;
 use xtask::exact_versions::loose_requirements;
 use xtask::layers::{deny_wrapper_findings, layer_findings};
 use xtask::lint_tables::{
-    MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
+    FuzzSource, MemberManifest, clippy_configurations_outside_the_root, fuzz_allowance_findings,
+    is_fuzz_source, lint_table_findings,
 };
 use xtask::reference_mentions::mentions;
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
@@ -429,9 +430,19 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
         }))
         .collect::<Vec<_>>();
     let mut findings = lint_table_findings(&read_text(root, WORKSPACE_MANIFEST)?, &members)?;
-    findings.extend(clippy_configurations_outside_the_root(&tracked_paths(
-        root,
-    )?));
+    let tracked = tracked_paths(root)?;
+    findings.extend(clippy_configurations_outside_the_root(&tracked));
+    let fuzz_sources = tracked
+        .iter()
+        .filter(|path| is_fuzz_source(path))
+        .map(|path| {
+            Ok(FuzzSource {
+                text: read_text(root, path)?,
+                path: path.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    findings.extend(fuzz_allowance_findings(&fuzz_sources));
     report_findings(&findings)
 }
 

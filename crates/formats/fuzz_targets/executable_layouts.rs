@@ -1,11 +1,5 @@
 #![forbid(unsafe_code)]
 #![no_main]
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::panic,
-    clippy::unwrap_used
-)]
 
 use std::alloc::System;
 
@@ -16,7 +10,6 @@ use debar_formats::{
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
-use libfuzzer_sys::fuzz_target;
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -51,6 +44,7 @@ fn context() -> ModuleContext {
     )
 }
 
+#[expect(clippy::panic, clippy::unwrap_used)]
 fn hashed_sections_stay_inside(object: &[u8]) {
     let mut context = context();
     let mut sections = WINDOWS_EXECUTABLE_SECTIONS
@@ -68,13 +62,14 @@ fn hashed_sections_stay_inside(object: &[u8]) {
     assert!(table.len() <= MOST_SECTIONS);
     for section in table {
         assert!(section.length != 0);
-        let end = u64::from(section.start) + u64::from(section.length);
-        assert!(end <= object.len() as u64);
+        let end = u64::from(section.start).saturating_add(u64::from(section.length));
+        assert!(end <= u64::try_from(object.len()).unwrap_or(u64::MAX));
     }
     assert!(sections.next(&mut context).unwrap().is_none());
 }
 
-fuzz_target!(|input: &[u8]| {
+#[expect(clippy::unwrap_used)]
+fn fuzzed(input: &[u8]) {
     let Some((chosen, object)) = input.split_first() else {
         return;
     };
@@ -94,4 +89,9 @@ fuzz_target!(|input: &[u8]| {
     if let Some(layout) = layout {
         assert!(layout.sections.len() <= MOST_SECTIONS);
     }
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

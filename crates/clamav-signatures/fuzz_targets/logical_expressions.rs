@@ -3,11 +3,10 @@
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::ImageBuilder;
-use libfuzzer_sys::fuzz_target;
 
 const SUBSIGNATURES: usize = 64;
 
-fuzz_target!(|expression: &[u8]| {
+fn fuzzed(expression: &[u8]) {
     if expression
         .iter()
         .any(|byte| matches!(byte, b';' | b'\n' | b'/'))
@@ -44,4 +43,9 @@ fuzz_target!(|expression: &[u8]| {
     if compile(&files, &mut builder).is_ok() {
         let _ = builder.finish();
     }
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

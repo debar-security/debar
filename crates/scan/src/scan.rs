@@ -918,20 +918,20 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             AlertClass::PotentiallyUnwanted => Some(Alerting::PotentiallyUnwanted),
         };
         let trusted = match alerting {
-            Some(_) => self.trusted_by_a_layer_each_from_the_current_up(),
-            None => Ok(false),
+            Some(_) => self.trusted_by_a_layer_each_from_the_current_up()?,
+            None => false,
         };
         if self.observer.records_sightings() {
             self.sighted(Sight::Alert {
                 name: name.clone(),
                 class,
-                trusted: matches!(trusted, Ok(true)),
+                trusted,
             });
         }
         let Some(alerting) = alerting else {
             return Ok(Flow::Continue);
         };
-        if trusted? {
+        if trusted {
             return Ok(Flow::Continue);
         }
         let layer = self.current().id;

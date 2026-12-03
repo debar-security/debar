@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 #![no_main]
-#![allow(clippy::unwrap_used)]
 
 #[path = "../tests/modules/test_container.rs"]
 mod test_container;
@@ -16,7 +15,6 @@ use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
     ScanSettings, ScanTime, scan_with_modules,
 };
-use libfuzzer_sys::fuzz_target;
 use test_container::{MAGIC, TEST_CONTAINER_MODULE, add_body, test_container_image_builder};
 
 #[global_allocator]
@@ -28,6 +26,7 @@ const SCAN_SIZE_STEP: u64 = 128 * 1024;
 const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
 const SETTINGS_BYTES: usize = 4;
 
+#[expect(clippy::unwrap_used)]
 fn image() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
@@ -61,7 +60,8 @@ impl ObjectObserver for Bounds {
     }
 }
 
-fuzz_target!(|input: &[u8]| {
+#[expect(clippy::unwrap_used)]
+fn fuzzed(input: &[u8]) {
     let Some((chosen, rest)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
     };
@@ -121,4 +121,9 @@ fuzz_target!(|input: &[u8]| {
         )
     });
     ALLOCATOR.set_limit(usize::MAX).unwrap();
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

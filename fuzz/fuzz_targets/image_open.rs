@@ -5,7 +5,6 @@ use debar_image::{
     Category, DigestAlgorithm, HashPurpose, Image, MagicTable, NameId, ObjectKind, PartitionKey,
     SignatureGroup,
 };
-use libfuzzer_sys::fuzz_target;
 
 const PURPOSES: [HashPurpose; 3] = [
     HashPurpose::WholeObjectDetection,
@@ -13,7 +12,7 @@ const PURPOSES: [HashPurpose; 3] = [
     HashPurpose::WholeObjectTrust,
 ];
 
-fuzz_target!(|data: &[u8]| {
+fn fuzzed(data: &[u8]) {
     let Ok(image) = Image::open(data) else {
         return;
     };
@@ -51,4 +50,9 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

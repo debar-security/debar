@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 #![no_main]
-#![allow(clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::alloc::System;
 use std::sync::OnceLock;
@@ -17,7 +16,6 @@ use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
     ScanSettings, ScanTime, scan_with_modules,
 };
-use libfuzzer_sys::fuzz_target;
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -65,6 +63,7 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<FoundAtA
     );
 }
 
+#[expect(clippy::unwrap_used)]
 fn image() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
@@ -195,7 +194,8 @@ impl ObjectObserver for Bounds {
     }
 }
 
-fuzz_target!(|input: &[u8]| {
+#[expect(clippy::unwrap_used)]
+fn fuzzed(input: &[u8]) {
     let Some((chosen, object)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
     };
@@ -223,7 +223,9 @@ fuzz_target!(|input: &[u8]| {
     };
     let coded;
     let object = if flags & 1 == 1 {
-        let (method, method_flags) = CODED_METHODS[usize::from(files >> 6)];
+        let Some(&(method, method_flags)) = CODED_METHODS.get(usize::from(files >> 6)) else {
+            return;
+        };
         let real_size = u32::from(file_steps).saturating_add(1).saturating_mul(4096);
         coded = one_coded_member(object, method, method_flags, real_size);
         coded.as_slice()
@@ -257,4 +259,9 @@ fuzz_target!(|input: &[u8]| {
         )
     });
     ALLOCATOR.set_limit(usize::MAX).unwrap();
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

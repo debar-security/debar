@@ -1,11 +1,5 @@
 #![forbid(unsafe_code)]
 #![no_main]
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::expect_used,
-    clippy::indexing_slicing
-)]
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::{Image, ImageBuilder, ObjectKind};
@@ -13,16 +7,22 @@ use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
     PatternScan, PatternSettings, UnwantedCategories,
 };
-use libfuzzer_sys::fuzz_target;
 
 const OBJECT_SEPARATOR: &[u8] = b"\n--object--\n";
 
-fuzz_target!(|data: &[u8]| {
+#[expect(clippy::expect_used)]
+fn fuzzed(data: &[u8]) {
     let (database, object) = match data
         .windows(OBJECT_SEPARATOR.len())
         .position(|window| window == OBJECT_SEPARATOR)
+        .and_then(|at| data.split_at_checked(at))
     {
-        Some(at) => (&data[..at], &data[at + OBJECT_SEPARATOR.len()..]),
+        Some((database, from_the_separator)) => (
+            database,
+            from_the_separator
+                .get(OBJECT_SEPARATOR.len()..)
+                .unwrap_or_default(),
+        ),
         None => (data, &b"an object to scan"[..]),
     };
     let files = [DatabaseFile {
@@ -66,7 +66,7 @@ fuzz_target!(|data: &[u8]| {
         let request = PatternRequest {
             selection: GroupSelection::ForKindRecognisingTypes(kind),
             settings,
-            object_length: object.len() as u64,
+            object_length: u64::try_from(object.len()).unwrap_or(u64::MAX),
             context: ObjectContext::TOP_LEVEL,
             image_fuzzy_hash: None,
         };
@@ -80,4 +80,9 @@ fuzz_target!(|data: &[u8]| {
             .and_then(debar_matching::ScanEnd::into_outcomes)
             .expect("the scan finishes");
     }
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

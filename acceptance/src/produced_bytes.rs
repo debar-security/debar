@@ -617,6 +617,9 @@ fn report_differs_only_by(
             && !none_held_seen
                 .iter()
                 .any(|line| counts_toward_the_verdict(line, "Strong"))
+            && none_held_seen
+                .iter()
+                .any(|line| counts_toward_the_verdict(line, "PotentiallyUnwanted"))
             && held["verdict"] == "StrongIndicator"
             && none_held["verdict"] == "PotentiallyUnwanted");
     if !the_verdict_left {
@@ -2234,5 +2237,63 @@ mod tests {
 
         assert_eq!(shows(VBA, &held, &vba_alone), Ok(()));
         assert!(shows(VBA, &held, &with_the_digest_lost).is_err());
+    }
+
+    fn vba_view_losing_strong_and_unwanted_alerts_beside(
+        kept_unwanted: &dyn Fn(&Object) -> Value,
+    ) -> (Vec<Value>, Vec<Value>) {
+        let document = top_level(0, "Ole2");
+        let lost = |name: &str, class: &str| {
+            sighted(
+                &document,
+                1,
+                "Script",
+                &json!({ "sight": "alert", "name": name, "class": class, "trusted": false }),
+            )
+        };
+        let kept = [
+            trusted_alert(&document, "Test.TrustedStrong", "Strong"),
+            kept_unwanted(&document),
+        ];
+        let held = with_report(
+            complete(
+                [
+                    vba_project_text(&document),
+                    lost("Test.Macro", "Strong"),
+                    lost("Test.Unwanted", "PotentiallyUnwanted"),
+                    matched(&document, 7),
+                ]
+                .into_iter()
+                .chain(kept.clone())
+                .collect(),
+            ),
+            "StrongIndicator",
+            &["Test.Macro", "Test.Unwanted", "Test.Retained"],
+        );
+        let none_held = with_report(
+            held_bytes_reached(
+                [held_bytes_named(&document), matched(&document, 7)]
+                    .into_iter()
+                    .chain(kept)
+                    .collect(),
+            ),
+            "PotentiallyUnwanted",
+            &["Test.Retained"],
+        );
+        (held, none_held)
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_needs_an_untrusted_potentially_unwanted_alert_to_remain()
+     {
+        let (held, none_held) = vba_view_losing_strong_and_unwanted_alerts_beside(&|document| {
+            alert(document, "Test.Kept", "PotentiallyUnwanted")
+        });
+        assert_eq!(shows(VBA, &held, &none_held), Ok(()));
+
+        let (held, none_held) = vba_view_losing_strong_and_unwanted_alerts_beside(&|document| {
+            trusted_alert(document, "Test.TrustedUnwanted", "PotentiallyUnwanted")
+        });
+        assert!(shows(VBA, &held, &none_held).is_err());
     }
 }

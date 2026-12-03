@@ -1,17 +1,11 @@
 #![forbid(unsafe_code)]
 #![no_main]
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::expect_used,
-    clippy::indexing_slicing
-)]
 
 use debar_image::{
     Assertion, BacktrackingProgram, ByteSet, ExpressionTree, Greed, LookDirection, TreeRepetition,
     compile_backtracking,
 };
 use debar_matching::{BacktrackingBounds, backtracking_search};
-use libfuzzer_sys::fuzz_target;
 
 const FUZZ_BOUNDS: BacktrackingBounds = BacktrackingBounds {
     steps_per_start: 2_000,
@@ -51,47 +45,58 @@ impl Bytes<'_> {
         } else {
             self.next() % 12
         };
-        let child = |bytes: &mut Self| Box::new(bytes.tree(depth + 1));
+        let deeper = depth.saturating_add(1);
+        let child = |bytes: &mut Self| Box::new(bytes.tree(deeper));
         match choice {
-            0 => ExpressionTree::Byte(ByteSet::of([self.next() % 4 + b'a'])),
+            0 => ExpressionTree::Byte(ByteSet::of([(self.next() % 4).saturating_add(b'a')])),
             1 => {
                 let low = self.next();
                 let high = low.saturating_add(self.next() % 8);
                 ExpressionTree::Byte(ByteSet::of(low..=high))
             }
-            2 => ExpressionTree::Assertion(ASSERTIONS[usize::from(self.next()) % ASSERTIONS.len()]),
+            2 => ASSERTIONS
+                .get(
+                    usize::from(self.next())
+                        .checked_rem(ASSERTIONS.len())
+                        .unwrap_or_default(),
+                )
+                .copied()
+                .map_or(ExpressionTree::Empty, ExpressionTree::Assertion),
             3 | 4 => {
-                ExpressionTree::Concat((0..self.next() % 4).map(|_| self.tree(depth + 1)).collect())
+                ExpressionTree::Concat((0..self.next() % 4).map(|_| self.tree(deeper)).collect())
             }
             5 => ExpressionTree::Alternation(
-                (0..=self.next() % 3)
-                    .map(|_| self.tree(depth + 1))
-                    .collect(),
+                (0..=self.next() % 3).map(|_| self.tree(deeper)).collect(),
             ),
             6 => {
                 let min = u32::from(self.next() % 4);
                 let max = match self.next() % 3 {
                     0 => None,
-                    _ => Some(min + u32::from(self.next() % 4)),
+                    _ => Some(min.saturating_add(u32::from(self.next() % 4))),
                 };
-                let greed =
-                    [Greed::Greedy, Greed::Lazy, Greed::Possessive][usize::from(self.next() % 3)];
+                let greed = [Greed::Greedy, Greed::Lazy, Greed::Possessive]
+                    .get(usize::from(self.next() % 3))
+                    .copied()
+                    .unwrap_or(Greed::Greedy);
                 ExpressionTree::Repetition(Box::new(TreeRepetition {
                     min,
                     max,
                     greed,
-                    item: self.tree(depth + 1),
+                    item: self.tree(deeper),
                 }))
             }
             7 => {
-                self.groups += 1;
+                self.groups = self.groups.saturating_add(1);
                 ExpressionTree::Capture {
                     group: self.groups,
                     item: child(self),
                 }
             }
             8 if self.groups > 0 => ExpressionTree::Backreference {
-                group: 1 + u32::from(self.next()) % self.groups,
+                group: u32::from(self.next())
+                    .checked_rem(self.groups)
+                    .unwrap_or_default()
+                    .saturating_add(1),
                 caseless: self.next().is_multiple_of(2),
             },
             9 => ExpressionTree::Lookaround {
@@ -109,13 +114,16 @@ impl Bytes<'_> {
     }
 }
 
-fuzz_target!(|data: &[u8]| {
+#[expect(clippy::expect_used)]
+fn fuzzed(data: &[u8]) {
     let Some(split) = data.iter().position(|byte| *byte == 0xff) else {
         return;
     };
     let (shape, rest) = data.split_at(split);
     let subject = rest.get(1..).unwrap_or_default();
-    let subject = &subject[..subject.len().min(LONGEST_SUBJECT)];
+    let subject = subject
+        .get(..subject.len().min(LONGEST_SUBJECT))
+        .unwrap_or_default();
     if shape.first() == Some(&0) {
         if let Ok(program) = BacktrackingProgram::read(shape) {
             let _ = backtracking_search(&program, subject, 0, false, FUZZ_BOUNDS);
@@ -133,4 +141,9 @@ fuzz_target!(|data: &[u8]| {
     let program = BacktrackingProgram::read(&program).expect("a compiled program reads back");
     let _ = backtracking_search(&program, subject, 0, false, FUZZ_BOUNDS);
     let _ = backtracking_search(&program, subject, subject.len() / 2, true, FUZZ_BOUNDS);
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

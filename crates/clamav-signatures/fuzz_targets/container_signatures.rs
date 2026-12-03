@@ -3,9 +3,8 @@
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::ImageBuilder;
-use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| {
+fn fuzzed(data: &[u8]) {
     let files = [DatabaseFile {
         name: "a.cdb",
         contents: data,
@@ -14,4 +13,9 @@ fuzz_target!(|data: &[u8]| {
     if compile(&files, &mut builder).is_ok() {
         let _ = builder.finish();
     }
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

@@ -1,10 +1,8 @@
 #![forbid(unsafe_code)]
 #![no_main]
-#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::ImageBuilder;
-use libfuzzer_sys::fuzz_target;
 
 const NAMES: [&str; 7] = [
     "daily.cfg",
@@ -16,11 +14,17 @@ const NAMES: [&str; 7] = [
     "local.ign2",
 ];
 
-fuzz_target!(|data: &[u8]| {
+fn fuzzed(data: &[u8]) {
     let Some((selector, contents)) = data.split_first() else {
         return;
     };
-    let name = NAMES[usize::from(*selector) % NAMES.len()];
+    let Some(name) = usize::from(*selector)
+        .checked_rem(NAMES.len())
+        .and_then(|at| NAMES.get(at))
+        .copied()
+    else {
+        return;
+    };
     let files = [
         DatabaseFile { name, contents },
         DatabaseFile {
@@ -32,4 +36,9 @@ fuzz_target!(|data: &[u8]| {
     if compile(&files, &mut builder).is_ok() {
         let _ = builder.finish();
     }
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

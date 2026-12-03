@@ -218,6 +218,7 @@ fn the_verdict_the_lost_names_leave(
             && !none_held.reported.is_empty()
             && a_strong_alert_lost
             && !a_strong_alert_kept
+            && a_potentially_unwanted_alert_kept
             && held.verdict == Verdict::StrongIndicator
             && none_held.verdict == Verdict::PotentiallyUnwanted)
 }
@@ -1491,5 +1492,70 @@ mod tests {
 
         assert!(a_known_defect_explains(&held, &vba_alone));
         assert!(!a_known_defect_explains(&held, &with_the_digest_lost));
+    }
+
+    fn vba_view_losing_strong_and_unwanted_alerts_beside(
+        kept_unwanted: Sighting,
+    ) -> (MatchedContent, MatchedContent) {
+        let document = top_level(0, OLE2);
+        let lost = |name: &str, class: AlertClass| {
+            sighted(
+                &document,
+                1,
+                SCRIPT,
+                Sight::Alert {
+                    name: name.to_owned(),
+                    class,
+                    trusted: false,
+                },
+            )
+        };
+        let kept = vec![
+            trusted_alert(&document, "Test.TrustedStrong", AlertClass::Strong),
+            kept_unwanted,
+        ];
+        let mut held = complete(
+            [
+                vba_project_text(&document),
+                lost("Test.Macro", AlertClass::Strong),
+                lost("Test.Unwanted", AlertClass::PotentiallyUnwanted),
+                matched(&document, 7),
+            ]
+            .into_iter()
+            .chain(kept.clone())
+            .collect(),
+        );
+        held.verdict = Verdict::StrongIndicator;
+        held.reported = ["Test.Macro", "Test.Retained", "Test.Unwanted"]
+            .map(str::to_owned)
+            .to_vec();
+        let mut none_held = held_bytes_reached(
+            [held_bytes_named(&document), matched(&document, 7)]
+                .into_iter()
+                .chain(kept)
+                .collect(),
+        );
+        none_held.verdict = Verdict::PotentiallyUnwanted;
+        none_held.reported = vec!["Test.Retained".to_owned()];
+        (held, none_held)
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_needs_an_untrusted_potentially_unwanted_alert_to_remain()
+     {
+        let document = top_level(0, OLE2);
+        let (held, none_held) = vba_view_losing_strong_and_unwanted_alerts_beside(alert(
+            &document,
+            "Test.Kept",
+            AlertClass::PotentiallyUnwanted,
+        ));
+        assert!(a_known_defect_explains(&held, &none_held));
+
+        let (held, none_held) = vba_view_losing_strong_and_unwanted_alerts_beside(trusted_alert(
+            &document,
+            "Test.TrustedUnwanted",
+            AlertClass::PotentiallyUnwanted,
+        ));
+        assert!(!a_known_defect_explains(&held, &none_held));
     }
 }
