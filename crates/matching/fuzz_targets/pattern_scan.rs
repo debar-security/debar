@@ -153,7 +153,7 @@ fn plain(elements: Vec<PatternElement>, placement: Placement) -> (Pattern, Place
 
 #[expect(clippy::expect_used)]
 fn compiled_image() -> Vec<u8> {
-    let names: Vec<String> = (0..patterns().len())
+    let names: Vec<String> = (0..fixed_patterns().len())
         .map(|index| format!("Fuzz.Pattern-{index}"))
         .collect();
     let patterns = fixed_patterns();

@@ -96,7 +96,9 @@ const IMAGE_COUNT: u8 = 4;
 
 fn images() -> &'static [Vec<u8>; 4] {
     static IMAGES: OnceLock<[Vec<u8>; 4]> = OnceLock::new();
-    IMAGES.get_or_init(|| [1_u32, 2, 3, 4].map(|step| image_for_piece(step.saturating_mul(PIECE_STEP))))
+    IMAGES.get_or_init(|| {
+        [1_u32, 2, 3, 4].map(|step| image_for_piece(step.saturating_mul(PIECE_STEP)))
+    })
 }
 
 struct Bounds {
