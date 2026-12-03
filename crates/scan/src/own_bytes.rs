@@ -2,8 +2,8 @@ use debar_formats::executable_layout;
 use debar_image::Image;
 use debar_matching::{
     ByteWork, DigestNeed, DigestsInProgress, MatchedGroups, ObjectDigests, PatternOutcomes,
-    PatternRequest, PatternScan, PatternScanError, ScanEnd, ScanProgress, WholeObjectEnd,
-    WorkMeter,
+    PatternRequest, PatternScan, PatternScanError, ReadCharges, ScanEnd, ScanProgress,
+    WholeObjectEnd, WorkMeter,
 };
 
 use debar_platform::input::InputError;
@@ -63,7 +63,11 @@ pub(crate) fn match_own_bytes(
             }
             ScanEnd::SecondPassNeeded(second) => scan = *second,
             ScanEnd::WholeObjectNeeded(waiting) => {
-                let outcomes = match waiting.match_whole_object_within(bytes, work)? {
+                let outcomes = match waiting.match_whole_object_within(
+                    bytes,
+                    ReadCharges::OnThisMeter,
+                    work,
+                )? {
                     WholeObjectEnd::Complete(outcomes) | WholeObjectEnd::OutOfWork(outcomes) => {
                         outcomes
                     }

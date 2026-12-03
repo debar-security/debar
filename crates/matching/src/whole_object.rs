@@ -9,14 +9,25 @@ use crate::work_meter::{ByteWork, WorkMeter};
 const PAGE_LENGTH: usize = 128 * 1024;
 pub const DEFAULT_WHOLE_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadCharges {
+    OnThisMeter,
+    Elsewhere,
+}
+
 pub(crate) enum WholeObject<'o> {
-    Held(Vec<u8>),
+    Held(Cow<'o, [u8]>),
     Paged(ObjectPages<'o>),
 }
 
 impl<'o> WholeObject<'o> {
+    pub(crate) const fn in_memory(bytes: &'o [u8]) -> Self {
+        Self::Held(Cow::Borrowed(bytes))
+    }
+
     pub(crate) fn of(
         object: &'o dyn ObjectBytes,
+        reads: ReadCharges,
         bytes_held: Option<u64>,
         work: &WorkMeter,
     ) -> Result<Self, InputError> {
@@ -26,11 +37,16 @@ impl<'o> WholeObject<'o> {
         {
             let mut held = vec![0u8; held_length];
             object.read_at(0, &mut held)?;
-            return Ok(Self::Held(held));
+            return Ok(Self::Held(Cow::Owned(held)));
         }
-        work.charge_bytes_within_the_budget(ByteWork::Read, length)?;
         let mut pages = ObjectPages::new(object, PAGE_LENGTH, pages_held_within(bytes_held));
-        pages.repeats_paid_by = Some(work.clone());
+        match reads {
+            ReadCharges::OnThisMeter => {
+                work.charge_bytes_within_the_budget(ByteWork::Read, length)?;
+                pages.repeats_paid_by = Some(work.clone());
+            }
+            ReadCharges::Elsewhere => {}
+        }
         Ok(Self::Paged(pages))
     }
 

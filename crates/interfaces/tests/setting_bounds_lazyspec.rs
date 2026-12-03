@@ -1013,6 +1013,13 @@ fn matched_kind(kind: ObjectKind) -> KindDescription {
 }
 
 fn logical_image(signatures: &[(&str, Expression, Vec<Subsignature>)]) -> Vec<u8> {
+    logical_image_and_bodies(signatures, &[])
+}
+
+fn logical_image_and_bodies(
+    signatures: &[(&str, Expression, Vec<Subsignature>)],
+    bodies: &[(&str, &[u8])],
+) -> Vec<u8> {
     let mut builder = builder_typing(MARK, ObjectKind::BinaryData);
     builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
     for kind in [ObjectKind::BinaryData, ObjectKind::Gzip, ObjectKind::Text] {
@@ -1032,6 +1039,9 @@ fn logical_image(signatures: &[(&str, Expression, Vec<Subsignature>)]) -> Vec<u8
             })
             .unwrap();
     }
+    for (name, body) in bodies {
+        add_body(&mut builder, RAW, name, body);
+    }
     builder.finish().unwrap()
 }
 
@@ -1046,6 +1056,13 @@ fn backtracking_image(tree: ExpressionTree) -> Vec<u8> {
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 
 fn recognising_image(tree: ExpressionTree) -> Vec<u8> {
+    recognising_image_of(vec![(
+        BACKTRACKED,
+        triggered_by_the_mark(ExpressionForm::Backtracking(tree)),
+    )])
+}
+
+fn recognising_image_of(signatures: Vec<(&str, Vec<Subsignature>)>) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -1055,18 +1072,20 @@ fn recognising_image(tree: ExpressionTree) -> Vec<u8> {
         most_found_at_offsets: 0,
     });
     builder.describe_object_kind(ObjectKind::Text, matched_kind(ObjectKind::Text));
-    builder
-        .add_logical_signature(&LogicalSignature {
-            outcome: LogicalOutcome::Detection,
-            group: RECOGNITION,
-            category: Category::Malware,
-            name: BACKTRACKED,
-            indicator: Indicator::Strong,
-            expression: &leaf(1),
-            subsignatures: &triggered_by_the_mark(ExpressionForm::Backtracking(tree)),
-            conditions: &LogicalConditions::default(),
-        })
-        .unwrap();
+    for (name, subsignatures) in signatures {
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: RECOGNITION,
+                category: Category::Malware,
+                name,
+                indicator: Indicator::Strong,
+                expression: &leaf(1),
+                subsignatures: &subsignatures,
+                conditions: &LogicalConditions::default(),
+            })
+            .unwrap();
+    }
     builder.finish().unwrap()
 }
 
@@ -1102,6 +1121,7 @@ struct Backtracked {
     found: bool,
     limits: Vec<Limit>,
     complete: bool,
+    work_spent: u64,
 }
 
 fn backtracked(image: &[u8], object: &[u8], given: &[(&str, String)]) -> Backtracked {
@@ -1124,6 +1144,7 @@ fn backtracked(image: &[u8], object: &[u8], given: &[(&str, String)]) -> Backtra
         found: !report.reported.is_empty(),
         limits: report.limits.iter().map(|reached| reached.limit).collect(),
         complete: matches!(report.completion, Completion::Complete),
+        work_spent: report.work_spent,
     }
 }
 
@@ -1581,6 +1602,7 @@ fn memory_whole_object_bytes_leaves_detections_unchanged_and_counts_reading_or_p
     }
     a_decoded_object_paged_reaches_the_scan_time_sooner(&image, REQUIREMENT);
     a_backreference_across_pages_is_charged_and_never_silently_cut(REQUIREMENT);
+    recognition_spends_the_same_work_at_any_setting(REQUIREMENT);
 }
 
 fn the_scan_time_is_reached_alike(image: &Image<'_>, path: &std::path::Path, requirement: &str) {
@@ -1624,7 +1646,39 @@ fn the_scan_time_is_reached_alike(image: &Image<'_>, path: &std::path::Path, req
     );
 }
 
+fn recognition_spends_the_same_work_at_any_setting(requirement: &str) {
+    for (recognising, object) in [
+        (
+            recognising_image(every_partition_of_a_run_of_a()),
+            b"MARK aab".to_vec(),
+        ),
+        (
+            recognising_image(every_partition_of_a_run_of_a()),
+            marked(&[&[b'a'; 18], b"c aab"]),
+        ),
+    ] {
+        let at_the_default = backtracked(&recognising, &object, &[]);
+        for value in ["0B", "512B"] {
+            let at = backtracked(
+                &recognising,
+                &object,
+                &[("memory.whole-object-bytes", value.to_owned())],
+            );
+            assert_eq!(
+                (at.work_spent, &at.limits, at.complete),
+                (
+                    at_the_default.work_spent,
+                    &at_the_default.limits,
+                    at_the_default.complete
+                ),
+                "{requirement}: recognising a type with a regular expression at {value}"
+            );
+        }
+    }
+}
+
 const BACKREFERENCED: &str = "Test.Backreferenced";
+const FOUND_EARLY: &str = "Test.FoundEarly";
 
 fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &str) {
     let key_then_dots_then_the_key_again = ExpressionTree::Concat(vec![
@@ -1636,23 +1690,30 @@ fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &
             caseless: false,
         },
     ]);
-    let image = logical_image(&[(
-        BACKREFERENCED,
-        leaf(1),
-        triggered_by_the_mark(ExpressionForm::Backtracking(
-            key_then_dots_then_the_key_again,
-        )),
-    )]);
+    let image = logical_image_and_bodies(
+        &[(
+            BACKREFERENCED,
+            leaf(1),
+            triggered_by_the_mark(ExpressionForm::Backtracking(
+                key_then_dots_then_the_key_again,
+            )),
+        )],
+        &[(FOUND_EARLY, b"EARLY")],
+    );
     let image = Image::open(&image).unwrap();
     let dots = vec![b'.'; 300 * 1024];
     let path = file_holding(
         "whole-object-bytes-backreference",
-        &marked(&[b" key=KEYWORD", &dots, b"KEYWORD"]),
+        &marked(&[b" EARLY key=KEYWORD", &dots, b"KEYWORD"]),
     );
     let held = scanned_whole(&image, &path, &[]);
     let paged = scanned_whole(&image, &path, &whole_object_bytes(Some("0B")));
     for scanned in [&held, &paged] {
-        assert_eq!(scanned.names, [BACKREFERENCED], "{requirement}");
+        assert_eq!(
+            scanned.names,
+            [BACKREFERENCED, FOUND_EARLY],
+            "{requirement}"
+        );
         assert!(scanned.complete, "{requirement}");
     }
     assert!(
@@ -1665,20 +1726,41 @@ fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &
         .work_spent
         .div_ceil(WORK_IN_A_MILLISECOND_OF_SCAN_TIME)
         .saturating_add(1);
+    let mut cut_keeping_the_early_detection = 0;
     for milliseconds in 1..=most_milliseconds {
-        let within = scanned_whole(
+        let paged = scanned_whole(
             &image,
             &path,
             &with_scan_time(whole_object_bytes(Some("0B")), milliseconds),
         );
-        assert!(
-            (within.complete && within.names == [BACKREFERENCED])
-                || (!within.complete && within.limits.contains(&Limit::ScanTime)),
-            "{requirement}: at {milliseconds}ms, {:?} with {:?}",
-            within.names,
-            within.limits
+        let held = scanned_whole(&image, &path, &with_scan_time(Vec::new(), milliseconds));
+        let at = format!(
+            "{requirement}: at {milliseconds}ms, {:?} with {:?} at 0B, {:?} with {:?} held",
+            paged.names, paged.limits, held.names, held.limits
         );
+        assert!(
+            paged.names.iter().all(|name| held.names.contains(name)),
+            "{at}"
+        );
+        if paged.complete {
+            assert_eq!(paged.names, [BACKREFERENCED, FOUND_EARLY], "{at}");
+            assert!(held.complete, "{at}");
+            continue;
+        }
+        assert!(paged.limits.contains(&Limit::ScanTime), "{at}");
+        if held.complete {
+            assert!(paged.names.iter().any(|name| name == FOUND_EARLY), "{at}");
+        } else {
+            assert_eq!(paged.names, held.names, "{at}");
+        }
+        if paged.names.iter().any(|name| name == FOUND_EARLY) {
+            cut_keeping_the_early_detection += 1;
+        }
     }
+    assert!(
+        cut_keeping_the_early_detection > 0,
+        "{requirement}: no scan cut by the scan time limit at 0B reported the earlier detection"
+    );
 }
 
 fn a_decoded_object_paged_reaches_the_scan_time_sooner(image: &Image<'_>, requirement: &str) {

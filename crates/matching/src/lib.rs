@@ -39,5 +39,5 @@ pub use pattern_scan::{
     WholeObjectEnd, scan_object, scan_object_within,
 };
 pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
-pub use whole_object::DEFAULT_WHOLE_OBJECT_BYTES;
+pub use whole_object::{DEFAULT_WHOLE_OBJECT_BYTES, ReadCharges};
 pub use work_meter::{ByteWork, WorkMeter};

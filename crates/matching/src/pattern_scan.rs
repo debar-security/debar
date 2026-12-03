@@ -25,7 +25,7 @@ use crate::part_ends::RememberedEnds;
 use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins};
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
 use crate::verification::{PositionSet, RetainedBytes, anchor_rules_out, earliest_end};
-use crate::whole_object::WholeObject;
+use crate::whole_object::{ReadCharges, WholeObject};
 use crate::work_meter::{ByteWork, WorkMeter};
 
 const POSITIONS_PER_PASS: u64 = 4096;
@@ -295,7 +295,7 @@ pub fn scan_object_within(
             ScanEnd::Complete(outcomes) => return Ok(outcomes),
             ScanEnd::SecondPassNeeded(second) => scan = *second,
             ScanEnd::WholeObjectNeeded(waiting) => {
-                return match waiting.match_whole_object_within(&object, work)? {
+                return match waiting.match_bytes_in_memory_within(object, work)? {
                     WholeObjectEnd::Complete(outcomes) | WholeObjectEnd::OutOfWork(outcomes) => {
                         Ok(outcomes)
                     }
@@ -1180,7 +1180,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self,
         object: &dyn ObjectBytes,
     ) -> Result<ScanEnd<'i, 'm, 'r>, PatternScanError> {
-        match self.match_whole_object_within(object, &mut WorkMeter::unlimited())? {
+        match self.match_whole_object_within(
+            object,
+            ReadCharges::Elsewhere,
+            &mut WorkMeter::unlimited(),
+        )? {
             WholeObjectEnd::Complete(outcomes) | WholeObjectEnd::OutOfWork(outcomes) => {
                 Ok(ScanEnd::Complete(outcomes))
             }
@@ -1189,18 +1193,44 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     #[inline(never)]
     pub fn match_whole_object_within(
-        mut self,
+        self,
         object: &dyn ObjectBytes,
+        reads: ReadCharges,
         work: &mut WorkMeter,
     ) -> Result<WholeObjectEnd, PatternScanError> {
-        let length = object.length();
+        self.declared_length_is(object.length())?;
+        let whole = WholeObject::of(object, reads, self.settings.bounds.whole_object_bytes, work);
+        self.match_the_whole(whole, work)
+    }
+
+    pub fn match_bytes_in_memory_within(
+        self,
+        bytes: &[u8],
+        work: &mut WorkMeter,
+    ) -> Result<WholeObjectEnd, PatternScanError> {
+        self.declared_length_is(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
+        self.match_the_whole(Ok(WholeObject::in_memory(bytes)), work)
+    }
+
+    const fn declared_length_is(&self, length: u64) -> Result<(), PatternScanError> {
         if length != self.object_length {
             return Err(PatternScanError::FewerBytesThanDeclared {
                 declared: self.object_length,
                 fed: length,
             });
         }
-        match self.match_plug_ins_on_the_whole(object, work) {
+        Ok(())
+    }
+
+    fn match_the_whole(
+        mut self,
+        whole: Result<WholeObject<'_>, InputError>,
+        work: &mut WorkMeter,
+    ) -> Result<WholeObjectEnd, PatternScanError> {
+        let matched = whole
+            .map_err(PatternScanError::Input)
+            .and_then(|mut whole| self.match_plug_ins_on(&mut whole, work));
+        match matched {
             Ok(()) if !work.ran_out() => Ok(WholeObjectEnd::Complete(self.outcomes()?)),
             Ok(()) | Err(PatternScanError::Input(InputError::WorkSpent)) => {
                 Ok(WholeObjectEnd::OutOfWork(self.cut_short()?))
@@ -1209,12 +1239,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
     }
 
-    fn match_plug_ins_on_the_whole(
+    fn match_plug_ins_on(
         &mut self,
-        object: &dyn ObjectBytes,
+        whole: &mut WholeObject<'_>,
         work: &mut WorkMeter,
     ) -> Result<(), PatternScanError> {
-        let mut whole = WholeObject::of(object, self.settings.bounds.whole_object_bytes, work)?;
         let request = PlugInRequest {
             image: self.image,
             windows: self.report_windows,
@@ -1231,8 +1260,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         for group in &mut self.groups {
             if let (Some(plug_ins), Some(state)) = (&group.plug_ins, group.logical.as_mut()) {
-                let searched =
-                    match_plug_ins(group.id, plug_ins, state, &request, &mut whole, work)?;
+                let searched = match_plug_ins(group.id, plug_ins, state, &request, whole, work)?;
                 self.regular_expressions.join(searched);
             }
             if work.ran_out() {
