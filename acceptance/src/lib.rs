@@ -17,6 +17,7 @@ pub mod largest_file;
 pub mod ole2_document;
 pub mod produced_bytes;
 pub mod scan_speed;
+pub mod seven_zip_archive;
 pub mod small_object_cost;
 pub mod tar_archive;
 pub mod vba_project;

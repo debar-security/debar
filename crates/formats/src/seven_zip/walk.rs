@@ -1,0 +1,156 @@
+use crate::seven_zip::archive_header::ArchiveHeader;
+use crate::seven_zip::header_reader::Malformed;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileRecord {
+    pub index: u32,
+    pub content: Content,
+    pub place: Option<FolderPlace>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Content {
+    Directory,
+    EmptyFile,
+    Stream { size: u64, check: Option<u32> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderPlace {
+    pub folder: u32,
+    pub offset: u64,
+}
+
+impl FileRecord {
+    pub const fn size(&self) -> u64 {
+        match self.content {
+            Content::Stream { size, .. } => size,
+            Content::Directory | Content::EmptyFile => 0,
+        }
+    }
+
+    pub const fn check(&self) -> Option<u32> {
+        match self.content {
+            Content::Stream { check, .. } => check,
+            Content::Directory | Content::EmptyFile => None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Walk {
+    index: u32,
+    stream_index: u32,
+    empty_stream_index: u32,
+    folder: u32,
+    stream_in_folder: u32,
+    offset_in_folder: u64,
+}
+
+impl Walk {
+    pub fn validated(header: &ArchiveHeader) -> Result<(), Malformed> {
+        let mut walk = Self::default();
+        while walk.next_file(header)?.is_some() {}
+        Ok(())
+    }
+
+    pub fn next_file(&mut self, header: &ArchiveHeader) -> Result<Option<FileRecord>, Malformed> {
+        let index = self.index;
+        if index >= header.files.count {
+            return Ok(None);
+        }
+        self.index = index.saturating_add(1);
+        let content = self.content_of(header, index)?;
+        let place = self.place_of(header, &content)?;
+        Ok(Some(FileRecord {
+            index,
+            content,
+            place,
+        }))
+    }
+
+    fn content_of(&mut self, header: &ArchiveHeader, index: u32) -> Result<Content, Malformed> {
+        let files = &header.files;
+        let has_stream = !flag(files.empty_streams.as_deref(), index);
+        if has_stream {
+            let streams = header
+                .streams
+                .unpack_streams
+                .as_ref()
+                .filter(|streams| streams.count != 0)
+                .ok_or(Malformed)?;
+            if self.stream_index > streams.count {
+                return Err(Malformed);
+            }
+            let content = Content::Stream {
+                size: streams.size(self.stream_index),
+                check: streams.check(self.stream_index),
+            };
+            self.stream_index = self.stream_index.saturating_add(1);
+            return Ok(content);
+        }
+        let empty_file = files.empty_files.is_some()
+            && flag(files.empty_files.as_deref(), self.empty_stream_index);
+        self.empty_stream_index = self.empty_stream_index.saturating_add(1);
+        Ok(if empty_file {
+            Content::EmptyFile
+        } else {
+            Content::Directory
+        })
+    }
+
+    fn place_of(
+        &mut self,
+        header: &ArchiveHeader,
+        content: &Content,
+    ) -> Result<Option<FolderPlace>, Malformed> {
+        let has_stream = matches!(content, Content::Stream { .. });
+        if !has_stream && self.stream_in_folder == 0 {
+            return Ok(None);
+        }
+        let folders = &header.streams.folders;
+        if self.stream_in_folder == 0 {
+            loop {
+                let folder = usize::try_from(self.folder)
+                    .ok()
+                    .and_then(|folder| folders.get(folder))
+                    .ok_or(Malformed)?;
+                if folder.unpack_stream_count != 0 {
+                    break;
+                }
+                self.folder = self.folder.saturating_add(1);
+            }
+            self.offset_in_folder = 0;
+        }
+        let place = FolderPlace {
+            folder: self.folder,
+            offset: self.offset_in_folder,
+        };
+        let size = match content {
+            Content::Stream { size, .. } => *size,
+            Content::Directory | Content::EmptyFile => 0,
+        };
+        self.offset_in_folder = self
+            .offset_in_folder
+            .saturating_add(size & u64::from(u32::MAX));
+        if has_stream {
+            self.stream_in_folder = self.stream_in_folder.saturating_add(1);
+            let streams_of_the_folder = usize::try_from(self.folder)
+                .ok()
+                .and_then(|folder| folders.get(folder))
+                .map_or(0, |folder| folder.unpack_stream_count);
+            if self.stream_in_folder >= streams_of_the_folder {
+                self.folder = self.folder.saturating_add(1);
+                self.stream_in_folder = 0;
+            }
+        }
+        Ok(Some(place))
+    }
+}
+
+fn flag(flags: Option<&[bool]>, index: u32) -> bool {
+    flags
+        .and_then(|flags| flags.get(usize::try_from(index).ok()?))
+        .copied()
+        .unwrap_or(false)
+}

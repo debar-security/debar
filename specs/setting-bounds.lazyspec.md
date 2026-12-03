@@ -61,3 +61,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Content that refers back further than this is decoded only up to that reference; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - It is independent of `memory.produced-bytes`.
 - It takes no `unbounded`, and a value over 1 GiB is refused.
+
+## memory.decoder Bounds The History A 7z Folder Is Decoded With And The 7z Header Read
+
+- A folder keeps the history its content needs, up to the smaller of its declared size and this setting.
+- Content that refers back further than this is decoded only up to that reference; files that end beyond it are not scanned, `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- An archive whose header, stored or decoded, is larger than this has nothing scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
