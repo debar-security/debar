@@ -191,10 +191,7 @@ impl FilterStage<'_> {
             return Ok(());
         };
         let mut fresh = Vec::new();
-        let more = self
-            .chain
-            .work
-            .uncharged_while(|| replay.source.pull(&mut fresh))?;
+        let more = replay.source.pull(&mut fresh)?;
         let skipped = skippable(replay.left_to_skip, fresh.len());
         fresh.drain(..skipped);
         replay.left_to_skip = replay
@@ -531,6 +528,53 @@ mod tests {
             assert!(output == contents);
             assert_eq!(outcomes, [StageOutcome::Decoded, StageOutcome::Decoded]);
         }
+    }
+
+    fn stored_blocks_of(length: usize, then_a_line_of: &[u8]) -> Vec<u8> {
+        const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
+        let mut stream = vec![0x78, 0x9c];
+        while stream.len() < length {
+            stream.extend_from_slice(EMPTY_STORED_BLOCK);
+        }
+        stream.push(b'\r');
+        stream.extend_from_slice(then_a_line_of);
+        stream
+    }
+
+    #[test]
+    fn decoding_a_failed_attempt_again_for_a_retry_is_charged_like_any_decoding() {
+        const FILTERS: usize = 12;
+        const FAILED_ATTEMPT_BYTES: usize = 256 * 1024;
+        const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
+        let mut layers = vec![b"payload at the bottom".to_vec()];
+        for _ in 0..FILTERS {
+            let inner = layers.last().unwrap();
+            layers.push(stored_blocks_of(FAILED_ATTEMPT_BYTES, &zlib(inner)));
+        }
+        let stream = layers.pop().unwrap();
+        let decoded_once: usize = layers.iter().map(Vec::len).sum();
+        let replayed_at_least = (FILTERS - 1) * FAILED_ATTEMPT_BYTES;
+        let work = WorkMeter::unlimited();
+
+        let mut decoding = pipeline(
+            held(stream),
+            &[Filter::Flate; FILTERS],
+            None,
+            Reading::First,
+            &work,
+        )
+        .output;
+        let mut output = Vec::new();
+        while decoding.pull(&mut output).unwrap() {}
+
+        assert!(output == layers[0]);
+        let charged = work.spent() * BYTES_DECODED_FOR_A_WORK_UNIT;
+        assert!(
+            charged
+                >= u64::try_from(decoded_once + replayed_at_least).unwrap()
+                    - BYTES_DECODED_FOR_A_WORK_UNIT * 64,
+            "charged {charged} decoded bytes, for {decoded_once} decoded once and at least {replayed_at_least} decoded again"
+        );
     }
 
     #[test]

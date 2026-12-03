@@ -587,6 +587,7 @@ const PDF_MAGIC: &[u8] = b"%PDF-";
 const IN_AN_OBJECT_STREAM: &str = "Test.InAnObjectStream";
 const SCRIPT_IN_AN_OBJECT_STREAM: &[u8] = b"SCRIPT-IN-AN-OBJECT-STREAM";
 const SCRIPT_BYTES: usize = 64 * 1024;
+const MOST_SCRIPTS: usize = 32;
 const LENGTH_OBJECT: u32 = 999;
 const WIDE_DICTIONARIES: usize = 12;
 const WIDE_DICTIONARY_BYTES: usize = 400 * 1024;
@@ -624,7 +625,23 @@ fn pdf_image() -> Vec<u8> {
         IN_AN_OBJECT_STREAM,
         SCRIPT_IN_AN_OBJECT_STREAM,
     );
+    for script in 0..MOST_SCRIPTS {
+        add_body(
+            &mut builder,
+            RAW,
+            &script_signature(script),
+            script_body(script).as_bytes(),
+        );
+    }
     builder.finish().unwrap()
+}
+
+fn script_body(script: usize) -> String {
+    format!("SCRIPT-{script:04}-IN-ONE-OF-MANY")
+}
+
+fn script_signature(script: usize) -> String {
+    format!("Test.Script{script:04}")
 }
 
 fn pdf_with_a_script_after_wide_dictionaries() -> (Vec<u8>, usize) {
@@ -665,7 +682,11 @@ fn pdf_with_a_script_after_wide_dictionaries() -> (Vec<u8>, usize) {
 fn pdf_with_scripts_in_one_object_stream(scripts: usize, indirect_lengths: usize) -> Vec<u8> {
     let mut bodies = Vec::new();
     for script in 0..scripts {
-        let mut body = b"<< /S /JavaScript /JS (var x = 'SCRIPT-IN-AN-OBJECT-STREAM'; '".to_vec();
+        let mut body = format!(
+            "<< /S /JavaScript /JS (var x = '{}'; '",
+            script_body(script)
+        )
+        .into_bytes();
         let filler = format!("{script:08} ");
         while body.len() < SCRIPT_BYTES {
             body.extend_from_slice(filler.as_bytes());
@@ -718,17 +739,15 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_pdfs_object_streams() 
         "memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams";
     let image = pdf_image();
     let image = Image::open(&image).unwrap();
-    for (scripts, indirect_lengths) in [(8usize, 0usize), (32, 40)] {
+    for (scripts, indirect_lengths) in [(8usize, 0usize), (MOST_SCRIPTS, 40)] {
         let document = pdf_with_scripts_in_one_object_stream(scripts, indirect_lengths);
         let test = format!("object-stream-{scripts}-scripts-{indirect_lengths}-lengths");
         let whole = scanned_from_the_file(&image, &test, &document, Some("unbounded"));
         let objects_only = scanned_from_the_file(&image, &test, &document, Some("128KiB"));
         let nothing = scanned_from_the_file(&image, &test, &document, Some("0B"));
-        assert_eq!(
-            whole.detections,
-            [IN_AN_OBJECT_STREAM],
-            "{REQUIREMENT}: {test}"
-        );
+        let mut every_script: Vec<String> = (0..scripts).map(script_signature).collect();
+        every_script.sort();
+        assert_eq!(whole.detections, every_script, "{REQUIREMENT}: {test}");
         for (held, scanned) in [("128KiB", &objects_only), ("0B", &nothing)] {
             assert_eq!(
                 scanned.detections, whole.detections,

@@ -33,7 +33,14 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
         .limits
         .most_produced_bytes_held
         .filter(|room| ![NONE_HELD, DEFAULT_MOST_PRODUCED_BYTES_HELD].contains(room));
-    for room in [Some(NONE_HELD), given].into_iter().flatten() {
+    for room in [
+        Some(NONE_HELD),
+        Some(DEFAULT_MOST_PRODUCED_BYTES_HELD),
+        given,
+    ]
+    .into_iter()
+    .flatten()
+    {
         let fewer_held = scanned_holding(Some(room));
         let Some(difference) = first_difference(&unbounded, &fewer_held) else {
             continue;

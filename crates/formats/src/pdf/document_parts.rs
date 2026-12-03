@@ -187,3 +187,136 @@ fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
         role: PartRole::Child { kind: None },
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+
+    use debar_image::ObjectKind;
+    use debar_matching::WorkMeter;
+    use debar_platform::input::ObjectBytes;
+    use flate2::Compression;
+    use flate2::write::ZlibEncoder;
+
+    use super::DocumentParts;
+    use crate::context::{ContextOfTheObject, ModuleContext};
+    use crate::held_bytes::ProducedBytesHeld;
+    use crate::limits::Room;
+    use crate::module::{ModuleOutput, PartBytes, PartSource};
+    use crate::object::Object;
+
+    const ROOM: u64 = 64 * 1024;
+    const SCRIPT_BYTES: usize = 40 * 1024;
+
+    fn context(held: &ProducedBytesHeld) -> ModuleContext {
+        ModuleContext::new(
+            ContextOfTheObject {
+                room: Room {
+                    scan_time_spent: false,
+                    largest_file: None,
+                    scan_bytes_left: None,
+                    files_left: None,
+                },
+                room_to_produce: ROOM - held.bytes(),
+                most_files: None,
+                deepest_level: 16,
+                most_decoded_script_bytes: None,
+                largest_page_normalised: None,
+                largest_page_without_tags: None,
+                largest_text_normalised: None,
+                largest_vba_module: None,
+                found_inside_another: false,
+                facts_wanted: false,
+                current_kind: ObjectKind::Pdf,
+                text_normalised_in_pieces_of: None,
+            },
+            None,
+            WorkMeter::unlimited(),
+        )
+        .charging_what_it_holds_to(held)
+    }
+
+    fn script(number: usize) -> Vec<u8> {
+        let mut script = format!("var script{number} = '").into_bytes();
+        script.resize(SCRIPT_BYTES, b'a' + u8::try_from(number).unwrap());
+        script.extend_from_slice(b"';");
+        script
+    }
+
+    fn pdf_with_scripts_in_an_object_stream_larger_than_the_room(scripts: usize) -> Vec<u8> {
+        let bodies: Vec<Vec<u8>> = (0..scripts)
+            .map(|number| {
+                [
+                    b"<< /S /JavaScript /JS (".as_slice(),
+                    &script(number),
+                    b") >>\n",
+                ]
+                .concat()
+            })
+            .collect();
+        let mut header = String::new();
+        let mut offset = 0;
+        for (number, body) in (1000..).zip(&bodies) {
+            write!(header, "{number} {offset} ").unwrap();
+            offset += body.len();
+        }
+        let mut decoded = header.clone().into_bytes();
+        decoded.extend(bodies.concat());
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&decoded).unwrap();
+        let data = encoder.finish().unwrap();
+        let mut document = format!(
+            "%PDF-1.5\n1 0 obj\n<< /Type/ObjStm /N {scripts} /First {} /Filter /FlateDecode /Length {}>>\nstream\n",
+            header.len(),
+            data.len()
+        )
+        .into_bytes();
+        document.extend_from_slice(&data);
+        document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+        document
+    }
+
+    #[test]
+    fn what_a_pdf_holds_and_each_part_it_hands_on_stay_within_the_produced_bytes_room() {
+        const SCRIPTS: usize = 4;
+        let document = pdf_with_scripts_in_an_object_stream_larger_than_the_room(SCRIPTS);
+        let held = ProducedBytesHeld::default();
+        let mut parts = DocumentParts::Unopened(Object::held(document, WorkMeter::unlimited()));
+        let mut scripts_handed_on = Vec::new();
+
+        while let Some(output) = parts.next(&mut context(&held)).unwrap() {
+            let ModuleOutput::Part(part) = output else {
+                continue;
+            };
+            let handed_on = match &part.bytes {
+                PartBytes::Produced(bytes) => bytes.clone(),
+                PartBytes::Regenerable(bytes) => {
+                    let mut all = vec![0u8; usize::try_from(bytes.length()).unwrap()];
+                    bytes.read_at(0, &mut all).unwrap();
+                    all
+                }
+                PartBytes::Window { .. } | PartBytes::HeldElsewhere { .. } => Vec::new(),
+            };
+            let produced = match &part.bytes {
+                PartBytes::Produced(bytes) => bytes.length(),
+                _ => 0,
+            };
+            assert!(
+                held.bytes() + produced <= ROOM,
+                "{} bytes held and {produced} handed on, in a room of {ROOM}",
+                held.bytes()
+            );
+            if handed_on.starts_with(b"var script") {
+                scripts_handed_on.push(handed_on);
+            }
+        }
+
+        assert_eq!(
+            scripts_handed_on,
+            (0..SCRIPTS).map(script).collect::<Vec<_>>()
+        );
+    }
+}

@@ -1,7 +1,7 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, ContextOfTheObject, Fact, FormatModule, HeaderCheck, Limit,
     ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
-    Reached, Stage,
+    ProducedBytesHeld, Reached, Stage,
 };
 use debar_image::{
     EngineAlert, EngineFeature, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes,
@@ -93,6 +93,7 @@ pub fn scan_with_modules(
         limit_alerted: false,
         facts: Vec::new(),
         produced_held: 0,
+        held_by_modules: ProducedBytesHeld::default(),
         uncounted_outputs: 0,
         uncounted_outputs_allowed: settings.limits.most_uncounted_module_outputs,
         observer,
@@ -149,6 +150,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     limit_alerted: bool,
     facts: Vec<ObjectFact>,
     produced_held: u64,
+    held_by_modules: ProducedBytesHeld,
     uncounted_outputs: u64,
     uncounted_outputs_allowed: u64,
     observer: &'b mut dyn ObjectObserver,
@@ -300,24 +302,12 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn run_module(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
-        let mut kept_by_the_module = 0;
-        let flow = self.run_module_keeping(module, &mut kept_by_the_module);
-        self.produced_held = self.produced_held.saturating_sub(kept_by_the_module);
-        flow
-    }
-
-    fn run_module_keeping(
-        &mut self,
-        module: &'r dyn FormatModule,
-        kept_by_the_module: &mut u64,
-    ) -> Result<Flow, ScanFailure> {
         let object = self.current().bytes.clone();
         self.uncounted_outputs_allowed = self
             .uncounted_outputs_allowed
             .saturating_add(object.length());
         let mut context = self.module_context(None)?;
         let opened = module.open(object, &mut context);
-        self.hold_what_the_module_keeps(&context, kept_by_the_module);
         if self.limits_the_module_reached(context)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
@@ -329,7 +319,6 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         loop {
             let mut context = self.module_context(last_part)?;
             let output = parts.next(&mut context);
-            self.hold_what_the_module_keeps(&context, kept_by_the_module);
             if self.limits_the_module_reached(context)? == Flow::Abort {
                 return Ok(Flow::Abort);
             }
@@ -360,15 +349,6 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 return Ok(Flow::Abort);
             }
         }
-    }
-
-    fn hold_what_the_module_keeps(
-        &mut self,
-        context: &ModuleContext,
-        kept_by_the_module: &mut u64,
-    ) {
-        *kept_by_the_module = kept_by_the_module.saturating_add(context.kept());
-        self.produced_held = self.produced_held.saturating_add(context.kept());
     }
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {
@@ -412,14 +392,18 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             },
             last_part,
             self.ledger.shared_work(),
-        ))
+        )
+        .charging_what_it_holds_to(&self.held_by_modules))
     }
 
     fn room_to_produce(&self) -> u64 {
         self.settings
             .limits
             .most_produced_bytes_held
-            .map_or(u64::MAX, |most| most.saturating_sub(self.produced_held))
+            .map_or(u64::MAX, |most| {
+                most.saturating_sub(self.produced_held)
+                    .saturating_sub(self.held_by_modules.bytes())
+            })
     }
 
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {

@@ -420,14 +420,19 @@ pub fn peak_heap_bytes_to_scan(image: &Path, input: &Path, into: &Path) -> Outco
     peak_heap_of(&profile)
 }
 
-pub fn peak_heap_bytes_holding_produced_bytes(
+pub struct ScanHoldingProducedBytes {
+    pub peak_heap_bytes: u64,
+    pub seen: Vec<Value>,
+}
+
+pub fn scan_holding_produced_bytes(
     image: &Path,
     held: &str,
     input: &Path,
     into: &Path,
-) -> Outcome<u64> {
+) -> Outcome<ScanHoldingProducedBytes> {
     let profile = into.join("massif.out");
-    run(Command::new("valgrind")
+    let output = run(Command::new("valgrind")
         .arg("--tool=massif")
         .arg(format!("--massif-out-file={}", profile.display()))
         .arg(&release_binaries()?.debar)
@@ -436,7 +441,24 @@ pub fn peak_heap_bytes_holding_produced_bytes(
         .arg(image)
         .arg(format!("--memory.produced-bytes={held}"))
         .arg(input))?;
-    peak_heap_of(&profile)
+    let seen = String::from_utf8_lossy(&output)
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<Value>, _>>()?;
+    completed(&seen)?;
+    Ok(ScanHoldingProducedBytes {
+        peak_heap_bytes: peak_heap_of(&profile)?,
+        seen,
+    })
+}
+
+pub fn completed(seen: &[Value]) -> Outcome<()> {
+    match seen.last() {
+        Some(ending) if ending["ending"] == "complete" => Ok(()),
+        ending => Err(Failure(format!(
+            "the scan did not complete, so its peak heap says nothing of a whole scan: {ending:?}"
+        ))),
+    }
 }
 
 fn peak_heap_of(profile: &Path) -> Outcome<u64> {

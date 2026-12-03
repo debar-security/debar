@@ -6,13 +6,14 @@ use acceptance::produced_bytes::{
     NONE_HELD, UNBOUNDED, first_difference, hands_matching_a_part_whole, produced_bytes_corpus,
     seen_by_signatures,
 };
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use acceptance::{
     CompiledImage, compile, instructions_to_scan_one_small_file, lowercase_hex,
     median_seconds_to_scan_one_small_file, memory_once_ready, official_image,
-    peak_heap_bytes_holding_produced_bytes, peak_heap_bytes_to_scan, scratch_directory, write_file,
+    peak_heap_bytes_to_scan, scan_holding_produced_bytes, scratch_directory, write_file,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -25,7 +26,6 @@ const MEBIBYTE: usize = 1024 * 1024;
 const OBJECT_STREAM_BYTES: usize = MEBIBYTE;
 const FEW_OBJECT_STREAMS: usize = 4;
 const MANY_OBJECT_STREAMS: usize = 40;
-const SCRIPT_BODY: &[u8] = b"SCRIPTINANOBJECTSTREAM";
 
 #[test]
 fn debar_is_ready_to_scan_within_50_ms_of_starting_with_every_pinned_database_in_its_image() {
@@ -99,12 +99,26 @@ fn object_stream_databases(directory: &Path) -> CompiledImage {
         b"0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n",
     )
     .unwrap();
-    write_file(
-        &databases.join("local.ndb"),
-        format!("Test.Script:0:*:{}\n", lowercase_hex(SCRIPT_BODY)).as_bytes(),
-    )
-    .unwrap();
+    let mut signatures = String::new();
+    for stream in 1..=MANY_OBJECT_STREAMS {
+        writeln!(
+            signatures,
+            "{}:0:*:{}",
+            script_signature(stream),
+            lowercase_hex(script_body(stream).as_bytes())
+        )
+        .unwrap();
+    }
+    write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
     compile(&databases, directory, "object-streams").unwrap()
+}
+
+fn script_body(stream: usize) -> String {
+    format!("SCRIPT{stream:02}INANOBJECTSTREAM")
+}
+
+fn script_signature(stream: usize) -> String {
+    format!("Test.Script{stream:02}")
 }
 
 fn pdf_of_object_streams(directory: &Path, streams: usize) -> PathBuf {
@@ -112,7 +126,13 @@ fn pdf_of_object_streams(directory: &Path, streams: usize) -> PathBuf {
     for stream in 1..=streams {
         let header = format!("{} 0 ", stream.saturating_add(1000));
         let mut decoded = header.clone().into_bytes();
-        decoded.extend_from_slice(b"<< /S /JavaScript /JS (var x = 'SCRIPTINANOBJECTSTREAM';) >>");
+        decoded.extend_from_slice(
+            format!(
+                "<< /S /JavaScript /JS (var x = '{}';) >>",
+                script_body(stream)
+            )
+            .as_bytes(),
+        );
         decoded.resize(OBJECT_STREAM_BYTES, b' ');
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
         encoder.write_all(&decoded).unwrap();
@@ -139,24 +159,54 @@ fn a_pdfs_object_streams_are_held_among_the_produced_bytes() {
     const REQUIREMENT: &str = "A PDF's Object Streams Are Held Among The Produced Bytes";
     let directory = scratch_directory("object-streams-held").unwrap();
     let compiled = object_stream_databases(&directory);
+    let none = pdf_of_object_streams(&directory, 0);
     let few = pdf_of_object_streams(&directory, FEW_OBJECT_STREAMS);
     let many = pdf_of_object_streams(&directory, MANY_OBJECT_STREAMS);
-    let peak = |held: &str, input: &Path| {
-        peak_heap_bytes_holding_produced_bytes(&compiled.image, held, input, &directory).unwrap()
+    let scan = |held: &str, input: &Path| {
+        scan_holding_produced_bytes(&compiled.image, held, input, &directory).unwrap()
     };
 
-    let after_few = peak("2MiB", &few);
-    let after_many = peak("2MiB", &many);
-    let after_many_unbounded = peak("unbounded", &many);
+    let without_streams = scan("2MiB", &none);
+    let after_few = scan("2MiB", &few);
+    let after_many = scan("2MiB", &many);
+    let after_many_unbounded = scan("unbounded", &many);
 
-    let held_for_many = after_many.saturating_sub(after_few);
-    let held_for_many_unbounded = after_many_unbounded.saturating_sub(after_few);
+    let held_beyond_no_streams = after_many
+        .peak_heap_bytes
+        .saturating_sub(without_streams.peak_heap_bytes);
+    let held_for_many = after_many
+        .peak_heap_bytes
+        .saturating_sub(after_few.peak_heap_bytes);
+    let held_for_many_unbounded = after_many_unbounded
+        .peak_heap_bytes
+        .saturating_sub(after_few.peak_heap_bytes);
     println!(
-        "peak heap bytes held for {MANY_OBJECT_STREAMS} object streams beyond {FEW_OBJECT_STREAMS}: {held_for_many} at 2 MiB, {held_for_many_unbounded} unbounded"
+        "peak heap bytes for {MANY_OBJECT_STREAMS} object streams beyond a PDF of none: {held_beyond_no_streams} at 2 MiB; beyond {FEW_OBJECT_STREAMS} of them: {held_for_many} at 2 MiB, {held_for_many_unbounded} unbounded"
+    );
+    for (held, scanned) in [("2MiB", &after_many), ("unbounded", &after_many_unbounded)] {
+        let report = scanned
+            .seen
+            .iter()
+            .find(|line| line.get("verdict").is_some())
+            .unwrap();
+        for stream in 1..=MANY_OBJECT_STREAMS {
+            assert!(
+                report["reported"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|name| *name == format!("{}.UNOFFICIAL", script_signature(stream))),
+                "{REQUIREMENT}: the script of object stream {stream} is not detected at {held}: {report}"
+            );
+        }
+    }
+    assert!(
+        held_beyond_no_streams < u64::try_from(5 * MEBIBYTE).unwrap(),
+        "{REQUIREMENT}: {held_beyond_no_streams} bytes beyond a PDF of no object streams"
     );
     assert!(
         held_for_many < u64::try_from(4 * MEBIBYTE).unwrap(),
-        "{REQUIREMENT}: {held_for_many} bytes"
+        "{REQUIREMENT}: {held_for_many} bytes beyond {FEW_OBJECT_STREAMS} object streams"
     );
     assert!(
         held_for_many_unbounded > u64::try_from(32 * MEBIBYTE).unwrap(),
