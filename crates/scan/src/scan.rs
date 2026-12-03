@@ -8,8 +8,8 @@ use debar_image::{
     TypingRules,
 };
 use debar_matching::{
-    ExecutableSection, GroupSelection, LogicalEvent, MatchedGroups, ObjectContext,
-    PatternDetection, PatternRequest, PatternSettings, Trust, TypeFound,
+    BacktrackingBound, ExecutableSection, GroupSelection, LogicalEvent, MatchedGroups,
+    ObjectContext, PatternDetection, PatternRequest, PatternSettings, Trust, TypeFound,
     container_entry_detections, executable_section_detections, executable_section_digest_need,
     whole_object_detections, whole_object_digest_need, whole_object_trust,
     whole_object_trust_digest_need,
@@ -80,7 +80,7 @@ pub fn scan_with_modules(
     modules: FormatModules<'_>,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
-    let ledger = Ledger::new(settings.limits);
+    let ledger = Ledger::new(&settings.limits);
     let layers = Layers::with_top_level(object, ledger.shared_work());
     let mut scan = Scan {
         image,
@@ -809,6 +809,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         if outcomes.regular_expressions_skipped {
             self.limit_reached_silently(Limit::LargestRegularExpressionObject);
         }
+        for bound in std::mem::take(&mut outcomes.backtracking_bounds_reached) {
+            self.limit_reached_silently(limit_of_the_bound(bound));
+        }
         let matched_groups = std::mem::take(&mut outcomes.matched_groups);
         if outcomes.logical.do_not_cache {
             self.current_mut().do_not_cache = true;
@@ -1004,7 +1007,11 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::EmailHeaders
             | Limit::EmailMimeArguments
             | Limit::EmailMimeParts
-            | Limit::LargestRegularExpressionObject => flow,
+            | Limit::LargestRegularExpressionObject
+            | Limit::RegularExpressionSteps
+            | Limit::RegularExpressionChoices
+            | Limit::RegularExpressionStack
+            | Limit::RegularExpressionInstructionsPerStep => flow,
         })
     }
 
@@ -1067,6 +1074,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(kind_from_first_bytes_and_structure(
             self.image,
             &first_bytes,
+            self.settings.limits.matching,
             &|first_bytes| modules.kind_in_binary_data(first_bytes),
         )?)
     }
@@ -1208,6 +1216,19 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::EmailHeaders
         | Limit::EmailMimeArguments
         | Limit::EmailMimeParts
-        | Limit::LargestRegularExpressionObject => None,
+        | Limit::LargestRegularExpressionObject
+        | Limit::RegularExpressionSteps
+        | Limit::RegularExpressionChoices
+        | Limit::RegularExpressionStack
+        | Limit::RegularExpressionInstructionsPerStep => None,
+    }
+}
+
+const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
+    match bound {
+        BacktrackingBound::Steps => Limit::RegularExpressionSteps,
+        BacktrackingBound::Choices => Limit::RegularExpressionChoices,
+        BacktrackingBound::Stack => Limit::RegularExpressionStack,
+        BacktrackingBound::InstructionsPerStep => Limit::RegularExpressionInstructionsPerStep,
     }
 }

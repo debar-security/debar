@@ -5,8 +5,8 @@ use debar_image::{
     ObjectKinds, TypingRules,
 };
 use debar_matching::{
-    GroupSelection, ObjectContext, PatternRequest, PatternScan, PatternScanError, PatternSettings,
-    TypeFound, UnwantedCategories,
+    GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternScan, PatternScanError,
+    PatternSettings, TypeFound, UnwantedCategories,
 };
 
 const LITTLE_ENDIAN_MARK: [u8; 2] = [0xff, 0xfe];
@@ -51,13 +51,18 @@ impl From<PatternScanError> for TypingError {
 }
 
 #[inline(never)]
-pub fn kind_from_first_bytes(image: &Image<'_>, object: &[u8]) -> Result<ObjectKind, TypingError> {
-    kind_from_first_bytes_and_structure(image, object, &|_| None)
+pub fn kind_from_first_bytes(
+    image: &Image<'_>,
+    object: &[u8],
+    bounds: MatchingBounds,
+) -> Result<ObjectKind, TypingError> {
+    kind_from_first_bytes_and_structure(image, object, bounds, &|_| None)
 }
 
 pub(crate) fn kind_from_first_bytes_and_structure(
     image: &Image<'_>,
     object: &[u8],
+    bounds: MatchingBounds,
     kind_in_binary_data: &dyn Fn(&[u8]) -> Option<ObjectKind>,
 ) -> Result<ObjectKind, TypingError> {
     let kinds = image.object_kinds()?.ok_or(TypingError::NoKinds)?;
@@ -77,10 +82,10 @@ pub(crate) fn kind_from_first_bytes_and_structure(
     {
         return Ok(kind);
     }
-    if let Some(found) = recognised_in(image, &kinds, first_bytes, text_kind)? {
+    if let Some(found) = recognised_in(image, bounds, &kinds, first_bytes, text_kind)? {
         return Ok(found);
     }
-    Ok(wide_text_kind(image, &kinds, &rules, first_bytes)?.unwrap_or(text_kind))
+    Ok(wide_text_kind(image, bounds, &kinds, &rules, first_bytes)?.unwrap_or(text_kind))
 }
 
 #[inline(never)]
@@ -145,6 +150,7 @@ fn wide_text(first_bytes: &[u8], text_bytes: &ByteSet) -> Option<ObjectKind> {
 
 fn wide_text_kind(
     image: &Image<'_>,
+    bounds: MatchingBounds,
     kinds: &ObjectKinds<'_>,
     rules: &TypingRules,
     first_bytes: &[u8],
@@ -163,17 +169,18 @@ fn wide_text_kind(
             narrow
         })
         .collect();
-    let found = recognition_winner(image, kinds, &narrowed, ObjectKind::Text)?;
+    let found = recognition_winner(image, bounds, kinds, &narrowed, ObjectKind::Text)?;
     Ok((found == Some(retry.found)).then_some(retry.becomes))
 }
 
 fn recognised_in(
     image: &Image<'_>,
+    bounds: MatchingBounds,
     kinds: &ObjectKinds<'_>,
     first_bytes: &[u8],
     current: ObjectKind,
 ) -> Result<Option<ObjectKind>, TypingError> {
-    let Some(winner) = recognition_winner(image, kinds, first_bytes, current)? else {
+    let Some(winner) = recognition_winner(image, bounds, kinds, first_bytes, current)? else {
         return Ok(None);
     };
     let left_for_the_full_scan = kinds
@@ -185,6 +192,7 @@ fn recognised_in(
 
 fn recognition_winner(
     image: &Image<'_>,
+    bounds: MatchingBounds,
     kinds: &ObjectKinds<'_>,
     bytes: &[u8],
     current: ObjectKind,
@@ -192,12 +200,18 @@ fn recognition_winner(
     if kinds.typing_rules().recognition_group.is_none() {
         return Ok(None);
     }
-    let first_offsets = types_found_in(image, bytes, GroupSelection::TypeRecognitionOnly(current))?;
+    let first_offsets = types_found_in(
+        image,
+        bounds,
+        bytes,
+        GroupSelection::TypeRecognitionOnly(current),
+    )?;
     if !holds_a_kind_that_always_replaces(kinds, &first_offsets)? {
         return winning_kind(kinds, &first_offsets);
     }
     let every_offset = types_found_in(
         image,
+        bounds,
         bytes,
         GroupSelection::TypeRecognitionAtEveryOffset(current),
     )?;
@@ -206,13 +220,14 @@ fn recognition_winner(
 
 fn types_found_in(
     image: &Image<'_>,
+    bounds: MatchingBounds,
     bytes: &[u8],
     selection: GroupSelection,
 ) -> Result<Vec<TypeFound>, TypingError> {
     let request = PatternRequest {
         selection,
         settings: PatternSettings {
-            bounds: debar_matching::MatchingBounds::default(),
+            bounds,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,

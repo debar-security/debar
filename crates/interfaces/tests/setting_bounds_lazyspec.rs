@@ -12,15 +12,19 @@ use debar_formats::{
     Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
 };
 use debar_image::{
-    ByteSet, Category, ContentSubsignature, Digest, EngineFeature, Expression, ExpressionAnchoring,
-    ExpressionForm, ExpressionMatches, ExpressionTree, Greed, HashPurpose, HashSignature,
-    HashedSize, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
-    LogicalSignature, MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, RecognitionRank, RegularExpressionSubsignature,
-    SignatureGroup, Subsignature, TextNormalisation, TreeRepetition, TypingRules,
+    ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContentSubsignature, Digest,
+    EngineFeature, Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches,
+    ExpressionTree, Greed, HashPurpose, HashSignature, HashedSize, Image, ImageBuilder, Indicator,
+    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte,
+    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, RegularExpressionSubsignature, SignatureGroup, Subsignature,
+    TextNormalisation, TreeRepetition, TypingRules, ValueComparison,
 };
 use debar_interfaces::{EffectiveSettings, GivenSettings};
-use debar_matching::{DigestNeed, ObjectDigests};
+use debar_matching::{
+    DigestNeed, GroupSelection, ObjectContext, ObjectDigests, PatternRequest, PatternSettings,
+    SecondPassRoute, UnwantedCategories, scan_object,
+};
 use debar_platform::filesystem::write_file_atomically;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_scan::{
@@ -958,7 +962,10 @@ fn section_hashing_of_a_program_produced_again_from_a_gzip_member_counts_its_dec
 const MARK: &[u8] = b"MARK";
 const BACKTRACKED: &str = "Test.Backtracked";
 const LINEAR: &str = "Test.Linear";
+const COMPARED: &str = "Test.Compared";
+const FROM_THE_END: &str = "Test.FromTheEnd";
 const IN_THE_SECOND_PASS: &str = "Test.InTheSecondPass";
+const TAIL: &[u8] = b"TAIL1234\n";
 
 fn leaf(index: u16) -> Expression {
     Expression::Subsignature { index, count: None }
@@ -971,38 +978,46 @@ fn content(body: &[u8]) -> Subsignature {
     })
 }
 
+fn regular_expression(placement: Placement, expression: ExpressionForm) -> Subsignature {
+    Subsignature::RegularExpression(RegularExpressionSubsignature {
+        trigger: Some(leaf(0)),
+        placement,
+        expression,
+        anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
+        matches: ExpressionMatches::First,
+        bounded_by_shift: false,
+    })
+}
+
 fn triggered_by_the_mark(expression: ExpressionForm) -> Vec<Subsignature> {
     vec![
         content(MARK),
-        Subsignature::RegularExpression(RegularExpressionSubsignature {
-            trigger: Some(leaf(0)),
-            placement: Placement::Anywhere,
-            expression,
-            anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
-            matches: ExpressionMatches::First,
-            bounded_by_shift: false,
-        }),
+        regular_expression(Placement::Anywhere, expression),
     ]
+}
+
+fn matched_kind(kind: ObjectKind) -> KindDescription {
+    KindDescription {
+        format_name: format!("{kind:?}"),
+        groups: vec![RAW],
+        recognition: RecognitionRank::default(),
+        own_bytes: OwnBytes::Matched {
+            as_kind: None,
+            recognising_types: false,
+        },
+        matched_again_as: None,
+        found_in_full_scan_retypes: Vec::new(),
+        found_at_an_offset: None,
+        executable: false,
+    }
 }
 
 fn logical_image(signatures: &[(&str, Expression, Vec<Subsignature>)]) -> Vec<u8> {
     let mut builder = builder_typing(MARK, ObjectKind::BinaryData);
-    builder.describe_object_kind(
-        ObjectKind::BinaryData,
-        KindDescription {
-            format_name: "binary data".to_owned(),
-            groups: vec![RAW],
-            recognition: RecognitionRank::default(),
-            own_bytes: OwnBytes::Matched {
-                as_kind: None,
-                recognising_types: false,
-            },
-            matched_again_as: None,
-            found_in_full_scan_retypes: Vec::new(),
-            found_at_an_offset: None,
-            executable: false,
-        },
-    );
+    builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
+    for kind in [ObjectKind::BinaryData, ObjectKind::Gzip, ObjectKind::Text] {
+        builder.describe_object_kind(kind, matched_kind(kind));
+    }
     for (name, expression, subsignatures) in signatures {
         builder
             .add_logical_signature(&LogicalSignature {
@@ -1056,10 +1071,61 @@ fn marked(pieces: &[&[u8]]) -> Vec<u8> {
     object
 }
 
-fn backtracked(image: &[u8], object: &[u8], given: &[(&str, String)]) -> bool {
-    let found = detections(image, object, given);
-    assert!(found.iter().all(|name| name == BACKTRACKED), "{found:?}");
-    !found.is_empty()
+struct Backtracked {
+    found: bool,
+    limits: Vec<Limit>,
+    complete: bool,
+}
+
+fn backtracked(image: &[u8], object: &[u8], given: &[(&str, String)]) -> Backtracked {
+    let image = Image::open(image).unwrap();
+    let report = scan(&image, &Held(object), &settings(given), &mut Unobserved);
+    assert!(
+        report
+            .reported
+            .iter()
+            .all(|reported| reported.name == BACKTRACKED),
+        "{:?}",
+        report.reported
+    );
+    assert!(
+        !matches!(report.completion, Completion::Incomplete(_)),
+        "{:?}",
+        report.completion
+    );
+    Backtracked {
+        found: !report.reported.is_empty(),
+        limits: report.limits.iter().map(|reached| reached.limit).collect(),
+        complete: matches!(report.completion, Completion::Complete),
+    }
+}
+
+fn assert_detected_and_complete(scanned: &Backtracked, requirement: &str, value: &str) {
+    assert!(scanned.found, "{requirement}: {value} detects");
+    assert!(
+        scanned.limits.is_empty(),
+        "{requirement}: {value} names no limit"
+    );
+    assert!(scanned.complete, "{requirement}: {value} completes");
+}
+
+fn assert_cut_by(scanned: &Backtracked, limit: Limit, requirement: &str, value: &str) {
+    assert!(!scanned.found, "{requirement}: {value} does not detect");
+    assert_eq!(
+        scanned.limits,
+        [limit],
+        "{requirement}: {value} names the bound"
+    );
+    assert!(!scanned.complete, "{requirement}: {value} is not complete");
+}
+
+fn refused(name: &str, value: &str) -> bool {
+    EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: vec![(name.to_owned(), value.to_owned())],
+    })
+    .is_err()
 }
 
 #[test]
@@ -1077,22 +1143,32 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
     let image = backtracking_image(a_run_partitioned_every_way);
     let object = marked(&[&[b'a'; 18], b"c aab"]);
     let setting = "limits.regular-expression-steps";
-    assert!(
-        backtracked(&image, b"MARK aab", &[]),
-        "{REQUIREMENT}: a match within the default"
+    assert_detected_and_complete(
+        &backtracked(&image, b"MARK aab", &[]),
+        REQUIREMENT,
+        "a match within the default",
     );
-    assert!(
-        !backtracked(&image, &object, &[]),
-        "{REQUIREMENT}: the default"
+    for value in ["the default", "100000"] {
+        let given: Vec<(&str, String)> = (value != "the default")
+            .then(|| (setting, value.to_owned()))
+            .into_iter()
+            .collect();
+        assert_cut_by(
+            &backtracked(&image, &object, &given),
+            Limit::RegularExpressionSteps,
+            REQUIREMENT,
+            value,
+        );
+    }
+    assert_detected_and_complete(
+        &backtracked(&image, &object, &[(setting, "100000000".to_owned())]),
+        REQUIREMENT,
+        "100000000",
     );
-    assert!(
-        !backtracked(&image, &object, &[(setting, "100000".to_owned())]),
-        "{REQUIREMENT}: 100000"
-    );
-    assert!(
-        backtracked(&image, &object, &[(setting, "100000000".to_owned())]),
-        "{REQUIREMENT}: 100000000"
-    );
+    assert!(refused(setting, "0"), "{REQUIREMENT}: 0 is refused");
+    for taken in ["1", "unbounded"] {
+        assert!(!refused(setting, taken), "{REQUIREMENT}: {taken} is taken");
+    }
 }
 
 #[test]
@@ -1112,18 +1188,27 @@ fn limits_regular_expression_choices_bounds_the_choices_a_backtracking_regular_e
     let image = backtracking_image(two_choices_for_each_a);
     let object = marked(&[&[b'a'; 1_500], b"c"]);
     let setting = "limits.regular-expression-choices";
-    assert!(
-        !backtracked(&image, &object, &[]),
-        "{REQUIREMENT}: the default"
+    assert_cut_by(
+        &backtracked(&image, &object, &[]),
+        Limit::RegularExpressionChoices,
+        REQUIREMENT,
+        "the default",
     );
-    assert!(
-        !backtracked(&image, &object, &[(setting, "2999".to_owned())]),
-        "{REQUIREMENT}: 2999"
+    assert_cut_by(
+        &backtracked(&image, &object, &[(setting, "2999".to_owned())]),
+        Limit::RegularExpressionChoices,
+        REQUIREMENT,
+        "2999",
     );
-    assert!(
-        backtracked(&image, &object, &[(setting, "4000".to_owned())]),
-        "{REQUIREMENT}: 4000"
+    assert_detected_and_complete(
+        &backtracked(&image, &object, &[(setting, "4000".to_owned())]),
+        REQUIREMENT,
+        "4000",
     );
+    assert!(refused(setting, "0"), "{REQUIREMENT}: 0 is refused");
+    for taken in ["1", "unbounded"] {
+        assert!(!refused(setting, taken), "{REQUIREMENT}: {taken} is taken");
+    }
 }
 
 #[test]
@@ -1135,18 +1220,29 @@ fn limits_regular_expression_stack_bounds_the_entries_a_backtracking_regular_exp
     let image = backtracking_image(a_choice_and_two_captures_for_each_b);
     let object = marked(&[&[b'b'; 100], b"c"]);
     let setting = "limits.regular-expression-stack";
-    assert!(
-        backtracked(&image, &object, &[]),
-        "{REQUIREMENT}: the default"
+    assert_detected_and_complete(
+        &backtracked(&image, &object, &[]),
+        REQUIREMENT,
+        "the default",
     );
-    assert!(
-        !backtracked(&image, &object, &[(setting, "200".to_owned())]),
-        "{REQUIREMENT}: 200, more than the 100 choices but fewer than the choices and captures"
+    assert_cut_by(
+        &backtracked(&image, &object, &[(setting, "200".to_owned())]),
+        Limit::RegularExpressionStack,
+        REQUIREMENT,
+        "200, more than the 100 choices but fewer than the choices and captures",
     );
-    assert!(
-        backtracked(&image, &object, &[(setting, "400".to_owned())]),
-        "{REQUIREMENT}: 400"
+    assert_detected_and_complete(
+        &backtracked(&image, &object, &[(setting, "400".to_owned())]),
+        REQUIREMENT,
+        "400",
     );
+    for not_taken in ["0", "unbounded"] {
+        assert!(
+            refused(setting, not_taken),
+            "{REQUIREMENT}: {not_taken} is refused"
+        );
+    }
+    assert!(!refused(setting, "1"), "{REQUIREMENT}: 1 is taken");
 }
 
 #[test]
@@ -1157,47 +1253,53 @@ fn limits_regular_expression_instructions_per_step_bounds_the_instructions_each_
     let image = backtracking_image(ExpressionTree::literal(payload));
     let object = marked(&[b"....", payload]);
     let instructions_with_the_match = payload.len() + 1;
-    let no_step = ("limits.regular-expression-steps", "0".to_owned());
+    let one_step = ("limits.regular-expression-steps", "1".to_owned());
     let setting = "limits.regular-expression-instructions-per-step";
-    assert!(
-        backtracked(&image, &object, &[]),
-        "{REQUIREMENT}: the default"
+    let half = instructions_with_the_match / 2;
+    assert_detected_and_complete(
+        &backtracked(&image, &object, &[]),
+        REQUIREMENT,
+        "the default",
     );
-    assert!(
-        backtracked(
+    assert_detected_and_complete(
+        &backtracked(&image, &object, std::slice::from_ref(&one_step)),
+        REQUIREMENT,
+        "the default, unbounded, with one step",
+    );
+    assert_detected_and_complete(
+        &backtracked(
             &image,
             &object,
-            &[
-                no_step.clone(),
-                (setting, instructions_with_the_match.to_string())
-            ]
+            &[one_step.clone(), (setting, half.to_string())],
         ),
-        "{REQUIREMENT}: as many as it runs"
+        REQUIREMENT,
+        "two steps' worth as many as it runs",
     );
-    assert!(
-        !backtracked(
+    assert_cut_by(
+        &backtracked(
             &image,
             &object,
-            &[
-                no_step.clone(),
-                (setting, (instructions_with_the_match - 1).to_string())
-            ]
+            &[one_step, (setting, (half - 1).to_string())],
         ),
-        "{REQUIREMENT}: one fewer than it runs"
+        Limit::RegularExpressionInstructionsPerStep,
+        REQUIREMENT,
+        "two steps' worth fewer than it runs",
     );
-    assert!(
-        backtracked(&image, &object, &[no_step, (setting, "1000000".to_owned())]),
-        "{REQUIREMENT}: more than its program holds"
-    );
+    assert!(refused(setting, "0"), "{REQUIREMENT}: 0 is refused");
+    for taken in ["1", "unbounded"] {
+        assert!(!refused(setting, taken), "{REQUIREMENT}: {taken} is taken");
+    }
 }
 
-fn regular_expression_image() -> Vec<u8> {
-    let parsed = regex_syntax::ParserBuilder::new()
-        .unicode(false)
-        .utf8(false)
-        .build()
-        .parse("x[0-9]+y")
-        .unwrap();
+fn whole_object_image() -> Vec<u8> {
+    let parse = |pattern: &str| {
+        regex_syntax::ParserBuilder::new()
+            .unicode(false)
+            .utf8(false)
+            .build()
+            .parse(pattern)
+            .unwrap()
+    };
     let repeated_word = ExpressionTree::Concat(vec![
         ExpressionTree::literal(b"var "),
         captured(repeated(1, ExpressionTree::Byte(ByteSet::of(b'a'..=b'z')))),
@@ -1207,48 +1309,189 @@ fn regular_expression_image() -> Vec<u8> {
             caseless: false,
         },
     ]);
+    let tail_length = u32::try_from(TAIL.len()).unwrap();
     logical_image(&[
         (
             LINEAR,
             leaf(1),
-            triggered_by_the_mark(ExpressionForm::Linear(parsed)),
+            triggered_by_the_mark(ExpressionForm::Linear(parse("x[0-9]+y"))),
         ),
         (
             BACKTRACKED,
             leaf(1),
             triggered_by_the_mark(ExpressionForm::Backtracking(repeated_word)),
         ),
+        (
+            COMPARED,
+            leaf(1),
+            vec![
+                content(b"CMP:"),
+                Subsignature::ByteComparison(ByteComparison {
+                    subsignature: 0,
+                    displacement: 4,
+                    encoding: ByteEncoding::Binary(ByteOrder::Big),
+                    length: 2,
+                    exact: false,
+                    comparisons: vec![ValueComparison::Greater(512)],
+                }),
+            ],
+        ),
+        (
+            FROM_THE_END,
+            leaf(1),
+            vec![
+                content(MARK),
+                regular_expression(
+                    Placement::BeforeEnd {
+                        distance: tail_length,
+                        shift: 0,
+                    },
+                    ExpressionForm::Linear(parse("TAIL[0-9]+")),
+                ),
+            ],
+        ),
     ])
 }
 
-#[test]
-fn memory_whole_object_bytes_leaves_detections_unchanged_when_regular_expressions_match_a_larger_object()
- {
-    const REQUIREMENT: &str = "memory.whole-object-bytes Leaves Detections Unchanged When Regular Expressions Match A Larger Object";
-    let image = regular_expression_image();
-    let image = Image::open(&image).unwrap();
+fn whole_object_contents() -> Vec<u8> {
     let filler = vec![b'.'; 300 * 1024];
-    let object = marked(&[&filler, b" x123y var abc=abc;"]);
-    let path = file_holding("whole-object-bytes", &object);
-    let scanned = |given: &[(&str, String)]| {
-        let settings = settings(given);
-        let file = ScannedFile::open(&path, settings.read_allowance()).unwrap();
-        let report = scan(&image, &file, &settings, &mut Unobserved);
-        (complete(report), file.bytes_read_again())
-    };
-    let (held, held_read) = scanned(&[]);
-    let (paged, paged_read) = scanned(&[("memory.whole-object-bytes", "0B".to_owned())]);
-    assert_eq!(held, [BACKTRACKED, LINEAR], "{REQUIREMENT}");
-    assert_eq!(paged, held, "{REQUIREMENT}");
+    marked(&[&filler, b" x123y var abc=abc; CMP:\x02\x01 ", TAIL])
+}
+
+const EVERY_WHOLE_OBJECT_DETECTION: [&str; 4] = [BACKTRACKED, COMPARED, FROM_THE_END, LINEAR];
+const WHOLE_OBJECT_BYTES: [Option<&str>; 3] = [None, Some("256KiB"), Some("0B")];
+
+struct ScannedWhole {
+    names: Vec<String>,
+    limits: Vec<Limit>,
+    complete: bool,
+    work_spent: u64,
+    bytes_read_again: u64,
+}
+
+fn scanned_whole(
+    image: &Image<'_>,
+    path: &std::path::Path,
+    whole_object_bytes: Option<&str>,
+    scan_time: Option<&str>,
+) -> ScannedWhole {
+    let mut given: Vec<(&str, String)> = whole_object_bytes
+        .map(|value| ("memory.whole-object-bytes", value.to_owned()))
+        .into_iter()
+        .collect();
+    given.extend(scan_time.map(|value| ("limits.scan-time", value.to_owned())));
+    let settings = settings(&given);
+    let file = ScannedFile::open(path, settings.read_allowance()).unwrap();
+    let report = scan(image, &file, &settings, &mut Unobserved);
     assert!(
-        paged_read > held_read,
-        "{REQUIREMENT}: read {paged_read} bytes of the file again at 0B and {held_read} at the default"
+        !matches!(report.completion, Completion::Incomplete(_)),
+        "{:?}",
+        report.completion
     );
+    let mut names: Vec<String> = report
+        .reported
+        .iter()
+        .map(|reported| reported.name.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    ScannedWhole {
+        names,
+        limits: report.limits.iter().map(|reached| reached.limit).collect(),
+        complete: matches!(report.completion, Completion::Complete),
+        work_spent: report.work_spent,
+        bytes_read_again: file.bytes_read_again(),
+    }
 }
 
 #[test]
-fn memory_second_pass_programs_leaves_detections_unchanged() {
-    const REQUIREMENT: &str = "memory.second-pass-programs Leaves Detections Unchanged";
+fn memory_whole_object_bytes_leaves_detections_and_the_scan_time_charged_unchanged_when_an_object_is_matched_whole()
+ {
+    const REQUIREMENT: &str = "memory.whole-object-bytes Leaves Detections And The Scan Time Charged Unchanged When An Object Is Matched Whole";
+    let image = whole_object_image();
+    let image = Image::open(&image).unwrap();
+    let contents = whole_object_contents();
+    let as_the_file = file_holding("whole-object-bytes", &contents);
+    let in_a_member = file_holding("whole-object-bytes-gzip", &gzip_file(&contents));
+    let held = scanned_whole(&image, &as_the_file, None, None);
+    for value in WHOLE_OBJECT_BYTES {
+        for path in [&as_the_file, &in_a_member] {
+            let scanned = scanned_whole(&image, path, value, None);
+            assert_eq!(
+                scanned.names,
+                EVERY_WHOLE_OBJECT_DETECTION,
+                "{REQUIREMENT}: {value:?}, {}",
+                path.display()
+            );
+            assert!(scanned.complete, "{REQUIREMENT}: {value:?}");
+        }
+    }
+    let paged = scanned_whole(&image, &as_the_file, Some("0B"), None);
+    assert!(
+        paged.bytes_read_again > held.bytes_read_again,
+        "{REQUIREMENT}: read {} bytes of the file again at 0B and {} at the default",
+        paged.bytes_read_again,
+        held.bytes_read_again
+    );
+    let held_member = scanned_whole(&image, &in_a_member, None, None);
+    for value in WHOLE_OBJECT_BYTES {
+        assert_eq!(
+            scanned_whole(&image, &in_a_member, value, None).work_spent,
+            held_member.work_spent,
+            "{REQUIREMENT}: the work charged at {value:?}"
+        );
+    }
+    let mut cut_by_the_scan_time = 0;
+    for milliseconds in 1..=40 {
+        let scan_time = format!("{milliseconds}ms");
+        let held = scanned_whole(&image, &in_a_member, None, Some(&scan_time));
+        for value in WHOLE_OBJECT_BYTES {
+            let paged = scanned_whole(&image, &in_a_member, value, Some(&scan_time));
+            assert_eq!(
+                (&paged.names, &paged.limits, paged.complete),
+                (&held.names, &held.limits, held.complete),
+                "{REQUIREMENT}: {value:?} at {scan_time}"
+            );
+        }
+        if held.limits.contains(&Limit::ScanTime) {
+            cut_by_the_scan_time += 1;
+        }
+    }
+    assert!(
+        cut_by_the_scan_time > 0 && cut_by_the_scan_time < 40,
+        "{REQUIREMENT}: the scan time limit cuts {cut_by_the_scan_time} of 40 scans"
+    );
+}
+
+fn second_pass_route(
+    image: &[u8],
+    object: &[u8],
+    given: &[(&str, String)],
+) -> Option<SecondPassRoute> {
+    let image = Image::open(image).unwrap();
+    let settings = settings(given);
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            bounds: settings.limits.matching,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+        },
+        object_length: u64::try_from(object.len()).unwrap(),
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    scan_object(&image, request, || Ok(None), object)
+        .unwrap()
+        .second_pass
+}
+
+#[test]
+fn memory_second_pass_programs_bounds_the_programs_the_second_pass_searches_through_its_own_index()
+{
+    const REQUIREMENT: &str = "memory.second-pass-programs Bounds The Programs The Second Pass Searches Through Its Own Index";
     let both = Expression::All(Box::new(leaf(0)), Box::new(leaf(1)));
     let image = logical_image(&[(
         IN_THE_SECOND_PASS,
@@ -1256,11 +1499,22 @@ fn memory_second_pass_programs_leaves_detections_unchanged() {
         vec![content(b"RAREBODY"), content(b"OTHERBODY")],
     )]);
     let object = marked(&[b"....OTHERBODY....RAREBODY...."]);
-    for value in [None, Some("0"), Some("unbounded")] {
+    let setting = "memory.second-pass-programs";
+    for (value, route) in [
+        (None, SecondPassRoute::ThroughItsOwnIndex),
+        (Some("1"), SecondPassRoute::ThroughItsOwnIndex),
+        (Some("unbounded"), SecondPassRoute::ThroughItsOwnIndex),
+        (Some("0"), SecondPassRoute::ThroughEveryAnchorTable),
+    ] {
         let given: Vec<(&str, String)> = value
-            .map(|value| ("memory.second-pass-programs", value.to_owned()))
+            .map(|value| (setting, value.to_owned()))
             .into_iter()
             .collect();
+        assert_eq!(
+            second_pass_route(&image, &object, &given),
+            Some(route),
+            "{REQUIREMENT}: {value:?}"
+        );
         assert_eq!(
             detections(&image, &object, &given),
             [IN_THE_SECOND_PASS],

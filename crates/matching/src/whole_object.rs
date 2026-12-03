@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::backtracking_search::SubjectBytes;
+use crate::work_meter::{ByteWork, WorkMeter};
 
 const PAGE_LENGTH: usize = 128 * 1024;
 pub const DEFAULT_WHOLE_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
@@ -17,6 +18,7 @@ impl<'o> WholeObject<'o> {
     pub(crate) fn of(
         object: &'o dyn ObjectBytes,
         bytes_held: Option<u64>,
+        work: &WorkMeter,
     ) -> Result<Self, InputError> {
         let length = object.length();
         if bytes_held.is_none_or(|most| length <= most)
@@ -26,11 +28,10 @@ impl<'o> WholeObject<'o> {
             object.read_at(0, &mut held)?;
             return Ok(Self::Held(held));
         }
-        Ok(Self::Paged(ObjectPages::new(
-            object,
-            PAGE_LENGTH,
-            pages_held_within(bytes_held),
-        )))
+        work.charge_bytes_within_the_budget(ByteWork::Read, length)?;
+        let mut pages = ObjectPages::new(object, PAGE_LENGTH, pages_held_within(bytes_held));
+        pages.repeats_uncharged = Some(work.clone());
+        Ok(Self::Paged(pages))
     }
 
     pub(crate) fn length(&self) -> u64 {
@@ -59,7 +60,7 @@ impl<'o> WholeObject<'o> {
                     return Ok(None);
                 }
                 let mut read = vec![0u8; length];
-                pages.object.read_again_at(start, &mut read)?;
+                pages.read_again_uncharged(start, &mut read)?;
                 Ok(Some(Cow::Owned(read)))
             }
         }
@@ -82,6 +83,14 @@ pub(crate) struct ObjectPages<'o> {
     pages: Vec<HeldPage>,
     last_read: Option<u64>,
     failure: Option<InputError>,
+    repeats_uncharged: Option<WorkMeter>,
+    read_this_pass: Vec<u64>,
+}
+
+#[derive(Clone, Copy)]
+enum Reading {
+    AgainUncharged,
+    Again,
 }
 
 struct HeldPage {
@@ -99,10 +108,41 @@ impl<'o> ObjectPages<'o> {
             pages: Vec::new(),
             last_read: None,
             failure: None,
+            repeats_uncharged: None,
+            read_this_pass: Vec::new(),
         }
     }
 
+    fn read_again_uncharged(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let object = self.object;
+        match &self.repeats_uncharged {
+            Some(work) => work.uncharged_while(|| object.read_again_at(offset, into)),
+            None => object.read_again_at(offset, into),
+        }
+    }
+
+    fn first_read_this_pass(&mut self, index: u64) -> bool {
+        let bits_in_a_word = u64::from(u64::BITS);
+        let (Some(Ok(word)), Some(bit)) = (
+            index.checked_div(bits_in_a_word).map(usize::try_from),
+            index.checked_rem(bits_in_a_word),
+        ) else {
+            return false;
+        };
+        if self.read_this_pass.len() <= word {
+            self.read_this_pass.resize(word.saturating_add(1), 0);
+        }
+        let Some(read) = self.read_this_pass.get_mut(word) else {
+            return false;
+        };
+        let mask = 1u64 << bit;
+        let first = *read & mask == 0;
+        *read |= mask;
+        first
+    }
+
     pub(crate) fn subject(&mut self, start: u64, end: u64) -> PagedSubject<'_, 'o> {
+        self.read_this_pass.clear();
         let end = end.min(self.length);
         PagedSubject {
             pages: self,
@@ -171,6 +211,15 @@ impl<'o> ObjectPages<'o> {
     }
 
     fn read_page(&mut self, index: u64) -> Result<(), InputError> {
+        let reading = if self.first_read_this_pass(index) {
+            Reading::AgainUncharged
+        } else {
+            Reading::Again
+        };
+        self.read_page_with(index, reading)
+    }
+
+    fn read_page_with(&mut self, index: u64, reading: Reading) -> Result<(), InputError> {
         let start = index.saturating_mul(self.page_length_u64());
         let end = start
             .saturating_add(self.page_length_u64())
@@ -183,7 +232,10 @@ impl<'o> ObjectPages<'o> {
         }
         .map_or_else(Vec::new, |page| page.bytes);
         reused.resize(length, 0);
-        self.object.read_again_at(start, &mut reused)?;
+        match reading {
+            Reading::AgainUncharged => self.read_again_uncharged(start, &mut reused)?,
+            Reading::Again => self.object.read_again_at(start, &mut reused)?,
+        }
         self.last_read = Some(index);
         self.pages.insert(
             0,

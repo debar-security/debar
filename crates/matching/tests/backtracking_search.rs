@@ -11,7 +11,9 @@ use debar_image::{
     Assertion, BacktrackingProgram, ByteSet, ExpressionTree, Greed, LookDirection, TreeRepetition,
     compile_backtracking,
 };
-use debar_matching::{BacktrackingBounds, BacktrackingSearch, backtracking_search};
+use debar_matching::{
+    BacktrackingBound, BacktrackingBounds, BacktrackingSearch, backtracking_search,
+};
 use regex_automata::{Input, MatchKind, meta};
 
 fn bytes(text: &[u8]) -> ExpressionTree {
@@ -80,7 +82,9 @@ fn search(tree: &ExpressionTree, subject: &[u8]) -> BacktrackingSearch {
 fn found(tree: &ExpressionTree, subject: &[u8]) -> Option<(usize, usize)> {
     match search(tree, subject) {
         BacktrackingSearch::Found { start, end } => Some((start, end)),
-        BacktrackingSearch::NotFound | BacktrackingSearch::GaveUp => None,
+        BacktrackingSearch::NotFound
+        | BacktrackingSearch::GaveUp(_)
+        | BacktrackingSearch::OutOfWork => None,
     }
 }
 
@@ -238,7 +242,10 @@ fn an_expression_that_exhausts_the_step_bound_does_not_match() {
     ]);
     let mut subject = vec![b'a'; 25];
     subject.extend_from_slice(b"cab");
-    assert_eq!(search(&nested, &subject), BacktrackingSearch::GaveUp);
+    assert_eq!(
+        search(&nested, &subject),
+        BacktrackingSearch::GaveUp(BacktrackingBound::Steps)
+    );
     assert_eq!(found(&nested, b"aaaab"), Some((0, 5)));
 }
 
@@ -259,7 +266,10 @@ fn an_expression_that_exhausts_the_depth_bound_does_not_match() {
         subject
     };
     assert_eq!(found(&tree, &subject(500)), Some((0, 501)));
-    assert_eq!(search(&tree, &subject(5_000)), BacktrackingSearch::GaveUp);
+    assert_eq!(
+        search(&tree, &subject(5_000)),
+        BacktrackingSearch::GaveUp(BacktrackingBound::Choices)
+    );
 }
 
 #[test]
@@ -430,7 +440,7 @@ fn the_backtracking_engine_agrees_with_the_linear_engine_where_both_can_match() 
             {
                 BacktrackingSearch::Found { start, end } => Some((start, end)),
                 BacktrackingSearch::NotFound => None,
-                BacktrackingSearch::GaveUp => continue,
+                BacktrackingSearch::GaveUp(_) | BacktrackingSearch::OutOfWork => continue,
             };
             assert_eq!(
                 actual,

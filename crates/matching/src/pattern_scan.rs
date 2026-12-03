@@ -12,6 +12,7 @@ use debar_image::{
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::backtracking_search::BacktrackingBound;
 use crate::executable_layout::{ExecutableLayout, LayoutState, placed_starts};
 use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, UnwantedCategories,
@@ -87,6 +88,14 @@ pub struct PatternOutcomes {
     pub logical: LogicalFindings,
     pub matched_groups: MatchedGroups,
     pub regular_expressions_skipped: bool,
+    pub backtracking_bounds_reached: Vec<BacktrackingBound>,
+    pub second_pass: Option<SecondPassRoute>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecondPassRoute {
+    ThroughItsOwnIndex,
+    ThroughEveryAnchorTable,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -867,6 +876,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     hits: Vec<(u64, usize, AnchoredProgram)>,
     armed: ArmedParts,
     second_pass_search: Option<SecondPassSearch>,
+    second_pass: Option<SecondPassRoute>,
     selection_filter: Option<SelectionFilter<'m>>,
     found: Vec<Found>,
     matched_before: Vec<(usize, LogicalFindings)>,
@@ -988,6 +998,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             hits: Vec::new(),
             armed: ArmedParts::default(),
             second_pass_search: None,
+            second_pass: None,
             selection_filter,
             found,
             matched_before: logical_before,
@@ -1009,7 +1020,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             },
             stop_once_past: None,
             stopped: false,
-            regular_expressions: RegularExpressions::Searched,
+            regular_expressions: RegularExpressions::default(),
             image_fuzzy_hash: request.image_fuzzy_hash,
         })
     }
@@ -1138,7 +1149,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         object: &dyn ObjectBytes,
         work: &mut WorkMeter,
     ) -> Result<(), PatternScanError> {
-        let mut whole = WholeObject::of(object, self.settings.bounds.whole_object_bytes)?;
+        let mut whole = WholeObject::of(object, self.settings.bounds.whole_object_bytes, work)?;
         let request = PlugInRequest {
             image: self.image,
             windows: self.report_windows,
@@ -1157,7 +1168,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             if let (Some(plug_ins), Some(state)) = (&group.plug_ins, group.logical.as_mut()) {
                 let searched =
                     match_plug_ins(group.id, plug_ins, state, &request, &mut whole, work)?;
-                self.regular_expressions = self.regular_expressions.or(searched);
+                self.regular_expressions.join(searched);
             }
             if work.ran_out() {
                 return Ok(());
@@ -1211,6 +1222,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .collect();
         self.second_pass_search =
             SecondPassSearch::for_armed(&armed, self.settings.bounds.second_pass_programs)?;
+        self.second_pass = Some(if self.second_pass_search.is_some() {
+            SecondPassRoute::ThroughItsOwnIndex
+        } else {
+            SecondPassRoute::ThroughEveryAnchorTable
+        });
         for group in &mut self.groups {
             group.tables = group.view.anchor_tables(MatchingPass::Second);
             group.chains.clear();
@@ -1244,8 +1260,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 types_found: self.types_found,
                 logical: LogicalFindings::default(),
                 matched_groups: MatchedGroups::default(),
-                regular_expressions_skipped: self.regular_expressions
-                    == RegularExpressions::SkippedForSize,
+                regular_expressions_skipped: self.regular_expressions.skipped_for_size,
+                backtracking_bounds_reached: self.regular_expressions.bounds_reached,
+                second_pass: self.second_pass,
             });
         }
         let each_group_logical = self.each_group_logical_findings()?;
@@ -1256,8 +1273,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             types_found: self.types_found,
             logical,
             matched_groups,
-            regular_expressions_skipped: self.regular_expressions
-                == RegularExpressions::SkippedForSize,
+            regular_expressions_skipped: self.regular_expressions.skipped_for_size,
+            backtracking_bounds_reached: self.regular_expressions.bounds_reached,
+            second_pass: self.second_pass,
         })
     }
 

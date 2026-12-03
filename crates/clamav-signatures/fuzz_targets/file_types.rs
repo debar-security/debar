@@ -28,6 +28,6 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let image = Image::open(&bytes).expect("a built image opens");
-    let kind = kind_from_first_bytes(&image, object).expect("an object is typed");
+    let kind = kind_from_first_bytes(&image, object, debar_matching::MatchingBounds::default()).expect("an object is typed");
     kind_after_full_scan(&image, kind, &[]).expect("a full scan's findings are weighed");
 });

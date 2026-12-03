@@ -152,7 +152,12 @@ fn image() -> Vec<u8> {
 
 fn kind_of(object: &[u8]) -> ObjectKind {
     let bytes = image();
-    kind_from_first_bytes(&Image::open(&bytes).unwrap(), object).unwrap()
+    kind_from_first_bytes(
+        &Image::open(&bytes).unwrap(),
+        object,
+        debar_matching::MatchingBounds::default(),
+    )
+    .unwrap()
 }
 
 fn utf16_little_endian(text: &str) -> Vec<u8> {

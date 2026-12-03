@@ -272,11 +272,11 @@ fn scanned_within(
     image: &[u8],
     object: &[u8],
     matching: Matching,
-    limits: Limits,
+    limits: &Limits,
 ) -> Outcome<Scanned> {
     let settings = ScanSettings {
         matching,
-        limits,
+        limits: *limits,
         ..ScanSettings::default()
     };
     scanned_with(image, object, &settings)
@@ -558,7 +558,7 @@ fn a_listed_section_after_many_long_listed_sections_is_detected_within_a_one_mil
         &image(&listed, true)?,
         &object,
         Matching::EveryMatch,
-        one_millisecond,
+        &one_millisecond,
     )?;
 
     assert_eq!(found.names, ["Test.Real"]);
@@ -727,7 +727,7 @@ fn work_spent_scanning(image: &[u8], object: &[u8]) -> Outcome<u64> {
         section_hash_bytes_per_object_byte: u64::from(STAGGERED_SECTIONS),
         ..Limits::default()
     };
-    Ok(scanned_within(image, object, Matching::EveryMatch, unlimited)?.work_spent)
+    Ok(scanned_within(image, object, Matching::EveryMatch, &unlimited)?.work_spent)
 }
 
 fn a_scan_time_limit_reached_while_hashing(object: &[u8], listed: &[Listed]) -> Outcome<ScanTime> {
@@ -858,7 +858,7 @@ fn section_hashing_without_a_scan_time_limit_hashes_every_section_within_its_bou
         &image(&listed, true)?,
         &object,
         Matching::EveryMatch,
-        unlimited,
+        &unlimited,
     )?;
 
     assert_eq!(found.names.len(), usize::try_from(SECTIONS)?);

@@ -8,8 +8,8 @@ use debar_scan::{
 };
 
 use debar_matching::{
-    DEFAULT_INSTRUCTIONS_PER_STEP, DEFAULT_LIVE_CHOICES, DEFAULT_SECOND_PASS_PROGRAMS,
-    DEFAULT_STACK_ENTRIES, DEFAULT_STEPS_PER_START, DEFAULT_WHOLE_OBJECT_BYTES,
+    DEFAULT_LIVE_CHOICES, DEFAULT_SECOND_PASS_PROGRAMS, DEFAULT_STACK_ENTRIES,
+    DEFAULT_STEPS_PER_START, DEFAULT_WHOLE_OBJECT_BYTES,
 };
 
 use crate::setting_values::{Amount, Kind, OutputFormat};
@@ -372,11 +372,11 @@ pub fn settings_table() -> [Setting; 28] {
             id: SettingId::RegularExpressionSteps,
             scope: Scope::Limits,
             setting: "regular-expression-steps",
-            kind: Kind::BoundedCount {
+            kind: Kind::CountFromOne {
                 unit: "steps",
-                default: DEFAULT_STEPS_PER_START,
+                default: Amount::Bounded(DEFAULT_STEPS_PER_START),
             },
-            does: "The most steps a regular expression matched by backtracking takes from one start position, each a choice it opens or returns to; past it the search gives up and the expression does not match in that object.",
+            does: "The most steps a regular expression matched by backtracking takes from one start position, each a choice it opens or returns to; past it the search gives up, the expression does not match in that object, `regular-expression-steps` is named among the limits reached and the scan is not complete.",
             bound: Bound::Resource {
                 bounds: "the processor work of one backtracking search",
                 sizing: REGULAR_EXPRESSION_WORK_SIZING,
@@ -388,11 +388,11 @@ pub fn settings_table() -> [Setting; 28] {
             id: SettingId::RegularExpressionChoices,
             scope: Scope::Limits,
             setting: "regular-expression-choices",
-            kind: Kind::BoundedCount {
+            kind: Kind::CountFromOne {
                 unit: "choices",
-                default: DEFAULT_LIVE_CHOICES,
+                default: Amount::Bounded(DEFAULT_LIVE_CHOICES),
             },
-            does: "The most choices a regular expression matched by backtracking holds open at once; past it the search gives up and the expression does not match in that object.",
+            does: "The most choices a regular expression matched by backtracking holds open at once; past it the search gives up, the expression does not match in that object, `regular-expression-choices` is named among the limits reached and the scan is not complete. `limits.regular-expression-stack` still bounds a search's memory at `unbounded`.",
             bound: Bound::Resource {
                 bounds: "the depth of one backtracking search",
                 sizing: REGULAR_EXPRESSION_STACK_SIZING,
@@ -404,11 +404,11 @@ pub fn settings_table() -> [Setting; 28] {
             id: SettingId::RegularExpressionStack,
             scope: Scope::Limits,
             setting: "regular-expression-stack",
-            kind: Kind::BoundedCount {
+            kind: Kind::BoundedCountFromOne {
                 unit: "entries",
                 default: DEFAULT_STACK_ENTRIES,
             },
-            does: "The most entries a regular expression matched by backtracking holds to return to, its open choices and the captures to restore together; past it the search gives up and the expression does not match in that object.",
+            does: "The most entries a regular expression matched by backtracking holds to return to, its open choices and the captures to restore together; past it the search gives up, the expression does not match in that object, `regular-expression-stack` is named among the limits reached and the scan is not complete.",
             bound: Bound::Resource {
                 bounds: "the memory of one backtracking search",
                 sizing: REGULAR_EXPRESSION_STACK_SIZING,
@@ -420,11 +420,11 @@ pub fn settings_table() -> [Setting; 28] {
             id: SettingId::RegularExpressionInstructionsPerStep,
             scope: Scope::Limits,
             setting: "regular-expression-instructions-per-step",
-            kind: Kind::BoundedCount {
+            kind: Kind::CountFromOne {
                 unit: "instructions",
-                default: DEFAULT_INSTRUCTIONS_PER_STEP,
+                default: Amount::Unbounded,
             },
-            does: "How many instructions each step of `limits.regular-expression-steps` allows a regular expression matched by backtracking: from one start position it runs at most one more than those steps times the lesser of this and one more than its program's instructions, and past it the search gives up and the expression does not match in that object. Only a program of at least this many instructions is bounded by it.",
+            does: "How many instructions each step of `limits.regular-expression-steps` allows a regular expression matched by backtracking: from one start position it runs at most one more than those steps times the lesser of this and one more than its program's instructions. Past it the search gives up, the expression does not match in that object, `regular-expression-instructions-per-step` is named among the limits reached and the scan is not complete. Only a program of at least this many instructions is bounded by it; at `unbounded`, one more than the program's instructions.",
             bound: Bound::Resource {
                 bounds: "the processor work of one backtracking search",
                 sizing: REGULAR_EXPRESSION_WORK_SIZING,

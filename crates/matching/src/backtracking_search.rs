@@ -7,25 +7,32 @@ use debar_image::{
 pub const DEFAULT_STEPS_PER_START: u64 = 100_000;
 pub const DEFAULT_LIVE_CHOICES: u64 = 2_000;
 pub const DEFAULT_STACK_ENTRIES: u64 = 65_536;
-pub const DEFAULT_INSTRUCTIONS_PER_STEP: u64 = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BacktrackingBounds {
-    pub steps_per_start: u64,
-    pub live_choices: u64,
+    pub steps_per_start: Option<u64>,
+    pub live_choices: Option<u64>,
     pub stack_entries: u64,
-    pub instructions_per_step: u64,
+    pub instructions_per_step: Option<u64>,
 }
 
 impl Default for BacktrackingBounds {
     fn default() -> Self {
         Self {
-            steps_per_start: DEFAULT_STEPS_PER_START,
-            live_choices: DEFAULT_LIVE_CHOICES,
+            steps_per_start: Some(DEFAULT_STEPS_PER_START),
+            live_choices: Some(DEFAULT_LIVE_CHOICES),
             stack_entries: DEFAULT_STACK_ENTRIES,
-            instructions_per_step: DEFAULT_INSTRUCTIONS_PER_STEP,
+            instructions_per_step: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BacktrackingBound {
+    Steps,
+    Choices,
+    Stack,
+    InstructionsPerStep,
 }
 const UNSET: usize = usize::MAX;
 const NEWLINE: u8 = b'\n';
@@ -34,7 +41,8 @@ const NEWLINE: u8 = b'\n';
 pub enum BacktrackingSearch {
     Found { start: usize, end: usize },
     NotFound,
-    GaveUp,
+    GaveUp(BacktrackingBound),
+    OutOfWork,
 }
 
 pub(crate) trait SubjectBytes {
@@ -93,6 +101,15 @@ pub(crate) fn search_subject<S: SubjectBytes>(
         .and_then(|slots| slots.checked_add(usize::try_from(program.register_count()).ok()?))
         .ok_or(BacktrackingProgramMalformed)?;
     let instruction_count = u64::try_from(program.instruction_count()).unwrap_or(u64::MAX);
+    let (instructions_per_step, instructions_bound) = match bounds.instructions_per_step {
+        Some(allowed) if allowed <= instruction_count => {
+            (allowed, BacktrackingBound::InstructionsPerStep)
+        }
+        Some(_) | None => (
+            instruction_count.saturating_add(1),
+            BacktrackingBound::Steps,
+        ),
+    };
     let last = if anchored { from } else { subject.length() };
     let mut machine = Machine {
         program,
@@ -105,11 +122,12 @@ pub(crate) fn search_subject<S: SubjectBytes>(
         choices: 0,
         fuel: 0,
         fuel_left_in_the_scan: u64::MAX,
-        most_fuel: bounds.steps_per_start.saturating_add(1).saturating_mul(
-            instruction_count
+        most_fuel: bounds.steps_per_start.map_or(u64::MAX, |steps| {
+            steps
                 .saturating_add(1)
-                .min(bounds.instructions_per_step),
-        ),
+                .saturating_mul(instructions_per_step)
+        }),
+        fuel_bound: instructions_bound,
         bounds,
     };
     let may_start: [bool; 256] = std::array::from_fn(|byte| {
@@ -126,15 +144,19 @@ pub(crate) fn search_subject<S: SubjectBytes>(
             }
         }
         machine.restart(work.left());
-        let run = machine.run(0, start, None)?;
+        let run = machine.run(0, start, None);
         work.charge(machine.fuel);
         if work.ran_out() {
-            return Ok(BacktrackingSearch::GaveUp);
+            return Ok(BacktrackingSearch::OutOfWork);
         }
         match run {
-            Run::Matched(end) => return Ok(BacktrackingSearch::Found { start, end }),
-            Run::Failed => {}
-            Run::Exhausted => return Ok(BacktrackingSearch::GaveUp),
+            Ok(Run::Matched(end)) => return Ok(BacktrackingSearch::Found { start, end }),
+            Ok(Run::Failed) => {}
+            Err(Halt::Reached(Exhaustion::Bound(bound))) => {
+                return Ok(BacktrackingSearch::GaveUp(bound));
+            }
+            Err(Halt::Reached(Exhaustion::ScanWork)) => return Ok(BacktrackingSearch::OutOfWork),
+            Err(Halt::Malformed) => return Err(BacktrackingProgramMalformed),
         }
         start = start.saturating_add(1);
     }
@@ -144,7 +166,27 @@ pub(crate) fn search_subject<S: SubjectBytes>(
 enum Run {
     Matched(usize),
     Failed,
-    Exhausted,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Exhaustion {
+    Bound(BacktrackingBound),
+    ScanWork,
+}
+
+enum Halt {
+    Reached(Exhaustion),
+    Malformed,
+}
+
+impl From<BacktrackingProgramMalformed> for Halt {
+    fn from(_: BacktrackingProgramMalformed) -> Self {
+        Self::Malformed
+    }
+}
+
+const fn reached(bound: BacktrackingBound) -> Halt {
+    Halt::Reached(Exhaustion::Bound(bound))
 }
 
 enum Entry {
@@ -180,13 +222,13 @@ struct Machine<'p, 'm, 's, S> {
     fuel: u64,
     fuel_left_in_the_scan: u64,
     most_fuel: u64,
+    fuel_bound: BacktrackingBound,
     bounds: BacktrackingBounds,
 }
 
 enum Backtrack {
     Resume(u32, usize),
     Failed,
-    Exhausted,
 }
 
 enum Flow {
@@ -205,26 +247,42 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         self.fuel = 0;
     }
 
-    fn step(&mut self) -> bool {
+    fn step(&mut self) -> Result<(), Halt> {
         self.steps = self.steps.saturating_add(1);
-        self.steps <= self.bounds.steps_per_start
+        if self
+            .bounds
+            .steps_per_start
+            .is_some_and(|steps| self.steps > steps)
+        {
+            return Err(reached(BacktrackingBound::Steps));
+        }
+        Ok(())
     }
 
-    fn push_choice(&mut self, entry: Entry) -> bool {
+    fn push_choice(&mut self, entry: Entry) -> Result<(), Halt> {
         self.choices = self.choices.saturating_add(1);
         self.stack.push(entry);
-        self.step() && self.choices <= self.bounds.live_choices && self.stack_within_its_bound()
+        self.step()?;
+        if self
+            .bounds
+            .live_choices
+            .is_some_and(|choices| self.choices > choices)
+        {
+            return Err(reached(BacktrackingBound::Choices));
+        }
+        self.stack_within_its_bound()
     }
 
-    fn stack_within_its_bound(&self) -> bool {
-        u64::try_from(self.stack.len()).is_ok_and(|entries| entries <= self.bounds.stack_entries)
+    fn stack_within_its_bound(&self) -> Result<(), Halt> {
+        if u64::try_from(self.stack.len()).is_ok_and(|entries| entries <= self.bounds.stack_entries)
+        {
+            Ok(())
+        } else {
+            Err(reached(BacktrackingBound::Stack))
+        }
     }
 
-    fn set_slot(
-        &mut self,
-        slot: usize,
-        value: usize,
-    ) -> Result<bool, BacktrackingProgramMalformed> {
+    fn set_slot(&mut self, slot: usize, value: usize) -> Result<(), Halt> {
         let old = self
             .slots
             .get_mut(slot)
@@ -236,7 +294,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 value: previous,
             });
         }
-        Ok(self.stack_within_its_bound())
+        self.stack_within_its_bound()
     }
 
     fn truncate(&mut self, base: usize) {
@@ -249,19 +307,17 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         }
     }
 
-    fn run(
-        &mut self,
-        pc: u32,
-        at: usize,
-        required_end: Option<usize>,
-    ) -> Result<Run, BacktrackingProgramMalformed> {
+    fn run(&mut self, pc: u32, at: usize, required_end: Option<usize>) -> Result<Run, Halt> {
         let base = self.stack.len();
         let mut pc = pc;
         let mut at = at;
         loop {
             self.fuel = self.fuel.saturating_add(1);
-            if self.fuel > self.most_fuel || self.fuel > self.fuel_left_in_the_scan {
-                return Ok(Run::Exhausted);
+            if self.fuel > self.fuel_left_in_the_scan {
+                return Err(Halt::Reached(Exhaustion::ScanWork));
+            }
+            if self.fuel > self.most_fuel {
+                return Err(reached(self.fuel_bound));
             }
             let flow = match self.program.instruction(pc)? {
                 BacktrackingInstruction::Match => {
@@ -279,9 +335,9 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     at = next_at;
                 }
                 Flow::Finished(Run::Matched(end)) => return Ok(Run::Matched(end)),
-                Flow::Finished(run) => {
+                Flow::Finished(Run::Failed) => {
                     self.truncate(base);
-                    return Ok(run);
+                    return Ok(Run::Failed);
                 }
                 Flow::Fail => match self.backtrack(base)? {
                     Backtrack::Resume(next_pc, next_at) => {
@@ -289,10 +345,6 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                         at = next_at;
                     }
                     Backtrack::Failed => return Ok(Run::Failed),
-                    Backtrack::Exhausted => {
-                        self.truncate(base);
-                        return Ok(Run::Exhausted);
-                    }
                 },
             }
         }
@@ -303,9 +355,8 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         instruction: BacktrackingInstruction,
         pc: u32,
         at: usize,
-    ) -> Result<Flow, BacktrackingProgramMalformed> {
+    ) -> Result<Flow, Halt> {
         let next = pc.checked_add(1).ok_or(BacktrackingProgramMalformed)?;
-        let exhausted = Flow::Finished(Run::Exhausted);
         Ok(match instruction {
             BacktrackingInstruction::Match => Flow::Fail,
             BacktrackingInstruction::Byte { set } => match self.subject.byte(at) {
@@ -315,23 +366,17 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 _ => Flow::Fail,
             },
             BacktrackingInstruction::Split { first, second } => {
-                if self.push_choice(Entry::Resume { pc: second, at }) {
-                    Flow::Next(first, at)
-                } else {
-                    exhausted
-                }
+                self.push_choice(Entry::Resume { pc: second, at })?;
+                Flow::Next(first, at)
             }
             BacktrackingInstruction::Jump { to } => Flow::Next(to, at),
             BacktrackingInstruction::Save { slot } => {
                 let slot = usize::try_from(slot).map_err(|_| BacktrackingProgramMalformed)?;
                 if slot >= self.capture_slots {
-                    return Err(BacktrackingProgramMalformed);
+                    return Err(Halt::Malformed);
                 }
-                if self.set_slot(slot, at)? {
-                    Flow::Next(next, at)
-                } else {
-                    exhausted
-                }
+                self.set_slot(slot, at)?;
+                Flow::Next(next, at)
             }
             BacktrackingInstruction::Assert(assertion) => {
                 if self.holds(assertion, at) {
@@ -355,23 +400,16 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                 let base = self.stack.len();
                 match self.run(next, at, None)? {
                     Run::Matched(end) => {
-                        if self.keep_captures(&before, base)? {
-                            Flow::Next(continuation, end)
-                        } else {
-                            exhausted
-                        }
+                        self.keep_captures(&before, base)?;
+                        Flow::Next(continuation, end)
                     }
                     Run::Failed => Flow::Fail,
-                    Run::Exhausted => exhausted,
                 }
             }
             BacktrackingInstruction::Mark { register } => {
                 let slot = self.register_slot(register)?;
-                if self.set_slot(slot, at)? {
-                    Flow::Next(next, at)
-                } else {
-                    exhausted
-                }
+                self.set_slot(slot, at)?;
+                Flow::Next(next, at)
             }
             BacktrackingInstruction::CheckProgress {
                 register,
@@ -395,28 +433,19 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             .ok_or(BacktrackingProgramMalformed)
     }
 
-    fn keep_captures(
-        &mut self,
-        before: &[usize],
-        sub_run_base: usize,
-    ) -> Result<bool, BacktrackingProgramMalformed> {
+    fn keep_captures(&mut self, before: &[usize], sub_run_base: usize) -> Result<(), Halt> {
         let after = self.slots.clone();
         self.truncate(sub_run_base);
         self.slots.copy_from_slice(before);
         for (slot, value) in after.iter().enumerate() {
-            if before.get(slot) != Some(value) && !self.set_slot(slot, *value)? {
-                return Ok(false);
+            if before.get(slot) != Some(value) {
+                self.set_slot(slot, *value)?;
             }
         }
-        Ok(true)
+        Ok(())
     }
 
-    fn look(
-        &mut self,
-        body: u32,
-        at: usize,
-        look: LookInstruction,
-    ) -> Result<Flow, BacktrackingProgramMalformed> {
+    fn look(&mut self, body: u32, at: usize, look: LookInstruction) -> Result<Flow, Halt> {
         let LookInstruction {
             direction,
             negated,
@@ -446,16 +475,12 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             }
         };
         let matched = match run {
-            Run::Exhausted => return Ok(Flow::Finished(Run::Exhausted)),
             Run::Matched(_) => true,
             Run::Failed => false,
         };
         if matched && !negated {
-            return Ok(if self.keep_captures(&before, base)? {
-                Flow::Next(continuation, at)
-            } else {
-                Flow::Finished(Run::Exhausted)
-            });
+            self.keep_captures(&before, base)?;
+            return Ok(Flow::Next(continuation, at));
         }
         self.truncate(base);
         self.slots.copy_from_slice(&before);
@@ -466,12 +491,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         })
     }
 
-    fn repeat_byte(
-        &mut self,
-        next: u32,
-        at: usize,
-        repeated: RepeatedByte,
-    ) -> Result<Flow, BacktrackingProgramMalformed> {
+    fn repeat_byte(&mut self, next: u32, at: usize, repeated: RepeatedByte) -> Result<Flow, Halt> {
         let RepeatedByte {
             set,
             min,
@@ -497,35 +517,33 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
             return Ok(Flow::Fail);
         }
         let reached = at.saturating_add(taken);
-        let alive = match greed {
-            Greed::Possessive => true,
+        match greed {
+            Greed::Possessive => {}
             Greed::Greedy => {
-                taken == min
-                    || self.push_choice(Entry::Greedy {
+                if taken != min {
+                    self.push_choice(Entry::Greedy {
                         pc: next,
                         lowest: at.saturating_add(min),
                         at: reached,
-                    })
+                    })?;
+                }
             }
             Greed::Lazy => {
                 let remaining = max.map(|max| max.saturating_sub(u32::try_from(min).unwrap_or(0)));
-                remaining == Some(0)
-                    || self.push_choice(Entry::Lazy {
+                if remaining != Some(0) {
+                    self.push_choice(Entry::Lazy {
                         pc: next,
                         at: reached,
                         remaining,
                         set,
-                    })
+                    })?;
+                }
             }
-        };
-        Ok(if alive {
-            Flow::Next(next, reached)
-        } else {
-            Flow::Finished(Run::Exhausted)
-        })
+        }
+        Ok(Flow::Next(next, reached))
     }
 
-    fn backtrack(&mut self, base: usize) -> Result<Backtrack, BacktrackingProgramMalformed> {
+    fn backtrack(&mut self, base: usize) -> Result<Backtrack, Halt> {
         while self.stack.len() > base {
             let Some(entry) = self.stack.pop() else {
                 break;
@@ -541,9 +559,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     return Ok(Backtrack::Resume(pc, at));
                 }
                 Entry::Greedy { pc, lowest, at } => {
-                    if !self.step() {
-                        return Ok(Backtrack::Exhausted);
-                    }
+                    self.step()?;
                     let shorter = at.saturating_sub(1);
                     if shorter > lowest {
                         self.stack.push(Entry::Greedy {
@@ -571,9 +587,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                         self.choices = self.choices.saturating_sub(1);
                         continue;
                     }
-                    if !self.step() {
-                        return Ok(Backtrack::Exhausted);
-                    }
+                    self.step()?;
                     let longer = at.saturating_add(1);
                     let remaining = remaining.map(|remaining| remaining.saturating_sub(1));
                     if remaining == Some(0) {
@@ -705,7 +719,10 @@ mod tests {
     fn a_search_gives_up_once_the_work_allowed_is_spent() {
         let mut work = WorkMeter::allowing(ALLOWED_WORK);
 
-        assert_eq!(search_for_ab_in_as(&mut work), BacktrackingSearch::GaveUp);
+        assert_eq!(
+            search_for_ab_in_as(&mut work),
+            BacktrackingSearch::OutOfWork
+        );
         assert!(work.ran_out());
         assert_eq!(work.spent(), ALLOWED_WORK.saturating_add(1));
     }

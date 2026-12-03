@@ -49,28 +49,35 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
 
-- A regular expression matched by backtracking that takes more steps than it from one start position is treated as not matching in that object.
-- Allowed more steps, the same object is detected.
+- A regular expression matched by backtracking that takes more steps than it from one start position does not match in that object, `regular-expression-steps` is named among the limits reached and the scan is not complete.
+- Allowed more steps, the same object is detected, no limit is named and the scan is complete.
+- It takes a whole number of at least 1, or `unbounded`.
 
 ## limits.regular-expression-choices Bounds The Choices A Backtracking Regular Expression Holds Open
 
-- A regular expression matched by backtracking that holds more choices open than it is treated as not matching in that object.
-- Allowed more choices, the same object is detected.
+- A regular expression matched by backtracking that holds more choices open than it does not match in that object, `regular-expression-choices` is named among the limits reached and the scan is not complete.
+- Allowed more choices, the same object is detected, no limit is named and the scan is complete.
+- It takes a whole number of at least 1, or `unbounded`.
 
 ## limits.regular-expression-stack Bounds The Entries A Backtracking Regular Expression Holds To Return To
 
-- A regular expression matched by backtracking that holds more entries than it, its open choices and the captures to restore together, is treated as not matching in that object.
-- At the default the same object is detected.
+- A regular expression matched by backtracking that holds more entries than it, its open choices and the captures to restore together, does not match in that object, `regular-expression-stack` is named among the limits reached and the scan is not complete.
+- At the default the same object is detected, no limit is named and the scan is complete.
+- It takes a whole number of at least 1; `0` and `unbounded` are refused.
 
 ## limits.regular-expression-instructions-per-step Bounds The Instructions Each Step Of A Backtracking Regular Expression Allows
 
-- From one start position, a regular expression matched by backtracking runs at most one more than `limits.regular-expression-steps` times the lesser of it and one more than its program's instructions; one that needs more is treated as not matching in that object.
+- From one start position, a regular expression matched by backtracking runs at most one more than `limits.regular-expression-steps` times the lesser of it and one more than its program's instructions; one that needs more does not match in that object, `regular-expression-instructions-per-step` is named among the limits reached and the scan is not complete.
+- Its default is `unbounded`, under which the same search matches.
+- It takes a whole number of at least 1, or `unbounded`.
 
-## memory.whole-object-bytes Leaves Detections Unchanged When Regular Expressions Match A Larger Object
+## memory.whole-object-bytes Leaves Detections And The Scan Time Charged Unchanged When An Object Is Matched Whole
 
-- Regular expressions, those matched by backtracking among them, give the same detections at `0B` as at the default.
+- Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default.
 - An object larger than it is matched in 128 KiB pages, as many as fit and at least one, read again from the file when needed, so the scan reads more of the file again than at the default.
+- Matching an object is charged to `limits.scan-time` as if it were held: it is read once as a held object is, and a page read again is not charged the first time in each pass over the object. With each page read at most once per pass, a scan is charged the same work, and reaches the scan time limit with the same detections and limits named, at `0B` as at the default.
 
-## memory.second-pass-programs Leaves Detections Unchanged
+## memory.second-pass-programs Bounds The Programs The Second Pass Searches Through Its Own Index
 
-- A logical signature whose subsignature is matched in the second pass is detected at `0` as at the default.
+- With at most this many programs armed by the first pass, the second pass searches them through an index of its own; with more, it searches every anchor table of the second pass.
+- A logical signature whose subsignature is matched in the second pass is detected either way, at `0`, `1`, the default and `unbounded`.

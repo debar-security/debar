@@ -9,10 +9,10 @@ use debar_matching::{BacktrackingBounds, backtracking_search};
 use libfuzzer_sys::fuzz_target;
 
 const FUZZ_BOUNDS: BacktrackingBounds = BacktrackingBounds {
-    steps_per_start: 2_000,
-    live_choices: 200,
+    steps_per_start: Some(2_000),
+    live_choices: Some(200),
     stack_entries: 4_096,
-    instructions_per_step: 64,
+    instructions_per_step: Some(64),
 };
 const DEEPEST: u32 = 6;
 const LONGEST_SUBJECT: usize = 256;

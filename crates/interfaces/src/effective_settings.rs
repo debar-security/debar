@@ -436,17 +436,17 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::SectionHashBytesPerObjectByte, Value::Count(count)) => {
             limits.section_hash_bytes_per_object_byte = count;
         }
-        (SettingId::RegularExpressionSteps, Value::Count(count)) => {
-            limits.matching.backtracking.steps_per_start = count;
+        (SettingId::RegularExpressionSteps, Value::Amount(amount)) => {
+            limits.matching.backtracking.steps_per_start = amount.limit();
         }
-        (SettingId::RegularExpressionChoices, Value::Count(count)) => {
-            limits.matching.backtracking.live_choices = count;
+        (SettingId::RegularExpressionChoices, Value::Amount(amount)) => {
+            limits.matching.backtracking.live_choices = amount.limit();
         }
         (SettingId::RegularExpressionStack, Value::Count(count)) => {
             limits.matching.backtracking.stack_entries = count;
         }
-        (SettingId::RegularExpressionInstructionsPerStep, Value::Count(count)) => {
-            limits.matching.backtracking.instructions_per_step = count;
+        (SettingId::RegularExpressionInstructionsPerStep, Value::Amount(amount)) => {
+            limits.matching.backtracking.instructions_per_step = amount.limit();
         }
         (SettingId::WholeObjectBytes, Value::Amount(amount)) => {
             limits.matching.whole_object_bytes = amount.limit();

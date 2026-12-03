@@ -19,7 +19,7 @@ mod whole_object;
 mod work_meter;
 
 pub use backtracking_search::{
-    BacktrackingBounds, BacktrackingSearch, DEFAULT_INSTRUCTIONS_PER_STEP, DEFAULT_LIVE_CHOICES,
+    BacktrackingBound, BacktrackingBounds, BacktrackingSearch, DEFAULT_LIVE_CHOICES,
     DEFAULT_STACK_ENTRIES, DEFAULT_STEPS_PER_START, backtracking_search,
 };
 pub use container_entries::{ContainerEntry, ContainerEntryError, container_entry_detections};
@@ -35,8 +35,8 @@ pub use logical_state::{LogicalEvent, LogicalFindings, ObjectContext, UnwantedCa
 pub use matching_bounds::MatchingBounds;
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,
-    PatternScanError, PatternSettings, ScanEnd, ScanProgress, TypeFound, WholeObjectEnd,
-    scan_object,
+    PatternScanError, PatternSettings, ScanEnd, ScanProgress, SecondPassRoute, TypeFound,
+    WholeObjectEnd, scan_object,
 };
 pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
 pub use whole_object::DEFAULT_WHOLE_OBJECT_BYTES;
