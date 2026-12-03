@@ -6,7 +6,7 @@
 
 # Executables
 
-What a scan finds at the places an extended signature names inside a Windows executable or an ELF file: its entry point, its sections and its end.
+What a scan finds at the places an extended signature names inside a Windows executable or an ELF file: its entry point, its sections, its end and a Windows executable's version information.
 
 ## A Signature Placed At An Executable's Entry Point Or Sections Is Detected Where The Reference Scanner Places It
 
@@ -22,6 +22,14 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - Where the reference scanner cannot read an executable's header, no signature placed at its entry point, a section or its end is detected.
 - That includes a signature for any kind of object placed before the end.
 - Signatures at an absolute offset or anywhere are still detected.
+
+## A Signature Placed In A Windows Executable's Version Information Is Detected Where The Reference Scanner Places It
+
+- `VI` matches only where the key of a string in the executable's version information starts.
+- The strings are read from the first `StringFileInfo` of each version resource the resource directory lists, up to the first 16 listed.
+- A version resource that cannot be read is skipped, and still counts towards the 16.
+- A damaged resource directory or version resource keeps the strings read before the damage.
+- Where the executable's header does not parse, nothing placed at `VI` is detected.
 
 ## A Windows Executable Whose Section Is Listed By Its Size And Hash Is Detected
 

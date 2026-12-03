@@ -65,9 +65,60 @@ fn hashed_sections_stay_inside(object: &[u8]) {
     assert!(sections.next(&mut context).unwrap().is_none());
 }
 
+fn version_keys_lie_inside(object: &[u8], keys: &[u32]) {
+    assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+    for key in keys {
+        assert!(u64::from(*key) + 2 <= object.len() as u64);
+    }
+}
+
+const RESOURCES_AT: usize = 0x400;
+const RESOURCES_ADDRESS: u32 = 0x2000;
+
+fn with_resources(resources: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0u8; RESOURCES_AT];
+    let mut put = |at: usize, field: &[u8]| bytes[at..at + field.len()].copy_from_slice(field);
+    let resources_length = resources.len() as u32;
+    put(0, b"MZ");
+    put(0x3c, &0x80u32.to_le_bytes());
+    put(0x80, b"PE\0\0");
+    put(0x86, &2u16.to_le_bytes());
+    put(0x94, &0xe0u16.to_le_bytes());
+    put(0x98, &0x10bu16.to_le_bytes());
+    put(0x98 + 16, &0x1000u32.to_le_bytes());
+    put(0x98 + 32, &0x1000u32.to_le_bytes());
+    put(0x98 + 36, &0x200u32.to_le_bytes());
+    put(0x98 + 60, &0x200u32.to_le_bytes());
+    put(0x98 + 92, &16u32.to_le_bytes());
+    put(0x98 + 112, &RESOURCES_ADDRESS.to_le_bytes());
+    put(0x98 + 116, &resources_length.to_le_bytes());
+    for (index, (address, raw_pointer, raw_size)) in [
+        (0x1000u32, 0x200u32, 0x200u32),
+        (RESOURCES_ADDRESS, RESOURCES_AT as u32, resources_length),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = 0x98 + 0xe0 + index * 40;
+        put(at + 8, &raw_size.to_le_bytes());
+        put(at + 12, &address.to_le_bytes());
+        put(at + 16, &raw_size.to_le_bytes());
+        put(at + 20, &raw_pointer.to_le_bytes());
+    }
+    bytes.extend_from_slice(resources);
+    bytes
+}
+
 fuzz_target!(|input: &[u8]| {
-    let Some((chosen, object)) = input.split_first() else {
+    let Some((chosen, rest)) = input.split_first() else {
         return;
+    };
+    let built;
+    let object = if chosen & 2 == 0 {
+        rest
+    } else {
+        built = with_resources(rest);
+        built.as_slice()
     };
     let kind = if chosen & 1 == 0 {
         ObjectKind::WindowsExecutable
@@ -84,5 +135,6 @@ fuzz_target!(|input: &[u8]| {
     ALLOCATOR.set_limit(usize::MAX).unwrap();
     if let Some(layout) = layout {
         assert!(layout.sections.len() <= MOST_SECTIONS);
+        version_keys_lie_inside(object, &layout.version_information);
     }
 });

@@ -14,7 +14,10 @@ use serde_json::Value;
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
-use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
+use acceptance::windows_executable::{
+    VersionResource, WindowsExecutable, WindowsSection, utf16, version_resources,
+    version_string_from_its_key, with_resource_directory,
+};
 use acceptance::{
     CompiledImage, comparison_report_with, compile, detections, lowercase_hex, scratch_directory,
     write_file,
@@ -610,5 +613,159 @@ fn a_section_over_one_gibibyte_is_not_hashed(requirement: &str) {
             serde_json::json!(["largest-hashed-section"])
         ),
         "{requirement}"
+    );
+}
+
+const RESOURCES_ADDRESS: u32 = 0x2000;
+const RESOURCES_AT: usize = 0x600;
+
+fn with_version_resources(resources: &[VersionResource<'_>]) -> Vec<u8> {
+    let executable = WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: 0x400,
+        sections: vec![
+            WindowsSection {
+                virtual_address: 0x1000,
+                virtual_size: 0x200,
+                raw_pointer: 0x400,
+                raw_size: 0x200,
+            },
+            WindowsSection {
+                virtual_address: RESOURCES_ADDRESS,
+                virtual_size: 0x1000,
+                raw_pointer: 0x600,
+                raw_size: 0x1000,
+            },
+        ],
+        length: 0x1600,
+    };
+    let mut bytes = executable.bytes();
+    let tree = version_resources(RESOURCES_ADDRESS, resources);
+    bytes[RESOURCES_AT..RESOURCES_AT + tree.len()].copy_from_slice(&tree);
+    with_resource_directory(
+        &mut bytes,
+        RESOURCES_ADDRESS,
+        u32::try_from(tree.len()).unwrap(),
+    );
+    bytes
+}
+
+fn version_databases(test: &str, placed: &[(&str, &str, Vec<u8>)]) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let mut lines = String::new();
+    for (name, offset, body) in placed {
+        writeln!(
+            lines,
+            "{name};Engine:51-255,Target:1;0;{offset}:{}",
+            lowercase_hex(body)
+        )
+        .unwrap();
+    }
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ldb"), lines.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn unofficial(names: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = names
+        .iter()
+        .map(|name| format!("{name}.UNOFFICIAL"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_signature_placed_in_a_windows_executables_version_information_is_detected_where_the_reference_scanner_places_it()
+ {
+    const REQUIREMENT: &str = "A Signature Placed In A Windows Executable's Version Information Is Detected Where The Reference Scanner Places It";
+    let sixteen_keys: Vec<String> = (1..=17).map(|index| format!("Key{index:02}")).collect();
+    let mut placed = vec![
+        (
+            "Test.VersionKey",
+            "VI",
+            version_string_from_its_key("CompanyName", "Acme Widgets"),
+        ),
+        (
+            "Test.SecondVersionKey",
+            "VI",
+            version_string_from_its_key("ProductName", "Gizmo"),
+        ),
+        ("Test.VersionValue", "VI", utf16("Acme Widgets")),
+        ("Test.InsideVersionKey", "VI", utf16("mpanyName")),
+        ("Test.VersionValueAnywhere", "*", utf16("Acme Widgets")),
+    ];
+    for (name, key) in [
+        ("Test.FirstResource", &sixteen_keys[0]),
+        ("Test.SixteenthResource", &sixteen_keys[15]),
+        ("Test.SeventeenthResource", &sixteen_keys[16]),
+    ] {
+        placed.push((name, "VI", version_string_from_its_key(key, "value")));
+    }
+    placed.push(("Test.SeventeenthAnywhere", "*", utf16(&sixteen_keys[16])));
+    let (directory, compiled) = version_databases("executable-version-information", &placed);
+
+    let company = [("CompanyName", "Acme Widgets"), ("ProductName", "Gizmo")];
+    let executable = with_version_resources(&[
+        VersionResource::PastTheEnd,
+        VersionResource::Strings(&company),
+    ]);
+    assert_eq!(
+        detected(&directory, &compiled.image, &executable),
+        unofficial(&[
+            "Test.VersionKey",
+            "Test.SecondVersionKey",
+            "Test.VersionValueAnywhere"
+        ]),
+        "{REQUIREMENT}"
+    );
+
+    let strings: Vec<[(&str, &str); 1]> = sixteen_keys
+        .iter()
+        .map(|key| [(key.as_str(), "value")])
+        .collect();
+    let resources: Vec<VersionResource<'_>> = strings
+        .iter()
+        .map(|strings| VersionResource::Strings(strings))
+        .collect();
+    assert_eq!(
+        detected(
+            &directory,
+            &compiled.image,
+            &with_version_resources(&resources)
+        ),
+        unofficial(&[
+            "Test.FirstResource",
+            "Test.SixteenthResource",
+            "Test.SeventeenthAnywhere"
+        ]),
+        "{REQUIREMENT}"
+    );
+
+    let mut claiming_too_many = executable.clone();
+    let language_count_at = RESOURCES_AT + 0x30 + 14;
+    claiming_too_many[language_count_at..language_count_at + 2]
+        .copy_from_slice(&u16::MAX.to_le_bytes());
+    assert_eq!(
+        detected(&directory, &compiled.image, &claiming_too_many),
+        unofficial(&[
+            "Test.VersionKey",
+            "Test.SecondVersionKey",
+            "Test.VersionValueAnywhere"
+        ]),
+        "{REQUIREMENT}"
+    );
+
+    let mut broken = executable;
+    broken[0x3c..0x40].copy_from_slice(&0x000f_fff0u32.to_le_bytes());
+    assert_eq!(
+        detected(&directory, &compiled.image, &broken),
+        unofficial(&["Test.VersionValueAnywhere"]),
+        "{REQUIREMENT}"
     );
 }
