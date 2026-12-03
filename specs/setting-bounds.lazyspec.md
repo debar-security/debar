@@ -83,3 +83,10 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - With at most this many programs armed by the first pass, the second pass searches them through an index of its own; with more, it searches every anchor table of the second pass.
 - A logical signature whose subsignature is matched in the second pass is detected either way, at `0`, `1`, the default and `unbounded`.
+
+## memory.decoder Bounds The History An Xz Block Is Decoded With
+
+- A block keeps the history its content needs, up to the smaller of its declared dictionary and this setting, so a dictionary declared larger than this over less content than this decodes whole.
+- Content that refers back further than this is decoded only up to that reference; `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- It is independent of `memory.produced-bytes`.
+- It takes no `unbounded`, and a value over 1 GiB is refused.

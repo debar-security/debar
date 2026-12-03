@@ -15,6 +15,8 @@ pub const DEFAULT_LARGEST_PAGE_NORMALISED: u64 = 40 * MEBIBYTE;
 pub const DEFAULT_LARGEST_PAGE_WITHOUT_TAGS: u64 = 8 * MEBIBYTE;
 pub const DEFAULT_LARGEST_TEXT_NORMALISED: u64 = 20 * MEBIBYTE;
 pub const DEFAULT_MOST_PRODUCED_BYTES_HELD: u64 = 16 * MEBIBYTE;
+pub const DEFAULT_LARGEST_DECODER_HISTORY: u64 = 64 * MEBIBYTE;
+pub const LARGEST_DECODER_HISTORY_TAKEN: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
 pub const DEFAULT_READS_OF_EACH_COUNTED_BYTE: u64 = 8;
 
@@ -71,6 +73,7 @@ pub struct Limits {
     pub largest_page_without_tags: Option<u64>,
     pub largest_text_normalised: Option<u64>,
     pub most_produced_bytes_held: Option<u64>,
+    pub largest_decoder_history: u64,
     pub most_uncounted_module_outputs: u64,
     pub reads_of_each_counted_byte: u64,
     pub largest_vba_module: Option<u64>,
@@ -91,6 +94,7 @@ impl Default for Limits {
             largest_page_without_tags: Some(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
             largest_text_normalised: Some(DEFAULT_LARGEST_TEXT_NORMALISED),
             most_produced_bytes_held: Some(DEFAULT_MOST_PRODUCED_BYTES_HELD),
+            largest_decoder_history: DEFAULT_LARGEST_DECODER_HISTORY,
             most_uncounted_module_outputs: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             reads_of_each_counted_byte: DEFAULT_READS_OF_EACH_COUNTED_BYTE,
             largest_vba_module: Some(DEFAULT_LARGEST_VBA_MODULE),

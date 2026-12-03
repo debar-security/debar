@@ -22,6 +22,7 @@ toml.workspace = true
 [dev-dependencies]
 debar-formats.workspace = true
 flate2.workspace = true
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 regex-syntax.workspace = true
 
 [lints]

@@ -143,7 +143,9 @@ dependencies = [
  "debar-matching",
  "debar-platform",
  "flate2",
+ "lzma-rust2",
  "memchr",
+ "sha2",
 ]
 
 [[package]]
@@ -166,6 +168,7 @@ dependencies = [
  "debar-platform",
  "debar-scan",
  "flate2",
+ "lzma-rust2",
  "regex-syntax",
  "serde_json",
  "sha2",
@@ -298,6 +301,12 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "lzma-rust2"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1d73c59a56771343712b22ea5615092c612c16ba291c0979e3105dfeec4890"
 
 [[package]]
 name = "md-5"

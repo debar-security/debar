@@ -27,6 +27,7 @@ pub enum Kind {
     BoundedCount { unit: &'static str, default: u64 },
     CountFromOne { unit: &'static str, default: Amount },
     BoundedCountFromOne { unit: &'static str, default: u64 },
+    BoundedSize { default: u64, largest: u64 },
     Depth { default: DeepestLevel },
     Switch { default: bool },
     OutputFormat { default: OutputFormat },
@@ -124,6 +125,7 @@ impl Kind {
             Self::BoundedCount { default, .. } | Self::BoundedCountFromOne { default, .. } => {
                 Value::Count(default)
             }
+            Self::BoundedSize { default, .. } => Value::Amount(Amount::Bounded(default)),
             Self::Depth { default } => Value::Depth(default),
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
@@ -134,7 +136,7 @@ impl Kind {
     #[must_use]
     pub const fn type_name(self) -> &'static str {
         match self {
-            Self::Size { .. } => "size",
+            Self::Size { .. } | Self::BoundedSize { .. } => "size",
             Self::Duration { .. } => "duration",
             Self::Count { .. }
             | Self::BoundedCount { .. }
@@ -150,7 +152,9 @@ impl Kind {
     #[must_use]
     pub const fn unit(self) -> &'static str {
         match self {
-            Self::Size { .. } => "bytes, written with B, KiB, MiB, GiB or TiB",
+            Self::Size { .. } | Self::BoundedSize { .. } => {
+                "bytes, written with B, KiB, MiB, GiB or TiB"
+            }
             Self::Duration { .. } => "time, written with ms, s or min",
             Self::Count { unit, .. }
             | Self::BoundedCount { unit, .. }
@@ -179,6 +183,15 @@ impl Kind {
                     Number::Unreadable => Err(not_of_its_kind()),
                 }
             }
+            Self::BoundedSize { largest, .. } => match number_with_units(text, &SIZE_UNITS) {
+                Number::Read(amount) if amount <= largest => {
+                    Ok(Value::Amount(Amount::Bounded(amount)))
+                }
+                Number::Read(_) | Number::TooLarge => Err(too_large(
+                    self.written(Value::Amount(Amount::Bounded(largest))).bare(),
+                )),
+                Number::Unreadable => Err(not_of_its_kind()),
+            },
             Self::BoundedCount { .. } => match number_with_units(text, &NO_UNIT) {
                 Number::Read(count) => Ok(Value::Count(count)),
                 Number::TooLarge => Err(too_large(u64::MAX.to_string())),
@@ -244,7 +257,7 @@ impl Kind {
 
     const fn units(self) -> &'static [(&'static str, u64)] {
         match self {
-            Self::Size { .. } => &SIZE_UNITS,
+            Self::Size { .. } | Self::BoundedSize { .. } => &SIZE_UNITS,
             Self::Duration { .. } => &DURATION_UNITS,
             Self::Count { .. }
             | Self::BoundedCount { .. }
@@ -269,6 +282,9 @@ impl Kind {
             Self::BoundedCount { .. } => "a whole number".to_owned(),
             Self::CountFromOne { .. } => format!("a whole number of at least 1, or {UNBOUNDED}"),
             Self::BoundedCountFromOne { .. } => "a whole number of at least 1".to_owned(),
+            Self::BoundedSize { .. } => {
+                "a whole number followed by B, KiB, MiB, GiB or TiB".to_owned()
+            }
             Self::Depth { .. } => format!(
                 "a whole number of at most {}",
                 DeepestLevel::DEEPEST_THE_CALL_STACK_HOLDS
@@ -296,7 +312,7 @@ impl Kind {
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
         };
         match self {
-            Self::Size { .. } | Self::Duration { .. } => {
+            Self::Size { .. } | Self::BoundedSize { .. } | Self::Duration { .. } => {
                 WrittenValue::Text(with_largest_whole_unit(amount, self.units()))
             }
             Self::Count { .. }
