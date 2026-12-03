@@ -11,7 +11,7 @@ paths:
   - "**/build.rs"
 ---
 
-Decide whether this pull request brings in a dependency or build step Debar cannot trust or may not carry.
+Decide whether this pull request brings in a dependency or build step Debar cannot trust or may not carry: code execution or tampering through a contribution, in the security model of `PRODUCT.md` ("Contributions and the agents that act on them").
 
 Fail, naming each item, if the change:
 
