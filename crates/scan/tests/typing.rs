@@ -158,6 +158,7 @@ fn kind_of(object: &[u8]) -> ObjectKind {
         debar_matching::MatchingBounds::default(),
     )
     .unwrap()
+    .kind
 }
 
 fn utf16_little_endian(text: &str) -> Vec<u8> {

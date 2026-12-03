@@ -36,4 +36,4 @@ pub use settings::{
     Facts, Limits, Matching, ObjectSteps, ScanSettings,
 };
 pub use sightings::{AlertClass, ContentRead, EntrySeen, Sight, Sighting};
-pub use typing::{TypingError, kind_after_full_scan, kind_from_first_bytes};
+pub use typing::{TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes};

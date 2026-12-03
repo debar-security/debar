@@ -5,8 +5,8 @@ use debar_image::{
     ObjectKinds, TypingRules,
 };
 use debar_matching::{
-    GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternScan, PatternScanError,
-    PatternSettings, TypeFound, UnwantedCategories,
+    BacktrackingBound, GroupSelection, MatchingBounds, ObjectContext, PatternRequest,
+    PatternScanError, PatternSettings, TypeFound, UnwantedCategories, scan_object,
 };
 
 const LITTLE_ENDIAN_MARK: [u8; 2] = [0xff, 0xfe];
@@ -50,12 +50,18 @@ impl From<PatternScanError> for TypingError {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedFromFirstBytes {
+    pub kind: ObjectKind,
+    pub backtracking_bounds_reached: Vec<BacktrackingBound>,
+}
+
 #[inline(never)]
 pub fn kind_from_first_bytes(
     image: &Image<'_>,
     object: &[u8],
     bounds: MatchingBounds,
-) -> Result<ObjectKind, TypingError> {
+) -> Result<TypedFromFirstBytes, TypingError> {
     kind_from_first_bytes_and_structure(image, object, bounds, &|_| None)
 }
 
@@ -64,6 +70,29 @@ pub(crate) fn kind_from_first_bytes_and_structure(
     object: &[u8],
     bounds: MatchingBounds,
     kind_in_binary_data: &dyn Fn(&[u8]) -> Option<ObjectKind>,
+) -> Result<TypedFromFirstBytes, TypingError> {
+    let mut backtracking_bounds_reached = Vec::new();
+    let kind = kind_typed(
+        image,
+        object,
+        bounds,
+        kind_in_binary_data,
+        &mut backtracking_bounds_reached,
+    )?;
+    backtracking_bounds_reached.sort_unstable();
+    backtracking_bounds_reached.dedup();
+    Ok(TypedFromFirstBytes {
+        kind,
+        backtracking_bounds_reached,
+    })
+}
+
+fn kind_typed(
+    image: &Image<'_>,
+    object: &[u8],
+    bounds: MatchingBounds,
+    kind_in_binary_data: &dyn Fn(&[u8]) -> Option<ObjectKind>,
+    bounds_reached: &mut Vec<BacktrackingBound>,
 ) -> Result<ObjectKind, TypingError> {
     let kinds = image.object_kinds()?.ok_or(TypingError::NoKinds)?;
     let rules = kinds.typing_rules();
@@ -82,10 +111,20 @@ pub(crate) fn kind_from_first_bytes_and_structure(
     {
         return Ok(kind);
     }
-    if let Some(found) = recognised_in(image, bounds, &kinds, first_bytes, text_kind)? {
+    if let Some(found) = recognised_in(
+        image,
+        bounds,
+        bounds_reached,
+        &kinds,
+        first_bytes,
+        text_kind,
+    )? {
         return Ok(found);
     }
-    Ok(wide_text_kind(image, bounds, &kinds, &rules, first_bytes)?.unwrap_or(text_kind))
+    Ok(
+        wide_text_kind(image, bounds, bounds_reached, &kinds, &rules, first_bytes)?
+            .unwrap_or(text_kind),
+    )
 }
 
 #[inline(never)]
@@ -151,6 +190,7 @@ fn wide_text(first_bytes: &[u8], text_bytes: &ByteSet) -> Option<ObjectKind> {
 fn wide_text_kind(
     image: &Image<'_>,
     bounds: MatchingBounds,
+    bounds_reached: &mut Vec<BacktrackingBound>,
     kinds: &ObjectKinds<'_>,
     rules: &TypingRules,
     first_bytes: &[u8],
@@ -169,18 +209,28 @@ fn wide_text_kind(
             narrow
         })
         .collect();
-    let found = recognition_winner(image, bounds, kinds, &narrowed, ObjectKind::Text)?;
+    let found = recognition_winner(
+        image,
+        bounds,
+        bounds_reached,
+        kinds,
+        &narrowed,
+        ObjectKind::Text,
+    )?;
     Ok((found == Some(retry.found)).then_some(retry.becomes))
 }
 
 fn recognised_in(
     image: &Image<'_>,
     bounds: MatchingBounds,
+    bounds_reached: &mut Vec<BacktrackingBound>,
     kinds: &ObjectKinds<'_>,
     first_bytes: &[u8],
     current: ObjectKind,
 ) -> Result<Option<ObjectKind>, TypingError> {
-    let Some(winner) = recognition_winner(image, bounds, kinds, first_bytes, current)? else {
+    let Some(winner) =
+        recognition_winner(image, bounds, bounds_reached, kinds, first_bytes, current)?
+    else {
         return Ok(None);
     };
     let left_for_the_full_scan = kinds
@@ -193,6 +243,7 @@ fn recognised_in(
 fn recognition_winner(
     image: &Image<'_>,
     bounds: MatchingBounds,
+    bounds_reached: &mut Vec<BacktrackingBound>,
     kinds: &ObjectKinds<'_>,
     bytes: &[u8],
     current: ObjectKind,
@@ -203,6 +254,7 @@ fn recognition_winner(
     let first_offsets = types_found_in(
         image,
         bounds,
+        bounds_reached,
         bytes,
         GroupSelection::TypeRecognitionOnly(current),
     )?;
@@ -212,6 +264,7 @@ fn recognition_winner(
     let every_offset = types_found_in(
         image,
         bounds,
+        bounds_reached,
         bytes,
         GroupSelection::TypeRecognitionAtEveryOffset(current),
     )?;
@@ -221,6 +274,7 @@ fn recognition_winner(
 fn types_found_in(
     image: &Image<'_>,
     bounds: MatchingBounds,
+    bounds_reached: &mut Vec<BacktrackingBound>,
     bytes: &[u8],
     selection: GroupSelection,
 ) -> Result<Vec<TypeFound>, TypingError> {
@@ -237,9 +291,9 @@ fn types_found_in(
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut scan = PatternScan::new(image, request, || Ok(None))?;
-    scan.feed(bytes)?;
-    Ok(scan.finish()?.into_outcomes()?.types_found)
+    let outcomes = scan_object(image, request, || Ok(None), bytes)?;
+    bounds_reached.extend(outcomes.backtracking_bounds_reached);
+    Ok(outcomes.types_found)
 }
 
 fn holds_a_kind_that_always_replaces(

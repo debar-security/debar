@@ -29,7 +29,9 @@ use crate::report::{
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
-use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
+use crate::typing::{
+    TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
+};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 
@@ -1036,6 +1038,10 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn kind_of_the_object(&mut self) -> Result<ObjectKind, ScanFailure> {
         let typed = self.kind_from_first_bytes()?;
+        for bound in typed.backtracking_bounds_reached {
+            self.limit_reached_silently(limit_of_the_bound(bound));
+        }
+        let typed = typed.kind;
         let bytes = self.current().bytes.clone();
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
@@ -1065,7 +1071,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         }
     }
 
-    fn kind_from_first_bytes(&self) -> Result<ObjectKind, ScanFailure> {
+    fn kind_from_first_bytes(&self) -> Result<TypedFromFirstBytes, ScanFailure> {
         let bytes = &self.current().bytes;
         let prefix_length = u64::from(self.typing_rules()?.prefix_length).min(bytes.length());
         let mut first_bytes = vec![0u8; usize::try_from(prefix_length).unwrap_or(0)];

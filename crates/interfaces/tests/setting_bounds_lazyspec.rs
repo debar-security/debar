@@ -1043,6 +1043,33 @@ fn backtracking_image(tree: ExpressionTree) -> Vec<u8> {
     )])
 }
 
+const RECOGNITION: SignatureGroup = SignatureGroup(15);
+
+fn recognising_image(tree: ExpressionTree) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 1024,
+        recognition_group: Some(RECOGNITION),
+        text_bytes: ByteSet::of(0x09..=u8::MAX),
+        wide_text_retry: None,
+        most_found_at_offsets: 0,
+    });
+    builder.describe_object_kind(ObjectKind::Text, matched_kind(ObjectKind::Text));
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::Detection,
+            group: RECOGNITION,
+            category: Category::Malware,
+            name: BACKTRACKED,
+            indicator: Indicator::Strong,
+            expression: &leaf(1),
+            subsignatures: &triggered_by_the_mark(ExpressionForm::Backtracking(tree)),
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+    builder.finish().unwrap()
+}
+
 fn byte(value: u8) -> ExpressionTree {
     ExpressionTree::Byte(ByteSet::of([value]))
 }
@@ -1140,9 +1167,26 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
         },
         byte(b'b'),
     ]);
+    let recognising = recognising_image(a_run_partitioned_every_way.clone());
     let image = backtracking_image(a_run_partitioned_every_way);
     let object = marked(&[&[b'a'; 18], b"c aab"]);
     let setting = "limits.regular-expression-steps";
+    let while_recognising = backtracked(&recognising, &object, &[]);
+    assert!(
+        !while_recognising.found,
+        "{REQUIREMENT}: recognition detects nothing"
+    );
+    assert_eq!(
+        while_recognising.limits,
+        [Limit::RegularExpressionSteps],
+        "{REQUIREMENT}: a search recognising the type names the bound"
+    );
+    assert!(!while_recognising.complete, "{REQUIREMENT}: recognising");
+    let recognised = backtracked(&recognising, &object, &[(setting, "100000000".to_owned())]);
+    assert!(
+        recognised.limits.is_empty() && recognised.complete,
+        "{REQUIREMENT}: recognising within the bound names no limit"
+    );
     assert_detected_and_complete(
         &backtracked(&image, b"MARK aab", &[]),
         REQUIREMENT,
