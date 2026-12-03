@@ -370,7 +370,11 @@ fn an_xz_files_content_is_scanned_as_one_object() {
         );
     }
     let first_only = the_child(&not_reached);
-    assert_eq!(first_only["sha256"], sha256(&second), "{REQUIREMENT}");
+    assert_eq!(
+        first_only["sha256"],
+        sha256(&second),
+        "{REQUIREMENT}: the first stream, at offset 0, is decoded; a later one at a piece boundary is not"
+    );
     assert!(detections(first_only).is_empty(), "{REQUIREMENT}");
 }
 

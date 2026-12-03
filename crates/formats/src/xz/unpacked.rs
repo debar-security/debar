@@ -17,6 +17,7 @@ use crate::xz::headers::{
 
 const MEBIBYTE: u64 = 1024 * 1024;
 const INPUT_CALL_BYTES: u64 = 256 * 1024;
+const REFUSAL_SEARCH_BYTES: usize = 64 * 1024;
 const LARGEST_DICTIONARY: u64 = 1024 * MEBIBYTE;
 const LZMA2_FILTER_ID: u64 = 0x21;
 const LARGEST_DICTIONARY_PROPERTY: u8 = 40;
@@ -78,6 +79,8 @@ struct Stream {
 
 struct Block {
     header_length: u64,
+    data_start: u64,
+    window: u32,
     decoder: Lzma2Stream,
     dictionary: u64,
     filters: FilterChain,
@@ -185,7 +188,13 @@ impl Unpacked<'_> {
         let at = self.input.taken();
         Ok(match read_block_header_or_index(&mut self.input)? {
             Read::Found(NextInStream::Block(header)) => {
-                match block(&header, stream.flags.check, self.largest_history) {
+                let data_start = self.input.taken();
+                match block(
+                    &header,
+                    stream.flags.check,
+                    self.largest_history,
+                    data_start,
+                ) {
                     Some(block) => {
                         self.last_block_ended_in_call = None;
                         Phase::BlockData(stream, Box::new(block))
@@ -232,11 +241,10 @@ impl Unpacked<'_> {
         let result = match block.decoder.process(input, &mut decoded, Action::Run) {
             Ok(result) => result,
             Err(error) if self.history_refused(&block, &error) => {
-                let produced =
-                    usize::try_from(block.decoder.total_out().saturating_sub(produced_before))
-                        .unwrap_or(0)
-                        .min(decoded.len());
-                block.filter(decoded.get(..produced).unwrap_or_default());
+                let before_the_refusal =
+                    self.decoded_again_up_to_the_refusal(&block, produced_before, at)?;
+                block.filter(&before_the_refusal);
+                block.finish_filtering();
                 block.history_outgrown = true;
                 return Ok((Made::Nothing, Phase::BlockData(stream, block)));
             }
@@ -251,6 +259,50 @@ impl Unpacked<'_> {
             return Ok((Made::Nothing, self.damaged(at, FoundAt::TheLastByteRead)));
         }
         Ok((Made::Nothing, Phase::BlockData(stream, block)))
+    }
+
+    fn decoded_again_up_to_the_refusal(
+        &self,
+        block: &Block,
+        handed_through: u64,
+        refused_call_from: u64,
+    ) -> Result<Vec<u8>, InputError> {
+        let mut input = self.input.again_from(block.data_start);
+        let mut decoder = Lzma2Stream::new(block.window);
+        let mut out = vec![0u8; REFUSAL_SEARCH_BYTES];
+        let mut before_the_refusal = Vec::new();
+        loop {
+            let before_the_call = decoder.total_out();
+            let fed = usize::try_from(refused_call_from.saturating_sub(input.taken()))
+                .unwrap_or(usize::MAX)
+                .max(1);
+            let available = input.unused()?;
+            let available = available
+                .get(..fed.min(available.len()))
+                .unwrap_or_default();
+            let processed = decoder.process(available, &mut out, Action::Run);
+            let produced = usize::try_from(decoder.total_out().saturating_sub(before_the_call))
+                .unwrap_or(0)
+                .min(out.len());
+            self.work.charge_bytes_within_the_budget(
+                ByteWork::Decoded,
+                u64::try_from(produced).unwrap_or(u64::MAX),
+            )?;
+            let already_handed = usize::try_from(handed_through.saturating_sub(before_the_call))
+                .unwrap_or(usize::MAX)
+                .min(produced);
+            before_the_refusal
+                .extend_from_slice(out.get(already_handed..produced).unwrap_or_default());
+            let Ok(result) = processed else {
+                break;
+            };
+            input.consume(result.bytes_consumed);
+            let stuck = result.bytes_consumed == 0 && result.bytes_produced == 0;
+            if stuck || result.status == Status::StreamEnd {
+                break;
+            }
+        }
+        Ok(before_the_refusal)
     }
 
     fn history_refused(&self, block: &Block, error: &std::io::Error) -> bool {
@@ -389,7 +441,12 @@ const fn call_of(offset: u64) -> u64 {
     offset / INPUT_CALL_BYTES
 }
 
-fn block(header: &BlockHeader, check: CheckKind, largest_history: u64) -> Option<Block> {
+fn block(
+    header: &BlockHeader,
+    check: CheckKind,
+    largest_history: u64,
+    data_start: u64,
+) -> Option<Block> {
     let (lzma2, pre_filters) = header.filters.split_last()?;
     if lzma2.id != LZMA2_FILTER_ID {
         return None;
@@ -403,11 +460,12 @@ fn block(header: &BlockHeader, check: CheckKind, largest_history: u64) -> Option
         .rev()
         .map(|flags| pre_filter(flags).and_then(|config| StreamFilter::new(&config).ok()))
         .collect::<Option<Vec<StreamFilter>>>()?;
+    let window = u32::try_from(dictionary.min(largest_history)).unwrap_or(u32::MAX);
     Some(Block {
         header_length: header.length,
-        decoder: Lzma2Stream::new(
-            u32::try_from(dictionary.min(largest_history)).unwrap_or(u32::MAX),
-        ),
+        data_start,
+        window,
+        decoder: Lzma2Stream::new(window),
         dictionary,
         filters: FilterChain::decoding_in_order(filters),
         settled: Vec::new(),
