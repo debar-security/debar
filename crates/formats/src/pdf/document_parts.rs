@@ -210,15 +210,24 @@ mod tests {
     const SCRIPT_BYTES: usize = 40 * 1024;
 
     fn context(held: &ProducedBytesHeld) -> ModuleContext {
+        context_within(held, None, ROOM, WorkMeter::unlimited())
+    }
+
+    fn context_within(
+        held: &ProducedBytesHeld,
+        scan_bytes_left: Option<u64>,
+        room_to_produce: u64,
+        work: WorkMeter,
+    ) -> ModuleContext {
         ModuleContext::new(
             ContextOfTheObject {
                 room: Room {
                     scan_time_spent: false,
                     largest_file: None,
-                    scan_bytes_left: None,
+                    scan_bytes_left,
                     files_left: None,
                 },
-                room_to_produce: ROOM,
+                room_to_produce,
                 most_files: None,
                 deepest_level: 16,
                 most_decoded_script_bytes: None,
@@ -233,7 +242,7 @@ mod tests {
                 text_normalised_in_pieces_of: None,
             },
             None,
-            WorkMeter::unlimited(),
+            work,
             held,
         )
     }
@@ -319,6 +328,70 @@ mod tests {
         assert_eq!(
             scripts_handed_on,
             (0..SCRIPTS).map(script).collect::<Vec<_>>()
+        );
+    }
+
+    fn page_of_content(content: &[u8]) -> Vec<u8> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(content).unwrap();
+        let data = encoder.finish().unwrap();
+        let mut document = format!(
+            "%PDF-1.4\n1 0 obj\n<< /Type /Page /Contents 2 0 R >>\nendobj\n2 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+            data.len()
+        )
+        .into_bytes();
+        document.extend_from_slice(&data);
+        document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+        document
+    }
+
+    #[test]
+    fn page_content_that_fits_the_room_for_a_part_but_not_twice_has_its_text_held_and_is_decoded_once()
+     {
+        const CONTENT_BYTES: usize = 80 * 1024;
+        const ROOM_FOR_A_PART: u64 = 100 * 1024;
+        const ROOM_TO_PRODUCE: u64 = 1024 * 1024;
+        const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
+        let mut content = Vec::new();
+        let mut line = 0usize;
+        while content.len() < CONTENT_BYTES {
+            content.extend_from_slice(
+                format!("BT 72 712 Td (line {line} of the page) Tj ET\n").as_bytes(),
+            );
+            line = line.saturating_add(1);
+        }
+        content.truncate(CONTENT_BYTES);
+        let work = WorkMeter::unlimited();
+        let held = ProducedBytesHeld::default();
+        let mut parts =
+            DocumentParts::Unopened(Object::held(page_of_content(&content), work.clone()));
+        let mut produced = 0usize;
+
+        while let Some(output) = parts
+            .next(&mut context_within(
+                &held,
+                Some(ROOM_FOR_A_PART),
+                ROOM_TO_PRODUCE,
+                work.clone(),
+            ))
+            .unwrap()
+        {
+            if let ModuleOutput::Part(part) = output
+                && matches!(part.bytes, PartBytes::Produced(_))
+            {
+                produced = produced.saturating_add(1);
+            }
+        }
+
+        let one_decoding = u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
+        assert_eq!(
+            produced, 2,
+            "the content and its page text are both handed on"
+        );
+        assert!(
+            work.spent() < 2 * one_decoding,
+            "{} work units charged, for {one_decoding} a decoding of the content",
+            work.spent()
         );
     }
 }

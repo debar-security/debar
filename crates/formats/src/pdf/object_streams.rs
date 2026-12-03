@@ -471,6 +471,7 @@ mod tests {
         bytes: Rc<Vec<u8>>,
         at: usize,
         work: WorkMeter,
+        emitted: Rc<Cell<u64>>,
     }
 
     impl Decoded for Pieces {
@@ -490,6 +491,11 @@ mod tests {
                 u64::try_from(end.saturating_sub(self.at)).unwrap(),
             )?;
             into.extend_from_slice(&self.bytes[self.at..end]);
+            self.emitted.set(
+                self.emitted
+                    .get()
+                    .saturating_add(u64::try_from(end.saturating_sub(self.at)).unwrap()),
+            );
             self.at = end;
             Ok(true)
         }
@@ -498,10 +504,12 @@ mod tests {
     fn counted_decoding(
         stream: Vec<u8>,
         decodings: &Rc<Cell<u32>>,
+        emitted: &Rc<Cell<u64>>,
         work: &WorkMeter,
     ) -> Decoding<'static> {
         let bytes = Rc::new(stream);
         let decodings = Rc::clone(decodings);
+        let emitted = Rc::clone(emitted);
         let work = work.clone();
         Rc::new(move || {
             decodings.set(decodings.get().saturating_add(1));
@@ -509,6 +517,7 @@ mod tests {
                 bytes: Rc::clone(&bytes),
                 at: 0,
                 work: work.clone(),
+                emitted: Rc::clone(&emitted),
             })
         })
     }
@@ -532,6 +541,7 @@ mod tests {
     struct Found {
         outcome: Result<(), InputError>,
         decodings: u32,
+        emitted: u64,
         objects: usize,
         work_spent: u64,
     }
@@ -540,10 +550,11 @@ mod tests {
         let (stream, layout) = object_stream(bodies);
         let length = u64::try_from(stream.len()).unwrap();
         let decodings = Rc::new(Cell::new(0));
+        let emitted = Rc::new(Cell::new(0));
         let mut streams = ObjectStreams::default();
         let mut table = ObjectTable::default();
         let outcome = streams.add_decoded_again(
-            counted_decoding(stream, &decodings, work),
+            counted_decoding(stream, &decodings, &emitted, work),
             length,
             layout,
             &mut table,
@@ -552,6 +563,7 @@ mod tests {
         Found {
             outcome,
             decodings: decodings.get(),
+            emitted: emitted.get(),
             objects: table.len(),
             work_spent: work.spent(),
         }
@@ -573,7 +585,8 @@ mod tests {
 
     #[test]
     fn every_decoding_that_finds_the_objects_of_a_stream_is_charged() {
-        const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
+        const PARTS_OF_A_WORK_UNIT: u64 = 1024;
+        const PARTS_FOR_A_BYTE_DECODED: u64 = 4;
         let bodies = ordinary_objects();
         let stream_length = u64::try_from(object_stream(&bodies).0.len()).unwrap();
 
@@ -581,12 +594,18 @@ mod tests {
 
         assert!(found.outcome.is_ok());
         assert_eq!(found.objects, bodies.len());
-        let one_decoding = stream_length / BYTES_DECODED_FOR_A_WORK_UNIT;
         assert!(
-            found.work_spent >= one_decoding,
-            "{} work units charged over {} decodings, for {one_decoding} a decoding",
+            found.decodings > 1 && found.emitted > stream_length,
+            "{} decodings emitted {} bytes of a {stream_length}-byte stream",
+            found.decodings,
+            found.emitted
+        );
+        assert_eq!(
             found.work_spent,
-            found.decodings
+            found.emitted * PARTS_FOR_A_BYTE_DECODED / PARTS_OF_A_WORK_UNIT,
+            "{} decodings emitted {} bytes",
+            found.decodings,
+            found.emitted
         );
     }
 
@@ -630,7 +649,12 @@ mod tests {
         let work = WorkMeter::unlimited();
         decoded_again
             .add_decoded_again(
-                counted_decoding(stream, &Rc::new(Cell::new(0)), &work),
+                counted_decoding(
+                    stream,
+                    &Rc::new(Cell::new(0)),
+                    &Rc::new(Cell::new(0)),
+                    &work,
+                ),
                 length,
                 layout,
                 &mut table,
@@ -703,6 +727,7 @@ mod tests {
                     bytes: Rc::clone(bytes),
                     at: 0,
                     work: work.clone(),
+                    emitted: Rc::new(Cell::new(0)),
                 })
             })
         };

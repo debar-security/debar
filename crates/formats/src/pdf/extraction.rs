@@ -443,10 +443,11 @@ fn decoded_part<'o>(
             }
         }
         Held::ForThePart(bytes) => {
-            let doubled = length.saturating_mul(2);
-            let held_text = (wants_page_text && doubled <= context.room_to_produce_a_part())
-                .then(|| context.hold(page_text_of(&bytes)).ok())
-                .flatten();
+            let held_text = (wants_page_text
+                && length <= context.room_to_produce_a_part()
+                && length.saturating_mul(2) <= context.room_to_produce())
+            .then(|| context.hold(page_text_of(&bytes)).ok())
+            .flatten();
             let page_text = match held_text {
                 Some(text) => PageText::Held(text),
                 None if wants_page_text => regenerated_page_text(window, filters),
@@ -646,10 +647,9 @@ fn held_scripts<'o>(
         return Extracted::Nothing;
     }
     let wants_page_text = object.marks.has(Mark::Contents);
-    let held_text = (wants_page_text
-        && length.saturating_mul(2) <= context.room_to_produce_a_part())
-    .then(|| context.hold(page_text_of(&bytes)).ok())
-    .flatten();
+    let held_text = (wants_page_text && length.saturating_mul(2) <= context.room_to_produce())
+        .then(|| context.hold(page_text_of(&bytes)).ok())
+        .flatten();
     let page_text = match held_text {
         Some(text) => PageText::Held(text),
         None if wants_page_text => {
