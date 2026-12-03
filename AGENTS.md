@@ -21,7 +21,7 @@ There is no decision log: never create one, write to one, or treat one as settle
 | What Debar is and promises | `PRODUCT.md` |
 | Hard requirements | `CONSTITUTION.md` |
 | How to write the code | `CODING-GUIDELINES.md` |
-| Layers and what each may use | `architecture-overview/ARCHITECTURE.md` |
+| Layers, what each may use, and the designs that span them | `architecture-overview/ARCHITECTURE.md` |
 | The pieces, their order and what exists so far | `architecture-overview/ROADMAP.md` |
 | Where requirements live | `lazyspec.md` |
 | Work set aside for later | `DEFERRED.md` |
