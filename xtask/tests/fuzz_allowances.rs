@@ -902,8 +902,9 @@ fn a_target_kind_or_key_the_schema_does_not_hold_is_refused() {
         "edition = \"2015\"",
         "proc-macro = true",
     ] {
-        let manifest =
-            format!("{A_MANIFEST}\n[[bin]]\nname = \"x\"\npath = \"fuzz_targets/x.rs\"\ntest = false\ndoc = false\nbench = false\n{key}\n");
+        let manifest = format!(
+            "{A_MANIFEST}\n[[bin]]\nname = \"x\"\npath = \"fuzz_targets/x.rs\"\ntest = false\ndoc = false\nbench = false\n{key}\n"
+        );
         let (_, findings) = roots_of(&manifest, &[]);
 
         assert_refused_only_for(&findings, "declares a target with `");
