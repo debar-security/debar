@@ -19,6 +19,7 @@ use crate::seven_zip::opening::{Archive, LARGEST_ALLOCATION, Opened, opened};
 use crate::seven_zip::walk::{Content, FileRecord, FolderPlace, Walk};
 
 const PIECE_FROM_THE_CURSOR: u64 = 64 * 1024;
+const WALKED_RECORD_BYTES: usize = 32;
 
 pub struct Entries<'o> {
     object: Object<'o>,
@@ -54,6 +55,7 @@ enum FolderContent<'o> {
         member_checks: Vec<MemberCheck>,
     },
     Encrypted,
+    NotDecoded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,8 +274,7 @@ impl<'o> Walking<'o> {
             .is_none_or(|decoded| decoded.index != place.folder)
         {
             self.decoded_folder = None;
-            let members = self.members_of(place.folder, record);
-            match self.decode_folder(object, place.folder, packed, &members, context, pending)? {
+            match self.decode_folder(object, place.folder, packed, record, context, pending)? {
                 Opening::Decoded => {}
                 Opening::Failed => return Ok(Extraction::Failed),
                 Opening::Encrypted => return Ok(Extraction::Encrypted),
@@ -291,7 +292,12 @@ impl<'o> Walking<'o> {
         )
     }
 
-    fn members_of(&self, folder: u32, first: &FileRecord) -> Vec<Member> {
+    fn members_of(
+        &self,
+        object: &Object<'o>,
+        folder: u32,
+        first: &FileRecord,
+    ) -> Result<Vec<Member>, InputError> {
         let mut members = Vec::new();
         let mut walk = self.walk.clone();
         let mut record = Some(*first);
@@ -308,9 +314,18 @@ impl<'o> Walking<'o> {
                 Some(_) => break,
                 None => {}
             }
+            object.charge_decoded(WALKED_RECORD_BYTES)?;
             record = walk.next_file(&self.archive.header).ok().flatten();
         }
-        members
+        Ok(members)
+    }
+
+    fn not_decoded(&mut self, index: u32) -> Opening {
+        self.decoded_folder = Some(DecodedFolder {
+            index,
+            content: FolderContent::NotDecoded,
+        });
+        Opening::Failed
     }
 
     fn decode_folder(
@@ -318,7 +333,7 @@ impl<'o> Walking<'o> {
         object: &Object<'o>,
         index: u32,
         packed: PackedStream,
-        members: &[Member],
+        first: &FileRecord,
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<Opening, InputError> {
@@ -329,12 +344,12 @@ impl<'o> Walking<'o> {
             .folders
             .get(usize::try_from(index).unwrap_or(usize::MAX))
         else {
-            return Ok(Opening::Failed);
+            return Ok(self.not_decoded(index));
         };
         let length = folder.unpack_size();
         if length > LARGEST_ALLOCATION {
             context.reached_silently(Limit::LargestDecodedFolder);
-            return Ok(Opening::Failed);
+            return Ok(self.not_decoded(index));
         }
         let (source, opening) = match folder.decoding() {
             Decoding::Decoded(plan) => (
@@ -355,9 +370,11 @@ impl<'o> Walking<'o> {
                     self.unsupported_reported = true;
                     pending.push_back(unsupported_fact());
                 }
-                return Ok(Opening::Failed);
+                return Ok(self.not_decoded(index));
             }
         };
+        let members = self.members_of(object, index, first)?;
+        let members = members.as_slice();
         let pass = whole_folder(object, source, members)?;
         let (source, pass, opening) = match (pass.ending, opening) {
             (Ending::Whole, Opening::Decoded) => {
@@ -502,13 +519,14 @@ fn cut<'o>(
     record: &FileRecord,
     room_to_produce: u64,
 ) -> Result<Extraction<'o>, InputError> {
-    let FolderContent::Cut {
-        cursor,
-        available,
-        member_checks,
-    } = content
-    else {
-        return Ok(Extraction::Encrypted);
+    let (cursor, available, member_checks) = match content {
+        FolderContent::Cut {
+            cursor,
+            available,
+            member_checks,
+        } => (cursor, available, member_checks),
+        FolderContent::Encrypted => return Ok(Extraction::Encrypted),
+        FolderContent::NotDecoded => return Ok(Extraction::Failed),
     };
     let size = record.size();
     if place

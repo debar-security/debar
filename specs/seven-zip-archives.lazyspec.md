@@ -52,12 +52,10 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - The file-count limit ends the archive.
 - The limit is reported when limit alerts are asked for.
 
-## A Solid 7z Folder Is Decoded Forward Once To Hand Out Its Files
+## Every File Of A Solid 7z Folder Is Scanned In Work That Grows Linearly With The Folder
 
-- A folder is decoded once to learn whether it decodes whole and to compute each file's check, then once more, forward, handing out its files in order.
-- A file within `memory.produced-bytes` is handed out whole; a larger file is first read from that forward decode, and is decoded again from the folder's start only when it is read again.
-- Nothing else of a decoded folder is held.
-- Every file of a solid folder holding 1,000 files of 99 KiB each is scanned, at the default settings and with `memory.produced-bytes` at 64 KiB, and no limit is reached.
+- Every file of a solid folder holding 1,000 files of 99 KiB each is scanned, at the default settings and with `memory.produced-bytes` at 64 KiB.
+- Neither scan reaches a limit.
 
 ## A 7z Folder Declaring More Than 1 GiB Has None Of Its Files Scanned
 
@@ -71,3 +69,4 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - Each of its files is still tested against container signatures.
 - Files of the archive's other folders are scanned.
 - `unsupported-compression` is named among the limits reached, and the scan is not wholly scanned.
+- A PPMd folder holding 20,000 files has its last file tested against container signatures, and `unsupported-compression` is the only limit reached.

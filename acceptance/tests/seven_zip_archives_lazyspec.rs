@@ -678,8 +678,10 @@ fn a_7z_folder_declaring_more_than_1_gib_has_none_of_its_files_scanned() -> Outc
 }
 
 #[test]
-fn a_solid_7z_folder_is_decoded_forward_once_to_hand_out_its_files() -> Outcome<()> {
-    const REQUIREMENT: &str = "A Solid 7z Folder Is Decoded Forward Once To Hand Out Its Files";
+fn every_file_of_a_solid_7z_folder_is_scanned_in_work_that_grows_linearly_with_the_folder()
+-> Outcome<()> {
+    const REQUIREMENT: &str =
+        "Every File Of A Solid 7z Folder Is Scanned In Work That Grows Linearly With The Folder";
     const FILES: usize = 1_000;
     const FILE_BYTES: usize = 99 * 1024;
     const MEMBER_LARGER_THAN_HELD: &str = "64KiB";
@@ -756,7 +758,8 @@ fn a_7z_folder_debar_does_not_decode_has_none_of_its_files_scanned_and_names_uns
     const REQUIREMENT: &str = "A 7z Folder Debar Does Not Decode Has None Of Its Files Scanned And Names Unsupported Compression";
     let (directory, compiled) = databases(
         "7z-not-decoded",
-        "Test.NotDecoded:CL_TYPE_7Z:*:^a\\.txt$:*:*:*:1:*:\n",
+        "Test.NotDecoded:CL_TYPE_7Z:*:^a\\.txt$:*:*:*:1:*:\n\
+         Test.LastOfMany:CL_TYPE_7Z:*:^z\\.txt$:*:*:*:19999:*:\n",
     )?;
     let other = text_holding(b"INNERBODYTEXT", "a file of another folder", 30);
     for (layout, folder) in [
@@ -799,5 +802,35 @@ fn a_7z_folder_debar_does_not_decode_has_none_of_its_files_scanned_and_names_uns
             "{REQUIREMENT}: {layout}"
         );
     }
+
+    const FILES: usize = 20_000;
+    let many: Vec<Entry> = (0..FILES)
+        .map(|index| {
+            let name = if index + 1 == FILES {
+                "z.txt".to_owned()
+            } else {
+                format!("{index}.txt")
+            };
+            Entry::file(&name, format!("file {index}").as_bytes(), 0)
+        })
+        .collect();
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &seven_zip_archive(&Archive::new(&[Folder::of(Method::Ppmd)], many))?.bytes,
+        &[],
+    )?;
+    let layout = "a PPMd folder holding 20,000 files";
+    let archive = archive_object(&found)?;
+    assert_eq!(
+        limits(archive),
+        Some(&json!(["unsupported-compression"])),
+        "{REQUIREMENT}: {layout}"
+    );
+    assert_eq!(
+        distinct(archive),
+        ["Test.LastOfMany.UNOFFICIAL"],
+        "{REQUIREMENT}: {layout}"
+    );
     Ok(())
 }
