@@ -12,7 +12,7 @@ use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::objects::{Home, ObjectTable, object_id};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::stream_length::{ObjectStreamText, length_object_value};
+use crate::pdf::stream_length::{MemberLengthValues, ObjectStreamText};
 use crate::pdf::tokens::{
     dictionary_int, dictionary_value, is_digit, read_count, structure_space_forward,
 };
@@ -360,6 +360,7 @@ fn objects_found_in(
     }
     let mut pair = 0u64;
     let mut counted = 0u64;
+    let mut member_length_values = MemberLengthValues::new(text);
     for _ in 0..layout.count {
         if found.table.is_full() {
             break;
@@ -376,7 +377,7 @@ fn objects_found_in(
             break;
         };
         read_object(text, found.table, index, found.signs);
-        if let Some(value) = length_object_value(text, object.start, object.size) {
+        if let Some(value) = member_length_values.value_of(object.start, object.size) {
             length_values.push((object.start, value));
         }
     }
@@ -463,6 +464,7 @@ mod tests {
     const PARTS_OF_A_WORK_UNIT: u64 = 1024;
     const PARTS_FOR_A_BYTE_DECODED: u64 = 4;
     const PARTS_FOR_A_BYTE_READ: u64 = 1;
+    const PAGE_READ_AGAIN_EACH_DECODING: u64 = 16 * 1024;
 
     struct Pieces {
         bytes: Rc<Vec<u8>>,
@@ -598,13 +600,12 @@ mod tests {
             found.decodings,
             found.emitted
         );
-        assert!(
-            found.work_spent
-                >= (found.emitted * PARTS_FOR_A_BYTE_DECODED
-                    + stream_length * PARTS_FOR_A_BYTE_READ)
-                    / PARTS_OF_A_WORK_UNIT,
-            "{} work units for {} decodings that emitted {} bytes, and parsing {stream_length} bytes",
+        let read = stream_length + u64::from(found.decodings - 1) * PAGE_READ_AGAIN_EACH_DECODING;
+        assert_eq!(
             found.work_spent,
+            (found.emitted * PARTS_FOR_A_BYTE_DECODED + read * PARTS_FOR_A_BYTE_READ)
+                / PARTS_OF_A_WORK_UNIT,
+            "{} decodings emitted {} bytes, and parsing read the {stream_length}-byte stream once and one page again for each decoding after the first",
             found.decodings,
             found.emitted
         );
@@ -675,7 +676,7 @@ mod tests {
         assert!(matches!(found.outcome, Err(InputError::WorkSpent)));
     }
 
-    fn length_value_of_the_first_member(bodies: &[&[u8]]) -> [Option<u64>; 2] {
+    fn length_values_of_every_member(bodies: &[&[u8]]) -> [Vec<Option<u64>>; 2] {
         let bodies: Vec<Vec<u8>> = bodies.iter().map(|body| body.to_vec()).collect();
         let (stream, layout) = object_stream(&bodies);
         let length = u64::try_from(stream.len()).unwrap();
@@ -715,10 +716,50 @@ mod tests {
             )
             .unwrap();
         [(&held, &held_table), (&decoded_again, &table)].map(|(streams, table)| {
-            let member = table.get(0).unwrap();
-            assert_eq!(member.home, Home::ObjectStream(0));
-            streams.length_value(0, member.start)
+            table
+                .objects()
+                .iter()
+                .map(|member| {
+                    assert_eq!(member.home, Home::ObjectStream(0));
+                    streams.length_value(0, member.start)
+                })
+                .collect()
         })
+    }
+
+    fn length_value_of_the_first_member(bodies: &[&[u8]]) -> [Option<u64>; 2] {
+        length_values_of_every_member(bodies).map(|values| values[0])
+    }
+
+    #[test]
+    fn every_member_of_an_object_stream_gives_its_own_length_value_and_a_start_of_no_member_gives_none()
+     {
+        let bodies: [&[u8]; 5] = [b"x 11 ", b"<< /Name 4 >> ", b"x 22 ", b"/Name ", b"x 33"];
+        let expected = vec![Some(11), None, Some(22), None, Some(33)];
+
+        assert_eq!(
+            length_values_of_every_member(&bodies),
+            [expected.clone(), expected]
+        );
+
+        let (stream, layout) = object_stream(&bodies.map(<[u8]>::to_vec));
+        let mut streams = ObjectStreams::default();
+        let mut table = ObjectTable::default();
+        streams
+            .add_held(
+                Rc::new(HeldBytes::charged_to(&ProducedBytesHeld::default(), stream)),
+                layout,
+                &mut FoundObjects {
+                    table: &mut table,
+                    signs: &mut DocumentSigns::default(),
+                    work: WorkMeter::unlimited(),
+                },
+            )
+            .unwrap();
+        let middle = table.get(2).unwrap();
+        assert_eq!(streams.length_value(0, middle.start), Some(22));
+        assert_eq!(streams.length_value(0, middle.start + 1), None);
+        assert_eq!(streams.length_value(1, middle.start), None);
     }
 
     #[test]

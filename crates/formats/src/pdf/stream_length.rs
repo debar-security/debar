@@ -1,6 +1,8 @@
 use crate::pdf::objects::{Home, ObjectTable, object_id};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::tokens::{is_digit, next_object, read_count};
+use crate::pdf::tokens::{
+    WalkedByte, is_digit, next_line_start, next_object, read_count, walked_byte,
+};
 
 const LENGTH_KEY: &[u8] = b"/Length";
 const SHORTEST_DICTIONARY_WITH_LENGTH: u64 = 8;
@@ -114,4 +116,400 @@ fn contained(whole: u64, start: u64, size: u64) -> bool {
             .checked_add(size)
             .is_some_and(|end| end <= whole && end > 0)
         && start < whole
+}
+
+pub struct MemberLengthValues<'t, T: Searchable + ?Sized> {
+    text: &'t T,
+    end: u64,
+    latest_start: Option<u64>,
+    token: Option<TokenRun>,
+    line: Option<LineSkipped>,
+    chain: Option<Chain>,
+    within_a_skip: Option<Walked>,
+}
+
+#[derive(Clone, Copy)]
+struct TokenRun {
+    from: u64,
+    to: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Walked {
+    from: u64,
+    to: u64,
+    value: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct LineSkipped {
+    from: u64,
+    to: Option<u64>,
+}
+
+struct Chain {
+    from: u64,
+    stop: Option<u64>,
+    value: Option<u64>,
+    visited: u64,
+}
+
+impl<'t, T: Searchable + ?Sized> MemberLengthValues<'t, T> {
+    pub fn new(text: &'t T) -> Self {
+        Self {
+            text,
+            end: text.length(),
+            latest_start: None,
+            token: None,
+            line: None,
+            chain: None,
+            within_a_skip: None,
+        }
+    }
+
+    pub fn value_of(&mut self, start: u64, size: u64) -> Option<u64> {
+        if !contained(self.end, start, size) {
+            return None;
+        }
+        if self.latest_start.is_some_and(|latest| start < latest) {
+            *self = Self::new(self.text);
+        }
+        self.latest_start = Some(start);
+        let token_end = self.token_end(start);
+        if token_end >= self.end {
+            return None;
+        }
+        match walked_byte(self.text.byte_or_nul(token_end)) {
+            WalkedByte::ObjectStart | WalkedByte::InAToken => self.count_at(token_end),
+            WalkedByte::Separator | WalkedByte::LineSkip => self.value_after(token_end),
+        }
+    }
+
+    fn token_end(&mut self, start: u64) -> u64 {
+        if let Some(token) = self
+            .token
+            .filter(|token| (token.from..=token.to).contains(&start))
+        {
+            return token.to;
+        }
+        let mut at = start;
+        while at < self.end && walked_byte(self.text.byte_or_nul(at)) == WalkedByte::InAToken {
+            at = at.saturating_add(1);
+        }
+        self.token = Some(TokenRun {
+            from: start,
+            to: at,
+        });
+        at
+    }
+
+    fn value_after(&mut self, from: u64) -> Option<u64> {
+        let end = self.end;
+        let Some(chain) = self
+            .chain
+            .as_mut()
+            .filter(|chain| chain.from <= from && from <= chain.stop.unwrap_or(end))
+        else {
+            return self.chain_from(from);
+        };
+        let (visited, value) = (chain.visited, chain.value);
+        let visited = self.visit_up_to(visited, from);
+        if let Some(chain) = self.chain.as_mut() {
+            chain.visited = visited;
+        }
+        if visited == from || walked_byte(self.text.byte_or_nul(from)) == WalkedByte::LineSkip {
+            return value;
+        }
+        if let Some(walked) = self
+            .within_a_skip
+            .filter(|walked| (walked.from..=walked.to).contains(&from))
+        {
+            return walked.value;
+        }
+        let mut at = from;
+        loop {
+            at = at.saturating_add(1);
+            if at >= end {
+                self.within_a_skip = Some(Walked {
+                    from,
+                    to: end,
+                    value: None,
+                });
+                return None;
+            }
+            match walked_byte(self.text.byte_or_nul(at)) {
+                WalkedByte::Separator => {}
+                WalkedByte::LineSkip => {
+                    self.within_a_skip = Some(Walked {
+                        from,
+                        to: at,
+                        value,
+                    });
+                    return value;
+                }
+                WalkedByte::ObjectStart | WalkedByte::InAToken => {
+                    let found = self.count_at(at);
+                    self.within_a_skip = Some(Walked {
+                        from,
+                        to: at,
+                        value: found,
+                    });
+                    return found;
+                }
+            }
+        }
+    }
+
+    fn chain_from(&mut self, from: u64) -> Option<u64> {
+        let stop = self.walk_from(from);
+        let value = stop.and_then(|stop| self.count_at(stop));
+        self.chain = Some(Chain {
+            from,
+            stop,
+            value,
+            visited: from,
+        });
+        self.within_a_skip = None;
+        value
+    }
+
+    fn walk_from(&mut self, from: u64) -> Option<u64> {
+        let mut at = from;
+        while at < self.end {
+            match walked_byte(self.text.byte_or_nul(at)) {
+                WalkedByte::LineSkip => at = self.line_skipped(at)?,
+                WalkedByte::Separator => at = at.saturating_add(1),
+                WalkedByte::ObjectStart | WalkedByte::InAToken => return Some(at),
+            }
+        }
+        None
+    }
+
+    fn visit_up_to(&mut self, visited: u64, wanted: u64) -> u64 {
+        let mut at = visited;
+        while at < wanted {
+            match walked_byte(self.text.byte_or_nul(at)) {
+                WalkedByte::LineSkip => at = self.line_skipped(at).unwrap_or(self.end),
+                WalkedByte::Separator => at = at.saturating_add(1),
+                WalkedByte::ObjectStart | WalkedByte::InAToken => return at,
+            }
+        }
+        at
+    }
+
+    fn line_skipped(&mut self, from: u64) -> Option<u64> {
+        let end = self.end;
+        if let Some(line) = self
+            .line
+            .filter(|line| line.from <= from && from < line.to.unwrap_or(end))
+        {
+            return line.to;
+        }
+        let to = next_line_start(self.text, from, end.saturating_sub(from));
+        self.line = Some(LineSkipped { from, to });
+        to
+    }
+
+    fn count_at(&self, at: u64) -> Option<u64> {
+        read_count(self.text, at, self.end.checked_sub(at)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::{MemberLengthValues, length_object_value};
+    use crate::pdf::searchable::Searchable;
+
+    struct CountedReads<'b> {
+        bytes: &'b [u8],
+        reads: Cell<u64>,
+    }
+
+    impl Searchable for CountedReads<'_> {
+        fn length(&self) -> u64 {
+            self.bytes.length()
+        }
+
+        fn byte(&self, at: u64) -> Option<u8> {
+            self.reads.set(self.reads.get().saturating_add(1));
+            self.bytes.byte(at)
+        }
+
+        fn find(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
+            self.bytes.find(needle, from, end)
+        }
+
+        fn find_byte(&self, byte: u8, from: u64, end: u64) -> Option<u64> {
+            self.bytes.find_byte(byte, from, end)
+        }
+
+        fn copy(&self, from: u64, length: u64, into: &mut Vec<u8>) {
+            self.bytes.copy(from, length, into);
+        }
+    }
+
+    struct Members {
+        text: Vec<u8>,
+        starts: Vec<u64>,
+    }
+
+    impl Members {
+        fn sized(&self) -> Vec<(u64, u64)> {
+            let end = self.text.length();
+            self.starts
+                .iter()
+                .zip(self.starts.iter().skip(1).chain([&end]))
+                .map(|(start, next)| (*start, next.saturating_sub(*start)))
+                .collect()
+        }
+
+        fn walked_once(&self) -> (Vec<Option<u64>>, u64) {
+            let text = CountedReads {
+                bytes: &self.text,
+                reads: Cell::new(0),
+            };
+            let mut walker = MemberLengthValues::new(&text);
+            let values = self
+                .sized()
+                .into_iter()
+                .map(|(start, size)| walker.value_of(start, size))
+                .collect();
+            (values, text.reads.get())
+        }
+
+        fn parsed_one_by_one(&self) -> (Vec<Option<u64>>, u64) {
+            let text = CountedReads {
+                bytes: &self.text,
+                reads: Cell::new(0),
+            };
+            let values = self
+                .sized()
+                .into_iter()
+                .map(|(start, size)| length_object_value(&text, start, size))
+                .collect();
+            (values, text.reads.get())
+        }
+    }
+
+    struct Xorshift(u64);
+
+    impl Xorshift {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0.checked_rem(bound).unwrap_or(0)
+        }
+    }
+
+    const EVERY_KIND_OF_BYTE: &[u8] = b"a17 \n\r%/(<[\t\x00\x0b\x0c-+R";
+
+    fn random_members(random: &mut Xorshift) -> Members {
+        let length = random.below(300).saturating_add(1);
+        let alphabet = random.below(EVERY_KIND_OF_BYTE.length()).saturating_add(1);
+        let text: Vec<u8> = (0..length)
+            .map(|_| {
+                EVERY_KIND_OF_BYTE
+                    .byte(random.below(alphabet))
+                    .unwrap_or(b' ')
+            })
+            .collect();
+        let spacing = random.below(8).saturating_add(1);
+        let starts = (0..length).filter(|_| random.below(spacing) == 0).collect();
+        Members { text, starts }
+    }
+
+    #[test]
+    fn walking_members_once_reads_the_same_length_values_as_parsing_each_member_alone() {
+        let mut random = Xorshift(0x9e37_79b9_7f4a_7c15);
+        for case in 0..20_000 {
+            let members = random_members(&mut random);
+
+            assert_eq!(
+                members.walked_once().0,
+                members.parsed_one_by_one().0,
+                "case {case}: {:?} members at {:?}",
+                String::from_utf8_lossy(&members.text),
+                members.starts
+            );
+        }
+    }
+
+    fn members_before(tail: &[u8], members: u64, spaced: u64) -> Members {
+        let mut text = vec![b' '; usize::try_from(members.saturating_mul(spaced)).unwrap()];
+        text.extend_from_slice(tail);
+        text.extend_from_slice(b" 7");
+        Members {
+            text,
+            starts: (0..members)
+                .map(|member| member.saturating_mul(spaced))
+                .collect(),
+        }
+    }
+
+    fn members_within(tail: &[u8], spaced: u64) -> Members {
+        let mut text = tail.to_vec();
+        text.extend_from_slice(b" 7");
+        let starts = (0..tail.length())
+            .step_by(usize::try_from(spaced).unwrap())
+            .collect();
+        Members { text, starts }
+    }
+
+    const SPACES: usize = 200 * 1024;
+    const READS_OF_EACH_STREAM_BYTE: u64 = 4;
+    const READS_FOR_EACH_MEMBER: u64 = 4;
+
+    #[test]
+    fn walking_members_once_reads_each_byte_of_the_stream_a_bounded_number_of_times() {
+        let spaces = vec![b' '; SPACES];
+        let token = vec![b'a'; SPACES];
+        let comment = [b"%".as_slice(), &spaces, b"\n"].concat();
+        let short_comments = b"%x\n".repeat(SPACES / 3);
+        let line_breaks = vec![b'\n'; SPACES];
+        let separators_and_comments = b" \t%  \r\n<[".repeat(SPACES / 9);
+        let mut cases = vec![(
+            "60,000 one-byte members before 200 KiB of spaces",
+            members_before(&spaces, 60_000, 1),
+        )];
+        for (tail, name) in [
+            (&spaces, "members every 3 bytes in spaces"),
+            (&token, "members every 3 bytes in one token"),
+            (&comment, "members every 3 bytes in one comment"),
+            (&short_comments, "members every 3 bytes in short comments"),
+            (&line_breaks, "members every 3 bytes in line breaks"),
+            (
+                &separators_and_comments,
+                "members every 3 bytes in separators and comments",
+            ),
+        ] {
+            cases.push((name, members_within(tail, 3)));
+        }
+        for (name, members) in cases {
+            let (values, reads) = members.walked_once();
+            let stream = members.text.length();
+            let count = u64::try_from(members.starts.len()).unwrap();
+
+            assert!(
+                reads
+                    <= READS_OF_EACH_STREAM_BYTE
+                        .saturating_mul(stream)
+                        .saturating_add(READS_FOR_EACH_MEMBER.saturating_mul(count)),
+                "{name}: {reads} bytes read for {count} members of a {stream}-byte stream"
+            );
+            assert_eq!(values.len(), members.starts.len(), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_member_before_a_long_run_of_spaces_reads_the_count_after_it() {
+        let members = members_before(&[b' '; 4096], 2000, 1);
+
+        let (values, _) = members.walked_once();
+
+        assert_eq!(values, members.parsed_one_by_one().0);
+        assert!(values.iter().all(|value| *value == Some(7)));
+    }
 }

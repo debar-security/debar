@@ -23,7 +23,7 @@ use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::filesystem::write_file_atomically;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_scan::{
-    Completion, FormatModules, Limit, ObjectBytes, ScanFailure, ScanReport, ScanSettings,
+    Completion, FormatModules, Limit, ObjectBytes, ScanFailure, ScanReport, ScanSettings, ScanTime,
     Unobserved, Verdict, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
@@ -993,7 +993,10 @@ const WIDE: Layout = Layout {
     sections: 64,
     spacing: 0x200,
 };
-const WORK_UNITS_A_MILLISECOND: u64 = 31_590;
+fn work_units_a_millisecond() -> u64 {
+    ScanTime::from_milliseconds(1).work_allowed()
+}
+
 const PARTS_OF_A_UNIT: u64 = 1024;
 const THREE_DIGESTS_PARTS_A_BYTE: u64 = 3 * 4;
 const ONE_READ_PARTS_A_BYTE: u64 = 1;
@@ -1007,7 +1010,7 @@ fn scan_time_reached_after_matching(program: &[u8]) -> String {
         &settings(&[("limits.scan-time", "unbounded".to_owned())]),
         &mut Unobserved,
     );
-    format!("{}ms", report.work_spent / WORK_UNITS_A_MILLISECOND + 1)
+    format!("{}ms", report.work_spent / work_units_a_millisecond() + 1)
 }
 
 fn hashes_at_most_its_bound_whatever_the_scan_time(
@@ -1068,7 +1071,7 @@ fn spends_at_most_the_limit_and_its_room(
     requirement: &str,
 ) {
     let allowed: u64 =
-        scan_time.trim_end_matches("ms").parse::<u64>().unwrap() * WORK_UNITS_A_MILLISECOND;
+        scan_time.trim_end_matches("ms").parse::<u64>().unwrap() * work_units_a_millisecond();
     for per_object_byte in [1u64, 4] {
         let room_bytes = per_object_byte * length;
         let room = (room_bytes * THREE_DIGESTS_PARTS_A_BYTE + length * ONE_READ_PARTS_A_BYTE)
@@ -1337,7 +1340,7 @@ fn a_pdf_in_a_member_produced_again_stops_on_scan_time_named(image: &Image<'_>, 
     for quarters in 1..=3 {
         let scan_time = format!(
             "{}ms",
-            (unbounded.work_spent * quarters / 4 / WORK_UNITS_A_MILLISECOND).max(1)
+            (unbounded.work_spent * quarters / 4 / work_units_a_millisecond()).max(1)
         );
         let stopped = report_from_the_file(
             image,
