@@ -128,6 +128,11 @@ pub fn fuzz_roots(
             ))),
         }
     }
+    if !table.contains_key("workspace") {
+        findings.push(finding(
+            "declares no `workspace` of `members = [\".\"]`, which keeps the fuzz crate a workspace of its own",
+        ));
+    }
     roots.sort();
     roots.dedup();
     for path in tracked {
@@ -268,7 +273,23 @@ fn refusal_of_a_dependency(
         ));
     }
     match (dependency.get("version"), dependency.get("path")) {
-        (Some(Value::String(requirement)), None) if is_an_exact_version(requirement) => None,
+        (Some(Value::String(requirement)), None) if is_an_exact_version(requirement) => {
+            let features_hold_strings = dependency.get("features").is_none_or(|features| {
+                features
+                    .as_array()
+                    .is_some_and(|names| names.iter().all(Value::is_str))
+            });
+            let default_features_hold_a_boolean = dependency
+                .get("default-features")
+                .is_none_or(Value::is_bool);
+            if !features_hold_strings {
+                Some("with `features` that is not an array of strings".to_owned())
+            } else if !default_features_hold_a_boolean {
+                Some("with `default-features` that is not a boolean".to_owned())
+            } else {
+                None
+            }
+        }
         (None, Some(Value::String(path))) => {
             if let Some(key) = ["features", "default-features"]
                 .into_iter()

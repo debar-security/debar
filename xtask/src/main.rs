@@ -479,6 +479,7 @@ fn read_the_fuzz_tree_of(root: &Path) -> Result<FuzzTreeReading, Failure> {
     let workspace_members = workspace_members(root)?;
     let read = |path: &str| read_text(root, path).ok();
     let list = |directory: &str| list_directory(root, directory);
+    let exists = |path: &str| root.join(path).symlink_metadata().is_ok();
     Ok(read_the_fuzz_tree(
         &tracked,
         &workspace_members,
@@ -486,6 +487,7 @@ fn read_the_fuzz_tree_of(root: &Path) -> Result<FuzzTreeReading, Failure> {
             read: &read,
             is_symlinked: &is_symlinked,
             list: &list,
+            exists: &exists,
         },
     ))
 }
@@ -682,7 +684,8 @@ fn command_output(root: &Path, program: &str, arguments: &[&str]) -> Result<Stri
 fn repository_root() -> Result<PathBuf, Failure> {
     let directory = std::env::current_dir()?;
     let toplevel = command_output(&directory, "git", &["rev-parse", "--show-toplevel"])?;
-    let root = PathBuf::from(toplevel.trim_end());
+    let line = toplevel.strip_suffix('\n').unwrap_or(&toplevel);
+    let root = PathBuf::from(line.strip_suffix('\r').unwrap_or(line));
     if root.join(XTASK_MANIFEST).is_file() {
         Ok(root)
     } else {

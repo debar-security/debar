@@ -19,8 +19,8 @@ mod entry {
 }
 ";
 const FAKE_CARGO: &str = "#!/bin/sh
-if [ \"$1\" = metadata ]; then exec \"$REAL_CARGO\" \"$@\"; fi
 echo \"$@\" >> \"$CARGO_LOG\"
+if [ \"$1\" = metadata ]; then exec \"$REAL_CARGO\" \"$@\"; fi
 ";
 
 struct Repository {
@@ -95,6 +95,17 @@ impl Repository {
     fn cargo_invocations(&self) -> String {
         std::fs::read_to_string(&self.cargo_log).unwrap_or_default()
     }
+
+    fn toolchain_invocations(&self) -> String {
+        let mut calls = String::new();
+        for line in self.cargo_invocations().lines() {
+            if line.starts_with('+') {
+                calls.push_str(line);
+                calls.push('\n');
+            }
+        }
+        calls
+    }
 }
 
 impl Drop for Repository {
@@ -160,7 +171,7 @@ fn a_fuzz_target_the_manifest_does_not_register_is_refused_before_cargo_runs() {
         reason.contains(UNREGISTERED_TARGET) && reason.contains("does not declare"),
         "{reason}"
     );
-    assert_eq!(repository.cargo_invocations(), "");
+    assert_eq!(repository.toolchain_invocations(), "");
 }
 
 #[test]
@@ -172,7 +183,7 @@ fn a_fuzz_workspace_whose_targets_are_all_registered_goes_on_to_run_cargo() {
     let reason = String::from_utf8_lossy(&outcome.stderr);
     assert!(outcome.status.success(), "{reason}");
     assert_eq!(
-        repository.cargo_invocations(),
+        repository.toolchain_invocations(),
         "+1.90.0 fmt --check\n\
          +1.90.0 clippy --all-targets --locked -- -D warnings\n\
          +1.90.0 test --lib --locked\n"
@@ -190,7 +201,7 @@ fn a_fuzz_manifest_whose_lints_leave_the_workspace_copy_is_refused_before_cargo_
     assert!(!outcome.status.success());
     let reason = String::from_utf8_lossy(&outcome.stderr);
     assert!(reason.contains("debar-fuzz"), "{reason}");
-    assert_eq!(repository.cargo_invocations(), "");
+    assert_eq!(repository.toolchain_invocations(), "");
 }
 
 #[test]
@@ -213,4 +224,15 @@ fn a_nested_repository_is_no_root_and_is_refused_by_name_before_cargo_runs() {
         "{reason}"
     );
     assert_eq!(repository.cargo_invocations(), "");
+}
+
+#[test]
+fn a_checkout_whose_directory_name_ends_in_a_space_is_checked_as_itself() {
+    let _sibling = Repository::with_targets("spaced", &[REGISTERED_TARGET, UNREGISTERED_TARGET]);
+    let repository = Repository::with_targets("spaced ", &[REGISTERED_TARGET]);
+
+    let outcome = repository.run_fuzz_targets();
+
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(outcome.status.success(), "{reason}");
 }

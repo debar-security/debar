@@ -32,6 +32,15 @@ mod entry {
 ";
 
 fn reasons_of(files: &[(&str, &str)], root: &str, symlinks: &[&str]) -> Vec<String> {
+    reasons_with_unreadable(files, root, symlinks, &[])
+}
+
+fn reasons_with_unreadable(
+    files: &[(&str, &str)],
+    root: &str,
+    symlinks: &[&str],
+    unreadable: &[&str],
+) -> Vec<String> {
     let texts: BTreeMap<String, String> = files
         .iter()
         .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
@@ -52,6 +61,7 @@ fn reasons_of(files: &[(&str, &str)], root: &str, symlinks: &[&str]) -> Vec<Stri
             read: &read,
             is_symlinked: &is_symlinked,
             list: &|_| Ok(Vec::new()),
+            exists: &|path| texts.contains_key(path) || unreadable.contains(&path),
         },
     )
     .iter()
@@ -342,9 +352,16 @@ fn a_raw_identifier_is_refused_wherever_it_stands() {
             "uses a raw identifier",
         ),
         (format!("struct r#S;\n{A_TARGET}"), "uses a raw identifier"),
+        (
+            format!("pub(in crate::r#type) mod m {{}}\n{A_TARGET}"),
+            "uses a raw identifier",
+        ),
     ] {
         assert_refused_for(&reasons_in(&text), why);
     }
+    assert_accepted(&reasons_in(&format!(
+        "pub(in crate::outer) mod m {{}}\n{A_TARGET}"
+    )));
 }
 
 #[test]
@@ -646,6 +663,28 @@ fn an_include_that_cannot_be_resolved_exactly_is_refused_for_that() {
         ],
     );
     let neither = reasons_in_a_lib(&root_including("mod shared;"), &[]);
+    let one_unreadable = reasons_with_unreadable(
+        &[
+            (A_LIB, &root_including("mod shared;")),
+            ("fuzz/src/shared/mod.rs", "fn x() {}"),
+        ],
+        A_LIB,
+        &[],
+        &["fuzz/src/shared.rs"],
+    );
+    let the_other_unreadable = reasons_with_unreadable(
+        &[
+            (A_LIB, &root_including("mod shared;")),
+            ("fuzz/src/shared.rs", "fn x() {}"),
+        ],
+        A_LIB,
+        &[],
+        &["fuzz/src/shared/mod.rs"],
+    );
+    let one_alone = reasons_in_a_lib(
+        &root_including("mod shared;"),
+        &[("fuzz/src/shared/mod.rs", "fn x() {}")],
+    );
     let not_a_string = reasons_in_a_lib(
         &root_including("#[path = concat!(\"a\", \".rs\")]\nmod shared;"),
         &[
@@ -663,6 +702,9 @@ fn an_include_that_cannot_be_resolved_exactly_is_refused_for_that() {
 
     assert_refused_only_for(&both, "which is ambiguous");
     assert_refused_only_for(&neither, "which cannot be read");
+    assert_refused_only_for(&one_unreadable, "which is ambiguous");
+    assert_refused_only_for(&the_other_unreadable, "which is ambiguous");
+    assert_accepted(&one_alone);
     assert_refused_only_for(&not_a_string, "is not a plain string");
     assert_refused_only_for(&twice, "more than one `path` attribute");
 }
@@ -691,6 +733,26 @@ fn an_out_of_line_module_inside_an_inline_one_or_outside_a_crate_root_is_refused
 
     assert_refused_for(&inside, why);
     assert_refused_only_for(&outside, why);
+    for block in [
+        "fn f() { mod shared; }",
+        "fn f() { #[path = \"a.rs\"] mod shared; }",
+        "const C: u8 = { #[path = \"a.rs\"] mod shared; 0 };",
+        "fn f() { if true { mod shared; } }",
+        "fn f() { let _ = || { mod shared; }; }",
+        "struct S; impl S { fn m() { mod shared; } }",
+    ] {
+        let reasons = reasons_of(
+            &[
+                (A_ROOT, &root_including(block)),
+                ("crates/scan/fuzz_targets/shared.rs", "fn x() {}"),
+                ("crates/scan/fuzz_targets/a.rs", "fn x() {}"),
+            ],
+            A_ROOT,
+            &[],
+        );
+
+        assert_refused_for(&reasons, why);
+    }
 }
 
 #[test]
@@ -983,6 +1045,14 @@ fn a_package_key_the_schema_does_not_hold_or_other_package_metadata_is_refused()
 }
 
 #[test]
+fn a_manifest_without_a_workspace_is_refused() {
+    let manifest = A_MANIFEST.replace("[workspace]\nmembers = [\".\"]\n", "");
+    let (_, findings) = roots_of(&manifest, &[]);
+
+    assert_refused_only_for(&findings, "declares no `workspace`");
+}
+
+#[test]
 fn a_workspace_other_than_itself_is_refused() {
     for workspace in [
         "members = [\".\", \"../crates/image\"]",
@@ -1000,7 +1070,7 @@ fn a_workspace_other_than_itself_is_refused() {
 fn a_dependency_stands_only_as_an_exact_crates_io_version_or_a_workspace_member_path() {
     let accepted = A_MANIFEST.replace(
         "libfuzzer-sys = \"=0.4.13\"",
-        "libfuzzer-sys = \"=0.4.13\"\ndebar-scan = { path = \"../crates/scan\" }",
+        "libfuzzer-sys = \"=0.4.13\"\ndebar-scan = { path = \"../crates/scan\" }\nmd-5 = { version = \"=0.11.0\", default-features = false, features = [\"std\"] }",
     );
     let (_, findings) = roots_of(&accepted, &[]);
     assert_accepted(&findings);
@@ -1024,6 +1094,10 @@ fn a_dependency_stands_only_as_an_exact_crates_io_version_or_a_workspace_member_
         "debar-scan = { path = \"../crates/scan\", default-features = false }",
         "evil = { workspace = true }",
         "evil = 1",
+        "md-5 = { version = \"=0.11.0\", features = false }",
+        "md-5 = { version = \"=0.11.0\", features = [1] }",
+        "md-5 = { version = \"=0.11.0\", features = \"std\" }",
+        "md-5 = { version = \"=0.11.0\", default-features = \"no\" }",
     ] {
         let manifest = A_MANIFEST.replace(
             "libfuzzer-sys = \"=0.4.13\"",
@@ -1248,6 +1322,7 @@ fn reading_the_fuzz_tree(
             read: &read,
             is_symlinked: &is_symlinked,
             list: &list,
+            exists: &|path| on_disk.iter().any(|found| found == path),
         },
     );
     (reading, read_paths.into_inner())
@@ -1410,11 +1485,13 @@ fn a_directory_that_is_absent_is_no_problem_and_one_that_cannot_be_inspected_is_
         read: &read,
         is_symlinked: &not_linked,
         list: &absent,
+        exists: &|_| false,
     });
     let when_denied = files_on_disk(&FuzzTree {
         read: &read,
         is_symlinked: &not_linked,
         list: &denied,
+        exists: &|_| false,
     });
 
     assert_eq!(when_absent.map(|found| found.len()), Ok(0));
@@ -1455,6 +1532,7 @@ fn the_fuzz_tree_is_not_read_at_all_when_a_directory_cannot_be_inspected() {
             read: &read,
             is_symlinked: &not_linked,
             list: &list,
+            exists: &|_| false,
         },
     );
 
@@ -1463,11 +1541,27 @@ fn the_fuzz_tree_is_not_read_at_all_when_a_directory_cannot_be_inspected() {
     assert_eq!(reads.into_inner(), Vec::<String>::new());
 }
 
-fn scratch_directory(name: &str) -> std::io::Result<std::path::PathBuf> {
+struct Scratch(std::path::PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch_directory(name: &str) -> std::io::Result<Scratch> {
     let directory = std::env::temp_dir().join(format!("debar-xtask-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory)?;
-    Ok(directory)
+    Ok(Scratch(directory))
 }
 
 #[test]
@@ -1486,7 +1580,6 @@ fn listing_a_directory_tells_an_absent_one_from_one_that_cannot_be_listed() -> s
         not_a_directory.contains("cannot list a_file"),
         "{not_a_directory}"
     );
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -1505,7 +1598,6 @@ fn a_path_under_a_symlink_is_found_and_one_that_cannot_be_inspected_counts_as_on
     assert!(lies_under_a_symlink(&root, "link/file.rs"));
     assert!(!lies_under_a_symlink(&root, "absent/file.rs"));
     assert!(lies_under_a_symlink(&root, "plain/file.rs"));
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

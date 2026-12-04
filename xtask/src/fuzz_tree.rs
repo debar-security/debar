@@ -155,6 +155,7 @@ pub fn read_the_fuzz_tree(
             read: &stable,
             is_symlinked: tree.is_symlinked,
             list: tree.list,
+            exists: tree.exists,
         },
     ));
     for (path, text) in snapshot.into_inner() {

@@ -65,6 +65,7 @@ pub struct FuzzTree<'a> {
     pub read: &'a dyn Fn(&str) -> Option<String>,
     pub is_symlinked: &'a dyn Fn(&str) -> bool,
     pub list: &'a dyn Fn(&str) -> Result<Vec<String>, String>,
+    pub exists: &'a dyn Fn(&str) -> bool,
 }
 
 #[must_use]
@@ -115,7 +116,18 @@ pub fn fuzz_allowance_findings(roots: &[FuzzSource], tree: &FuzzTree<'_>) -> Vec
                     (tree.read)(candidate).map(|text| (candidate.clone(), text))
                 })
                 .collect();
+            let existing = candidates
+                .iter()
+                .filter(|candidate| (tree.exists)(candidate))
+                .count();
             match readable.as_slice() {
+                [(_, _)] if existing > 1 => findings.push(finding(
+                    &path,
+                    &format!(
+                        "includes {}, which is ambiguous, one of the two existing without being readable",
+                        candidates.join(" and ")
+                    ),
+                )),
                 [(included, _)] if is_a_crate_root(included) => findings.push(finding(
                     &path,
                     &format!("includes {included}, which is itself a crate root"),
@@ -248,6 +260,7 @@ struct Reading {
     findings: Vec<LintTableFinding>,
     included: Vec<Vec<String>>,
     nesting: usize,
+    block_depth: usize,
     test_modules: usize,
     is_a_target: bool,
     entries: usize,
@@ -265,6 +278,7 @@ impl Reading {
             findings: Vec::new(),
             included: Vec::new(),
             nesting: 0,
+            block_depth: 0,
             test_modules: 0,
             is_a_target: is_a_fuzz_target_file(path),
             entries: 0,
@@ -347,7 +361,7 @@ impl Reading {
         self.vet(&module.attrs, |attribute| {
             matches!(attribute.style, syn::AttrStyle::Outer) && attribute.path().is_ident("path")
         });
-        if self.nesting > 0 || !self.crate_root {
+        if self.nesting > 0 || self.block_depth > 0 || !self.crate_root {
             self.refuse(
                 "declares an out-of-line module outside the top level of a crate root, which the check does not resolve as the compiler does",
             );
@@ -524,6 +538,12 @@ impl<'ast> Visit<'ast> for Reading {
         self.body_depth = self.body_depth.saturating_sub(1);
     }
 
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.block_depth = self.block_depth.saturating_add(1);
+        visit::visit_block(self, block);
+        self.block_depth = self.block_depth.saturating_sub(1);
+    }
+
     fn visit_const_param(&mut self, parameter: &'ast syn::ConstParam) {
         self.refuse_a_name_a_top_level_function_has(&plain_name(&parameter.ident));
         visit::visit_const_param(self, parameter);
@@ -602,6 +622,7 @@ impl<'ast> Visit<'ast> for Reading {
         for attribute in &module.attrs {
             self.visit_attribute(attribute);
         }
+        self.visit_visibility(&module.vis);
         self.visit_ident(&module.ident);
         let Some((_, items)) = &module.content else {
             return;
