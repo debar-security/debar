@@ -320,3 +320,20 @@ fn a_linked_fuzz_manifest_is_refused_by_name_before_any_check_reads_the_fuzz_tre
         assert_eq!(repository.cargo_invocations(), "", "{task}");
     }
 }
+
+#[test]
+fn a_loose_requirement_in_the_fuzz_workspace_fails_the_standalone_dependencies_check() {
+    let loose = fuzz_manifest().replace("[dependencies]\n\n", "[dependencies]\ncap = \"0.1\"\n\n");
+    let repository = Repository::with_fuzz_manifest("loose", &[REGISTERED_TARGET], &loose);
+
+    let outcome = repository.run_in("dependencies", &repository.root);
+
+    assert!(!outcome.status.success());
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(
+        reason.contains("debar-fuzz depends on cap as")
+            && reason.contains("name one exact version"),
+        "{reason}"
+    );
+    assert!(!repository.root.join("fuzz/Cargo.lock").exists());
+}

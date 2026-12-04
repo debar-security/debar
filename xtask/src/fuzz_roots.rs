@@ -69,7 +69,16 @@ fn finding(relaxation: &str) -> LintTableFinding {
     }
 }
 
-fn is_a_rust_source_cargo_would_see(path: &str) -> bool {
+pub const DEPENDENCY_TABLES_THE_SCHEMA_DOES_NOT_HOLD: [&str; 5] = [
+    "dev-dependencies",
+    "dev_dependencies",
+    "build-dependencies",
+    "build_dependencies",
+    "target",
+];
+
+#[must_use]
+pub fn is_a_rust_source_cargo_would_see(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     !name.starts_with('.')
         && std::path::Path::new(name)

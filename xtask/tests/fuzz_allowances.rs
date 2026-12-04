@@ -171,6 +171,12 @@ fn the_setup_expect_stands_only_on_a_top_level_function_other_than_fuzzed() {
         format!("struct S;\n{unwrapping}\nimpl S {{}}\n{A_TARGET}"),
         format!("struct S;\nimpl S {{ {unwrapping} fn f(&self) {{}} }}\n{A_TARGET}"),
         format!("fn f() {{ {unwrapping} let x = 1; }}\n{A_TARGET}"),
+        A_TARGET.replace(
+            "fn fuzzed(data: &[u8]) { opened_image(); }",
+            &format!(
+                "fn fuzzed(data: &[u8]) {{ {unwrapping} let value = data.first(); opened_image(); }}"
+            ),
+        ),
         format!("fn f() {{ let _ = {unwrapping} 1; }}\n{A_TARGET}"),
         format!("fn f() {{ let _ = {unwrapping} || 1; }}\n{A_TARGET}"),
         format!("fn f() {{ {unwrapping} {{ }} }}\n{A_TARGET}"),
@@ -1834,6 +1840,12 @@ fn an_expect_stands_only_on_a_top_level_function_that_fuzzed_reaches() {
         ),
         format!("{helper}{}{THE_ENTRY}", fuzzed("crate::helper();")),
         format!("{helper}{}{THE_ENTRY}", fuzzed("self::helper();")),
+        format!("{helper}{}{THE_ENTRY}", fuzzed("helper::<u8>();")),
+        format!("{helper}{}{THE_ENTRY}", fuzzed("crate::helper::<u8>();")),
+        format!(
+            "{helper}{}{THE_ENTRY}",
+            fuzzed("self::helper::<Vec<u8>>();")
+        ),
     ];
     for text in &accepted {
         assert_accepted(&reasons_in(text));
@@ -1843,6 +1855,11 @@ fn an_expect_stands_only_on_a_top_level_function_that_fuzzed_reaches() {
         format!("{helper}{}{THE_ENTRY}", fuzzed("let _ = \"helper\";")),
         format!("{helper}{}{THE_ENTRY}", fuzzed("data.helper();")),
         format!("{helper}{}{THE_ENTRY}", fuzzed("other::helper();")),
+        format!("{helper}{}{THE_ENTRY}", fuzzed("other::helper::<u8>();")),
+        format!(
+            "{helper}{}{THE_ENTRY}",
+            fuzzed("crate::other::helper::<u8>();")
+        ),
         format!("{helper}{}{THE_ENTRY}", fuzzed("super::helper();")),
         format!("{helper}{}{THE_ENTRY}", fuzzed("crate::other::helper();")),
         format!(
@@ -1971,4 +1988,28 @@ fn the_fuzz_tree_screen_refuses_a_linked_manifest_whether_or_not_it_is_tracked()
         assert_eq!(findings.len(), 1, "{findings:?}");
     }
     assert_eq!(the_fuzz_tree_screen(&tracked, &|_| false).len(), 0);
+}
+
+#[test]
+fn a_dot_file_is_no_fuzz_source_for_the_reader_and_the_undeclared_source_check_alike() {
+    let mut files = the_fuzz_files();
+    files.push(("fuzz/fuzz_targets/.hidden.rs", "this is not { rust"));
+    let (reading, reads) = reading_the_fuzz_tree(&[], &files, &[], None);
+
+    assert_accepted(&texts_of(&reading));
+    assert!(
+        !reads.iter().any(|path| path.ends_with(".hidden.rs")),
+        "{reads:?}"
+    );
+    assert!(!is_fuzz_source("fuzz/fuzz_targets/.hidden.rs"));
+    assert!(!is_fuzz_source("crates/scan/fuzz_targets/.hidden.rs"));
+
+    let mut files = the_fuzz_files();
+    files.push(("fuzz/fuzz_targets/extra.rs", A_TARGET));
+    let (reading, _) = reading_the_fuzz_tree(&[], &files, &[], None);
+
+    assert_refused_only_for(
+        &texts_of(&reading),
+        "in a fuzz_targets directory, which fuzz/Cargo.toml does not declare",
+    );
 }

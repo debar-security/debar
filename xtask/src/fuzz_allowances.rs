@@ -12,6 +12,7 @@ use syn::{
     TypeMacro, UseTree,
 };
 
+use crate::fuzz_roots::is_a_rust_source_cargo_would_see;
 use crate::lint_tables::LintTableFinding;
 
 const SETUP_LINTS: [&str; 3] = [
@@ -73,7 +74,9 @@ pub fn is_fuzz_source(path: &str) -> bool {
     let is_rust = std::path::Path::new(path)
         .extension()
         .is_some_and(|extension| extension == "rs");
-    is_rust && (path.starts_with("fuzz/") || path.contains("/fuzz_targets/"))
+    is_rust
+        && is_a_rust_source_cargo_would_see(path)
+        && (path.starts_with("fuzz/") || path.contains("/fuzz_targets/"))
 }
 
 #[must_use]
@@ -771,13 +774,21 @@ fn single_name(path: &syn::Path) -> Option<String> {
 
 fn top_level_name(path: &syn::Path) -> Option<String> {
     let mut segments = path.segments.iter();
+    let is_a_plain_or_turbofish_name = |segment: &syn::PathSegment| {
+        !is_raw(&segment.ident)
+            && matches!(
+                segment.arguments,
+                syn::PathArguments::None | syn::PathArguments::AngleBracketed(_)
+            )
+    };
     match (segments.next(), segments.next(), segments.next()) {
-        (Some(_), None, None) => single_name(path),
+        (Some(name), None, None) => (path.leading_colon.is_none()
+            && is_a_plain_or_turbofish_name(name))
+        .then(|| name.ident.to_string()),
         (Some(root), Some(name), None) => (path.leading_colon.is_none()
             && (root.ident == "crate" || root.ident == "self")
             && root.arguments.is_none()
-            && name.arguments.is_none()
-            && !is_raw(&name.ident))
+            && is_a_plain_or_turbofish_name(name))
         .then(|| name.ident.to_string()),
         _ => None,
     }

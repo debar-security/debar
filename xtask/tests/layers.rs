@@ -429,3 +429,26 @@ fn a_fuzz_dependency_is_held_to_the_whole_form_the_manifest_schema_allows() {
         );
     }
 }
+
+#[test]
+fn a_dependency_table_the_fuzz_manifest_schema_does_not_hold_is_refused_by_standalone_layers() {
+    for table in [
+        "[dev-dependencies]\ncap = \"=0.1.2\"",
+        "[dev_dependencies]\ncap = \"=0.1.2\"",
+        "[build-dependencies]\ncap = \"=0.1.2\"",
+        "[build_dependencies]\ncap = \"=0.1.2\"",
+        "[target.'cfg(unix)'.dependencies]\ncap = \"=0.1.2\"",
+    ] {
+        let manifest = format!("[dependencies]\nlibfuzzer-sys = \"=0.4.13\"\n\n{table}\n");
+
+        let findings = fuzz_dependency_findings(&manifest, &fuzz_members()).unwrap();
+
+        assert!(
+            matches!(
+                findings.as_slice(),
+                [LayerFinding::FuzzDependencyTableRefused { .. }]
+            ),
+            "{table}: {findings:?}"
+        );
+    }
+}

@@ -2,7 +2,10 @@ use std::fmt;
 
 use toml::{Table, Value};
 
-use crate::fuzz_roots::{WorkspaceMember, dependency_refusal, is_an_exact_version};
+use crate::fuzz_roots::{
+    DEPENDENCY_TABLES_THE_SCHEMA_DOES_NOT_HOLD, WorkspaceMember, dependency_refusal,
+    is_an_exact_version,
+};
 use crate::workspace::{Member, Workspace};
 
 pub const LAYERS_TOP_DOWN: [&str; 6] = [
@@ -75,6 +78,9 @@ pub enum LayerFinding {
         used: String,
         reason: String,
     },
+    FuzzDependencyTableRefused {
+        table: String,
+    },
     DenyWrappersDisagree {
         crate_name: String,
         expected: Vec<String>,
@@ -100,6 +106,10 @@ impl fmt::Display for LayerFinding {
             Self::FuzzDependencyInTheWrongForm { used, expected } => write!(
                 formatter,
                 "fuzz/Cargo.toml takes {used} in a form the entry for debar-fuzz in xtask/src/layers.rs does not allow; it must be {expected}, so that no crates.io crate stands in for it"
+            ),
+            Self::FuzzDependencyTableRefused { table } => write!(
+                formatter,
+                "fuzz/Cargo.toml declares `{table}`, which the manifest schema does not hold; the only dependencies the fuzz crate takes are in `[dependencies]`"
             ),
             Self::FuzzDependencyRefused { used, reason } => write!(
                 formatter,
@@ -173,8 +183,14 @@ pub fn fuzz_dependency_findings(
         .and_then(Value::as_table)
         .into_iter()
         .flatten();
-    Ok(dependencies
-        .filter_map(|(name, dependency)| {
+    let other_tables = DEPENDENCY_TABLES_THE_SCHEMA_DOES_NOT_HOLD
+        .iter()
+        .filter(|table| manifest.contains_key(**table))
+        .map(|table| LayerFinding::FuzzDependencyTableRefused {
+            table: (*table).to_owned(),
+        });
+    Ok(other_tables
+        .chain(dependencies.filter_map(|(name, dependency)| {
             fuzz_dependency_finding(name, dependency).or_else(|| {
                 dependency_refusal(name, dependency, members).map(|reason| {
                     LayerFinding::FuzzDependencyRefused {
@@ -183,7 +199,7 @@ pub fn fuzz_dependency_findings(
                     }
                 })
             })
-        })
+        }))
         .collect())
 }
 
