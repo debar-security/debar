@@ -1,4 +1,4 @@
-use debar_matching::{HashSettings, UnwantedCategories};
+use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
 
 use crate::scan_time::{DEFAULT_LONGEST_SCAN, ScanTime};
 
@@ -78,6 +78,7 @@ pub struct Limits {
     pub reads_of_each_counted_byte: u64,
     pub largest_vba_module: Option<u64>,
     pub section_hash_bytes_per_object_byte: u64,
+    pub matching: MatchingBounds,
 }
 
 impl Default for Limits {
@@ -98,6 +99,7 @@ impl Default for Limits {
             reads_of_each_counted_byte: DEFAULT_READS_OF_EACH_COUNTED_BYTE,
             largest_vba_module: Some(DEFAULT_LARGEST_VBA_MODULE),
             section_hash_bytes_per_object_byte: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
+            matching: MatchingBounds::default(),
         }
     }
 }

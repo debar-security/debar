@@ -6,8 +6,8 @@ use debar_image::{
 
 use crate::pattern_scan::PatternScanError;
 
-const MOST_PROGRAMS: usize = 8_192;
-const MOST_BUCKET_BITS: u32 = 13;
+pub const DEFAULT_SECOND_PASS_PROGRAMS: u64 = 8_192;
+const BUCKET_BITS_A_U32_INDEX_HOLDS: u32 = u32::BITS - 1;
 const BUCKET_HASH_MULTIPLIER: u32 = 0x9e37_79b1;
 const SHORT_ANCHOR_MASK: u32 = 0xffff;
 const LONG_ANCHOR_MASK: u32 = 0xffff_ffff;
@@ -159,8 +159,8 @@ fn bucket_of(lowered_prefix: u16, bucket_bits: u32) -> u32 {
 fn bucket_bits_for(anchors: usize) -> u32 {
     anchors
         .checked_next_power_of_two()
-        .map_or(MOST_BUCKET_BITS, usize::trailing_zeros)
-        .clamp(1, MOST_BUCKET_BITS)
+        .map_or(BUCKET_BITS_A_U32_INDEX_HOLDS, usize::trailing_zeros)
+        .clamp(1, BUCKET_BITS_A_U32_INDEX_HOLDS)
 }
 
 pub(crate) struct ArmedGroup<'v, 'm> {
@@ -171,12 +171,17 @@ pub(crate) struct ArmedGroup<'v, 'm> {
 }
 
 #[must_use]
-pub fn largest_armed_search_bytes() -> usize {
-    let buckets = (1usize << MOST_BUCKET_BITS).saturating_add(1);
-    MOST_PROGRAMS
-        .saturating_mul(std::mem::size_of::<SearchedAnchor>())
-        .saturating_add(buckets.saturating_mul(std::mem::size_of::<u32>()))
-        .saturating_add(std::mem::size_of::<PrefixFilter>())
+pub fn largest_armed_search_bytes(most_programs: u64) -> u64 {
+    let size_of = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
+    let bucket_bits = bucket_bits_for(usize::try_from(most_programs).unwrap_or(usize::MAX));
+    let buckets = 1u64
+        .checked_shl(bucket_bits)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    most_programs
+        .saturating_mul(size_of(std::mem::size_of::<SearchedAnchor>()))
+        .saturating_add(buckets.saturating_mul(size_of(std::mem::size_of::<u32>())))
+        .saturating_add(size_of(std::mem::size_of::<PrefixFilter>()))
 }
 
 pub(crate) struct SecondPassSearch {
@@ -191,10 +196,11 @@ impl SecondPassSearch {
     #[inline(never)]
     pub(crate) fn for_armed(
         groups: &[ArmedGroup<'_, '_>],
+        most_programs: Option<u64>,
     ) -> Result<Option<Self>, PatternScanError> {
         let mut anchors = Vec::new();
         let mut everywhere = Vec::new();
-        let mut programs = 0usize;
+        let mut room_for_programs = most_programs.unwrap_or(u64::MAX);
         for group in groups {
             for id in group.armed {
                 let record = group
@@ -224,10 +230,10 @@ impl SecondPassSearch {
                             if segment > 0 && header.is_armed_by_predecessor() {
                                 continue;
                             }
-                            programs = programs.saturating_add(1);
-                            if programs > MOST_PROGRAMS {
+                            let Some(room_left) = room_for_programs.checked_sub(1) else {
                                 return Ok(None);
-                            }
+                            };
+                            room_for_programs = room_left;
                             let anchor = header.anchor();
                             let entry = Entry {
                                 group: group.index,

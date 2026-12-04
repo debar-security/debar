@@ -81,12 +81,12 @@ impl ObjectBytes for Held<'_> {
     }
 }
 
-fn detections_under(limits: Limits) -> Vec<String> {
+fn detections_under(limits: &Limits) -> Vec<String> {
     let image = image();
     let image = Image::open(&image).unwrap();
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
-        limits,
+        limits: *limits,
         ..ScanSettings::default()
     };
     let report = scan(&image, &Held(PAGE), &settings, &mut Unobserved);
@@ -112,7 +112,7 @@ fn page_length() -> u64 {
 #[test]
 fn a_page_within_both_page_limits_is_matched_through_both_views() {
     assert_eq!(
-        detections_under(Limits {
+        detections_under(&Limits {
             largest_page_normalised: Some(page_length()),
             largest_page_without_tags: Some(page_length()),
             ..Limits::default()
@@ -124,7 +124,7 @@ fn a_page_within_both_page_limits_is_matched_through_both_views() {
 #[test]
 fn a_page_larger_than_the_normalised_page_limit_is_not_matched_through_its_views() {
     assert_eq!(
-        detections_under(Limits {
+        detections_under(&Limits {
             largest_page_normalised: Some(page_length() - 1),
             ..Limits::default()
         }),
@@ -135,7 +135,7 @@ fn a_page_larger_than_the_normalised_page_limit_is_not_matched_through_its_views
 #[test]
 fn a_page_larger_than_the_page_without_tags_limit_is_matched_only_without_comments() {
     assert_eq!(
-        detections_under(Limits {
+        detections_under(&Limits {
             largest_page_without_tags: Some(page_length() - 1),
             ..Limits::default()
         }),
@@ -146,7 +146,7 @@ fn a_page_larger_than_the_page_without_tags_limit_is_matched_only_without_commen
 #[test]
 fn unbounded_page_limits_normalise_any_page() {
     assert_eq!(
-        detections_under(Limits {
+        detections_under(&Limits {
             largest_page_normalised: None,
             largest_page_without_tags: None,
             ..Limits::default()
@@ -159,7 +159,7 @@ fn unbounded_page_limits_normalise_any_page() {
 fn the_produced_bytes_bound_never_changes_what_a_page_is_matched_through() {
     for most_produced_bytes_held in [Some(0), Some(page_length()), None] {
         assert_eq!(
-            detections_under(Limits {
+            detections_under(&Limits {
                 most_produced_bytes_held,
                 ..Limits::default()
             }),

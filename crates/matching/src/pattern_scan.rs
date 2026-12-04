@@ -13,17 +13,19 @@ use debar_image::{
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::backtracking_search::BacktrackingBound;
 use crate::executable_layout::{
     ExecutableLayout, LayoutState, VersionInformationNeed, placed_starts,
 };
 use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, UnwantedCategories,
 };
+use crate::matching_bounds::MatchingBounds;
 use crate::part_ends::RememberedEnds;
 use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins};
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
 use crate::verification::{PositionSet, RetainedBytes, anchor_rules_out, earliest_end};
-use crate::whole_object::WholeObject;
+use crate::whole_object::{ChargedObjectBytes, WholeObject};
 use crate::work_meter::{ByteWork, WorkMeter};
 
 const POSITIONS_PER_PASS: u64 = 4096;
@@ -33,12 +35,25 @@ const LONGEST_DEFERRED_REACH: u64 = 1 << 16;
 const WORDS_PER_INDEX_BLOCK: usize = 16;
 const PLACED_CANDIDATE_BYTES: u64 = 16;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatternSettings<'s> {
     pub potentially_unwanted: bool,
     pub unwanted_categories: UnwantedCategories<'s>,
     pub every_match: bool,
     pub largest_object_for_regular_expressions: Option<u64>,
+    pub bounds: &'s MatchingBounds,
+}
+
+impl Default for PatternSettings<'_> {
+    fn default() -> Self {
+        Self {
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::default(),
+            every_match: false,
+            largest_object_for_regular_expressions: None,
+            bounds: &MatchingBounds::DEFAULT,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +104,14 @@ pub struct PatternOutcomes {
     pub logical: LogicalFindings,
     pub matched_groups: MatchedGroups,
     pub regular_expressions_skipped: bool,
+    pub backtracking_bounds_reached: Vec<BacktrackingBound>,
+    pub second_pass: Option<SecondPassRoute>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecondPassRoute {
+    ThroughItsOwnIndex,
+    ThroughEveryAnchorTable,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -229,11 +252,43 @@ pub fn scan_object(
     executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
     object: &[u8],
 ) -> Result<PatternOutcomes, PatternScanError> {
-    let mut scan = PatternScan::new(image, request, executable_layout)?;
+    scan_object_within(
+        image,
+        request,
+        executable_layout,
+        object,
+        &mut WorkMeter::unlimited(),
+    )
+}
+
+pub fn scan_object_within(
+    image: &Image<'_>,
+    request: PatternRequest<'_>,
+    executable_layout: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
+    object: &[u8],
+    work: &mut WorkMeter,
+) -> Result<PatternOutcomes, PatternScanError> {
+    let mut scan = PatternScan::reusing_with_layout_for(
+        image,
+        request,
+        |_| executable_layout(),
+        &MatchedGroups::default(),
+        work,
+    )?;
     loop {
         for chunk in object.chunks(CHUNK_LENGTH) {
-            if scan.feed(chunk)? == ScanProgress::Stopped {
-                break;
+            work.charge_bytes(
+                ByteWork::MatchedBeyondItsRead,
+                u64::try_from(chunk.len()).unwrap_or(u64::MAX),
+            );
+            if work.ran_out() {
+                return scan.cut_short();
+            }
+            match scan.feed(chunk) {
+                Ok(ScanProgress::Continue) => {}
+                Ok(ScanProgress::Stopped) => break,
+                Err(PatternScanError::Input(InputError::WorkSpent)) => return scan.cut_short(),
+                Err(error) => return Err(error),
             }
         }
         if object.len() > scan.fed_length() {
@@ -249,7 +304,11 @@ pub fn scan_object(
             ScanEnd::Complete(outcomes) => return Ok(outcomes),
             ScanEnd::SecondPassNeeded(second) => scan = *second,
             ScanEnd::WholeObjectNeeded(waiting) => {
-                return waiting.match_whole_object(&object)?.into_outcomes();
+                return match waiting.match_bytes_in_memory_within(object, work)? {
+                    WholeObjectEnd::Complete(outcomes) | WholeObjectEnd::OutOfWork(outcomes) => {
+                        Ok(outcomes)
+                    }
+                };
             }
         }
     }
@@ -812,6 +871,7 @@ struct SelectedGroup<'m> {
     id: SignatureGroup,
     position: usize,
     found_types: bool,
+    reached_a_backtracking_bound: bool,
     plug_ins: Option<PlugInSubsignatures<'m>>,
     view: PatternGroup<'m>,
     tables: AnchorTables<'m>,
@@ -870,6 +930,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     hits: Vec<(u64, usize, AnchoredProgram)>,
     armed: ArmedParts,
     second_pass_search: Option<SecondPassSearch>,
+    second_pass: Option<SecondPassRoute>,
     selection_filter: Option<SelectionFilter<'m>>,
     found: Vec<Found>,
     matched_before: Vec<(usize, LogicalFindings)>,
@@ -966,6 +1027,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 id: group,
                 position,
                 found_types: false,
+                reached_a_backtracking_bound: false,
                 plug_ins,
                 view,
                 tables: view.anchor_tables(MatchingPass::Main),
@@ -1012,6 +1074,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             hits: Vec::new(),
             armed: ArmedParts::default(),
             second_pass_search: None,
+            second_pass: None,
             selection_filter,
             found,
             matched_before: logical_before,
@@ -1033,7 +1096,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             },
             stop_once_past: None,
             stopped: false,
-            regular_expressions: RegularExpressions::Searched,
+            regular_expressions: RegularExpressions::default(),
             image_fuzzy_hash: request.image_fuzzy_hash,
         })
     }
@@ -1125,44 +1188,81 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     pub fn match_whole_object(
-        self,
+        self: Box<Self>,
         object: &dyn ObjectBytes,
     ) -> Result<ScanEnd<'i, 'm, 'r>, PatternScanError> {
-        match self.match_whole_object_within(object, &mut WorkMeter::unlimited())? {
+        match self.match_whole_object_reading(object, None, &mut WorkMeter::unlimited())? {
             WholeObjectEnd::Complete(outcomes) | WholeObjectEnd::OutOfWork(outcomes) => {
                 Ok(ScanEnd::Complete(outcomes))
             }
         }
     }
 
-    #[inline(never)]
     pub fn match_whole_object_within(
-        mut self,
-        object: &dyn ObjectBytes,
+        self: Box<Self>,
+        object: &dyn ChargedObjectBytes,
         work: &mut WorkMeter,
     ) -> Result<WholeObjectEnd, PatternScanError> {
-        let length = object.length();
+        self.match_whole_object_reading(object, Some(object.meter_each_read_charges()), work)
+    }
+
+    #[inline(never)]
+    fn match_whole_object_reading(
+        mut self: Box<Self>,
+        object: &dyn ObjectBytes,
+        reads_charged_to: Option<&WorkMeter>,
+        work: &mut WorkMeter,
+    ) -> Result<WholeObjectEnd, PatternScanError> {
+        self.declared_length_is(object.length())?;
+        let matched = WholeObject::of(
+            object,
+            reads_charged_to,
+            self.settings.bounds.whole_object_bytes,
+        )
+        .map_err(PatternScanError::Input)
+        .and_then(|mut whole| self.match_plug_ins_on(&mut whole, work));
+        self.ended_after(matched, work)
+    }
+
+    pub fn match_bytes_in_memory_within(
+        mut self: Box<Self>,
+        bytes: &[u8],
+        work: &mut WorkMeter,
+    ) -> Result<WholeObjectEnd, PatternScanError> {
+        self.declared_length_is(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
+        let matched = self.match_plug_ins_on(&mut WholeObject::in_memory(bytes), work);
+        self.ended_after(matched, work)
+    }
+
+    const fn declared_length_is(&self, length: u64) -> Result<(), PatternScanError> {
         if length != self.object_length {
             return Err(PatternScanError::FewerBytesThanDeclared {
                 declared: self.object_length,
                 fed: length,
             });
         }
-        match self.match_plug_ins_on_the_whole(object, work) {
-            Ok(()) if !work.ran_out() => Ok(WholeObjectEnd::Complete(self.outcomes()?)),
+        Ok(())
+    }
+
+    fn ended_after(
+        self: Box<Self>,
+        matched: Result<(), PatternScanError>,
+        work: &WorkMeter,
+    ) -> Result<WholeObjectEnd, PatternScanError> {
+        match matched {
+            Ok(()) if !work.ran_out() => Ok(WholeObjectEnd::Complete((*self).outcomes()?)),
             Ok(()) | Err(PatternScanError::Input(InputError::WorkSpent)) => {
-                Ok(WholeObjectEnd::OutOfWork(self.cut_short()?))
+                Ok(WholeObjectEnd::OutOfWork((*self).cut_short()?))
             }
             Err(error) => Err(error),
         }
     }
 
-    fn match_plug_ins_on_the_whole(
+    fn match_plug_ins_on(
         &mut self,
-        object: &dyn ObjectBytes,
+        whole: &mut WholeObject<'_>,
         work: &mut WorkMeter,
     ) -> Result<(), PatternScanError> {
-        let mut whole = WholeObject::of(object)?;
         let request = PlugInRequest {
             image: self.image,
             windows: self.report_windows,
@@ -1179,9 +1279,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         for group in &mut self.groups {
             if let (Some(plug_ins), Some(state)) = (&group.plug_ins, group.logical.as_mut()) {
-                let searched =
-                    match_plug_ins(group.id, plug_ins, state, &request, &mut whole, work)?;
-                self.regular_expressions = self.regular_expressions.or(searched);
+                let searched = match_plug_ins(group.id, plug_ins, state, &request, whole, work)?;
+                group.reached_a_backtracking_bound |= !searched.bounds_reached.is_empty();
+                self.regular_expressions.join(searched);
             }
             if work.ran_out() {
                 return Ok(());
@@ -1233,7 +1333,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 })
             })
             .collect();
-        self.second_pass_search = SecondPassSearch::for_armed(&armed)?;
+        self.second_pass_search =
+            SecondPassSearch::for_armed(&armed, self.settings.bounds.second_pass_programs)?;
+        self.second_pass = Some(if self.second_pass_search.is_some() {
+            SecondPassRoute::ThroughItsOwnIndex
+        } else {
+            SecondPassRoute::ThroughEveryAnchorTable
+        });
         for group in &mut self.groups {
             group.tables = group.view.anchor_tables(MatchingPass::Second);
             group.chains.clear();
@@ -1267,8 +1373,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 types_found: self.types_found,
                 logical: LogicalFindings::default(),
                 matched_groups: MatchedGroups::default(),
-                regular_expressions_skipped: self.regular_expressions
-                    == RegularExpressions::SkippedForSize,
+                regular_expressions_skipped: self.regular_expressions.skipped_for_size,
+                backtracking_bounds_reached: self.regular_expressions.bounds_reached,
+                second_pass: self.second_pass,
             });
         }
         let each_group_logical = self.each_group_logical_findings()?;
@@ -1279,8 +1386,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             types_found: self.types_found,
             logical,
             matched_groups,
-            regular_expressions_skipped: self.regular_expressions
-                == RegularExpressions::SkippedForSize,
+            regular_expressions_skipped: self.regular_expressions.skipped_for_size,
+            backtracking_bounds_reached: self.regular_expressions.bounds_reached,
+            second_pass: self.second_pass,
         })
     }
 
@@ -1339,7 +1447,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .groups
             .iter()
             .zip(each_group_logical)
-            .filter(|(group, _)| !group.found_types)
+            .filter(|(group, _)| !group.found_types && !group.reached_a_backtracking_bound)
             .map(|(group, logical)| MatchedGroup {
                 id: group.id,
                 found: self
@@ -1379,7 +1487,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let mut placed = Vec::new();
         let mut starts = Vec::new();
         let mut signatures = Vec::new();
-        'groups: for (group_index, group) in self.groups.iter().enumerate() {
+        for (group_index, group) in self.groups.iter().enumerate() {
             signatures.clear();
             signatures.extend(group.view.positional());
             group.view.placed_by_anchor_that_may_match(
@@ -1404,16 +1512,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                         ..
                     },
                 ) = (self.version_information_work.as_deref(), record.placement)
-                    && work
-                        .charge_bytes_within_the_budget(
-                            ByteWork::Decoded,
-                            u64::try_from(starts.len())
-                                .unwrap_or(u64::MAX)
-                                .saturating_mul(PLACED_CANDIDATE_BYTES),
-                        )
-                        .is_err()
                 {
-                    break 'groups;
+                    work.charge_bytes_within_the_budget(
+                        ByteWork::Decoded,
+                        u64::try_from(starts.len())
+                            .unwrap_or(u64::MAX)
+                            .saturating_mul(PLACED_CANDIDATE_BYTES),
+                    )
+                    .map_err(PatternScanError::Input)?;
                 }
                 let program = group.view.program_header(record.first_program)?;
                 for (first_start, last_start) in starts.iter().copied() {

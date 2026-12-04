@@ -3,6 +3,7 @@
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::{Image, ImageBuilder};
+use debar_matching::{MatchingBounds, WorkMeter};
 use debar_scan::{kind_after_full_scan, kind_from_first_bytes};
 
 const OBJECT_SEPARATOR: &[u8] = b"\n--object--\n";
@@ -10,7 +11,14 @@ const OBJECT_SEPARATOR: &[u8] = b"\n--object--\n";
 #[expect(clippy::expect_used)]
 fn typed_and_weighed(bytes: &[u8], object: &[u8]) {
     let image = Image::open(bytes).expect("a built image opens");
-    let kind = kind_from_first_bytes(&image, object).expect("an object is typed");
+    let kind = kind_from_first_bytes(
+        &image,
+        object,
+        &MatchingBounds::DEFAULT,
+        &WorkMeter::unlimited(),
+    )
+    .expect("an object is typed")
+    .kind;
     kind_after_full_scan(&image, kind, &[]).expect("a full scan's findings are weighed");
 }
 

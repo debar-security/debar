@@ -5,12 +5,14 @@ use debar_image::{
     Assertion, BacktrackingProgram, ByteSet, ExpressionTree, Greed, LookDirection, TreeRepetition,
     compile_backtracking,
 };
-use debar_matching::{BacktrackingBounds, backtracking_search};
+use debar_matching::{BacktrackingBounds, DEFAULT_STACK_ENTRIES, backtracking_search};
 use std::num::NonZeroU32;
 
 const FUZZ_BOUNDS: BacktrackingBounds = BacktrackingBounds {
-    steps_per_start: 2_000,
-    live_choices: 200,
+    steps_per_start: Some(2_000),
+    live_choices: Some(200),
+    stack_entries: DEFAULT_STACK_ENTRIES,
+    instructions_per_step: None,
 };
 const DEEPEST: u32 = 6;
 const LONGEST_SUBJECT: usize = 256;

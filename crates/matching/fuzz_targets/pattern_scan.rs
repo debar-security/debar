@@ -195,6 +195,7 @@ fn compiled_image() -> Vec<u8> {
 #[expect(clippy::expect_used)]
 fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
     let settings = PatternSettings {
+        bounds: &debar_matching::MatchingBounds::DEFAULT,
         potentially_unwanted: false,
         unwanted_categories: UnwantedCategories::Every,
         every_match: true,

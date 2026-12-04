@@ -8,6 +8,11 @@ use debar_scan::{
     LARGEST_DECODER_HISTORY_TAKEN,
 };
 
+use debar_matching::{
+    DEFAULT_LIVE_CHOICES, DEFAULT_SECOND_PASS_PROGRAMS, DEFAULT_STACK_ENTRIES,
+    DEFAULT_STEPS_PER_START, DEFAULT_WHOLE_OBJECT_BYTES,
+};
+
 use crate::setting_values::{Amount, Kind, OutputFormat};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +71,12 @@ pub enum SettingId {
     ModuleOutputs,
     ReadsPerScannedByte,
     SectionHashBytesPerObjectByte,
+    RegularExpressionSteps,
+    RegularExpressionChoices,
+    RegularExpressionStack,
+    RegularExpressionInstructionsPerStep,
+    WholeObjectBytes,
+    SecondPassPrograms,
     ProducedBytes,
     Decoder,
     EveryMatch,
@@ -135,11 +146,15 @@ fn environment_word(word: &str) -> String {
 
 pub const DEFAULT_WALK_DEPTH: u64 = 64;
 
+const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps and instruction dispatches of one search from one start position; one instruction's cost can grow with the subject's length, as a repeated byte run or a backreference does, so `limits.scan-time`, which every search counts against, bounds the total";
+
+const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes at most 32 bytes; `limits.regular-expression-stack` bounds them all, so one search holds at most that many times 32 bytes";
+
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 23] {
+pub fn settings_table() -> [Setting; 29] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -353,6 +368,101 @@ pub fn settings_table() -> [Setting; 23] {
                 sizing: "processor time grows with the bytes hashed; sections are read in one forward pass, so hashing costs one more read of the program, or one more decode of a program produced again from a compressed member, plus the digests, all counted by `limits.scan-time`; reading the scanned file itself is outside `limits.reads-per-scanned-byte`",
             },
             per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::RegularExpressionSteps,
+            scope: Scope::Limits,
+            setting: "regular-expression-steps",
+            kind: Kind::CountFromOne {
+                unit: "steps",
+                default: Amount::Bounded(DEFAULT_STEPS_PER_START),
+            },
+            does: "The most steps a regular expression matched by backtracking takes from one start position, each a choice it opens or returns to; past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-steps` is named among the limits reached and the scan is not complete.",
+            bound: Bound::Resource {
+                bounds: "the processor work of one backtracking search",
+                sizing: REGULAR_EXPRESSION_WORK_SIZING,
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::RegularExpressionChoices,
+            scope: Scope::Limits,
+            setting: "regular-expression-choices",
+            kind: Kind::CountFromOne {
+                unit: "choices",
+                default: Amount::Bounded(DEFAULT_LIVE_CHOICES),
+            },
+            does: "The most choices a regular expression matched by backtracking holds open at once; past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-choices` is named among the limits reached and the scan is not complete. `limits.regular-expression-stack` still bounds a search's memory at `unbounded`.",
+            bound: Bound::Resource {
+                bounds: "the depth of one backtracking search",
+                sizing: REGULAR_EXPRESSION_STACK_SIZING,
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::RegularExpressionStack,
+            scope: Scope::Limits,
+            setting: "regular-expression-stack",
+            kind: Kind::BoundedCountFromOne {
+                unit: "entries",
+                default: DEFAULT_STACK_ENTRIES,
+            },
+            does: "The most entries a regular expression matched by backtracking holds to return to, its open choices and the captures to restore together; past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-stack` is named among the limits reached and the scan is not complete.",
+            bound: Bound::Resource {
+                bounds: "the memory of one backtracking search",
+                sizing: REGULAR_EXPRESSION_STACK_SIZING,
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::RegularExpressionInstructionsPerStep,
+            scope: Scope::Limits,
+            setting: "regular-expression-instructions-per-step",
+            kind: Kind::CountFromOne {
+                unit: "instructions",
+                default: Amount::Unbounded,
+            },
+            does: "How many instructions each step of `limits.regular-expression-steps` allows a regular expression matched by backtracking: from one start position it runs at most one more than those steps times the lesser of this and one more than its program's instructions. Past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-instructions-per-step` is named among the limits reached and the scan is not complete. Only a program of at least this many instructions is bounded by it; at `unbounded`, one more than the program's instructions. With `limits.regular-expression-steps` `unbounded` it sets no ceiling, and `limits.scan-time` bounds the search.",
+            bound: Bound::Resource {
+                bounds: "the processor work of one backtracking search",
+                sizing: REGULAR_EXPRESSION_WORK_SIZING,
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WholeObjectBytes,
+            scope: Scope::Memory,
+            setting: "whole-object-bytes",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_WHOLE_OBJECT_BYTES),
+            },
+            does: "The most bytes of one object held in memory while regular expressions and byte comparisons are matched over it whole; a larger object whose bytes are not already in memory is not held whole and is read again as matching needs it, and one already in memory is matched where it is. Detections are the same at any value in scans that reach no limit; reading part of an object again within one search, and producing its bytes again, such as decoding them, count against `limits.scan-time`, so a smaller value can reach the scan time limit sooner, and `scan-time` is then named among the limits reached.",
+            bound: Bound::Resource {
+                bounds: "the memory one scan holds for matching an object whole",
+                sizing: "peak memory per scan grows by up to this amount, or one 128 KiB page; a lower value reads a larger object again for each regular expression, which costs processor time. At `unbounded`, an object is held whole, as large as `limits.file-size` lets it be",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::SecondPassPrograms,
+            scope: Scope::Memory,
+            setting: "second-pass-programs",
+            kind: Kind::Count {
+                unit: "programs",
+                default: Amount::Bounded(DEFAULT_SECOND_PASS_PROGRAMS),
+            },
+            does: "The most programs the second pass over an object searches through an index of its own, built for the signatures the first pass armed; with more armed, it searches every signature of the second pass instead, which costs time, not detections.",
+            bound: Bound::Resource {
+                bounds: "the memory of the second pass's index",
+                sizing: "the index grows in proportion to the programs it holds, and the `logical_state_bound` example of `debar-matching` prints its largest size at the default; a lower value costs processor time on objects whose first pass arms many signatures",
+            },
+            per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
         },
         Setting {

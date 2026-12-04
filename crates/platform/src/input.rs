@@ -100,6 +100,10 @@ pub trait ObjectBytes {
     }
 
     fn start_over(&self) {}
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        None
+    }
 }
 
 impl ObjectBytes for [u8] {
@@ -120,6 +124,10 @@ impl ObjectBytes for [u8] {
         into.copy_from_slice(held);
         Ok(())
     }
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        Some(self)
+    }
 }
 
 impl<T: ObjectBytes + ?Sized> ObjectBytes for &T {
@@ -137,6 +145,10 @@ impl<T: ObjectBytes + ?Sized> ObjectBytes for &T {
 
     fn start_over(&self) {
         T::start_over(self);
+    }
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        T::bytes_in_memory(self)
     }
 }
 

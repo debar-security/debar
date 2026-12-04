@@ -761,7 +761,7 @@ mod tests {
             each_case(|object, subject_start, page_length, from, anchored| {
                 let anchored = anchored == Anchored::Yes;
                 let haystack = &object[subject_start..];
-                let bounds = BacktrackingBounds::FOR_SIGNATURES;
+                let bounds = BacktrackingBounds::default();
                 let expected =
                     backtracking_search(&program, haystack, from, anchored, bounds).unwrap();
                 let bytes = &object;
