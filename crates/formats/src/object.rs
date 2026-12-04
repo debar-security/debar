@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{ByteWork, ChargedObjectBytes, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::held_bytes::HeldBytes;
@@ -119,6 +119,18 @@ impl ObjectBytes for Object<'_> {
     fn start_over(&self) {
         self.whole.start_over();
     }
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        let start = usize::try_from(self.start).ok()?;
+        let end = start.checked_add(usize::try_from(self.length).ok()?)?;
+        self.whole.bytes_in_memory()?.get(start..end)
+    }
+}
+
+impl ChargedObjectBytes for Object<'_> {
+    fn meter_each_read_charges(&self) -> &WorkMeter {
+        &self.work
+    }
 }
 
 impl Object<'_> {
@@ -165,6 +177,10 @@ impl ObjectBytes for Held {
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.0.as_slice().read_at(offset, into)
     }
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        Some(self.0.as_slice())
+    }
 }
 
 struct Shared(Rc<HeldBytes>);
@@ -176,5 +192,9 @@ impl ObjectBytes for Shared {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.0.read_at(offset, into)
+    }
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        Some(self.0.as_slice())
     }
 }

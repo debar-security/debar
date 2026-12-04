@@ -15,9 +15,10 @@ use debar_image::{
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, MatchedGroups, ObjectContext,
-    PatternRequest, PatternScan, PatternSettings, UnwantedCategories, VersionInformationNeed,
-    WorkMeter,
+    PatternRequest, PatternScan, PatternScanError, PatternSettings, UnwantedCategories,
+    VersionInformationNeed, WorkMeter, scan_object_within,
 };
+use debar_platform::input::InputError;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const EXECUTABLES: SignatureGroup = SignatureGroup(1);
@@ -121,6 +122,7 @@ fn detected(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(kind),
         settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -328,6 +330,7 @@ fn without_an_executable_layout_only_absolute_and_unplaced_signatures_match() {
         let request = PatternRequest {
             selection: GroupSelection::ForKind(kind),
             settings: PatternSettings {
+                bounds: &debar_matching::MatchingBounds::DEFAULT,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,
@@ -444,6 +447,7 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
         let request = PatternRequest {
             selection: GroupSelection::ForKind(kind),
             settings: PatternSettings {
+                bounds: &debar_matching::MatchingBounds::DEFAULT,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,
@@ -481,7 +485,7 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
     assert_eq!(need(in_version_information, ObjectKind::BinaryData), None);
 }
 
-fn placed_in_version_information_against_many_keys(work: &WorkMeter) {
+fn placed_in_version_information_against_many_keys(work: &WorkMeter) -> bool {
     const SIGNATURES: u8 = 8;
     const KEYS: u64 = 1 << 16;
     let patterns: Vec<Pattern> = (0..SIGNATURES)
@@ -503,6 +507,7 @@ fn placed_in_version_information_against_many_keys(work: &WorkMeter) {
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
         settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -524,14 +529,17 @@ fn placed_in_version_information_against_many_keys(work: &WorkMeter) {
         work,
     )
     .unwrap();
-    scan.feed(&object).unwrap();
+    let fed = scan.feed(&object);
+    let refused = matches!(fed, Err(PatternScanError::Input(InputError::WorkSpent)));
+    assert!(refused || fed.is_ok());
+    refused
 }
 
 #[test]
 fn placing_signatures_at_every_version_information_key_is_charged_to_the_work_budget() {
     let work = WorkMeter::allowing(1 << 40);
 
-    placed_in_version_information_against_many_keys(&work);
+    assert!(!placed_in_version_information_against_many_keys(&work));
 
     let eight_signatures_at_each_of_65536_keys = 8 * 65_536;
     assert!(work.spent() >= eight_signatures_at_each_of_65536_keys / 16);
@@ -541,8 +549,122 @@ fn placing_signatures_at_every_version_information_key_is_charged_to_the_work_bu
 fn placing_signatures_at_version_information_keys_stops_within_the_work_budget() {
     let work = WorkMeter::allowing(10_000);
 
-    placed_in_version_information_against_many_keys(&work);
+    assert!(placed_in_version_information_against_many_keys(&work));
 
     assert!(work.ran_out());
     assert!(work.spent() <= 10_000);
+}
+
+#[test]
+fn version_information_candidates_are_charged_to_the_meter_a_scan_in_memory_is_given() {
+    let image = image_with(&[(
+        EXECUTABLES,
+        in_executable(ExecutableAnchor::VersionInformation, 0),
+        exact(MARKER),
+    )]);
+    let image = Image::open(&image).unwrap();
+    let object = vec![0u8; 0x2000];
+    let positions: u64 = 1024;
+    let spent_with = |version_information: Vec<u64>| {
+        let request = PatternRequest {
+            selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
+            settings: PatternSettings {
+                bounds: &debar_matching::MatchingBounds::DEFAULT,
+                potentially_unwanted: false,
+                unwanted_categories: UnwantedCategories::Every,
+                every_match: true,
+                largest_object_for_regular_expressions: None,
+            },
+            object_length: object.len() as u64,
+            context: ObjectContext::TOP_LEVEL,
+            image_fuzzy_hash: None,
+        };
+        let mut work = WorkMeter::unlimited();
+        scan_object_within(
+            &image,
+            request,
+            || {
+                Ok(Some(ExecutableLayout {
+                    version_information,
+                    ..layout()
+                }))
+            },
+            &object,
+            &mut work,
+        )
+        .unwrap();
+        work.spent()
+    };
+
+    let without = spent_with(Vec::new());
+    let with_candidates = spent_with((0..positions).collect());
+
+    assert!(
+        with_candidates >= without + positions * 16 / 256,
+        "{with_candidates} work with {positions} version-information positions, {without} without"
+    );
+}
+
+#[test]
+fn a_scan_in_memory_whose_placement_is_refused_finds_nothing_after_it() {
+    let image = image_with(&[
+        (
+            EXECUTABLES,
+            in_executable(ExecutableAnchor::VersionInformation, 0),
+            exact(MARKER),
+        ),
+        (EXECUTABLES, Placement::Anywhere, exact(b"PLAINBODY")),
+    ]);
+    let image = Image::open(&image).unwrap();
+    let mut object = vec![0u8; 0x2000];
+    object[0x100..0x109].copy_from_slice(b"PLAINBODY");
+    let scanned = |work: &mut WorkMeter, version_information: Vec<u64>| {
+        let request = PatternRequest {
+            selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
+            settings: PatternSettings {
+                bounds: &debar_matching::MatchingBounds::DEFAULT,
+                potentially_unwanted: false,
+                unwanted_categories: UnwantedCategories::Every,
+                every_match: true,
+                largest_object_for_regular_expressions: None,
+            },
+            object_length: object.len() as u64,
+            context: ObjectContext::TOP_LEVEL,
+            image_fuzzy_hash: None,
+        };
+        scan_object_within(
+            &image,
+            request,
+            || {
+                Ok(Some(ExecutableLayout {
+                    version_information,
+                    ..layout()
+                }))
+            },
+            &object,
+            work,
+        )
+        .unwrap()
+        .detections
+        .len()
+    };
+    let every_position = || (0..0x2000).collect::<Vec<u64>>();
+    let mut plain_work = WorkMeter::unlimited();
+    let mut placed_work = WorkMeter::unlimited();
+    assert_eq!(scanned(&mut plain_work, Vec::new()), 1);
+    assert_eq!(scanned(&mut placed_work, every_position()), 1);
+    let allowed = plain_work.spent();
+    assert!(
+        placed_work.spent() >= allowed + 256,
+        "placement charges {} units beyond the plain scan's {allowed}",
+        placed_work.spent() - allowed
+    );
+
+    let mut plain_within = WorkMeter::allowing(allowed);
+    let mut placed_within = WorkMeter::allowing(allowed);
+    let plain_found = scanned(&mut plain_within, Vec::new());
+    let placed_found = scanned(&mut placed_within, every_position());
+
+    assert_eq!((plain_found, plain_within.ran_out()), (1, false));
+    assert_eq!((placed_found, placed_within.ran_out()), (0, true));
 }

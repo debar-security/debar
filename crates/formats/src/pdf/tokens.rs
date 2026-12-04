@@ -114,15 +114,32 @@ pub fn next_line_start<T: Searchable + ?Sized>(text: &T, at: u64, length: u64) -
         return None;
     }
     let mut position = at;
-    while !is_line_end(text.byte_or_nul(position)) {
+    while !is_line_end(text.scanned_byte(position)?) {
         left = left.checked_sub(1).filter(|left| *left > 0)?;
         position = position.checked_add(1)?;
     }
-    while is_line_end(text.byte_or_nul(position)) {
+    while is_line_end(text.scanned_byte(position)?) {
         left = left.checked_sub(1).filter(|left| *left > 0)?;
         position = position.checked_add(1)?;
     }
     Some(position)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalkedByte {
+    LineSkip,
+    Separator,
+    ObjectStart,
+    InAToken,
+}
+
+pub const fn walked_byte(byte: u8) -> WalkedByte {
+    match byte {
+        b'\n' | b'\r' | b'%' => WalkedByte::LineSkip,
+        b' ' | b'\t' | b'[' | 0x0b | 0x0c | b'<' => WalkedByte::Separator,
+        b'/' | b'(' => WalkedByte::ObjectStart,
+        _ => WalkedByte::InAToken,
+    }
 }
 
 pub fn next_object<T: Searchable + ?Sized>(text: &T, at: u64, length: u64) -> Option<u64> {
@@ -130,20 +147,20 @@ pub fn next_object<T: Searchable + ?Sized>(text: &T, at: u64, length: u64) -> Op
     let mut position = at;
     let mut in_object = true;
     while left > 0 {
-        match text.byte_or_nul(position) {
-            b'\n' | b'\r' | b'%' => {
+        match walked_byte(text.scanned_byte(position)?) {
+            WalkedByte::LineSkip => {
                 let line = next_line_start(text, position, left)?;
                 left = left.checked_sub(line.checked_sub(position)?)?;
                 position = line;
                 in_object = false;
             }
-            b' ' | b'\t' | b'[' | 0x0b | 0x0c | b'<' => {
+            WalkedByte::Separator => {
                 in_object = false;
                 position = position.checked_add(1)?;
                 left = left.checked_sub(1)?;
             }
-            b'/' | b'(' => return Some(position),
-            _ => {
+            WalkedByte::ObjectStart => return Some(position),
+            WalkedByte::InAToken => {
                 if !in_object {
                     return Some(position);
                 }
@@ -208,7 +225,7 @@ pub fn structure_space_back<T: Searchable + ?Sized>(text: &T, from: i64, start: 
 
 pub fn structure_space_forward<T: Searchable + ?Sized>(text: &T, from: u64, end: u64) -> u64 {
     let mut position = from;
-    while position < end && is_structure_space(text.byte_or_nul(position)) {
+    while position < end && text.scanned_byte(position).is_some_and(is_structure_space) {
         position = position.saturating_add(1);
     }
     position

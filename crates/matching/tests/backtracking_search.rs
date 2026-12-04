@@ -11,7 +11,9 @@ use debar_image::{
     Assertion, BacktrackingProgram, ByteSet, ExpressionTree, Greed, LookDirection, TreeRepetition,
     compile_backtracking,
 };
-use debar_matching::{BacktrackingBounds, BacktrackingSearch, backtracking_search};
+use debar_matching::{
+    BacktrackingBound, BacktrackingBounds, BacktrackingSearch, backtracking_search,
+};
 use regex_automata::{Input, MatchKind, meta};
 
 fn bytes(text: &[u8]) -> ExpressionTree {
@@ -74,20 +76,21 @@ fn look(direction: LookDirection, negated: bool, item: ExpressionTree) -> Expres
 fn search(tree: &ExpressionTree, subject: &[u8]) -> BacktrackingSearch {
     let program = compile_backtracking(tree).unwrap();
     let program = BacktrackingProgram::read(&program).unwrap();
-    backtracking_search(
-        &program,
-        subject,
-        0,
-        false,
-        BacktrackingBounds::FOR_SIGNATURES,
-    )
-    .unwrap()
+    backtracking_search(&program, subject, 0, false, BacktrackingBounds::default()).unwrap()
 }
 
 fn found(tree: &ExpressionTree, subject: &[u8]) -> Option<(usize, usize)> {
-    match search(tree, subject) {
+    let searched = search(tree, subject);
+    assert_ne!(
+        searched,
+        BacktrackingSearch::OutOfWork,
+        "a search with unlimited work ran out of it"
+    );
+    match searched {
         BacktrackingSearch::Found { start, end } => Some((start, end)),
-        BacktrackingSearch::NotFound | BacktrackingSearch::GaveUp => None,
+        BacktrackingSearch::NotFound
+        | BacktrackingSearch::GaveUp(_)
+        | BacktrackingSearch::OutOfWork => None,
     }
 }
 
@@ -245,7 +248,10 @@ fn an_expression_that_exhausts_the_step_bound_does_not_match() {
     ]);
     let mut subject = vec![b'a'; 25];
     subject.extend_from_slice(b"cab");
-    assert_eq!(search(&nested, &subject), BacktrackingSearch::GaveUp);
+    assert_eq!(
+        search(&nested, &subject),
+        BacktrackingSearch::GaveUp(BacktrackingBound::Steps)
+    );
     assert_eq!(found(&nested, b"aaaab"), Some((0, 5)));
 }
 
@@ -266,7 +272,10 @@ fn an_expression_that_exhausts_the_depth_bound_does_not_match() {
         subject
     };
     assert_eq!(found(&tree, &subject(500)), Some((0, 501)));
-    assert_eq!(search(&tree, &subject(5_000)), BacktrackingSearch::GaveUp);
+    assert_eq!(
+        search(&tree, &subject(5_000)),
+        BacktrackingSearch::GaveUp(BacktrackingBound::Choices)
+    );
 }
 
 #[test]
@@ -289,11 +298,11 @@ fn an_anchored_search_tries_only_its_starting_position() {
     let program = compile_backtracking(&bytes(b"b")).unwrap();
     let program = BacktrackingProgram::read(&program).unwrap();
     assert_eq!(
-        backtracking_search(&program, b"ab", 0, true, BacktrackingBounds::FOR_SIGNATURES).unwrap(),
+        backtracking_search(&program, b"ab", 0, true, BacktrackingBounds::default()).unwrap(),
         BacktrackingSearch::NotFound
     );
     assert_eq!(
-        backtracking_search(&program, b"ab", 1, true, BacktrackingBounds::FOR_SIGNATURES).unwrap(),
+        backtracking_search(&program, b"ab", 1, true, BacktrackingBounds::default()).unwrap(),
         BacktrackingSearch::Found { start: 1, end: 2 }
     );
 }
@@ -310,13 +319,8 @@ fn a_malformed_program_is_refused_or_never_matches_without_panicking() {
             let mut damaged = program.clone();
             damaged[position] = value;
             if let Ok(view) = BacktrackingProgram::read(&damaged) {
-                let _ = backtracking_search(
-                    &view,
-                    b"ababab",
-                    0,
-                    false,
-                    BacktrackingBounds::FOR_SIGNATURES,
-                );
+                let _ =
+                    backtracking_search(&view, b"ababab", 0, false, BacktrackingBounds::default());
             }
         }
     }
@@ -431,18 +435,18 @@ fn the_backtracking_engine_agrees_with_the_linear_engine_where_both_can_match() 
             let expected = linear
                 .search(&Input::new(&subject))
                 .map(|found| (found.start(), found.end()));
-            let actual = match backtracking_search(
-                &program,
-                &subject,
-                0,
-                false,
-                BacktrackingBounds::FOR_SIGNATURES,
-            )
-            .unwrap()
-            {
+            let searched =
+                backtracking_search(&program, &subject, 0, false, BacktrackingBounds::default())
+                    .unwrap();
+            assert_ne!(
+                searched,
+                BacktrackingSearch::OutOfWork,
+                "pattern {hir} ran out of unlimited work"
+            );
+            let actual = match searched {
                 BacktrackingSearch::Found { start, end } => Some((start, end)),
                 BacktrackingSearch::NotFound => None,
-                BacktrackingSearch::GaveUp => continue,
+                BacktrackingSearch::GaveUp(_) | BacktrackingSearch::OutOfWork => continue,
             };
             assert_eq!(
                 actual,

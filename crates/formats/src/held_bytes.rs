@@ -87,6 +87,10 @@ impl ObjectBytes for HeldBytes {
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.as_slice().read_at(offset, into)
     }
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        Some(self.bytes.as_slice())
+    }
 }
 
 #[cfg(test)]

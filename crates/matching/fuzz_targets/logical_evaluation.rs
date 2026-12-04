@@ -138,6 +138,7 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,

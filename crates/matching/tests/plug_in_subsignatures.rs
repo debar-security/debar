@@ -13,15 +13,19 @@ use debar_image::{
     ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed, Image,
     ImageBuilder, InclusiveRange, Indicator, KindCondition, KindDescription, LogicalConditions,
     LogicalOutcome, LogicalSignature, LookDirection, MaskedByte, ObjectKind, OwnBytes, Pattern,
-    PatternElement, Placement, RecognitionRank, RegularExpressionSubsignature, ReportWindows,
-    SignatureGroup, SignatureProgramId, SizeCondition, Subsignature, TreeRepetition,
-    ValueComparison,
+    PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    RegularExpressionSubsignature, ReportWindows, SignatureGroup, SignatureProgramId,
+    SizeCondition, Subsignature, TreeRepetition, ValueComparison,
 };
 use debar_matching::{
-    ContainerEntry, ExecutableLayout, GroupSelection, ObjectContext, PatternRequest,
-    PatternSettings, UnwantedCategories, container_entry_detections, scan_object,
+    BacktrackingBound, BacktrackingBounds, ByteWork, ChargedObjectBytes, ContainerEntry,
+    ExecutableLayout, GroupSelection, MatchedGroups, MatchingBounds, ObjectBytes, ObjectContext,
+    PatternOutcomes, PatternRequest, PatternScan, PatternSettings, ScanEnd, UnwantedCategories,
+    WorkMeter, container_entry_detections, scan_object, scan_object_within,
 };
+use debar_platform::input::InputError;
 use regex_syntax::hir::Hir;
+use std::cell::Cell;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 
@@ -128,6 +132,7 @@ fn detected_with(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -303,6 +308,7 @@ fn regular_expressions_skipped(image: &[u8], object: &[u8], largest: u64) -> boo
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -452,6 +458,100 @@ fn a_byte_comparison_reads_only_within_the_first_window() {
     assert_eq!(
         detected_with(&image_of(&[signature()], windows), &late, None, None),
         Vec::<String>::new()
+    );
+}
+
+struct EveryReadCountedAndCharged {
+    bytes: Vec<u8>,
+    work: WorkMeter,
+    bytes_read: Cell<u64>,
+}
+
+impl ObjectBytes for EveryReadCountedAndCharged {
+    fn length(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Read, into.len() as u64)?;
+        self.bytes.as_slice().read_at(offset, into)?;
+        self.bytes_read
+            .set(self.bytes_read.get() + into.len() as u64);
+        Ok(())
+    }
+}
+
+impl ChargedObjectBytes for EveryReadCountedAndCharged {
+    fn meter_each_read_charges(&self) -> &WorkMeter {
+        &self.work
+    }
+}
+
+#[test]
+fn a_paged_byte_comparison_is_charged_for_every_byte_it_reads_beyond_one_read_of_each_page() {
+    let one_byte_steps = Some(ReportWindows {
+        length: 64,
+        overlap: 63,
+    });
+    let image = image_of(
+        &[comparison(
+            4,
+            ByteEncoding::Binary(ByteOrder::Big),
+            vec![ValueComparison::Greater(512)],
+        )],
+        one_byte_steps,
+    );
+    let image = Image::open(&image).unwrap();
+    let mut bytes = b"..MARK".to_vec();
+    bytes.resize(3 * 128 * 1024, 0);
+    let object = EveryReadCountedAndCharged {
+        bytes,
+        work: WorkMeter::unlimited(),
+        bytes_read: Cell::new(0),
+    };
+    let paged = MatchingBounds {
+        whole_object_bytes: Some(0),
+        ..MatchingBounds::DEFAULT
+    };
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            bounds: &paged,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+        },
+        object_length: object.length(),
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    let mut work = object.work.clone();
+    let mut scan = PatternScan::reusing_with_layout_for(
+        &image,
+        request,
+        |_| Ok(None),
+        &MatchedGroups::default(),
+        &work,
+    )
+    .unwrap();
+    for chunk in object.bytes.chunks(64 * 1024) {
+        scan.feed(chunk).unwrap();
+    }
+    let ScanEnd::WholeObjectNeeded(waiting) = scan.finish().unwrap() else {
+        panic!("a byte comparison is matched over the whole object")
+    };
+    let fed = object.bytes_read.get();
+    waiting
+        .match_whole_object_within(&object, &mut work)
+        .unwrap();
+
+    let read_again = object.bytes_read.get() - fed;
+    let charged = work.spent() * 1024;
+    assert!(
+        charged + 1024 > read_again,
+        "matching read {read_again} bytes of the object again and was charged for {charged}"
     );
 }
 
@@ -646,6 +746,106 @@ fn word_run() -> ExpressionTree {
     }))
 }
 
+fn outcomes_reusing(
+    image: &Image<'_>,
+    object: &[u8],
+    steps_per_start: Option<u64>,
+    matched_before: &MatchedGroups,
+) -> PatternOutcomes {
+    let bounds = MatchingBounds {
+        backtracking: BacktrackingBounds {
+            steps_per_start,
+            ..BacktrackingBounds::DEFAULT
+        },
+        ..MatchingBounds::DEFAULT
+    };
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            bounds: &bounds,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    let mut scan = PatternScan::reusing(image, request, || Ok(None), matched_before).unwrap();
+    loop {
+        scan.feed(object).unwrap();
+        match scan.finish().unwrap() {
+            ScanEnd::Complete(outcomes) => return outcomes,
+            ScanEnd::SecondPassNeeded(second) => scan = *second,
+            ScanEnd::WholeObjectNeeded(waiting) => {
+                return waiting
+                    .match_whole_object(&object)
+                    .unwrap()
+                    .into_outcomes()
+                    .unwrap();
+            }
+        }
+    }
+}
+
+fn found_and_bounds_named(outcomes: &PatternOutcomes) -> (Vec<String>, Vec<BacktrackingBound>) {
+    (
+        outcomes
+            .logical
+            .detections()
+            .map(|detection| detection.name.clone())
+            .collect(),
+        outcomes.backtracking_bounds_reached.clone(),
+    )
+}
+
+#[test]
+fn a_group_cut_short_by_a_backtracking_bound_is_matched_again_as_a_fresh_scan_matches_it() {
+    let repeated_word = ExpressionTree::Concat(vec![
+        ExpressionTree::Capture {
+            group: 1,
+            item: Box::new(word_run()),
+        },
+        ExpressionTree::literal(b"="),
+        ExpressionTree::Backreference {
+            group: 1,
+            caseless: false,
+        },
+    ]);
+    let image = image_of(
+        &[with_expression(leaf(1), backtracking(repeated_word))],
+        None,
+    );
+    let image = Image::open(&image).unwrap();
+    let object = b"MARK aaaa=aa;";
+    let cut_short = outcomes_reusing(&image, object, Some(1), &MatchedGroups::default());
+    assert_eq!(
+        found_and_bounds_named(&cut_short),
+        (Vec::new(), vec![BacktrackingBound::Steps])
+    );
+
+    for steps_per_start in [Some(1), BacktrackingBounds::DEFAULT.steps_per_start] {
+        let fresh = outcomes_reusing(&image, object, steps_per_start, &MatchedGroups::default());
+        let reusing = outcomes_reusing(&image, object, steps_per_start, &cut_short.matched_groups);
+
+        assert_eq!(
+            found_and_bounds_named(&reusing),
+            found_and_bounds_named(&fresh),
+            "{steps_per_start:?} steps"
+        );
+    }
+    assert_eq!(
+        found_and_bounds_named(&outcomes_reusing(
+            &image,
+            object,
+            BacktrackingBounds::DEFAULT.steps_per_start,
+            &cut_short.matched_groups
+        )),
+        (vec!["Test.Regular".to_owned()], Vec::new())
+    );
+}
+
 #[test]
 fn a_regular_expression_with_a_backreference_matches_through_the_image() {
     let tree = ExpressionTree::Concat(vec![
@@ -712,6 +912,7 @@ fn a_logical_signature_that_triggers_a_program_reports_the_trigger_and_no_detect
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -858,6 +1059,7 @@ fn detected_inside(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
@@ -933,6 +1135,7 @@ fn a_regular_expression_placed_in_the_version_information_searches_the_whole_exe
         let request = PatternRequest {
             selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
             settings: PatternSettings {
+                bounds: &debar_matching::MatchingBounds::DEFAULT,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,
@@ -957,4 +1160,162 @@ fn a_regular_expression_placed_in_the_version_information_searches_the_whole_exe
     assert!(detected(Some(with_a_key_elsewhere)));
     assert!(detected(Some(ExecutableLayout::default())));
     assert!(!detected(None));
+}
+
+fn matched_in_memory(
+    image: &[u8],
+    object: &[u8],
+    whole_object_bytes: Option<u64>,
+) -> (Vec<String>, u64) {
+    matched_in_memory_wanting(image, object, whole_object_bytes, true)
+}
+
+fn matched_in_memory_wanting(
+    image: &[u8],
+    object: &[u8],
+    whole_object_bytes: Option<u64>,
+    every_match: bool,
+) -> (Vec<String>, u64) {
+    let image = Image::open(image).unwrap();
+    let bounds = debar_matching::MatchingBounds {
+        whole_object_bytes,
+        ..debar_matching::MatchingBounds::DEFAULT
+    };
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            bounds: &bounds,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match,
+            largest_object_for_regular_expressions: None,
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    let mut work = debar_matching::WorkMeter::unlimited();
+    let outcomes = scan_object_within(&image, request, || Ok(None), object, &mut work).unwrap();
+    let mut found: Vec<String> = outcomes
+        .logical
+        .detections()
+        .map(|detection| detection.name.clone())
+        .chain(
+            outcomes
+                .detections
+                .iter()
+                .map(|detection| detection.name.clone()),
+        )
+        .collect();
+    found.sort();
+    (found, work.spent())
+}
+
+#[test]
+fn bytes_in_memory_are_matched_whole_and_charged_alike_whatever_is_held() {
+    let image = image_of(&large_object_signatures(), None);
+    let end = LARGE_OBJECT_LENGTH;
+    let object = large_object(&[
+        (READ_BOUNDARY - 5, b"TAIL1234END"),
+        (end - 4096, b"TEXTabbbbbbbbbbbbbbbZ"),
+        (READ_BOUNDARY * 2, b"inject"),
+        (READ_BOUNDARY + 1000, b"var abc=abc;"),
+        (end - 100, b"MARK\x02\x01"),
+        (end - 12, b"LAST1234BYTE"),
+    ]);
+    let held_without_bound = matched_in_memory(&image, &object, None);
+    assert_eq!(held_without_bound.0.len(), 6);
+    for whole_object_bytes in [Some(0), Some(1024), Some(4 * 1024 * 1024)] {
+        assert_eq!(
+            matched_in_memory(&image, &object, whole_object_bytes),
+            held_without_bound,
+            "{whole_object_bytes:?}"
+        );
+    }
+    let stopping_early = image_with_an_early_body(&large_object_signatures());
+    let marked_again_past_the_first_window = large_object(&[(READ_BOUNDARY, b"MARK")]);
+    let stopped_early = matched_in_memory_wanting(
+        &stopping_early,
+        &marked_again_past_the_first_window,
+        None,
+        false,
+    );
+    assert_eq!(stopped_early.0, ["Test.Early"]);
+    let matched_through = matched_in_memory_wanting(
+        &stopping_early,
+        &marked_again_past_the_first_window,
+        None,
+        true,
+    );
+    let half_the_whole_object_charge = matched_through.1 / 2;
+    assert!(
+        matched_through.0.len() > stopped_early.0.len(),
+        "matched through, the whole object is matched: {:?}",
+        matched_through.0
+    );
+    assert!(
+        stopped_early.1 < half_the_whole_object_charge,
+        "a first pass that stops early matches nothing whole, so no byte it left unread is matched: {} work units, against {} to match the whole object",
+        stopped_early.1,
+        matched_through.1
+    );
+    for whole_object_bytes in [Some(0), Some(1024), Some(4 * 1024 * 1024)] {
+        assert_eq!(
+            matched_in_memory_wanting(
+                &stopping_early,
+                &marked_again_past_the_first_window,
+                whole_object_bytes,
+                false
+            ),
+            stopped_early,
+            "stopped early at {whole_object_bytes:?}"
+        );
+    }
+}
+
+fn image_with_an_early_body(signatures: &[Signature]) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    for signature in signatures {
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: GENERIC,
+                category: Category::Malware,
+                name: signature.name,
+                indicator: Indicator::Strong,
+                expression: &signature.expression,
+                subsignatures: &signature.subsignatures,
+                conditions: &LogicalConditions::default(),
+            })
+            .unwrap();
+    }
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &Pattern {
+                before: None,
+                elements: b"MARK"
+                    .iter()
+                    .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                    .collect(),
+                after: None,
+            },
+            outcome: PatternOutcome::Detection {
+                name: "Test.Early",
+                indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+    builder.set_report_windows(
+        GENERIC,
+        ReportWindows {
+            length: 64 * 1024,
+            overlap: 0,
+        },
+    );
+    builder.describe_object_kind(ObjectKind::BinaryData, binary_data());
+    builder.finish().unwrap()
 }

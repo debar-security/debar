@@ -343,6 +343,7 @@ fn engine_detections(
     every_match: bool,
 ) -> Vec<String> {
     let settings = PatternSettings {
+        bounds: &debar_matching::MatchingBounds::DEFAULT,
         potentially_unwanted: false,
         unwanted_categories: UnwantedCategories::Every,
         every_match,
@@ -633,6 +634,7 @@ fn a_type_recognition_pattern_is_found_at_every_offset_it_matches() {
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
         settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
             every_match: false,

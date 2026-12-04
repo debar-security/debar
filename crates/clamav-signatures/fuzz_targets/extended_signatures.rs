@@ -32,6 +32,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let image = Image::open(&bytes).expect("a built image opens");
     let settings = PatternSettings {
+        bounds: &debar_matching::MatchingBounds::DEFAULT,
         potentially_unwanted: true,
         unwanted_categories: UnwantedCategories::Every,
         every_match: true,

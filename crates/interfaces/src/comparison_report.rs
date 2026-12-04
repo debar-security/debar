@@ -289,6 +289,10 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::EmailMimeArguments => "email-mime-arguments",
         Limit::EmailMimeParts => "email-mime-parts",
         Limit::LargestRegularExpressionObject => "regular-expression-object-size",
+        Limit::RegularExpressionSteps => "regular-expression-steps",
+        Limit::RegularExpressionChoices => "regular-expression-choices",
+        Limit::RegularExpressionStack => "regular-expression-stack",
+        Limit::RegularExpressionInstructionsPerStep => "regular-expression-instructions-per-step",
     }
 }
 
