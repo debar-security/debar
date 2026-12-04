@@ -1970,5 +1970,5 @@ fn the_fuzz_tree_screen_refuses_a_linked_manifest_whether_or_not_it_is_tracked()
         assert_refused_only_for(&findings, "fuzz/Cargo.toml is, or lies under, a symlink");
         assert_eq!(findings.len(), 1, "{findings:?}");
     }
-    assert!(the_fuzz_tree_screen(&tracked, &|_| false).is_empty());
+    assert_eq!(the_fuzz_tree_screen(&tracked, &|_| false).len(), 0);
 }
