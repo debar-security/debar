@@ -7,7 +7,7 @@ use std::process::{Command, ExitCode};
 use xtask::borrowed_pieces::release_blockers;
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
-use xtask::fuzz_roots::{WorkspaceMember, pinned_channel};
+use xtask::fuzz_roots::{WorkspaceMember, fuzz_roots, pinned_channel};
 use xtask::fuzz_tree::{
     FuzzTreeReading, lies_under_a_symlink, list_directory, read_the_fuzz_tree, the_fuzz_tree_screen,
 };
@@ -101,9 +101,19 @@ impl Check {
         )
     }
 
+    fn hands_the_fuzz_manifest_to_cargo(self) -> bool {
+        matches!(
+            self,
+            Self::Dependencies | Self::UnsafeCode | Self::FuzzTargets
+        )
+    }
+
     fn run(self, root: &Path) -> Result<(), Failure> {
         if self.reads_the_fuzz_tree() {
             screen_the_fuzz_tree(root)?;
+        }
+        if self.hands_the_fuzz_manifest_to_cargo() {
+            screen_the_fuzz_manifest(root)?;
         }
         match self {
             Self::Format => run_command(root, "cargo", &["fmt", "--all", "--check"]),
@@ -254,6 +264,22 @@ fn screen_the_fuzz_tree(root: &Path) -> Result<(), Failure> {
     report_findings(&the_fuzz_tree_screen(&tracked, &is_symlinked))
 }
 
+fn screen_the_fuzz_manifest(root: &Path) -> Result<(), Failure> {
+    let manifest = read_text(root, FUZZ_MANIFEST)?;
+    let members = workspace_members(root)?;
+    let mut findings: Vec<String> = fuzz_roots(&manifest, &[], &members)
+        .1
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    findings.extend(
+        fuzz_dependency_findings(&manifest, &members)?
+            .iter()
+            .map(ToString::to_string),
+    );
+    report_findings(&findings)
+}
+
 fn run_every_change_check(root: &Path) -> Result<(), Failure> {
     screen_the_fuzz_tree(root)?;
     let failed: Vec<&str> = EVERY_CHANGE
@@ -294,6 +320,7 @@ fn run_miri(root: &Path) -> Result<(), Failure> {
 
 fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
     Check::LintTables.run(root)?;
+    screen_the_fuzz_manifest(root)?;
     let nightly = read_text(root, NIGHTLY_TOOLCHAIN_FILE)?;
     let toolchain = format!("+{}", nightly.trim());
     let fuzz = root.join(FUZZ_DIRECTORY);

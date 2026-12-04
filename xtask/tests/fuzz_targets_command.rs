@@ -20,12 +20,15 @@ mod entry {
 ";
 const FAKE_CARGO: &str = "#!/bin/sh
 echo \"$@\" >> \"$CARGO_LOG\"
+case \"$PWD\" in */fuzz) echo \"$@\" >> \"$CARGO_FUZZ_LOG\";; esac
+case \" $* \" in *\" fuzz/Cargo.toml \"*) echo \"$@\" >> \"$CARGO_FUZZ_LOG\";; esac
 if [ \"$1\" = metadata ]; then exec \"$REAL_CARGO\" \"$@\"; fi
 ";
 
 struct Repository {
     root: PathBuf,
     cargo_log: PathBuf,
+    fuzz_log: PathBuf,
 }
 
 impl Repository {
@@ -37,6 +40,7 @@ impl Repository {
         let root = new_directory(name);
         let repository = Self {
             cargo_log: root.join("cargo.log"),
+            fuzz_log: root.join("cargo-fuzz.log"),
             root,
         };
         repository.write("Cargo.toml", &workspace_manifest());
@@ -57,7 +61,15 @@ impl Repository {
             assert!(status, "git {arguments:?}");
         };
         git(&["init", "-q"]);
-        git(&["add", "-A", "--", ".", ":!bin", ":!cargo.log"]);
+        git(&[
+            "add",
+            "-A",
+            "--",
+            ".",
+            ":!bin",
+            ":!cargo.log",
+            ":!cargo-fuzz.log",
+        ]);
         repository
     }
 
@@ -83,11 +95,18 @@ impl Repository {
     }
 
     fn track_everything(&self) {
-        let tracked =
-            hermetic(Command::new("git").args(["add", "-A", "--", ".", ":!bin", ":!cargo.log"]))
-                .current_dir(&self.root)
-                .status()
-                .is_ok_and(|status| status.success());
+        let tracked = hermetic(Command::new("git").args([
+            "add",
+            "-A",
+            "--",
+            ".",
+            ":!bin",
+            ":!cargo.log",
+            ":!cargo-fuzz.log",
+        ]))
+        .current_dir(&self.root)
+        .status()
+        .is_ok_and(|status| status.success());
         assert!(tracked);
     }
 
@@ -98,11 +117,18 @@ impl Repository {
         assert!(std::fs::write(&elsewhere, text).is_ok());
         assert!(std::fs::remove_file(&manifest).is_ok());
         link(&elsewhere, &manifest);
-        let tracked =
-            hermetic(Command::new("git").args(["add", "-A", "--", ".", ":!bin", ":!cargo.log"]))
-                .current_dir(&self.root)
-                .status()
-                .is_ok_and(|status| status.success());
+        let tracked = hermetic(Command::new("git").args([
+            "add",
+            "-A",
+            "--",
+            ".",
+            ":!bin",
+            ":!cargo.log",
+            ":!cargo-fuzz.log",
+        ]))
+        .current_dir(&self.root)
+        .status()
+        .is_ok_and(|status| status.success());
         assert!(tracked);
     }
 
@@ -116,12 +142,17 @@ impl Repository {
             )
             .env("REAL_CARGO", std::env::var("CARGO").unwrap_or_default())
             .env("CARGO_LOG", &self.cargo_log)
+            .env("CARGO_FUZZ_LOG", &self.fuzz_log)
             .output()
             .unwrap_or_else(|error| panic!("cannot run xtask: {error}"))
     }
 
     fn cargo_invocations(&self) -> String {
         std::fs::read_to_string(&self.cargo_log).unwrap_or_default()
+    }
+
+    fn fuzz_workspace_invocations(&self) -> String {
+        std::fs::read_to_string(&self.fuzz_log).unwrap_or_default()
     }
 
     fn toolchain_invocations(&self) -> String {
@@ -364,8 +395,7 @@ fn a_loose_requirement_in_the_fuzz_workspace_fails_the_standalone_dependencies_c
         assert!(!outcome.status.success());
         let reason = String::from_utf8_lossy(&outcome.stderr);
         assert!(
-            reason.contains("debar-fuzz depends on cap as")
-                && reason.contains("name one exact version"),
+            reason.contains("declares the dependency cap"),
             "{lockfile:?}: {reason}"
         );
         let after = std::fs::read(repository.root.join("fuzz/Cargo.lock")).ok();
@@ -423,4 +453,40 @@ fn xtask_fuzz_refuses_an_include_that_crosses_a_symlink_before_any_build_and_goe
             );
         }
     }
+}
+
+#[test]
+fn a_fuzz_manifest_with_a_git_source_is_refused_by_name_before_cargo_reads_it() {
+    let sourced = fuzz_manifest().replace(
+        "[dependencies]\n\n",
+        "[dependencies]\ncap = { git = \"https://example.invalid/x\" }\n\n",
+    );
+    for task in ["dependencies", "check"] {
+        let repository = Repository::with_fuzz_manifest(
+            &format!("sourced-{task}"),
+            &[REGISTERED_TARGET],
+            &sourced,
+        );
+
+        let outcome = repository.run_in(task, &repository.root);
+
+        assert!(!outcome.status.success(), "{task}");
+        let reason = String::from_utf8_lossy(&outcome.stderr);
+        assert!(
+            reason.contains("declares the dependency cap, with `git`"),
+            "{task}: {reason}"
+        );
+        assert_eq!(repository.fuzz_workspace_invocations(), "", "{task}");
+    }
+    let control = Repository::with_targets("unsourced", &[REGISTERED_TARGET]);
+
+    control.run_in("dependencies", &control.root);
+
+    assert!(
+        control
+            .fuzz_workspace_invocations()
+            .contains("fuzz/Cargo.toml"),
+        "{}",
+        control.fuzz_workspace_invocations()
+    );
 }
