@@ -10,7 +10,7 @@ use xtask::fuzz_roots::{
 };
 use xtask::fuzz_tree::{
     FuzzTreeReading, files_on_disk, fuzz_tree_symlinks, lies_under_a_symlink, list_directory,
-    read_the_fuzz_tree,
+    read_the_fuzz_tree, the_fuzz_tree_screen,
 };
 
 const TARGET_PATH: &str = "crates/formats/fuzz_targets/zip_members.rs";
@@ -1953,4 +1953,22 @@ fn a_name_a_top_level_function_has_is_not_bound_anywhere_else_in_a_fuzz_target()
         &[],
     );
     assert_accepted(&in_the_library);
+}
+
+#[test]
+fn the_fuzz_tree_screen_refuses_a_linked_manifest_whether_or_not_it_is_tracked() {
+    let linked = |path: &str| path == "fuzz/Cargo.toml";
+    let tracked = vec!["fuzz/Cargo.toml".to_owned()];
+    let untracked: Vec<String> = Vec::new();
+
+    for paths in [&tracked, &untracked] {
+        let findings: Vec<String> = the_fuzz_tree_screen(paths, &linked)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+
+        assert_refused_only_for(&findings, "fuzz/Cargo.toml is, or lies under, a symlink");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+    }
+    assert!(the_fuzz_tree_screen(&tracked, &|_| false).is_empty());
 }

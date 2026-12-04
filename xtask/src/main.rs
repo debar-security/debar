@@ -9,7 +9,7 @@ use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_roots::{WorkspaceMember, pinned_channel};
 use xtask::fuzz_tree::{
-    FuzzTreeReading, fuzz_tree_symlinks, lies_under_a_symlink, list_directory, read_the_fuzz_tree,
+    FuzzTreeReading, lies_under_a_symlink, list_directory, read_the_fuzz_tree, the_fuzz_tree_screen,
 };
 use xtask::layers::{deny_wrapper_findings, fuzz_dependency_findings, layer_findings};
 use xtask::lint_tables::{
@@ -89,7 +89,22 @@ impl Check {
         }
     }
 
+    fn reads_the_fuzz_tree(self) -> bool {
+        matches!(
+            self,
+            Self::Dependencies
+                | Self::LintTables
+                | Self::Layers
+                | Self::ReferenceMentions
+                | Self::UnsafeCode
+                | Self::FuzzTargets
+        )
+    }
+
     fn run(self, root: &Path) -> Result<(), Failure> {
+        if self.reads_the_fuzz_tree() {
+            screen_the_fuzz_tree(root)?;
+        }
         match self {
             Self::Format => run_command(root, "cargo", &["fmt", "--all", "--check"]),
             Self::Lints => run_command(
@@ -233,7 +248,14 @@ fn usage() -> Failure {
     ))
 }
 
+fn screen_the_fuzz_tree(root: &Path) -> Result<(), Failure> {
+    let tracked = tracked_paths(root)?;
+    let is_symlinked = |path: &str| lies_under_a_symlink(root, path);
+    report_findings(&the_fuzz_tree_screen(&tracked, &is_symlinked))
+}
+
 fn run_every_change_check(root: &Path) -> Result<(), Failure> {
+    screen_the_fuzz_tree(root)?;
     let failed: Vec<&str> = EVERY_CHANGE
         .iter()
         .filter_map(|check| {
@@ -271,6 +293,7 @@ fn run_miri(root: &Path) -> Result<(), Failure> {
 }
 
 fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
+    screen_the_fuzz_tree(root)?;
     let nightly = read_text(root, NIGHTLY_TOOLCHAIN_FILE)?;
     let toolchain = format!("+{}", nightly.trim());
     let fuzz = root.join(FUZZ_DIRECTORY);
@@ -469,7 +492,7 @@ fn workspace_members(root: &Path) -> Result<Vec<WorkspaceMember>, Failure> {
 fn read_the_fuzz_tree_of(root: &Path) -> Result<FuzzTreeReading, Failure> {
     let tracked = tracked_paths(root)?;
     let is_symlinked = |path: &str| lies_under_a_symlink(root, path);
-    let linked = fuzz_tree_symlinks(&tracked, &is_symlinked);
+    let linked = the_fuzz_tree_screen(&tracked, &is_symlinked);
     if !linked.is_empty() {
         return Ok(FuzzTreeReading {
             findings: linked,

@@ -38,6 +38,21 @@ pub fn fuzz_tree_symlinks(
         .collect()
 }
 
+#[must_use]
+pub fn the_fuzz_tree_screen(
+    tracked: &[String],
+    is_symlinked: &dyn Fn(&str) -> bool,
+) -> Vec<LintTableFinding> {
+    let mut findings = fuzz_tree_symlinks(tracked, is_symlinked);
+    if !tracked.iter().any(|path| path == MANIFEST) && is_symlinked(MANIFEST) {
+        findings.push(finding(
+            MANIFEST,
+            "is, or lies under, a symlink in the fuzz tree",
+        ));
+    }
+    findings
+}
+
 pub fn files_on_disk(tree: &FuzzTree<'_>) -> Result<Vec<String>, Vec<LintTableFinding>> {
     let mut found = Vec::new();
     let mut unreadable = Vec::new();

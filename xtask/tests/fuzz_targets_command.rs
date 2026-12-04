@@ -74,12 +74,31 @@ impl Repository {
     }
 
     fn run_fuzz_targets(&self) -> Output {
-        self.run_fuzz_targets_in(&self.root)
+        self.run_in("fuzz-targets", &self.root)
     }
 
     fn run_fuzz_targets_in(&self, directory: &Path) -> Output {
+        self.run_in("fuzz-targets", directory)
+    }
+
+    fn link_the_fuzz_manifest(&self) {
+        let elsewhere = self.root.join("elsewhere.toml");
+        let manifest = self.root.join("fuzz/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+        assert!(std::fs::write(&elsewhere, text).is_ok());
+        assert!(std::fs::remove_file(&manifest).is_ok());
+        link(&elsewhere, &manifest);
+        let tracked =
+            hermetic(Command::new("git").args(["add", "-A", "--", ".", ":!bin", ":!cargo.log"]))
+                .current_dir(&self.root)
+                .status()
+                .is_ok_and(|status| status.success());
+        assert!(tracked);
+    }
+
+    fn run_in(&self, task: &str, directory: &Path) -> Output {
         let path = std::env::var("PATH").unwrap_or_default();
-        hermetic(Command::new(env!("CARGO_BIN_EXE_xtask")).arg("fuzz-targets"))
+        hermetic(Command::new(env!("CARGO_BIN_EXE_xtask")).arg(task))
             .current_dir(directory)
             .env(
                 "PATH",
@@ -136,6 +155,14 @@ fn hermetic(command: &mut Command) -> &mut Command {
     }
     command.env("GIT_CONFIG_GLOBAL", "/dev/null")
 }
+
+#[cfg(unix)]
+fn link(target: &Path, at: &Path) {
+    assert!(std::os::unix::fs::symlink(target, at).is_ok());
+}
+
+#[cfg(not(unix))]
+fn link(_target: &Path, _at: &Path) {}
 
 #[cfg(unix)]
 fn make_executable(path: &Path) {
@@ -261,4 +288,35 @@ fn a_checkout_whose_directory_name_ends_in_a_carriage_return_is_checked_as_itsel
 
     let reason = String::from_utf8_lossy(&outcome.stderr);
     assert!(outcome.status.success(), "{reason}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_fuzz_manifest_is_refused_by_name_before_any_check_reads_the_fuzz_tree() {
+    for task in [
+        "check",
+        "layers",
+        "dependencies",
+        "lint-tables",
+        "unsafe-code",
+        "reference-mentions",
+        "fuzz-targets",
+    ] {
+        let repository = Repository::with_targets(&format!("linked-{task}"), &[REGISTERED_TARGET]);
+        repository.link_the_fuzz_manifest();
+
+        let outcome = repository.run_in(task, &repository.root);
+
+        assert!(!outcome.status.success(), "{task}");
+        let reason = String::from_utf8_lossy(&outcome.stderr);
+        assert!(
+            reason.contains("fuzz/Cargo.toml is, or lies under, a symlink in the fuzz tree"),
+            "{task}: {reason}"
+        );
+        assert!(
+            !reason.contains("==> "),
+            "{task} went on to a check: {reason}"
+        );
+        assert_eq!(repository.cargo_invocations(), "", "{task}");
+    }
 }
