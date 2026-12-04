@@ -14,6 +14,17 @@ pub trait Searchable {
     fn byte_or_nul(&self, at: u64) -> u8 {
         self.byte(at).unwrap_or(0)
     }
+
+    fn scanned_byte(&self, at: u64) -> Option<u8> {
+        if at >= self.length() {
+            return Some(0);
+        }
+        self.byte(at)
+    }
+
+    fn refused(&self) -> bool {
+        false
+    }
 }
 
 impl Searchable for [u8] {
