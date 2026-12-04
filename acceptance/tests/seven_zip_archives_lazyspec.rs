@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use acceptance::produced_bytes::seen_by_signatures;
 use acceptance::seven_zip_archive::{
-    Archive, Branches, Entry, Folder, Method, branch_filtered, crc32, seven_zip_archive,
-    stored_lzma2,
+    Archive, Branches, Entry, Folder, Kind, Method, PPMD_MEMORY, branch_filtered, crc32,
+    seven_zip_archive, split_by_bcj2, stored_lzma2,
 };
 use acceptance::{
     CompiledImage, Failure, Outcome, comparison_report_objects, compile, detections, lowercase_hex,
@@ -28,6 +28,10 @@ const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const INNER: &str = "Test.Inner.UNOFFICIAL";
 const ARM_WORD_BYTES: usize = 4;
+const PPMD: Method = Method::Ppmd {
+    memory: PPMD_MEMORY,
+};
+const INVALID_LZMA2_CONTROL: u8 = 0x03;
 
 fn databases(test: &str, container_signatures: &str) -> Outcome<(PathBuf, CompiledImage)> {
     let directory = scratch_directory(test)?;
@@ -514,6 +518,114 @@ fn a_failed_check_in_native_mode(requirement: &str, directory: &Path, image: &Pa
     Ok(())
 }
 
+fn a_ppmd_stream_with_bytes_after_it(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) -> Outcome<()> {
+    let (padded, [_, second, third]) = three_files(&[Folder::of(PPMD)], true);
+    let found = objects(
+        directory,
+        image,
+        &seven_zip_archive(&padded.padding_folder(0, 1))?.bytes,
+        &[],
+    )?;
+    assert_eq!(
+        member_hashes(&found)?,
+        [sha256(&second), sha256(&third)],
+        "{requirement}: a PPMd stream with a byte after it"
+    );
+    assert_eq!(
+        limits(archive_object(&found)?),
+        Some(&json!(["damaged-structure"])),
+        "{requirement}: a PPMd stream with a byte after it"
+    );
+    Ok(())
+}
+
+fn failed_streams_of_a_bcj2_folder(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) -> Outcome<()> {
+    const MAIN: usize = 0;
+    const CALLS: usize = 2;
+    const JUMPS: usize = 3;
+    let files = x86_files();
+    let [first, second, third] = &files;
+    let whole = files.concat();
+    let after_the_first = |folder: &[u8]| -> Outcome<Vec<String>> {
+        let second_end = first.len().saturating_add(second.len());
+        Ok(vec![
+            sha256(
+                folder
+                    .get(first.len()..second_end)
+                    .ok_or_else(|| missing("second file of the folder"))?,
+            ),
+            sha256(
+                folder
+                    .get(second_end..second_end.saturating_add(third.len()))
+                    .ok_or_else(|| missing("third file of the folder"))?,
+            ),
+        ])
+    };
+    let lzma2 = in_one_folder(
+        Folder::with_branches(Method::Lzma2, Branches::X86InFourStreams),
+        &files,
+    )
+    .without_file_checks();
+    let written = seven_zip_archive(&lzma2)?;
+    for (stream, layout) in [(CALLS, "its call stream"), (JUMPS, "its jump stream")] {
+        let at = written
+            .streams
+            .first()
+            .and_then(|streams| streams.get(stream))
+            .ok_or_else(|| missing("stream of the folder"))?
+            .start;
+        let broken = with_byte(&written.bytes, at, |byte| *byte = INVALID_LZMA2_CONTROL)?;
+        let found = objects(directory, image, &broken, &[])?;
+        assert_eq!(
+            member_hashes(&found)?,
+            after_the_first(&vec![0; whole.len()])?,
+            "{requirement}: a BCJ2 folder that fails in {layout}"
+        );
+    }
+
+    let main = split_by_bcj2(&whole)?
+        .into_iter()
+        .nth(MAIN)
+        .ok_or_else(|| missing("main stream of the split"))?;
+    let decoded_of_the_main = main.len() / 2;
+    let cut_main = in_one_folder(
+        Folder::with_branches(
+            Method::Lzma2Stored {
+                cut_after: Some(decoded_of_the_main),
+            },
+            Branches::X86InFourStreams,
+        ),
+        &files,
+    )
+    .without_file_checks();
+    let mut as_decoded = vec![0; whole.len().saturating_sub(main.len())];
+    as_decoded.extend_from_slice(
+        main.get(..decoded_of_the_main)
+            .ok_or_else(|| missing("decoded part of the main stream"))?,
+    );
+    as_decoded.resize(whole.len(), 0);
+    let found = objects(directory, image, &seven_zip_archive(&cut_main)?.bytes, &[])?;
+    assert_eq!(
+        member_hashes(&found)?,
+        after_the_first(&as_decoded)?,
+        "{requirement}: a BCJ2 folder whose main stream fails"
+    );
+    assert_eq!(
+        limits(archive_object(&found)?),
+        Some(&json!(["damaged-structure"])),
+        "{requirement}: a BCJ2 folder whose main stream fails"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_7z_folder_that_fails_to_decode_has_its_first_file_unscanned_and_the_rest_cut_from_what_was_decoded()
 -> Outcome<()> {
@@ -601,6 +713,8 @@ fn a_7z_folder_that_fails_to_decode_has_its_first_file_unscanned_and_the_rest_cu
     );
     a_wrong_folder_check(REQUIREMENT, &directory, &compiled.image)?;
     a_failed_check_in_native_mode(REQUIREMENT, &directory, &compiled.image)?;
+    a_ppmd_stream_with_bytes_after_it(REQUIREMENT, &directory, &compiled.image)?;
+    failed_streams_of_a_bcj2_folder(REQUIREMENT, &directory, &compiled.image)?;
     assert_eq!(
         stored_lzma2(b"x", None).last(),
         Some(&0),
@@ -1034,6 +1148,49 @@ fn a_7z_folder_declaring_more_than_1_gib_has_none_of_its_files_scanned() -> Outc
         Some(&json!(["LargestDecodedFolder"])),
         "{REQUIREMENT}: native mode"
     );
+    twenty_thousand_files_of_a_folder_over_a_gibibyte(REQUIREMENT)
+}
+
+fn twenty_thousand_files_of_a_folder_over_a_gibibyte(requirement: &str) -> Outcome<()> {
+    const FILES: usize = 20_000;
+    const TWO_GIBIBYTES: u64 = 2 << 30;
+    let (directory, compiled) = databases(
+        "7z-many-files-over-a-gibibyte",
+        "Test.LastOfMany:CL_TYPE_7Z:*:^z\\.txt$:*:*:*:19999:*:\n",
+    )?;
+    let many: Vec<Entry> = (0..FILES)
+        .map(|index| {
+            let name = if index.saturating_add(1) == FILES {
+                "z.txt".to_owned()
+            } else {
+                format!("{index}.txt")
+            };
+            Entry::file(&name, format!("file {index}").as_bytes(), 0)
+        })
+        .collect();
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &seven_zip_archive(
+            &Archive::new(&[Folder::of(Method::Lzma2)], many)
+                .declaring_for_folder(0, TWO_GIBIBYTES),
+        )?
+        .bytes,
+        &[],
+    )?;
+    let layout = "a folder over 1 GiB holding 20,000 files";
+    assert!(members(&found)?.is_empty(), "{requirement}: {layout}");
+    let archive = archive_object(&found)?;
+    assert_eq!(
+        limits(archive),
+        Some(&json!(["decoded-folder-size"])),
+        "{requirement}: {layout}"
+    );
+    assert_eq!(
+        distinct(archive),
+        ["Test.LastOfMany.UNOFFICIAL"],
+        "{requirement}: {layout}"
+    );
     Ok(())
 }
 
@@ -1112,103 +1269,98 @@ fn every_file_of_a_solid_7z_folder_is_scanned_in_work_that_grows_linearly_with_t
     Ok(())
 }
 
+fn x86_files() -> [Vec<u8>; 3] {
+    let calls_and_jumps = |body: &[u8], tag: &str| {
+        let mut contents = text_holding(body, tag, 20);
+        for target in 0u8..64 {
+            contents.extend_from_slice(&[0xe8, target, 0x00, 0x00, 0x00, 0x90]);
+            contents.extend_from_slice(&[0xe9, target, 0x00, 0x00, 0x00, 0x90]);
+        }
+        contents.extend_from_slice(&text_holding(b"", tag, 10));
+        contents
+    };
+    [
+        calls_and_jumps(b"MEMBERBODY", "the first file"),
+        calls_and_jumps(b"INNERBODYTEXT", "the second file"),
+        calls_and_jumps(b"MEMBERBODY", "the third file"),
+    ]
+}
+
+fn in_one_folder(folder: Folder, files: &[Vec<u8>; 3]) -> Archive {
+    let [first, second, third] = files;
+    Archive::new(
+        &[folder],
+        vec![
+            Entry::file("a.txt", first, 0),
+            Entry::file("b.txt", second, 0),
+            Entry::file("c.txt", third, 0),
+        ],
+    )
+}
+
 #[test]
-fn a_7z_folder_debar_does_not_decode_has_none_of_its_files_scanned_and_names_unsupported_compression()
+fn a_7z_folder_compressed_with_ppmd_or_split_into_four_streams_by_bcj2_has_its_files_scanned()
 -> Outcome<()> {
-    const REQUIREMENT: &str = "A 7z Folder Debar Does Not Decode Has None Of Its Files Scanned And Names Unsupported Compression";
-    const FILES: usize = 20_000;
-    let (directory, compiled) = databases(
-        "7z-not-decoded",
-        "Test.NotDecoded:CL_TYPE_7Z:*:^a\\.txt$:*:*:*:1:*:\n\
-         Test.LastOfMany:CL_TYPE_7Z:*:^z\\.txt$:*:*:*:19999:*:\n",
+    const REQUIREMENT: &str =
+        "A 7z Folder Compressed With PPMd Or Split Into Four Streams By BCJ2 Has Its Files Scanned";
+    let (directory, compiled) = databases("7z-ppmd-and-bcj2", "")?;
+    let scanned = |archive: &Archive, layout: &str| -> Outcome<()> {
+        let written = seven_zip_archive(archive)?;
+        let found = objects(&directory, &compiled.image, &written.bytes, &[])?;
+        let wanted: Vec<String> = archive
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                Kind::File { contents, .. } => Some(sha256(contents)),
+                Kind::EmptyFile | Kind::Directory => None,
+            })
+            .collect();
+        assert_eq!(member_hashes(&found)?, wanted, "{REQUIREMENT}: {layout}");
+        let mut found_names: Vec<String> = found.iter().flat_map(detections).collect();
+        found_names.sort();
+        found_names.dedup();
+        assert_eq!(found_names, [INNER, MEMBER], "{REQUIREMENT}: {layout}");
+        let archive_found = archive_object(&found)?;
+        assert_eq!(
+            limits(archive_found),
+            Some(&json!([])),
+            "{REQUIREMENT}: {layout}"
+        );
+        Ok(())
+    };
+
+    let (ppmd, _) = three_files(&[Folder::of(PPMD)], true);
+    scanned(&ppmd, "a solid PPMd folder")?;
+    let (separate, _) = three_files(
+        &[Folder::of(PPMD), Folder::of(PPMD), Folder::of(PPMD)],
+        false,
+    );
+    scanned(&separate, "a PPMd folder for each file")?;
+    let (encoded, _) = three_files(&[Folder::of(Method::Lzma2)], true);
+    scanned(
+        &encoded.with_an_encoded_header(PPMD),
+        "a header compressed with PPMd",
     )?;
-    let other = text_holding(b"INNERBODYTEXT", "a file of another folder", 30);
-    for (layout, folder) in [
-        ("a PPMd folder", Folder::of(Method::Ppmd)),
-        (
-            "an x86 folder in four streams",
-            Folder::with_branches(Method::Lzma, Branches::X86InFourStreams),
-        ),
+
+    let files = x86_files();
+    let streams = split_by_bcj2(&files.concat())?;
+    assert!(
+        streams.iter().all(|stream| !stream.is_empty()),
+        "{REQUIREMENT}: every stream of the split holds bytes"
+    );
+    for (method, layout) in [
+        (Method::Copy, "BCJ2 over stored streams"),
+        (Method::Lzma, "BCJ2 over LZMA"),
+        (Method::Lzma2, "BCJ2 over LZMA2"),
+        (PPMD, "BCJ2 over PPMd"),
     ] {
-        let not_decoded = text_holding(b"MEMBERBODY", &format!("a file of {layout}"), 30);
-        let archive = Archive::new(
-            &[Folder::of(Method::Lzma2), folder],
-            vec![
-                Entry::file("c.txt", &other, 0),
-                Entry::file("a.txt", &not_decoded, 1),
-            ],
-        );
-
-        let found = objects(
-            &directory,
-            &compiled.image,
-            &seven_zip_archive(&archive)?.bytes,
-            &[],
+        scanned(
+            &in_one_folder(
+                Folder::with_branches(method, Branches::X86InFourStreams),
+                &files,
+            ),
+            layout,
         )?;
-
-        assert_eq!(
-            member_hashes(&found)?,
-            [sha256(&other)],
-            "{REQUIREMENT}: {layout}"
-        );
-        let archive = archive_object(&found)?;
-        assert_eq!(
-            distinct(archive),
-            ["Test.NotDecoded.UNOFFICIAL"],
-            "{REQUIREMENT}: {layout}"
-        );
-        assert_eq!(
-            limits(archive),
-            Some(&json!(["unsupported-compression"])),
-            "{REQUIREMENT}: {layout}"
-        );
-
-        let plain = b"a file no signature matches";
-        let report = native_report(
-            &directory,
-            &compiled.image,
-            &Archive::new(&[folder], vec![Entry::file("b.txt", plain, 0)]),
-        )?;
-        assert_eq!(
-            report.get("verdict"),
-            Some(&json!("NotWhollyScanned")),
-            "{REQUIREMENT}: {layout} in native mode"
-        );
-        assert_eq!(
-            limits(&report),
-            Some(&json!(["UnsupportedCompression"])),
-            "{REQUIREMENT}: {layout} in native mode"
-        );
     }
-
-    let many: Vec<Entry> = (0..FILES)
-        .map(|index| {
-            let name = if index + 1 == FILES {
-                "z.txt".to_owned()
-            } else {
-                format!("{index}.txt")
-            };
-            Entry::file(&name, format!("file {index}").as_bytes(), 0)
-        })
-        .collect();
-    let found = objects(
-        &directory,
-        &compiled.image,
-        &seven_zip_archive(&Archive::new(&[Folder::of(Method::Ppmd)], many))?.bytes,
-        &[],
-    )?;
-    let layout = "a PPMd folder holding 20,000 files";
-    assert!(members(&found)?.is_empty(), "{REQUIREMENT}: {layout}");
-    let archive = archive_object(&found)?;
-    assert_eq!(
-        limits(archive),
-        Some(&json!(["unsupported-compression"])),
-        "{REQUIREMENT}: {layout}"
-    );
-    assert_eq!(
-        distinct(archive),
-        ["Test.LastOfMany.UNOFFICIAL"],
-        "{REQUIREMENT}: {layout}"
-    );
     Ok(())
 }

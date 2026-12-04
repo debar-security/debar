@@ -3,7 +3,9 @@ use std::ops::Range;
 
 use flate2::Crc;
 use lzma_rust2::filter::bcj::BcjWriter;
+use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
 use lzma_rust2::{Lzma2Options, Lzma2Writer, LzmaOptions, LzmaWriter};
+use ppmd_rust::Ppmd7Encoder;
 
 const SIGNATURE: &[u8] = b"7z\xbc\xaf\x27\x1c";
 const VERSION: [u8; 2] = [0, 4];
@@ -31,6 +33,8 @@ const CODER_PROPERTIES: u8 = 0x20;
 const X86_BRANCHES_IN_FOUR_STREAMS: [u8; 4] = [0x03, 0x03, 0x01, 0x1b];
 const FOUR_STREAM_BIND_PAIRS: [(u8, u8); 3] = [(5, 0), (4, 1), (3, 2)];
 const FOUR_STREAM_PACK_STREAMS: [u8; 4] = [2, 6, 1, 0];
+const PPMD_ORDER: u8 = 6;
+pub const PPMD_MEMORY: u32 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -40,7 +44,7 @@ pub enum Method {
     Lzma2Stored { cut_after: Option<usize> },
     Aes,
     Deflate,
-    Ppmd,
+    Ppmd { memory: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +132,7 @@ pub struct Archive {
     pub substream_sizes: bool,
     pub folder_checks: Vec<(usize, u32)>,
     pub header_declared_beyond: u64,
+    pub packed_padding: Vec<(usize, usize)>,
 }
 
 impl Archive {
@@ -144,7 +149,14 @@ impl Archive {
             substream_sizes: true,
             folder_checks: Vec::new(),
             header_declared_beyond: 0,
+            packed_padding: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn padding_folder(mut self, folder: usize, bytes: usize) -> Self {
+        self.packed_padding.push((folder, bytes));
+        self
     }
 
     #[must_use]
@@ -210,6 +222,7 @@ impl Archive {
 pub struct Written {
     pub bytes: Vec<u8>,
     pub packed: Vec<Range<usize>>,
+    pub streams: Vec<Vec<Range<usize>>>,
     pub header: Range<usize>,
 }
 
@@ -224,6 +237,7 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
     }
     let mut data = Vec::new();
     let mut packed = Vec::new();
+    let mut streams = Vec::new();
     let mut coded = Vec::new();
     for (index, (folder, files)) in archive.folders.iter().zip(&folder_contents).enumerate() {
         let mut coded_folder = coded_folder(*folder, &files.concat())?;
@@ -235,10 +249,22 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
             coded_folder.unpacked_length = *declared;
             coded_folder.unused_stream = true;
         }
-        let start = START_HEADER_BYTES.saturating_add(data.len());
-        for stream in &coded_folder.pack_streams {
-            data.extend_from_slice(stream);
+        if let Some((_, padding)) = archive
+            .packed_padding
+            .iter()
+            .find(|(padded, _)| *padded == index)
+            && let Some(first) = coded_folder.pack_streams.first_mut()
+        {
+            first.resize(first.len().saturating_add(*padding), 0);
         }
+        let start = START_HEADER_BYTES.saturating_add(data.len());
+        let mut folder_streams = Vec::new();
+        for stream in &coded_folder.pack_streams {
+            let stream_start = START_HEADER_BYTES.saturating_add(data.len());
+            data.extend_from_slice(stream);
+            folder_streams.push(stream_start..START_HEADER_BYTES.saturating_add(data.len()));
+        }
+        streams.push(folder_streams);
         packed.push(start..START_HEADER_BYTES.saturating_add(data.len()));
         coded.push(coded_folder);
     }
@@ -288,6 +314,7 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
     Ok(Written {
         bytes,
         packed,
+        streams,
         header: header_at..header_end,
     })
 }
@@ -320,6 +347,7 @@ struct CodedFolder {
     description: Vec<u8>,
     out_streams: usize,
     unpacked_length: u64,
+    four_stream_lengths: Option<[u64; 3]>,
 }
 
 fn coded_folder(folder: Folder, unpacked: &[u8]) -> io::Result<CodedFolder> {
@@ -336,13 +364,14 @@ fn coded_folder(folder: Folder, unpacked: &[u8]) -> io::Result<CodedFolder> {
             description: [&[1u8][..], &main].concat(),
             out_streams: 1,
             unpacked_length,
+            four_stream_lengths: None,
         });
     };
     let filter = match branches {
         Branches::X86 => coder(&[0x03, 0x03, 0x01, 0x03], &[]),
         Branches::Arm => coder(&[0x03, 0x03, 0x05, 0x01], &[]),
         Branches::X86InFourStreams => {
-            return Ok(x86_branches_in_four_streams(packed, &main, unpacked_length));
+            return x86_branches_in_four_streams(folder.method, &filtered, &main);
         }
     };
     let mut description = vec![2u8];
@@ -355,6 +384,7 @@ fn coded_folder(folder: Folder, unpacked: &[u8]) -> io::Result<CodedFolder> {
         description,
         out_streams: 2,
         unpacked_length,
+        four_stream_lengths: None,
     })
 }
 
@@ -388,18 +418,38 @@ fn main_coded(method: Method, filtered: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)>
             coder(&[0x06, 0xf1, 0x07, 0x01], &[0x13]),
         ),
         Method::Deflate => (scrambled(filtered), coder(&[0x04, 0x01, 0x08], &[])),
-        Method::Ppmd => (
-            scrambled(filtered),
-            coder(&[0x03, 0x04, 0x01], &[0x06, 0x00, 0x00, 0x00, 0x01]),
-        ),
+        Method::Ppmd { memory } => {
+            let mut encoder = Ppmd7Encoder::new(Vec::new(), u32::from(PPMD_ORDER), memory)
+                .map_err(|error| {
+                    io::Error::new(io::ErrorKind::InvalidInput, format!("{error:?}"))
+                })?;
+            encoder.write_all(filtered)?;
+            let mut properties = vec![PPMD_ORDER];
+            properties.extend_from_slice(&memory.to_le_bytes());
+            (
+                encoder.finish(false)?,
+                coder(&[0x03, 0x04, 0x01], &properties),
+            )
+        }
     })
 }
 
+pub fn split_by_bcj2(unpacked: &[u8]) -> io::Result<[Vec<u8>; 4]> {
+    let options = Bcj2Options {
+        uncompressed_size: Some(length(unpacked.len())),
+        ..Bcj2Options::default()
+    };
+    let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options)?;
+    writer.write_all(unpacked)?;
+    writer.finish()
+}
+
 fn x86_branches_in_four_streams(
-    main_stream: Vec<u8>,
+    method: Method,
+    unpacked: &[u8],
     main: &[u8],
-    unpacked_length: u64,
-) -> CodedFolder {
+) -> io::Result<CodedFolder> {
+    let [main_stream, calls, jumps, range_coded] = split_by_bcj2(unpacked)?;
     let mut description = vec![4u8];
     for _ in 0..3 {
         description.extend_from_slice(main);
@@ -412,17 +462,35 @@ fn x86_branches_in_four_streams(
         description.extend_from_slice(&[in_stream, out_stream]);
     }
     description.extend_from_slice(&FOUR_STREAM_PACK_STREAMS);
-    CodedFolder {
+    let four_stream_lengths = Some([
+        length(jumps.len()),
+        length(calls.len()),
+        length(main_stream.len()),
+    ]);
+    Ok(CodedFolder {
         unused_stream: false,
         pack_streams: vec![
-            main_stream,
-            scrambled(b"call targets"),
-            scrambled(b"jump targets"),
-            scrambled(b"range coded selectors"),
+            main_coded(method, &main_stream)?.0,
+            range_coded,
+            main_coded(whole(method), &calls)?.0,
+            main_coded(whole(method), &jumps)?.0,
         ],
         description,
         out_streams: 4,
-        unpacked_length,
+        unpacked_length: length(unpacked.len()),
+        four_stream_lengths,
+    })
+}
+
+const fn whole(method: Method) -> Method {
+    match method {
+        Method::Lzma2Stored { .. } => Method::Lzma2Stored { cut_after: None },
+        Method::Copy
+        | Method::Lzma
+        | Method::Lzma2
+        | Method::Aes
+        | Method::Deflate
+        | Method::Ppmd { .. } => method,
     }
 }
 
@@ -481,9 +549,7 @@ fn streams_info(
     }
     header.push(CODERS_UNPACK_SIZE);
     for folder in folders {
-        for _ in 0..folder.out_streams {
-            number(header, folder.unpacked_length);
-        }
+        unpack_sizes(header, folder);
     }
     folder_checks(header, folders.len(), substreams.folder_checks);
     header.push(END);
@@ -547,6 +613,22 @@ fn streams_info(
         header.push(END);
     }
     header.push(END);
+}
+
+fn unpack_sizes(header: &mut Vec<u8>, folder: &CodedFolder) {
+    match folder.four_stream_lengths {
+        Some(inner) => {
+            for inner_length in inner {
+                number(header, inner_length);
+            }
+            number(header, folder.unpacked_length);
+        }
+        None => {
+            for _ in 0..folder.out_streams {
+                number(header, folder.unpacked_length);
+            }
+        }
+    }
 }
 
 fn folder_checks(header: &mut Vec<u8>, folders: usize, checks: &[(usize, u32)]) {

@@ -6,7 +6,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
 
 use crate::context::{ModuleContext, PartOutcome};
-use crate::facts::{EncryptedContent, Fact, Unsupported};
+use crate::facts::{EncryptedContent, Fact};
 use crate::limits::Limit;
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -14,7 +14,7 @@ use crate::module::{
 use crate::object::Object;
 use crate::pulled::{Pull, PullFactory, Reading, Regenerated};
 use crate::seven_zip::folder::Decoding;
-use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, PackedStream};
+use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
 use crate::seven_zip::opening::{Archive, LARGEST_ALLOCATION, Opened, opened};
 use crate::seven_zip::walk::{Content, FileRecord, FolderPlace, Walk};
 
@@ -37,10 +37,15 @@ enum State<'o> {
 struct Walking<'o> {
     archive: Archive,
     walk: Walk,
-    packed_streams: Vec<Option<PackedStream>>,
+    folder_packs: Vec<Option<FolderPacks>>,
     decoded_folder: Option<DecodedFolder<'o>>,
     encrypted: bool,
-    unsupported_reported: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FolderPacks {
+    first: usize,
+    offset: u64,
 }
 
 struct DecodedFolder<'o> {
@@ -160,23 +165,18 @@ impl Entries<'_> {
                 if archive.header_ended_short {
                     context.reached_silently(Limit::DamagedStructure);
                 }
-                let packed_streams = packed_streams(&archive);
+                let folder_packs = folder_packs(&archive);
                 self.state = State::Walking(Box::new(Walking {
                     archive,
                     walk: Walk::default(),
-                    packed_streams,
+                    folder_packs,
                     decoded_folder: None,
                     encrypted: false,
-                    unsupported_reported: false,
                 }));
             }
             Opened::Nothing => {}
             Opened::Damaged { at } => return Err(ModuleError::Damaged { at }),
             Opened::Encrypted => self.pending.push_back(encrypted_fact()),
-            Opened::NotDecodedByDebar => {
-                context.reached_silently(Limit::UnsupportedCompression);
-                self.pending.push_back(unsupported_fact());
-            }
             Opened::HeaderBeyondTheDecoderLimit => {
                 context.reached_silently(Limit::LargestDecoderHistory);
             }
@@ -185,7 +185,7 @@ impl Entries<'_> {
     }
 }
 
-fn packed_streams(archive: &Archive) -> Vec<Option<PackedStream>> {
+fn folder_packs(archive: &Archive) -> Vec<Option<FolderPacks>> {
     let pack_sizes = archive
         .header
         .streams
@@ -207,9 +207,10 @@ fn packed_streams(archive: &Archive) -> Vec<Option<PackedStream>> {
         .map(|folder| {
             let index = first_pack_stream;
             first_pack_stream = first_pack_stream.saturating_add(folder.pack_streams.len());
-            Some(PackedStream {
+            pack_sizes.get(index)?;
+            Some(FolderPacks {
+                first: index,
                 offset: *starts.get(index)?,
-                length: *pack_sizes.get(index)?,
             })
         })
         .collect()
@@ -239,7 +240,7 @@ impl<'o> Walking<'o> {
             if context.admit(size).is_err() {
                 continue;
             }
-            let extraction = self.extract(object, &record, context, pending)?;
+            let extraction = self.extract(object, &record, context)?;
             if matches!(extraction, Extraction::Failed) {
                 context.reached_silently(Limit::DamagedStructure);
             }
@@ -279,13 +280,12 @@ impl<'o> Walking<'o> {
         object: &Object<'o>,
         record: &FileRecord,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<Extraction<'o>, InputError> {
         let Some(place) = record.place else {
             return Ok(Extraction::Empty);
         };
-        let Some(packed) = self
-            .packed_streams
+        let Some(packs) = self
+            .folder_packs
             .get(usize::try_from(place.folder).unwrap_or(usize::MAX))
             .copied()
             .flatten()
@@ -298,7 +298,7 @@ impl<'o> Walking<'o> {
             .is_none_or(|decoded| decoded.index != place.folder)
         {
             self.decoded_folder = None;
-            match self.decode_folder(object, place.folder, packed, record, context, pending)? {
+            match self.decode_folder(object, place.folder, packs, record, context)? {
                 Opening::Decoded => {}
                 Opening::Failed => return Ok(Extraction::Failed),
                 Opening::Encrypted => return Ok(Extraction::Encrypted),
@@ -362,10 +362,9 @@ impl<'o> Walking<'o> {
         &mut self,
         object: &Object<'o>,
         index: u32,
-        packed: PackedStream,
+        packs: FolderPacks,
         first: &FileRecord,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<Opening, InputError> {
         let Some(folder) = self
             .archive
@@ -382,27 +381,33 @@ impl<'o> Walking<'o> {
             context.reached_silently(Limit::LargestDecodedFolder);
             return Ok(self.not_decoded(index));
         }
-        let (source, opening) = match folder.decoding() {
-            Decoding::Decoded(plan) => (
-                FolderSource::of(plan, packed, length, context.largest_decoder_history()),
-                Opening::Decoded,
-            ),
-            Decoding::Fails => (FolderSource::failing(length), Opening::Failed),
-            Decoding::Encrypted => {
-                self.decoded_folder = Some(DecodedFolder {
-                    index,
-                    content: FolderContent::Encrypted,
-                });
-                return Ok(Opening::Encrypted);
-            }
-            Decoding::NotDecodedByDebar => {
-                context.reached_silently(Limit::UnsupportedCompression);
-                if !self.unsupported_reported {
-                    self.unsupported_reported = true;
-                    pending.push_back(unsupported_fact());
-                }
-                return Ok(self.not_decoded(index));
-            }
+        let decoding = folder.decoding();
+        if decoding == Decoding::Encrypted {
+            self.decoded_folder = Some(DecodedFolder {
+                index,
+                content: FolderContent::Encrypted,
+            });
+            return Ok(Opening::Encrypted);
+        }
+        let largest_history = context.largest_decoder_history();
+        if decoding.model_memory() > largest_history {
+            context.reached_silently(Limit::LargestDecoderHistory);
+            return Ok(self.not_decoded(index));
+        }
+        let pack_sizes = self
+            .archive
+            .header
+            .streams
+            .pack_sizes
+            .as_deref()
+            .unwrap_or_default();
+        let source = pack_sizes
+            .get(packs.first..)
+            .and_then(|sizes| packs_from(packs.offset, sizes, folder.pack_streams.len()))
+            .and_then(|packs| FolderSource::of(&decoding, folder, &packs, largest_history));
+        let (source, opening) = match source {
+            Some(source) if decoding != Decoding::Fails => (source, Opening::Decoded),
+            Some(_) | None => (FolderSource::failing(length), Opening::Failed),
         };
         let members = self.members_of(object, index, length, first)?;
         let members = members.as_slice();
@@ -422,7 +427,7 @@ impl<'o> Walking<'o> {
             }
             (Ending::HistoryOutgrown, _) => (source, pass, Opening::Decoded),
             (Ending::Going | Ending::Failed | Ending::Whole, _) => {
-                if source.branches.is_some() {
+                if source.has_branches() {
                     let unfiltered = source.unfiltered();
                     (
                         unfiltered,
@@ -771,10 +776,6 @@ const fn encrypted_fact<'o>() -> ModuleOutput<'o> {
         content: EncryptedContent::Archive,
         decryptable: false,
     })
-}
-
-const fn unsupported_fact<'o>() -> ModuleOutput<'o> {
-    ModuleOutput::Fact(Fact::Unsupported(Unsupported::Compression))
 }
 
 fn crc_of_zeros(count: u64) -> Crc {
