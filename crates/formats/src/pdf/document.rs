@@ -155,6 +155,10 @@ impl Searchable for DocumentBytes<'_> {
         None
     }
 
+    fn refused(&self) -> bool {
+        self.failure.borrow().is_some()
+    }
+
     fn copy(&self, from: u64, length: u64, into: &mut Vec<u8>) {
         let end = from.saturating_add(length).min(self.document.length());
         let mut at = from;

@@ -12,7 +12,8 @@ use crate::pdf::filter_chain::{Content, StreamWindow, measure};
 use crate::pdf::javascript::{ScriptPiece, ScriptWalk, gathered_scripts};
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_streams::{
-    Decoding, ObjectStreamLayout, ObjectStreams, ObjectText, object_stream_layout, pulls_of,
+    Decoding, FoundObjects, ObjectStreamLayout, ObjectStreams, ObjectText, object_stream_layout,
+    pulls_of,
 };
 use crate::pdf::objects::{Home, Mark, ObjectTable, PdfObject, StreamBounds};
 use crate::pdf::page_text::{PageTextOf, page_text_of};
@@ -127,6 +128,7 @@ impl<'o> Extraction<'_, 'o> {
                         window.decoded_again(&[]),
                         window.length,
                         layout,
+                        context.work(),
                     )?;
                 }
                 if context.admit(length).is_err() {
@@ -158,6 +160,7 @@ impl<'o> Extraction<'_, 'o> {
                         window.decoded_again(through_filters),
                         length,
                         layout,
+                        context.work(),
                     )?;
                 }
                 if context.admit(length).is_err() {
@@ -189,14 +192,19 @@ impl<'o> Extraction<'_, 'o> {
         decoding: Decoding<'o>,
         length: u64,
         layout: ObjectStreamLayout,
+        work: WorkMeter,
     ) -> Result<(), InputError> {
-        if let Some(bytes) = held {
-            self.streams.add_held(bytes, layout, self.table, self.signs);
-            return Ok(());
+        let mut found = FoundObjects {
+            table: self.table,
+            signs: self.signs,
+            work,
+        };
+        match held {
+            Some(bytes) => self.streams.add_held(bytes, layout, &mut found),
+            None => self
+                .streams
+                .add_decoded_again(decoding, length, layout, &mut found),
         }
-        self.streams
-            .add_decoded_again(decoding, length, layout, self.table, self.signs)?;
-        Ok(())
     }
 
     fn stream_length(

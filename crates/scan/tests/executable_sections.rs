@@ -695,7 +695,9 @@ fn overlapping_listed(object: &[u8], count: u32) -> Outcome<Vec<Listed>> {
 const STAGGERED_SECTIONS: u32 = 256;
 const STAGGERED_LENGTH: u32 = 0x4_0000;
 const STAGGERED_WINDOW: u32 = 0x2_0000;
-const WORK_UNITS_A_MILLISECOND: u64 = 31_590;
+fn work_units_a_millisecond() -> u64 {
+    ScanTime::from_milliseconds(1).work_allowed()
+}
 
 fn staggered_sections() -> Outcome<(Vec<u8>, Vec<Listed>)> {
     let mut pe = Pe::new();
@@ -734,12 +736,12 @@ fn a_scan_time_limit_reached_while_hashing(object: &[u8], listed: &[Listed]) -> 
     let before_hashing = work_spent_scanning(&image(listed, false)?, object)?;
     let with_hashing = work_spent_scanning(&image(listed, true)?, object)?;
     let milliseconds = before_hashing
-        .checked_div(WORK_UNITS_A_MILLISECOND)
+        .checked_div(work_units_a_millisecond())
         .ok_or(OVERFLOW)?
         .checked_add(1)
         .ok_or(OVERFLOW)?;
     let allowed = milliseconds
-        .checked_mul(WORK_UNITS_A_MILLISECOND)
+        .checked_mul(work_units_a_millisecond())
         .ok_or(OVERFLOW)?;
     assert!(
         allowed < with_hashing,
@@ -891,7 +893,7 @@ fn section_hashing_past_the_scan_time_limit_spends_at_most_the_work_its_bound_al
     let longest_scan = a_scan_time_limit_reached_while_hashing(&object, &listed)?;
     let allowed = longest_scan
         .milliseconds()
-        .checked_mul(WORK_UNITS_A_MILLISECOND)
+        .checked_mul(work_units_a_millisecond())
         .ok_or(OVERFLOW)?;
     let bound_bytes = EVERY_STAGGERED_SECTION.saturating_mul(u64::try_from(object.len())?);
     let room = bound_bytes
@@ -1004,9 +1006,9 @@ fn sections_far_apart_are_both_hashed_once_hashing_starts_with_little_scan_time_
     };
     let before_hashing = scanned(&[], None)?.work_spent;
     let span_read = u64::from(FAR_SECTION_AT) / 1024;
-    let milliseconds = (before_hashing / WORK_UNITS_A_MILLISECOND).saturating_add(1);
+    let milliseconds = (before_hashing / work_units_a_millisecond()).saturating_add(1);
     let left = milliseconds
-        .saturating_mul(WORK_UNITS_A_MILLISECOND)
+        .saturating_mul(work_units_a_millisecond())
         .saturating_sub(before_hashing);
     assert!(left < span_read, "{left} {span_read}");
 
