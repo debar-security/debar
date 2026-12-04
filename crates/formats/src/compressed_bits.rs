@@ -56,6 +56,8 @@ impl<'o> CompressedBytes<'o> {
         self.chunk_used = self.chunk_used.saturating_add(count).min(self.chunk.len());
     }
 
+    #[cold]
+    #[inline(never)]
     fn refill(&mut self) -> Result<bool, InputError> {
         let left = self.compressed.length().saturating_sub(self.read_up_to);
         if left == 0 {

@@ -7,18 +7,21 @@ mod digests;
 mod executable_layout;
 mod hash_lookup;
 mod logical_state;
+mod matching_bounds;
 mod paged_expression_search;
 mod part_ends;
 mod pattern_scan;
 mod plug_in_matching;
 mod second_pass_search;
 
-pub use second_pass_search::largest_armed_search_bytes;
 mod verification;
 mod whole_object;
 mod work_meter;
 
-pub use backtracking_search::{BacktrackingBounds, BacktrackingSearch, backtracking_search};
+pub use backtracking_search::{
+    BacktrackingBound, BacktrackingBounds, BacktrackingSearch, DEFAULT_LIVE_CHOICES,
+    DEFAULT_STACK_ENTRIES, DEFAULT_STEPS_PER_START, backtracking_search,
+};
 pub use container_entries::{ContainerEntry, ContainerEntryError, container_entry_detections};
 pub use debar_platform::input::ObjectBytes;
 pub use digests::{DigestNeed, DigestsInProgress, ObjectDigests};
@@ -29,9 +32,12 @@ pub use hash_lookup::{
     whole_object_trust, whole_object_trust_digest_need,
 };
 pub use logical_state::{LogicalEvent, LogicalFindings, ObjectContext, UnwantedCategories};
+pub use matching_bounds::MatchingBounds;
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,
-    PatternScanError, PatternSettings, ScanEnd, ScanProgress, TypeFound, WholeObjectEnd,
-    scan_object,
+    PatternScanError, PatternSettings, ScanEnd, ScanProgress, SecondPassRoute, TypeFound,
+    WholeObjectEnd, scan_object, scan_object_within,
 };
+pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
+pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{ByteWork, WorkMeter};

@@ -10,6 +10,7 @@ use debar_platform::input::InputError;
 
 use crate::object_bytes::{ChunkUse, ObjectBytes, ReadThrough, Reading, read_in_chunks};
 use crate::report::ScanFailure;
+use crate::sightings::ReadsWatched;
 
 pub(crate) struct OwnBytesMatched {
     pub(crate) outcomes: PatternOutcomes,
@@ -18,7 +19,7 @@ pub(crate) struct OwnBytesMatched {
 
 pub(crate) fn match_own_bytes(
     image: &Image<'_>,
-    bytes: &dyn ObjectBytes,
+    bytes: &ReadsWatched<'_>,
     request: PatternRequest<'_>,
     digest_need: DigestNeed,
     matched_before: &MatchedGroups,
@@ -63,7 +64,11 @@ pub(crate) fn match_own_bytes(
             }
             ScanEnd::SecondPassNeeded(second) => scan = *second,
             ScanEnd::WholeObjectNeeded(waiting) => {
-                let outcomes = match waiting.match_whole_object_within(bytes, work)? {
+                let matched = match bytes.whole_in_memory()? {
+                    Some(in_memory) => waiting.match_bytes_in_memory_within(in_memory, work)?,
+                    None => waiting.match_whole_object_within(bytes, work)?,
+                };
+                let outcomes = match matched {
                     WholeObjectEnd::Complete(outcomes) | WholeObjectEnd::OutOfWork(outcomes) => {
                         outcomes
                     }
@@ -109,7 +114,9 @@ fn feed_the_object(
         }
         match scan.feed(chunk) {
             Ok(ScanProgress::Continue) => ChunkUse::Continue,
-            Ok(ScanProgress::Stopped) => ChunkUse::Stop,
+            Ok(ScanProgress::Stopped) | Err(PatternScanError::Input(InputError::WorkSpent)) => {
+                ChunkUse::Stop
+            }
             Err(error) => {
                 refused = Some(error);
                 ChunkUse::Stop

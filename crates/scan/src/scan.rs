@@ -8,8 +8,8 @@ use debar_image::{
     TypingRules,
 };
 use debar_matching::{
-    ExecutableSection, GroupSelection, LogicalEvent, MatchedGroups, ObjectContext,
-    PatternDetection, PatternRequest, PatternSettings, Trust, TypeFound,
+    BacktrackingBound, ExecutableSection, GroupSelection, LogicalEvent, MatchedGroups,
+    ObjectContext, PatternDetection, PatternRequest, PatternSettings, Trust, TypeFound,
     container_entry_detections, executable_section_detections, executable_section_digest_need,
     whole_object_detections, whole_object_digest_need, whole_object_trust,
     whole_object_trust_digest_need,
@@ -29,7 +29,9 @@ use crate::report::{
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
-use crate::typing::{TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure};
+use crate::typing::{
+    TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
+};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 
@@ -80,7 +82,7 @@ pub fn scan_with_modules(
     modules: FormatModules<'_>,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
-    let ledger = Ledger::new(settings.limits);
+    let ledger = Ledger::new(&settings.limits);
     let layers = Layers::with_top_level(object, ledger.shared_work());
     let mut scan = Scan {
         image,
@@ -257,9 +259,14 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         if let Err(limit) = self.ledger.count(length) {
             return self.limit_reached(limit);
         }
-        let kind = match given_kind {
-            Some(kind) => kind,
-            None => self.kind_of_the_object()?,
+        let kind = if let Some(kind) = given_kind {
+            kind
+        } else {
+            let kind = self.kind_of_the_object()?;
+            if self.ledger.scan_time_spent() {
+                return self.limit_reached(Limit::ScanTime);
+            }
+            kind
         };
         self.current_mut().kind = Some(kind);
         if self.settings.object_steps == ObjectSteps::RawOnly {
@@ -812,6 +819,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         if matched.outcomes.regular_expressions_skipped {
             self.limit_reached_silently(Limit::LargestRegularExpressionObject);
         }
+        for bound in &matched.outcomes.backtracking_bounds_reached {
+            self.limit_reached_silently(limit_of_the_bound(*bound));
+        }
         if self.ledger.scan_time_spent() {
             return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
         }
@@ -894,6 +904,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         PatternRequest {
             selection,
             settings: PatternSettings {
+                bounds: &self.settings.limits.matching,
                 potentially_unwanted: self.settings.potentially_unwanted,
                 unwanted_categories: self.settings.unwanted_categories,
                 every_match: self.settings.matching == Matching::EveryMatch,
@@ -1018,7 +1029,11 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::EmailHeaders
             | Limit::EmailMimeArguments
             | Limit::EmailMimeParts
-            | Limit::LargestRegularExpressionObject => flow,
+            | Limit::LargestRegularExpressionObject
+            | Limit::RegularExpressionSteps
+            | Limit::RegularExpressionChoices
+            | Limit::RegularExpressionStack
+            | Limit::RegularExpressionInstructionsPerStep => flow,
         })
     }
 
@@ -1043,6 +1058,10 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn kind_of_the_object(&mut self) -> Result<ObjectKind, ScanFailure> {
         let typed = self.kind_from_first_bytes()?;
+        for bound in typed.backtracking_bounds_reached {
+            self.limit_reached_silently(limit_of_the_bound(bound));
+        }
+        let typed = typed.kind;
         let bytes = self.current().bytes.clone();
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
@@ -1072,7 +1091,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         }
     }
 
-    fn kind_from_first_bytes(&self) -> Result<ObjectKind, ScanFailure> {
+    fn kind_from_first_bytes(&mut self) -> Result<TypedFromFirstBytes, ScanFailure> {
+        let work = self.ledger.work().clone();
         let bytes = &self.current().bytes;
         let prefix_length = u64::from(self.typing_rules()?.prefix_length).min(bytes.length());
         let mut first_bytes = vec![0u8; usize::try_from(prefix_length).unwrap_or(0)];
@@ -1081,6 +1101,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(kind_from_first_bytes_and_structure(
             self.image,
             &first_bytes,
+            &self.settings.limits.matching,
+            &work,
             &|first_bytes| modules.kind_in_binary_data(first_bytes),
         )?)
     }
@@ -1226,6 +1248,19 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::EmailHeaders
         | Limit::EmailMimeArguments
         | Limit::EmailMimeParts
-        | Limit::LargestRegularExpressionObject => None,
+        | Limit::LargestRegularExpressionObject
+        | Limit::RegularExpressionSteps
+        | Limit::RegularExpressionChoices
+        | Limit::RegularExpressionStack
+        | Limit::RegularExpressionInstructionsPerStep => None,
+    }
+}
+
+const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
+    match bound {
+        BacktrackingBound::Steps => Limit::RegularExpressionSteps,
+        BacktrackingBound::Choices => Limit::RegularExpressionChoices,
+        BacktrackingBound::Stack => Limit::RegularExpressionStack,
+        BacktrackingBound::InstructionsPerStep => Limit::RegularExpressionInstructionsPerStep,
     }
 }

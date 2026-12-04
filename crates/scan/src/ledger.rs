@@ -12,9 +12,9 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
-    pub(crate) fn new(limits: Limits) -> Self {
+    pub(crate) fn new(limits: &Limits) -> Self {
         Self {
-            limits,
+            limits: *limits,
             files: 0,
             scanned_bytes: 0,
             work: work_meter_for(limits.longest_scan),

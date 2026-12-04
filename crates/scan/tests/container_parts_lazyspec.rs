@@ -192,9 +192,9 @@ fn first_match() -> ScanSettings<'static> {
     ScanSettings::default()
 }
 
-fn with_limits(limits: Limits) -> ScanSettings<'static> {
+fn with_limits(limits: &Limits) -> ScanSettings<'static> {
     ScanSettings {
-        limits,
+        limits: *limits,
         ..every_match()
     }
 }
@@ -295,7 +295,7 @@ fn a_part_is_an_object_one_level_deeper_than_its_container_under_the_same_limits
 
     let shallow = scanned_with(
         &nested,
-        &with_limits(Limits {
+        &with_limits(&Limits {
             deepest_level: DeepestLevel::new(1).unwrap(),
             ..Limits::default()
         }),
@@ -306,7 +306,7 @@ fn a_part_is_an_object_one_level_deeper_than_its_container_under_the_same_limits
     let container = two_parts_then_own_bytes();
     let two_files = scanned_with(
         &container,
-        &with_limits(Limits {
+        &with_limits(&Limits {
             most_files: Some(2),
             ..Limits::default()
         }),
@@ -324,7 +324,7 @@ fn a_part_is_an_object_one_level_deeper_than_its_container_under_the_same_limits
     let small = ObjectBytes::length(binary(TWO_BODY).as_slice());
     let skipped = scanned_with(
         &large_then_small,
-        &with_limits(Limits {
+        &with_limits(&Limits {
             largest_scan: Some(length.checked_add(small).unwrap()),
             ..Limits::default()
         }),
@@ -363,14 +363,14 @@ fn a_normalised_view_is_matched_as_its_kind_uses_a_level_and_is_never_counted() 
 
     let two_files = scanned_with(
         &container,
-        &with_limits(Limits {
+        &with_limits(&Limits {
             most_files: Some(2),
             ..Limits::default()
         }),
     );
     let no_level = scanned_with(
         &container,
-        &with_limits(Limits {
+        &with_limits(&Limits {
             deepest_level: DeepestLevel::new(0).unwrap(),
             ..Limits::default()
         }),

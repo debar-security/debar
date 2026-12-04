@@ -48,6 +48,46 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.
 - At `0B` they are decoded again from the file when read, so the scan reads more of the file than at the default.
 
+## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
+
+- A regular expression matched by backtracking that takes more steps than it from one start position finds no further match in that object; the matches it found before are kept, `regular-expression-steps` is named among the limits reached and the scan is not complete.
+- Allowed more steps, the same object is detected, no limit is named and the scan is complete when the steps allowed are enough for the search and no other limit stops it; allowed more that are still too few, the bound is named as before.
+- It takes a whole number of at least 1, or `unbounded`.
+
+## limits.regular-expression-choices Bounds The Choices A Backtracking Regular Expression Holds Open
+
+- A regular expression matched by backtracking that holds more choices open than it finds no further match in that object; the matches it found before are kept, `regular-expression-choices` is named among the limits reached and the scan is not complete.
+- Allowed more choices, the same object is detected, no limit is named and the scan is complete when the choices allowed are enough for the search and no other limit stops it; allowed more that are still too few, the bound is named as before.
+- It takes a whole number of at least 1, or `unbounded`.
+
+## limits.regular-expression-stack Bounds The Entries A Backtracking Regular Expression Holds To Return To
+
+- A regular expression matched by backtracking that holds more entries than it, its open choices and the captures to restore together, finds no further match in that object; the matches it found before are kept, `regular-expression-stack` is named among the limits reached and the scan is not complete.
+- At the default the same object is detected, no limit is named and the scan is complete.
+- It takes a whole number of at least 1; `0` and `unbounded` are refused.
+
+## limits.regular-expression-instructions-per-step Bounds The Instructions Each Step Of A Backtracking Regular Expression Allows
+
+- From one start position, a regular expression matched by backtracking runs at most `(limits.regular-expression-steps + 1) × min(limits.regular-expression-instructions-per-step, its program's instructions + 1)` instructions, the product saturating at the largest count; one that needs more finds no further match in that object, the matches it found before are kept, and the scan is not complete.
+- Reaching that ceiling names `regular-expression-instructions-per-step` among the limits reached when it is at most the program's instructions, and `regular-expression-steps` when it is more or `unbounded`.
+- Its default is `unbounded`, under which the same search matches.
+- With `limits.regular-expression-steps` `unbounded` it sets no ceiling: the search ends with a match, with no match, with `regular-expression-choices` or `regular-expression-stack` named, or at the scan time limit with `scan-time` named.
+- It takes a whole number of at least 1, or `unbounded`.
+
+## memory.whole-object-bytes Leaves Detections Unchanged And Counts Reading Or Producing An Object Again Against The Scan Time
+
+- Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default, in scans that reach no limit.
+- At a value below an object's size, an object larger than one 128 KiB page read whose bytes are not already in memory is not held whole while it is matched; where the default holds that object whole, the scan reads more of the file again than at the default.
+- An object whose bytes are already in memory, such as one produced and held, is matched where they are at any value.
+- Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-time`, so a smaller setting can reach the scan time limit sooner.
+- A scan that reaches the scan time limit names `scan-time` among the limits reached; at no setting does it end with fewer detections without naming it.
+- A plain file, or an object held once produced, whose searches read no part of it twice reaches the scan time limit with the same detections and limits named at `0B` as at the default.
+
+## memory.second-pass-programs Bounds The Programs The Second Pass Holds And Leaves Detections Unchanged
+
+- The second pass over an object holds at most this many of the programs the first pass armed.
+- A logical signature whose subsignature is matched in the second pass is detected at `0`, `1`, the default and `unbounded`.
+
 ## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
 
 - Scripts in a PDF object stream give the same detections and verdict at any value of `memory.produced-bytes`, holding the whole stream, only each object, or nothing, and name no limit, unless the scan-time limit is reached.
