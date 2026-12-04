@@ -45,6 +45,7 @@ pub enum Method {
     Aes,
     Deflate,
     Ppmd { memory: u32 },
+    PpmdDeclaringMemory { declared: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,6 +419,17 @@ fn main_coded(method: Method, filtered: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)>
             coder(&[0x06, 0xf1, 0x07, 0x01], &[0x13]),
         ),
         Method::Deflate => (scrambled(filtered), coder(&[0x04, 0x01, 0x08], &[])),
+        Method::PpmdDeclaringMemory { declared } => {
+            let (packed, _) = main_coded(
+                Method::Ppmd {
+                    memory: PPMD_MEMORY,
+                },
+                filtered,
+            )?;
+            let mut properties = vec![PPMD_ORDER];
+            properties.extend_from_slice(&declared.to_le_bytes());
+            (packed, coder(&[0x03, 0x04, 0x01], &properties))
+        }
         Method::Ppmd { memory } => {
             let mut encoder = Ppmd7Encoder::new(Vec::new(), u32::from(PPMD_ORDER), memory)
                 .map_err(|error| {
@@ -490,7 +502,8 @@ const fn whole(method: Method) -> Method {
         | Method::Lzma2
         | Method::Aes
         | Method::Deflate
-        | Method::Ppmd { .. } => method,
+        | Method::Ppmd { .. }
+        | Method::PpmdDeclaringMemory { .. } => method,
     }
 }
 

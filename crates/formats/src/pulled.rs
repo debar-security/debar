@@ -6,6 +6,7 @@ use crate::object::Object;
 
 const SOURCE_READ_BYTES: u64 = 64 * 1024;
 const HISTORY_KEPT_BYTES: u64 = 64 * 1024;
+const MOST_WINDOWS_READ_AGAIN: usize = 4;
 
 pub trait Pull {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError>;
@@ -85,7 +86,7 @@ pub struct Regenerated<'o> {
     factory: PullFactory<'o>,
     length: u64,
     reading: RefCell<Window<'o>>,
-    reading_again: RefCell<Option<Window<'o>>>,
+    reading_again: RefCell<Vec<Window<'o>>>,
 }
 
 struct Window<'o> {
@@ -102,7 +103,7 @@ impl<'o> Regenerated<'o> {
             factory,
             length,
             reading,
-            reading_again: RefCell::new(None),
+            reading_again: RefCell::new(Vec::new()),
         }
     }
 }
@@ -155,7 +156,7 @@ impl ObjectBytes for Regenerated<'_> {
 
     fn start_over(&self) {
         *self.reading.borrow_mut() = Window::from_the_start(&self.factory);
-        *self.reading_again.borrow_mut() = None;
+        self.reading_again.borrow_mut().clear();
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
@@ -164,13 +165,48 @@ impl ObjectBytes for Regenerated<'_> {
     }
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        let mut again = self.reading_again.borrow_mut();
-        let window = again.get_or_insert_with(|| Window::from_the_start(&self.factory));
+        let mut windows = self.reading_again.borrow_mut();
+        let chosen = self.window_reading_again(&mut windows, offset);
+        if chosen < windows.len().saturating_sub(1) {
+            let window = windows.remove(chosen);
+            windows.push(window);
+        }
+        let Some(window) = windows.last_mut() else {
+            return Err(InputError::BeyondTheEnd {
+                offset,
+                wanted: u64::try_from(into.len()).unwrap_or(u64::MAX),
+                length: self.length,
+            });
+        };
         self.read_through(window, offset, into)
     }
 }
 
 impl<'o> Regenerated<'o> {
+    fn window_reading_again(&self, windows: &mut Vec<Window<'o>>, offset: u64) -> usize {
+        let behind = |window: &Window<'o>| {
+            (window.start <= offset).then(|| offset.saturating_sub(window.end()))
+        };
+        let nearest = windows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, window)| behind(window).map(|distance| (distance, index)))
+            .min();
+        match nearest {
+            Some((distance, index)) if distance <= HISTORY_KEPT_BYTES => index,
+            Some(_) if windows.len() < MOST_WINDOWS_READ_AGAIN => {
+                windows.push(Window::from_the_start(&self.factory));
+                windows.len().saturating_sub(1)
+            }
+            None if windows.is_empty() => {
+                windows.push(Window::from_the_start(&self.factory));
+                0
+            }
+            Some((_, index)) => index,
+            None => 0,
+        }
+    }
+
     fn read_through(
         &self,
         window: &mut Window<'o>,

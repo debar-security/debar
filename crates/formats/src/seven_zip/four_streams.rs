@@ -91,6 +91,12 @@ struct SubStreamBytes<'o> {
     left: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filled {
+    Going,
+    MainOutgrown,
+}
+
 enum Converted {
     Going,
     Whole,
@@ -142,9 +148,8 @@ impl<'o> FourStreamBytes<'o> {
             }
         }
         match self.decoded_through(self.source.main)? {
-            Ending::Whole => {}
+            Ending::Whole | Ending::HistoryOutgrown => {}
             Ending::Going | Ending::Failed => return self.after_the_conversion(0),
-            Ending::HistoryOutgrown => return Ok(self.outgrown()),
         }
         let range = self.source.range;
         let range_held = range.length <= LARGEST_ALLOCATION
@@ -258,7 +263,13 @@ impl<'o> FourStreamBytes<'o> {
                 piece.resize(usize::try_from(wanted).unwrap_or(0), 0);
                 return Ok(());
             }
-            Stage::AfterTheConversion(after) => return after.fill(piece, at, wanted),
+            Stage::AfterTheConversion(after) => {
+                if after.fill(piece, at, wanted)? == Filled::MainOutgrown {
+                    self.ending = Ending::HistoryOutgrown;
+                    self.stage = Stage::Ended;
+                }
+                return Ok(());
+            }
             Stage::Converting(conversion) => conversion.convert(piece, at, wanted)?,
         };
         match converted {
@@ -464,16 +475,16 @@ const fn branches(previous: u8, byte: u8) -> bool {
 }
 
 impl AfterTheConversion<'_> {
-    fn fill(&mut self, piece: &mut Vec<u8>, at: u64, wanted: u64) -> Result<(), InputError> {
+    fn fill(&mut self, piece: &mut Vec<u8>, at: u64, wanted: u64) -> Result<Filled, InputError> {
         let zeros = self.tail_start.saturating_sub(at).min(wanted);
         piece.resize(usize::try_from(zeros).unwrap_or(0), 0);
         while piece.as_slice().length() < wanted {
             let Some(byte) = self.main.next_byte()? else {
-                break;
+                return Ok(Filled::MainOutgrown);
             };
             piece.push(byte);
         }
-        Ok(())
+        Ok(Filled::Going)
     }
 }
 
@@ -525,5 +536,115 @@ impl<'o> SubStreamBytes<'o> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use std::cell::Cell;
+    use std::io::Write as _;
+    use std::rc::Rc;
+
+    use debar_matching::WorkMeter;
+    use debar_platform::input::InputError;
+    use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
+
+    use super::{FourStreamBytes, FourStreamSource, SubStream};
+    use crate::object::Object;
+    use crate::pulled::{Pull, PullFactory, Reading, Regenerated};
+    use crate::seven_zip::folder::MainCoder;
+    use crate::seven_zip::folder_bytes::PackedStream;
+
+    const PIECE: usize = 64 * 1024;
+    const CALLS: usize = 256 * 1024;
+    const LARGEST_HISTORY: u64 = 64 << 20;
+
+    struct Pieces {
+        bytes: Rc<Vec<u8>>,
+        at: usize,
+        pulled: Rc<Cell<u64>>,
+    }
+
+    impl Pull for Pieces {
+        fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+            let end = (self.at + PIECE).min(self.bytes.len());
+            if self.at >= end {
+                return Ok(false);
+            }
+            into.extend_from_slice(&self.bytes[self.at..end]);
+            self.pulled
+                .set(self.pulled.get() + u64::try_from(end - self.at).unwrap());
+            self.at = end;
+            Ok(true)
+        }
+    }
+
+    fn stored(offset: usize, bytes: &[u8]) -> SubStream {
+        let length = u64::try_from(bytes.len()).unwrap();
+        SubStream {
+            coder: MainCoder::Copy,
+            packed: PackedStream {
+                offset: u64::try_from(offset).unwrap(),
+                length,
+            },
+            length,
+        }
+    }
+
+    fn pulled_from_the_parent(calls: usize) -> u64 {
+        let contents = [0xe8; 5].repeat(calls);
+        let options = Bcj2Options {
+            uncompressed_size: None,
+            relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
+        };
+        let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options).unwrap();
+        writer.write_all(&contents).unwrap();
+        let [main, call_targets, jump_targets, range_coded] = writer.finish().unwrap();
+        let range_at = main.len();
+        let calls_at = range_at + range_coded.len();
+        let jumps_at = calls_at + call_targets.len();
+        let source = FourStreamSource {
+            jumps: stored(jumps_at, &jump_targets),
+            calls: stored(calls_at, &call_targets),
+            main: stored(0, &main),
+            range: PackedStream {
+                offset: u64::try_from(range_at).unwrap(),
+                length: u64::try_from(range_coded.len()).unwrap(),
+            },
+            length: u64::try_from(contents.len()).unwrap(),
+            largest_history: LARGEST_HISTORY,
+        };
+        let archive = Rc::new([main, range_coded, call_targets, jump_targets].concat());
+        let length = u64::try_from(archive.len()).unwrap();
+        let pulled = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&pulled);
+        let factory: PullFactory<'static> = Box::new(move || {
+            Box::new(Pieces {
+                bytes: Rc::clone(&archive),
+                at: 0,
+                pulled: Rc::clone(&counted),
+            })
+        });
+        let object = Object::regenerable(
+            Box::new(Regenerated::new(factory, length)),
+            WorkMeter::unlimited(),
+        );
+        let mut bytes = FourStreamBytes::new(object, source, Reading::Again);
+        let mut decoded = Vec::new();
+        while bytes.pull(&mut decoded).unwrap() {}
+        assert_eq!(decoded, contents);
+        pulled.get()
+    }
+
+    #[test]
+    fn a_bcj2_folder_over_a_regenerated_archive_pulls_its_parent_linearly_in_its_size() {
+        let smaller = pulled_from_the_parent(CALLS);
+        let larger = pulled_from_the_parent(2 * CALLS);
+        assert!(
+            larger < 3 * smaller,
+            "doubling the folder took the bytes pulled from its parent from {smaller} to {larger}"
+        );
     }
 }

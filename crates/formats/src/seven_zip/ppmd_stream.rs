@@ -4,8 +4,11 @@ use debar_platform::input::{InputError, ObjectBytes};
 use ppmd_rust::Ppmd7Decoder;
 
 use crate::object::Object;
-use crate::pulled::{Pull, Reading, WindowSource};
+use crate::pulled::Reading;
 use crate::seven_zip::folder_bytes::PackedStream;
+
+const PACK_PIECE_BYTES: u64 = 64 * 1024;
+const BEYOND_THE_PACK_PIECE_BYTES: u64 = 16;
 
 pub struct PpmdStream<'o> {
     decoder: Ppmd7Decoder<PackedInput<'o>>,
@@ -23,7 +26,10 @@ pub enum PpmdStart<'o> {
 }
 
 struct PackedInput<'o> {
-    source: WindowSource<'o>,
+    archive: Object<'o>,
+    reading: Reading,
+    at: u64,
+    pack_end: u64,
     held: Vec<u8>,
     taken: usize,
     consumed: u64,
@@ -38,9 +44,11 @@ impl<'o> PpmdStream<'o> {
         reading: Reading,
     ) -> Result<PpmdStart<'o>, InputError> {
         archive.charge_decoded(usize::try_from(memory).unwrap_or(usize::MAX))?;
-        let to_the_end = archive.length().saturating_sub(packed.offset);
         let input = PackedInput {
-            source: WindowSource::new(archive.clone(), packed.offset, to_the_end, reading),
+            archive: archive.clone(),
+            reading,
+            at: packed.offset,
+            pack_end: packed.offset.saturating_add(packed.length),
             held: Vec::new(),
             taken: 0,
             consumed: 0,
@@ -113,10 +121,11 @@ impl Read for PackedInput<'_> {
         if self.taken >= self.held.len() {
             self.held.clear();
             self.taken = 0;
-            match self.source.pull(&mut self.held) {
-                Ok(true) => {}
-                Ok(false) => return Ok(0),
-                Err(refused) => return Err(std::io::Error::other(RefusedInput(refused))),
+            if let Err(refused) = self.refill() {
+                return Err(std::io::Error::other(RefusedInput(refused)));
+            }
+            if self.held.is_empty() {
+                return Ok(0);
             }
         }
         let fresh = self.held.get(self.taken..).unwrap_or_default();
@@ -129,5 +138,78 @@ impl Read for PackedInput<'_> {
             .consumed
             .saturating_add(fresh.get(..given).unwrap_or_default().length());
         Ok(given)
+    }
+}
+
+impl PackedInput<'_> {
+    fn refill(&mut self) -> Result<(), InputError> {
+        let piece = if self.at < self.pack_end {
+            self.pack_end.saturating_sub(self.at).min(PACK_PIECE_BYTES)
+        } else {
+            BEYOND_THE_PACK_PIECE_BYTES
+        };
+        let piece = piece.min(self.archive.length().saturating_sub(self.at));
+        self.held.resize(usize::try_from(piece).unwrap_or(0), 0);
+        if self.held.is_empty() {
+            return Ok(());
+        }
+        match self.reading {
+            Reading::First => self.archive.read_at(self.at, &mut self.held)?,
+            Reading::Again => self.archive.read_again_at(self.at, &mut self.held)?,
+        }
+        self.at = self.at.saturating_add(piece);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::arithmetic_side_effects)]
+
+    use std::io::Write as _;
+
+    use debar_matching::WorkMeter;
+    use ppmd_rust::Ppmd7Encoder;
+
+    use super::{PpmdStart, PpmdStep, PpmdStream};
+    use crate::object::Object;
+    use crate::pulled::Reading;
+    use crate::seven_zip::folder_bytes::PackedStream;
+
+    const ORDER: u8 = 6;
+    const MEMORY: u32 = 1 << 16;
+    const FOLLOWING_BYTES: usize = 256 * 1024;
+    const PARTS_OF_A_UNIT: usize = 1024;
+    const DECODED_PARTS_A_BYTE: usize = 4;
+    const SLACK_UNITS: usize = 8;
+
+    #[test]
+    fn a_ppmd_pack_followed_by_more_of_the_archive_decodes_within_a_budget_for_the_pack_alone() {
+        let contents: Vec<u8> = (0..20_000u32)
+            .map(|at| b'a' + u8::try_from(at % 23).unwrap())
+            .collect();
+        let mut encoder = Ppmd7Encoder::new(Vec::new(), u32::from(ORDER), MEMORY).unwrap();
+        encoder.write_all(&contents).unwrap();
+        let pack = encoder.finish(false).unwrap();
+        let mut archive = pack.clone();
+        archive.resize(pack.len() + FOLLOWING_BYTES, 0x5a);
+        let needed_parts = usize::try_from(MEMORY).unwrap() * DECODED_PARTS_A_BYTE + pack.len();
+        let units = needed_parts / PARTS_OF_A_UNIT + SLACK_UNITS;
+        let object = Object::held(archive, WorkMeter::allowing(u64::try_from(units).unwrap()));
+        let packed = PackedStream {
+            offset: 0,
+            length: u64::try_from(pack.len()).unwrap(),
+        };
+
+        let PpmdStart::Started(mut stream) =
+            PpmdStream::start(&object, packed, ORDER, MEMORY, Reading::First).unwrap()
+        else {
+            panic!("the stream did not start");
+        };
+        let mut decoded = Vec::new();
+        let step = stream.decode(&mut decoded, contents.len(), true).unwrap();
+
+        assert!(matches!(step, PpmdStep::Going));
+        assert_eq!(decoded, contents);
     }
 }

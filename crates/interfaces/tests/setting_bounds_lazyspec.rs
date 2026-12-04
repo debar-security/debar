@@ -1818,6 +1818,16 @@ fn seven_zip_one_file_in_a_folder(
     folder: &[u8],
     unpack_sizes: &[usize],
 ) -> Vec<u8> {
+    seven_zip_files_in_a_folder(pack_streams, folder, unpack_sizes, 1, &[])
+}
+
+fn seven_zip_files_in_a_folder(
+    pack_streams: &[Vec<u8>],
+    folder: &[u8],
+    unpack_sizes: &[usize],
+    files: usize,
+    sizes_but_the_last: &[usize],
+) -> Vec<u8> {
     let mut header = vec![
         0x01,
         0x04,
@@ -1835,8 +1845,22 @@ fn seven_zip_one_file_in_a_folder(
     for size in unpack_sizes {
         seven_zip_number(&mut header, *size);
     }
-    header.extend_from_slice(&[0x00, 0x08, 0x00, 0x00, 0x05, 0x01, 0x11]);
-    let names = [0, b'n', 0, 0, 0];
+    header.extend_from_slice(&[0x00, 0x08]);
+    if files > 1 {
+        header.push(0x0d);
+        seven_zip_number(&mut header, files);
+        header.push(0x09);
+        for size in sizes_but_the_last {
+            seven_zip_number(&mut header, *size);
+        }
+    }
+    header.extend_from_slice(&[0x00, 0x00, 0x05]);
+    seven_zip_number(&mut header, files);
+    header.push(0x11);
+    let mut names = vec![0];
+    for _ in 0..files {
+        names.extend_from_slice(&[b'n', 0, 0, 0]);
+    }
     seven_zip_number(&mut header, names.len());
     header.extend_from_slice(&names);
     header.extend_from_slice(&[0x00, 0x00]);
@@ -1854,7 +1878,25 @@ fn seven_zip_ppmd_file(contents: &[u8]) -> Vec<u8> {
 }
 
 fn seven_zip_bcj2_file_of_calls(declared: Option<usize>) -> Vec<u8> {
-    let contents = [0xe8; 5].repeat(CALLS_FAR_BACK);
+    seven_zip_bcj2_folder(
+        &[&calls_far_back(CALLS_FAR_BACK)],
+        declared,
+        MainCoder::Stored,
+    )
+}
+
+fn calls_far_back(calls: usize) -> Vec<u8> {
+    [0xe8; 5].repeat(calls)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MainCoder {
+    Stored,
+    Lzma2,
+}
+
+fn seven_zip_bcj2_folder(files: &[&[u8]], declared: Option<usize>, coder: MainCoder) -> Vec<u8> {
+    let contents = files.concat();
     let options = Bcj2Options {
         uncompressed_size: None,
         relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
@@ -1864,9 +1906,18 @@ fn seven_zip_bcj2_file_of_calls(declared: Option<usize>) -> Vec<u8> {
     let [main, calls, jumps, range_coded] = writer.finish().unwrap();
     let stored = [0x01, 0x00];
     let mut folder = vec![0x04];
-    for _ in 0..3 {
-        folder.extend_from_slice(&stored);
-    }
+    folder.extend_from_slice(&stored);
+    folder.extend_from_slice(&stored);
+    let main_packed = match coder {
+        MainCoder::Stored => {
+            folder.extend_from_slice(&stored);
+            main.clone()
+        }
+        MainCoder::Lzma2 => {
+            folder.extend_from_slice(&[0x21, 0x21, 0x01, SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY]);
+            lzma2_packed(&main)
+        }
+    };
     folder.extend_from_slice(&[0x14, 0x03, 0x03, 0x01, 0x1b, 0x04, 0x01]);
     folder.extend_from_slice(&[0x05, 0x00, 0x04, 0x01, 0x03, 0x02]);
     folder.extend_from_slice(&[0x02, 0x06, 0x01, 0x00]);
@@ -1876,7 +1927,17 @@ fn seven_zip_bcj2_file_of_calls(declared: Option<usize>) -> Vec<u8> {
         main.len(),
         declared.unwrap_or(contents.len()),
     ];
-    seven_zip_one_file_in_a_folder(&[main, range_coded, calls, jumps], &folder, &unpack_sizes)
+    let sizes_but_the_last: Vec<usize> = files[..files.len() - 1]
+        .iter()
+        .map(|file| file.len())
+        .collect();
+    seven_zip_files_in_a_folder(
+        &[main_packed, range_coded, calls, jumps],
+        &folder,
+        &unpack_sizes,
+        files.len(),
+        &sizes_but_the_last,
+    )
 }
 
 fn ppmd_models_and_bcj2_conversions(requirement: &str, image: &Image) {
@@ -1929,6 +1990,31 @@ fn ppmd_models_and_bcj2_conversions(requirement: &str, image: &Image) {
     assert!(
         !decoder_named(&report),
         "{requirement}: a BCJ2 folder that writes over less of its main stream than the setting {report:?}"
+    );
+
+    let marked = marked_before_a_far_reference();
+    let (marked_file, far_file) = marked.split_at(marked.len() - WITHIN_ONE_MEBIBYTE);
+    let report = scanned(
+        &seven_zip_bcj2_folder(&[marked_file, far_file], None, MainCoder::Lzma2),
+        &[("memory.decoder", "1MiB".to_owned())],
+    );
+    assert_eq!(
+        report
+            .reported
+            .iter()
+            .map(|reported| reported.name.as_str())
+            .collect::<Vec<_>>(),
+        [IN_A_MEMBER],
+        "{requirement}: a file of a BCJ2 folder before its main stream's refused reference is scanned"
+    );
+    assert_eq!(
+        report
+            .limits
+            .iter()
+            .map(|reached| reached.limit)
+            .collect::<Vec<_>>(),
+        [Limit::LargestDecoderHistory],
+        "{requirement}: a BCJ2 folder whose main stream refers back too far names only the decoder history"
     );
 }
 

@@ -32,6 +32,7 @@ const PPMD: Method = Method::Ppmd {
     memory: PPMD_MEMORY,
 };
 const INVALID_LZMA2_CONTROL: u8 = 0x03;
+const TWO_GIBIBYTE_MODEL: u32 = 1 << 31;
 
 fn databases(test: &str, container_signatures: &str) -> Outcome<(PathBuf, CompiledImage)> {
     let directory = scratch_directory(test)?;
@@ -539,6 +540,32 @@ fn a_ppmd_stream_with_bytes_after_it(
         limits(archive_object(&found)?),
         Some(&json!(["damaged-structure"])),
         "{requirement}: a PPMd stream with a byte after it"
+    );
+
+    let (over_a_gibibyte, [_, second, third]) = three_files(
+        &[Folder::of(Method::PpmdDeclaringMemory {
+            declared: TWO_GIBIBYTE_MODEL,
+        })],
+        true,
+    );
+    let found = objects(
+        directory,
+        image,
+        &seven_zip_archive(&over_a_gibibyte.without_file_checks())?.bytes,
+        &[],
+    )?;
+    assert_eq!(
+        member_hashes(&found)?,
+        [
+            sha256(&vec![0; second.len()]),
+            sha256(&vec![0; third.len()])
+        ],
+        "{requirement}: a PPMd model over 1 GiB"
+    );
+    assert_eq!(
+        limits(archive_object(&found)?),
+        Some(&json!(["damaged-structure"])),
+        "{requirement}: a PPMd model over 1 GiB"
     );
     Ok(())
 }
@@ -1176,9 +1203,9 @@ fn twenty_thousand_files_of_a_folder_over_a_gibibyte(requirement: &str) -> Outco
                 .declaring_for_folder(0, TWO_GIBIBYTES),
         )?
         .bytes,
-        &[],
+        &["--max-files", "10000"],
     )?;
-    let layout = "a folder over 1 GiB holding 20,000 files";
+    let layout = "a folder over 1 GiB holding 20,000 files, with limits.files at 10,000";
     assert!(members(&found)?.is_empty(), "{requirement}: {layout}");
     let archive = archive_object(&found)?;
     assert_eq!(
