@@ -68,7 +68,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## limits.regular-expression-instructions-per-step Bounds The Instructions Each Step Of A Backtracking Regular Expression Allows
 
-- From one start position, a regular expression matched by backtracking runs at most one more than `limits.regular-expression-steps` times the lesser of it and one more than its program's instructions; one that needs more finds no further match in that object; the matches it found before are kept, `regular-expression-instructions-per-step` is named among the limits reached and the scan is not complete.
+- From one start position, a regular expression matched by backtracking runs at most `(limits.regular-expression-steps + 1) × min(limits.regular-expression-instructions-per-step, its program's instructions + 1)` instructions, the product saturating at the largest count; one that needs more finds no further match in that object, the matches it found before are kept, and the scan is not complete.
+- Reaching that ceiling names `regular-expression-instructions-per-step` among the limits reached when it is at most the program's instructions, and `regular-expression-steps` when it is more or `unbounded`.
 - Its default is `unbounded`, under which the same search matches.
 - With `limits.regular-expression-steps` `unbounded` it sets no ceiling: the search ends with a match, with no match, with `regular-expression-choices` or `regular-expression-stack` named, or at the scan time limit with `scan-time` named.
 - It takes a whole number of at least 1, or `unbounded`.

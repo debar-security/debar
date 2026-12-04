@@ -18,11 +18,14 @@ use debar_image::{
     SizeCondition, Subsignature, TreeRepetition, ValueComparison,
 };
 use debar_matching::{
-    ContainerEntry, ExecutableLayout, GroupSelection, ObjectContext, PatternRequest,
-    PatternSettings, UnwantedCategories, container_entry_detections, scan_object,
+    ByteWork, ChargedObjectBytes, ContainerEntry, ExecutableLayout, GroupSelection, MatchedGroups,
+    MatchingBounds, ObjectBytes, ObjectContext, PatternRequest, PatternScan, PatternSettings,
+    ScanEnd, UnwantedCategories, WorkMeter, container_entry_detections, scan_object,
     scan_object_within,
 };
+use debar_platform::input::InputError;
 use regex_syntax::hir::Hir;
+use std::cell::Cell;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 
@@ -455,6 +458,100 @@ fn a_byte_comparison_reads_only_within_the_first_window() {
     assert_eq!(
         detected_with(&image_of(&[signature()], windows), &late, None, None),
         Vec::<String>::new()
+    );
+}
+
+struct EveryReadCountedAndCharged {
+    bytes: Vec<u8>,
+    work: WorkMeter,
+    bytes_read: Cell<u64>,
+}
+
+impl ObjectBytes for EveryReadCountedAndCharged {
+    fn length(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Read, into.len() as u64)?;
+        self.bytes.as_slice().read_at(offset, into)?;
+        self.bytes_read
+            .set(self.bytes_read.get() + into.len() as u64);
+        Ok(())
+    }
+}
+
+impl ChargedObjectBytes for EveryReadCountedAndCharged {
+    fn meter_each_read_charges(&self) -> &WorkMeter {
+        &self.work
+    }
+}
+
+#[test]
+fn a_paged_byte_comparison_is_charged_for_every_byte_it_reads_beyond_one_read_of_each_page() {
+    let one_byte_steps = Some(ReportWindows {
+        length: 64,
+        overlap: 63,
+    });
+    let image = image_of(
+        &[comparison(
+            4,
+            ByteEncoding::Binary(ByteOrder::Big),
+            vec![ValueComparison::Greater(512)],
+        )],
+        one_byte_steps,
+    );
+    let image = Image::open(&image).unwrap();
+    let mut bytes = b"..MARK".to_vec();
+    bytes.resize(3 * 128 * 1024, 0);
+    let object = EveryReadCountedAndCharged {
+        bytes,
+        work: WorkMeter::unlimited(),
+        bytes_read: Cell::new(0),
+    };
+    let paged = MatchingBounds {
+        whole_object_bytes: Some(0),
+        ..MatchingBounds::DEFAULT
+    };
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            bounds: &paged,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+        },
+        object_length: object.length(),
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    let mut work = object.work.clone();
+    let mut scan = PatternScan::reusing_with_layout_for(
+        &image,
+        request,
+        |_| Ok(None),
+        &MatchedGroups::default(),
+        &work,
+    )
+    .unwrap();
+    for chunk in object.bytes.chunks(64 * 1024) {
+        scan.feed(chunk).unwrap();
+    }
+    let ScanEnd::WholeObjectNeeded(waiting) = scan.finish().unwrap() else {
+        panic!("a byte comparison is matched over the whole object")
+    };
+    let fed = object.bytes_read.get();
+    waiting
+        .match_whole_object_within(&object, &mut work)
+        .unwrap();
+
+    let read_again = object.bytes_read.get() - fed;
+    let charged = work.spent() * 1024;
+    assert!(
+        charged + 1024 > read_again,
+        "matching read {read_again} bytes of the object again and was charged for {charged}"
     );
 }
 

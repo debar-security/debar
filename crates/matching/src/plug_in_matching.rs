@@ -373,6 +373,7 @@ fn compare_bytes(
         return Ok(());
     }
     let length = usize::try_from(comparison.length).unwrap_or(usize::MAX);
+    object.start_a_pass();
     for window in 0..windows.count() {
         let (start, end) = windows.span(window);
         let starts = state.recorded_starts(record.signature, comparison.subsignature)?;

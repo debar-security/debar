@@ -69,10 +69,20 @@ impl<'o> WholeObject<'o> {
                 {
                     return Ok(None);
                 }
-                let mut read = vec![0u8; length];
-                pages.read_again_paid(start, &mut read)?;
+                let mut read = Vec::with_capacity(length);
+                pages.visit_forward(start, start.saturating_add(wanted), |bytes| {
+                    read.extend_from_slice(bytes);
+                    ControlFlow::Continue(())
+                })?;
                 Ok(Some(Cow::Owned(read)))
             }
+        }
+    }
+
+    pub(crate) fn start_a_pass(&mut self) {
+        match self {
+            Self::Held(_) => {}
+            Self::Paged(pages) => pages.start_a_pass(),
         }
     }
 }
@@ -154,8 +164,12 @@ impl<'o> ObjectPages<'o> {
         first
     }
 
-    pub(crate) fn subject(&mut self, start: u64, end: u64) -> PagedSubject<'_, 'o> {
+    fn start_a_pass(&mut self) {
         self.read_this_pass.clear();
+    }
+
+    pub(crate) fn subject(&mut self, start: u64, end: u64) -> PagedSubject<'_, 'o> {
+        self.start_a_pass();
         let end = end.min(self.length);
         PagedSubject {
             pages: self,

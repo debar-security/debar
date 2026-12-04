@@ -13,13 +13,14 @@ use debar_formats::{
     Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
 };
 use debar_image::{
-    ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContentSubsignature,
-    CountComparison, CountTest, Digest, EngineFeature, Expression, ExpressionAnchoring,
-    ExpressionForm, ExpressionMatches, ExpressionTree, Greed, HashPurpose, HashSignature,
-    HashedSize, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
-    LogicalSignature, MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, RecognitionRank, RegularExpressionSubsignature,
-    SignatureGroup, Subsignature, TextNormalisation, TreeRepetition, TypingRules, ValueComparison,
+    BacktrackingProgram, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category,
+    ContentSubsignature, CountComparison, CountTest, Digest, EngineFeature, Expression,
+    ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed, HashPurpose,
+    HashSignature, HashedSize, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
+    LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, ObjectKind, OwnBytes,
+    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    RegularExpressionSubsignature, SignatureGroup, Subsignature, TextNormalisation, TreeRepetition,
+    TypingRules, ValueComparison, compile_backtracking,
 };
 use debar_interfaces::{EffectiveSettings, GivenSettings};
 use debar_matching::{
@@ -1773,9 +1774,73 @@ fn limits_regular_expression_instructions_per_step_bounds_the_instructions_each_
         "{REQUIREMENT}: with no step bound the search runs to the scan time limit, named"
     );
     the_other_endings_with_no_step_bound(REQUIREMENT);
+    the_ceiling_is_named_for_this_setting_only_where_it_binds(REQUIREMENT);
     assert!(refused(setting, "0"), "{REQUIREMENT}: 0 is refused");
     for taken in ["1", "unbounded"] {
         assert!(!refused(setting, taken), "{REQUIREMENT}: {taken} is taken");
+    }
+}
+
+fn the_ceiling_is_named_for_this_setting_only_where_it_binds(requirement: &str) {
+    let no_a_run_then_b_behind = ExpressionTree::Lookaround {
+        direction: LookDirection::Behind,
+        negated: true,
+        item: Box::new(ExpressionTree::Concat(vec![
+            ExpressionTree::Repetition(Box::new(TreeRepetition {
+                min: 0,
+                max: Some(200),
+                greed: Greed::Possessive,
+                item: byte(b'a'),
+            })),
+            byte(b'b'),
+        ])),
+    };
+    let trials_with_no_step = ExpressionTree::Concat(vec![no_a_run_then_b_behind, byte(b'c')]);
+    let instructions = u64::try_from(
+        BacktrackingProgram::read(&compile_backtracking(&trials_with_no_step).unwrap())
+            .unwrap()
+            .instruction_count(),
+    )
+    .unwrap();
+    let image = backtracking_image(trials_with_no_step);
+    let object = marked(&[&[b'a'; 250], b"c"]);
+    assert_detected_and_complete(
+        &backtracked(&image, &object, &[]),
+        requirement,
+        "lookbehind trials at the defaults",
+    );
+    let with_one_step = |instructions_per_step: String| {
+        backtracked(
+            &image,
+            &object,
+            &[
+                ("limits.regular-expression-steps", "1".to_owned()),
+                (
+                    "limits.regular-expression-instructions-per-step",
+                    instructions_per_step,
+                ),
+            ],
+        )
+    };
+    for binding in [2, instructions] {
+        assert_cut_by(
+            &with_one_step(binding.to_string()),
+            Limit::RegularExpressionInstructionsPerStep,
+            requirement,
+            &format!("{binding}, at most the program's {instructions} instructions"),
+        );
+    }
+    for not_binding in [
+        (instructions + 1).to_string(),
+        "1000000000".to_owned(),
+        "unbounded".to_owned(),
+    ] {
+        assert_cut_by(
+            &with_one_step(not_binding.clone()),
+            Limit::RegularExpressionSteps,
+            requirement,
+            &format!("{not_binding}, more than the program's {instructions} instructions"),
+        );
     }
 }
 
