@@ -18,10 +18,10 @@ use debar_image::{
     SizeCondition, Subsignature, TreeRepetition, ValueComparison,
 };
 use debar_matching::{
-    ByteWork, ChargedObjectBytes, ContainerEntry, ExecutableLayout, GroupSelection, MatchedGroups,
-    MatchingBounds, ObjectBytes, ObjectContext, PatternRequest, PatternScan, PatternSettings,
-    ScanEnd, UnwantedCategories, WorkMeter, container_entry_detections, scan_object,
-    scan_object_within,
+    BacktrackingBound, BacktrackingBounds, ByteWork, ChargedObjectBytes, ContainerEntry,
+    ExecutableLayout, GroupSelection, MatchedGroups, MatchingBounds, ObjectBytes, ObjectContext,
+    PatternOutcomes, PatternRequest, PatternScan, PatternSettings, ScanEnd, UnwantedCategories,
+    WorkMeter, container_entry_detections, scan_object, scan_object_within,
 };
 use debar_platform::input::InputError;
 use regex_syntax::hir::Hir;
@@ -746,6 +746,106 @@ fn word_run() -> ExpressionTree {
     }))
 }
 
+fn outcomes_reusing(
+    image: &Image<'_>,
+    object: &[u8],
+    steps_per_start: Option<u64>,
+    matched_before: &MatchedGroups,
+) -> PatternOutcomes {
+    let bounds = MatchingBounds {
+        backtracking: BacktrackingBounds {
+            steps_per_start,
+            ..BacktrackingBounds::DEFAULT
+        },
+        ..MatchingBounds::DEFAULT
+    };
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            bounds: &bounds,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    let mut scan = PatternScan::reusing(image, request, || Ok(None), matched_before).unwrap();
+    loop {
+        scan.feed(object).unwrap();
+        match scan.finish().unwrap() {
+            ScanEnd::Complete(outcomes) => return outcomes,
+            ScanEnd::SecondPassNeeded(second) => scan = *second,
+            ScanEnd::WholeObjectNeeded(waiting) => {
+                return waiting
+                    .match_whole_object(&object)
+                    .unwrap()
+                    .into_outcomes()
+                    .unwrap();
+            }
+        }
+    }
+}
+
+fn found_and_bounds_named(outcomes: &PatternOutcomes) -> (Vec<String>, Vec<BacktrackingBound>) {
+    (
+        outcomes
+            .logical
+            .detections()
+            .map(|detection| detection.name.clone())
+            .collect(),
+        outcomes.backtracking_bounds_reached.clone(),
+    )
+}
+
+#[test]
+fn a_group_cut_short_by_a_backtracking_bound_is_matched_again_as_a_fresh_scan_matches_it() {
+    let repeated_word = ExpressionTree::Concat(vec![
+        ExpressionTree::Capture {
+            group: 1,
+            item: Box::new(word_run()),
+        },
+        ExpressionTree::literal(b"="),
+        ExpressionTree::Backreference {
+            group: 1,
+            caseless: false,
+        },
+    ]);
+    let image = image_of(
+        &[with_expression(leaf(1), backtracking(repeated_word))],
+        None,
+    );
+    let image = Image::open(&image).unwrap();
+    let object = b"MARK aaaa=aa;";
+    let cut_short = outcomes_reusing(&image, object, Some(1), &MatchedGroups::default());
+    assert_eq!(
+        found_and_bounds_named(&cut_short),
+        (Vec::new(), vec![BacktrackingBound::Steps])
+    );
+
+    for steps_per_start in [Some(1), BacktrackingBounds::DEFAULT.steps_per_start] {
+        let fresh = outcomes_reusing(&image, object, steps_per_start, &MatchedGroups::default());
+        let reusing = outcomes_reusing(&image, object, steps_per_start, &cut_short.matched_groups);
+
+        assert_eq!(
+            found_and_bounds_named(&reusing),
+            found_and_bounds_named(&fresh),
+            "{steps_per_start:?} steps"
+        );
+    }
+    assert_eq!(
+        found_and_bounds_named(&outcomes_reusing(
+            &image,
+            object,
+            BacktrackingBounds::DEFAULT.steps_per_start,
+            &cut_short.matched_groups
+        )),
+        (vec!["Test.Regular".to_owned()], Vec::new())
+    );
+}
+
 #[test]
 fn a_regular_expression_with_a_backreference_matches_through_the_image() {
     let tree = ExpressionTree::Concat(vec![
@@ -1141,10 +1241,23 @@ fn bytes_in_memory_are_matched_whole_and_charged_alike_whatever_is_held() {
         false,
     );
     assert_eq!(stopped_early.0, ["Test.Early"]);
+    let matched_through = matched_in_memory_wanting(
+        &stopping_early,
+        &marked_again_past_the_first_window,
+        None,
+        true,
+    );
+    let half_the_whole_object_charge = matched_through.1 / 2;
     assert!(
-        stopped_early.1 < LARGE_OBJECT_LENGTH as u64 / 2,
-        "a first pass that stops early matches nothing whole, so no byte it left unread is matched: {} work for {LARGE_OBJECT_LENGTH} bytes",
-        stopped_early.1
+        matched_through.0.len() > stopped_early.0.len(),
+        "matched through, the whole object is matched: {:?}",
+        matched_through.0
+    );
+    assert!(
+        stopped_early.1 < half_the_whole_object_charge,
+        "a first pass that stops early matches nothing whole, so no byte it left unread is matched: {} work units, against {} to match the whole object",
+        stopped_early.1,
+        matched_through.1
     );
     for whole_object_bytes in [Some(0), Some(1024), Some(4 * 1024 * 1024)] {
         assert_eq!(

@@ -871,6 +871,7 @@ struct SelectedGroup<'m> {
     id: SignatureGroup,
     position: usize,
     found_types: bool,
+    reached_a_backtracking_bound: bool,
     plug_ins: Option<PlugInSubsignatures<'m>>,
     view: PatternGroup<'m>,
     tables: AnchorTables<'m>,
@@ -1026,6 +1027,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 id: group,
                 position,
                 found_types: false,
+                reached_a_backtracking_bound: false,
                 plug_ins,
                 view,
                 tables: view.anchor_tables(MatchingPass::Main),
@@ -1278,6 +1280,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         for group in &mut self.groups {
             if let (Some(plug_ins), Some(state)) = (&group.plug_ins, group.logical.as_mut()) {
                 let searched = match_plug_ins(group.id, plug_ins, state, &request, whole, work)?;
+                group.reached_a_backtracking_bound |= !searched.bounds_reached.is_empty();
                 self.regular_expressions.join(searched);
             }
             if work.ran_out() {
@@ -1444,7 +1447,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .groups
             .iter()
             .zip(each_group_logical)
-            .filter(|(group, _)| !group.found_types)
+            .filter(|(group, _)| !group.found_types && !group.reached_a_backtracking_bound)
             .map(|(group, logical)| MatchedGroup {
                 id: group.id,
                 found: self
