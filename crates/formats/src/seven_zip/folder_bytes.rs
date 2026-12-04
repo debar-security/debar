@@ -1,7 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::object::Object;
-use crate::pulled::{Pull, Reading};
+use crate::pulled::{DecoderMemory, Pull, Reading};
 use crate::seven_zip::coder_bytes::{CoderBytes, CoderSource};
 use crate::seven_zip::folder::{Decoding, Folder, FourStreamPlan, Plan};
 use crate::seven_zip::four_streams::{FourStreamBytes, FourStreamSource, SubStream};
@@ -121,6 +121,17 @@ impl FolderSource {
             length,
             largest_history: 0,
         })
+    }
+
+    pub fn decoder_memory(self) -> DecoderMemory {
+        let (each_source, largest_history) = match self {
+            Self::OneCoder(source) => (source.decoder_memory(), source.largest_history),
+            Self::FourStreams(source) => (source.decoder_memory(), source.largest_history),
+        };
+        DecoderMemory {
+            each_source,
+            sources_together: largest_history,
+        }
     }
 
     pub const fn has_branches(self) -> bool {

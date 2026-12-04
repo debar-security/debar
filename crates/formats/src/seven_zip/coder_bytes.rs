@@ -74,6 +74,20 @@ impl Coder<'_> {
     }
 }
 
+impl CoderSource {
+    pub fn decoder_memory(self) -> u64 {
+        match self.main {
+            Some(MainCoder::Lzma { .. } | MainCoder::Lzma2) => self.history_window(),
+            Some(coder) => coder.model_memory(),
+            None => 0,
+        }
+    }
+
+    fn history_window(self) -> u64 {
+        self.length.min(self.largest_history).max(SMALLEST_HISTORY)
+    }
+}
+
 impl<'o> CoderBytes<'o> {
     pub fn new(archive: Object<'o>, source: CoderSource, reading: Reading) -> Self {
         let packed_start = source.packed.offset.min(archive.length());
@@ -82,10 +96,7 @@ impl<'o> CoderBytes<'o> {
             .offset
             .saturating_add(source.packed.length)
             .min(archive.length());
-        let window = source
-            .length
-            .min(source.largest_history)
-            .max(SMALLEST_HISTORY);
+        let window = source.history_window();
         let coder = main_coder(&source, window);
         let branches = source.branches.map(|filter| {
             let config = match filter {

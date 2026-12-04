@@ -42,6 +42,25 @@ pub struct FourStreamSource {
     pub largest_history: u64,
 }
 
+impl FourStreamSource {
+    pub fn decoder_memory(self) -> u64 {
+        [self.jumps, self.calls, self.main]
+            .into_iter()
+            .map(|sub_stream| self.coder_source(sub_stream).decoder_memory())
+            .fold(self.largest_history, u64::saturating_add)
+    }
+
+    const fn coder_source(self, sub_stream: SubStream) -> CoderSource {
+        CoderSource {
+            main: Some(sub_stream.coder),
+            branches: None,
+            packed: sub_stream.packed,
+            length: sub_stream.length,
+            largest_history: self.largest_history,
+        }
+    }
+}
+
 pub struct FourStreamBytes<'o> {
     archive: Object<'o>,
     source: FourStreamSource,
@@ -227,13 +246,7 @@ impl<'o> FourStreamBytes<'o> {
     }
 
     const fn coder_source(&self, sub_stream: SubStream) -> CoderSource {
-        CoderSource {
-            main: Some(sub_stream.coder),
-            branches: None,
-            packed: sub_stream.packed,
-            length: sub_stream.length,
-            largest_history: self.source.largest_history,
-        }
+        self.source.coder_source(sub_stream)
     }
 
     fn sub_stream_bytes(&self, sub_stream: SubStream) -> SubStreamBytes<'o> {
@@ -400,10 +413,10 @@ impl Conversion<'_> {
                 .wrapping_add(u32::try_from(TARGET_BYTES).unwrap_or(0)),
         );
         for written in relative.to_le_bytes() {
-            self.written(piece, out_at, written);
-            if !self.history_fits() {
+            if self.outgrows_the_history(*out_at) {
                 return Ok(Converted::HistoryOutgrown);
             }
+            self.written(piece, out_at, written);
             if *out_at >= whole_length {
                 return Ok(Converted::Whole);
             }
@@ -446,6 +459,12 @@ impl Conversion<'_> {
             self.overwritten.push_back(byte);
         }
         *out_at = out_at.saturating_add(1);
+    }
+
+    fn outgrows_the_history(&self, out_at: u64) -> bool {
+        let overwrites = out_at >= self.tail_start.saturating_add(self.main_at);
+        overwrites
+            && u64::try_from(self.overwritten.len()).unwrap_or(u64::MAX) >= self.largest_history
     }
 
     fn history_fits(&self) -> bool {
@@ -727,6 +746,49 @@ mod tests {
 
         assert_eq!(bytes.ending(), Ending::Whole);
         assert_eq!(decoded, contents);
+    }
+
+    #[test]
+    fn a_bcj2_folder_stops_before_the_byte_that_would_outgrow_its_history() {
+        let contents = [0xe8, 0, 0, 0, 0].repeat(1024);
+        let options = Bcj2Options {
+            uncompressed_size: None,
+            relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
+        };
+        let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options).unwrap();
+        writer.write_all(&contents).unwrap();
+        let [main, call_targets, jump_targets, range_coded] = writer.finish().unwrap();
+        let range_at = main.len();
+        let calls_at = range_at + range_coded.len();
+        let jumps_at = calls_at + call_targets.len();
+        let decoded_with = |largest_history: u64| {
+            let source = FourStreamSource {
+                jumps: stored(jumps_at, &jump_targets),
+                calls: stored(calls_at, &call_targets),
+                main: stored(0, &main),
+                range: PackedStream {
+                    offset: u64::try_from(range_at).unwrap(),
+                    length: u64::try_from(range_coded.len()).unwrap(),
+                },
+                length: u64::try_from(main.len()).unwrap(),
+                largest_history,
+            };
+            let archive = [
+                main.clone(),
+                range_coded.clone(),
+                call_targets.clone(),
+                jump_targets.clone(),
+            ]
+            .concat();
+            let object = Object::held(archive, WorkMeter::unlimited());
+            let mut bytes = FourStreamBytes::new(object, source, Reading::First);
+            let mut decoded = Vec::new();
+            while bytes.pull(&mut decoded).unwrap() {}
+            (bytes.ending(), decoded.len())
+        };
+
+        assert_eq!(decoded_with(0), (Ending::HistoryOutgrown, 1));
+        assert_eq!(decoded_with(1), (Ending::HistoryOutgrown, 2));
     }
 
     #[test]

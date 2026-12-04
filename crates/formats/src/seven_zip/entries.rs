@@ -602,7 +602,7 @@ fn cut<'o>(
     }
     let source = cursor.borrow().source;
     Ok(Extraction::Bytes(PartBytes::Regenerable(Box::new(
-        Regenerated::new(
+        Regenerated::with_decoders_within(
             member_in_folder(
                 object.clone(),
                 Rc::clone(cursor),
@@ -611,6 +611,7 @@ fn cut<'o>(
                 size,
             ),
             size,
+            source.decoder_memory(),
         ),
     ))))
 }

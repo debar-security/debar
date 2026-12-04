@@ -68,5 +68,5 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Content that refers back further than this is decoded only up to that reference; files that end beyond it are not scanned, `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - An archive whose header, stored or decoded, is larger than this has no entry tested or scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A PPMd folder whose model needs more memory than this, and no more than 1 GiB, has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
-- A BCJ2 folder whose PPMd models together need more memory than this has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- A BCJ2 folder whose PPMd models each need no more than 1 GiB, and together need more memory than this, has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder whose conversion writes over more of its own main stream than this is decoded only up to that point; `decoder` is named among the limits reached, and the scan is not wholly scanned.

@@ -33,6 +33,7 @@ const PPMD: Method = Method::Ppmd {
 };
 const INVALID_LZMA2_CONTROL: u8 = 0x03;
 const TWO_GIBIBYTE_MODEL: u32 = 1 << 31;
+const MODEL_OVER_THE_DEFAULT_DECODER_LIMIT: u32 = 128 << 20;
 
 fn databases(test: &str, container_signatures: &str) -> Outcome<(PathBuf, CompiledImage)> {
     let directory = scratch_directory(test)?;
@@ -1365,9 +1366,30 @@ fn a_7z_folder_compressed_with_ppmd_or_split_into_four_streams_by_bcj2_has_its_f
     scanned(&separate, "a PPMd folder for each file")?;
     let (encoded, _) = three_files(&[Folder::of(Method::Lzma2)], true);
     scanned(
-        &encoded.with_an_encoded_header(PPMD),
+        &encoded.clone().with_an_encoded_header(PPMD),
         "a header compressed with PPMd",
     )?;
+    let over_the_limit = seven_zip_archive(&encoded.with_an_encoded_header(
+        Method::PpmdDeclaringMemory {
+            declared: MODEL_OVER_THE_DEFAULT_DECODER_LIMIT,
+        },
+    ))?;
+    let found = objects(&directory, &compiled.image, &over_the_limit.bytes, &[])?;
+    assert_eq!(
+        member_hashes(&found)?,
+        Vec::<String>::new(),
+        "{REQUIREMENT}: a header whose PPMd model needs more than memory.decoder"
+    );
+    assert_eq!(
+        distinct(archive_object(&found)?),
+        Vec::<String>::new(),
+        "{REQUIREMENT}: a header whose PPMd model needs more than memory.decoder"
+    );
+    assert_eq!(
+        limits(archive_object(&found)?),
+        Some(&json!(["decoder"])),
+        "{REQUIREMENT}: a header whose PPMd model needs more than memory.decoder"
+    );
 
     let files = x86_files();
     let streams = split_by_bcj2(&files.concat())?;

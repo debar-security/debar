@@ -76,12 +76,13 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - Files of the archive's other folders are scanned.
 - `decoded-folder-size` is named among the limits reached, and the scan is not wholly scanned.
 - An encrypted folder declaring more than 1 GiB has its files tested as not encrypted.
-- With `limits.files` at its default of 10,000, such a folder holding 20,000 files has its last file tested against container signatures, and `decoded-folder-size` is the only limit reached.
+- With `limits.files` at its default of 10,000 and no file counted before the folder is reached, such a folder holding 20,000 files has its last file tested against container signatures, and `decoded-folder-size` is the only limit reached.
 
 ## A 7z Folder Compressed With PPMd Or Split Into Four Streams By BCJ2 Has Its Files Scanned
 
-- A folder is within the default limits when it and its files reach none of them, such as a folder declaring 1 GiB or less.
+- A folder is within the default limits when it declares 1 GiB or less, its files and their declared sizes fit `limits.files` and the file-size and scan-size limits, and the history its content refers back to and its PPMd models fit `memory.decoder`.
 - Every file of an intact, unencrypted folder within the default limits and compressed with PPMd is scanned at the default settings.
 - Every file of an intact, unencrypted folder within the default limits and split by BCJ2 is scanned at the default settings, whether its streams are stored or compressed with LZMA, LZMA2 or PPMd.
-- An intact, unencrypted header compressed with PPMd is read: its files are tested, and those of unencrypted folders within the default limits are scanned.
-- An archive whose folders are all within the default limits reaches no limit.
+- An intact, unencrypted header compressed with PPMd, whose model and decoded size fit `memory.decoder`, is read: its files are tested, and those of unencrypted folders within the default limits are scanned.
+- A header compressed with PPMd whose model needs more than `memory.decoder` has no entry tested or scanned, and names `decoder` among the limits reached.
+- An archive whose header and folders are all within the default limits reaches no limit.

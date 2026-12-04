@@ -87,6 +87,13 @@ pub struct Regenerated<'o> {
     length: u64,
     reading: RefCell<Window<'o>>,
     reading_again: RefCell<Vec<Window<'o>>>,
+    most_windows_read_again: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecoderMemory {
+    pub each_source: u64,
+    pub sources_together: u64,
 }
 
 struct Window<'o> {
@@ -98,12 +105,32 @@ struct Window<'o> {
 
 impl<'o> Regenerated<'o> {
     pub fn new(factory: PullFactory<'o>, length: u64) -> Self {
+        Self::reading_again_in(factory, length, MOST_WINDOWS_READ_AGAIN)
+    }
+
+    pub fn with_decoders_within(
+        factory: PullFactory<'o>,
+        length: u64,
+        memory: DecoderMemory,
+    ) -> Self {
+        let fitting = memory
+            .sources_together
+            .checked_div(memory.each_source)
+            .unwrap_or(u64::MAX);
+        let most_windows = usize::try_from(fitting)
+            .unwrap_or(usize::MAX)
+            .clamp(1, MOST_WINDOWS_READ_AGAIN);
+        Self::reading_again_in(factory, length, most_windows)
+    }
+
+    fn reading_again_in(factory: PullFactory<'o>, length: u64, most_windows: usize) -> Self {
         let reading = RefCell::new(Window::from_the_start(&factory));
         Self {
             factory,
             length,
             reading,
             reading_again: RefCell::new(Vec::new()),
+            most_windows_read_again: most_windows,
         }
     }
 }
@@ -194,7 +221,7 @@ impl<'o> Regenerated<'o> {
             .min();
         match nearest {
             Some((distance, index)) if distance <= HISTORY_KEPT_BYTES => index,
-            Some(_) if windows.len() < MOST_WINDOWS_READ_AGAIN => {
+            Some(_) if windows.len() < self.most_windows_read_again => {
                 windows.push(Window::from_the_start(&self.factory));
                 windows.len().saturating_sub(1)
             }
@@ -241,9 +268,12 @@ impl<'o> Regenerated<'o> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use debar_platform::input::{InputError, ObjectBytes};
 
-    use super::{Pull, PullFactory, Regenerated};
+    use super::{DecoderMemory, Pull, PullFactory, Regenerated};
 
     const PIECE: usize = 64 * 1024;
     const PIECES: usize = 512;
@@ -275,6 +305,62 @@ mod tests {
             })
         });
         Regenerated::new(factory, u64::try_from(PIECE * PIECES).unwrap())
+    }
+
+    struct Live(Rc<Cell<usize>>);
+
+    impl Drop for Live {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() - 1);
+        }
+    }
+
+    struct Decoding {
+        counting: Counting,
+        _live: Live,
+    }
+
+    impl Pull for Decoding {
+        fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+            self.counting.pull(into)
+        }
+    }
+
+    #[test]
+    fn the_sources_read_again_together_hold_no_more_decoder_memory_than_allowed() {
+        const DECODER_BYTES: u64 = 1 << 20;
+        let live = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&live);
+        let factory: PullFactory<'static> = Box::new(move || {
+            counted.set(counted.get() + 1);
+            Box::new(Decoding {
+                counting: Counting {
+                    pieces_left: PIECES,
+                    next_byte: 0,
+                },
+                _live: Live(Rc::clone(&counted)),
+            })
+        });
+        let object = Regenerated::with_decoders_within(
+            factory,
+            u64::try_from(PIECE * PIECES).unwrap(),
+            DecoderMemory {
+                each_source: DECODER_BYTES,
+                sources_together: 2 * DECODER_BYTES,
+            },
+        );
+        let reading_first = 1;
+        let mut most_live = 0;
+        let mut byte = [0u8];
+
+        for quarter in [0, 1, 2, 3, 0, 2] {
+            let offset = u64::try_from(quarter * PIECE * PIECES / 4).unwrap();
+            object.read_again_at(offset, &mut byte).unwrap();
+            assert_eq!(byte[0], u8::try_from(offset % 256).unwrap());
+            most_live = most_live.max(live.get());
+        }
+
+        assert_eq!(most_live, reading_first + 2);
     }
 
     #[test]
