@@ -25,7 +25,7 @@ const ENTRY_MODULE: &str = "entry";
 const ENTRY_MACRO: [&str; 2] = ["libfuzzer_sys", "fuzz_target"];
 const ENTRY_CALLEE: [&str; 2] = ["super", "fuzzed"];
 const FUZZED: &str = "fuzzed";
-const STANDARD_DERIVES: [&str; 8] = [
+const STANDARD_DERIVES: [&str; 9] = [
     "Clone",
     "Copy",
     "Debug",
@@ -34,6 +34,7 @@ const STANDARD_DERIVES: [&str; 8] = [
     "Eq",
     "Hash",
     "PartialOrd",
+    "Ord",
 ];
 const MACROS: [&str; 17] = [
     "assert",
@@ -530,6 +531,13 @@ impl<'ast> Visit<'ast> for Reading {
         self.body_depth = self.body_depth.saturating_add(1);
         visit::visit_item_fn(self, function);
         self.body_depth = self.body_depth.saturating_sub(1);
+    }
+
+    fn visit_trait_item_fn(&mut self, function: &'ast syn::TraitItemFn) {
+        self.vet(&function.attrs, |attribute| {
+            is_outer_plain(attribute, "must_use")
+        });
+        visit::visit_trait_item_fn(self, function);
     }
 
     fn visit_impl_item_fn(&mut self, function: &'ast ImplItemFn) {

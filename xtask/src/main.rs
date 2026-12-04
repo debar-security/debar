@@ -293,7 +293,7 @@ fn run_miri(root: &Path) -> Result<(), Failure> {
 }
 
 fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
-    screen_the_fuzz_tree(root)?;
+    Check::LintTables.run(root)?;
     let nightly = read_text(root, NIGHTLY_TOOLCHAIN_FILE)?;
     let toolchain = format!("+{}", nightly.trim());
     let fuzz = root.join(FUZZ_DIRECTORY);

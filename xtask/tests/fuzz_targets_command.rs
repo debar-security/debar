@@ -44,6 +44,7 @@ impl Repository {
         repository.write("fuzz/Cargo.toml", fuzz_manifest);
         repository.write("fuzz/src/lib.rs", "#![forbid(unsafe_code)]\n");
         repository.write("xtask/Cargo.toml", "");
+        repository.write("rust-toolchain-nightly", "nightly-2026-01-01\n");
         for target in targets {
             repository.write(target, A_TARGET);
         }
@@ -79,6 +80,15 @@ impl Repository {
 
     fn run_fuzz_targets_in(&self, directory: &Path) -> Output {
         self.run_in("fuzz-targets", directory)
+    }
+
+    fn track_everything(&self) {
+        let tracked =
+            hermetic(Command::new("git").args(["add", "-A", "--", ".", ":!bin", ":!cargo.log"]))
+                .current_dir(&self.root)
+                .status()
+                .is_ok_and(|status| status.success());
+        assert!(tracked);
     }
 
     fn link_the_fuzz_manifest(&self) {
@@ -364,5 +374,53 @@ fn a_loose_requirement_in_the_fuzz_workspace_fails_the_standalone_dependencies_c
             lockfile.map(str::as_bytes),
             "the fuzz lockfile changed ({lockfile:?})"
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn xtask_fuzz_refuses_an_include_that_crosses_a_symlink_before_any_build_and_goes_on_without_one() {
+    let including =
+        format!("{A_TARGET}\n#[path = \"../../crates/shared/helper.rs\"]\nmod helper;\n");
+    for linked in [true, false] {
+        let repository = Repository::with_targets(&format!("include-{linked}"), &[]);
+        repository.write(REGISTERED_TARGET, &including);
+        if linked {
+            repository.write("elsewhere.rs", "pub fn helper() {}\n");
+            let at = repository.root.join("crates/shared/helper.rs");
+            assert!(std::fs::create_dir_all(at.parent().unwrap_or(&repository.root)).is_ok());
+            link(&repository.root.join("elsewhere.rs"), &at);
+        } else {
+            repository.write("crates/shared/helper.rs", "pub fn helper() {}\n");
+        }
+        repository.track_everything();
+
+        let outcome = repository.run_in("fuzz", &repository.root);
+
+        let reason = String::from_utf8_lossy(&outcome.stderr);
+        if linked {
+            assert!(!outcome.status.success(), "{reason}");
+            assert!(
+                reason.contains(
+                    "includes crates/shared/helper.rs, which is, or lies under, a symlink"
+                ),
+                "{reason}"
+            );
+            assert!(
+                repository
+                    .cargo_invocations()
+                    .lines()
+                    .all(|call| call.starts_with("metadata ")),
+                "{}",
+                repository.cargo_invocations()
+            );
+        } else {
+            assert!(outcome.status.success(), "{reason}");
+            assert!(
+                repository.toolchain_invocations().contains("fuzz build"),
+                "{}",
+                repository.toolchain_invocations()
+            );
+        }
     }
 }

@@ -137,6 +137,11 @@ pub fn fuzz_roots(
             ))),
         }
     }
+    if !table.contains_key("package") {
+        findings.push(finding(
+            "declares no `package`, which names the fuzz crate and marks it for cargo-fuzz",
+        ));
+    }
     if !table.contains_key("workspace") {
         findings.push(finding(
             "declares no `workspace` of `members = [\".\"]`, which keeps the fuzz crate a workspace of its own",
@@ -330,6 +335,15 @@ fn declared(
     findings: &mut Vec<LintTableFinding>,
 ) {
     if is_a_bin {
+        if target
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+        {
+            findings.push(finding(
+                "declares a `bin` without a non-empty string `name`",
+            ));
+        }
         for key in ["test", "doc", "bench"] {
             if target.get(key) != Some(&Value::Boolean(false)) {
                 findings.push(finding(&format!(

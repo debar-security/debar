@@ -260,7 +260,7 @@ fn a_test_attribute_stands_only_on_a_function_inside_a_test_module() {
 #[test]
 fn derives_stand_only_as_standard_ones_on_a_struct_or_an_enum() {
     let accepted = format!(
-        "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd)]\nstruct S;\n#[derive(Debug)]\nenum E {{ A }}\n{A_TARGET}"
+        "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]\nstruct S;\n#[derive(Debug)]\nenum E {{ A }}\n{A_TARGET}"
     );
     assert_accepted(&reasons_in(&accepted));
 
@@ -278,6 +278,11 @@ fn must_use_and_the_global_allocator_stand_only_where_listed() {
         "#[must_use]\nfn f() -> u8 {{ 1 }}\nstruct S;\nimpl S {{ #[must_use] fn g(&self) -> u8 {{ 1 }} }}\n#[global_allocator]\nstatic ALLOCATOR: Allocator = Allocator;\n{A_TARGET}"
     );
     assert_accepted(&reasons_in(&accepted));
+
+    let on_a_trait_method = format!("trait T {{ #[must_use] fn m(&self) -> u8; }}\n{A_TARGET}");
+    assert_accepted(&reasons_in(&on_a_trait_method));
+    let on_a_trait_const = format!("trait T {{ #[must_use] const C: u8; }}\n{A_TARGET}");
+    assert_the_attribute_is_refused(&on_a_trait_const, "#[must_use");
 
     let with_an_argument = format!("#[must_use = \"why\"]\nfn f() -> u8 {{ 1 }}\n{A_TARGET}");
     let allocator_on_a_function = format!("#[global_allocator]\nfn f() {{}}\n{A_TARGET}");
@@ -2012,4 +2017,57 @@ fn a_dot_file_is_no_fuzz_source_for_the_reader_and_the_undeclared_source_check_a
         &texts_of(&reading),
         "in a fuzz_targets directory, which fuzz/Cargo.toml does not declare",
     );
+}
+
+#[test]
+fn a_manifest_without_a_package_table_is_refused() {
+    let (_, rest) = A_MANIFEST
+        .split_once("[dependencies]")
+        .unwrap_or(("", A_MANIFEST));
+    let without_a_package = format!("[dependencies]{rest}");
+
+    let (_, findings) = roots_of(&without_a_package, &[]);
+
+    assert_refused_only_for(&findings, "declares no `package`");
+}
+
+#[test]
+fn a_bin_needs_a_non_empty_string_name() {
+    let (_, named) = roots_of(A_MANIFEST, &[]);
+    assert_accepted(&named);
+    for replacement in ["", "name = \"\"\n", "name = 1\n"] {
+        let manifest = A_MANIFEST.replacen("name = \"image_open\"\n", replacement, 1);
+        let (_, findings) = roots_of(&manifest, &[]);
+
+        assert_refused_only_for(&findings, "without a non-empty string `name`");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_name_that_is_not_utf_8_is_refused_by_name_in_escaped_form() -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = scratch_directory("non-utf-8")?;
+    std::fs::create_dir_all(root.join("fuzz"))?;
+    std::fs::write(root.join("fuzz/good.rs"), "")?;
+    assert_eq!(
+        list_directory(&root, "fuzz"),
+        Ok(vec!["good.rs".to_owned()])
+    );
+
+    std::fs::write(
+        root.join("fuzz")
+            .join(std::ffi::OsStr::from_bytes(b"bad\xff.rs")),
+        "",
+    )?;
+    let refused = list_directory(&root, "fuzz").unwrap_err();
+
+    assert!(
+        refused.contains("cannot list fuzz:")
+            && refused.contains("bad\\xff.rs")
+            && refused.contains("is not a UTF-8 file name"),
+        "{refused}"
+    );
+    Ok(())
 }

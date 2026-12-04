@@ -204,7 +204,13 @@ pub fn list_directory(root: &Path, directory: &str) -> Result<Vec<String>, Strin
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| format!("cannot list {directory}: {error}"))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str().map(str::to_owned) else {
+            return Err(format!(
+                "cannot list {directory}: {} is not a UTF-8 file name",
+                file_name.as_encoded_bytes().escape_ascii()
+            ));
+        };
         let metadata = std::fs::symlink_metadata(entry.path())
             .map_err(|error| format!("cannot inspect {directory}/{name}: {error}"))?;
         names.push(if metadata.file_type().is_dir() {
