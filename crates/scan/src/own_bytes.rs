@@ -2,8 +2,8 @@ use debar_formats::executable_layout;
 use debar_image::Image;
 use debar_matching::{
     ByteWork, DigestNeed, DigestsInProgress, MatchedGroups, ObjectDigests, PatternOutcomes,
-    PatternRequest, PatternScan, PatternScanError, ReadCharges, ScanEnd, ScanProgress,
-    WholeObjectEnd, WorkMeter,
+    PatternRequest, PatternScan, PatternScanError, ScanEnd, ScanProgress, WholeObjectEnd,
+    WorkMeter,
 };
 
 use debar_platform::input::InputError;
@@ -66,9 +66,7 @@ pub(crate) fn match_own_bytes(
             ScanEnd::WholeObjectNeeded(waiting) => {
                 let matched = match bytes.whole_in_memory()? {
                     Some(in_memory) => waiting.match_bytes_in_memory_within(in_memory, work)?,
-                    None => {
-                        waiting.match_whole_object_within(bytes, ReadCharges::OnThisMeter, work)?
-                    }
+                    None => waiting.match_whole_object_within(bytes, work)?,
                 };
                 let outcomes = match matched {
                     WholeObjectEnd::Complete(outcomes) | WholeObjectEnd::OutOfWork(outcomes) => {
@@ -116,7 +114,9 @@ fn feed_the_object(
         }
         match scan.feed(chunk) {
             Ok(ScanProgress::Continue) => ChunkUse::Continue,
-            Ok(ScanProgress::Stopped) => ChunkUse::Stop,
+            Ok(ScanProgress::Stopped) | Err(PatternScanError::Input(InputError::WorkSpent)) => {
+                ChunkUse::Stop
+            }
             Err(error) => {
                 refused = Some(error);
                 ChunkUse::Stop

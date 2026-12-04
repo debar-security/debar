@@ -2,7 +2,7 @@ use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
 use std::cell::RefCell;
 
-use debar_matching::{DigestNeed, DigestsInProgress, ObjectDigests, WorkMeter};
+use debar_matching::{ChargedObjectBytes, DigestNeed, DigestsInProgress, ObjectDigests, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::report::LayerId;
@@ -78,7 +78,7 @@ pub struct EntrySeen {
 }
 
 pub(crate) struct ReadsWatched<'b> {
-    bytes: &'b dyn ObjectBytes,
+    bytes: &'b dyn ChargedObjectBytes,
     runs: Option<RefCell<Vec<ReadRun>>>,
 }
 
@@ -89,7 +89,7 @@ struct ReadRun {
 }
 
 impl<'b> ReadsWatched<'b> {
-    pub(crate) fn new(bytes: &'b dyn ObjectBytes, watching: bool) -> Self {
+    pub(crate) fn new(bytes: &'b dyn ChargedObjectBytes, watching: bool) -> Self {
         Self {
             bytes,
             runs: watching.then(|| RefCell::new(Vec::new())),
@@ -153,6 +153,12 @@ impl ObjectBytes for ReadsWatched<'_> {
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.read_again_at(offset, into)?;
         self.watched(offset, into)
+    }
+}
+
+impl ChargedObjectBytes for ReadsWatched<'_> {
+    fn reads_charged_to(&self) -> &WorkMeter {
+        self.bytes.reads_charged_to()
     }
 }
 

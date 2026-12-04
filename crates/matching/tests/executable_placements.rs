@@ -15,9 +15,10 @@ use debar_image::{
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, MatchedGroups, ObjectContext,
-    PatternRequest, PatternScan, PatternSettings, UnwantedCategories, VersionInformationNeed,
-    WorkMeter, scan_object_within,
+    PatternRequest, PatternScan, PatternScanError, PatternSettings, UnwantedCategories,
+    VersionInformationNeed, WorkMeter, scan_object_within,
 };
+use debar_platform::input::InputError;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const EXECUTABLES: SignatureGroup = SignatureGroup(1);
@@ -484,7 +485,7 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
     assert_eq!(need(in_version_information, ObjectKind::BinaryData), None);
 }
 
-fn placed_in_version_information_against_many_keys(work: &WorkMeter) {
+fn placed_in_version_information_against_many_keys(work: &WorkMeter) -> bool {
     const SIGNATURES: u8 = 8;
     const KEYS: u64 = 1 << 16;
     let patterns: Vec<Pattern> = (0..SIGNATURES)
@@ -528,14 +529,17 @@ fn placed_in_version_information_against_many_keys(work: &WorkMeter) {
         work,
     )
     .unwrap();
-    scan.feed(&object).unwrap();
+    let fed = scan.feed(&object);
+    let refused = matches!(fed, Err(PatternScanError::Input(InputError::WorkSpent)));
+    assert!(refused || fed.is_ok());
+    refused
 }
 
 #[test]
 fn placing_signatures_at_every_version_information_key_is_charged_to_the_work_budget() {
     let work = WorkMeter::allowing(1 << 40);
 
-    placed_in_version_information_against_many_keys(&work);
+    assert!(!placed_in_version_information_against_many_keys(&work));
 
     let eight_signatures_at_each_of_65536_keys = 8 * 65_536;
     assert!(work.spent() >= eight_signatures_at_each_of_65536_keys / 16);
@@ -545,7 +549,7 @@ fn placing_signatures_at_every_version_information_key_is_charged_to_the_work_bu
 fn placing_signatures_at_version_information_keys_stops_within_the_work_budget() {
     let work = WorkMeter::allowing(10_000);
 
-    placed_in_version_information_against_many_keys(&work);
+    assert!(placed_in_version_information_against_many_keys(&work));
 
     assert!(work.ran_out());
     assert!(work.spent() <= 10_000);
@@ -599,4 +603,54 @@ fn version_information_candidates_are_charged_to_the_meter_a_scan_in_memory_is_g
         with_candidates >= without + positions * 16 / 256,
         "{with_candidates} work with {positions} version-information positions, {without} without"
     );
+}
+
+#[test]
+fn a_scan_in_memory_whose_placement_is_refused_finds_nothing_after_it() {
+    let image = image_with(&[
+        (
+            EXECUTABLES,
+            in_executable(ExecutableAnchor::VersionInformation, 0),
+            exact(MARKER),
+        ),
+        (EXECUTABLES, Placement::Anywhere, exact(b"PLAINBODY")),
+    ]);
+    let image = Image::open(&image).unwrap();
+    let mut object = vec![0u8; 0x2000];
+    object[0x100..0x109].copy_from_slice(b"PLAINBODY");
+    let scanned = |allowed: Option<u64>| {
+        let request = PatternRequest {
+            selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
+            settings: PatternSettings {
+                bounds: &debar_matching::MatchingBounds::DEFAULT,
+                potentially_unwanted: false,
+                unwanted_categories: UnwantedCategories::Every,
+                every_match: true,
+                largest_object_for_regular_expressions: None,
+            },
+            object_length: object.len() as u64,
+            context: ObjectContext::TOP_LEVEL,
+            image_fuzzy_hash: None,
+        };
+        let mut work = allowed.map_or_else(WorkMeter::unlimited, WorkMeter::allowing);
+        let found = scan_object_within(
+            &image,
+            request,
+            || {
+                Ok(Some(ExecutableLayout {
+                    version_information: (0..1024).collect(),
+                    ..layout()
+                }))
+            },
+            &object,
+            &mut work,
+        )
+        .unwrap()
+        .detections
+        .len();
+        (found, work.ran_out())
+    };
+
+    assert_eq!(scanned(None), (1, false));
+    assert_eq!(scanned(Some(20)), (0, true));
 }

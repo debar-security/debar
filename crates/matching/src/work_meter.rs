@@ -32,13 +32,35 @@ impl ByteWork {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Tally {
+    spent_parts: Cell<u64>,
+    reserved_parts: Cell<u64>,
+    charging: Cell<bool>,
+    stopping: Cell<bool>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReservedWork<'w>(&'w Cell<u64>);
+
+impl ReservedWork<'_> {
+    #[inline]
+    #[must_use]
+    pub(crate) fn burn_a_unit(self) -> bool {
+        let reserved = self.0.get();
+        if reserved < PARTS_OF_A_UNIT {
+            return false;
+        }
+        self.0.set(reserved.saturating_sub(PARTS_OF_A_UNIT));
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkMeter {
-    spent_parts: Rc<Cell<u64>>,
+    tally: Rc<Tally>,
     allowed: Option<u64>,
     allowed_parts: Option<u64>,
-    charging: Rc<Cell<bool>>,
-    stopping: Rc<Cell<bool>>,
 }
 
 impl WorkMeter {
@@ -54,11 +76,14 @@ impl WorkMeter {
 
     fn of(allowed: Option<u64>) -> Self {
         Self {
-            spent_parts: Rc::new(Cell::new(0)),
+            tally: Rc::new(Tally {
+                spent_parts: Cell::new(0),
+                reserved_parts: Cell::new(0),
+                charging: Cell::new(true),
+                stopping: Cell::new(true),
+            }),
             allowed,
             allowed_parts: allowed.map(|units| units.saturating_mul(PARTS_OF_A_UNIT)),
-            charging: Rc::new(Cell::new(true)),
-            stopping: Rc::new(Cell::new(true)),
         }
     }
 
@@ -67,18 +92,61 @@ impl WorkMeter {
     }
 
     pub fn refuse_further_work(&self) {
-        if self.charging.get() {
-            self.spent_parts.set(self.spent_parts.get() | WORK_REFUSED);
+        if self.tally.charging.get() {
+            self.tally
+                .spent_parts
+                .set(self.tally.spent_parts.get() | WORK_REFUSED);
         }
     }
 
-    pub fn give_back(&self, units: u64) {
-        if self.charging.get() {
-            let spent = self.spent_parts.get();
-            let given_back =
-                (spent & !WORK_REFUSED).saturating_sub(units.saturating_mul(PARTS_OF_A_UNIT));
-            self.spent_parts.set(given_back | (spent & WORK_REFUSED));
+    #[must_use]
+    pub fn reserve(&self, most_units: u64) -> u64 {
+        let charging = self.tally.charging.get();
+        let spent = self.tally.spent_parts.get();
+        let room = match self.allowed_parts {
+            Some(allowed) if charging => allowed.saturating_sub(spent),
+            Some(_) | None => u64::MAX,
+        };
+        let units = (room / PARTS_OF_A_UNIT).min(most_units);
+        let parts = units.saturating_mul(PARTS_OF_A_UNIT);
+        self.tally
+            .reserved_parts
+            .set(self.tally.reserved_parts.get().saturating_add(parts));
+        if charging {
+            self.tally.spent_parts.set(spent.saturating_add(parts));
         }
+        units
+    }
+
+    #[must_use]
+    pub(crate) fn reserved(&self) -> ReservedWork<'_> {
+        ReservedWork(&self.tally.reserved_parts)
+    }
+
+    pub fn release_reservation(&self) {
+        let unburned = self.tally.reserved_parts.replace(0);
+        if self.tally.charging.get() {
+            let spent = self.tally.spent_parts.get();
+            let released = (spent & !WORK_REFUSED).saturating_sub(unburned);
+            self.tally
+                .spent_parts
+                .set(released | (spent & WORK_REFUSED));
+        }
+    }
+
+    fn drawn_from_the_reservation(&self, spent: u64) -> bool {
+        let reserved = self.tally.reserved_parts.get();
+        let Some(allowed) = self.allowed_parts else {
+            return false;
+        };
+        if spent.saturating_sub(reserved) > allowed {
+            return false;
+        }
+        self.tally
+            .reserved_parts
+            .set(reserved.saturating_sub(spent.saturating_sub(allowed)));
+        self.tally.spent_parts.set(allowed);
+        true
     }
 
     pub fn charge_bytes(&self, work: ByteWork, bytes: u64) {
@@ -91,19 +159,31 @@ impl WorkMeter {
         work: ByteWork,
         bytes: u64,
     ) -> Result<(), InputError> {
-        if !self.charging.get() {
+        if !self.tally.charging.get() {
             return Ok(());
         }
         let spent = self
+            .tally
             .spent_parts
             .get()
             .saturating_add(bytes.saturating_mul(work.parts_for_a_byte()));
-        if self.spent_past_the_allowance(spent) && self.stopping.get() {
-            self.spent_parts.set(self.spent_parts.get() | WORK_REFUSED);
-            return Err(InputError::WorkSpent);
+        if self.spent_past_the_allowance(spent) && self.tally.stopping.get() {
+            return self.drawn_from_the_reservation_or_refused(spent);
         }
-        self.spent_parts.set(spent);
+        self.tally.spent_parts.set(spent);
         Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drawn_from_the_reservation_or_refused(&self, spent: u64) -> Result<(), InputError> {
+        if self.drawn_from_the_reservation(spent) {
+            return Ok(());
+        }
+        self.tally
+            .spent_parts
+            .set(self.tally.spent_parts.get() | WORK_REFUSED);
+        Err(InputError::WorkSpent)
     }
 
     #[inline]
@@ -112,38 +192,39 @@ impl WorkMeter {
     }
 
     fn charge_parts(&self, parts: u64) {
-        if self.charging.get() {
-            self.spent_parts
-                .set(self.spent_parts.get().saturating_add(parts));
+        if self.tally.charging.get() {
+            self.tally
+                .spent_parts
+                .set(self.tally.spent_parts.get().saturating_add(parts));
         }
     }
 
     pub fn unstopped_while<T>(&self, work: impl FnOnce() -> T) -> T {
-        let was_stopping = self.stopping.replace(false);
+        let was_stopping = self.tally.stopping.replace(false);
         let done = work();
-        self.stopping.set(was_stopping);
+        self.tally.stopping.set(was_stopping);
         done
     }
 
     pub fn reading_paid_bytes_while<T>(&self, bytes: u64, work: impl FnOnce() -> T) -> T {
-        let spent = self.spent_parts.get();
-        if self.charging.get() && spent & WORK_REFUSED == 0 {
+        let spent = self.tally.spent_parts.get();
+        if self.tally.charging.get() && spent & WORK_REFUSED == 0 {
             let paid = bytes.saturating_mul(ByteWork::Read.parts_for_a_byte());
-            self.spent_parts.set(spent.saturating_sub(paid));
+            self.tally.spent_parts.set(spent.saturating_sub(paid));
         }
         work()
     }
 
     pub fn uncharged_while<T>(&self, work: impl FnOnce() -> T) -> T {
-        let was_charging = self.charging.replace(false);
+        let was_charging = self.tally.charging.replace(false);
         let done = work();
-        self.charging.set(was_charging);
+        self.tally.charging.set(was_charging);
         done
     }
 
     #[must_use]
     pub fn spent(&self) -> u64 {
-        (self.spent_parts.get() & !WORK_REFUSED) / PARTS_OF_A_UNIT
+        (self.tally.spent_parts.get() & !WORK_REFUSED) / PARTS_OF_A_UNIT
     }
 
     #[must_use]
@@ -154,9 +235,9 @@ impl WorkMeter {
 
     #[must_use]
     pub fn ran_out(&self) -> bool {
-        self.charging.get()
-            && self.stopping.get()
-            && self.spent_past_the_allowance(self.spent_parts.get())
+        self.tally.charging.get()
+            && self.tally.stopping.get()
+            && self.spent_past_the_allowance(self.tally.spent_parts.get())
     }
 }
 

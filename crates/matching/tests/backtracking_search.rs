@@ -80,7 +80,13 @@ fn search(tree: &ExpressionTree, subject: &[u8]) -> BacktrackingSearch {
 }
 
 fn found(tree: &ExpressionTree, subject: &[u8]) -> Option<(usize, usize)> {
-    match search(tree, subject) {
+    let searched = search(tree, subject);
+    assert_ne!(
+        searched,
+        BacktrackingSearch::OutOfWork,
+        "a search with unlimited work ran out of it"
+    );
+    match searched {
         BacktrackingSearch::Found { start, end } => Some((start, end)),
         BacktrackingSearch::NotFound
         | BacktrackingSearch::GaveUp(_)
@@ -429,15 +435,15 @@ fn the_backtracking_engine_agrees_with_the_linear_engine_where_both_can_match() 
             let expected = linear
                 .search(&Input::new(&subject))
                 .map(|found| (found.start(), found.end()));
-            let actual = match backtracking_search(
-                &program,
-                &subject,
-                0,
-                false,
-                BacktrackingBounds::default(),
-            )
-            .unwrap()
-            {
+            let searched =
+                backtracking_search(&program, &subject, 0, false, BacktrackingBounds::default())
+                    .unwrap();
+            assert_ne!(
+                searched,
+                BacktrackingSearch::OutOfWork,
+                "pattern {hir} ran out of unlimited work"
+            );
+            let actual = match searched {
                 BacktrackingSearch::Found { start, end } => Some((start, end)),
                 BacktrackingSearch::NotFound => None,
                 BacktrackingSearch::GaveUp(_) | BacktrackingSearch::OutOfWork => continue,

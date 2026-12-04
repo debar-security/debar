@@ -9,10 +9,8 @@ use crate::work_meter::{ByteWork, WorkMeter};
 const PAGE_LENGTH: usize = 128 * 1024;
 pub const DEFAULT_WHOLE_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadCharges {
-    OnThisMeter,
-    Elsewhere,
+pub trait ChargedObjectBytes: ObjectBytes {
+    fn reads_charged_to(&self) -> &WorkMeter;
 }
 
 pub(crate) enum WholeObject<'o> {
@@ -27,9 +25,8 @@ impl<'o> WholeObject<'o> {
 
     pub(crate) fn of(
         object: &'o dyn ObjectBytes,
-        reads: ReadCharges,
+        reads_charged_to: Option<&WorkMeter>,
         bytes_held: Option<u64>,
-        work: &WorkMeter,
     ) -> Result<Self, InputError> {
         let length = object.length();
         if bytes_held.is_none_or(|most| length <= most)
@@ -40,12 +37,9 @@ impl<'o> WholeObject<'o> {
             return Ok(Self::Held(Cow::Owned(held)));
         }
         let mut pages = ObjectPages::new(object, PAGE_LENGTH, pages_held_within(bytes_held));
-        match reads {
-            ReadCharges::OnThisMeter => {
-                work.charge_bytes_within_the_budget(ByteWork::Read, length)?;
-                pages.repeats_paid_by = Some(work.clone());
-            }
-            ReadCharges::Elsewhere => {}
+        if let Some(work) = reads_charged_to {
+            work.charge_bytes_within_the_budget(ByteWork::Read, length)?;
+            pages.repeats_paid_by = Some(work.clone());
         }
         Ok(Self::Paged(pages))
     }
@@ -410,7 +404,9 @@ mod tests {
     use debar_platform::input::{InputError, ObjectBytes};
 
     use super::ObjectPages;
-    use crate::backtracking_search::{BacktrackingBounds, BacktrackingSearch, search_subject};
+    use crate::backtracking_search::{
+        BacktrackingBounds, BacktrackingSearch, SubjectBytes, search_subject,
+    };
     use crate::work_meter::{ByteWork, WorkMeter};
 
     const PAGE: usize = 1024;
@@ -532,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn a_search_over_pages_stops_at_the_scan_work_within_one_page_read() {
+    fn a_search_over_pages_never_runs_past_the_scan_work() {
         let captured_letters = ExpressionTree::Capture {
             group: 1,
             item: Box::new(ExpressionTree::Repetition(Box::new(TreeRepetition {
@@ -568,7 +564,6 @@ mod tests {
         let mut pages = ObjectPages::new(&object, PAGE, 1);
         let length = pages.length();
         let mut subject = pages.subject(0, length);
-        let one_page_read = u64::try_from(PAGE).unwrap() / 1024;
 
         let searched = search_subject(
             &program,
@@ -584,10 +579,70 @@ mod tests {
         .unwrap();
 
         assert_eq!(searched, BacktrackingSearch::OutOfWork);
+        assert!(work.ran_out());
         assert!(
-            work.spent() <= allowed + one_page_read,
+            work.spent() <= allowed,
             "{} work spent of {allowed} allowed",
             work.spent()
+        );
+    }
+
+    fn key_straddling_the_first_page() -> Vec<u8> {
+        let mut bytes = vec![b'.'; 2148];
+        bytes[PAGE - 1..PAGE + 2].copy_from_slice(b"KEY");
+        bytes
+    }
+
+    fn search_for_the_key(
+        subject: &mut impl SubjectBytes,
+        work: &mut WorkMeter,
+    ) -> BacktrackingSearch {
+        let compiled = compile_backtracking(&ExpressionTree::literal(b"KEY")).unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        search_subject(
+            &program,
+            subject,
+            0,
+            false,
+            BacktrackingBounds::DEFAULT,
+            work,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_paged_search_in_its_last_fuel_finds_what_the_held_search_finds() {
+        let allowed = 100;
+        let bytes = key_straddling_the_first_page();
+        let length = u64::try_from(bytes.len()).unwrap();
+
+        let mut held_work = WorkMeter::allowing(allowed);
+        held_work.charge_bytes(ByteWork::Read, length);
+        let held = search_for_the_key(&mut bytes.as_slice(), &mut held_work);
+
+        let mut paged_work = WorkMeter::allowing(allowed);
+        let object = EachReadCharged {
+            bytes: bytes.clone(),
+            work: paged_work.clone(),
+        };
+        paged_work.charge_bytes(ByteWork::Read, length);
+        let mut object_pages = ObjectPages::new(&object, PAGE, 1);
+        object_pages.repeats_paid_by = Some(paged_work.clone());
+        let mut subject = object_pages.subject(0, length);
+        let paged = search_for_the_key(&mut subject, &mut paged_work);
+
+        assert_eq!(
+            held,
+            BacktrackingSearch::Found {
+                start: PAGE - 1,
+                end: PAGE + 2
+            }
+        );
+        assert_eq!(
+            paged,
+            held,
+            "{} of {allowed} spent paged",
+            paged_work.spent()
         );
     }
 }

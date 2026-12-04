@@ -1600,11 +1600,11 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
     assert_eq!(
         (found, limits),
         (vec![THREE_FOUND.to_owned()], Vec::new()),
-        "{REQUIREMENT}: allowed more, the match after the run is found too"
+        "{REQUIREMENT}: allowed enough more, the match after the run is found too"
     );
     assert!(
         matches!(completion, Completion::Complete),
-        "{REQUIREMENT}: allowed more, the scan is complete: {completion:?}"
+        "{REQUIREMENT}: allowed enough more, and no other limit stops it, the scan is complete: {completion:?}"
     );
     assert_detected_and_complete(
         &backtracked(&image, b"MARK aab", &[]),
@@ -1661,7 +1661,7 @@ fn limits_regular_expression_choices_bounds_the_choices_a_backtracking_regular_e
         &backtracked(&image, &object, &[(setting, "2999".to_owned())]),
         Limit::RegularExpressionChoices,
         REQUIREMENT,
-        "2999",
+        "2999, more than the default and still too few",
     );
     assert_detected_and_complete(
         &backtracked(&image, &object, &[(setting, "4000".to_owned())]),

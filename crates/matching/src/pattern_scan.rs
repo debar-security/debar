@@ -25,7 +25,7 @@ use crate::part_ends::RememberedEnds;
 use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins};
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
 use crate::verification::{PositionSet, RetainedBytes, anchor_rules_out, earliest_end};
-use crate::whole_object::{ReadCharges, WholeObject};
+use crate::whole_object::{ChargedObjectBytes, WholeObject};
 use crate::work_meter::{ByteWork, WorkMeter};
 
 const POSITIONS_PER_PASS: u64 = 4096;
@@ -284,8 +284,11 @@ pub fn scan_object_within(
             if work.ran_out() {
                 return scan.cut_short();
             }
-            if scan.feed(chunk)? == ScanProgress::Stopped {
-                break;
+            match scan.feed(chunk) {
+                Ok(ScanProgress::Continue) => {}
+                Ok(ScanProgress::Stopped) => break,
+                Err(PatternScanError::Input(InputError::WorkSpent)) => return scan.cut_short(),
+                Err(error) => return Err(error),
             }
         }
         if object.len() > scan.fed_length() {
@@ -1186,28 +1189,36 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self: Box<Self>,
         object: &dyn ObjectBytes,
     ) -> Result<ScanEnd<'i, 'm, 'r>, PatternScanError> {
-        match self.match_whole_object_within(
-            object,
-            ReadCharges::Elsewhere,
-            &mut WorkMeter::unlimited(),
-        )? {
+        match self.match_whole_object_reading(object, None, &mut WorkMeter::unlimited())? {
             WholeObjectEnd::Complete(outcomes) | WholeObjectEnd::OutOfWork(outcomes) => {
                 Ok(ScanEnd::Complete(outcomes))
             }
         }
     }
 
-    #[inline(never)]
     pub fn match_whole_object_within(
+        self: Box<Self>,
+        object: &dyn ChargedObjectBytes,
+        work: &mut WorkMeter,
+    ) -> Result<WholeObjectEnd, PatternScanError> {
+        self.match_whole_object_reading(object, Some(object.reads_charged_to()), work)
+    }
+
+    #[inline(never)]
+    fn match_whole_object_reading(
         mut self: Box<Self>,
         object: &dyn ObjectBytes,
-        reads: ReadCharges,
+        reads_charged_to: Option<&WorkMeter>,
         work: &mut WorkMeter,
     ) -> Result<WholeObjectEnd, PatternScanError> {
         self.declared_length_is(object.length())?;
-        let matched = WholeObject::of(object, reads, self.settings.bounds.whole_object_bytes, work)
-            .map_err(PatternScanError::Input)
-            .and_then(|mut whole| self.match_plug_ins_on(&mut whole, work));
+        let matched = WholeObject::of(
+            object,
+            reads_charged_to,
+            self.settings.bounds.whole_object_bytes,
+        )
+        .map_err(PatternScanError::Input)
+        .and_then(|mut whole| self.match_plug_ins_on(&mut whole, work));
         self.ended_after(matched, work)
     }
 
@@ -1473,7 +1484,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let mut placed = Vec::new();
         let mut starts = Vec::new();
         let mut signatures = Vec::new();
-        'groups: for (group_index, group) in self.groups.iter().enumerate() {
+        for (group_index, group) in self.groups.iter().enumerate() {
             signatures.clear();
             signatures.extend(group.view.positional());
             group.view.placed_by_anchor_that_may_match(
@@ -1498,16 +1509,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                         ..
                     },
                 ) = (self.version_information_work.as_deref(), record.placement)
-                    && work
-                        .charge_bytes_within_the_budget(
-                            ByteWork::Decoded,
-                            u64::try_from(starts.len())
-                                .unwrap_or(u64::MAX)
-                                .saturating_mul(PLACED_CANDIDATE_BYTES),
-                        )
-                        .is_err()
                 {
-                    break 'groups;
+                    work.charge_bytes_within_the_budget(
+                        ByteWork::Decoded,
+                        u64::try_from(starts.len())
+                            .unwrap_or(u64::MAX)
+                            .saturating_mul(PLACED_CANDIDATE_BYTES),
+                    )
+                    .map_err(PatternScanError::Input)?;
                 }
                 let program = group.view.program_header(record.first_program)?;
                 for (first_start, last_start) in starts.iter().copied() {

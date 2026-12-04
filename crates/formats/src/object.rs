@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{ByteWork, ChargedObjectBytes, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::held_bytes::HeldBytes;
@@ -124,6 +124,12 @@ impl ObjectBytes for Object<'_> {
         let start = usize::try_from(self.start).ok()?;
         let end = start.checked_add(usize::try_from(self.length).ok()?)?;
         self.whole.bytes_in_memory()?.get(start..end)
+    }
+}
+
+impl ChargedObjectBytes for Object<'_> {
+    fn reads_charged_to(&self) -> &WorkMeter {
+        &self.work
     }
 }
 

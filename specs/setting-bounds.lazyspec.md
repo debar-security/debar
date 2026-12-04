@@ -51,13 +51,13 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
 
 - A regular expression matched by backtracking that takes more steps than it from one start position finds no further match in that object; the matches it found before are kept, `regular-expression-steps` is named among the limits reached and the scan is not complete.
-- Allowed more steps, the same object is detected, no limit is named and the scan is complete.
+- Allowed more steps, the same object is detected, no limit is named and the scan is complete when the steps allowed are enough for the search and no other limit stops it; allowed more that are still too few, the bound is named as before.
 - It takes a whole number of at least 1, or `unbounded`.
 
 ## limits.regular-expression-choices Bounds The Choices A Backtracking Regular Expression Holds Open
 
 - A regular expression matched by backtracking that holds more choices open than it finds no further match in that object; the matches it found before are kept, `regular-expression-choices` is named among the limits reached and the scan is not complete.
-- Allowed more choices, the same object is detected, no limit is named and the scan is complete.
+- Allowed more choices, the same object is detected, no limit is named and the scan is complete when the choices allowed are enough for the search and no other limit stops it; allowed more that are still too few, the bound is named as before.
 - It takes a whole number of at least 1, or `unbounded`.
 
 ## limits.regular-expression-stack Bounds The Entries A Backtracking Regular Expression Holds To Return To
@@ -76,7 +76,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.whole-object-bytes Leaves Detections Unchanged And Counts Reading Or Producing An Object Again Against The Scan Time
 
 - Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default, in scans that reach no limit.
-- At a value below an object's size, an object whose bytes are not already in memory is not held whole while it is matched; where the default holds that object whole, the scan reads more of the file again than at the default.
+- At a value below an object's size, an object larger than one 128 KiB page read whose bytes are not already in memory is not held whole while it is matched; where the default holds that object whole, the scan reads more of the file again than at the default.
 - An object whose bytes are already in memory, such as one produced and held, is matched where they are at any value.
 - Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-time`, so a smaller setting can reach the scan time limit sooner.
 - A scan that reaches the scan time limit names `scan-time` among the limits reached; at no setting does it end with fewer detections without naming it.
