@@ -684,8 +684,7 @@ fn command_output(root: &Path, program: &str, arguments: &[&str]) -> Result<Stri
 fn repository_root() -> Result<PathBuf, Failure> {
     let directory = std::env::current_dir()?;
     let toplevel = command_output(&directory, "git", &["rev-parse", "--show-toplevel"])?;
-    let line = toplevel.strip_suffix('\n').unwrap_or(&toplevel);
-    let root = PathBuf::from(line.strip_suffix('\r').unwrap_or(line));
+    let root = PathBuf::from(toplevel.strip_suffix('\n').unwrap_or(&toplevel));
     if root.join(XTASK_MANIFEST).is_file() {
         Ok(root)
     } else {

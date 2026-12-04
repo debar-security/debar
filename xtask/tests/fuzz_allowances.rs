@@ -1508,6 +1508,53 @@ fn a_directory_that_is_absent_is_no_problem_and_one_that_cannot_be_inspected_is_
 }
 
 #[test]
+fn a_directory_root_that_crosses_a_symlink_is_refused_by_name_and_never_listed() {
+    let layout = |directory: &str| -> Result<Vec<String>, String> {
+        Ok(match directory {
+            "crates" => vec!["scan/".to_owned()],
+            "fuzz" => vec!["src/".to_owned(), "Cargo.toml".to_owned()],
+            "fuzz/src" | "crates/scan/fuzz_targets" => vec!["hidden_entry.rs".to_owned()],
+            _ => Vec::new(),
+        })
+    };
+    let read = |_: &str| None;
+    for linked in ["fuzz", "crates", "crates/scan/fuzz_targets", "fuzz/src"] {
+        let listed = std::cell::RefCell::new(Vec::<String>::new());
+        let list = |directory: &str| {
+            listed.borrow_mut().push(directory.to_owned());
+            layout(directory)
+        };
+        let is_symlinked = |path: &str| path == linked || path.starts_with(&format!("{linked}/"));
+
+        let inventory = files_on_disk(&FuzzTree {
+            read: &read,
+            is_symlinked: &is_symlinked,
+            list: &list,
+            exists: &|_| false,
+        });
+
+        let refusals: Vec<String> = inventory
+            .as_ref()
+            .err()
+            .map_or_default(|findings| findings.iter().map(ToString::to_string).collect());
+        assert_refused_only_for(&refusals, &format!("{linked} is, or lies under, a symlink"));
+        assert!(
+            !listed.borrow().iter().any(|directory| {
+                directory == linked || directory.starts_with(&format!("{linked}/"))
+            }),
+            "{linked} was listed: {:?}",
+            listed.borrow()
+        );
+        assert!(
+            refusals
+                .iter()
+                .all(|reason| !reason.contains("hidden_entry")),
+            "{refusals:?}"
+        );
+    }
+}
+
+#[test]
 fn the_fuzz_tree_is_not_read_at_all_when_a_directory_cannot_be_inspected() {
     let files = the_fuzz_files();
     let tracked: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
@@ -1558,10 +1605,33 @@ impl Drop for Scratch {
 }
 
 fn scratch_directory(name: &str) -> std::io::Result<Scratch> {
-    let directory = std::env::temp_dir().join(format!("debar-xtask-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory)?;
-    Ok(Scratch(directory))
+    let mut attempt = 0_u32;
+    loop {
+        let directory = std::env::temp_dir().join(format!(
+            "debar-xtask-{}-{attempt}-{name}",
+            std::process::id()
+        ));
+        match std::fs::create_dir(&directory) {
+            Ok(()) => return Ok(Scratch(directory)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 1000 => {
+                attempt = attempt.saturating_add(1);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[test]
+fn a_scratch_directory_is_new_and_a_taken_name_is_left_alone() -> std::io::Result<()> {
+    let first = scratch_directory("taken")?;
+    std::fs::write(first.join("kept"), "")?;
+
+    let second = scratch_directory("taken")?;
+
+    assert_ne!(*first, *second);
+    assert!(first.join("kept").exists());
+    assert_eq!(std::fs::read_dir(&*second)?.count(), 0);
+    Ok(())
 }
 
 #[test]

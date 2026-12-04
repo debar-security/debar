@@ -34,8 +34,7 @@ impl Repository {
     }
 
     fn with_fuzz_manifest(name: &str, targets: &[&str], fuzz_manifest: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("debar-xtask-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = new_directory(name);
         let repository = Self {
             cargo_log: root.join("cargo.log"),
             root,
@@ -112,6 +111,21 @@ impl Drop for Repository {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+fn new_directory(name: &str) -> PathBuf {
+    for attempt in 0..1000_u32 {
+        let directory = std::env::temp_dir().join(format!(
+            "debar-xtask-{}-{attempt}-{name}",
+            std::process::id()
+        ));
+        match std::fs::create_dir(&directory) {
+            Ok(()) => return directory,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("cannot create {}: {error}", directory.display()),
+        }
+    }
+    panic!("no unused directory name for {name}");
 }
 
 fn hermetic(command: &mut Command) -> &mut Command {
@@ -230,6 +244,18 @@ fn a_nested_repository_is_no_root_and_is_refused_by_name_before_cargo_runs() {
 fn a_checkout_whose_directory_name_ends_in_a_space_is_checked_as_itself() {
     let _sibling = Repository::with_targets("spaced", &[REGISTERED_TARGET, UNREGISTERED_TARGET]);
     let repository = Repository::with_targets("spaced ", &[REGISTERED_TARGET]);
+
+    let outcome = repository.run_fuzz_targets();
+
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(outcome.status.success(), "{reason}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_whose_directory_name_ends_in_a_carriage_return_is_checked_as_itself() {
+    let _sibling = Repository::with_targets("returned", &[REGISTERED_TARGET, UNREGISTERED_TARGET]);
+    let repository = Repository::with_targets("returned\r", &[REGISTERED_TARGET]);
 
     let outcome = repository.run_fuzz_targets();
 

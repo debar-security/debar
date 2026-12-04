@@ -42,14 +42,23 @@ pub fn files_on_disk(tree: &FuzzTree<'_>) -> Result<Vec<String>, Vec<LintTableFi
     let mut found = Vec::new();
     let mut unreadable = Vec::new();
     let mut pending = vec!["fuzz".to_owned()];
-    let mut list = |directory: &str| match (tree.list)(directory) {
-        Ok(entries) => entries,
-        Err(reason) => {
+    let mut list = |directory: &str| {
+        if (tree.is_symlinked)(directory) {
             unreadable.push(finding(
                 directory,
-                &format!("cannot be inspected: {reason}"),
+                "is, or lies under, a symlink in the fuzz tree, so it is not listed",
             ));
-            Vec::new()
+            return Vec::new();
+        }
+        match (tree.list)(directory) {
+            Ok(entries) => entries,
+            Err(reason) => {
+                unreadable.push(finding(
+                    directory,
+                    &format!("cannot be inspected: {reason}"),
+                ));
+                Vec::new()
+            }
         }
     };
     for entry in list("crates") {
