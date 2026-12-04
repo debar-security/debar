@@ -439,7 +439,7 @@ impl<'o> Walking<'o> {
                 }
             }
         };
-        let cut_by_the_history = pass.ending == Ending::HistoryOutgrown;
+        let cut_by_the_history = pass.cut_by_the_history;
         if cut_by_the_history {
             context.reached_silently(Limit::LargestDecoderHistory);
         }
@@ -458,6 +458,7 @@ impl<'o> Walking<'o> {
 
 struct Pass {
     ending: Ending,
+    cut_by_the_history: bool,
     ended_short: bool,
     length: u64,
     check: u32,
@@ -546,6 +547,8 @@ fn whole_folder(
     }
     Ok(Pass {
         ending: bytes.ending(),
+        cut_by_the_history: bytes.ending() == Ending::HistoryOutgrown
+            || bytes.failed_then_cut_by_the_history(),
         ended_short: bytes.ended_short(),
         length,
         check: crc.sum(),

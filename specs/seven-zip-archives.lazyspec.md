@@ -80,9 +80,9 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 ## A 7z Folder Compressed With PPMd Or Split Into Four Streams By BCJ2 Has Its Files Scanned
 
-- A folder is within the default limits when it declares 1 GiB or less, its files and their declared sizes fit `limits.files` and the file-size and scan-size limits, and the history its content refers back to and its PPMd models fit `memory.decoder`.
+- A folder is within the default limits when it declares 1 GiB or less, its files, counted with the archive's files before them, fit `limits.files`, their declared sizes fit the file-size and scan-size limits, and the history its content refers back to and its PPMd models fit `memory.decoder`.
 - Every file of an intact, unencrypted folder within the default limits and compressed with PPMd is scanned at the default settings.
 - Every file of an intact, unencrypted folder within the default limits and split by BCJ2 is scanned at the default settings, whether its streams are stored or compressed with LZMA, LZMA2 or PPMd.
-- An intact, unencrypted header compressed with PPMd, whose model and decoded size fit `memory.decoder`, is read: its files are tested, and those of unencrypted folders within the default limits are scanned.
-- A header compressed with PPMd whose model needs more than `memory.decoder` has no entry tested or scanned, and names `decoder` among the limits reached.
-- An archive whose header and folders are all within the default limits reaches no limit.
+- An intact, unencrypted header compressed with PPMd, whose model and decoded size fit `memory.decoder`, is read: its files within the file-size limit are tested, and those of unencrypted folders within the default limits are scanned.
+- A header compressed with PPMd whose model needs more than `memory.decoder`, and no more than 1 GiB, has no entry tested or scanned, and names `decoder` among the limits reached.
+- An intact archive whose header and folders are all within the default limits reaches no limit.

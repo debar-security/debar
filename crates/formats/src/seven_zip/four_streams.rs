@@ -69,6 +69,7 @@ pub struct FourStreamBytes<'o> {
     stage: Stage<'o>,
     ending: Ending,
     ended_short: bool,
+    failed_then_cut_by_the_history: bool,
 }
 
 enum Stage<'o> {
@@ -134,6 +135,7 @@ impl<'o> FourStreamBytes<'o> {
             stage: Stage::Unchecked,
             ending: Ending::Going,
             ended_short: false,
+            failed_then_cut_by_the_history: false,
         }
     }
 
@@ -143,6 +145,10 @@ impl<'o> FourStreamBytes<'o> {
 
     pub const fn ended_short(&self) -> bool {
         self.ended_short
+    }
+
+    pub const fn failed_then_cut_by_the_history(&self) -> bool {
+        self.failed_then_cut_by_the_history
     }
 
     pub fn only_zeros_left(&self) -> Option<u64> {
@@ -280,7 +286,7 @@ impl<'o> FourStreamBytes<'o> {
             }
             Stage::AfterTheConversion(after) => {
                 if after.fill(piece, at, wanted)? == Filled::MainOutgrown {
-                    self.ending = Ending::HistoryOutgrown;
+                    self.failed_then_cut_by_the_history = true;
                     self.stage = Stage::Ended;
                 }
                 return Ok(());

@@ -1917,6 +1917,23 @@ fn ppmd_coder_declaring(model_memory: u32) -> Vec<u8> {
 }
 
 fn seven_zip_bcj2_folder(files: &[&[u8]], declared: Option<usize>, coder: MainCoder) -> Vec<u8> {
+    seven_zip_bcj2_folder_of(files, declared, coder, RangeCoder::Whole)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeCoder {
+    Whole,
+    CutBeforeItStarts,
+}
+
+const RANGE_CODER_BYTES_BEFORE_ITS_START: usize = 2;
+
+fn seven_zip_bcj2_folder_of(
+    files: &[&[u8]],
+    declared: Option<usize>,
+    coder: MainCoder,
+    kept_of_the_range_stream: RangeCoder,
+) -> Vec<u8> {
     let contents = files.concat();
     let options = Bcj2Options {
         uncompressed_size: None,
@@ -1924,7 +1941,10 @@ fn seven_zip_bcj2_folder(files: &[&[u8]], declared: Option<usize>, coder: MainCo
     };
     let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options).unwrap();
     writer.write_all(&contents).unwrap();
-    let [main, calls, jumps, range_coded] = writer.finish().unwrap();
+    let [main, calls, jumps, mut range_coded] = writer.finish().unwrap();
+    if kept_of_the_range_stream == RangeCoder::CutBeforeItStarts {
+        range_coded.truncate(RANGE_CODER_BYTES_BEFORE_ITS_START);
+    }
     let stored = [0x01, 0x00];
     let mut folder = vec![0x04];
     let (calls_packed, jumps_packed) = if coder != MainCoder::Stored && coder != MainCoder::Lzma2 {
@@ -2104,6 +2124,25 @@ fn ppmd_models_and_bcj2_conversions(requirement: &str, image: &Image) {
             .collect::<Vec<_>>(),
         [Limit::LargestDecoderHistory],
         "{requirement}: a BCJ2 folder whose main stream refers back too far names only the decoder history"
+    );
+
+    let report = scanned(
+        &seven_zip_bcj2_folder_of(
+            &[marked_file, far_file],
+            None,
+            MainCoder::Lzma2,
+            RangeCoder::CutBeforeItStarts,
+        ),
+        &[("memory.decoder", "1MiB".to_owned())],
+    );
+    let mut limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+    limits.sort_by_key(|limit| format!("{limit:?}"));
+    limits.dedup();
+    assert!(
+        report.reported.is_empty()
+            && limits == [Limit::DamagedStructure, Limit::LargestDecoderHistory]
+            && report.verdict == Verdict::NotWhollyScanned,
+        "{requirement}: a BCJ2 folder whose conversion fails and whose main stream then refers back too far scans no file and names both {report:?}"
     );
 }
 

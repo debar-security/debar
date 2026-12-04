@@ -181,6 +181,13 @@ impl<'o> FolderBytes<'o> {
         }
     }
 
+    pub fn failed_then_cut_by_the_history(&self) -> bool {
+        match self {
+            Self::OneCoder(_) => false,
+            Self::FourStreams(bytes) => bytes.failed_then_cut_by_the_history(),
+        }
+    }
+
     pub fn only_zeros_left(&self) -> Option<u64> {
         match self {
             Self::OneCoder(bytes) => bytes.only_zeros_left(),
