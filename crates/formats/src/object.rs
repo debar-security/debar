@@ -128,7 +128,7 @@ impl ObjectBytes for Object<'_> {
 }
 
 impl ChargedObjectBytes for Object<'_> {
-    fn reads_charged_to(&self) -> &WorkMeter {
+    fn meter_each_read_charges(&self) -> &WorkMeter {
         &self.work
     }
 }

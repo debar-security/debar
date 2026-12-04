@@ -157,8 +157,8 @@ impl ObjectBytes for ReadsWatched<'_> {
 }
 
 impl ChargedObjectBytes for ReadsWatched<'_> {
-    fn reads_charged_to(&self) -> &WorkMeter {
-        self.bytes.reads_charged_to()
+    fn meter_each_read_charges(&self) -> &WorkMeter {
+        self.bytes.meter_each_read_charges()
     }
 }
 

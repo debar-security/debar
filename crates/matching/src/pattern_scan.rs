@@ -1201,7 +1201,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         object: &dyn ChargedObjectBytes,
         work: &mut WorkMeter,
     ) -> Result<WholeObjectEnd, PatternScanError> {
-        self.match_whole_object_reading(object, Some(object.reads_charged_to()), work)
+        self.match_whole_object_reading(object, Some(object.meter_each_read_charges()), work)
     }
 
     #[inline(never)]

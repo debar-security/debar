@@ -618,7 +618,7 @@ fn a_scan_in_memory_whose_placement_is_refused_finds_nothing_after_it() {
     let image = Image::open(&image).unwrap();
     let mut object = vec![0u8; 0x2000];
     object[0x100..0x109].copy_from_slice(b"PLAINBODY");
-    let scanned = |allowed: Option<u64>| {
+    let scanned = |work: &mut WorkMeter, version_information: Vec<u64>| {
         let request = PatternRequest {
             selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
             settings: PatternSettings {
@@ -632,25 +632,39 @@ fn a_scan_in_memory_whose_placement_is_refused_finds_nothing_after_it() {
             context: ObjectContext::TOP_LEVEL,
             image_fuzzy_hash: None,
         };
-        let mut work = allowed.map_or_else(WorkMeter::unlimited, WorkMeter::allowing);
-        let found = scan_object_within(
+        scan_object_within(
             &image,
             request,
             || {
                 Ok(Some(ExecutableLayout {
-                    version_information: (0..1024).collect(),
+                    version_information,
                     ..layout()
                 }))
             },
             &object,
-            &mut work,
+            work,
         )
         .unwrap()
         .detections
-        .len();
-        (found, work.ran_out())
+        .len()
     };
+    let every_position = || (0..0x2000).collect::<Vec<u64>>();
+    let mut plain_work = WorkMeter::unlimited();
+    let mut placed_work = WorkMeter::unlimited();
+    assert_eq!(scanned(&mut plain_work, Vec::new()), 1);
+    assert_eq!(scanned(&mut placed_work, every_position()), 1);
+    let allowed = plain_work.spent();
+    assert!(
+        placed_work.spent() >= allowed + 256,
+        "placement charges {} units beyond the plain scan's {allowed}",
+        placed_work.spent() - allowed
+    );
 
-    assert_eq!(scanned(None), (1, false));
-    assert_eq!(scanned(Some(20)), (0, true));
+    let mut plain_within = WorkMeter::allowing(allowed);
+    let mut placed_within = WorkMeter::allowing(allowed);
+    let plain_found = scanned(&mut plain_within, Vec::new());
+    let placed_found = scanned(&mut placed_within, every_position());
+
+    assert_eq!((plain_found, plain_within.ran_out()), (1, false));
+    assert_eq!((placed_found, placed_within.ran_out()), (0, true));
 }

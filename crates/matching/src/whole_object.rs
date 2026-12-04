@@ -10,7 +10,7 @@ const PAGE_LENGTH: usize = 128 * 1024;
 pub const DEFAULT_WHOLE_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
 
 pub trait ChargedObjectBytes: ObjectBytes {
-    fn reads_charged_to(&self) -> &WorkMeter;
+    fn meter_each_read_charges(&self) -> &WorkMeter;
 }
 
 pub(crate) enum WholeObject<'o> {

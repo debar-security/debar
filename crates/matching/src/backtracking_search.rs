@@ -195,11 +195,7 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
             Some(allowed) if allowed <= instruction_count => {
                 (allowed, BacktrackingBound::InstructionsPerStep)
             }
-            Some(_) => (
-                instruction_count.saturating_add(1),
-                BacktrackingBound::InstructionsPerStep,
-            ),
-            None => (
+            Some(_) | None => (
                 instruction_count.saturating_add(1),
                 BacktrackingBound::Steps,
             ),
@@ -920,34 +916,49 @@ mod tests {
     }
 
     #[test]
-    fn the_instruction_ceiling_reached_by_lookbehind_trials_is_named_for_instructions_per_step_when_set()
+    fn the_instruction_ceiling_reached_by_lookbehind_trials_is_named_for_instructions_per_step_only_where_it_binds()
      {
         let mut subject = [b'a'; 250];
         subject[220] = b'c';
-        let bounds = |instructions_per_step| BacktrackingBounds {
-            steps_per_start: Some(1),
-            live_choices: None,
-            stack_entries: DEFAULT_STACK_ENTRIES,
-            instructions_per_step,
+        let pattern = after_no_a_run_then_b();
+        let instruction_count = {
+            let compiled = compile_backtracking(&pattern).unwrap();
+            u64::try_from(
+                BacktrackingProgram::read(&compiled)
+                    .unwrap()
+                    .instruction_count(),
+            )
+            .unwrap()
         };
         let searched = |instructions_per_step| {
             search_with(
-                &after_no_a_run_then_b(),
+                &pattern,
                 &subject,
                 220,
-                bounds(instructions_per_step),
+                BacktrackingBounds {
+                    steps_per_start: Some(1),
+                    live_choices: None,
+                    stack_entries: DEFAULT_STACK_ENTRIES,
+                    instructions_per_step,
+                },
                 &mut WorkMeter::unlimited(),
             )
         };
 
-        assert_eq!(
-            searched(Some(100)),
-            BacktrackingSearch::GaveUp(BacktrackingBound::InstructionsPerStep)
-        );
-        assert_eq!(
-            searched(None),
-            BacktrackingSearch::GaveUp(BacktrackingBound::Steps)
-        );
+        for binding in [2, instruction_count] {
+            assert_eq!(
+                searched(Some(binding)),
+                BacktrackingSearch::GaveUp(BacktrackingBound::InstructionsPerStep),
+                "{binding} of {instruction_count} instructions"
+            );
+        }
+        for not_binding in [Some(instruction_count + 1), Some(1_000_000_000), None] {
+            assert_eq!(
+                searched(not_binding),
+                BacktrackingSearch::GaveUp(BacktrackingBound::Steps),
+                "{not_binding:?} of {instruction_count} instructions"
+            );
+        }
     }
 
     #[test]
