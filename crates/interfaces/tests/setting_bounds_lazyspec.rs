@@ -1893,6 +1893,20 @@ fn calls_far_back(calls: usize) -> Vec<u8> {
 enum MainCoder {
     Stored,
     Lzma2,
+    EveryStreamInPpmd,
+}
+
+fn ppmd_packed(contents: &[u8]) -> Vec<u8> {
+    let mut encoder =
+        Ppmd7Encoder::new(Vec::new(), u32::from(PPMD_ORDER), PPMD_MODEL_MEMORY).unwrap();
+    encoder.write_all(contents).unwrap();
+    encoder.finish(false).unwrap()
+}
+
+fn ppmd_coder() -> Vec<u8> {
+    let mut coder = vec![0x23, 0x03, 0x04, 0x01, 0x05, PPMD_ORDER];
+    coder.extend_from_slice(&PPMD_MODEL_MEMORY.to_le_bytes());
+    coder
 }
 
 fn seven_zip_bcj2_folder(files: &[&[u8]], declared: Option<usize>, coder: MainCoder) -> Vec<u8> {
@@ -1906,8 +1920,15 @@ fn seven_zip_bcj2_folder(files: &[&[u8]], declared: Option<usize>, coder: MainCo
     let [main, calls, jumps, range_coded] = writer.finish().unwrap();
     let stored = [0x01, 0x00];
     let mut folder = vec![0x04];
-    folder.extend_from_slice(&stored);
-    folder.extend_from_slice(&stored);
+    let (calls_packed, jumps_packed) = if coder == MainCoder::EveryStreamInPpmd {
+        folder.extend_from_slice(&ppmd_coder());
+        folder.extend_from_slice(&ppmd_coder());
+        (ppmd_packed(&calls), ppmd_packed(&jumps))
+    } else {
+        folder.extend_from_slice(&stored);
+        folder.extend_from_slice(&stored);
+        (calls.clone(), jumps.clone())
+    };
     let main_packed = match coder {
         MainCoder::Stored => {
             folder.extend_from_slice(&stored);
@@ -1916,6 +1937,10 @@ fn seven_zip_bcj2_folder(files: &[&[u8]], declared: Option<usize>, coder: MainCo
         MainCoder::Lzma2 => {
             folder.extend_from_slice(&[0x21, 0x21, 0x01, SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY]);
             lzma2_packed(&main)
+        }
+        MainCoder::EveryStreamInPpmd => {
+            folder.extend_from_slice(&ppmd_coder());
+            ppmd_packed(&main)
         }
     };
     folder.extend_from_slice(&[0x14, 0x03, 0x03, 0x01, 0x1b, 0x04, 0x01]);
@@ -1932,7 +1957,7 @@ fn seven_zip_bcj2_folder(files: &[&[u8]], declared: Option<usize>, coder: MainCo
         .map(|file| file.len())
         .collect();
     seven_zip_files_in_a_folder(
-        &[main_packed, range_coded, calls, jumps],
+        &[main_packed, range_coded, calls_packed, jumps_packed],
         &folder,
         &unpack_sizes,
         files.len(),
@@ -1990,6 +2015,29 @@ fn ppmd_models_and_bcj2_conversions(requirement: &str, image: &Image) {
     assert!(
         !decoder_named(&report),
         "{requirement}: a BCJ2 folder that writes over less of its main stream than the setting {report:?}"
+    );
+
+    let calls_then_marked = [calls_far_back(CALLS_FAR_BACK), b"MEMBER-END-MARK".to_vec()].concat();
+    let three_models =
+        seven_zip_bcj2_folder(&[&calls_then_marked], None, MainCoder::EveryStreamInPpmd);
+    let report = scanned(&three_models, &[("memory.decoder", "4MiB".to_owned())]);
+    assert!(
+        report.reported.is_empty()
+            && report
+                .limits
+                .iter()
+                .all(|reached| reached.limit == Limit::LargestDecoderHistory)
+            && decoder_named(&report)
+            && report.verdict == Verdict::NotWhollyScanned,
+        "{requirement}: a BCJ2 folder whose three PPMd models together need more than the setting {report:?}"
+    );
+    assert_eq!(
+        complete(scanned(
+            &three_models,
+            &[("memory.decoder", "8MiB".to_owned())]
+        )),
+        [IN_A_MEMBER],
+        "{requirement}: a BCJ2 folder whose three PPMd models together fit the setting"
     );
 
     let marked = marked_before_a_far_reference();

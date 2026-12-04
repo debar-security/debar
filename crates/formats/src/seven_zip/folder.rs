@@ -99,8 +99,7 @@ impl FourStreamPlan {
         [self.jumps, self.calls, self.main]
             .into_iter()
             .map(MainCoder::model_memory)
-            .max()
-            .unwrap_or(0)
+            .fold(0u64, u64::saturating_add)
     }
 }
 

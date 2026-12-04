@@ -89,6 +89,7 @@ struct SubStreamBytes<'o> {
     held: Vec<u8>,
     taken: usize,
     left: u64,
+    outgrown: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +189,7 @@ impl<'o> FourStreamBytes<'o> {
         });
         for _ in 0..RANGE_CODER_START_BYTES {
             let Some(byte) = conversion.range_coded.next_byte()? else {
+                drop(conversion);
                 return self.after_the_conversion(0);
             };
             conversion.code = conversion.code << 8 | u32::from(byte);
@@ -281,6 +283,7 @@ impl<'o> FourStreamBytes<'o> {
             Converted::Failed => {
                 self.ending = Ending::Failed;
                 let failed_at = at.saturating_add(piece.as_slice().length());
+                self.stage = Stage::Ended;
                 self.stage = self.after_the_conversion(failed_at)?;
             }
             Converted::HistoryOutgrown => {
@@ -352,21 +355,25 @@ impl Conversion<'_> {
             return Ok(Converted::Failed);
         }
         let Some(byte) = self.main_byte(*out_at)? else {
-            return Ok(Converted::HistoryOutgrown);
+            return Ok(if self.main.outgrown {
+                Converted::HistoryOutgrown
+            } else {
+                Converted::Failed
+            });
         };
-        if !self.written(piece, out_at, byte) {
+        self.written(piece, out_at, byte);
+        self.advance_main();
+        if !self.history_fits() {
             return Ok(Converted::HistoryOutgrown);
         }
         let previous = self.previous;
         if !branches(previous, byte) {
-            self.advance_main();
             self.previous = byte;
             return Ok(Converted::Going);
         }
         if *out_at >= whole_length {
             return Ok(Converted::Whole);
         }
-        self.advance_main();
         let probability = match byte {
             CALL => usize::from(previous),
             NEAR_JUMP => AFTER_A_NEAR_JUMP,
@@ -393,7 +400,8 @@ impl Conversion<'_> {
                 .wrapping_add(u32::try_from(TARGET_BYTES).unwrap_or(0)),
         );
         for written in relative.to_le_bytes() {
-            if !self.written(piece, out_at, written) {
+            self.written(piece, out_at, written);
+            if !self.history_fits() {
                 return Ok(Converted::HistoryOutgrown);
             }
             if *out_at >= whole_length {
@@ -429,7 +437,7 @@ impl Conversion<'_> {
         }
     }
 
-    fn written(&mut self, piece: &mut Vec<u8>, out_at: &mut u64, byte: u8) -> bool {
+    fn written(&mut self, piece: &mut Vec<u8>, out_at: &mut u64, byte: u8) {
         piece.push(byte);
         if *out_at >= self.tail_start.saturating_add(self.main_at) {
             if self.overwritten.is_empty() {
@@ -438,6 +446,9 @@ impl Conversion<'_> {
             self.overwritten.push_back(byte);
         }
         *out_at = out_at.saturating_add(1);
+    }
+
+    fn history_fits(&self) -> bool {
         u64::try_from(self.overwritten.len()).unwrap_or(u64::MAX) <= self.largest_history
     }
 
@@ -480,7 +491,11 @@ impl AfterTheConversion<'_> {
         piece.resize(usize::try_from(zeros).unwrap_or(0), 0);
         while piece.as_slice().length() < wanted {
             let Some(byte) = self.main.next_byte()? else {
-                return Ok(Filled::MainOutgrown);
+                if self.main.outgrown {
+                    return Ok(Filled::MainOutgrown);
+                }
+                piece.resize(usize::try_from(wanted).unwrap_or(0), 0);
+                break;
             };
             piece.push(byte);
         }
@@ -495,6 +510,7 @@ impl<'o> SubStreamBytes<'o> {
             held: Vec::new(),
             taken: 0,
             left: length,
+            outgrown: false,
         }
     }
 
@@ -506,6 +522,7 @@ impl<'o> SubStreamBytes<'o> {
             self.held.clear();
             self.taken = 0;
             if !self.bytes.pull(&mut self.held)? {
+                self.outgrown = true;
                 return Ok(None);
             }
         }
@@ -555,6 +572,7 @@ mod tests {
     use crate::object::Object;
     use crate::pulled::{Pull, PullFactory, Reading, Regenerated};
     use crate::seven_zip::folder::MainCoder;
+    use crate::seven_zip::folder_bytes::Ending;
     use crate::seven_zip::folder_bytes::PackedStream;
 
     const PIECE: usize = 64 * 1024;
@@ -636,6 +654,79 @@ mod tests {
         while bytes.pull(&mut decoded).unwrap() {}
         assert_eq!(decoded, contents);
         pulled.get()
+    }
+
+    #[test]
+    fn a_bcj2_folder_whose_main_stream_fails_ends_failed_with_zeros_where_the_main_stream_failed() {
+        let contents = [0xe8; 5].repeat(1024);
+        let options = Bcj2Options {
+            uncompressed_size: None,
+            relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
+        };
+        let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options).unwrap();
+        writer.write_all(&contents).unwrap();
+        let [main, call_targets, jump_targets, range_coded] = writer.finish().unwrap();
+        let range_at = main.len();
+        let calls_at = range_at + range_coded.len();
+        let jumps_at = calls_at + call_targets.len();
+        let mut stored_short = stored(0, &main);
+        stored_short.packed.length -= 1;
+        let source = FourStreamSource {
+            jumps: stored(jumps_at, &jump_targets),
+            calls: stored(calls_at, &call_targets),
+            main: stored_short,
+            range: PackedStream {
+                offset: u64::try_from(range_at).unwrap(),
+                length: u64::try_from(range_coded.len()).unwrap(),
+            },
+            length: u64::try_from(contents.len()).unwrap(),
+            largest_history: LARGEST_HISTORY,
+        };
+        let archive = [main, range_coded, call_targets, jump_targets].concat();
+        let object = Object::held(archive, WorkMeter::unlimited());
+        let mut bytes = FourStreamBytes::new(object, source, Reading::First);
+        let mut decoded = Vec::new();
+        while bytes.pull(&mut decoded).unwrap() {}
+
+        assert_eq!(bytes.ending(), Ending::Failed);
+        assert_eq!(decoded, vec![0; contents.len()]);
+    }
+
+    #[test]
+    fn a_bcj2_folder_whose_conversion_keeps_exactly_the_largest_history_decodes_whole() {
+        let contents: Vec<u8> = (0..4096u32)
+            .map(|at| b'a' + u8::try_from(at % 23).unwrap())
+            .collect();
+        let options = Bcj2Options {
+            uncompressed_size: None,
+            relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
+        };
+        let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options).unwrap();
+        writer.write_all(&contents).unwrap();
+        let [main, call_targets, jump_targets, range_coded] = writer.finish().unwrap();
+        assert_eq!(main.len(), contents.len());
+        let range_at = main.len();
+        let calls_at = range_at + range_coded.len();
+        let jumps_at = calls_at + call_targets.len();
+        let source = FourStreamSource {
+            jumps: stored(jumps_at, &jump_targets),
+            calls: stored(calls_at, &call_targets),
+            main: stored(0, &main),
+            range: PackedStream {
+                offset: u64::try_from(range_at).unwrap(),
+                length: u64::try_from(range_coded.len()).unwrap(),
+            },
+            length: u64::try_from(contents.len()).unwrap(),
+            largest_history: 0,
+        };
+        let archive = [main, range_coded, call_targets, jump_targets].concat();
+        let object = Object::held(archive, WorkMeter::unlimited());
+        let mut bytes = FourStreamBytes::new(object, source, Reading::First);
+        let mut decoded = Vec::new();
+        while bytes.pull(&mut decoded).unwrap() {}
+
+        assert_eq!(bytes.ending(), Ending::Whole);
+        assert_eq!(decoded, contents);
     }
 
     #[test]

@@ -80,7 +80,8 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 ## A 7z Folder Compressed With PPMd Or Split Into Four Streams By BCJ2 Has Its Files Scanned
 
-- Every file of an intact, unencrypted folder compressed with PPMd is scanned at the default settings.
-- Every file of an intact, unencrypted folder split by BCJ2 is scanned at the default settings, whether its streams are stored or compressed with LZMA, LZMA2 or PPMd.
-- An intact, unencrypted header compressed with PPMd is read, and its files are tested and scanned.
-- No limit is reached.
+- A folder is within the default limits when it and its files reach none of them, such as a folder declaring 1 GiB or less.
+- Every file of an intact, unencrypted folder within the default limits and compressed with PPMd is scanned at the default settings.
+- Every file of an intact, unencrypted folder within the default limits and split by BCJ2 is scanned at the default settings, whether its streams are stored or compressed with LZMA, LZMA2 or PPMd.
+- An intact, unencrypted header compressed with PPMd is read: its files are tested, and those of unencrypted folders within the default limits are scanned.
+- An archive whose folders are all within the default limits reaches no limit.
