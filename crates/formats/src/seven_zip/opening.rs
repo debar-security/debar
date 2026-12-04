@@ -7,7 +7,7 @@ use crate::seven_zip::archive_header::{
     ArchiveHeader, FirstProperty, archive_header, first_property, streams_info,
 };
 use crate::seven_zip::folder::Decoding;
-use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, PackedStream};
+use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
 use crate::seven_zip::header_reader::{HeaderReader, Unread};
 use crate::seven_zip::walk::Walk;
 
@@ -24,7 +24,6 @@ pub enum Opened {
     Nothing,
     Damaged { at: u64 },
     Encrypted,
-    NotDecodedByDebar,
     HeaderBeyondTheDecoderLimit,
 }
 
@@ -178,24 +177,25 @@ fn encoded_header(
     let ([folder], Some(pack_sizes)) = (streams.folders.as_slice(), &streams.pack_sizes) else {
         return Ok(damaged);
     };
-    let plan = match folder.decoding() {
-        Decoding::Decoded(plan) => plan,
+    let decoding = folder.decoding();
+    match decoding {
+        Decoding::Decoded(_) | Decoding::DecodedInFourStreams(_) => {}
         Decoding::Fails => return Ok(damaged),
         Decoding::Encrypted => return Ok(Decoded::Refused(Opened::Encrypted)),
-        Decoding::NotDecodedByDebar => return Ok(Decoded::Refused(Opened::NotDecodedByDebar)),
-    };
+    }
     let length = folder.unpack_size();
     if length == 0 || length > LARGEST_ALLOCATION {
         return Ok(damaged);
     }
-    if length > largest_history {
+    if length > largest_history || decoding.model_memory() > largest_history {
         return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
     }
-    let packed = PackedStream {
-        offset: streams.data_offset.wrapping_add(START_HEADER_BYTES),
-        length: pack_sizes.first().copied().unwrap_or(0),
+    let first_offset = streams.data_offset.wrapping_add(START_HEADER_BYTES);
+    let Some(source) = packs_from(first_offset, pack_sizes, folder.pack_streams.len())
+        .and_then(|packs| FolderSource::of(&decoding, folder, &packs, largest_history))
+    else {
+        return Ok(damaged);
     };
-    let source = FolderSource::of(plan, packed, length, largest_history);
     let mut bytes = FolderBytes::new(archive.clone(), source, Reading::First);
     let mut decoded = Vec::new();
     while bytes.pull(&mut decoded)? {}

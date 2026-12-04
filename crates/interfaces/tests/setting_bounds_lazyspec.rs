@@ -35,7 +35,9 @@ use debar_scan::{
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
+use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
 use lzma_rust2::{Lzma2Options, Lzma2Writer};
+use ppmd_rust::Ppmd7Encoder;
 
 const RAW: SignatureGroup = SignatureGroup(0);
 const NORMALISED: SignatureGroup = SignatureGroup(1);
@@ -2749,6 +2751,9 @@ const ENCODED_WITH_DICTIONARY: u32 = 4 << 20;
 const FAR_APART: usize = 1_536 * 1024;
 const NEAR_TOGETHER: usize = 64 * 1024;
 const WITHIN_ONE_MEBIBYTE: usize = 768 * 1024;
+const PPMD_ORDER: u8 = 6;
+const PPMD_MODEL_MEMORY: u32 = 2 << 20;
+const CALLS_FAR_BACK: usize = 8192;
 
 fn crc32(bytes: &[u8]) -> [u8; 4] {
     let mut crc = Crc::new();
@@ -3125,6 +3130,339 @@ fn seven_zip_image() -> Vec<u8> {
     builder.finish().unwrap()
 }
 
+fn seven_zip_one_file_in_a_folder(
+    pack_streams: &[Vec<u8>],
+    folder: &[u8],
+    unpack_sizes: &[usize],
+) -> Vec<u8> {
+    seven_zip_files_in_a_folder(pack_streams, folder, unpack_sizes, 1, &[])
+}
+
+fn seven_zip_files_in_a_folder(
+    pack_streams: &[Vec<u8>],
+    folder: &[u8],
+    unpack_sizes: &[usize],
+    files: usize,
+    sizes_but_the_last: &[usize],
+) -> Vec<u8> {
+    let mut header = vec![
+        0x01,
+        0x04,
+        0x06,
+        0x00,
+        u8::try_from(pack_streams.len()).unwrap(),
+        0x09,
+    ];
+    for stream in pack_streams {
+        seven_zip_number(&mut header, stream.len());
+    }
+    header.extend_from_slice(&[0x00, 0x07, 0x0b, 0x01, 0x00]);
+    header.extend_from_slice(folder);
+    header.push(0x0c);
+    for size in unpack_sizes {
+        seven_zip_number(&mut header, *size);
+    }
+    header.extend_from_slice(&[0x00, 0x08]);
+    if files > 1 {
+        header.push(0x0d);
+        seven_zip_number(&mut header, files);
+        header.push(0x09);
+        for size in sizes_but_the_last {
+            seven_zip_number(&mut header, *size);
+        }
+    }
+    header.extend_from_slice(&[0x00, 0x00, 0x05]);
+    seven_zip_number(&mut header, files);
+    header.push(0x11);
+    let mut names = vec![0];
+    for _ in 0..files {
+        names.extend_from_slice(&[b'n', 0, 0, 0]);
+    }
+    seven_zip_number(&mut header, names.len());
+    header.extend_from_slice(&names);
+    header.extend_from_slice(&[0x00, 0x00]);
+    seven_zip_of(&pack_streams.concat(), &header)
+}
+
+fn seven_zip_ppmd_file(contents: &[u8]) -> Vec<u8> {
+    let mut encoder =
+        Ppmd7Encoder::new(Vec::new(), u32::from(PPMD_ORDER), PPMD_MODEL_MEMORY).unwrap();
+    encoder.write_all(contents).unwrap();
+    let packed = encoder.finish(false).unwrap();
+    let mut folder = vec![0x01, 0x23, 0x03, 0x04, 0x01, 0x05, PPMD_ORDER];
+    folder.extend_from_slice(&PPMD_MODEL_MEMORY.to_le_bytes());
+    seven_zip_one_file_in_a_folder(&[packed], &folder, &[contents.len()])
+}
+
+fn seven_zip_bcj2_file_of_calls(declared: Option<usize>) -> Vec<u8> {
+    seven_zip_bcj2_folder(
+        &[&calls_far_back(CALLS_FAR_BACK)],
+        declared,
+        MainCoder::Stored,
+    )
+}
+
+fn calls_far_back(calls: usize) -> Vec<u8> {
+    [0xe8; 5].repeat(calls)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MainCoder {
+    Stored,
+    Lzma2,
+    EveryStreamInPpmd,
+    EveryStreamInPpmdMainDeclaringTwoGibibytes,
+}
+
+const TWO_GIBIBYTE_MODEL: u32 = 1 << 31;
+
+fn ppmd_packed(contents: &[u8]) -> Vec<u8> {
+    let mut encoder =
+        Ppmd7Encoder::new(Vec::new(), u32::from(PPMD_ORDER), PPMD_MODEL_MEMORY).unwrap();
+    encoder.write_all(contents).unwrap();
+    encoder.finish(false).unwrap()
+}
+
+fn ppmd_coder() -> Vec<u8> {
+    ppmd_coder_declaring(PPMD_MODEL_MEMORY)
+}
+
+fn ppmd_coder_declaring(model_memory: u32) -> Vec<u8> {
+    let mut coder = vec![0x23, 0x03, 0x04, 0x01, 0x05, PPMD_ORDER];
+    coder.extend_from_slice(&model_memory.to_le_bytes());
+    coder
+}
+
+fn seven_zip_bcj2_folder(files: &[&[u8]], declared: Option<usize>, coder: MainCoder) -> Vec<u8> {
+    seven_zip_bcj2_folder_of(files, declared, coder, RangeCoder::Whole)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeCoder {
+    Whole,
+    CutBeforeItStarts,
+}
+
+const RANGE_CODER_BYTES_BEFORE_ITS_START: usize = 2;
+
+fn seven_zip_bcj2_folder_of(
+    files: &[&[u8]],
+    declared: Option<usize>,
+    coder: MainCoder,
+    kept_of_the_range_stream: RangeCoder,
+) -> Vec<u8> {
+    let contents = files.concat();
+    let options = Bcj2Options {
+        uncompressed_size: None,
+        relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
+    };
+    let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options).unwrap();
+    writer.write_all(&contents).unwrap();
+    let [main, calls, jumps, mut range_coded] = writer.finish().unwrap();
+    if kept_of_the_range_stream == RangeCoder::CutBeforeItStarts {
+        range_coded.truncate(RANGE_CODER_BYTES_BEFORE_ITS_START);
+    }
+    let stored = [0x01, 0x00];
+    let mut folder = vec![0x04];
+    let (calls_packed, jumps_packed) = if coder != MainCoder::Stored && coder != MainCoder::Lzma2 {
+        folder.extend_from_slice(&ppmd_coder());
+        folder.extend_from_slice(&ppmd_coder());
+        (ppmd_packed(&calls), ppmd_packed(&jumps))
+    } else {
+        folder.extend_from_slice(&stored);
+        folder.extend_from_slice(&stored);
+        (calls.clone(), jumps.clone())
+    };
+    let main_packed = match coder {
+        MainCoder::Stored => {
+            folder.extend_from_slice(&stored);
+            main.clone()
+        }
+        MainCoder::Lzma2 => {
+            folder.extend_from_slice(&[0x21, 0x21, 0x01, SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY]);
+            lzma2_packed(&main)
+        }
+        MainCoder::EveryStreamInPpmd => {
+            folder.extend_from_slice(&ppmd_coder());
+            ppmd_packed(&main)
+        }
+        MainCoder::EveryStreamInPpmdMainDeclaringTwoGibibytes => {
+            folder.extend_from_slice(&ppmd_coder_declaring(TWO_GIBIBYTE_MODEL));
+            ppmd_packed(&main)
+        }
+    };
+    folder.extend_from_slice(&[0x14, 0x03, 0x03, 0x01, 0x1b, 0x04, 0x01]);
+    folder.extend_from_slice(&[0x05, 0x00, 0x04, 0x01, 0x03, 0x02]);
+    folder.extend_from_slice(&[0x02, 0x06, 0x01, 0x00]);
+    let unpack_sizes = [
+        jumps.len(),
+        calls.len(),
+        main.len(),
+        declared.unwrap_or(contents.len()),
+    ];
+    let sizes_but_the_last: Vec<usize> = files[..files.len() - 1]
+        .iter()
+        .map(|file| file.len())
+        .collect();
+    seven_zip_files_in_a_folder(
+        &[main_packed, range_coded, calls_packed, jumps_packed],
+        &folder,
+        &unpack_sizes,
+        files.len(),
+        &sizes_but_the_last,
+    )
+}
+
+fn bcj2_ppmd_models(requirement: &str, image: &Image) {
+    let scanned = |file: &[u8], given: &[(&str, String)]| {
+        scan(image, &Held(file), &settings(given), &mut Unobserved)
+    };
+    let decoder_named = |report: &ScanReport| {
+        report
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::LargestDecoderHistory)
+    };
+    let calls_then_marked = [calls_far_back(CALLS_FAR_BACK), b"MEMBER-END-MARK".to_vec()].concat();
+    let three_models =
+        seven_zip_bcj2_folder(&[&calls_then_marked], None, MainCoder::EveryStreamInPpmd);
+    let report = scanned(&three_models, &[("memory.decoder", "4MiB".to_owned())]);
+    assert!(
+        report.reported.is_empty()
+            && report
+                .limits
+                .iter()
+                .all(|reached| reached.limit == Limit::LargestDecoderHistory)
+            && decoder_named(&report)
+            && report.verdict == Verdict::NotWhollyScanned,
+        "{requirement}: a BCJ2 folder whose three PPMd models together need more than the setting {report:?}"
+    );
+    assert_eq!(
+        complete(scanned(
+            &three_models,
+            &[("memory.decoder", "8MiB".to_owned())]
+        )),
+        [IN_A_MEMBER],
+        "{requirement}: a BCJ2 folder whose three PPMd models together fit the setting"
+    );
+    let report = scanned(
+        &seven_zip_bcj2_folder(
+            &[&calls_then_marked],
+            None,
+            MainCoder::EveryStreamInPpmdMainDeclaringTwoGibibytes,
+        ),
+        &[("memory.decoder", "8MiB".to_owned())],
+    );
+    assert!(
+        report.reported.is_empty()
+            && !decoder_named(&report)
+            && report
+                .limits
+                .iter()
+                .any(|reached| reached.limit == Limit::DamagedStructure),
+        "{requirement}: a BCJ2 folder declaring a PPMd model over 1 GiB fails to decode rather than reaching the setting {report:?}"
+    );
+}
+
+fn ppmd_models_and_bcj2_conversions(requirement: &str, image: &Image) {
+    let scanned = |file: &[u8], given: &[(&str, String)]| {
+        scan(image, &Held(file), &settings(given), &mut Unobserved)
+    };
+    let decoder_named = |report: &ScanReport| {
+        report
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::LargestDecoderHistory)
+    };
+    let ppmd = seven_zip_ppmd_file(&repeated_far_apart(NEAR_TOGETHER));
+    let report = scanned(&ppmd, &[("memory.decoder", "1MiB".to_owned())]);
+    assert!(
+        report.reported.is_empty()
+            && report
+                .limits
+                .iter()
+                .all(|reached| reached.limit == Limit::LargestDecoderHistory)
+            && decoder_named(&report)
+            && report.verdict == Verdict::NotWhollyScanned,
+        "{requirement}: a PPMd model over the setting {report:?}"
+    );
+    assert_eq!(
+        complete(scanned(&ppmd, &[("memory.decoder", "4MiB".to_owned())])),
+        [IN_A_MEMBER],
+        "{requirement}: a PPMd model within the setting"
+    );
+
+    let consistent = seven_zip_bcj2_file_of_calls(None);
+    let report = scanned(&consistent, &[("memory.decoder", "1KiB".to_owned())]);
+    assert!(
+        !decoder_named(&report),
+        "{requirement}: a BCJ2 folder that writes over none of its main stream {report:?}"
+    );
+    let writing_over_its_main_stream = seven_zip_bcj2_file_of_calls(Some(CALLS_FAR_BACK));
+    let report = scanned(
+        &writing_over_its_main_stream,
+        &[("memory.decoder", "1KiB".to_owned())],
+    );
+    assert!(
+        decoder_named(&report) && report.verdict == Verdict::NotWhollyScanned,
+        "{requirement}: a BCJ2 folder that writes over more of its main stream than the setting {report:?}"
+    );
+    let report = scanned(
+        &writing_over_its_main_stream,
+        &[("memory.decoder", "1MiB".to_owned())],
+    );
+    assert!(
+        !decoder_named(&report),
+        "{requirement}: a BCJ2 folder that writes over less of its main stream than the setting {report:?}"
+    );
+
+    bcj2_ppmd_models(requirement, image);
+
+    let marked = marked_before_a_far_reference();
+    let (marked_file, far_file) = marked.split_at(marked.len() - WITHIN_ONE_MEBIBYTE);
+    let report = scanned(
+        &seven_zip_bcj2_folder(&[marked_file, far_file], None, MainCoder::Lzma2),
+        &[("memory.decoder", "1MiB".to_owned())],
+    );
+    assert_eq!(
+        report
+            .reported
+            .iter()
+            .map(|reported| reported.name.as_str())
+            .collect::<Vec<_>>(),
+        [IN_A_MEMBER],
+        "{requirement}: a file of a BCJ2 folder before its main stream's refused reference is scanned"
+    );
+    assert_eq!(
+        report
+            .limits
+            .iter()
+            .map(|reached| reached.limit)
+            .collect::<Vec<_>>(),
+        [Limit::LargestDecoderHistory],
+        "{requirement}: a BCJ2 folder whose main stream refers back too far names only the decoder history"
+    );
+
+    let report = scanned(
+        &seven_zip_bcj2_folder_of(
+            &[marked_file, far_file],
+            None,
+            MainCoder::Lzma2,
+            RangeCoder::CutBeforeItStarts,
+        ),
+        &[("memory.decoder", "1MiB".to_owned())],
+    );
+    let mut limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+    limits.sort_by_key(|limit| format!("{limit:?}"));
+    limits.dedup();
+    assert!(
+        report.reported.is_empty()
+            && limits == [Limit::DamagedStructure, Limit::LargestDecoderHistory]
+            && report.verdict == Verdict::NotWhollyScanned,
+        "{requirement}: a BCJ2 folder whose conversion fails and whose main stream then refers back too far scans no file and names both {report:?}"
+    );
+}
+
 #[test]
 fn memory_decoder_bounds_the_history_a_7z_folder_is_decoded_with_and_the_7z_header_read() {
     const REQUIREMENT: &str =
@@ -3223,4 +3561,5 @@ fn memory_decoder_bounds_the_history_a_7z_folder_is_decoded_with_and_the_7z_head
         [IN_A_MEMBER],
         "{REQUIREMENT}"
     );
+    ppmd_models_and_bcj2_conversions(REQUIREMENT, &image);
 }

@@ -1020,7 +1020,6 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::MostProducedBytesHeld
             | Limit::LargestDecoderHistory
             | Limit::LargestDecodedFolder
-            | Limit::UnsupportedCompression
             | Limit::DamagedStructure
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
@@ -1239,7 +1238,6 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::MostProducedBytesHeld
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
-        | Limit::UnsupportedCompression
         | Limit::DamagedStructure
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection

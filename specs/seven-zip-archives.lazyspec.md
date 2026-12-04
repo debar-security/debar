@@ -37,8 +37,12 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 ## A 7z Folder That Fails To Decode Has Its First File Unscanned And The Rest Cut From What Was Decoded
 
-- The file that starts a folder's decoding is not scanned when the folder fails to decode, fails its own check, or uses a method Debar treats as a failed decode, such as Deflate, rather than as unsupported compression.
+- The file that starts a folder's decoding is not scanned when the folder fails to decode, fails its own check, or uses a method Debar treats as a failed decode, such as Deflate.
 - Each later file of that folder is cut from what was decoded before the failure, followed by zeros, and is scanned when its own check holds or it has none.
+- A PPMd folder whose stream holds bytes after what it decodes fails to decode, and keeps all it decoded.
+- A PPMd folder whose model needs more than 1 GiB fails to decode.
+- A BCJ2 folder whose call or jump stream fails to decode holds only zeros.
+- A BCJ2 folder whose main stream fails to decode holds zeros up to where its main stream ends the folder, then what its main stream decoded.
 - A file whose own check fails is not scanned, and the files after it still are.
 - Each file left unscanned names `damaged-structure` among the limits reached, and the scan is not wholly scanned.
 
@@ -72,11 +76,13 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - Files of the archive's other folders are scanned.
 - `decoded-folder-size` is named among the limits reached, and the scan is not wholly scanned.
 - An encrypted folder declaring more than 1 GiB has its files tested as not encrypted.
+- With `limits.files` at its default of 10,000 and no file counted before the folder is reached, such a folder holding 20,000 files has its last file tested against container signatures, and `decoded-folder-size` is the only limit reached.
 
-## A 7z Folder Debar Does Not Decode Has None Of Its Files Scanned And Names Unsupported Compression
+## A 7z Folder Compressed With PPMd Or Split Into Four Streams By BCJ2 Has Its Files Scanned
 
-- A folder compressed with PPMd, or after the BCJ2 filter, is not decoded.
-- Each of its files is still tested against container signatures.
-- Files of the archive's other folders are scanned.
-- `unsupported-compression` is named among the limits reached, and the scan is not wholly scanned.
-- A PPMd folder holding 20,000 files has its last file tested against container signatures, and `unsupported-compression` is the only limit reached.
+- A folder is within the default limits when it declares 1 GiB or less, its files, counted with the archive's files before them, fit `limits.files`, their declared sizes fit the file-size and scan-size limits, and the history its content refers back to and its PPMd models fit `memory.decoder`.
+- Every file of an intact, unencrypted folder within the default limits and compressed with PPMd is scanned at the default settings.
+- Every file of an intact, unencrypted folder within the default limits and split by BCJ2 is scanned at the default settings, whether its streams are stored or compressed with LZMA, LZMA2 or PPMd.
+- An intact, unencrypted header compressed with PPMd, whose model and decoded size fit `memory.decoder`, is read: its files within the file-size limit are tested, and those of unencrypted folders within the default limits are scanned.
+- A header compressed with PPMd whose model needs more than `memory.decoder`, and no more than 1 GiB, has no entry tested or scanned, and names `decoder` among the limits reached.
+- An intact archive whose header and folders are all within the default limits reaches no limit.

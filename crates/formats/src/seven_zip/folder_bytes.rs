@@ -1,16 +1,10 @@
-use debar_platform::input::{InputError, ObjectBytes};
-use lzma_rust2::filter::StreamFilter;
-use lzma_rust2::{Action, FilterConfig, Lzma2Stream, LzmaStream, Status};
+use debar_platform::input::InputError;
 
-use crate::filter_chain::FilterChain;
-use crate::lzma_history::refers_back_beyond_the_window;
 use crate::object::Object;
-use crate::pulled::{Pull, Reading};
-use crate::seven_zip::folder::{BranchFilter, MainCoder, Plan};
-
-const PIECE_BYTES: usize = 64 * 1024;
-const SMALLEST_HISTORY: u64 = 4096;
-const FAILURE_SEARCH_BYTES: usize = 64 * 1024;
+use crate::pulled::{DecoderMemory, Pull, Reading};
+use crate::seven_zip::coder_bytes::{CoderBytes, CoderSource};
+use crate::seven_zip::folder::{Decoding, Folder, FourStreamPlan, Plan};
+use crate::seven_zip::four_streams::{FourStreamBytes, FourStreamSource, SubStream};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
@@ -27,27 +21,97 @@ pub struct PackedStream {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FolderSource {
-    pub main: Option<MainCoder>,
-    pub branches: Option<BranchFilter>,
-    pub packed: PackedStream,
-    pub length: u64,
-    pub largest_history: u64,
+pub enum FolderSource {
+    OneCoder(CoderSource),
+    FourStreams(FourStreamSource),
+}
+
+pub fn packs_from(first_offset: u64, sizes: &[u64], count: usize) -> Option<Vec<PackedStream>> {
+    let mut offset = first_offset;
+    let mut packs = Vec::new();
+    for length in sizes.get(..count)? {
+        packs.push(PackedStream {
+            offset,
+            length: *length,
+        });
+        offset = offset.wrapping_add(*length);
+    }
+    Some(packs)
+}
+
+pub enum FolderBytes<'o> {
+    OneCoder(Box<CoderBytes<'o>>),
+    FourStreams(Box<FourStreamBytes<'o>>),
 }
 
 impl FolderSource {
-    pub const fn of(plan: Plan, packed: PackedStream, length: u64, largest_history: u64) -> Self {
-        Self {
-            main: Some(plan.main),
-            branches: plan.branches,
-            packed,
-            length,
-            largest_history,
+    pub fn of(
+        decoding: &Decoding,
+        folder: &Folder,
+        packs: &[PackedStream],
+        largest_history: u64,
+    ) -> Option<Self> {
+        let length = folder.unpack_size();
+        match decoding {
+            Decoding::Decoded(plan) => Self::one_coder(*plan, packs, length, largest_history),
+            Decoding::DecodedInFourStreams(plan) => {
+                Self::four_streams(*plan, folder, packs, largest_history)
+            }
+            Decoding::Fails | Decoding::Encrypted => Some(Self::failing(length)),
         }
     }
 
+    fn one_coder(
+        plan: Plan,
+        packs: &[PackedStream],
+        length: u64,
+        largest_history: u64,
+    ) -> Option<Self> {
+        Some(Self::OneCoder(CoderSource {
+            main: Some(plan.main),
+            branches: plan.branches,
+            packed: *packs.first()?,
+            length,
+            largest_history,
+        }))
+    }
+
+    fn four_streams(
+        plan: FourStreamPlan,
+        folder: &Folder,
+        packs: &[PackedStream],
+        largest_history: u64,
+    ) -> Option<Self> {
+        let [main_packed, range, calls_packed, jumps_packed] = packs else {
+            return None;
+        };
+        let [jumps_length, calls_length, main_length, ..] = folder.unpack_sizes.as_slice() else {
+            return None;
+        };
+        Some(Self::FourStreams(FourStreamSource {
+            jumps: SubStream {
+                coder: plan.jumps,
+                packed: *jumps_packed,
+                length: *jumps_length,
+            },
+            calls: SubStream {
+                coder: plan.calls,
+                packed: *calls_packed,
+                length: *calls_length,
+            },
+            main: SubStream {
+                coder: plan.main,
+                packed: *main_packed,
+                length: *main_length,
+            },
+            range: *range,
+            length: folder.unpack_size(),
+            largest_history,
+        }))
+    }
+
     pub const fn failing(length: u64) -> Self {
-        Self {
+        Self::OneCoder(CoderSource {
             main: None,
             branches: None,
             packed: PackedStream {
@@ -56,375 +120,87 @@ impl FolderSource {
             },
             length,
             largest_history: 0,
+        })
+    }
+
+    pub fn decoder_memory(self) -> DecoderMemory {
+        let (each_source, largest_history) = match self {
+            Self::OneCoder(source) => (source.decoder_memory(), source.largest_history),
+            Self::FourStreams(source) => (source.decoder_memory(), source.largest_history),
+        };
+        DecoderMemory {
+            each_source,
+            sources_together: largest_history,
         }
+    }
+
+    pub const fn has_branches(self) -> bool {
+        matches!(
+            self,
+            Self::OneCoder(CoderSource {
+                branches: Some(_),
+                ..
+            })
+        )
     }
 
     pub const fn unfiltered(self) -> Self {
-        Self {
-            branches: None,
-            ..self
-        }
-    }
-}
-
-pub struct FolderBytes<'o> {
-    archive: Object<'o>,
-    source: FolderSource,
-    reading: Reading,
-    packed_at: u64,
-    packed_end: u64,
-    input: Vec<u8>,
-    input_taken: usize,
-    coder: Coder,
-    branches: Option<FilterChain>,
-    length: u64,
-    decoded: u64,
-    window: u64,
-    ending: Ending,
-    ended_short: bool,
-    recovered_by_a_counted_replay: bool,
-    filtered_to_the_end: bool,
-}
-
-enum Coder {
-    Copy,
-    Lzma(Box<LzmaStream>),
-    Lzma2(Box<Lzma2Stream>),
-    Done,
-}
-
-impl Coder {
-    fn total_out(&self) -> u64 {
         match self {
-            Self::Lzma(stream) => stream.total_out(),
-            Self::Lzma2(stream) => stream.total_out(),
-            Self::Copy | Self::Done => 0,
-        }
-    }
-
-    fn process(
-        &mut self,
-        input: &[u8],
-        output: &mut [u8],
-        action: Action,
-    ) -> Option<std::io::Result<lzma_rust2::StreamResult>> {
-        match self {
-            Self::Lzma(stream) => Some(stream.process(input, output, action)),
-            Self::Lzma2(stream) => Some(stream.process(input, output, action)),
-            Self::Copy | Self::Done => None,
+            Self::OneCoder(source) => Self::OneCoder(CoderSource {
+                branches: None,
+                ..source
+            }),
+            Self::FourStreams(_) => self,
         }
     }
 }
 
 impl<'o> FolderBytes<'o> {
     pub fn new(archive: Object<'o>, source: FolderSource, reading: Reading) -> Self {
-        let packed_start = source.packed.offset.min(archive.length());
-        let packed_end = source
-            .packed
-            .offset
-            .saturating_add(source.packed.length)
-            .min(archive.length());
-        let window = source
-            .length
-            .min(source.largest_history)
-            .max(SMALLEST_HISTORY);
-        let coder = main_coder(&source, window);
-        let branches = source.branches.map(|filter| {
-            let config = match filter {
-                BranchFilter::X86 => FilterConfig::new_bcj_x86(0),
-                BranchFilter::Arm => FilterConfig::new_bcj_arm(0),
-            };
-            FilterChain::decoding_in_order(StreamFilter::new(&config).into_iter().collect())
-        });
-        Self {
-            archive,
-            source,
-            reading,
-            packed_at: packed_start,
-            packed_end,
-            input: Vec::new(),
-            input_taken: 0,
-            ending: if coder.is_some() {
-                Ending::Going
-            } else {
-                Ending::Failed
-            },
-            coder: coder.unwrap_or(Coder::Done),
-            branches,
-            length: source.length,
-            decoded: 0,
-            window,
-            ended_short: false,
-            recovered_by_a_counted_replay: false,
-            filtered_to_the_end: false,
+        match source {
+            FolderSource::OneCoder(source) => {
+                Self::OneCoder(Box::new(CoderBytes::new(archive, source, reading)))
+            }
+            FolderSource::FourStreams(source) => {
+                Self::FourStreams(Box::new(FourStreamBytes::new(archive, source, reading)))
+            }
         }
     }
 
-    pub const fn ending(&self) -> Ending {
-        self.ending
+    pub fn ending(&self) -> Ending {
+        match self {
+            Self::OneCoder(bytes) => bytes.ending(),
+            Self::FourStreams(bytes) => bytes.ending(),
+        }
     }
 
-    pub const fn ended_short(&self) -> bool {
-        self.ended_short
+    pub fn ended_short(&self) -> bool {
+        match self {
+            Self::OneCoder(bytes) => bytes.ended_short(),
+            Self::FourStreams(bytes) => bytes.ended_short(),
+        }
+    }
+
+    pub fn failed_then_cut_by_the_history(&self) -> bool {
+        match self {
+            Self::OneCoder(_) => false,
+            Self::FourStreams(bytes) => bytes.failed_then_cut_by_the_history(),
+        }
     }
 
     pub fn only_zeros_left(&self) -> Option<u64> {
-        let decoder_ended = matches!(self.ending, Ending::Whole | Ending::Failed);
-        (decoder_ended && self.branches.is_none() && !self.finished())
-            .then(|| self.length.saturating_sub(self.decoded))
-    }
-
-    fn next_decoded(&mut self, piece: &mut Vec<u8>) -> Result<(), InputError> {
-        let wanted = usize::try_from(self.length.saturating_sub(self.decoded))
-            .unwrap_or(usize::MAX)
-            .min(PIECE_BYTES);
-        if self.ending != Ending::Going {
-            if self.ending != Ending::HistoryOutgrown {
-                self.archive.charge_decoded(wanted)?;
-                piece.resize(wanted, 0);
-            }
-            return Ok(());
+        match self {
+            Self::OneCoder(bytes) => bytes.only_zeros_left(),
+            Self::FourStreams(bytes) => bytes.only_zeros_left(),
         }
-        match self.coder {
-            Coder::Copy => self.copied(piece, wanted)?,
-            Coder::Lzma(_) | Coder::Lzma2(_) => self.decompressed(piece, wanted)?,
-            Coder::Done => self.ending = Ending::Failed,
-        }
-        if std::mem::take(&mut self.recovered_by_a_counted_replay) {
-            return Ok(());
-        }
-        self.archive.charge_decoded(piece.len())
-    }
-
-    fn copied(&mut self, piece: &mut Vec<u8>, wanted: usize) -> Result<(), InputError> {
-        let available = usize::try_from(self.packed_end.saturating_sub(self.packed_at))
-            .unwrap_or(usize::MAX)
-            .min(wanted);
-        piece.resize(available, 0);
-        self.read_packed(piece)?;
-        self.packed_at = self.packed_at.saturating_add(piece.as_slice().length());
-        if available < wanted {
-            self.ending = Ending::Failed;
-        } else if self.decoded.saturating_add(piece.as_slice().length()) >= self.length {
-            self.ending = Ending::Whole;
-        }
-        Ok(())
-    }
-
-    fn decompressed(&mut self, piece: &mut Vec<u8>, wanted: usize) -> Result<(), InputError> {
-        if self.input_taken >= self.input.len() {
-            self.refill()?;
-        }
-        let input = self.input.get(self.input_taken..).unwrap_or_default();
-        let room = if wanted == 0 { 1 } else { wanted };
-        piece.resize(room, 0);
-        let action = if input.is_empty() {
-            Action::Finish
-        } else {
-            Action::Run
-        };
-        let processed = match &mut self.coder {
-            Coder::Lzma(stream) => stream.process(input, piece, action),
-            Coder::Lzma2(stream) => stream.process(input, piece, action),
-            Coder::Copy | Coder::Done => return Ok(()),
-        };
-        let result = match processed {
-            Ok(result) => result,
-            Err(error) => return self.decoding_failed(piece, &error),
-        };
-        self.input_taken = self.input_taken.saturating_add(result.bytes_consumed);
-        piece.truncate(result.bytes_produced);
-        if wanted == 0 && !piece.is_empty() {
-            piece.clear();
-            self.ending = Ending::Failed;
-            return Ok(());
-        }
-        let at_the_end = self.decoded.saturating_add(piece.as_slice().length()) >= self.length;
-        let lzma_ends_with_its_length = matches!(self.coder, Coder::Lzma(_)) && at_the_end;
-        if result.status == Status::StreamEnd || lzma_ends_with_its_length {
-            self.ended_short = !at_the_end;
-            self.ending = Ending::Whole;
-        } else if result.bytes_consumed == 0 && result.bytes_produced == 0 {
-            self.ending = Ending::Failed;
-        }
-        Ok(())
-    }
-
-    fn decoding_failed(
-        &mut self,
-        piece: &mut Vec<u8>,
-        error: &std::io::Error,
-    ) -> Result<(), InputError> {
-        self.recovered_by_a_counted_replay = true;
-        let most = piece.len();
-        self.coder = Coder::Done;
-        *piece = if self.decoded >= self.length {
-            Vec::new()
-        } else {
-            self.decoded_again_up_to_the_failure(most)?
-        };
-        piece.truncate(
-            usize::try_from(self.length.saturating_sub(self.decoded)).unwrap_or(usize::MAX),
-        );
-        let produced = self.decoded.saturating_add(piece.as_slice().length());
-        self.ending = if self.window < self.length
-            && produced >= self.window
-            && refers_back_beyond_the_window(error)
-        {
-            Ending::HistoryOutgrown
-        } else {
-            Ending::Failed
-        };
-        Ok(())
-    }
-
-    fn decoded_again_up_to_the_failure(&self, most: usize) -> Result<Vec<u8>, InputError> {
-        let mut before_the_failure = Vec::new();
-        let Some(mut coder) = main_coder(&self.source, self.window) else {
-            return Ok(before_the_failure);
-        };
-        let failed_call_from = self.packed_at.saturating_sub(
-            self.input
-                .as_slice()
-                .length()
-                .saturating_sub(u64::try_from(self.input_taken).unwrap_or(u64::MAX)),
-        );
-        let mut packed_at = self.source.packed.offset.min(self.archive.length());
-        let mut input = Vec::new();
-        let mut input_taken = 0usize;
-        let mut out = vec![0u8; FAILURE_SEARCH_BYTES];
-        loop {
-            if input_taken >= input.len() {
-                let available = usize::try_from(self.packed_end.saturating_sub(packed_at))
-                    .unwrap_or(usize::MAX)
-                    .min(PIECE_BYTES);
-                input.resize(available, 0);
-                if !input.is_empty() {
-                    self.archive.read_again_at(packed_at, &mut input)?;
-                }
-                packed_at = packed_at.saturating_add(input.as_slice().length());
-                input_taken = 0;
-            }
-            let fresh = input.get(input_taken..).unwrap_or_default();
-            let fed_from = packed_at.saturating_sub(fresh.length());
-            let fed = usize::try_from(failed_call_from.saturating_sub(fed_from))
-                .unwrap_or(usize::MAX)
-                .max(1);
-            let fresh = fresh.get(..fed.min(fresh.len())).unwrap_or_default();
-            let action = if fresh.is_empty() {
-                Action::Finish
-            } else {
-                Action::Run
-            };
-            let before_the_call = coder.total_out();
-            let Some(processed) = coder.process(fresh, &mut out, action) else {
-                break;
-            };
-            let produced = usize::try_from(coder.total_out().saturating_sub(before_the_call))
-                .unwrap_or(0)
-                .min(out.len());
-            self.archive.count_decoded_after_the_budget(produced);
-            let already_handed = usize::try_from(self.decoded.saturating_sub(before_the_call))
-                .unwrap_or(usize::MAX)
-                .min(produced);
-            let room = most.saturating_sub(before_the_failure.len());
-            let kept = produced.min(already_handed.saturating_add(room));
-            before_the_failure.extend_from_slice(out.get(already_handed..kept).unwrap_or_default());
-            if before_the_failure.len() >= most {
-                break;
-            }
-            let Ok(result) = processed else {
-                break;
-            };
-            input_taken = input_taken.saturating_add(result.bytes_consumed);
-            let stuck = result.bytes_consumed == 0 && result.bytes_produced == 0;
-            if stuck || result.status == Status::StreamEnd {
-                break;
-            }
-        }
-        Ok(before_the_failure)
-    }
-
-    fn refill(&mut self) -> Result<(), InputError> {
-        let available = usize::try_from(self.packed_end.saturating_sub(self.packed_at))
-            .unwrap_or(usize::MAX)
-            .min(PIECE_BYTES);
-        let mut fresh = std::mem::take(&mut self.input);
-        fresh.resize(available, 0);
-        self.read_packed(&mut fresh)?;
-        self.packed_at = self.packed_at.saturating_add(fresh.as_slice().length());
-        self.input = fresh;
-        self.input_taken = 0;
-        Ok(())
-    }
-
-    fn read_packed(&self, into: &mut [u8]) -> Result<(), InputError> {
-        if into.is_empty() {
-            return Ok(());
-        }
-        match self.reading {
-            Reading::First => self.archive.read_at(self.packed_at, into),
-            Reading::Again => self.archive.read_again_at(self.packed_at, into),
-        }
-    }
-}
-
-impl FolderBytes<'_> {
-    const fn finished(&self) -> bool {
-        self.filtered_to_the_end || matches!(self.ending, Ending::HistoryOutgrown)
-    }
-
-    fn settle_the_end(&mut self) -> Result<(), InputError> {
-        if matches!(self.coder, Coder::Lzma2(_)) {
-            let mut beyond_the_length = Vec::new();
-            return self.decompressed(&mut beyond_the_length, 0);
-        }
-        self.ending = Ending::Whole;
-        Ok(())
-    }
-}
-
-fn main_coder(source: &FolderSource, window: u64) -> Option<Coder> {
-    match source.main {
-        Some(MainCoder::Copy) if source.packed.length == source.length => Some(Coder::Copy),
-        Some(MainCoder::Copy) | None => None,
-        Some(MainCoder::Lzma { properties }) => u32::try_from(window).ok().and_then(|window| {
-            LzmaStream::new_with_props(source.length, properties, window, None)
-                .ok()
-                .map(|stream| Coder::Lzma(Box::new(stream)))
-        }),
-        Some(MainCoder::Lzma2) => u32::try_from(window)
-            .ok()
-            .map(|window| Coder::Lzma2(Box::new(Lzma2Stream::new(window)))),
     }
 }
 
 impl Pull for FolderBytes<'_> {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
-        if self.finished() {
-            return Ok(false);
+        match self {
+            Self::OneCoder(bytes) => bytes.pull(into),
+            Self::FourStreams(bytes) => bytes.pull(into),
         }
-        let mut piece = Vec::new();
-        while piece.is_empty() && self.decoded < self.length && !self.finished() {
-            self.next_decoded(&mut piece)?;
-        }
-        self.decoded = self.decoded.saturating_add(piece.as_slice().length());
-        while self.decoded >= self.length && self.ending == Ending::Going {
-            self.settle_the_end()?;
-        }
-        let before = into.len();
-        match &mut self.branches {
-            Some(branches) => branches.push(&piece, into),
-            None => into.append(&mut piece),
-        }
-        let decoding_ended = self.decoded >= self.length || self.ending == Ending::HistoryOutgrown;
-        if decoding_ended && !self.filtered_to_the_end {
-            if let Some(branches) = &mut self.branches {
-                branches.finish(into);
-            }
-            self.filtered_to_the_end = true;
-        }
-        let made = into.len().saturating_sub(before);
-        Ok(made > 0 || !self.finished())
     }
 }

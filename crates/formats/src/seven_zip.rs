@@ -1,9 +1,12 @@
 mod archive_header;
+mod coder_bytes;
 mod entries;
 mod folder;
 mod folder_bytes;
+mod four_streams;
 mod header_reader;
 mod opening;
+mod ppmd_stream;
 mod walk;
 
 use debar_image::ObjectKind;

@@ -1,3 +1,5 @@
+use crate::seven_zip::opening::LARGEST_ALLOCATION;
+
 const COPY: u64 = 0x00;
 const LZMA2: u64 = 0x21;
 const LZMA: u64 = 0x03_01_01;
@@ -9,8 +11,16 @@ const AES: u64 = 0x06_f1_07_01;
 const LZMA_PROPERTIES_BYTES: usize = 5;
 const LZMA_LARGEST_PROPERTIES: u8 = 9 * 5 * 5;
 const LZMA2_LARGEST_DICTIONARY_PROPERTY: u8 = 40;
+const PPMD_PROPERTIES_BYTES: usize = 5;
+const PPMD_SMALLEST_ORDER: u8 = 2;
+const PPMD_LARGEST_ORDER: u8 = 64;
+const PPMD_SMALLEST_MEMORY: u32 = 2048;
+const PPMD_LARGEST_MEMORY: u32 = u32::MAX - 36;
 const FOUR_STREAM_PACK_STREAMS: [u32; 4] = [2, 6, 1, 0];
 const FOUR_STREAM_BIND_PAIRS: [(u32, u32); 3] = [(5, 0), (4, 1), (3, 2)];
+const PPMD_MODEL_ALIGNMENT: u64 = 4;
+const PPMD_MODEL_ALIGNMENT_MASK: u64 = 3;
+const PPMD_MODEL_UNIT_BYTES: u64 = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Coder {
@@ -33,9 +43,9 @@ pub struct Folder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decoding {
     Decoded(Plan),
+    DecodedInFourStreams(FourStreamPlan),
     Fails,
     Encrypted,
-    NotDecodedByDebar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,10 +55,52 @@ pub struct Plan {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FourStreamPlan {
+    pub jumps: MainCoder,
+    pub calls: MainCoder,
+    pub main: MainCoder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainCoder {
     Copy,
     Lzma { properties: u8 },
     Lzma2,
+    Ppmd { order: u8, memory: u32 },
+}
+
+impl MainCoder {
+    pub fn model_memory(self) -> u64 {
+        match self {
+            Self::Ppmd { memory, .. } => u64::from(memory),
+            Self::Copy | Self::Lzma { .. } | Self::Lzma2 => 0,
+        }
+    }
+}
+
+impl Decoding {
+    pub fn model_memory(&self) -> u64 {
+        match self {
+            Self::Decoded(plan) => plan.model_memory(),
+            Self::DecodedInFourStreams(plan) => plan.model_memory(),
+            Self::Fails | Self::Encrypted => 0,
+        }
+    }
+}
+
+impl Plan {
+    pub fn model_memory(self) -> u64 {
+        self.main.model_memory()
+    }
+}
+
+impl FourStreamPlan {
+    pub fn model_memory(self) -> u64 {
+        [self.jumps, self.calls, self.main]
+            .into_iter()
+            .map(MainCoder::model_memory)
+            .fold(0u64, u64::saturating_add)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,18 +154,42 @@ impl Folder {
                 }
             }
             [_, second, third, fourth]
-                if main_method(second).is_some()
-                    && main_method(third).is_some()
-                    && fourth.method == X86_BRANCHES_IN_FOUR_STREAMS
+                if fourth.method == X86_BRANCHES_IN_FOUR_STREAMS
                     && fourth.in_streams == 4
                     && fourth.out_streams == 1
                     && self.pack_streams == FOUR_STREAM_PACK_STREAMS
                     && self.bind_pairs == FOUR_STREAM_BIND_PAIRS =>
             {
-                Decoding::NotDecodedByDebar
+                let (Some(calls), Some(main_of_the_third)) =
+                    (main_method(second), main_method(third))
+                else {
+                    return Decoding::Fails;
+                };
+                if !self.four_streams_fit() {
+                    return Decoding::Fails;
+                }
+                match (
+                    main_coder(main, first),
+                    main_coder(calls, second),
+                    main_coder(main_of_the_third, third),
+                ) {
+                    (Some(jumps), Some(calls), Some(main)) => {
+                        Decoding::DecodedInFourStreams(FourStreamPlan { jumps, calls, main })
+                    }
+                    _ => Decoding::Fails,
+                }
             }
             _ => Decoding::Fails,
         }
+    }
+}
+
+impl Folder {
+    fn four_streams_fit(&self) -> bool {
+        let [jumps, calls, main, ..] = self.unpack_sizes.as_slice() else {
+            return false;
+        };
+        *jumps <= LARGEST_ALLOCATION && *calls <= LARGEST_ALLOCATION && *main <= self.unpack_size()
     }
 }
 
@@ -139,24 +215,51 @@ fn main_method(coder: &Coder) -> Option<MainMethod> {
 }
 
 fn decoded(method: MainMethod, coder: &Coder, branches: Option<BranchFilter>) -> Decoding {
-    let main = match method {
-        MainMethod::Copy => MainCoder::Copy,
+    match main_coder(method, coder) {
+        Some(main) => Decoding::Decoded(Plan { main, branches }),
+        None => Decoding::Fails,
+    }
+}
+
+fn main_coder(method: MainMethod, coder: &Coder) -> Option<MainCoder> {
+    match method {
+        MainMethod::Copy => Some(MainCoder::Copy),
         MainMethod::Lzma => match coder.properties.first() {
             Some(properties)
                 if coder.properties.len() >= LZMA_PROPERTIES_BYTES
                     && *properties < LZMA_LARGEST_PROPERTIES =>
             {
-                MainCoder::Lzma {
+                Some(MainCoder::Lzma {
                     properties: *properties,
-                }
+                })
             }
-            Some(_) | None => return Decoding::Fails,
+            Some(_) | None => None,
         },
         MainMethod::Lzma2 => match coder.properties.as_slice() {
-            [dictionary] if *dictionary <= LZMA2_LARGEST_DICTIONARY_PROPERTY => MainCoder::Lzma2,
-            _ => return Decoding::Fails,
+            [dictionary] if *dictionary <= LZMA2_LARGEST_DICTIONARY_PROPERTY => {
+                Some(MainCoder::Lzma2)
+            }
+            _ => None,
         },
-        MainMethod::Ppmd => return Decoding::NotDecodedByDebar,
-    };
-    Decoding::Decoded(Plan { main, branches })
+        MainMethod::Ppmd => match coder.properties.as_slice() {
+            [order, memory @ ..] if coder.properties.len() == PPMD_PROPERTIES_BYTES => {
+                let memory = u32::from_le_bytes(memory.try_into().ok()?);
+                let order_held = (PPMD_SMALLEST_ORDER..=PPMD_LARGEST_ORDER).contains(order);
+                let memory_held = (PPMD_SMALLEST_MEMORY..=PPMD_LARGEST_MEMORY).contains(&memory)
+                    && ppmd_model_allocation(memory) <= LARGEST_ALLOCATION;
+                (order_held && memory_held).then_some(MainCoder::Ppmd {
+                    order: *order,
+                    memory,
+                })
+            }
+            _ => None,
+        },
+    }
+}
+
+fn ppmd_model_allocation(memory: u32) -> u64 {
+    let memory = u64::from(memory);
+    memory
+        .saturating_add(PPMD_MODEL_ALIGNMENT.saturating_sub(memory & PPMD_MODEL_ALIGNMENT_MASK))
+        .saturating_add(PPMD_MODEL_UNIT_BYTES)
 }
