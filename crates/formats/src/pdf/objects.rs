@@ -152,7 +152,7 @@ pub struct PdfObject {
     pub marks: Marks,
     pub stream: Option<StreamBounds>,
     pub filters: Vec<Filter>,
-    pub length_value: Option<u64>,
+    pub value_as_a_length: Option<u64>,
 }
 
 impl PdfObject {
@@ -165,7 +165,7 @@ impl PdfObject {
             marks: Marks::default(),
             stream: None,
             filters: Vec::new(),
-            length_value: None,
+            value_as_a_length: None,
         }
     }
 }

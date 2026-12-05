@@ -265,10 +265,13 @@ impl<'o> Extraction<'_, 'o> {
                 object.size,
             ),
             Home::ObjectStream(stream) => {
-                match self
-                    .streams
-                    .text_of(stream, object.start, object.size, context)?
-                {
+                match self.streams.text_of(
+                    stream,
+                    object.start,
+                    object.size,
+                    context.room_to_produce(),
+                    context,
+                )? {
                     None => return Ok(Extracted::Nothing),
                     Some(ObjectText::InAHeldStream { bytes, .. }) => {
                         (ScriptText::ObjectStream(bytes), object.start, object.size)
@@ -350,9 +353,13 @@ impl<'o> Extraction<'_, 'o> {
                 page_text,
             });
         };
-        let text = self
-            .streams
-            .text_of(stream, object.start, object.size, context)?;
+        let text = self.streams.text_of(
+            stream,
+            object.start,
+            object.size,
+            context.room_to_produce_a_part(),
+            context,
+        )?;
         Ok(match text {
             None => Extracted::Nothing,
             Some(ObjectText::InAHeldStream {

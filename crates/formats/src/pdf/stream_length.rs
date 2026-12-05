@@ -75,7 +75,7 @@ fn read_length<T: Searchable + ?Sized>(
     }
     if document.byte(at) == Some(b' ') && document.byte(at.checked_add(1)?) == Some(b'R') {
         let target = table.find_from(index, object_id(length, generation))?;
-        length = table.get(target)?.length_value?;
+        length = table.get(target)?.value_as_a_length?;
     }
     Some((value_at, length))
 }
@@ -90,7 +90,7 @@ fn contained(whole: u64, start: u64, size: u64) -> bool {
         && start < whole
 }
 
-pub struct MemberLengthValues<'t, T: Searchable + ?Sized> {
+pub struct LengthValueWalk<'t, T: Searchable + ?Sized> {
     text: &'t T,
     end: u64,
     latest_start: Option<u64>,
@@ -101,7 +101,7 @@ pub struct MemberLengthValues<'t, T: Searchable + ?Sized> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemberWalkStopped {
+pub enum LengthValueWalkStopped {
     StartBeforeTheLatest { start: u64, latest: u64 },
     ReadRefused { at: u64 },
 }
@@ -132,9 +132,9 @@ struct Chain {
     visited: u64,
 }
 
-type Walk<T> = Result<T, MemberWalkStopped>;
+type Walk<T> = Result<T, LengthValueWalkStopped>;
 
-impl<'t, T: Searchable + ?Sized> MemberLengthValues<'t, T> {
+impl<'t, T: Searchable + ?Sized> LengthValueWalk<'t, T> {
     pub fn new(text: &'t T) -> Self {
         Self {
             text,
@@ -148,17 +148,17 @@ impl<'t, T: Searchable + ?Sized> MemberLengthValues<'t, T> {
     }
 
     pub fn record(&mut self, object: &mut PdfObject) -> Walk<()> {
-        object.length_value = match self.value_of(object.start, object.size) {
+        object.value_as_a_length = match self.value_of(object.start, object.size) {
             Ok(value) => value,
-            Err(MemberWalkStopped::StartBeforeTheLatest { .. }) => None,
-            Err(refused @ MemberWalkStopped::ReadRefused { .. }) => return Err(refused),
+            Err(LengthValueWalkStopped::StartBeforeTheLatest { .. }) => None,
+            Err(refused @ LengthValueWalkStopped::ReadRefused { .. }) => return Err(refused),
         };
         Ok(())
     }
 
     pub fn value_of(&mut self, start: u64, size: u64) -> Walk<Option<u64>> {
         if let Some(latest) = self.latest_start.filter(|latest| start < *latest) {
-            return Err(MemberWalkStopped::StartBeforeTheLatest { start, latest });
+            return Err(LengthValueWalkStopped::StartBeforeTheLatest { start, latest });
         }
         if !contained(self.end, start, size) {
             return Ok(None);
@@ -177,7 +177,7 @@ impl<'t, T: Searchable + ?Sized> MemberLengthValues<'t, T> {
     fn byte(&self, at: u64) -> Walk<u8> {
         self.text
             .byte(at)
-            .ok_or(MemberWalkStopped::ReadRefused { at })
+            .ok_or(LengthValueWalkStopped::ReadRefused { at })
     }
 
     fn token_end(&mut self, start: u64) -> Walk<u64> {
@@ -334,7 +334,7 @@ impl<'t, T: Searchable + ?Sized> MemberLengthValues<'t, T> {
 mod tests {
     use std::cell::Cell;
 
-    use super::{MemberLengthValues, MemberWalkStopped, declared_length};
+    use super::{LengthValueWalk, LengthValueWalkStopped, declared_length};
     use crate::pdf::objects::{ObjectTable, find_objects};
     use crate::pdf::searchable::Searchable;
     use crate::pdf::tokens::{next_object, read_count};
@@ -420,7 +420,7 @@ mod tests {
 
         fn walked_once(&self) -> (Vec<Option<u64>>, u64) {
             let text = CountedReads::of(&self.text);
-            let mut walker = MemberLengthValues::new(&text);
+            let mut walker = LengthValueWalk::new(&text);
             let values = self
                 .sized()
                 .into_iter()
@@ -579,14 +579,14 @@ mod tests {
                 refused_from: Some(REFUSED_FROM),
                 ..CountedReads::of(&bytes)
             };
-            let mut walker = MemberLengthValues::new(&text);
+            let mut walker = LengthValueWalk::new(&text);
             let stopped = (0..bytes.length())
                 .map(|start| walker.value_of(start, 1))
                 .find_map(Result::err);
 
             assert_eq!(
                 stopped,
-                Some(MemberWalkStopped::ReadRefused { at: REFUSED_FROM }),
+                Some(LengthValueWalkStopped::ReadRefused { at: REFUSED_FROM }),
                 "{name}"
             );
             assert_eq!(text.refused_reads.get(), 1, "{name}");
@@ -601,12 +601,12 @@ mod tests {
     #[test]
     fn a_start_before_the_latest_is_refused_and_later_members_still_read_their_values() {
         let text = b"x 11 x 22 x 33";
-        let mut walker = MemberLengthValues::new(text.as_slice());
+        let mut walker = LengthValueWalk::new(text.as_slice());
 
         assert_eq!(walker.value_of(5, 5), Ok(Some(22)));
         assert_eq!(
             walker.value_of(0, 5),
-            Err(MemberWalkStopped::StartBeforeTheLatest {
+            Err(LengthValueWalkStopped::StartBeforeTheLatest {
                 start: 0,
                 latest: 5
             })
@@ -638,7 +638,7 @@ mod tests {
         let text = CountedReads::of(document);
         let mut table = ObjectTable::default();
         find_objects(&text, &mut table);
-        let mut walk = MemberLengthValues::new(&text);
+        let mut walk = LengthValueWalk::new(&text);
         for index in 0..table.len() {
             walk.record(table.get_mut(index).unwrap()).unwrap();
         }

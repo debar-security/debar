@@ -12,7 +12,7 @@ use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::objects::{Home, ObjectTable, object_id};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::stream_length::MemberLengthValues;
+use crate::pdf::stream_length::LengthValueWalk;
 use crate::pdf::tokens::{
     dictionary_int, dictionary_value, is_digit, read_count, structure_space_forward,
 };
@@ -143,6 +143,7 @@ impl<'o> ObjectStreams<'o> {
         stream: usize,
         start: u64,
         size: u64,
+        most_copied: u64,
         context: &ModuleContext,
     ) -> Result<Option<ObjectText<'o>>, InputError> {
         let (whole, decoding) = match self.streams.get(stream).map(|found| &found.content) {
@@ -174,7 +175,7 @@ impl<'o> ObjectStreams<'o> {
             .filter(|kept| kept.serving.stream == stream)
             .map(KeptServing::released);
         let window = window_of(Rc::clone(&decoding), start, length);
-        if length > context.room_to_produce_a_part() {
+        if length > most_copied {
             self.serving = serving.and_then(|serving| serving.kept_within(context));
             return Ok(Some(ObjectText::DecodedAgain {
                 decoding: window,
@@ -347,7 +348,7 @@ fn objects_found_in<T: Searchable + ?Sized>(
     }
     let mut pair = 0u64;
     let mut counted = 0u64;
-    let mut member_length_values = MemberLengthValues::new(text);
+    let mut length_value_walk = LengthValueWalk::new(text);
     for _ in 0..layout.count {
         if found.table.is_full() {
             break;
@@ -372,7 +373,7 @@ fn objects_found_in<T: Searchable + ?Sized>(
         let Some(object) = found.table.get_mut(index) else {
             break;
         };
-        if member_length_values.record(object).is_err() {
+        if length_value_walk.record(object).is_err() {
             break;
         }
     }
@@ -715,7 +716,10 @@ mod tests {
                     .iter()
                     .all(|member| member.home == Home::ObjectStream(0))
             );
-            members.iter().map(|member| member.length_value).collect()
+            members
+                .iter()
+                .map(|member| member.value_as_a_length)
+                .collect()
         })
     }
 
@@ -818,7 +822,9 @@ mod tests {
         ends_short.set(true);
         let last = table.get(1).unwrap();
 
-        let past_the_decoding = streams.text_of(0, last.start, last.size, &room_of(1 << 20));
+        let room = room_of(1 << 20);
+        let past_the_decoding =
+            streams.text_of(0, last.start, last.size, room.room_to_produce(), &room);
 
         assert!(
             matches!(
@@ -861,12 +867,14 @@ mod tests {
         let member = table.get(0).unwrap();
         let scan_size_left = u64::try_from(MEMBER_BYTES / 2).unwrap();
 
+        let room = room_within(1 << 20, Some(scan_size_left));
         let text = streams
             .text_of(
                 0,
                 member.start,
                 member.size,
-                &room_within(1 << 20, Some(scan_size_left)),
+                room.room_to_produce_a_part(),
+                &room,
             )
             .unwrap();
 

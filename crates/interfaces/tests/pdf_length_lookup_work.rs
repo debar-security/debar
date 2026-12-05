@@ -9,7 +9,8 @@ use debar_image::{
 use debar_interfaces::{EffectiveSettings, GivenSettings};
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, Limit, ObjectBytes, ScanReport, ScanSettings, ScanTime, Unobserved, scan,
+    Completion, FinishedObject, Limit, ObjectBytes, ObjectObserver, ScanReport, ScanSettings,
+    ScanTime, Unobserved, scan,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -188,25 +189,14 @@ fn lookups_cost_work_linear_in_the_file(
 fn lengths_read_from_one_large_object_stream_member_stop_at_the_scan_time_limit_named() -> Outcome {
     let image = pdf_image()?;
     let image = Image::open(&image)?;
-    lookups_stop_at_the_scan_time_limit_named(
-        &image,
-        "object stream member",
-        &pdf_with_lengths_in_one_large_member(LOOKUPS)?,
-    )
-}
-
-fn lookups_stop_at_the_scan_time_limit_named(
-    image: &Image<'_>,
-    shape: &str,
-    document: &[u8],
-) -> Outcome {
+    let document = pdf_with_lengths_in_one_large_member(LOOKUPS)?;
     let work_a_millisecond = ScanTime::from_milliseconds(1).work_allowed();
     for held in ["unbounded", "0B"] {
         let room = ("memory.produced-bytes", held.to_owned());
-        let whole = scanned(image, document, std::slice::from_ref(&room))?;
+        let whole = scanned(&image, &document, std::slice::from_ref(&room))?;
         assert!(
             matches!(whole.completion, Completion::Complete),
-            "{shape} {held}: {:?}",
+            "{held}: {:?}",
             whole.completion
         );
         let half = whole
@@ -215,8 +205,8 @@ fn lookups_stop_at_the_scan_time_limit_named(
             .unwrap_or(0)
             .max(1);
         let stopped = scanned(
-            image,
-            document,
+            &image,
+            &document,
             &[room, ("limits.scan-time", format!("{half}ms"))],
         )?;
         assert!(
@@ -224,10 +214,55 @@ fn lookups_stop_at_the_scan_time_limit_named(
                 .limits
                 .iter()
                 .any(|reached| reached.limit == Limit::ScanTime),
-            "{shape} {held}: {half}ms of {} work units: {:?}",
+            "{held}: {half}ms of {} work units: {:?}",
             whole.work_spent,
             stopped.limits
         );
     }
+    Ok(())
+}
+
+const STREAM_BYTES: &[u8] = b"stream content ending in two bytes cut XY";
+const CUT_BYTES: usize = 1;
+
+struct ObjectsBelowTheDocument(Vec<Vec<u8>>);
+
+impl ObjectObserver for ObjectsBelowTheDocument {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        if object.depth != 1 {
+            return;
+        }
+        let mut bytes = vec![0u8; usize::try_from(object.bytes.length()).unwrap_or(0)];
+        if object.bytes.read_at(0, &mut bytes).is_ok() {
+            self.0.push(bytes);
+        }
+    }
+}
+
+#[test]
+fn a_length_pointing_at_a_document_object_ends_the_stream_where_that_object_says() -> Outcome {
+    let image = pdf_image()?;
+    let image = Image::open(&image)?;
+    let declared = STREAM_BYTES.len().saturating_sub(CUT_BYTES);
+    let mut document = format!("%PDF-1.4\n{LARGE_MEMBER} 0 obj\n{declared}\nendobj\n").into_bytes();
+    write!(
+        &mut document,
+        "6 0 obj\n<< /Length {LARGE_MEMBER} 0 R >>\nstream\n"
+    )?;
+    document.extend_from_slice(STREAM_BYTES);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 6 0 R >>\n%%EOF\n");
+    let mut extracted = ObjectsBelowTheDocument(Vec::new());
+
+    let report = scan(&image, &Held(&document), &settings(&[])?, &mut extracted);
+
+    assert!(
+        matches!(report.completion, Completion::Complete),
+        "{:?}",
+        report.completion
+    );
+    let expected = STREAM_BYTES
+        .get(..declared)
+        .ok_or("declared past the stream")?;
+    assert_eq!(extracted.0, vec![expected.to_vec()]);
     Ok(())
 }

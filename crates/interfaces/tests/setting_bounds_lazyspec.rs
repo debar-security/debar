@@ -478,15 +478,19 @@ fn a_pdf_stream_decoded_again_builds_its_source_at_most_once_more_for_each_filte
             scanned.report.completion
         );
     }
-    let decodings = 1 + built_once
-        .bytes_read_again
-        .div_ceil(u64::try_from(once.len()).unwrap());
-    let most_builds = u64::try_from(RETRIED_FLATE_FILTERS).unwrap() + 1;
-    let bound = decodings * most_builds * u64::try_from(retried.len()).unwrap();
+    let first_decoding_read_once = 1;
+    let decodings = first_decoding_read_once
+        + built_once
+            .bytes_read_again
+            .div_ceil(u64::try_from(once.len()).unwrap());
+    let filters = u64::try_from(RETRIED_FLATE_FILTERS).unwrap();
+    let retried_length = u64::try_from(retried.len()).unwrap();
+    let most = decodings * (filters + 1) * retried_length;
+    let least = filters * retried_length;
+    let read_again = built_for_each_filter.bytes_read_again;
     assert!(
-        built_once.bytes_read_again > 0 && built_for_each_filter.bytes_read_again < bound,
-        "{requirement}: {test} read {} bytes again for {RETRIED_FLATE_FILTERS} retried filters, past {bound}, in {decodings} decodings",
-        built_for_each_filter.bytes_read_again
+        built_once.bytes_read_again > 0 && (least..most).contains(&read_again),
+        "{requirement}: {test} read {read_again} bytes again for {RETRIED_FLATE_FILTERS} retried filters, outside {least}..{most}, in {decodings} decodings"
     );
 }
 
