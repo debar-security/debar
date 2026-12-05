@@ -103,7 +103,7 @@ impl<'o> Extraction<'_, 'o> {
             context.room_to_produce(),
         )?;
         if let Some(needed) = measured.verdict.needed_beyond_the_limit {
-            let _ = context.admit(needed);
+            context.charge_noting_any_refusal(needed);
         }
         let layout = layout.filter(|_| {
             matches!(
@@ -114,7 +114,7 @@ impl<'o> Extraction<'_, 'o> {
         let wants_page_text = object.marks.has(Mark::Contents);
         Ok(match measured.verdict.scanned {
             Content::Nothing => {
-                let _ = context.admit(0);
+                context.charge_noting_any_refusal(0);
                 Extracted::Nothing
             }
             Content::Raw => {
