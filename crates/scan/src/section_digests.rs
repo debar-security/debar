@@ -21,6 +21,14 @@ impl SectionWindow {
             length: NonZeroU32::new(section.length)?,
         })
     }
+
+    pub(crate) fn start(self) -> u32 {
+        self.start
+    }
+
+    pub(crate) fn length(self) -> u32 {
+        self.length.get()
+    }
 }
 
 #[derive(Default)]

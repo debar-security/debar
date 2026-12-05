@@ -12,10 +12,9 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TextNormalisation, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver, ScanSettings, ScanTime,
-    scan_with_modules,
+    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
+    ScanSettings, ScanTime, scan_with_modules,
 };
-use libfuzzer_sys::fuzz_target;
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -56,7 +55,8 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind, groups: Vec<SignatureG
     );
 }
 
-fn image(piece: u32) -> Vec<u8> {
+#[expect(clippy::unwrap_used)]
+fn image_for_piece(piece: u32) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -92,9 +92,13 @@ fn image(piece: u32) -> Vec<u8> {
     builder.finish().unwrap()
 }
 
-fn images() -> &'static [Vec<u8>] {
-    static IMAGES: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
-    IMAGES.get_or_init(|| (1..=4).map(|step| image(step * PIECE_STEP)).collect())
+const IMAGE_COUNT: u8 = 4;
+
+fn images() -> &'static [Vec<u8>; 4] {
+    static IMAGES: OnceLock<[Vec<u8>; 4]> = OnceLock::new();
+    IMAGES.get_or_init(|| {
+        [1_u32, 2, 3, 4].map(|step| image_for_piece(step.saturating_mul(PIECE_STEP)))
+    })
 }
 
 struct Bounds {
@@ -112,15 +116,37 @@ impl ObjectObserver for Bounds {
     }
 }
 
-fuzz_target!(|input: &[u8]| {
+#[expect(clippy::unwrap_used)]
+fn deepest_level(level: u32) -> DeepestLevel {
+    DeepestLevel::new(level).unwrap()
+}
+
+#[expect(clippy::unwrap_used)]
+fn opened_image(flags: u8) -> Image<'static> {
+    let [first, second, third, fourth] = images();
+    let chosen_image = match (flags >> 1) % IMAGE_COUNT {
+        0 => first,
+        1 => second,
+        2 => third,
+        _ => fourth,
+    };
+    Image::open(chosen_image).unwrap()
+}
+
+#[expect(clippy::unwrap_used)]
+fn set_memory_limit(bytes: usize) {
+    ALLOCATOR.set_limit(bytes).unwrap();
+}
+
+fn fuzzed(input: &[u8]) {
     let Some((chosen, object)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
     };
     let [flags, scan_kilobytes] = *chosen;
     let limits = Limits {
         longest_scan: Some(ScanTime::from_milliseconds(1_000)),
-        largest_scan: Some(1024 * (u64::from(scan_kilobytes) + 1)),
-        deepest_level: DeepestLevel::new(u32::from(flags >> 4) % 4).unwrap(),
+        largest_scan: Some(1024u64.saturating_mul(u64::from(scan_kilobytes).saturating_add(1))),
+        deepest_level: deepest_level(u32::from(flags >> 4) % 4),
         ..Limits::default()
     };
     let settings = ScanSettings {
@@ -133,16 +159,11 @@ fuzz_target!(|input: &[u8]| {
         limits,
         ..ScanSettings::default()
     };
-    let chosen_image = images()
-        .get(usize::from(flags >> 1) % images().len())
-        .unwrap();
-    let image = Image::open(chosen_image).unwrap();
+    let image = opened_image(flags);
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),
     };
-    ALLOCATOR
-        .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
-        .unwrap();
+    set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(
         &image,
         &object,
@@ -160,5 +181,10 @@ fuzz_target!(|input: &[u8]| {
             observer,
         )
     });
-    ALLOCATOR.set_limit(usize::MAX).unwrap();
-});
+    set_memory_limit(usize::MAX);
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

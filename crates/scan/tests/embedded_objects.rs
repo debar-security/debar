@@ -12,9 +12,10 @@ use debar_image::{
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectBytes, ObjectObserver,
-    ScanReport, ScanSettings, Verdict, scan,
+    AlertClass, Completion, DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectBytes,
+    ObjectObserver, ScanEnding, ScanReport, ScanSettings, Sight, Verdict, matched_content, scan,
 };
+use std::cell::Cell;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
@@ -27,6 +28,7 @@ const INSTALLER_MARK: &[u8] = b"INSTALLERMARK";
 const DISK_MARK: &[u8] = b"DISKIMAGEMARK";
 const RECORDED_MARK: &[u8] = b"RECORDEDMARK";
 const EMBEDDED_BODY: &[u8] = b"EMBEDDEDBODY";
+const WEAK_BODY: &[u8] = b"WEAKBODY";
 const RESCAN_BODY: &[u8] = b"RESCANBODY";
 const INSIDE_BODY: &[u8] = b"INSIDEBINARYBODY";
 const INSTALLER_SHIFT: u16 = 4;
@@ -92,6 +94,22 @@ fn add_body(builder: &mut ImageBuilder, name: &str, body: &[u8]) {
             outcome: PatternOutcome::Detection {
                 name,
                 indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+}
+
+fn add_weak_body(builder: &mut ImageBuilder, name: &str, body: &[u8]) {
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &exact(body),
+            outcome: PatternOutcome::Detection {
+                name,
+                indicator: Indicator::Weak,
             },
         })
         .unwrap();
@@ -200,6 +218,7 @@ fn image(trusted: &[&[u8]]) -> Vec<u8> {
     recognise(&mut builder, DISK_MARK, ObjectKind::AppleDiskImage);
     recognise(&mut builder, RECORDED_MARK, ObjectKind::ZipSelfExtracting);
     add_body(&mut builder, "Test.Embedded", EMBEDDED_BODY);
+    add_weak_body(&mut builder, "Test.Weak", WEAK_BODY);
     add_logical(
         &mut builder,
         "Test.Rescanned",
@@ -604,4 +623,125 @@ fn a_false_positive_hash_of_a_child_suppresses_only_its_own_detections() {
     assert_eq!(scanned.names_on(0), ["Test.Embedded"]);
     assert_eq!(scanned.names_on(1), Vec::<&str>::new());
     assert_eq!(scanned.report.verdict, Verdict::StrongIndicator);
+}
+
+fn alerts_sighted(image: &[u8], object: &[u8]) -> Vec<(String, AlertClass, Option<bool>)> {
+    let image = Image::open(image).unwrap();
+    let matched = matched_content(|observer| scan(&image, &Held(object), &every_match(), observer));
+    let mut alerts: Vec<_> = matched
+        .seen
+        .into_iter()
+        .filter_map(|sighting| match sighting.sight {
+            Sight::Alert {
+                name,
+                class,
+                trusted,
+            } => Some((name, class, trusted)),
+            _ => None,
+        })
+        .collect();
+    alerts.sort_by_key(|(name, _, trusted)| (name.clone(), *trusted));
+    alerts
+}
+
+#[test]
+fn an_alert_in_an_object_the_databases_trust_is_sighted_as_trusted() {
+    let object = binary_with(&[ARCHIVE_MARK, EMBEDDED_BODY]);
+
+    let alerts = alerts_sighted(&image(&[&object]), &object);
+
+    assert_eq!(
+        alerts,
+        [
+            ("Test.Embedded".to_owned(), AlertClass::Strong, Some(true)),
+            ("Test.Embedded".to_owned(), AlertClass::Strong, Some(true)),
+        ]
+    );
+}
+
+#[test]
+fn an_alert_beside_a_trusted_child_s_own_is_sighted_as_counting_toward_the_verdict() {
+    let object = binary_with(&[ARCHIVE_MARK, EMBEDDED_BODY]);
+    let start = usize::try_from(offset_of(&object, ARCHIVE_MARK)).unwrap();
+
+    let alerts = alerts_sighted(&image(&[&object[start..]]), &object);
+
+    assert_eq!(
+        alerts,
+        [
+            ("Test.Embedded".to_owned(), AlertClass::Strong, Some(false)),
+            ("Test.Embedded".to_owned(), AlertClass::Strong, Some(true)),
+        ]
+    );
+}
+
+#[test]
+fn a_weak_alert_is_sighted_with_no_trust_check_even_in_an_object_the_databases_trust() {
+    let object = binary_with(&[WEAK_BODY]);
+
+    let alerts = alerts_sighted(&image(&[&object]), &object);
+
+    assert_eq!(alerts, [("Test.Weak".to_owned(), AlertClass::Weak, None)]);
+}
+
+struct FailingAfterSomeReads<'b> {
+    bytes: &'b [u8],
+    reads_left: Cell<usize>,
+}
+
+impl ObjectBytes for FailingAfterSomeReads<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let Some(left) = self.reads_left.get().checked_sub(1) else {
+            return Err(InputError::BeyondTheEnd {
+                offset,
+                wanted: u64::try_from(into.len()).unwrap_or(u64::MAX),
+                length: 0,
+            });
+        };
+        self.reads_left.set(left);
+        self.bytes.read_at(offset, into)
+    }
+}
+
+#[test]
+fn an_alert_whose_trust_check_fails_is_still_sighted_with_its_trust_unknown() {
+    let object = binary_with(&[ARCHIVE_MARK, EMBEDDED_BODY]);
+    let image = image(&[&object]);
+    let image = Image::open(&image).unwrap();
+    let scanned_failing_after = |reads: usize| {
+        let source = FailingAfterSomeReads {
+            bytes: &object,
+            reads_left: Cell::new(reads),
+        };
+        matched_content(|observer| scan(&image, &source, &every_match(), observer))
+    };
+    let reads_of_a_clean_scan = {
+        let source = FailingAfterSomeReads {
+            bytes: &object,
+            reads_left: Cell::new(usize::MAX),
+        };
+        let _ = matched_content(|observer| scan(&image, &source, &every_match(), observer));
+        usize::MAX - source.reads_left.get()
+    };
+
+    let kept_through_a_failed_trust_check = (0..=reads_of_a_clean_scan).any(|reads| {
+        let scanned = scanned_failing_after(reads);
+        matches!(scanned.ending, ScanEnding::Incomplete(_))
+            && scanned.seen.iter().any(|sighting| {
+                matches!(
+                    sighting.sight,
+                    Sight::Alert {
+                        class: AlertClass::Strong,
+                        trusted: None,
+                        ..
+                    }
+                )
+            })
+    });
+
+    assert!(kept_through_a_failed_trust_check);
 }

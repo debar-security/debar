@@ -43,11 +43,17 @@ pub enum Sight {
         reads: Vec<ContentRead>,
     },
     Hashed(ObjectDigests),
+    SectionHashed {
+        start: u32,
+        length: u32,
+        digests: ObjectDigests,
+    },
     Entry(EntrySeen),
     Fact(Fact),
     Alert {
         name: String,
         class: AlertClass,
+        trusted: Option<bool>,
     },
     Limit(Limit),
 }

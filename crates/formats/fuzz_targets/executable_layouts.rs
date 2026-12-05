@@ -10,9 +10,8 @@ use debar_formats::{
     WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
-use debar_matching::{VersionInformationNeed, WorkMeter};
+use debar_matching::{ExecutableLayout, VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
-use libfuzzer_sys::fuzz_target;
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -21,6 +20,9 @@ const MEMORY_BOUND_BYTES: usize = 16 * 1024 * 1024;
 const MOST_SECTIONS: usize = 65_535;
 const HEADER_READ_ALLOWANCE: u64 = 64 * 1024;
 const DECODED_BYTES_PER_WORK_UNIT: u64 = 256;
+const RESOURCES_AT: usize = 0x400;
+const RESOURCES_POINTER: u32 = 0x400;
+const RESOURCES_ADDRESS: u32 = 0x2000;
 
 struct CountedReads<'b> {
     bytes: &'b [u8],
@@ -33,12 +35,13 @@ impl ObjectBytes for CountedReads<'_> {
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        self.read.set(self.read.get() + into.len() as u64);
+        self.read
+            .set(self.read.get().saturating_add(ObjectBytes::length(&*into)));
         self.bytes.read_at(offset, into)
     }
 }
 
-fn context() -> ModuleContext {
+fn fresh_context() -> ModuleContext {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -67,10 +70,14 @@ fn context() -> ModuleContext {
     )
 }
 
+#[expect(clippy::panic, clippy::unwrap_used)]
 fn hashed_sections_stay_inside(object: &[u8]) {
-    let mut context = context();
+    let mut context = fresh_context();
     let mut sections = WINDOWS_EXECUTABLE_SECTIONS
-        .open(Object::borrowed(&object, WorkMeter::unlimited()), &mut context)
+        .open(
+            Object::borrowed(&object, WorkMeter::unlimited()),
+            &mut context,
+        )
         .unwrap();
     let Some(output) = sections.next(&mut context).unwrap() else {
         panic!("the section table is given");
@@ -81,57 +88,82 @@ fn hashed_sections_stay_inside(object: &[u8]) {
     assert!(table.len() <= MOST_SECTIONS);
     for section in table {
         assert!(section.length != 0);
-        let end = u64::from(section.start) + u64::from(section.length);
-        assert!(end <= object.len() as u64);
+        let end = u64::from(section.start).saturating_add(u64::from(section.length));
+        assert!(end <= ObjectBytes::length(object));
     }
     assert!(sections.next(&mut context).unwrap().is_none());
 }
 
 fn version_keys_lie_inside(object: &[u8], keys: &[u64]) {
-    assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(keys.is_sorted_by(|before, after| before < after));
     for key in keys {
-        assert!(*key + 2 <= object.len() as u64);
+        assert!(key.saturating_add(2) <= ObjectBytes::length(object));
     }
 }
 
-const RESOURCES_AT: usize = 0x400;
-const RESOURCES_ADDRESS: u32 = 0x2000;
+#[expect(clippy::expect_used)]
+fn put(bytes: &mut [u8], at: usize, field: &[u8]) {
+    bytes
+        .get_mut(at..at.saturating_add(field.len()))
+        .expect("the field lies within the header")
+        .copy_from_slice(field);
+}
 
+#[expect(clippy::unwrap_used)]
 fn with_resources(resources: &[u8]) -> Vec<u8> {
     let mut bytes = vec![0u8; RESOURCES_AT];
-    let mut put = |at: usize, field: &[u8]| bytes[at..at + field.len()].copy_from_slice(field);
-    let resources_length = resources.len() as u32;
-    put(0, b"MZ");
-    put(0x3c, &0x80u32.to_le_bytes());
-    put(0x80, b"PE\0\0");
-    put(0x86, &2u16.to_le_bytes());
-    put(0x94, &0xe0u16.to_le_bytes());
-    put(0x98, &0x10bu16.to_le_bytes());
-    put(0x98 + 16, &0x1000u32.to_le_bytes());
-    put(0x98 + 32, &0x1000u32.to_le_bytes());
-    put(0x98 + 36, &0x200u32.to_le_bytes());
-    put(0x98 + 60, &0x200u32.to_le_bytes());
-    put(0x98 + 92, &16u32.to_le_bytes());
-    put(0x98 + 112, &RESOURCES_ADDRESS.to_le_bytes());
-    put(0x98 + 116, &resources_length.to_le_bytes());
+    let resources_length = u32::try_from(resources.len()).unwrap();
+    put(&mut bytes, 0, b"MZ");
+    put(&mut bytes, 0x3c, &0x80u32.to_le_bytes());
+    put(&mut bytes, 0x80, b"PE\0\0");
+    put(&mut bytes, 0x86, &2u16.to_le_bytes());
+    put(&mut bytes, 0x94, &0xe0u16.to_le_bytes());
+    put(&mut bytes, 0x98, &0x10bu16.to_le_bytes());
+    put(&mut bytes, 0x98 + 16, &0x1000u32.to_le_bytes());
+    put(&mut bytes, 0x98 + 32, &0x1000u32.to_le_bytes());
+    put(&mut bytes, 0x98 + 36, &0x200u32.to_le_bytes());
+    put(&mut bytes, 0x98 + 60, &0x200u32.to_le_bytes());
+    put(&mut bytes, 0x98 + 92, &16u32.to_le_bytes());
+    put(&mut bytes, 0x98 + 112, &RESOURCES_ADDRESS.to_le_bytes());
+    put(&mut bytes, 0x98 + 116, &resources_length.to_le_bytes());
     for (index, (address, raw_pointer, raw_size)) in [
         (0x1000u32, 0x200u32, 0x200u32),
-        (RESOURCES_ADDRESS, RESOURCES_AT as u32, resources_length),
+        (RESOURCES_ADDRESS, RESOURCES_POINTER, resources_length),
     ]
     .into_iter()
     .enumerate()
     {
-        let at = 0x98 + 0xe0 + index * 40;
-        put(at + 8, &raw_size.to_le_bytes());
-        put(at + 12, &address.to_le_bytes());
-        put(at + 16, &raw_size.to_le_bytes());
-        put(at + 20, &raw_pointer.to_le_bytes());
+        let at = 0x98usize
+            .saturating_add(0xe0)
+            .saturating_add(index.saturating_mul(40));
+        put(&mut bytes, at.saturating_add(8), &raw_size.to_le_bytes());
+        put(&mut bytes, at.saturating_add(12), &address.to_le_bytes());
+        put(&mut bytes, at.saturating_add(16), &raw_size.to_le_bytes());
+        put(
+            &mut bytes,
+            at.saturating_add(20),
+            &raw_pointer.to_le_bytes(),
+        );
     }
     bytes.extend_from_slice(resources);
     bytes
 }
 
-fuzz_target!(|input: &[u8]| {
+#[expect(clippy::unwrap_used)]
+fn layout_of(
+    kind: ObjectKind,
+    object: &CountedReads<'_>,
+    work: &WorkMeter,
+) -> Option<ExecutableLayout> {
+    executable_layout(kind, object, work, VersionInformationNeed::Wanted).unwrap()
+}
+
+#[expect(clippy::unwrap_used)]
+fn set_memory_limit(bytes: usize) {
+    ALLOCATOR.set_limit(bytes).unwrap();
+}
+
+fn fuzzed(input: &[u8]) {
     let Some((chosen, rest)) = input.split_first() else {
         return;
     };
@@ -147,24 +179,34 @@ fuzz_target!(|input: &[u8]| {
     } else {
         ObjectKind::Elf
     };
-    ALLOCATOR
-        .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
-        .unwrap();
+    set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let counted = CountedReads {
         bytes: object,
         read: Cell::new(0),
     };
     let work = WorkMeter::unlimited();
-    let layout = executable_layout(kind, &counted, &work, VersionInformationNeed::Wanted).unwrap();
-    let length = object.len() as u64;
-    assert!(counted.read.get() <= 2 * length + HEADER_READ_ALLOWANCE);
-    assert!(work.spent() <= length + HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT);
+    let layout = layout_of(kind, &counted, &work);
+    let length = ObjectBytes::length(object);
+    assert!(
+        counted.read.get()
+            <= length
+                .saturating_mul(2)
+                .saturating_add(HEADER_READ_ALLOWANCE)
+    );
+    assert!(
+        work.spent() <= length.saturating_add(HEADER_READ_ALLOWANCE / DECODED_BYTES_PER_WORK_UNIT)
+    );
     if kind == ObjectKind::WindowsExecutable {
         hashed_sections_stay_inside(object);
     }
-    ALLOCATOR.set_limit(usize::MAX).unwrap();
+    set_memory_limit(usize::MAX);
     if let Some(layout) = layout {
         assert!(layout.sections.len() <= MOST_SECTIONS);
         version_keys_lie_inside(object, &layout.version_information);
     }
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

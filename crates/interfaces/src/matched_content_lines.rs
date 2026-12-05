@@ -124,6 +124,20 @@ fn sight_fields(sight: &Sight) -> (&'static str, Value) {
                 "sha256": digests.sha256.as_ref().map(|digest| lowercase_hex(digest)),
             }),
         ),
+        Sight::SectionHashed {
+            start,
+            length,
+            digests,
+        } => (
+            "section-hashed",
+            json!({
+                "start": start,
+                "length": length,
+                "md5": digests.md5.as_ref().map(|digest| lowercase_hex(digest)),
+                "sha1": digests.sha1.as_ref().map(|digest| lowercase_hex(digest)),
+                "sha256": digests.sha256.as_ref().map(|digest| lowercase_hex(digest)),
+            }),
+        ),
         Sight::Entry(entry) => (
             "entry",
             json!({
@@ -137,10 +151,19 @@ fn sight_fields(sight: &Sight) -> (&'static str, Value) {
             }),
         ),
         Sight::Fact(fact) => ("fact", json!({ "fact": format!("{fact:?}") })),
-        Sight::Alert { name, class } => (
-            "alert",
-            json!({ "name": name, "class": format!("{class:?}") }),
-        ),
+        Sight::Alert {
+            name,
+            class,
+            trusted,
+        } => {
+            let mut fields = Map::new();
+            fields.insert("name".to_owned(), json!(name));
+            fields.insert("class".to_owned(), json!(format!("{class:?}")));
+            if let Some(trusted) = trusted {
+                fields.insert("trusted".to_owned(), json!(trusted));
+            }
+            ("alert", Value::Object(fields))
+        }
         Sight::Limit(limit) => ("limit", json!({ "limit": format!("{limit:?}") })),
     }
 }

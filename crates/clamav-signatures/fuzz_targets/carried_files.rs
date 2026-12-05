@@ -3,9 +3,9 @@
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::ImageBuilder;
-use libfuzzer_sys::fuzz_target;
 
-const NAMES: [&str; 7] = [
+const NAME_COUNT: usize = 7;
+const NAMES: [&str; NAME_COUNT] = [
     "daily.cfg",
     "local.crb",
     "local.idb",
@@ -15,20 +15,27 @@ const NAMES: [&str; 7] = [
     "local.ign2",
 ];
 
-fuzz_target!(|data: &[u8]| {
+fn fuzzed(data: &[u8]) {
     let Some((selector, contents)) = data.split_first() else {
         return;
     };
-    let name = NAMES[usize::from(*selector) % NAMES.len()];
+    let mut names = NAMES;
+    names.rotate_left(usize::from(*selector) % NAME_COUNT);
+    let [name, ..] = names;
     let files = [
         DatabaseFile { name, contents },
         DatabaseFile {
             name: "other.idb",
-            contents: contents.get(contents.len() / 2..).unwrap_or_default(),
+            contents: contents.split_at(contents.len() / 2).1,
         },
     ];
     let mut builder = ImageBuilder::new();
     if compile(&files, &mut builder).is_ok() {
         let _ = builder.finish();
     }
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}
