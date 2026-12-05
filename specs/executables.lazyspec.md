@@ -20,6 +20,7 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - A Mach-O file's sections are those its segment commands list, in order; each starts at its file offset and runs for its size rounded up to its alignment, or for nothing when it is filled with zeros.
 - A Mach-O file's entry point is at offset 0, except in a PowerPC file, where it is the entry address its last thread command gives, mapped through the first section holding it.
 - A PowerPC Mach-O file with no sections has the entry address itself as its entry point.
+- A PowerPC Mach-O file whose entry address is 0 has its entry point at offset 0, with or without sections.
 - A Mach-O file's placements resolve whether a switch line turns Mach-O parsing on or off.
 
 ## No Placed Signature Is Detected In An Executable Whose Header Does Not Parse
@@ -29,7 +30,7 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - Signatures at an absolute offset or anywhere are still detected.
 - In an ELF file whose header does not parse, a regular expression placed at `VI` is not detected.
 - A Mach-O universal binary's own header never parses.
-- A PowerPC Mach-O file with sections whose entry address no section holds does not parse.
+- A PowerPC Mach-O file with sections whose entry address is not 0 and is held by no section does not parse.
 
 ## Each Slice Of A Mach-O Universal Binary Is Scanned As An Object Of Its Own
 

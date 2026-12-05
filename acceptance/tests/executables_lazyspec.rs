@@ -472,6 +472,9 @@ fn a_signature_placed_at_an_executables_entry_point_or_sections_is_detected_wher
     );
     assert_eq!(found, power_pc_placed, "{REQUIREMENT}");
 
+    let found = detected(&directory, &compiled.image, &power_pc_mach_o_file(true, 0));
+    assert_eq!(found, names(&[&MACH_O_ANY_END]), "{REQUIREMENT}");
+
     let (directory, compiled) = databases_switched(
         "executable-placements-switched-off",
         Some(MACH_O_PARSING_OFF),
