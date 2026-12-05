@@ -89,6 +89,67 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
         held_for_the_scan <= SCAN_MEMORY_BUDGET_BYTES,
         "{REQUIREMENT}: {held_for_the_scan} bytes"
     );
+
+    let retrying = pdf_whose_second_flate_filter_retries(&directory);
+    let databases = object_stream_databases(&directory);
+    let scanned =
+        scan_holding_produced_bytes(&databases.image, "16MiB", &retrying, &directory).unwrap();
+    let nothing_scanned =
+        scan_holding_produced_bytes(&databases.image, "16MiB", &unscanned, &directory).unwrap();
+    let held_for_the_retry = scanned
+        .peak_heap_bytes
+        .saturating_sub(nothing_scanned.peak_heap_bytes);
+    println!(
+        "peak heap bytes held for a PDF stream retried after {RETRIED_AFTER_BYTES} bytes: {held_for_the_retry}"
+    );
+    let report = scanned
+        .seen
+        .iter()
+        .find(|line| line.get("verdict").is_some())
+        .unwrap();
+    assert!(
+        report["reported"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| *name == format!("{}.UNOFFICIAL", script_signature(1))),
+        "{REQUIREMENT}: what follows the retry is not detected: {report}"
+    );
+    assert!(
+        held_for_the_retry <= SCAN_MEMORY_BUDGET_BYTES,
+        "{REQUIREMENT}: {held_for_the_retry} bytes for a retried PDF stream"
+    );
+}
+
+const RETRIED_AFTER_BYTES: usize = 15 * MEBIBYTE;
+
+fn zlib_of(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn pdf_whose_second_flate_filter_retries(directory: &Path) -> PathBuf {
+    const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
+    let mut retried = vec![0x78, 0x9c];
+    while retried.len() < RETRIED_AFTER_BYTES {
+        retried.extend_from_slice(EMPTY_STORED_BLOCK);
+    }
+    retried.push(b'\r');
+    retried.extend_from_slice(&zlib_of(
+        format!("var x = '{}';", script_body(1)).as_bytes(),
+    ));
+    let data = zlib_of(&retried);
+    let mut document = format!(
+        "%PDF-1.4\n1 0 obj\n<< /Filter [/FlateDecode /FlateDecode] /Length {} >>\nstream\n",
+        data.len()
+    )
+    .into_bytes();
+    document.extend_from_slice(&data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let path = directory.join("retried-stream.pdf");
+    write_file(&path, &document).unwrap();
+    path
 }
 
 fn object_stream_databases(directory: &Path) -> CompiledImage {

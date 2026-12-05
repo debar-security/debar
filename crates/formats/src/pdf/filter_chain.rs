@@ -3,10 +3,12 @@ use std::rc::Rc;
 use debar_platform::input::InputError;
 
 use crate::object::Object;
-use crate::pdf::filters::{Decoded, SourceFactory, StageOutcome, StageReport, pipeline};
+use crate::pdf::filters::{
+    Decoded, HeldRoom, Resume, SourceFactory, StageOutcome, StageReport, pipeline,
+};
 use crate::pdf::object_streams::Decoding;
 use crate::pdf::objects::Filter;
-use crate::pulled::{Pull, PullFactory, PulledWhole, Reading, WindowSource, pull_all};
+use crate::pulled::{Pull, PullFactory, Reading, WindowSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Content {
@@ -69,9 +71,19 @@ pub struct StreamWindow<'o> {
     pub document: Object<'o>,
     pub offset: u64,
     pub length: u64,
+    pub retry_points: Rc<[Option<u64>]>,
 }
 
 impl<'o> StreamWindow<'o> {
+    pub fn new(document: Object<'o>, offset: u64, length: u64) -> Self {
+        Self {
+            document,
+            offset,
+            length,
+            retry_points: Rc::from([]),
+        }
+    }
+
     fn source(&self) -> SourceFactory<'o> {
         let window = self.clone();
         Rc::new(move |reading| {
@@ -85,7 +97,25 @@ impl<'o> StreamWindow<'o> {
     }
 
     pub fn decoding(&self, filters: &[Filter], reading: Reading) -> Box<dyn Decoded + 'o> {
-        pipeline(self.source(), filters, None, reading, &self.document.work()).output
+        pipeline(
+            self.source(),
+            filters,
+            None,
+            reading,
+            &self.document.work(),
+            Resume {
+                retry_points: &self.retry_points,
+                room: None,
+            },
+        )
+        .output
+    }
+
+    pub fn resuming_at(self, retry_points: Vec<Option<u64>>) -> Self {
+        Self {
+            retry_points: retry_points.into(),
+            ..self
+        }
     }
 
     pub fn regenerating(&self, filters: &[Filter]) -> PullFactory<'o> {
@@ -104,6 +134,7 @@ impl<'o> StreamWindow<'o> {
 pub struct Measured {
     pub verdict: ChainVerdict,
     pub held: Option<Vec<u8>>,
+    pub retry_points: Vec<Option<u64>>,
 }
 
 pub fn measure(
@@ -116,25 +147,48 @@ pub fn measure(
         return Ok(Measured {
             verdict: verdict(&[]),
             held: None,
+            retry_points: Vec::new(),
         });
     }
+    let room = HeldRoom::within(most_held);
     let mut decoding = pipeline(
         stream.source(),
         filters,
         limit,
         Reading::First,
         &stream.document.work(),
+        Resume {
+            retry_points: &stream.retry_points,
+            room: Some(Rc::clone(&room)),
+        },
     );
-    let whole = pull_all(decoding.output.as_mut(), most_held)?;
+    let whole = pulled_within(decoding.output.as_mut(), &room)?;
     let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
     let verdict = verdict(&reports);
     let held = match (whole, verdict.scanned) {
-        (PulledWhole::Held(bytes), Content::Decoded { through, .. })
-            if through == filters.len() =>
-        {
-            Some(bytes)
-        }
+        (Some(bytes), Content::Decoded { through, .. }) if through == filters.len() => Some(bytes),
         _ => None,
     };
-    Ok(Measured { verdict, held })
+    Ok(Measured {
+        verdict,
+        held,
+        retry_points: decoding.retry_points(),
+    })
+}
+
+fn pulled_within(source: &mut dyn Pull, room: &HeldRoom) -> Result<Option<Vec<u8>>, InputError> {
+    let mut held = Some(Vec::new());
+    let mut fresh = Vec::new();
+    while source.pull(&mut fresh)? {
+        if let Some(bytes) = &mut held {
+            if room.take(u64::try_from(fresh.len()).unwrap_or(u64::MAX)) {
+                bytes.append(&mut fresh);
+            } else {
+                room.give_back(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+                held = None;
+            }
+        }
+        fresh.clear();
+    }
+    Ok(held)
 }
