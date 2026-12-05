@@ -174,10 +174,10 @@ fn fuzzed(input: &[u8]) {
         built = with_resources(rest);
         built.as_slice()
     };
-    let kind = if chosen & 1 == 0 {
-        ObjectKind::WindowsExecutable
-    } else {
-        ObjectKind::Elf
+    let kind = match (chosen & 1, chosen & 4) {
+        (0, 0) => ObjectKind::WindowsExecutable,
+        (_, 0) => ObjectKind::Elf,
+        _ => ObjectKind::MachO,
     };
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let counted = CountedReads {

@@ -12,7 +12,7 @@ use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::objects::{Home, ObjectTable, object_id};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::stream_length::{MemberLengthValues, MemberWalkStopped, ObjectStreamText};
+use crate::pdf::stream_length::LengthValueWalk;
 use crate::pdf::tokens::{
     dictionary_int, dictionary_value, is_digit, read_count, structure_space_forward,
 };
@@ -68,7 +68,6 @@ pub struct ObjectStreams<'o> {
 
 struct Stream<'o> {
     content: StreamContent<'o>,
-    length_values: Vec<(u64, u64)>,
 }
 
 enum StreamContent<'o> {
@@ -104,17 +103,6 @@ pub enum ObjectText<'o> {
     },
 }
 
-impl ObjectStreamText for ObjectStreams<'_> {
-    fn length_value(&self, stream: usize, start: u64) -> Option<u64> {
-        let length_values = &self.streams.get(stream)?.length_values;
-        length_values
-            .binary_search_by_key(&start, |(object_start, _)| *object_start)
-            .ok()
-            .and_then(|found| length_values.get(found))
-            .map(|(_, value)| *value)
-    }
-}
-
 impl<'o> ObjectStreams<'o> {
     pub fn add_held(
         &mut self,
@@ -123,11 +111,10 @@ impl<'o> ObjectStreams<'o> {
         found: &mut FoundObjects<'_>,
     ) -> Result<(), InputError> {
         let text = DocumentBytes::new(Object::shared(Rc::clone(&content), found.work.clone()));
-        let length_values = objects_found_in(&text, layout, self.streams.len(), found);
+        objects_found_in(&text, layout, self.streams.len(), found);
         text.take_failure()?;
         self.streams.push(Stream {
             content: StreamContent::Held(content),
-            length_values,
         });
         Ok(())
     }
@@ -143,11 +130,10 @@ impl<'o> ObjectStreams<'o> {
             Box::new(Regenerated::new(pulls_of(&decoding), length)),
             found.work.clone(),
         ));
-        let length_values = objects_found_in(&text, layout, self.streams.len(), found);
+        objects_found_in(&text, layout, self.streams.len(), found);
         text.take_failure()?;
         self.streams.push(Stream {
             content: StreamContent::DecodedAgain { decoding, length },
-            length_values,
         });
         Ok(())
     }
@@ -157,6 +143,7 @@ impl<'o> ObjectStreams<'o> {
         stream: usize,
         start: u64,
         size: u64,
+        largest_part: Option<u64>,
         context: &ModuleContext,
     ) -> Result<Option<ObjectText<'o>>, InputError> {
         let (whole, decoding) = match self.streams.get(stream).map(|found| &found.content) {
@@ -188,7 +175,9 @@ impl<'o> ObjectStreams<'o> {
             .filter(|kept| kept.serving.stream == stream)
             .map(KeptServing::released);
         let window = window_of(Rc::clone(&decoding), start, length);
-        if length > context.room_to_produce() {
+        let room = context.room_to_produce();
+        let most_copied = largest_part.map_or(room, |largest| largest.min(room));
+        if length > most_copied {
             self.serving = serving.and_then(|serving| serving.kept_within(context));
             return Ok(Some(ObjectText::DecodedAgain {
                 decoding: window,
@@ -354,15 +343,14 @@ fn objects_found_in<T: Searchable + ?Sized>(
     layout: ObjectStreamLayout,
     stream: usize,
     found: &mut FoundObjects<'_>,
-) -> Vec<(u64, u64)> {
-    let mut length_values = Vec::new();
+) {
     let length = Searchable::length(text);
     if layout.first == 0 || length == 0 || layout.count == 0 || layout.first >= length {
-        return length_values;
+        return;
     }
     let mut pair = 0u64;
     let mut counted = 0u64;
-    let mut member_length_values = MemberLengthValues::new(text);
+    let mut length_value_walk = LengthValueWalk::new(text);
     for _ in 0..layout.count {
         if found.table.is_full() {
             break;
@@ -384,13 +372,13 @@ fn objects_found_in<T: Searchable + ?Sized>(
         if text.refused() {
             break;
         }
-        match member_length_values.value_of(object.start, object.size) {
-            Ok(Some(value)) => length_values.push((object.start, value)),
-            Ok(None) | Err(MemberWalkStopped::StartBeforeTheLatest { .. }) => {}
-            Err(MemberWalkStopped::ReadRefused { .. }) => break,
+        let Some(object) = found.table.get_mut(index) else {
+            break;
+        };
+        if length_value_walk.record(object).is_err() {
+            break;
         }
     }
-    length_values
 }
 
 struct InStream {
@@ -457,7 +445,7 @@ mod tests {
 
     use debar_image::ObjectKind;
 
-    use super::{Decoding, FoundObjects, ObjectStreamLayout, ObjectStreams};
+    use super::{Decoding, FoundObjects, ObjectStreamLayout, ObjectStreams, ObjectText};
     use crate::context::{ContextOfTheObject, ModuleContext};
     use crate::held_bytes::{HeldBytes, ProducedBytesHeld};
     use crate::limits::Room;
@@ -466,7 +454,6 @@ mod tests {
     use crate::pdf::objects::Home;
     use crate::pdf::objects::ObjectTable;
     use crate::pdf::searchable::Searchable;
-    use crate::pdf::stream_length::ObjectStreamText;
     use crate::pulled::Pull;
 
     const PIECE: usize = 64 * 1024;
@@ -685,14 +672,7 @@ mod tests {
         assert!(matches!(found.outcome, Err(InputError::WorkSpent)));
     }
 
-    #[derive(Debug, PartialEq, Eq)]
-    struct Lookups {
-        at_each_start: Vec<Option<u64>>,
-        just_past_each_start: Vec<Option<u64>>,
-        in_a_stream_never_added: Option<u64>,
-    }
-
-    fn length_values_of_every_member(bodies: &[&[u8]]) -> [Lookups; 2] {
+    fn length_values_of_every_member(bodies: &[&[u8]]) -> [Vec<Option<u64>>; 2] {
         let bodies: Vec<Vec<u8>> = bodies.iter().map(|body| body.to_vec()).collect();
         let (stream, layout) = object_stream(&bodies);
         let length = u64::try_from(stream.len()).unwrap();
@@ -731,40 +711,28 @@ mod tests {
                 },
             )
             .unwrap();
-        [(&held, &held_table), (&decoded_again, &table)].map(|(streams, table)| {
+        [&held_table, &table].map(|table| {
             let members = table.objects();
             assert!(
                 members
                     .iter()
                     .all(|member| member.home == Home::ObjectStream(0))
             );
-            Lookups {
-                at_each_start: members
-                    .iter()
-                    .map(|member| streams.length_value(0, member.start))
-                    .collect(),
-                just_past_each_start: members
-                    .iter()
-                    .map(|member| streams.length_value(0, member.start.saturating_add(1)))
-                    .collect(),
-                in_a_stream_never_added: streams.length_value(1, members[0].start),
-            }
+            members
+                .iter()
+                .map(|member| member.value_as_a_length)
+                .collect()
         })
     }
 
     fn length_value_of_the_first_member(bodies: &[&[u8]]) -> [Option<u64>; 2] {
-        length_values_of_every_member(bodies).map(|lookups| lookups.at_each_start[0])
+        length_values_of_every_member(bodies).map(|values| values[0])
     }
 
     #[test]
-    fn every_member_of_an_object_stream_gives_its_own_length_value_and_a_start_of_no_member_gives_none()
-     {
+    fn every_member_of_an_object_stream_gives_its_own_length_value() {
         let bodies: [&[u8]; 5] = [b"x 11 ", b"<< /Name 4 >> ", b"x 22 ", b"/Name ", b"x 33"];
-        let expected = || Lookups {
-            at_each_start: vec![Some(11), None, Some(22), None, Some(33)],
-            just_past_each_start: vec![None; 5],
-            in_a_stream_never_added: None,
-        };
+        let expected = || vec![Some(11), None, Some(22), None, Some(33)];
 
         assert_eq!(
             length_values_of_every_member(&bodies),
@@ -784,12 +752,16 @@ mod tests {
     }
 
     fn room_of(room_to_produce: u64) -> ModuleContext {
+        room_within(room_to_produce, None)
+    }
+
+    fn room_within(room_to_produce: u64, scan_bytes_left: Option<u64>) -> ModuleContext {
         ModuleContext::new(
             ContextOfTheObject {
                 room: Room {
                     scan_time_spent: false,
                     largest_file: None,
-                    scan_bytes_left: None,
+                    scan_bytes_left,
                     files_left: None,
                 },
                 room_to_produce,
@@ -852,7 +824,7 @@ mod tests {
         ends_short.set(true);
         let last = table.get(1).unwrap();
 
-        let past_the_decoding = streams.text_of(0, last.start, last.size, &room_of(1 << 20));
+        let past_the_decoding = streams.text_of(0, last.start, last.size, None, &room_of(1 << 20));
 
         assert!(
             matches!(
@@ -862,6 +834,107 @@ mod tests {
             "{:?}",
             past_the_decoding.map(|text| text.is_some())
         );
+    }
+
+    #[test]
+    fn a_member_past_the_room_to_produce_a_part_is_decoded_again_never_copied() {
+        const MEMBER_BYTES: usize = 4 * 1024;
+        let mut member = b"<< /Wide 1 ".to_vec();
+        member.resize(MEMBER_BYTES, b' ');
+        member.extend_from_slice(b">>");
+        let (stream, layout) = object_stream(&[member]);
+        let length = u64::try_from(stream.len()).unwrap();
+        let work = WorkMeter::unlimited();
+        let mut streams = ObjectStreams::default();
+        let mut table = ObjectTable::default();
+        streams
+            .add_decoded_again(
+                counted_decoding(
+                    stream,
+                    &Rc::new(Cell::new(0)),
+                    &Rc::new(Cell::new(0)),
+                    &work,
+                ),
+                length,
+                layout,
+                &mut FoundObjects {
+                    table: &mut table,
+                    signs: &mut DocumentSigns::default(),
+                    work,
+                },
+            )
+            .unwrap();
+        let member = table.get(0).unwrap();
+        let scan_size_left = u64::try_from(MEMBER_BYTES / 2).unwrap();
+
+        let room = room_within(1 << 20, Some(scan_size_left));
+        let text = streams
+            .text_of(0, member.start, member.size, room.room_to_decode(), &room)
+            .unwrap();
+
+        assert!(matches!(text, Some(ObjectText::DecodedAgain { .. })));
+    }
+
+    fn wide_member(bytes: usize) -> Vec<u8> {
+        let mut member = b"<< /Wide 1 ".to_vec();
+        member.resize(bytes, b' ');
+        member.extend_from_slice(b">>");
+        member
+    }
+
+    fn two_members_decoded_again(work: &WorkMeter) -> (ObjectStreams<'static>, Vec<(u64, u64)>) {
+        let (stream, layout) = object_stream(&[wide_member(1024), wide_member(200 * 1024)]);
+        let length = u64::try_from(stream.len()).unwrap();
+        let mut streams = ObjectStreams::default();
+        let mut table = ObjectTable::default();
+        streams
+            .add_decoded_again(
+                counted_decoding(stream, &Rc::new(Cell::new(0)), &Rc::new(Cell::new(0)), work),
+                length,
+                layout,
+                &mut FoundObjects {
+                    table: &mut table,
+                    signs: &mut DocumentSigns::default(),
+                    work: work.clone(),
+                },
+            )
+            .unwrap();
+        let members = table
+            .objects()
+            .iter()
+            .map(|member| (member.start, member.size))
+            .collect();
+        (streams, members)
+    }
+
+    #[test]
+    fn a_member_that_fits_once_the_previous_members_serving_is_released_is_copied() {
+        const AMPLE_ROOM: u64 = 1 << 20;
+        let work = WorkMeter::unlimited();
+        let (mut measuring, members) = two_members_decoded_again(&work);
+        let (first_start, first_size) = members[0];
+        let (second_start, second_size) = members[1];
+        let ample = room_of(AMPLE_ROOM);
+        drop(
+            measuring
+                .text_of(0, first_start, first_size, None, &ample)
+                .unwrap(),
+        );
+        let kept_by_the_serving = AMPLE_ROOM - ample.room_to_produce();
+        assert!(kept_by_the_serving > 0, "the serving was not kept");
+        let (mut streams, _) = two_members_decoded_again(&work);
+        let fits_once_released = room_of(second_size + kept_by_the_serving - 1);
+
+        let first = streams
+            .text_of(0, first_start, first_size, None, &fits_once_released)
+            .unwrap();
+        assert!(matches!(first, Some(ObjectText::Copied { .. })));
+        drop(first);
+        let second = streams
+            .text_of(0, second_start, second_size, None, &fits_once_released)
+            .unwrap();
+
+        assert!(matches!(second, Some(ObjectText::Copied { .. })));
     }
 
     struct RefusingText<'b> {

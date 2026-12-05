@@ -1,6 +1,7 @@
 mod address_index;
 mod elf;
-mod header_fields;
+pub(crate) mod header_fields;
+mod mach_o;
 mod version_information;
 mod windows_executable;
 
@@ -21,6 +22,7 @@ pub fn executable_layout(
             windows_executable::layout(object, work, version_information)
         }
         ObjectKind::Elf => elf::layout(object),
+        ObjectKind::MachO => mach_o::layout(object),
         _ => Ok(None),
     }
 }
