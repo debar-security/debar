@@ -685,6 +685,21 @@ fn a_file_that_spends_the_scan_size_limit_exactly(
         (vec![sha256(&fills_the_scan)], names(&["scan-size"])),
         "{requirement}: a later file left unscanned because the scan-size limit is spent names scan-size among the limits reached, though the next entry's file is empty"
     );
+
+    let found = objects(
+        directory,
+        &compiled.image,
+        &archive,
+        &["--max-scan-size", &scan_size, "--max-files", "2"],
+    );
+    assert_eq!(
+        (member_hashes(&found), limits_of(&found[0])),
+        (
+            vec![sha256(&fills_the_scan)],
+            names(&["files", "scan-size"])
+        ),
+        "{requirement}: a file left unscanned because the scan-size limit is spent names scan-size among the limits reached, unless it is empty, when the file-count limit is spent on the same file"
+    );
 }
 
 #[test]

@@ -164,13 +164,12 @@ impl<'o> Walking<'o> {
         file: &CabinetFile,
         context: &mut ModuleContext,
     ) -> Result<Step<'o>, InputError> {
-        if context.admit(0).is_err() {
-            return Ok(Step::Ended);
+        let admitted = context.admit(0).is_ok();
+        let scan_size_spent = context.scan_bytes_left() == Some(0);
+        if scan_size_spent && self.content_left_unscanned(file) {
+            context.reached_silently(Limit::LargestScan);
         }
-        if context.scan_bytes_left() == Some(0) {
-            if self.content_left_unscanned(file) {
-                context.reached_silently(Limit::LargestScan);
-            }
+        if !admitted || scan_size_spent {
             return Ok(Step::Ended);
         }
         let room = context.room_to_decode().unwrap_or(u64::MAX);
