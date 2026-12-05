@@ -253,11 +253,9 @@ fn detected(directory: &Path, image: &Path, contents: &[u8]) -> Vec<String> {
 fn detected_with(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) -> Vec<String> {
     let input = directory.join("input");
     write_file(&input, contents).unwrap();
-    let mut names: Vec<String> = comparison_report_objects(image, options, &input, directory)
-        .unwrap()
-        .iter()
-        .flat_map(detections)
-        .collect();
+    let objects = comparison_report_objects(image, options, &input, directory).unwrap();
+    assert!(!objects.is_empty(), "the report is empty");
+    let mut names: Vec<String> = objects.iter().flat_map(detections).collect();
     names.sort();
     names.dedup();
     names

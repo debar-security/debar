@@ -164,15 +164,29 @@ fn no_part_outside_its_object(report: &ScanReport) {
     );
 }
 
+fn both_admitted(limits: &Limits, wrapper_length: u64, slice_length: u64) -> bool {
+    let within = |most: Option<u64>, length: u64| most.is_none_or(|most| length <= most);
+    within(limits.largest_file, wrapper_length)
+        && within(
+            limits.largest_scan,
+            wrapper_length.saturating_add(slice_length),
+        )
+}
+
 fn an_admitted_slice_is_scanned(image: &Image<'_>, object: &[u8], slice_length: usize) {
-    if u64::try_from(slice_length).unwrap_or(u64::MAX) <= LARGEST_OBJECT_LEFT_UNSCANNED {
+    let settings = ScanSettings::default();
+    let slice_length = u64::try_from(slice_length).unwrap_or(u64::MAX);
+    let wrapper_length = u64::try_from(object.len()).unwrap_or(u64::MAX);
+    if slice_length <= LARGEST_OBJECT_LEFT_UNSCANNED
+        || !both_admitted(&settings.limits, wrapper_length, slice_length)
+    {
         return;
     }
     let mut reached = SlicesReached { at_depth_one: 0 };
     let report = scan_with_modules(
         image,
         &object,
-        &ScanSettings::default(),
+        &settings,
         FormatModules::built_in(),
         &mut reached,
     );
