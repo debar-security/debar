@@ -283,6 +283,10 @@ The spill is always encrypted; there is no setting to turn it off.
 - **Only the platform layer's spill makes spill files,** and the dependency bans keep the cipher crates there.
 - **Its cost** is measured in instructions per MiB and wall-clock time, sealing and opening, against a cipher that does nothing; ROADMAP.md gives the figures. A cost above 1 % of a spilled byte's scan on any corpus kind is taken to the owner before the spill gate merges.
 
+## Native mode's interfaces
+
+Native mode's library, streamed input, daemon, HTTP, early verdict, serverless and deployment setups, and the compatibility package built on them, are designed in [native-interfaces.md](./native-interfaces.md).
+
 ## What is not settled here
 
 This document fixes the layers, the direction of dependency, and where an object's bytes live. The inside of each layer is designed when its piece of work starts, agreed with a person, and what it builds is specified in `specs/`. How layers map to crates is decided with the first crate. The candidates under consideration are in [ROADMAP.md](./ROADMAP.md).
