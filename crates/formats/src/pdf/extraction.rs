@@ -90,11 +90,7 @@ impl<'o> Extraction<'_, 'o> {
             return Ok(Extracted::Nothing);
         }
         let layout = object_stream_layout(self.document, object.start, dictionary_length);
-        let window = StreamWindow {
-            document: self.document.object().clone(),
-            offset: stream.start,
-            length,
-        };
+        let window = StreamWindow::new(self.document.object().clone(), stream.start, length);
         let filters = object.filters.as_slice();
         let measured = measure(
             &window,
@@ -102,6 +98,7 @@ impl<'o> Extraction<'_, 'o> {
             context.room_to_decode(),
             context.room_to_produce(),
         )?;
+        let window = window.resuming_at(measured.retry_points);
         if let Some(needed) = measured.verdict.needed_beyond_the_limit {
             let _ = context.admit(needed);
         }
