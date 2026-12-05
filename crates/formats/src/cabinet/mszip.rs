@@ -1,9 +1,8 @@
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::InputError;
 
-use crate::cabinet::data_blocks::{DataBlocks, Delivered};
+use crate::cabinet::data_blocks::{DataBlocks, Piece};
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode, Shape};
-use crate::pulled::Reading;
 
 pub const FRAME_BYTES: usize = 32 * 1024;
 const INPUT_READ_BYTES: u64 = 4096;
@@ -71,8 +70,8 @@ struct Codes {
 
 pub struct MszipFrames<'o> {
     cabinet: Object<'o>,
-    reading: Reading,
     blocks: DataBlocks,
+    pieces: Vec<Piece>,
     input: Vec<u8>,
     input_used: usize,
     input_ended: bool,
@@ -85,11 +84,11 @@ pub struct MszipFrames<'o> {
 }
 
 impl<'o> MszipFrames<'o> {
-    pub fn new(cabinet: Object<'o>, reading: Reading, blocks: DataBlocks) -> Self {
+    pub fn new(cabinet: Object<'o>, blocks: DataBlocks) -> Self {
         Self {
             cabinet,
-            reading,
             blocks,
+            pieces: Vec::new(),
             input: Vec::new(),
             input_used: 0,
             input_ended: false,
@@ -100,6 +99,10 @@ impl<'o> MszipFrames<'o> {
             window_position: 0,
             flushed: 0,
         }
+    }
+
+    pub const fn read_up_to(&self) -> u64 {
+        self.blocks.read_up_to()
     }
 
     pub fn decoded(&self, length: usize) -> &[u8] {
@@ -377,27 +380,22 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn read_input(&mut self) -> Step<()> {
-        let pieces = match self
+        self.pieces.clear();
+        if !self
             .blocks
-            .read(&self.cabinet, self.reading, INPUT_READ_BYTES)?
+            .read(&self.cabinet, INPUT_READ_BYTES, &mut self.pieces)?
         {
-            Delivered::Pieces(pieces) => pieces,
-            Delivered::Failed => {
-                self.failed = true;
-                return Err(Halt::InputFailed);
-            }
-        };
+            self.failed = true;
+            return Err(Halt::InputFailed);
+        }
         self.input.clear();
         self.input_used = 0;
-        for piece in pieces {
+        for piece in &self.pieces {
             let held = self.input.len();
             let length = usize::try_from(piece.length).unwrap_or(0);
             self.input.resize(held.saturating_add(length), 0);
             let into = self.input.get_mut(held..).unwrap_or_default();
-            match self.reading {
-                Reading::First => self.cabinet.read_at(piece.offset, into)?,
-                Reading::Again => self.cabinet.read_again_at(piece.offset, into)?,
-            }
+            self.blocks.bytes_at(&self.cabinet, piece.offset, into)?;
         }
         if self.input.is_empty() {
             if self.input_ended {

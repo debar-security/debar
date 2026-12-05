@@ -37,6 +37,11 @@ const STORED_RUN: usize = 4096;
 const LZX_WINDOW_21: u16 = 0x1503;
 const QUANTUM_WINDOW_16: u16 = 0x1002;
 const UNKNOWN_COMPRESSION: u16 = 5;
+const MSZIP_MARK_BYTES: usize = 2;
+const STORED_DEFLATE_HEADER_BYTES: usize = 5;
+const DEFLATE_BLOCK_TYPE_BITS: u8 = 0b110;
+const DEFLATE_FINAL_BIT: u8 = 0b1;
+const INPUT_REQUEST_BYTES: usize = 4096;
 
 fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
@@ -174,6 +179,16 @@ fn a_cabs_files_are_scanned_as_objects_of_their_own() {
     );
     let last = text_holding(b"MEMBERBODY", "the last compressed file", 40);
     let alone = text_holding(b"INNERBODYTEXT", "a file in a folder of its own", 40);
+    let head = text_holding(
+        b"MEMBERBODY",
+        "a file listed after the one it precedes",
+        1_000,
+    );
+    let tail = text_holding(
+        b"INNERBODYTEXT",
+        "a file listed before the one it follows",
+        1_000,
+    );
     assert!(large.len() > 2 * BLOCK_BYTES);
     let folders = [
         Folder::of(
@@ -192,9 +207,25 @@ fn a_cabs_files_are_scanned_as_objects_of_their_own() {
             ],
         ),
         Folder::of(Compression::Mszip, vec![File::new("alone.txt", &alone)]),
+        Folder::of(
+            Compression::Mszip,
+            vec![File::new("head.txt", &head), File::new("tail.txt", &tail)],
+        ),
     ];
-    let built =
-        cabinet_listing(&folders, &[(0, 1), (1, 0), (0, 0), (1, 1), (1, 2), (2, 0)]).unwrap();
+    let built = cabinet_listing(
+        &folders,
+        &[
+            (0, 1),
+            (1, 0),
+            (0, 0),
+            (1, 1),
+            (1, 2),
+            (2, 0),
+            (3, 1),
+            (3, 0),
+        ],
+    )
+    .unwrap();
 
     let found = objects(&directory, &compiled.image, &built.bytes, &[]);
 
@@ -207,7 +238,9 @@ fn a_cabs_files_are_scanned_as_objects_of_their_own() {
             sha256(&large),
             sha256(&first),
             sha256(&last),
-            sha256(&alone)
+            sha256(&alone),
+            sha256(&tail),
+            sha256(&head)
         ],
         "{REQUIREMENT}"
     );
@@ -222,7 +255,9 @@ fn a_cabs_files_are_scanned_as_objects_of_their_own() {
             vec![INNER],
             vec![MEMBER],
             vec![MEMBER],
-            vec![INNER]
+            vec![INNER],
+            vec![INNER],
+            vec![MEMBER]
         ],
         "{REQUIREMENT}"
     );
@@ -383,7 +418,12 @@ Test.C:CL_TYPE_MSCAB:*:^c\\.txt$:*:*:*:1:*:
 fn a_cab_file_cut_short_by_damage_keeps_what_its_folder_gave() {
     const REQUIREMENT: &str = "A CAB File Cut Short By Damage Keeps What Its Folder Gave";
     let (directory, compiled) = databases("cab-damage", "");
+    a_stored_folder_cut_short(&directory, &compiled, REQUIREMENT);
+    an_mszip_block_that_fails_to_decode(&directory, &compiled, REQUIREMENT);
+    an_mszip_folder_cut_short(&directory, &compiled, REQUIREMENT);
+}
 
+fn a_stored_folder_cut_short(directory: &Path, compiled: &CompiledImage, requirement: &str) {
     let files = [
         text_of_length("first", 20_000),
         text_of_length("second", 20_000),
@@ -402,19 +442,44 @@ fn a_cab_file_cut_short_by_damage_keeps_what_its_folder_gave() {
     )
     .unwrap();
     let cut_at = built.layout.blocks_at[0][1] + DATA_HEADER_BYTES + 1000;
-    let found = objects(&directory, &compiled.image, &built.bytes[..cut_at], &[]);
+    let found = objects(directory, &compiled.image, &built.bytes[..cut_at], &[]);
     let held_of_the_second = (BLOCK_BYTES - 20_000) / STORED_RUN * STORED_RUN;
     assert_eq!(
         member_hashes(&found),
         [sha256(&files[0]), sha256(&files[1][..held_of_the_second])],
-        "{REQUIREMENT}: a stored folder cut in its second block"
+        "{requirement}: a stored folder cut in its second block"
     );
     assert_eq!(
         limits_of(&found[0]),
         names(&["damaged-structure"]),
-        "{REQUIREMENT}"
+        "{requirement}"
     );
+    let reversed = cabinet_listing(
+        &[Folder::of(
+            Compression::Stored,
+            vec![
+                File::new("a.txt", &files[0]),
+                File::new("b.txt", &files[1]),
+                File::new("c.txt", &files[2]),
+            ],
+        )],
+        &[(0, 1), (0, 0)],
+    )
+    .unwrap();
+    let cut_at = reversed.layout.blocks_at[0][1] + DATA_HEADER_BYTES + 1000;
+    let found = objects(directory, &compiled.image, &reversed.bytes[..cut_at], &[]);
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&files[1][..held_of_the_second]), sha256(&files[0])],
+        "{requirement}: a file listed after the cut at a lower offset"
+    );
+}
 
+fn an_mszip_block_that_fails_to_decode(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
     let first = text_of_length("first compressed", 40_000);
     let second = text_of_length("second compressed", 40_000);
     let built = cabinet_listing(
@@ -429,13 +494,36 @@ fn a_cab_file_cut_short_by_damage_keeps_what_its_folder_gave() {
     bad_block[built.layout.blocks_at[0][1] + DATA_HEADER_BYTES + 2] |= 0x06;
     let mut decoded = [first.as_slice(), second.as_slice()].concat();
     decoded[BLOCK_BYTES..2 * BLOCK_BYTES].fill(0);
-    let found = objects(&directory, &compiled.image, &bad_block, &[]);
+    let found = objects(directory, &compiled.image, &bad_block, &[]);
     assert_eq!(
         member_hashes(&found),
         [sha256(&decoded[..40_000]), sha256(&decoded[40_000..])],
-        "{REQUIREMENT}: an MSZIP block that fails to decode"
+        "{requirement}: an MSZIP block that fails to decode"
     );
+}
 
+fn stored_deflate_bytes_within(payload: &[u8], read: usize, requirement: &str) -> usize {
+    let mut at = MSZIP_MARK_BYTES;
+    let mut decoded = 0;
+    while at + STORED_DEFLATE_HEADER_BYTES <= read {
+        let header = payload[at];
+        assert_eq!(
+            header & DEFLATE_BLOCK_TYPE_BITS,
+            0,
+            "{requirement}: the first block holds only stored deflate blocks, so its payload maps to its bytes one to one"
+        );
+        let length = usize::from(u16::from_le_bytes([payload[at + 1], payload[at + 2]]));
+        at += STORED_DEFLATE_HEADER_BYTES;
+        decoded += length.min(read.saturating_sub(at));
+        at += length;
+        if header & DEFLATE_FINAL_BIT != 0 {
+            break;
+        }
+    }
+    decoded
+}
+
+fn an_mszip_folder_cut_short(directory: &Path, compiled: &CompiledImage, requirement: &str) {
     let first = noise(7, 40_000);
     let second = text_of_length("after the cut", 10_000);
     let built = cabinet_listing(
@@ -456,32 +544,42 @@ fn a_cab_file_cut_short_by_damage_keeps_what_its_folder_gave() {
         &compiled.image,
         &["--objects", written.to_str().unwrap(), "--every-match"],
         &input_path,
-        &directory,
+        directory,
     )
     .unwrap();
     let files = members(&found);
     assert_eq!(
         files.len(),
         1,
-        "{REQUIREMENT}: an MSZIP folder cut in its second block"
+        "{requirement}: an MSZIP folder cut in its second block"
     );
-    assert_eq!(files[0]["size"], BLOCK_BYTES, "{REQUIREMENT}");
+    assert_eq!(files[0]["size"], BLOCK_BYTES, "{requirement}");
     let held = std::fs::read(written.join(files[0]["sha256"].as_str().unwrap())).unwrap();
-    let decoded_length = held.iter().rposition(|byte| *byte != 0).unwrap() + 1;
-    assert!(decoded_length > 0, "{REQUIREMENT}");
+    let first_block = built.layout.blocks_at[0][0];
+    let payload_length = usize::from(u16::from_le_bytes([
+        built.bytes[first_block + 4],
+        built.bytes[first_block + 5],
+    ]));
+    let payload_at = first_block + DATA_HEADER_BYTES;
+    let payload = &built.bytes[payload_at..payload_at + payload_length];
+    let decoded_before_the_cut = stored_deflate_bytes_within(
+        payload,
+        payload_length / INPUT_REQUEST_BYTES * INPUT_REQUEST_BYTES,
+        requirement,
+    );
     assert_eq!(
-        held[..decoded_length],
-        first[..decoded_length],
-        "{REQUIREMENT}"
+        held[..decoded_before_the_cut],
+        first[..decoded_before_the_cut],
+        "{requirement}: every byte read in whole requests before the cut is kept"
     );
     assert!(
-        held[decoded_length..].iter().all(|byte| *byte == 0),
-        "{REQUIREMENT}"
+        held[decoded_before_the_cut..].iter().all(|byte| *byte == 0),
+        "{requirement}: the rest of the block being decoded is zeros"
     );
     assert_eq!(
         limits_of(&found[0]),
         names(&["damaged-structure"]),
-        "{REQUIREMENT}"
+        "{requirement}"
     );
 }
 
@@ -577,9 +675,9 @@ Test.C:CL_TYPE_MSCAB:*:^c\\.txt$:*:*:*:2:*:
 }
 
 #[test]
-fn a_cab_file_compressed_with_lzx_or_quantum_is_tested_but_not_yet_scanned() {
+fn a_cab_file_compressed_with_lzx_or_quantum_is_tested_and_reported_as_not_wholly_scanned() {
     const REQUIREMENT: &str =
-        "A CAB File Compressed With LZX Or Quantum Is Tested But Not Yet Scanned";
+        "A CAB File Compressed With LZX Or Quantum Is Tested And Reported As Not Wholly Scanned";
     let (directory, compiled) = databases(
         "cab-lzx-quantum",
         "\

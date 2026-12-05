@@ -35,9 +35,11 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 
 ## A CAB File Cut Short By Damage Keeps What Its Folder Gave
 
-- A stored file whose folder's data ends early holds the whole 4,096-byte runs, counted from its own start, that the data held; the files after it in that folder are empty.
+- A stored file whose folder's data ends early holds the whole 4,096-byte runs, counted from its own start, that the data held.
 - An MSZIP block that fails to decode is replaced by zeros to 32 KiB, and the blocks after it are still decoded.
-- An MSZIP file whose folder's data ends early holds what was decoded and zeros after it, up to 32 KiB of the block being decoded; the files after it in that folder are empty.
+- An MSZIP file whose folder's data ends early holds what was decoded and zeros after it, up to 32 KiB of the block being decoded.
+- A file at a higher offset in that folder holds only bytes the folder still had when its data ended, and is empty when it had none.
+- A file listed after it at a lower offset in that folder is read again from the folder's start.
 - A file left shorter than it declares, or empty, names `damaged-structure` among the limits reached.
 
 ## A CAB File Over A Size Limit Is Cut To Fit
@@ -47,7 +49,7 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - Once the scan-size limit is spent, the cabinet ends after the next entry is tested.
 - The file-count limit ends the cabinet, and is reported when limit alerts are asked for.
 
-## A CAB File Compressed With LZX Or Quantum Is Tested But Not Yet Scanned
+## A CAB File Compressed With LZX Or Quantum Is Tested And Reported As Not Wholly Scanned
 
 - Its entry is tested against container signatures.
 - `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.

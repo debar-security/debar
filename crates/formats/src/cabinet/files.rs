@@ -1,8 +1,6 @@
-use std::collections::VecDeque;
-
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::cabinet::catalogue::{CabinetFile, Catalogue, Damage, catalogue};
+use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{
     MszipFile, MszipStream, StoredFolder, StoredPieces, Wanted, cut_to,
@@ -14,21 +12,13 @@ use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
-use crate::pulled::{DecoderMemory, Pull, PullFactory, Reading, Regenerated};
+use crate::pulled::{DecoderMemory, Pull, PullFactory, Regenerated};
 
 const LARGEST_FILE_END: u64 = 32_768 * 65_535;
-const COMPRESSION_MASK: u16 = 0x000f;
-const STORED: u16 = 0;
-const MSZIP: u16 = 1;
-const QUANTUM: u16 = 2;
-const LZX: u16 = 3;
-const QUANTUM_WINDOWS: std::ops::RangeInclusive<u16> = 10..=21;
-const LZX_WINDOWS: std::ops::RangeInclusive<u16> = 15..=21;
 
 pub struct CabinetFiles<'o> {
     cabinet: Object<'o>,
     state: State<'o>,
-    pending: VecDeque<ModuleOutput<'o>>,
     awaiting_the_file: bool,
 }
 
@@ -41,7 +31,9 @@ enum State<'o> {
 struct Walking<'o> {
     catalogue: Catalogue,
     next: usize,
+    tested: Option<CabinetFile>,
     active: Option<Active<'o>>,
+    read_before_up_to: Vec<u64>,
 }
 
 struct Active<'o> {
@@ -51,8 +43,17 @@ struct Active<'o> {
 
 enum Decoder<'o> {
     Stored(StoredFolder),
-    Mszip(Box<MszipStream<'o>>),
+    Mszip {
+        stream: Box<MszipStream<'o>>,
+        from_the_start: DataBlocks,
+    },
     NotYetDecoded,
+}
+
+enum Step<'o> {
+    Output(ModuleOutput<'o>),
+    NothingToHandOn,
+    Ended,
 }
 
 enum Extraction<'o> {
@@ -78,7 +79,6 @@ impl<'o> CabinetFiles<'o> {
         Self {
             cabinet,
             state: State::Unopened,
-            pending: VecDeque::new(),
             awaiting_the_file: false,
         }
     }
@@ -89,10 +89,6 @@ impl<'o> PartSource<'o> for CabinetFiles<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        if let Some(output) = self.pending.pop_front() {
-            self.awaiting_the_file = matches!(output, ModuleOutput::Part(_));
-            return Ok(Some(output));
-        }
         if std::mem::take(&mut self.awaiting_the_file)
             && matches!(context.last_part(), Some(PartOutcome::Refused(_)))
         {
@@ -106,51 +102,78 @@ impl<'o> PartSource<'o> for CabinetFiles<'o> {
             if catalogue.files_passed_over {
                 context.reached_silently(Limit::DamagedStructure);
             }
+            let read_before_up_to = vec![0; catalogue.folders.len()];
             self.state = State::Walking(Box::new(Walking {
                 catalogue,
                 next: 0,
+                tested: None,
                 active: None,
+                read_before_up_to,
             }));
         }
-        let State::Walking(walking) = &mut self.state else {
-            return Ok(None);
-        };
-        if !walking.next_file(&self.cabinet, context, &mut self.pending)? {
-            self.state = State::Finished;
+        loop {
+            let State::Walking(walking) = &mut self.state else {
+                return Ok(None);
+            };
+            match walking.next_step(&self.cabinet, context)? {
+                Step::Output(output) => {
+                    self.awaiting_the_file = matches!(output, ModuleOutput::Part(_));
+                    return Ok(Some(output));
+                }
+                Step::NothingToHandOn => {}
+                Step::Ended => {
+                    self.state = State::Finished;
+                    return Ok(None);
+                }
+            }
         }
-        Ok(self.pending.pop_front())
     }
 }
 
 impl<'o> Walking<'o> {
-    fn next_file(
+    fn next_step(
         &mut self,
         cabinet: &Object<'o>,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
-    ) -> Result<bool, InputError> {
+    ) -> Result<Step<'o>, InputError> {
+        if let Some(file) = self.tested.take() {
+            return self.file_of(cabinet, &file, context);
+        }
         let position = self.next;
         let Some(file) = self.catalogue.files.get(position).copied() else {
-            return Ok(false);
+            return Ok(Step::Ended);
         };
         self.next = position.saturating_add(1);
-        pending.push_back(ModuleOutput::Entry(ContainerEntry {
+        self.tested = Some(file);
+        Ok(Step::Output(ModuleOutput::Entry(ContainerEntry {
             name: Some(file.name(cabinet)?),
             compressed_size: 0,
             real_size: u64::from(file.length),
             encrypted: false,
             position: u64::try_from(position).unwrap_or(u64::MAX),
-        }));
+        })))
+    }
+
+    fn file_of(
+        &mut self,
+        cabinet: &Object<'o>,
+        file: &CabinetFile,
+        context: &mut ModuleContext,
+    ) -> Result<Step<'o>, InputError> {
         if context.scan_bytes_left() == Some(0) {
-            return Ok(false);
+            return Ok(Step::Ended);
         }
         let room = context.room_to_decode().unwrap_or(u64::MAX);
-        match self.extract(cabinet, &file, room, context)? {
+        Ok(match self.extract(cabinet, file, room, context)? {
             Extraction::NoFile | Extraction::Lost => {
                 context.reached_silently(Limit::DamagedStructure);
+                Step::NothingToHandOn
             }
-            Extraction::Empty => {}
-            Extraction::NotYetDecoded => context.reached_silently(Limit::UndecodedCompression),
+            Extraction::Empty => Step::NothingToHandOn,
+            Extraction::NotYetDecoded => {
+                context.reached_silently(Limit::UndecodedCompression);
+                Step::NothingToHandOn
+            }
             Extraction::Bytes { bytes, whole, cut } => {
                 if !whole {
                     context.reached_silently(Limit::DamagedStructure);
@@ -158,13 +181,12 @@ impl<'o> Walking<'o> {
                 if cut {
                     context.reached_silently(cut_by(context));
                 }
-                pending.push_back(ModuleOutput::Part(Part {
+                Step::Output(ModuleOutput::Part(Part {
                     bytes,
                     role: PartRole::Child { kind: None },
-                }));
+                }))
             }
-        }
-        Ok(true)
+        })
     }
 
     fn extract(
@@ -199,8 +221,19 @@ impl<'o> Walking<'o> {
             active.folder != file.folder || active.decoder.at().is_some_and(|at| at > offset)
         });
         if starts_again {
-            self.active = None;
-            let Some(blocks) = DataBlocks::opened(cabinet, layout) else {
+            if let Some(ended) = self.active.take()
+                && let Some(read_before_up_to) =
+                    self.read_before_up_to.get_mut(usize::from(ended.folder))
+                && let Some(read_up_to) = ended.decoder.read_up_to()
+            {
+                *read_before_up_to = (*read_before_up_to).max(read_up_to);
+            }
+            let read_before_up_to = self
+                .read_before_up_to
+                .get(usize::from(file.folder))
+                .copied()
+                .unwrap_or(0);
+            let Some(blocks) = DataBlocks::opened(cabinet, layout, read_before_up_to) else {
                 return Ok(Extraction::NoFile);
             };
             let Some(decoder) = decoder_for(cabinet, folder.compression, blocks) else {
@@ -220,29 +253,35 @@ impl<'o> Walking<'o> {
         match &mut active.decoder {
             Decoder::NotYetDecoded => Ok(Extraction::NotYetDecoded),
             Decoder::Stored(stored) => stored_file(cabinet, stored, offset, length, room, context),
-            Decoder::Mszip(stream) => {
-                mszip_file(cabinet, stream, layout, offset, length, room, context)
-            }
+            Decoder::Mszip {
+                stream,
+                from_the_start,
+            } => mszip_file(
+                cabinet,
+                stream,
+                from_the_start,
+                offset,
+                length,
+                room,
+                context,
+            ),
         }
     }
 }
 
 fn decoder_for<'o>(
     cabinet: &Object<'o>,
-    compression: u16,
+    compression: Compression,
     blocks: DataBlocks,
 ) -> Option<Decoder<'o>> {
-    let window = (compression >> 8) & 0x1f;
-    match compression & COMPRESSION_MASK {
-        STORED => Some(Decoder::Stored(StoredFolder::new(blocks))),
-        MSZIP => Some(Decoder::Mszip(Box::new(MszipStream::new(
-            cabinet.clone(),
-            Reading::First,
-            blocks,
-        )))),
-        QUANTUM if QUANTUM_WINDOWS.contains(&window) => Some(Decoder::NotYetDecoded),
-        LZX if LZX_WINDOWS.contains(&window) => Some(Decoder::NotYetDecoded),
-        _ => None,
+    match compression {
+        Compression::Stored => Some(Decoder::Stored(StoredFolder::new(blocks))),
+        Compression::Mszip => Some(Decoder::Mszip {
+            from_the_start: blocks.clone(),
+            stream: Box::new(MszipStream::new(cabinet.clone(), blocks)),
+        }),
+        Compression::Quantum | Compression::Lzx => Some(Decoder::NotYetDecoded),
+        Compression::Unreadable => None,
     }
 }
 
@@ -250,7 +289,15 @@ impl Decoder<'_> {
     fn at(&self) -> Option<u64> {
         match self {
             Self::Stored(stored) => Some(stored.at()),
-            Self::Mszip(stream) => Some(stream.at()),
+            Self::Mszip { stream, .. } => Some(stream.at()),
+            Self::NotYetDecoded => None,
+        }
+    }
+
+    fn read_up_to(&self) -> Option<u64> {
+        match self {
+            Self::Stored(stored) => Some(stored.read_up_to()),
+            Self::Mszip { stream, .. } => Some(stream.read_up_to()),
             Self::NotYetDecoded => None,
         }
     }
@@ -322,7 +369,7 @@ fn read_pieces(cabinet: &Object<'_>, pieces: &[Piece]) -> Result<Vec<u8>, InputE
 fn mszip_file<'o>(
     cabinet: &Object<'o>,
     stream: &mut MszipStream<'o>,
-    layout: BlockLayout,
+    from_the_start: &DataBlocks,
     offset: u64,
     length: u64,
     room: u64,
@@ -355,7 +402,7 @@ fn mszip_file<'o>(
     })?;
     let output = Output {
         length: emitted.min(room),
-        whole: emitted >= length.min(room),
+        whole: emitted >= wanted,
         cut: emitted > room,
     };
     if output.length == 0 {
@@ -365,12 +412,10 @@ fn mszip_file<'o>(
         PartBytes::Produced(held)
     } else {
         let source = cabinet.clone();
+        let blocks = from_the_start.clone();
         let file_length = output.length;
         let factory: PullFactory<'o> = Box::new(move || -> Box<dyn Pull + 'o> {
-            match MszipFile::new(&source, layout, offset, file_length) {
-                Some(file) => Box::new(file),
-                None => Box::new(Nothing),
-            }
+            Box::new(MszipFile::new(source.clone(), &blocks, offset, file_length))
         });
         PartBytes::Regenerable(Box::new(Regenerated::with_decoders_within(
             factory,
@@ -386,14 +431,6 @@ fn mszip_file<'o>(
         whole: output.whole,
         cut: output.cut,
     })
-}
-
-struct Nothing;
-
-impl Pull for Nothing {
-    fn pull(&mut self, _into: &mut Vec<u8>) -> Result<bool, InputError> {
-        Ok(false)
-    }
 }
 
 fn cut_by(context: &ModuleContext) -> Limit {

@@ -29,6 +29,15 @@ const CONTINUED_TO_NEXT: u16 = 0xfffe;
 const CONTINUED_BOTH_WAYS: u16 = 0xffff;
 const LONGEST_STRING_READ: usize = 256;
 const HEADER_CHUNK_BYTES: u64 = 64 * 1024;
+const COMPRESSION_METHOD_MASK: u16 = 0x000f;
+const COMPRESSION_WINDOW_SHIFT: u16 = 8;
+const COMPRESSION_WINDOW_MASK: u16 = 0x001f;
+const STORED: u16 = 0;
+const MSZIP: u16 = 1;
+const QUANTUM: u16 = 2;
+const LZX: u16 = 3;
+const QUANTUM_WINDOWS: std::ops::RangeInclusive<u16> = 10..=21;
+const LZX_WINDOWS: std::ops::RangeInclusive<u16> = 15..=21;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Damage {
@@ -49,8 +58,30 @@ pub struct Catalogue {
 pub struct Folder {
     pub data_at: u64,
     pub blocks: u16,
-    pub compression: u16,
+    pub compression: Compression,
     pub continued_from_before: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
+    Stored,
+    Mszip,
+    Quantum,
+    Lzx,
+    Unreadable,
+}
+
+impl Compression {
+    fn of(field: u16) -> Self {
+        let window = (field >> COMPRESSION_WINDOW_SHIFT) & COMPRESSION_WINDOW_MASK;
+        match field & COMPRESSION_METHOD_MASK {
+            STORED => Self::Stored,
+            MSZIP => Self::Mszip,
+            QUANTUM if QUANTUM_WINDOWS.contains(&window) => Self::Quantum,
+            LZX if LZX_WINDOWS.contains(&window) => Self::Lzx,
+            _ => Self::Unreadable,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +134,7 @@ pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogu
             }
         }
     }
-    let mut folders = Vec::with_capacity(usize::from(folder_count));
+    let mut folders = Vec::new();
     for _ in 0..folder_count {
         let mut record = [0u8; FOLDER_BYTES];
         if reader.read(&mut record)? != FOLDER_BYTES {
@@ -116,7 +147,7 @@ pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogu
         folders.push(Folder {
             data_at: u64::from(record.u32_at(FOLDER_DATA_AT)),
             blocks: record.u16_at(FOLDER_BLOCK_COUNT_AT),
-            compression: record.u16_at(FOLDER_COMPRESSION_AT),
+            compression: Compression::of(record.u16_at(FOLDER_COMPRESSION_AT)),
             continued_from_before: false,
         });
     }

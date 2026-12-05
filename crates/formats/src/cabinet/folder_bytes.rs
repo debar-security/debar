@@ -1,9 +1,9 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Delivered, Piece};
+use crate::cabinet::data_blocks::{DataBlocks, Piece, joined};
 use crate::cabinet::mszip::{FRAME_BYTES, Frame, MszipFrames};
 use crate::object::Object;
-use crate::pulled::{Pull, Reading};
+use crate::pulled::Pull;
 
 const STORED_RUN_BYTES: u64 = 4096;
 const PIECE_PULLED_BYTES: u64 = 64 * 1024;
@@ -11,15 +11,24 @@ const PIECE_PULLED_BYTES: u64 = 64 * 1024;
 pub struct StoredFolder {
     blocks: DataBlocks,
     at: u64,
+    run: Vec<Piece>,
 }
 
 impl StoredFolder {
     pub const fn new(blocks: DataBlocks) -> Self {
-        Self { blocks, at: 0 }
+        Self {
+            blocks,
+            at: 0,
+            run: Vec::new(),
+        }
     }
 
     pub const fn at(&self) -> u64 {
         self.at
+    }
+
+    pub const fn read_up_to(&self) -> u64 {
+        self.blocks.read_up_to()
     }
 
     pub fn copied(
@@ -30,31 +39,32 @@ impl StoredFolder {
     ) -> Result<bool, InputError> {
         let mut left = count;
         while left > 0 {
-            let run = left.min(STORED_RUN_BYTES);
-            let Delivered::Pieces(pieces) = self.blocks.read(cabinet, Reading::First, run)? else {
-                return Ok(false);
+            let whole_runs_unread = left
+                .min(self.blocks.unread_in_the_block())
+                .checked_div(STORED_RUN_BYTES)
+                .and_then(|runs| runs.checked_mul(STORED_RUN_BYTES))
+                .unwrap_or(0);
+            let run = if whole_runs_unread == 0 {
+                left.min(STORED_RUN_BYTES)
+            } else {
+                whole_runs_unread
             };
-            if pieces.iter().map(|piece| piece.length).sum::<u64>() != run {
+            self.run.clear();
+            if !self.blocks.read(cabinet, run, &mut self.run)? {
+                return Ok(false);
+            }
+            if self.run.iter().map(|piece| piece.length).sum::<u64>() != run {
                 return Ok(false);
             }
             if let Some(kept) = kept.as_deref_mut() {
-                for piece in pieces {
-                    joined(kept, piece);
+                for piece in &self.run {
+                    joined(kept, *piece);
                 }
             }
             self.at = self.at.saturating_add(run);
             left = left.saturating_sub(run);
         }
         Ok(true)
-    }
-}
-
-pub fn joined(pieces: &mut Vec<Piece>, piece: Piece) {
-    match pieces.last_mut() {
-        Some(last) if last.offset.saturating_add(last.length) == piece.offset => {
-            last.length = last.length.saturating_add(piece.length);
-        }
-        _ => pieces.push(piece),
     }
 }
 
@@ -127,9 +137,9 @@ pub enum Wanted {
 }
 
 impl<'o> MszipStream<'o> {
-    pub fn new(cabinet: Object<'o>, reading: Reading, blocks: DataBlocks) -> Self {
+    pub fn new(cabinet: Object<'o>, blocks: DataBlocks) -> Self {
         Self {
-            frames: MszipFrames::new(cabinet, reading, blocks),
+            frames: MszipFrames::new(cabinet, blocks),
             at: 0,
             frame_from: 0,
             frame_end: 0,
@@ -140,6 +150,10 @@ impl<'o> MszipStream<'o> {
 
     pub const fn at(&self) -> u64 {
         self.at
+    }
+
+    pub const fn read_up_to(&self) -> u64 {
+        self.frames.read_up_to()
     }
 
     pub fn reached(&mut self, offset: u64) -> Result<bool, InputError> {
@@ -224,19 +238,13 @@ pub struct MszipFile<'o> {
 }
 
 impl<'o> MszipFile<'o> {
-    pub fn new(
-        cabinet: &Object<'o>,
-        layout: BlockLayout,
-        offset: u64,
-        length: u64,
-    ) -> Option<Self> {
-        let blocks = DataBlocks::opened(cabinet, layout)?;
-        Some(Self {
-            stream: MszipStream::new(cabinet.clone(), Reading::Again, blocks),
+    pub fn new(cabinet: Object<'o>, blocks: &DataBlocks, offset: u64, length: u64) -> Self {
+        Self {
+            stream: MszipStream::new(cabinet, blocks.reading_again()),
             offset,
             reached: false,
             left: length,
-        })
+        }
     }
 }
 

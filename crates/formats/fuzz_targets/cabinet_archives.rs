@@ -7,9 +7,10 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
-    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TypingRules,
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, Hosts, Image, ImageBuilder, Indicator,
+    KindDescription, MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup, TypeFinding,
+    TypingRules,
 };
 use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
@@ -29,6 +30,8 @@ const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const WRAPPED_FILE_NAME: &[u8] = b"member\0";
 const LARGEST_BLOCK_BYTES: usize = 0xffff;
 const WRAPPED_FILE_LENGTH: u32 = 0x0002_0000;
+const SELF_EXTRACTING_STUB: &[u8] = b"MZ a host before its cabinet ";
+const STUB_FLAG: u8 = 0x40;
 const HEADER_BYTES: usize = 36;
 const FOLDER_BYTES: usize = 8;
 const FILE_FIXED_BYTES: usize = 16;
@@ -45,7 +48,7 @@ fn exact(text: &[u8]) -> Pattern {
     }
 }
 
-fn describe(builder: &mut ImageBuilder, kind: ObjectKind) {
+fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<FoundAtAnOffset>) {
     builder.describe_object_kind(
         kind,
         KindDescription {
@@ -61,7 +64,7 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind) {
             },
             matched_again_as: None,
             found_in_full_scan_retypes: Vec::new(),
-            found_at_an_offset: None,
+            found_at_an_offset: found,
             executable: false,
         },
     );
@@ -92,8 +95,33 @@ fn compiled_image() -> &'static [u8] {
             ObjectKind::MicrosoftCabinet,
             ObjectKind::Gzip,
         ] {
-            describe(&mut builder, kind);
+            describe(&mut builder, kind, None);
         }
+        describe(
+            &mut builder,
+            ObjectKind::CabinetSelfExtracting,
+            Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: ObjectKind::MicrosoftCabinet,
+                    starts_before_the_match: 0,
+                    recorded_up_to_the_file_count: false,
+                },
+                hosts: Hosts::NotIn(vec![ObjectKind::MicrosoftCabinet]),
+            }),
+        );
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RECOGNITION,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &exact(CABINET_MAGIC),
+                outcome: PatternOutcome::TypeFound(TypeFinding {
+                    found: ObjectKind::CabinetSelfExtracting,
+                    required: None,
+                }),
+            })
+            .unwrap();
         builder
             .add_pattern_signature(&PatternSignature {
                 group: GENERIC,
@@ -185,10 +213,15 @@ fn fuzzed(input: &[u8]) {
         return;
     };
     let [flags, file_steps, scan_steps, files] = *chosen;
-    let object = if flags & 1 == 1 {
+    let cabinet = if flags & 1 == 1 {
         wrapped(object, u16::from(file_steps & 1))
     } else {
         object.to_vec()
+    };
+    let object = if flags & STUB_FLAG == STUB_FLAG {
+        [SELF_EXTRACTING_STUB, cabinet.as_slice()].concat()
+    } else {
+        cabinet
     };
     let most_files = u64::from(files % 64).saturating_add(1);
     let limits = Limits {

@@ -74,8 +74,11 @@ pub fn cabinet(folders: &[Folder]) -> io::Result<Vec<u8>> {
     Ok(cabinet_listing(folders, &listing)?.bytes)
 }
 
-#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Result<Built> {
+    let listed = listing
+        .iter()
+        .map(|&(folder, file)| listed_file(folders, folder, file))
+        .collect::<io::Result<Vec<Listed<'_>>>>()?;
     let mut folder_data = Vec::new();
     for folder in folders {
         let joined: Vec<u8> = folder
@@ -85,12 +88,11 @@ pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Re
             .collect();
         folder_data.push(data_blocks(folder.compression, &joined)?);
     }
-    let files_start = HEADER_BYTES + FOLDER_BYTES * folders.len();
-    let file_table_bytes: usize = listing
-        .iter()
-        .map(|(folder, file)| FILE_FIXED_BYTES + folders[*folder].files[*file].name.len() + 1)
-        .sum();
-    let mut data_start = files_start + file_table_bytes;
+    let files_start = sum([HEADER_BYTES, product(FOLDER_BYTES, folders.len())?])?;
+    let file_table_bytes = listed.iter().try_fold(0usize, |total, listed| {
+        sum([total, FILE_FIXED_BYTES, listed.file.name.len(), 1])
+    })?;
+    let mut data_start = sum([files_start, file_table_bytes])?;
     let mut layout = Layout::default();
     let mut folder_table = Vec::new();
     for (folder, blocks) in folders.iter().zip(&folder_data) {
@@ -105,7 +107,7 @@ pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Re
         let mut starts = Vec::new();
         for block in blocks {
             starts.push(data_start);
-            data_start += block.len();
+            data_start = sum([data_start, block.len()])?;
         }
         layout.blocks_at.push(starts);
     }
@@ -124,20 +126,15 @@ pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Re
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&folder_table);
-    for (folder, file) in listing {
-        let offset: usize = folders[*folder].files[..*file]
-            .iter()
-            .map(|earlier| earlier.contents.len())
-            .sum();
-        let file = &folders[*folder].files[*file];
+    for listed in &listed {
         layout.file_entries_at.push(out.len());
-        out.extend_from_slice(&u32_of(file.contents.len()).to_le_bytes());
-        out.extend_from_slice(&u32_of(offset).to_le_bytes());
-        out.extend_from_slice(&u16_of(*folder).to_le_bytes());
+        out.extend_from_slice(&u32_of(listed.file.contents.len()).to_le_bytes());
+        out.extend_from_slice(&u32_of(listed.offset).to_le_bytes());
+        out.extend_from_slice(&u16_of(listed.folder).to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&ARCHIVE_ATTRIBUTE.to_le_bytes());
-        out.extend_from_slice(&file.name);
+        out.extend_from_slice(&listed.file.name);
         out.push(0);
     }
     for blocks in &folder_data {
@@ -146,6 +143,52 @@ pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Re
         }
     }
     Ok(Built { bytes: out, layout })
+}
+
+struct Listed<'f> {
+    folder: usize,
+    offset: usize,
+    file: &'f File,
+}
+
+fn listed_file(folders: &[Folder], folder: usize, file: usize) -> io::Result<Listed<'_>> {
+    let files = &folders
+        .get(folder)
+        .ok_or_else(|| not_listed(folder, file))?
+        .files;
+    let earlier = files.get(..file).ok_or_else(|| not_listed(folder, file))?;
+    Ok(Listed {
+        folder,
+        offset: earlier.iter().try_fold(0usize, |total, earlier| {
+            sum([total, earlier.contents.len()])
+        })?,
+        file: files.get(file).ok_or_else(|| not_listed(folder, file))?,
+    })
+}
+
+fn not_listed(folder: usize, file: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("the listing names file {file} of folder {folder}, which the folders do not hold"),
+    )
+}
+
+fn sum<const N: usize>(terms: [usize; N]) -> io::Result<usize> {
+    terms
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)
+        .ok_or_else(too_large)
+}
+
+fn product(left: usize, right: usize) -> io::Result<usize> {
+    left.checked_mul(right).ok_or_else(too_large)
+}
+
+fn too_large() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the cabinet is larger than memory can address",
+    )
 }
 
 fn data_blocks(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8>>> {
