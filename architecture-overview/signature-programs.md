@@ -79,7 +79,9 @@ Each bound is a setting (Constitution §20), and gets a requirement in `specs/` 
 | `matching.programs` | Whether programs run at all | on |
 | `matching.unsigned-programs` | Whether programs from files outside a signed container run | off |
 
-Content a program hands back counts against `limits.file-size`, `limits.scan-size`, `limits.files` and `limits.depth` like any other child. No new setting bounds it.
+Content a program hands back counts against `limits.file-size`, `limits.scan-size`, `limits.files` and `limits.depth` like any other child, and is produced bytes, kept as ARCHITECTURE's "Where an object's bytes live" keeps any module's output. No new setting bounds it.
+
+A scan runs one program at a time, so `memory.program` is added once to a scan's peak memory (ARCHITECTURE, "Peak memory") and to what `memory.budget` admits. Slice 2 measures that every 32 MiB memory requirement still holds at the defaults.
 
 The compatibility package maps the reference's per-run time option onto `limits.program-instructions` at the rate the study folder measured, and its switches onto the two `matching.` settings.
 
