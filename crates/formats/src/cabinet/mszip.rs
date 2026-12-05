@@ -1,12 +1,13 @@
 use debar_platform::input::InputError;
 
-use crate::cabinet::data_blocks::{DataBlocks, Piece};
+use crate::cabinet::data_blocks::DataBlocks;
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode, Shape};
 
 pub const FRAME_BYTES: usize = 32 * 1024;
-const INPUT_READ_BYTES: u64 = 4096;
+const INPUT_READ_BYTES: usize = 4096;
 const BYTES_AFTER_THE_INPUT: [u8; 2] = [0, 0];
+const INPUT_HELD_BYTES: usize = INPUT_READ_BYTES + BYTES_AFTER_THE_INPUT.len();
 const SYMBOL_LOOKAHEAD_BITS: u32 = 16;
 const CODE_LENGTH_LOOKAHEAD_BITS: u32 = 7;
 const LITERAL_SYMBOLS: usize = 288;
@@ -71,11 +72,11 @@ struct Codes {
 pub struct MszipFrames<'o> {
     cabinet: Object<'o>,
     blocks: DataBlocks,
-    pieces: Vec<Piece>,
     input: Vec<u8>,
     input_used: usize,
     input_ended: bool,
     failed: bool,
+    repaired: bool,
     bit_buffer: u64,
     bits_left: u32,
     window: Vec<u8>,
@@ -88,11 +89,11 @@ impl<'o> MszipFrames<'o> {
         Self {
             cabinet,
             blocks,
-            pieces: Vec::new(),
-            input: Vec::new(),
+            input: Vec::with_capacity(INPUT_HELD_BYTES),
             input_used: 0,
             input_ended: false,
             failed: false,
+            repaired: false,
             bit_buffer: 0,
             bits_left: 0,
             window: vec![0u8; FRAME_BYTES],
@@ -103,6 +104,10 @@ impl<'o> MszipFrames<'o> {
 
     pub const fn read_up_to(&self) -> u64 {
         self.blocks.read_up_to()
+    }
+
+    pub const fn repaired(&self) -> bool {
+        self.repaired
     }
 
     pub fn decoded(&self, length: usize) -> &[u8] {
@@ -145,6 +150,7 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn repair(&mut self) {
+        self.repaired = true;
         if self.flushed == 0 && self.window_position > 0 {
             self.flushed = self.window_position;
         }
@@ -380,22 +386,16 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn read_input(&mut self) -> Step<()> {
-        self.pieces.clear();
-        if !self
-            .blocks
-            .read(&self.cabinet, INPUT_READ_BYTES, &mut self.pieces)?
-        {
-            self.failed = true;
-            return Err(Halt::InputFailed);
-        }
         self.input.clear();
         self.input_used = 0;
-        for piece in &self.pieces {
-            let held = self.input.len();
-            let length = usize::try_from(piece.length).unwrap_or(0);
-            self.input.resize(held.saturating_add(length), 0);
-            let into = self.input.get_mut(held..).unwrap_or_default();
-            self.blocks.bytes_at(&self.cabinet, piece.offset, into)?;
+        if !self.blocks.read_into(
+            &self.cabinet,
+            u64::try_from(INPUT_READ_BYTES).unwrap_or(u64::MAX),
+            &mut self.input,
+        )? {
+            self.input.clear();
+            self.failed = true;
+            return Err(Halt::InputFailed);
         }
         if self.input.is_empty() {
             if self.input_ended {

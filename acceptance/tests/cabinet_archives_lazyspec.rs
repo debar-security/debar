@@ -41,6 +41,7 @@ const MSZIP_MARK_BYTES: usize = 2;
 const STORED_DEFLATE_HEADER_BYTES: usize = 5;
 const DEFLATE_BLOCK_TYPE_BITS: u8 = 0b110;
 const DEFLATE_FINAL_BIT: u8 = 0b1;
+const DECODED_BEFORE_THE_FAILURE: usize = 64;
 const INPUT_REQUEST_BYTES: usize = 4096;
 
 fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
@@ -275,7 +276,8 @@ fn each_cab_entry_is_tested_against_container_signatures_by_its_name_size_and_po
 Test.First:CL_TYPE_MSCAB:*:^readme\\.txt$:0:*:0:0:*:
 Test.Entry:CL_TYPE_MSCAB:*:^d/evil\\.exe$:0:{size}:0:1:*:
 Test.Empty:CL_TYPE_MSCAB:*:^e\\.txt$:0:0:*:2:*:
-Test.Kept:CL_TYPE_MSCAB:*:^dir.sub/x\\.bin$:*:*:*:3:*:
+Test.Kept:CL_TYPE_MSCAB:*:^dir\\\\sub/x\\.bin$:*:*:*:3:*:
+Test.Normalised:CL_TYPE_MSCAB:*:^dir/sub/x\\.bin$:*:*:*:3:*:
 Test.Unextracted:CL_TYPE_MSCAB:*:^z\\.bin$:0:3000:*:4:*:
 Test.AsZip:CL_TYPE_ZIP:*:evil:*:*:*:*:*:
 Test.WrongPosition:CL_TYPE_MSCAB:*:^d/evil\\.exe$:*:*:*:2:*:
@@ -412,6 +414,19 @@ Test.C:CL_TYPE_MSCAB:*:^c\\.txt$:*:*:*:1:*:
         names(&["damaged-structure"]),
         "{REQUIREMENT}"
     );
+    for entry_at in &built.layout.file_entries_at {
+        archive[entry_at + FOLDER_INDEX_AT] = 7;
+    }
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+    assert!(
+        container_detections(&found[0]).is_empty() && members(&found).is_empty(),
+        "{REQUIREMENT}: a cabinet whose every entry is passed over"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["damaged-structure"]),
+        "{REQUIREMENT}: a cabinet whose every entry is passed over still names damaged-structure"
+    );
 }
 
 #[test]
@@ -471,7 +486,7 @@ fn a_stored_folder_cut_short(directory: &Path, compiled: &CompiledImage, require
     assert_eq!(
         member_hashes(&found),
         [sha256(&files[1][..held_of_the_second]), sha256(&files[0])],
-        "{requirement}: a file listed after the cut at a lower offset"
+        "{requirement}: a file listed after the cut at a lower offset holds the same bytes it holds when listed first"
     );
 }
 
@@ -490,8 +505,9 @@ fn an_mszip_block_that_fails_to_decode(
         &[(0, 0), (0, 1)],
     )
     .unwrap();
+    let deflate_at = built.layout.blocks_at[0][1] + DATA_HEADER_BYTES + MSZIP_MARK_BYTES;
     let mut bad_block = built.bytes.clone();
-    bad_block[built.layout.blocks_at[0][1] + DATA_HEADER_BYTES + 2] |= 0x06;
+    bad_block[deflate_at] |= 0x06;
     let mut decoded = [first.as_slice(), second.as_slice()].concat();
     decoded[BLOCK_BYTES..2 * BLOCK_BYTES].fill(0);
     let found = objects(directory, &compiled.image, &bad_block, &[]);
@@ -499,6 +515,35 @@ fn an_mszip_block_that_fails_to_decode(
         member_hashes(&found),
         [sha256(&decoded[..40_000]), sha256(&decoded[40_000..])],
         "{requirement}: an MSZIP block that fails to decode"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["damaged-structure"]),
+        "{requirement}: a file decoded at or after an MSZIP block that failed to decode"
+    );
+
+    let kept = [b'Q'; DECODED_BEFORE_THE_FAILURE];
+    let length = u16::try_from(kept.len()).unwrap();
+    let failing_part_way = [
+        &[0u8][..],
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        &kept,
+        &[DEFLATE_FINAL_BIT | DEFLATE_BLOCK_TYPE_BITS],
+    ]
+    .concat();
+    let payload_end = built.layout.blocks_at[0][2];
+    assert!(deflate_at + failing_part_way.len() <= payload_end);
+    let mut bad_block = built.bytes.clone();
+    bad_block[deflate_at..deflate_at + failing_part_way.len()].copy_from_slice(&failing_part_way);
+    let mut decoded = [first.as_slice(), second.as_slice()].concat();
+    decoded[BLOCK_BYTES..BLOCK_BYTES + kept.len()].copy_from_slice(&kept);
+    decoded[BLOCK_BYTES + kept.len()..2 * BLOCK_BYTES].fill(0);
+    let found = objects(directory, &compiled.image, &bad_block, &[]);
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&decoded[..40_000]), sha256(&decoded[40_000..])],
+        "{requirement}: an MSZIP block that fails to decode keeps what was decoded of it, followed by zeros to 32 KiB"
     );
 }
 
@@ -583,6 +628,43 @@ fn an_mszip_folder_cut_short(directory: &Path, compiled: &CompiledImage, require
     );
 }
 
+fn a_file_that_spends_the_scan_size_limit_exactly(
+    directory: &Path,
+    compiled: &CompiledImage,
+    small: &[u8],
+    requirement: &str,
+) {
+    let fills_the_scan = noise(15, 20_000);
+    let archive = cabinet(&[Folder::of(
+        Compression::Stored,
+        vec![
+            File::new("z.bin", &fills_the_scan),
+            File::new("a.txt", small),
+        ],
+    )])
+    .unwrap();
+    let scan_size = (archive.len() + fills_the_scan.len()).to_string();
+    let found = objects(
+        directory,
+        &compiled.image,
+        &archive,
+        &["--max-scan-size", &scan_size],
+    );
+    assert_eq!(
+        (member_hashes(&found), container_detections(&found[0])),
+        (
+            vec![sha256(&fills_the_scan)],
+            vec!["Test.A.UNOFFICIAL".to_owned()]
+        ),
+        "{requirement}: a file that spends the scan-size limit exactly"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["scan-size"]),
+        "{requirement}: a file left unscanned because the scan-size limit is spent names scan-size among the limits reached, unless it is empty"
+    );
+}
+
 #[test]
 fn a_cab_file_over_a_size_limit_is_cut_to_fit() {
     const REQUIREMENT: &str = "A CAB File Over A Size Limit Is Cut To Fit";
@@ -634,6 +716,8 @@ Test.C:CL_TYPE_MSCAB:*:^c\\.txt$:*:*:*:2:*:
         ["Test.A.UNOFFICIAL"],
         "{REQUIREMENT}"
     );
+
+    a_file_that_spends_the_scan_size_limit_exactly(&directory, &compiled, &small, REQUIREMENT);
 
     let files = [
         text_holding(b"nothing", "the first of three", 10),

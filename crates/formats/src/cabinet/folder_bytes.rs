@@ -156,6 +156,10 @@ impl<'o> MszipStream<'o> {
         self.frames.read_up_to()
     }
 
+    pub const fn repaired(&self) -> bool {
+        self.frames.repaired()
+    }
+
     pub fn reached(&mut self, offset: u64) -> Result<bool, InputError> {
         loop {
             if self

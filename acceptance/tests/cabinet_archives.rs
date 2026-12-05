@@ -9,7 +9,7 @@ const FILE_TYPES: &str = "\
 0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
 ";
 const NO_MATCH: &str = "Test.Absent:0:*:6e6f2066696c6520686f6c647320746869732074657874\n";
-const FILES_SEEN: usize = 5;
+const FILES_IN_THE_CABINET: usize = 4;
 
 fn text(tag: &str, lines: usize) -> Vec<u8> {
     (0..lines)
@@ -52,9 +52,15 @@ fn cabinet_files_read_again_from_their_folders_are_seen_as_when_held() {
     let unbounded = seen_by_signatures(&compiled.image, &input, UNBOUNDED).unwrap();
     let none_held = seen_by_signatures(&compiled.image, &input, NONE_HELD).unwrap();
 
-    assert!(
-        none_held.len() >= FILES_SEEN,
-        "the cabinet and its four files are seen: {none_held:?}"
+    let files_matched: std::collections::BTreeSet<String> = none_held
+        .iter()
+        .filter(|line| line["sight"] == "matched" && line["depth"] == 1)
+        .map(|line| line["object"].to_string())
+        .collect();
+    assert_eq!(
+        files_matched.len(),
+        FILES_IN_THE_CABINET,
+        "each of the cabinet's four files reaches matching: {none_held:?}"
     );
     if let Some(difference) = first_difference(&unbounded, &none_held) {
         panic!("{difference}");

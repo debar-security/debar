@@ -32,21 +32,23 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - It is neither tested nor scanned, and takes no position.
 - The entries after it are tested and scanned.
 - `damaged-structure` is named among the limits reached.
+- A cabinet whose every entry is passed over still names `damaged-structure`.
 
 ## A CAB File Cut Short By Damage Keeps What Its Folder Gave
 
 - A stored file whose folder's data ends early holds the whole 4,096-byte runs, counted from its own start, that the data held.
-- An MSZIP block that fails to decode is replaced by zeros to 32 KiB, and the blocks after it are still decoded.
+- An MSZIP block that fails to decode keeps what was decoded of it, followed by zeros to 32 KiB, and the blocks after it are still decoded.
 - An MSZIP file whose folder's data ends early holds what was decoded and zeros after it, up to 32 KiB of the block being decoded.
 - A file at a higher offset in that folder holds only bytes the folder still had when its data ended, and is empty when it had none.
-- A file listed after it at a lower offset in that folder is read again from the folder's start.
-- A file left shorter than it declares, or empty, names `damaged-structure` among the limits reached.
+- A file listed after it at a lower offset in that folder holds the same bytes it holds when listed first.
+- A file left shorter than it declares, or empty, or decoded at or after an MSZIP block that failed to decode, names `damaged-structure` among the limits reached.
 
 ## A CAB File Over A Size Limit Is Cut To Fit
 
 - A file larger than the file-size limit, or than what remains of the scan-size limit, is cut to fit, and those bytes are scanned.
 - A file cut to the file-size limit raises no limit alert.
 - Once the scan-size limit is spent, the cabinet ends after the next entry is tested.
+- A file left unscanned because the scan-size limit is spent names `scan-size` among the limits reached, unless it is empty.
 - The file-count limit ends the cabinet, and is reported when limit alerts are asked for.
 
 ## A CAB File Compressed With LZX Or Quantum Is Tested And Reported As Not Wholly Scanned

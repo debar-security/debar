@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::alloc::System;
+use std::cell::RefCell;
 use std::io::Write as _;
 
 use cap::Cap;
@@ -10,7 +11,7 @@ use debar_formats::{
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Compression as Level;
 use flate2::write::DeflateEncoder;
 
@@ -36,6 +37,11 @@ const ENTRIES: usize = 400;
 const ALLOCATED_FOR_THE_CATALOGUE: usize = 256 * 1024;
 const ALLOCATED_FOR_EACH_ENTRY: usize = 1024;
 const MSZIP_BLOCKS: usize = 16;
+const RESTARTED_BLOCKS: usize = 3;
+const ONE_BYTE_BLOCKS: usize = 4200;
+const MSZIP_DECODER_HOLDS_AT_MOST: usize = 64 * 1024;
+const HELD_FOR_THE_CATALOGUE_AND_ITS_STATE: usize = 8 * 1024;
+const MALFORMED_FINAL_DEFLATE_BLOCK: u8 = 0b111;
 
 struct Member {
     offset: u32,
@@ -206,6 +212,9 @@ fn mszip_cabinet_of_one_large_member() -> Built {
 
 #[test]
 fn a_cabinet_entry_is_handed_on_before_its_file_is_decoded() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let cabinet = mszip_cabinet_of_one_large_member()?;
     let held = ProducedBytesHeld::default();
 
@@ -240,5 +249,176 @@ fn a_cabinet_entry_is_handed_on_before_its_file_is_decoded() -> Outcome {
         files.next(&mut context(&held)),
         Err(ModuleError::Input(InputError::WorkSpent))
     ));
+    Ok(())
+}
+
+struct FirstReadsKept<'b> {
+    bytes: &'b [u8],
+    read_first: RefCell<Vec<bool>>,
+    read_again_unread: RefCell<Vec<u64>>,
+}
+
+impl<'b> FirstReadsKept<'b> {
+    fn of(bytes: &'b [u8]) -> Self {
+        Self {
+            bytes,
+            read_first: RefCell::new(vec![false; bytes.len()]),
+            read_again_unread: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn offsets(offset: u64, into: &[u8]) -> std::ops::Range<usize> {
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        start..start.saturating_add(into.len())
+    }
+}
+
+impl ObjectBytes for FirstReadsKept<'_> {
+    fn length(&self) -> u64 {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_at(offset, into)?;
+        let mut read_first = self.read_first.borrow_mut();
+        for at in Self::offsets(offset, into) {
+            if let Some(read) = read_first.get_mut(at) {
+                *read = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_at(offset, into)?;
+        let read_first = self.read_first.borrow();
+        let mut unread = self.read_again_unread.borrow_mut();
+        for at in Self::offsets(offset, into) {
+            if !read_first.get(at).copied().unwrap_or(false) {
+                unread.push(u64::try_from(at).unwrap_or(u64::MAX));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn incompressible(length: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+fn mszip_cabinet_read_again_from_its_start() -> Built {
+    let mut blocks = Vec::new();
+    for block in 0..RESTARTED_BLOCKS {
+        let decoded = incompressible(BLOCK_DATA_BYTES, u64::try_from(block)?.saturating_add(7));
+        let mut encoder = DeflateEncoder::new(Vec::new(), Level::default());
+        encoder.write_all(&decoded)?;
+        blocks.push(Block {
+            payload: [MSZIP_MARK, encoder.finish()?.as_slice()].concat(),
+            decoded_length: BLOCK_DATA_BYTES,
+        });
+    }
+    let first_block = u32::try_from(BLOCK_DATA_BYTES)?;
+    one_folder_cabinet(
+        MSZIP,
+        &blocks,
+        &[
+            Member {
+                offset: 0,
+                length: first_block,
+            },
+            Member {
+                offset: 0,
+                length: first_block.saturating_mul(u32::try_from(RESTARTED_BLOCKS)?),
+            },
+        ],
+    )
+}
+
+#[test]
+fn a_folder_decoded_again_reads_for_the_first_time_every_byte_it_had_not_read() -> Outcome {
+    let cabinet = mszip_cabinet_read_again_from_its_start()?;
+    let bytes = FirstReadsKept::of(&cabinet);
+    let held = ProducedBytesHeld::default();
+    let mut files = CABINET_ARCHIVES.open(
+        Object::borrowed(&bytes, WorkMeter::unlimited()),
+        &mut context(&held),
+    )?;
+    let mut parts = 0usize;
+    while let Some(output) = files.next(&mut context(&held))? {
+        if matches!(output, ModuleOutput::Part(_)) {
+            parts = parts.saturating_add(1);
+        }
+    }
+
+    assert_eq!(parts, 2, "both files are extracted");
+    let unread = bytes.read_again_unread.borrow();
+    assert!(
+        unread.is_empty(),
+        "{} bytes were read again without having been read, the first at {:?}",
+        unread.len(),
+        unread.first()
+    );
+    Ok(())
+}
+
+#[test]
+fn an_mszip_decoder_over_blocks_of_one_byte_holds_no_more_than_one_decoder_is_allowed() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let blocks = MSZIP_MARK
+        .iter()
+        .copied()
+        .chain(std::iter::repeat_n(
+            MALFORMED_FINAL_DEFLATE_BLOCK,
+            ONE_BYTE_BLOCKS,
+        ))
+        .map(|byte| Block {
+            payload: vec![byte],
+            decoded_length: 1,
+        })
+        .collect::<Vec<_>>();
+    let cabinet = one_folder_cabinet(
+        MSZIP,
+        &blocks,
+        &[
+            Member {
+                offset: 0,
+                length: 1,
+            },
+            Member {
+                offset: 1,
+                length: 1,
+            },
+        ],
+    )?;
+    let held = ProducedBytesHeld::default();
+    let object = Object::held(cabinet, WorkMeter::unlimited());
+    let before = ALLOCATOR.allocated();
+    let mut files = CABINET_ARCHIVES.open(object, &mut context(&held))?;
+    let mut decoding = 0usize;
+    while let Some(output) = files.next(&mut context(&held))? {
+        if matches!(output, ModuleOutput::Part(_)) {
+            drop(output);
+            decoding = decoding.max(ALLOCATOR.allocated().saturating_sub(before));
+        }
+    }
+
+    let bound = MSZIP_DECODER_HOLDS_AT_MOST
+        .checked_add(HELD_FOR_THE_CATALOGUE_AND_ITS_STATE)
+        .ok_or("the bound is larger than memory can address")?;
+    assert!(decoding > 0, "a file was decoded");
+    assert!(
+        decoding <= bound,
+        "decoding over {ONE_BYTE_BLOCKS} one-byte blocks held {decoding} bytes, more than {bound}"
+    );
     Ok(())
 }

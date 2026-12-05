@@ -96,12 +96,16 @@ impl<'o> PartSource<'o> for CabinetFiles<'o> {
         }
         if matches!(self.state, State::Unopened) {
             self.state = State::Finished;
-            let Some(catalogue) = catalogue(&self.cabinet, Damage::Salvaged)? else {
-                return Err(ModuleError::Damaged { at: 0 });
-            };
-            if catalogue.files_passed_over {
+            let catalogue = catalogue(&self.cabinet, Damage::Salvaged)?;
+            if catalogue
+                .as_ref()
+                .is_none_or(|catalogue| catalogue.files_passed_over)
+            {
                 context.reached_silently(Limit::DamagedStructure);
             }
+            let Some(catalogue) = catalogue else {
+                return Err(ModuleError::Damaged { at: 0 });
+            };
             let read_before_up_to = vec![0; catalogue.folders.len()];
             self.state = State::Walking(Box::new(Walking {
                 catalogue,
@@ -161,6 +165,9 @@ impl<'o> Walking<'o> {
         context: &mut ModuleContext,
     ) -> Result<Step<'o>, InputError> {
         if context.scan_bytes_left() == Some(0) {
+            if file.length > 0 {
+                context.reached_silently(Limit::LargestScan);
+            }
             return Ok(Step::Ended);
         }
         let room = context.room_to_decode().unwrap_or(u64::MAX);
@@ -402,7 +409,7 @@ fn mszip_file<'o>(
     })?;
     let output = Output {
         length: emitted.min(room),
-        whole: emitted >= wanted,
+        whole: emitted >= wanted && !stream.repaired(),
         cut: emitted > room,
     };
     if output.length == 0 {

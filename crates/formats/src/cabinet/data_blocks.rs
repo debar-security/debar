@@ -29,6 +29,7 @@ pub struct DataBlocks {
     unread: Piece,
     closed: bool,
     read_before_up_to: u64,
+    read_up_to: u64,
 }
 
 impl DataBlocks {
@@ -49,6 +50,7 @@ impl DataBlocks {
             },
             closed: false,
             read_before_up_to,
+            read_up_to: 0,
         })
     }
 
@@ -61,7 +63,7 @@ impl DataBlocks {
     }
 
     pub const fn read_up_to(&self) -> u64 {
-        self.position
+        self.read_up_to
     }
 
     pub const fn unread_in_the_block(&self) -> u64 {
@@ -74,20 +76,50 @@ impl DataBlocks {
         wanted: u64,
         pieces: &mut Vec<Piece>,
     ) -> Result<bool, InputError> {
+        self.taken(cabinet, wanted, |_, _, piece| {
+            joined(pieces, piece);
+            Ok(())
+        })
+    }
+
+    pub fn read_into(
+        &mut self,
+        cabinet: &Object<'_>,
+        wanted: u64,
+        into: &mut Vec<u8>,
+    ) -> Result<bool, InputError> {
+        self.taken(cabinet, wanted, |blocks, cabinet, piece| {
+            let held = into.len();
+            into.resize(
+                held.saturating_add(usize::try_from(piece.length).unwrap_or(0)),
+                0,
+            );
+            blocks.bytes_at(
+                cabinet,
+                piece.offset,
+                into.get_mut(held..).unwrap_or_default(),
+            )
+        })
+    }
+
+    fn taken(
+        &mut self,
+        cabinet: &Object<'_>,
+        wanted: u64,
+        mut take: impl FnMut(&mut Self, &Object<'_>, Piece) -> Result<(), InputError>,
+    ) -> Result<bool, InputError> {
         let mut left = wanted;
         while left > 0 {
             if self.unread.length > 0 {
                 let taken = self.unread.length.min(left);
-                joined(
-                    pieces,
-                    Piece {
-                        offset: self.unread.offset,
-                        length: taken,
-                    },
-                );
+                let piece = Piece {
+                    offset: self.unread.offset,
+                    length: taken,
+                };
                 self.unread.offset = self.unread.offset.saturating_add(taken);
                 self.unread.length = self.unread.length.saturating_sub(taken);
                 left = left.saturating_sub(taken);
+                take(self, cabinet, piece)?;
                 continue;
             }
             let Some(fewer) = self.blocks_left.checked_sub(1) else {
@@ -101,8 +133,8 @@ impl DataBlocks {
         Ok(true)
     }
 
-    pub fn bytes_at(
-        &self,
+    fn bytes_at(
+        &mut self,
         cabinet: &Object<'_>,
         offset: u64,
         into: &mut [u8],
@@ -125,6 +157,7 @@ impl DataBlocks {
                 first,
             )?;
         }
+        self.read_up_to = self.read_up_to.max(end);
         Ok(())
     }
 

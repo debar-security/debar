@@ -96,8 +96,8 @@ pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Re
     let mut layout = Layout::default();
     let mut folder_table = Vec::new();
     for (folder, blocks) in folders.iter().zip(&folder_data) {
-        folder_table.extend_from_slice(&u32_of(data_start).to_le_bytes());
-        folder_table.extend_from_slice(&u16_of(blocks.len()).to_le_bytes());
+        folder_table.extend_from_slice(&u32_of(data_start)?.to_le_bytes());
+        folder_table.extend_from_slice(&u16_of(blocks.len())?.to_le_bytes());
         let code = match folder.compression {
             Compression::Stored => STORED,
             Compression::Mszip => MSZIP,
@@ -114,23 +114,23 @@ pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Re
     let mut out = Vec::with_capacity(data_start);
     out.extend_from_slice(SIGNATURE);
     out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&u32_of(data_start).to_le_bytes());
+    out.extend_from_slice(&u32_of(data_start)?.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&u32_of(files_start).to_le_bytes());
+    out.extend_from_slice(&u32_of(files_start)?.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     out.push(VERSION_MINOR);
     out.push(VERSION_MAJOR);
-    out.extend_from_slice(&u16_of(folders.len()).to_le_bytes());
-    out.extend_from_slice(&u16_of(listing.len()).to_le_bytes());
+    out.extend_from_slice(&u16_of(folders.len())?.to_le_bytes());
+    out.extend_from_slice(&u16_of(listing.len())?.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&folder_table);
     for listed in &listed {
         layout.file_entries_at.push(out.len());
-        out.extend_from_slice(&u32_of(listed.file.contents.len()).to_le_bytes());
-        out.extend_from_slice(&u32_of(listed.offset).to_le_bytes());
-        out.extend_from_slice(&u16_of(listed.folder).to_le_bytes());
+        out.extend_from_slice(&u32_of(listed.file.contents.len())?.to_le_bytes());
+        out.extend_from_slice(&u32_of(listed.offset)?.to_le_bytes());
+        out.extend_from_slice(&u16_of(listed.folder)?.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&ARCHIVE_ATTRIBUTE.to_le_bytes());
@@ -204,18 +204,25 @@ fn data_blocks(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8
         };
         let mut data = Vec::with_capacity(packed.len().saturating_add(DATA_HEADER_BYTES));
         data.extend_from_slice(&0u32.to_le_bytes());
-        data.extend_from_slice(&u16_of(packed.len()).to_le_bytes());
-        data.extend_from_slice(&u16_of(block.len()).to_le_bytes());
+        data.extend_from_slice(&u16_of(packed.len())?.to_le_bytes());
+        data.extend_from_slice(&u16_of(block.len())?.to_le_bytes());
         data.extend_from_slice(&packed);
         blocks.push(data);
     }
     Ok(blocks)
 }
 
-fn u32_of(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
+fn beyond_its_field() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "a value does not fit its field in the cabinet",
+    )
 }
 
-fn u16_of(value: usize) -> u16 {
-    u16::try_from(value).unwrap_or(u16::MAX)
+fn u32_of(value: usize) -> io::Result<u32> {
+    u32::try_from(value).map_err(|_| beyond_its_field())
+}
+
+fn u16_of(value: usize) -> io::Result<u16> {
+    u16::try_from(value).map_err(|_| beyond_its_field())
 }
