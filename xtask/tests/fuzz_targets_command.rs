@@ -23,6 +23,7 @@ echo \"$@\" >> \"$CARGO_LOG\"
 case \"$PWD\" in */fuzz) echo \"$@\" >> \"$CARGO_FUZZ_LOG\";; esac
 case \" $* \" in *\" fuzz/Cargo.toml \"*) echo \"$@\" >> \"$CARGO_FUZZ_LOG\";; esac
 if [ \"$1\" = metadata ]; then exec \"$REAL_CARGO\" \"$@\"; fi
+if [ -n \"$CARGO_TAMPER\" ]; then echo '// changed after the check' >> \"$CARGO_TAMPER\"; fi
 ";
 
 struct Repository {
@@ -133,6 +134,10 @@ impl Repository {
     }
 
     fn run_in(&self, task: &str, directory: &Path) -> Output {
+        self.run_in_tampering(task, directory, "")
+    }
+
+    fn run_in_tampering(&self, task: &str, directory: &Path, tampered: &str) -> Output {
         let path = std::env::var("PATH").unwrap_or_default();
         hermetic(Command::new(env!("CARGO_BIN_EXE_xtask")).arg(task))
             .current_dir(directory)
@@ -143,6 +148,7 @@ impl Repository {
             .env("REAL_CARGO", std::env::var("CARGO").unwrap_or_default())
             .env("CARGO_LOG", &self.cargo_log)
             .env("CARGO_FUZZ_LOG", &self.fuzz_log)
+            .env("CARGO_TAMPER", tampered)
             .output()
             .unwrap_or_else(|error| panic!("cannot run xtask: {error}"))
     }
@@ -489,4 +495,24 @@ fn a_fuzz_manifest_with_a_git_source_is_refused_by_name_before_cargo_reads_it() 
         "{}",
         control.fuzz_workspace_invocations()
     );
+}
+
+#[test]
+fn a_fuzz_source_changed_after_it_was_checked_fails_the_compile_by_name() {
+    for task in ["fuzz-targets", "fuzz"] {
+        let repository = Repository::with_targets(&format!("changed-{task}"), &[REGISTERED_TARGET]);
+        let tampered = repository.root.join(REGISTERED_TARGET);
+
+        let outcome =
+            repository.run_in_tampering(task, &repository.root, &tampered.display().to_string());
+
+        assert!(!outcome.status.success(), "{task}");
+        let reason = String::from_utf8_lossy(&outcome.stderr);
+        assert!(
+            reason.contains(&format!(
+                "{REGISTERED_TARGET} changed after it was checked and before it was compiled"
+            )),
+            "{task}: {reason}"
+        );
+    }
 }

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -9,7 +10,8 @@ use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_roots::{WorkspaceMember, fuzz_roots, pinned_channel};
 use xtask::fuzz_tree::{
-    FuzzTreeReading, lies_under_a_symlink, list_directory, read_the_fuzz_tree, the_fuzz_tree_screen,
+    FuzzTreeReading, lies_under_a_symlink, list_directory, paths_changed_between,
+    read_the_fuzz_tree, the_fuzz_tree_screen,
 };
 use xtask::layers::{deny_wrapper_findings, fuzz_dependency_findings, layer_findings};
 use xtask::lint_tables::{
@@ -143,7 +145,7 @@ impl Check {
             Self::UnsafeCode => check_unsafe_code(root),
             Self::Workflows => run_command(root, "zizmor", &[WORKFLOWS]),
             Self::FuzzTargets => {
-                check_lint_tables(root)?;
+                let checked = check_lint_tables_of_the_fuzz_tree(root)?;
                 let fuzz = root.join(FUZZ_DIRECTORY);
                 let pinned = format!("+{}", pinned_stable_channel(root)?);
                 run_command(&fuzz, "cargo", &[&pinned, "fmt", "--check"])?;
@@ -160,7 +162,8 @@ impl Check {
                         "warnings",
                     ],
                 )?;
-                run_command(&fuzz, "cargo", &[&pinned, "test", "--lib", "--locked"])
+                run_command(&fuzz, "cargo", &[&pinned, "test", "--lib", "--locked"])?;
+                fuzz_sources_are_unchanged_since(root, &checked)
             }
         }
     }
@@ -319,7 +322,7 @@ fn run_miri(root: &Path) -> Result<(), Failure> {
 }
 
 fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
-    Check::LintTables.run(root)?;
+    let checked = check_lint_tables_of_the_fuzz_tree(root)?;
     screen_the_fuzz_manifest(root)?;
     let nightly = read_text(root, NIGHTLY_TOOLCHAIN_FILE)?;
     let toolchain = format!("+{}", nightly.trim());
@@ -336,6 +339,7 @@ fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
     })?;
     eprintln!("==> build every fuzz target");
     run_command(&fuzz, "cargo", &[&toolchain, "fuzz", "build"])?;
+    fuzz_sources_are_unchanged_since(root, &checked)?;
     let listing = command_output(&fuzz, "cargo", &[&toolchain, "fuzz", "list"])?;
     let time_limit = format!("-max_total_time={seconds}");
     let failed: Vec<&str> = listing
@@ -521,10 +525,7 @@ fn read_the_fuzz_tree_of(root: &Path) -> Result<FuzzTreeReading, Failure> {
     let is_symlinked = |path: &str| lies_under_a_symlink(root, path);
     let linked = the_fuzz_tree_screen(&tracked, &is_symlinked);
     if !linked.is_empty() {
-        return Ok(FuzzTreeReading {
-            findings: linked,
-            manifest: None,
-        });
+        return Ok(FuzzTreeReading::refused(linked));
     }
     let workspace_members = workspace_members(root)?;
     let read = |path: &str| read_text(root, path).ok();
@@ -543,9 +544,27 @@ fn read_the_fuzz_tree_of(root: &Path) -> Result<FuzzTreeReading, Failure> {
 }
 
 fn check_lint_tables(root: &Path) -> Result<(), Failure> {
+    check_lint_tables_of_the_fuzz_tree(root).map(drop)
+}
+
+fn fuzz_sources_are_unchanged_since(
+    root: &Path,
+    checked: &BTreeMap<String, String>,
+) -> Result<(), Failure> {
+    let reading = read_the_fuzz_tree_of(root)?;
+    report_findings(&reading.findings)?;
+    let changed: Vec<String> = paths_changed_between(checked, &reading.checked)
+        .into_iter()
+        .map(|path| format!("{path} changed after it was checked and before it was compiled"))
+        .collect();
+    report_findings(&changed)
+}
+
+fn check_lint_tables_of_the_fuzz_tree(root: &Path) -> Result<BTreeMap<String, String>, Failure> {
     let reading = read_the_fuzz_tree_of(root)?;
     let Some(fuzz_manifest) = reading.manifest else {
-        return report_findings(&reading.findings);
+        report_findings(&reading.findings)?;
+        return Ok(reading.checked);
     };
     let tracked = tracked_paths(root)?;
     let members = workspace(root)?
@@ -567,7 +586,8 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
     let mut findings = lint_table_findings(&read_text(root, WORKSPACE_MANIFEST)?, &members)?;
     findings.extend(clippy_configurations_outside_the_root(&tracked));
     findings.extend(reading.findings);
-    report_findings(&findings)
+    report_findings(&findings)?;
+    Ok(reading.checked)
 }
 
 fn pinned_stable_channel(root: &Path) -> Result<String, Failure> {
