@@ -155,6 +155,11 @@ impl TakenFromTheRoom {
         self.covers_capacity(capacity_of(bytes))
     }
 
+    fn most_it_could_cover(&self) -> u64 {
+        let others = self.room.held.get().saturating_sub(self.bytes);
+        self.room.most.saturating_sub(others)
+    }
+
     fn covers_capacity(&mut self, capacity: u64) -> bool {
         let others = self.room.held.get().checked_sub(self.bytes);
         let held = others.and_then(|others| others.checked_add(capacity));
@@ -370,12 +375,10 @@ pub fn room_made_for(bytes: &mut Vec<u8>, taken: &mut TakenFromTheRoom, more: us
         return true;
     }
     let doubled = bytes.capacity().saturating_mul(2).max(needed);
-    let Some(target) = [doubled, needed]
-        .into_iter()
-        .find(|target| taken.covers_capacity(u64::try_from(*target).unwrap_or(u64::MAX)))
-    else {
+    let target = doubled.min(usize::try_from(taken.most_it_could_cover()).unwrap_or(usize::MAX));
+    if target < needed || !taken.covers_capacity(u64::try_from(target).unwrap_or(u64::MAX)) {
         return false;
-    };
+    }
     bytes.reserve_exact(target.saturating_sub(bytes.len()));
     taken.covers(bytes)
 }
@@ -555,7 +558,9 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use super::{HeldRoom, Pipeline, Resume, SourceFactory, StageOutcome, StageReport};
+    use super::{
+        HeldRoom, Pipeline, Resume, SourceFactory, StageOutcome, StageReport, room_made_for,
+    };
     use crate::object::Object;
     use crate::pdf::objects::Filter;
     use crate::pulled::{PullFactory, Reading, Regenerated, WindowSource};
@@ -786,6 +791,32 @@ mod tests {
         stream.push(b'\r');
         stream.extend_from_slice(then_a_line_of);
         stream
+    }
+
+    #[test]
+    fn held_input_filled_in_small_steps_up_to_its_room_copies_at_most_twice_what_it_holds() {
+        const ROOM: usize = 16 * 1024 * 1024 - 4096;
+        const STEP: usize = 4 * 1024;
+        let room = HeldRoom::within(u64::try_from(ROOM).unwrap());
+        let mut taken = room.nothing_taken();
+        let mut held = Vec::new();
+        let mut copied_by_growing = 0usize;
+
+        while held.len() + STEP <= ROOM {
+            let capacity = held.capacity();
+            assert!(room_made_for(&mut held, &mut taken, STEP));
+            if held.capacity() != capacity {
+                copied_by_growing += held.len();
+            }
+            held.extend_from_slice(&[0u8; STEP]);
+        }
+
+        assert!(!room_made_for(&mut held, &mut taken, STEP));
+        assert!(
+            copied_by_growing <= 2 * held.len(),
+            "{copied_by_growing} bytes copied growing to {} bytes in steps of {STEP}",
+            held.len()
+        );
     }
 
     fn layers_retried_after(failed_attempt_bytes: usize, filters: usize) -> Vec<Vec<u8>> {
