@@ -91,7 +91,6 @@ Ideas for inside the layers. None is decided; each is settled in the design of i
 
 Rules that are written down but not yet enforced by a machine. Each is removed from this list when it runs on every change.
 
-- Every format module is fuzzed (Constitution §8). `cargo xtask fuzz` runs every fuzz target for 30 seconds on every change; ClusterFuzzLite, with longer runs weekly, arrives with the first format module.
 - Audits of every dependency with cargo-vet. The tool is in the toolchain image; the audit set is started with the first dependency linked into a release.
 - Mutation testing with cargo-mutants and coverage with cargo-llvm-cov, weekly. Both tools are in the toolchain image.
 - Resource budgets (Constitution §12) gated on allocation counts and proportional set size. Start time and throughput are gated on instruction counts and memory on private and resident bytes read from `/proc`.
