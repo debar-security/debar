@@ -15,6 +15,8 @@ From the top down:
 | **Image** | The compiled form of all loaded databases, read in place from a memory map | Parses a database at scan time |
 | **Platform** | The gates to everything outside the process: scanned content, the filesystem, memory maps, the network, the clock and randomness (Constitution §9) | Holds any scanning logic |
 
+How a format module runs a signature's program, and how the scan core drives it, is in [signature-programs.md](./signature-programs.md).
+
 ## Beside the layers
 
 Two tools produce the image. They use the image layer and the platform layer, and nothing above.
@@ -272,5 +274,3 @@ The spill is always encrypted; there is no setting to turn it off.
 ## What is not settled here
 
 This document fixes the layers, the direction of dependency, and where an object's bytes live. The inside of each layer is designed when its piece of work starts, agreed with a person, and what it builds is specified in `specs/`. How layers map to crates is decided with the first crate. The candidates under consideration are in [ROADMAP.md](./ROADMAP.md).
-
-Signature programs (piece 7): [signature-programs.md](./signature-programs.md).
