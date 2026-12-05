@@ -24,7 +24,7 @@ A publisher may control who downloads from its servers, separately from what may
 - **A folder** (`debar update --from FOLDER`), filled by the publisher's supported mirroring tool on the same machine or a shared one. **This is the documented default**: it needs no mirror, no HTTP server and no network in Debar, and the publisher's own tool keeps its access rules.
 - **A mirror the operator runs** (`update.mirrors`), serving that same tool's output over HTTP or HTTPS, for many machines behind one address.
 
-**Either way, only whole databases the publisher signed are taken**, by the same rules: signed or refused, forward only, fresh enough (below). A database the publisher did not sign as a whole is refused, whatever tool made it, so a folder or mirror holding anything but the mirroring tool's output is refused. The format part verifies a whole database by its publisher's signature, in the forms named in "Verify" below, with nothing inferred. A database built from patches would be verifiable only through the signed index inside it, which needs its archive parsed before anything is verified, and rests on an inference about patches that is not yet confirmed (build step 5).
+**Either way, only whole databases the publisher signed are taken**, by the same rules: signed or refused, forward only, fresh enough (below). A database the publisher did not sign as a whole is refused, whatever tool made it, so a folder or mirror holding anything but the mirroring tool's output is refused. The format part verifies a whole database by its publisher's signature, in the forms named in "Verify" below, with nothing inferred. Patches stay off until build step 5 confirms they can be verified.
 
 **Switching.** A deployment that runs the format's own updater today replaces it with the publisher's mirroring tool and points `--from` at that tool's folder. The first format's compatibility package does this in its recipe.
 
@@ -145,6 +145,8 @@ A first install has no image until its first update succeeds, and an update that
 **Local only, or copied.** An image is mapped in place only from a filesystem on an allow-list of local ones, read through the filesystem gate: the local disk filesystems (ext2, ext3 and ext4, XFS, Btrfs, F2FS, ZFS), tmpfs, and the overlay that container images use. On these, every writer passes the local kernel's permission checks, which "An Image Someone Else Could Change While Debar Uses It Is Refused" relies on.
 
 An image on any other filesystem (NFS, SMB, FUSE, 9p, virtiofs, vboxsf, a cluster filesystem, or one not yet named) is copied first, into an unnamed file in `image.copy-directory`, which must be on a listed filesystem, and the copy is mapped. No other process can name, change or shorten that file, so the mapping meets Constitution §18 with no exception, wherever the image came from (#26). The cost is one copy of the image, about 496 MB today, of time and of space in `image.copy-directory`, at each start and each swap on such a filesystem. A serverless cold start that copies the image to `/tmp` already pays it, and gVisor sandboxes, which serve files over 9p, map the copy. The signal is still read from `image.path` itself.
+
+An overlay whose lower layers sit on a shared filesystem, such as a container image served from a network or host-shared volume, is treated as that filesystem and gets the copy path too.
 
 ## Against the security model
 
