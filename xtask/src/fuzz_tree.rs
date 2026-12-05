@@ -12,6 +12,34 @@ const BUILD_DIRECTORY: &str = "fuzz/target";
 pub struct FuzzTreeReading {
     pub findings: Vec<LintTableFinding>,
     pub manifest: Option<String>,
+    pub checked: BTreeMap<String, String>,
+}
+
+impl FuzzTreeReading {
+    #[must_use]
+    pub fn refused(findings: Vec<LintTableFinding>) -> Self {
+        Self {
+            findings,
+            manifest: None,
+            checked: BTreeMap::new(),
+        }
+    }
+}
+
+#[must_use]
+pub fn paths_changed_between(
+    checked: &BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut paths: Vec<String> = checked
+        .keys()
+        .chain(now.keys())
+        .filter(|path| checked.get(*path) != now.get(*path))
+        .cloned()
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 fn finding(path: &str, relaxation: &str) -> LintTableFinding {
@@ -110,18 +138,12 @@ pub fn read_the_fuzz_tree(
     match files_on_disk(tree) {
         Ok(on_disk) => present.extend(on_disk),
         Err(unreadable) => {
-            return FuzzTreeReading {
-                findings: unreadable,
-                manifest: None,
-            };
+            return FuzzTreeReading::refused(unreadable);
         }
     }
     present.sort();
     present.dedup();
-    let refused = |findings: Vec<LintTableFinding>| FuzzTreeReading {
-        findings,
-        manifest: None,
-    };
+    let refused = FuzzTreeReading::refused;
     let linked = fuzz_tree_symlinks(&present, tree.is_symlinked);
     if !linked.is_empty() {
         return refused(linked);
@@ -182,14 +204,16 @@ pub fn read_the_fuzz_tree(
             exists: tree.exists,
         },
     ));
-    for (path, text) in snapshot.into_inner() {
-        if (tree.read)(&path).as_deref() != Some(text.as_str()) {
-            findings.push(finding(&path, "changed while the check ran"));
+    let checked = snapshot.into_inner();
+    for (path, text) in &checked {
+        if (tree.read)(path).as_deref() != Some(text.as_str()) {
+            findings.push(finding(path, "changed while the check ran"));
         }
     }
     FuzzTreeReading {
         findings,
         manifest: Some(manifest),
+        checked,
     }
 }
 
