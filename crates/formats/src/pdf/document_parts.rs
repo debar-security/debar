@@ -11,6 +11,7 @@ use crate::pdf::object_dictionary::read_object;
 use crate::pdf::object_streams::ObjectStreams;
 use crate::pdf::objects::{Mark, ObjectTable, find_objects};
 use crate::pdf::searchable::Searchable;
+use crate::pdf::stream_length::LengthValueWalk;
 
 const HEADER: &[u8] = b"%PDF-";
 const HEADER_SEARCHED_WITHIN: u64 = 1032;
@@ -94,8 +95,15 @@ fn open<'o>(object: &Object<'o>) -> Result<Option<OpenDocument<'o>>, ModuleError
     let mut table = ObjectTable::default();
     let mut signs = DocumentSigns::default();
     find_objects(&document, &mut table);
+    let mut length_value_walk = LengthValueWalk::new(&document);
     for index in 0..table.len() {
         read_object(&document, &mut table, index, &mut signs);
+        let Some(object) = table.get_mut(index) else {
+            break;
+        };
+        if length_value_walk.record(object).is_err() {
+            break;
+        }
     }
     document.take_failure()?;
     Ok(Some(OpenDocument {
