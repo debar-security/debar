@@ -243,6 +243,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "mach_o_universal_binaries"
+path = "../crates/formats/fuzz_targets/mach_o_universal_binaries.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "executable_layouts"
 path = "../crates/formats/fuzz_targets/executable_layouts.rs"
 test = false

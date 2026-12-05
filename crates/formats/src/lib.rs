@@ -15,6 +15,7 @@ mod html;
 mod limits;
 mod little_endian;
 mod lzma_history;
+mod mach_o_universal;
 mod mail;
 mod module;
 mod object;
@@ -47,6 +48,7 @@ pub use object::Object;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages};
+pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
@@ -63,6 +65,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &XZ_FILES,
     &SEVEN_ZIP_ARCHIVES,
     &TAR_ARCHIVES,
+    &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,
     &HTML_PAGES,
