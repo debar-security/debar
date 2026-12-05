@@ -6,8 +6,8 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use debar_platform::spill::{
-    CHUNK_BYTES, ChunkPlace, KeyPages, OpeningError, PAGE_BYTES, PageInChunk, SLOT_BYTES,
-    SealedSlot, SpilledContent,
+    CHUNK_BYTES, ChunkPlace, KeyPages, OpeningError, PAGE_BYTES, PageInChunk, SLOT_BYTES, ScanKey,
+    Seal, SealedSlot, SpilledContent,
 };
 
 const SEALED_PLACE: ChunkPlace = ChunkPlace {
@@ -17,10 +17,10 @@ const SEALED_PLACE: ChunkPlace = ChunkPlace {
 const OPENED_FOR_OTHER_CONTENT: u8 = 0b01;
 const OPENED_FOR_ANOTHER_CHUNK: u8 = 0b10;
 const TAG_BYTES: usize = 16;
-const SETTINGS_BYTES: usize = 3;
+const SETTINGS_BYTES: usize = 4;
 const CHANGE_BYTES: usize = 4;
 
-static KEY_PAGES: OnceLock<Option<Arc<KeyPages>>> = OnceLock::new();
+static KEY_PAGES: OnceLock<Arc<KeyPages>> = OnceLock::new();
 
 struct Changes {
     flipped: Vec<u8>,
@@ -61,32 +61,46 @@ fn change_offset(change: [u8; CHANGE_BYTES]) -> Option<(usize, u8)> {
     Some((offset, flip))
 }
 
+#[expect(clippy::expect_used)]
+fn a_key_for_this_input() -> ScanKey {
+    KEY_PAGES
+        .get_or_init(|| {
+            KeyPages::lock(NonZeroUsize::MIN).expect("the fuzz target's spill key page is locked")
+        })
+        .key_for_a_scan()
+        .expect("the one key taken for an input is given back before the next")
+}
+
+#[expect(clippy::expect_used)]
+fn seal_the_chunk(key: &mut ScanKey, chunk: &[u8], into: &mut SealedSlot) -> Seal {
+    key.seal_chunk(SEALED_PLACE, chunk, into)
+        .expect("a chunk of 1 to CHUNK_BYTES bytes is sealed")
+}
+
 fn fuzzed(data: &[u8]) {
-    let Some(pages) = KEY_PAGES.get_or_init(|| KeyPages::lock(NonZeroUsize::MIN).ok()) else {
-        return;
-    };
-    let Ok(mut key) = pages.key_for_a_scan() else {
-        return;
-    };
-    let Some(([opened_for, length_high, length_low], changes)) = data
+    let Some(([opened_for, length_high, length_middle, length_low], changes)) = data
         .split_first_chunk::<SETTINGS_BYTES>()
         .map(|(settings, rest)| (*settings, rest))
     else {
         return;
     };
-    let Some(chunk_length) = usize::from(u16::from_be_bytes([length_high, length_low]))
-        .checked_rem(CHUNK_BYTES)
-        .and_then(|length| length.checked_add(1))
-    else {
+    let Some(chunk_length) = usize::try_from(u32::from_be_bytes([
+        0,
+        length_high,
+        length_middle,
+        length_low,
+    ]))
+    .ok()
+    .and_then(|length| length.checked_rem(CHUNK_BYTES))
+    .and_then(|length| length.checked_add(1)) else {
         return;
     };
+    let mut key = a_key_for_this_input();
     let chunk: Vec<u8> = (0..chunk_length)
         .map(|index| index.to_le_bytes()[0])
         .collect();
     let mut sealed = SealedSlot::new();
-    let Ok(seal) = key.seal_chunk(SEALED_PLACE, &chunk, &mut sealed) else {
-        return;
-    };
+    let seal = seal_the_chunk(&mut key, &chunk, &mut sealed);
 
     let mut changes_made = Changes {
         flipped: vec![0; SLOT_BYTES],

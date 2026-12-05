@@ -364,12 +364,28 @@ impl WrittenValue {
 impl fmt::Display for WrittenValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Text(text) => write!(formatter, "\"{text}\""),
+            Self::Text(text) => write_as_a_basic_string(formatter, text),
             Self::Number(number) if i64::try_from(*number).is_ok() => write!(formatter, "{number}"),
             Self::Number(number) => write!(formatter, "\"{number}\""),
             Self::Switch(on) => write!(formatter, "{on}"),
         }
     }
+}
+
+fn write_as_a_basic_string(formatter: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    formatter.write_str("\"")?;
+    for character in text.chars() {
+        match character {
+            '"' => formatter.write_str("\\\"")?,
+            '\\' => formatter.write_str("\\\\")?,
+            '\n' => formatter.write_str("\\n")?,
+            '\t' => formatter.write_str("\\t")?,
+            '\r' => formatter.write_str("\\r")?,
+            control if control.is_control() => write!(formatter, "\\u{:04X}", u32::from(control))?,
+            plain => write!(formatter, "{plain}")?,
+        }
+    }
+    formatter.write_str("\"")
 }
 
 fn number_with_units(text: &str, units: &[(&str, u64)]) -> Number {
@@ -501,6 +517,26 @@ mod tests {
             Ok(Value::Amount(Amount::Bounded(1_500)))
         );
         assert!(DURATION.parse("120").is_err());
+    }
+
+    #[test]
+    fn a_directory_is_written_as_a_toml_string_that_reads_back_to_the_same_directory() {
+        let directory = Kind::Directory {
+            default: "/var/tmp",
+        };
+        for text in [
+            "/var/tmp",
+            "/spill/with \"quotes\"",
+            "/spill\\with\\backslashes",
+            "/spill/with\na line break",
+            "/spill/with\ttab\u{7}bell",
+        ] {
+            let value = directory.parse(text).unwrap();
+            let line = format!("directory = {}", directory.written(value.clone()));
+            let table: toml::Table = line.parse().unwrap();
+            let read_back = table["directory"].as_str().unwrap();
+            assert_eq!(directory.parse(read_back), Ok(value), "{line}");
+        }
     }
 
     #[test]

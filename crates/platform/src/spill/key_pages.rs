@@ -1,17 +1,21 @@
 use std::fmt;
+use std::hint::black_box;
 use std::io;
+use std::mem::size_of;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use aes_gcm::{Aes256Gcm, KeyInit};
 use memmap2::MmapMut;
 use zeroize::Zeroize;
 
+use super::held_on_page::{HeldOnPage, NotPlaced};
 use super::sealing::ScanKey;
 use crate::randomness::{RandomnessUnavailable, fill_with_random_bytes};
 
 const KEY_BYTES: usize = 32;
-const KEYS_PER_PAGE: usize = 128;
-const KEY_PAGE_BYTES: usize = KEY_BYTES * KEYS_PER_PAGE;
+const PAGE_BYTES: usize = 4096;
+const STACK_BYTES_WIPED_AFTER_MAKING_A_CIPHER: usize = 16 * 1024;
 
 #[derive(Debug)]
 pub enum KeyPagesError {
@@ -20,6 +24,7 @@ pub enum KeyPagesError {
     Lock { reason: io::Error },
     KeepOutOfCoreDumps { reason: io::Error },
     EveryKeyTaken { scans_at_once: NonZeroUsize },
+    CipherDoesNotFit,
     Randomness(RandomnessUnavailable),
 }
 
@@ -45,6 +50,12 @@ impl fmt::Display for KeyPagesError {
                 formatter,
                 "every spill key is taken: the key pages hold keys for {scans_at_once} scans at once"
             ),
+            Self::CipherDoesNotFit => {
+                write!(
+                    formatter,
+                    "a scan's spill cipher does not fit on its key page"
+                )
+            }
             Self::Randomness(error) => write!(formatter, "cannot draw a spill key: {error}"),
         }
     }
@@ -52,94 +63,89 @@ impl fmt::Display for KeyPagesError {
 
 impl std::error::Error for KeyPagesError {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct KeySlot(usize);
-
 pub struct KeyPages {
     scans_at_once: NonZeroUsize,
-    keys: Mutex<LockedKeys>,
-}
-
-struct LockedKeys {
-    memory: MmapMut,
-    taken: Vec<bool>,
+    free: Mutex<Vec<MmapMut>>,
 }
 
 impl KeyPages {
     pub fn lock(scans_at_once: NonZeroUsize) -> Result<Arc<Self>, KeyPagesError> {
-        let too_many = || KeyPagesError::TooManyScans { scans_at_once };
-        let bytes = scans_at_once
-            .get()
-            .div_ceil(KEYS_PER_PAGE)
-            .checked_mul(KEY_PAGE_BYTES)
-            .ok_or_else(too_many)?;
-        let memory = MmapMut::map_anon(bytes).map_err(|reason| KeyPagesError::Map { reason })?;
-        memory
-            .lock()
-            .map_err(|reason| KeyPagesError::Lock { reason })?;
-        keep_out_of_core_dumps(&memory)?;
+        let page_bytes = size_of::<Aes256Gcm>()
+            .checked_add(KEY_BYTES)
+            .and_then(|bytes| bytes.checked_next_multiple_of(PAGE_BYTES))
+            .ok_or(KeyPagesError::CipherDoesNotFit)?;
+        let mut free = Vec::new();
+        free.try_reserve_exact(scans_at_once.get())
+            .map_err(|_| KeyPagesError::TooManyScans { scans_at_once })?;
+        for _ in 0..scans_at_once.get() {
+            free.push(locked_page(page_bytes)?);
+        }
         Ok(Arc::new(Self {
             scans_at_once,
-            keys: Mutex::new(LockedKeys {
-                memory,
-                taken: vec![false; scans_at_once.get()],
-            }),
+            free: Mutex::new(free),
         }))
     }
 
     pub fn key_for_a_scan(self: &Arc<Self>) -> Result<ScanKey, KeyPagesError> {
-        let mut keys = self.locked_keys();
-        let LockedKeys { memory, taken } = &mut *keys;
-        let (index, (key, is_taken)) = memory
-            .as_chunks_mut::<KEY_BYTES>()
-            .0
-            .iter_mut()
-            .zip(taken.iter_mut())
-            .enumerate()
-            .find(|(_, (_, is_taken))| !**is_taken)
+        let page = self
+            .free_pages()
+            .pop()
             .ok_or(KeyPagesError::EveryKeyTaken {
                 scans_at_once: self.scans_at_once,
             })?;
-        fill_with_random_bytes(key).map_err(KeyPagesError::Randomness)?;
-        *is_taken = true;
-        drop(keys);
-        Ok(ScanKey::new(Arc::clone(self), KeySlot(index)))
-    }
-
-    pub(super) fn with_key<T>(
-        &self,
-        slot: KeySlot,
-        use_key: impl FnOnce(&[u8; KEY_BYTES]) -> T,
-    ) -> Option<T> {
-        let keys = self.locked_keys();
-        let key = keys.memory.as_chunks::<KEY_BYTES>().0.get(slot.0)?;
-        Some(use_key(key))
-    }
-
-    pub(super) fn give_back(&self, slot: KeySlot) {
-        let mut keys = self.locked_keys();
-        let LockedKeys { memory, taken } = &mut *keys;
-        if let Some(key) = memory.as_chunks_mut::<KEY_BYTES>().0.get_mut(slot.0) {
-            key.zeroize();
-        }
-        if let Some(is_taken) = taken.get_mut(slot.0) {
-            *is_taken = false;
+        let placed = HeldOnPage::place(page, cipher_from_a_key_drawn_here);
+        wipe_the_stack_a_cipher_was_made_on();
+        match placed {
+            Ok(cipher) => Ok(ScanKey::new(Arc::clone(self), cipher)),
+            Err(NotPlaced::DoesNotFit(page)) => {
+                self.give_back(page);
+                Err(KeyPagesError::CipherDoesNotFit)
+            }
+            Err(NotPlaced::NotMade(page, error)) => {
+                self.give_back(page);
+                Err(error)
+            }
         }
     }
 
-    fn locked_keys(&self) -> MutexGuard<'_, LockedKeys> {
-        self.keys.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(super) fn give_back(&self, mut page: MmapMut) {
+        page.zeroize();
+        self.free_pages().push(page);
+    }
+
+    fn free_pages(&self) -> MutexGuard<'_, Vec<MmapMut>> {
+        self.free.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl Drop for LockedKeys {
+impl Drop for KeyPages {
     fn drop(&mut self) {
-        self.memory.zeroize();
+        for page in self.free_pages().iter_mut() {
+            page.zeroize();
+        }
     }
 }
 
-fn keep_out_of_core_dumps(memory: &MmapMut) -> Result<(), KeyPagesError> {
-    memory
-        .advise(memmap2::Advice::DontDump)
-        .map_err(|reason| KeyPagesError::KeepOutOfCoreDumps { reason })
+fn locked_page(bytes: usize) -> Result<MmapMut, KeyPagesError> {
+    let page = MmapMut::map_anon(bytes).map_err(|reason| KeyPagesError::Map { reason })?;
+    page.lock()
+        .map_err(|reason| KeyPagesError::Lock { reason })?;
+    page.advise(memmap2::Advice::DontDump)
+        .map_err(|reason| KeyPagesError::KeepOutOfCoreDumps { reason })?;
+    Ok(page)
+}
+
+fn cipher_from_a_key_drawn_here(scratch: &mut [u8]) -> Result<Aes256Gcm, KeyPagesError> {
+    let (key, _) = scratch
+        .split_first_chunk_mut::<KEY_BYTES>()
+        .ok_or(KeyPagesError::CipherDoesNotFit)?;
+    fill_with_random_bytes(key).map_err(KeyPagesError::Randomness)?;
+    Ok(Aes256Gcm::new((&*key).into()))
+}
+
+#[inline(never)]
+fn wipe_the_stack_a_cipher_was_made_on() {
+    let mut stack = [0_u8; STACK_BYTES_WIPED_AFTER_MAKING_A_CIPHER];
+    stack.zeroize();
+    black_box(&stack);
 }

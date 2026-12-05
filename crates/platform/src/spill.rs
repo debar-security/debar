@@ -1,3 +1,5 @@
+mod directory_descriptor;
+mod held_on_page;
 mod key_pages;
 mod private_directory;
 mod sealing;
@@ -7,9 +9,10 @@ use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub use key_pages::{KeyPages, KeyPagesError};
+pub use private_directory::SweepOutcome;
 pub use sealing::{
     CHUNK_BYTES, ChunkPlace, OpeningError, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, SLOT_BYTES,
     ScanKey, Seal, SealedSlot, SealingError, SpilledContent,
@@ -24,52 +27,104 @@ use crate::randomness::{RandomnessUnavailable, fill_with_random_bytes};
 pub const SLOTS_PER_STEP: u64 = 128;
 pub const STEP_BYTES: u64 = 16_842_752;
 
+const MOST_SET_UPS: usize = 8;
 const PROBE_PLACE: ChunkPlace = ChunkPlace {
     content: SpilledContent::Stack,
     chunk: 0,
 };
 
 pub struct Spill {
+    made_in: PathBuf,
+    scans_at_once: NonZeroUsize,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    keys: Option<Arc<KeyPages>>,
+    set_up: Option<SetUp>,
+}
+
+struct SetUp {
     directory: PrivateDirectory,
-    keys: Arc<KeyPages>,
+    swept: SweepOutcome,
 }
 
 impl Spill {
-    pub fn set_up(
-        spill_directory: &Path,
-        scans_at_once: NonZeroUsize,
-    ) -> Result<Self, SpillSetupError> {
-        let directory = PrivateDirectory::make_in(spill_directory)?;
-        directory.sweep_the_others()?;
-        let keys = KeyPages::lock(scans_at_once).map_err(SpillSetupError::KeyPages)?;
-        let spill = Self { directory, keys };
-        spill.probe()?;
-        Ok(spill)
+    #[must_use]
+    pub fn in_directory(spill_directory: &Path, scans_at_once: NonZeroUsize) -> Self {
+        Self {
+            made_in: spill_directory.to_path_buf(),
+            scans_at_once,
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    pub fn set_up(&self) -> Result<(), SpillSetupError> {
+        self.file_for_a_scan().map(drop)
     }
 
     pub fn file_for_a_scan(&self) -> Result<SpillFile, SpillSetupError> {
-        let key = self
-            .keys
-            .key_for_a_scan()
-            .map_err(SpillSetupError::KeyPages)?;
-        SpillFile::create_in(self.directory.path(), key)
+        let mut state = self.state();
+        for _ in 0..MOST_SET_UPS {
+            if state.keys.is_none() {
+                state.keys =
+                    Some(KeyPages::lock(self.scans_at_once).map_err(SpillSetupError::KeyPages)?);
+            }
+            let Some(keys) = state.keys.clone() else {
+                continue;
+            };
+            if state.set_up.is_none() {
+                let directory = PrivateDirectory::make_in(&self.made_in)?;
+                let swept = directory.sweep_the_others()?;
+                match probe(directory.path(), &keys) {
+                    Ok(()) => state.set_up = Some(SetUp { directory, swept }),
+                    Err(gone) if gone.is_the_private_directory_gone() => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            let Some(set_up) = &state.set_up else {
+                continue;
+            };
+            let key = keys.key_for_a_scan().map_err(SpillSetupError::KeyPages)?;
+            match SpillFile::create_in(set_up.directory.path(), key) {
+                Err(gone) if gone.is_the_private_directory_gone() => state.set_up = None,
+                made => return made,
+            }
+        }
+        Err(SpillSetupError::PrivateDirectoryKeptVanishing {
+            spill_directory: self.made_in.clone(),
+        })
     }
 
     #[must_use]
-    pub fn private_directory(&self) -> &Path {
-        self.directory.path()
+    pub fn private_directory(&self) -> Option<PathBuf> {
+        self.state()
+            .set_up
+            .as_ref()
+            .map(|set_up| set_up.directory.path().to_path_buf())
     }
 
-    fn probe(&self) -> Result<(), SpillSetupError> {
-        let mut file = self.file_for_a_scan()?;
-        let mut chunk = vec![0; CHUNK_BYTES];
-        fill_with_random_bytes(&mut chunk).map_err(SpillSetupError::Randomness)?;
-        let seal = file
-            .seal_chunk(Slot(0), PROBE_PLACE, &chunk)
-            .map_err(SpillSetupError::ProbeWrite)?;
-        file.open_chunk(Slot(0), PROBE_PLACE, seal, &mut chunk)
-            .map_err(SpillSetupError::ProbeRead)
+    #[must_use]
+    pub fn sweep(&self) -> Option<SweepOutcome> {
+        self.state().set_up.as_ref().map(|set_up| set_up.swept)
     }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn probe(private_directory: &Path, keys: &Arc<KeyPages>) -> Result<(), SpillSetupError> {
+    let key = keys.key_for_a_scan().map_err(SpillSetupError::KeyPages)?;
+    let mut file = SpillFile::create_in(private_directory, key)?;
+    let mut chunk = vec![0; CHUNK_BYTES];
+    fill_with_random_bytes(&mut chunk).map_err(SpillSetupError::Randomness)?;
+    let seal = file
+        .seal_chunk(Slot(0), PROBE_PLACE, &chunk)
+        .map_err(SpillSetupError::ProbeWrite)?;
+    file.open_chunk(Slot(0), PROBE_PLACE, seal, &mut chunk)
+        .map_err(SpillSetupError::ProbeRead)
 }
 
 #[derive(Debug)]
@@ -83,9 +138,14 @@ pub enum SpillSetupError {
     Randomness(RandomnessUnavailable),
     ProbeWrite(SpillWriteError),
     ProbeRead(SpillReadError),
+    PrivateDirectoryKeptVanishing { spill_directory: PathBuf },
 }
 
 impl SpillSetupError {
+    fn is_the_private_directory_gone(&self) -> bool {
+        matches!(self, Self::SpillFile { reason, .. } if reason.kind() == io::ErrorKind::NotFound)
+    }
+
     #[must_use]
     pub fn is_a_shortage_of_disk(&self) -> bool {
         match self {
@@ -102,7 +162,8 @@ impl SpillSetupError {
             | Self::Sweep { .. }
             | Self::KeyPages(_)
             | Self::Randomness(_)
-            | Self::ProbeRead(_) => false,
+            | Self::ProbeRead(_)
+            | Self::PrivateDirectoryKeptVanishing { .. } => false,
         }
     }
 }
@@ -146,6 +207,11 @@ impl fmt::Display for SpillSetupError {
             Self::ProbeRead(error) => write!(
                 formatter,
                 "the spill's probe could not read back the chunk it wrote: {error}"
+            ),
+            Self::PrivateDirectoryKeptVanishing { spill_directory } => write!(
+                formatter,
+                "the private spill directory made in {} was removed each of the {MOST_SET_UPS} times it was made",
+                spill_directory.display()
             ),
         }
     }

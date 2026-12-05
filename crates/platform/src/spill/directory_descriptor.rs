@@ -1,0 +1,126 @@
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{File, Metadata, OpenOptions};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+const ONLY_THIS_USER_READS_AND_WRITES: libc::mode_t = 0o600;
+
+pub(super) struct DirectoryDescriptor {
+    opened: File,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ChildFile {
+    Existing,
+    CreatedHere,
+}
+
+impl DirectoryDescriptor {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(path)?;
+        Ok(Self { opened })
+    }
+
+    pub(super) fn metadata(&self) -> io::Result<Metadata> {
+        self.opened.metadata()
+    }
+
+    pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
+        let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
+        std::fs::read_dir(through_the_descriptor)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    }
+
+    pub(super) fn open_child_directory(&self, name: &OsStr) -> io::Result<Self> {
+        let opened = self.open_at(name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW)?;
+        Ok(Self {
+            opened: File::from(opened),
+        })
+    }
+
+    pub(super) fn open_child_file(&self, name: &OsStr, how: ChildFile) -> io::Result<File> {
+        let creation = match how {
+            ChildFile::Existing => 0,
+            ChildFile::CreatedHere => libc::O_CREAT | libc::O_EXCL,
+        };
+        self.open_at(name, libc::O_RDWR | libc::O_NOFOLLOW | creation)
+            .map(File::from)
+    }
+
+    pub(super) fn remove_child(&self, name: &OsStr, is_a_directory: bool) -> io::Result<()> {
+        let name = c_name(name)?;
+        let flags = if is_a_directory {
+            libc::AT_REMOVEDIR
+        } else {
+            0
+        };
+        // SAFETY: the descriptor is open for as long as self, and name is a
+        // NUL-terminated string that outlives the call, which only reads it.
+        let outcome = unsafe { libc::unlinkat(self.opened.as_raw_fd(), name.as_ptr(), flags) };
+        if outcome == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    pub(super) fn rename_child_without_replacing(
+        &self,
+        from: &OsStr,
+        to: &OsStr,
+    ) -> io::Result<()> {
+        let from = c_name(from)?;
+        let to = c_name(to)?;
+        let directory = self.opened.as_raw_fd();
+        // SAFETY: the descriptor is open for as long as self, and both names are
+        // NUL-terminated strings that outlive the call, which only reads them.
+        let outcome = unsafe {
+            libc::renameat2(
+                directory,
+                from.as_ptr(),
+                directory,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if outcome == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    fn open_at(&self, name: &OsStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+        let name = c_name(name)?;
+        // SAFETY: the descriptor is open for as long as self, and name is a
+        // NUL-terminated string that outlives the call, which only reads it.
+        let opened = unsafe {
+            libc::openat(
+                self.opened.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_CLOEXEC,
+                libc::c_uint::from(ONLY_THIS_USER_READS_AND_WRITES),
+            )
+        };
+        if opened < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat returned a new descriptor that nothing else owns, so the
+        // OwnedFd made here is its only owner and closes it once.
+        Ok(unsafe { OwnedFd::from_raw_fd(opened) })
+    }
+}
+
+fn c_name(name: &OsStr) -> io::Result<CString> {
+    if name.as_bytes().contains(&b'/') {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}

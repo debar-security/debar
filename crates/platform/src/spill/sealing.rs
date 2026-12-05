@@ -2,9 +2,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use aes_gcm::aead::AeadInOut;
-use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+use aes_gcm::{Aes256Gcm, Nonce};
 
-use super::key_pages::{KeyPages, KeySlot};
+use super::held_on_page::HeldOnPage;
+use super::key_pages::KeyPages;
 
 pub const PAGE_BYTES: usize = 4096;
 pub const PAGES_PER_CHUNK: usize = 32;
@@ -194,15 +195,15 @@ impl std::error::Error for OpeningError {}
 
 pub struct ScanKey {
     pages: Arc<KeyPages>,
-    slot: KeySlot,
+    cipher: HeldOnPage<Aes256Gcm>,
     next_seal: Option<u64>,
 }
 
 impl ScanKey {
-    pub(super) fn new(pages: Arc<KeyPages>, slot: KeySlot) -> Self {
+    pub(super) fn new(pages: Arc<KeyPages>, cipher: HeldOnPage<Aes256Gcm>) -> Self {
         Self {
             pages,
-            slot,
+            cipher,
             next_seal: Some(0),
         }
     }
@@ -218,8 +219,8 @@ impl ScanKey {
                 length: chunk.len(),
             });
         }
-        let cipher = self.cipher().ok_or(SealingError::KeyNotOnItsPage)?;
         let seal = self.take_the_next_seal()?;
+        let cipher = self.cipher().ok_or(SealingError::KeyNotOnItsPage)?;
         for (page, plain) in PageInChunk::every().zip(chunk.chunks(PAGE_BYTES)) {
             let (ciphertext, tag) = into.page_mut(page).ok_or(SealingError::CipherRefused)?;
             let (sealed, unused) = ciphertext.split_at_mut(plain.len());
@@ -256,7 +257,7 @@ impl ScanKey {
             return Err(OpeningError::NotAPage { length: into.len() });
         }
         let cipher = self.cipher().ok_or(OpeningError::KeyNotOnItsPage)?;
-        open_one_page(&cipher, sealed, place, seal, page, into)
+        open_one_page(cipher, sealed, place, seal, page, into)
     }
 
     pub fn open_chunk(
@@ -271,7 +272,7 @@ impl ScanKey {
         }
         let cipher = self.cipher().ok_or(OpeningError::KeyNotOnItsPage)?;
         for (page, plain) in PageInChunk::every().zip(into.chunks_mut(PAGE_BYTES)) {
-            open_one_page(&cipher, sealed, place, seal, page, plain)?;
+            open_one_page(cipher, sealed, place, seal, page, plain)?;
         }
         Ok(())
     }
@@ -282,15 +283,16 @@ impl ScanKey {
         Ok(Seal(seal))
     }
 
-    fn cipher(&self) -> Option<Aes256Gcm> {
-        self.pages
-            .with_key(self.slot, |key| Aes256Gcm::new(key.into()))
+    fn cipher(&self) -> Option<&Aes256Gcm> {
+        self.cipher.get()
     }
 }
 
 impl Drop for ScanKey {
     fn drop(&mut self) {
-        self.pages.give_back(self.slot);
+        if let Some(page) = self.cipher.take_back_the_page() {
+            self.pages.give_back(page);
+        }
     }
 }
 

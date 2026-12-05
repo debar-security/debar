@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::AeadInOut;
 use aes_gcm::{Aes256Gcm, KeyInit};
+use debar_platform::spill::SweepOutcome;
 use debar_platform::spill::{
     CHUNK_BYTES, ChunkPlace, OpeningError, PAGE_BYTES, PageInChunk, SLOT_BYTES, Slot, Spill,
     SpillFile, SpillReadError, SpilledContent,
@@ -21,6 +22,7 @@ use debar_platform::spill::{
 
 const MARKER: &[u8] = b"PLAIN-SPILLED-BYTES-";
 const ANOTHER_USER: u32 = 54_321;
+const AES_256_KEY_SCHEDULE_BYTES: usize = 240;
 
 const STACK_CHUNK_SEVEN: ChunkPlace = ChunkPlace {
     content: SpilledContent::Stack,
@@ -37,7 +39,13 @@ fn scratch_directory(test: &str) -> PathBuf {
 }
 
 fn set_up(test: &str) -> Spill {
-    Spill::set_up(&scratch_directory(test), NonZeroUsize::MIN).unwrap()
+    set_up_in(&scratch_directory(test), 1)
+}
+
+fn set_up_in(spill_directory: &Path, scans_at_once: usize) -> Spill {
+    let spill = Spill::in_directory(spill_directory, NonZeroUsize::new(scans_at_once).unwrap());
+    spill.set_up().unwrap();
+    spill
 }
 
 fn marked_chunk(length: usize) -> Vec<u8> {
@@ -49,13 +57,13 @@ fn page(index: usize) -> PageInChunk {
 }
 
 fn on_disk(spill: &Spill) -> File {
-    let private = spill.private_directory();
+    let private = spill.private_directory().unwrap();
     let link = std::fs::read_dir("/proc/self/fd")
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|link| {
             std::fs::read_link(link).is_ok_and(|target| {
-                target.starts_with(private) && target.file_name().unwrap() != "lock"
+                target.starts_with(&private) && target.file_name().unwrap() != "lock"
             })
         })
         .unwrap();
@@ -135,47 +143,47 @@ fn bytes_spilled_to_disk_are_sealed_and_no_plain_byte_of_them_is_written() {
             .unwrap();
         assert_eq!(opened, chunk, "{requirement}");
     }
-    let key = first_key_on_the_locked_key_page();
+    let key_page = locked_key_pages().pop().unwrap();
+    let opens_page_zero_of_slot_zero = |key: &[u8], length_bound: u32| {
+        let mut opened = written[..PAGE_BYTES].to_vec();
+        let tag: [u8; 16] = written[CHUNK_BYTES..CHUNK_BYTES + 16].try_into().unwrap();
+        let nonce = [0_u8; 12];
+        let binding = [
+            &[1_u8][..],
+            &STACK_CHUNK_SEVEN.chunk.to_be_bytes(),
+            &0_u32.to_be_bytes(),
+            &length_bound.to_be_bytes(),
+            &0_u64.to_be_bytes(),
+        ]
+        .concat();
+        Aes256Gcm::new_from_slice(key)
+            .unwrap()
+            .decrypt_inout_detached(
+                (&nonce).into(),
+                &binding,
+                opened.as_mut_slice().into(),
+                (&tag).into(),
+            )
+            .map(|()| opened)
+    };
+    let key = key_page
+        .windows(32)
+        .find(|candidate| opens_page_zero_of_slot_zero(candidate, PAGE_BYTES as u32).is_ok())
+        .expect("the scan's cipher, and so its key, is on its locked key page")
+        .to_vec();
+    assert_eq!(
+        opens_page_zero_of_slot_zero(&key, PAGE_BYTES as u32).unwrap(),
+        chunk[..PAGE_BYTES],
+        "{requirement}: AES-256-GCM under the scan's key opens the page"
+    );
+    assert!(
+        opens_page_zero_of_slot_zero(&key, PAGE_BYTES as u32 - 1).is_err(),
+        "{requirement}: the page's length is bound in its associated data"
+    );
     assert!(
         !written.windows(key.len()).any(|window| window == key),
         "{requirement}: the key reached the disk"
     );
-    let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
-    for (slot, seal_count) in [(0_u64, 0_u64), (1, 1)] {
-        for page in [0_u32, 31] {
-            let slot_start = slot as usize * SLOT_BYTES;
-            let ciphertext_start = slot_start + page as usize * PAGE_BYTES;
-            let tag_start = slot_start + CHUNK_BYTES + page as usize * 16;
-            let mut opened = written[ciphertext_start..ciphertext_start + PAGE_BYTES].to_vec();
-            let tag: [u8; 16] = written[tag_start..tag_start + 16].try_into().unwrap();
-            let nonce: [u8; 12] = [&seal_count.to_be_bytes()[..], &page.to_be_bytes()]
-                .concat()
-                .try_into()
-                .unwrap();
-            let binding = [
-                &[1_u8][..],
-                &STACK_CHUNK_SEVEN.chunk.to_be_bytes(),
-                &page.to_be_bytes(),
-                &(PAGE_BYTES as u32).to_be_bytes(),
-                &seal_count.to_be_bytes(),
-            ]
-            .concat();
-            cipher
-                .decrypt_inout_detached(
-                    (&nonce).into(),
-                    &binding,
-                    opened.as_mut_slice().into(),
-                    (&tag).into(),
-                )
-                .unwrap();
-            let page_start = page as usize * PAGE_BYTES;
-            assert_eq!(
-                opened,
-                chunk[page_start..page_start + PAGE_BYTES],
-                "{requirement}: AES-256-GCM under the scan's key opens slot {slot}, page {page}"
-            );
-        }
-    }
 
     let tail = marked_chunk(PAGE_BYTES + 100);
     let seal = file.seal_chunk(Slot(2), STACK_CHUNK_SEVEN, &tail).unwrap();
@@ -267,6 +275,14 @@ fn a_spilled_page_changed_on_disk_or_read_for_another_place_never_opens() {
         flip_byte(&disk, changed);
     }
 
+    disk.set_len(slot_start + PAGE_BYTES as u64 + 100).unwrap();
+    assert!(
+        matches!(
+            opens_page(&mut file, 1, STACK_CHUNK_SEVEN, seal, 1, PAGE_BYTES),
+            Err(SpillReadError::Unreadable { .. })
+        ),
+        "{requirement}: a page the shortened file cut is unreadable"
+    );
     disk.set_len(slot_start + 100).unwrap();
     let mut whole = vec![0; CHUNK_BYTES];
     assert!(
@@ -332,11 +348,18 @@ fn the_private_spill_directory_is_made_under_a_random_name_for_this_user_alone_a
  {
     let requirement = "The Private Spill Directory Is Made Under A Random Name, For This User Alone, And Locked While In Use";
     let spill_directory = scratch_directory("private");
-    let first = Spill::set_up(&spill_directory, NonZeroUsize::MIN).unwrap();
-    let second = Spill::set_up(&spill_directory, NonZeroUsize::MIN).unwrap();
+    let lazy = Spill::in_directory(&spill_directory, NonZeroUsize::MIN);
+    assert!(lazy.private_directory().is_none(), "{requirement}");
+    assert_eq!(
+        std::fs::read_dir(&spill_directory).unwrap().count(),
+        0,
+        "{requirement}: nothing is made before a spill file is asked for"
+    );
+    let first_file = lazy.file_for_a_scan().unwrap();
+    let second = set_up_in(&spill_directory, 1);
 
-    for spill in [&first, &second] {
-        let private = spill.private_directory();
+    for spill in [&lazy, &second] {
+        let private = spill.private_directory().unwrap();
         assert_eq!(private.parent().unwrap(), spill_directory, "{requirement}");
         let name = private.file_name().unwrap().to_str().unwrap();
         let random = name.strip_prefix("debar-spill-").unwrap();
@@ -345,7 +368,7 @@ fn the_private_spill_directory_is_made_under_a_random_name_for_this_user_alone_a
             random.bytes().all(|digit| digit.is_ascii_hexdigit()),
             "{requirement}"
         );
-        let found = std::fs::symlink_metadata(private).unwrap();
+        let found = std::fs::symlink_metadata(&private).unwrap();
         assert!(found.is_dir(), "{requirement}");
         assert_eq!(found.permissions().mode() & 0o7777, 0o700, "{requirement}");
         let lock = File::open(private.join("lock")).unwrap();
@@ -355,10 +378,41 @@ fn the_private_spill_directory_is_made_under_a_random_name_for_this_user_alone_a
         );
     }
     assert_ne!(
-        first.private_directory(),
+        lazy.private_directory(),
         second.private_directory(),
         "{requirement}"
     );
+
+    let removed = second.private_directory().unwrap();
+    std::fs::remove_dir_all(&removed).unwrap();
+    let mut file = second.file_for_a_scan().unwrap();
+    let remade = second.private_directory().unwrap();
+    assert_ne!(remade, removed, "{requirement}: a new name");
+    assert!(remade.is_dir(), "{requirement}: made again");
+    file.seal_chunk(Slot(0), STACK_CHUNK_SEVEN, &marked_chunk(100))
+        .unwrap();
+    drop(first_file);
+
+    let racing = scratch_directory("private-race");
+    std::thread::scope(|scope| {
+        let setting_up: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| set_up_in(&racing, 1)))
+            .collect();
+        let spills: Vec<Spill> = setting_up
+            .into_iter()
+            .map(|setting_up| setting_up.join().unwrap())
+            .collect();
+        for spill in &spills {
+            let private = spill.private_directory().unwrap();
+            let lock = File::open(private.join("lock")).unwrap();
+            assert!(
+                matches!(lock.try_lock(), Err(TryLockError::WouldBlock)),
+                "{requirement}: every one of sixteen set up at once keeps its own, locked"
+            );
+        }
+        let made = std::fs::read_dir(&racing).unwrap().count();
+        assert_eq!(made, 16, "{requirement}: nothing else is left behind");
+    });
 }
 
 #[test]
@@ -367,13 +421,15 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
     let requirement =
         "Setting Up The Spill Removes Spill Directories Left By Ended Processes, And Nothing Else";
     let spill_directory = scratch_directory("sweep");
-    let live = Spill::set_up(&spill_directory, NonZeroUsize::MIN).unwrap();
+    let live = set_up_in(&spill_directory, 1);
     let left_with_its_lock = left_directory(
         &spill_directory,
         "0123456789abcdef0123456789abcdef",
         0o700,
         true,
     );
+    std::fs::create_dir_all(left_with_its_lock.join("nested/deeper")).unwrap();
+    std::fs::write(left_with_its_lock.join("nested/deeper/spill-old"), b"x").unwrap();
     let left_without_a_lock = left_directory(
         &spill_directory,
         "fedcba9876543210fedcba9876543210",
@@ -397,6 +453,8 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
         left_directory(&elsewhere, "11111111111111111111111111111111", 0o700, false);
     let link = spill_directory.join("debar-spill-22222222222222222222222222222222");
     std::os::unix::fs::symlink(&reached_through_a_link, &link).unwrap();
+    let a_file_named_as_one = spill_directory.join("debar-spill-44444444444444444444444444444444");
+    std::fs::write(&a_file_named_as_one, b"not a directory").unwrap();
     let another_users = left_directory(
         &spill_directory,
         "33333333333333333333333333333333",
@@ -406,8 +464,32 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
     let owned_by_another_user =
         std::os::unix::fs::chown(&another_users, Some(ANOTHER_USER), None).is_ok();
 
-    let sweeping = Spill::set_up(&spill_directory, NonZeroUsize::MIN).unwrap();
+    let still_being_made =
+        spill_directory.join("debar-spill-making-55555555555555555555555555555555");
+    std::fs::create_dir(&still_being_made).unwrap();
+    std::fs::set_permissions(&still_being_made, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let makers_lock = File::create(still_being_made.join("lock")).unwrap();
+    makers_lock.lock().unwrap();
+    let left_half_made = left_directory(
+        &spill_directory,
+        "66666666666666666666666666666666",
+        0o700,
+        false,
+    );
+    let half_made = spill_directory.join("debar-spill-making-66666666666666666666666666666666");
+    std::fs::rename(&left_half_made, &half_made).unwrap();
 
+    let sweeping = set_up_in(&spill_directory, 1);
+
+    assert!(!half_made.exists(), "{requirement}: left half made");
+    assert_eq!(
+        sweeping.sweep(),
+        Some(SweepOutcome {
+            removed: 3,
+            not_checked: 2,
+        }),
+        "{requirement}: the link and the file could not be checked"
+    );
     assert!(
         !left_with_its_lock.exists(),
         "{requirement}: its lock was free"
@@ -417,12 +499,14 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
         "{requirement}: it had no lock"
     );
     for kept in [
-        live.private_directory(),
-        sweeping.private_directory(),
-        &open_to_others,
-        &not_a_spill_name,
-        &reached_through_a_link,
-        &link,
+        live.private_directory().unwrap(),
+        sweeping.private_directory().unwrap(),
+        open_to_others,
+        not_a_spill_name,
+        reached_through_a_link,
+        link,
+        a_file_named_as_one,
+        still_being_made,
     ] {
         assert!(
             kept.symlink_metadata().is_ok(),
@@ -455,7 +539,7 @@ fn a_spill_file_leaves_no_name_in_the_spill_directory() {
     file.seal_chunk(Slot(0), STACK_CHUNK_SEVEN, &marked_chunk(CHUNK_BYTES))
         .unwrap();
 
-    let names: Vec<_> = std::fs::read_dir(spill.private_directory())
+    let names: Vec<_> = std::fs::read_dir(spill.private_directory().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
@@ -472,56 +556,60 @@ fn a_spill_file_leaves_no_name_in_the_spill_directory() {
 #[cfg_attr(miri, ignore = "Miri cannot lock memory or read /proc")]
 fn spill_keys_are_locked_in_memory_and_kept_out_of_core_dumps() {
     let requirement = "Spill Keys Are Locked In Memory And Kept Out Of Core Dumps";
-    let before = locked_mappings_kept_out_of_core_dumps();
+    let before = locked_key_pages().len();
 
-    let spill = set_up("keys");
-    let during = locked_mappings_kept_out_of_core_dumps();
+    let spill = set_up_in(&scratch_directory("keys"), 3);
+    assert_eq!(
+        locked_key_pages().len(),
+        before + 3,
+        "{requirement}: a locked page for each scan at once"
+    );
+    let files: Vec<SpillFile> = (0..3).map(|_| spill.file_for_a_scan().unwrap()).collect();
+    assert!(
+        locked_key_pages().iter().all(
+            |page| page.iter().filter(|byte| **byte != 0).count() >= AES_256_KEY_SCHEDULE_BYTES
+        ),
+        "{requirement}: each scan's cipher, its key schedule and not only its key, is on a page of its own"
+    );
+    drop(files);
+    assert!(
+        locked_key_pages()
+            .iter()
+            .all(|page| page.iter().all(|byte| *byte == 0)),
+        "{requirement}: a page given back is wiped"
+    );
     drop(spill);
 
-    assert_eq!(during, before + 1, "{requirement}");
-    assert_eq!(
-        locked_mappings_kept_out_of_core_dumps(),
-        before,
-        "{requirement}"
-    );
+    assert_eq!(locked_key_pages().len(), before, "{requirement}");
 }
 
-fn first_key_on_the_locked_key_page() -> Vec<u8> {
+fn locked_key_pages() -> Vec<Vec<u8>> {
     let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-    let mut mapping_start = None;
-    let mut key_page_start = None;
+    let memory = File::open("/proc/self/mem").unwrap();
+    let mut range = None;
+    let mut page_bytes = None;
+    let mut pages = Vec::new();
     for line in maps.lines() {
-        if let Some((range, _)) = line.split_once(' ')
-            && let Some((start, _)) = range.split_once('-')
-            && let Ok(start) = u64::from_str_radix(start, 16)
+        if let Some((addresses, _)) = line.split_once(' ')
+            && let Some((start, end)) = addresses.split_once('-')
+            && let (Ok(start), Ok(end)) =
+                (u64::from_str_radix(start, 16), u64::from_str_radix(end, 16))
         {
-            mapping_start = Some(start);
+            range = Some((start, end));
+        }
+        if let Some(size) = line.strip_prefix("KernelPageSize:") {
+            let kibibytes: usize = size.trim().trim_end_matches(" kB").parse().unwrap();
+            page_bytes = Some(kibibytes * 1024);
         }
         if let Some(flags) = line.strip_prefix("VmFlags:") {
             let flags: Vec<&str> = flags.split_whitespace().collect();
             if flags.contains(&"lo") && flags.contains(&"dd") {
-                assert!(key_page_start.is_none(), "one key page is expected");
-                key_page_start = mapping_start;
+                let (start, end) = range.unwrap();
+                let mut region = vec![0; (end - start) as usize];
+                memory.read_exact_at(&mut region, start).unwrap();
+                pages.extend(region.chunks(page_bytes.unwrap()).map(<[u8]>::to_vec));
             }
         }
     }
-    let mut key = vec![0; 32];
-    File::open("/proc/self/mem")
-        .unwrap()
-        .read_exact_at(&mut key, key_page_start.unwrap())
-        .unwrap();
-    assert_ne!(key, [0; 32], "the scan's key is in the first slot");
-    key
-}
-
-fn locked_mappings_kept_out_of_core_dumps() -> usize {
-    std::fs::read_to_string("/proc/self/smaps")
-        .unwrap()
-        .lines()
-        .filter_map(|line| line.strip_prefix("VmFlags:"))
-        .filter(|flags| {
-            let flags: Vec<&str> = flags.split_whitespace().collect();
-            flags.contains(&"lo") && flags.contains(&"dd")
-        })
-        .count()
+    pages
 }

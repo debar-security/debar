@@ -28,14 +28,18 @@ What Debar writes to disk when a scan's produced bytes do not fit in memory, and
 
 ## The Private Spill Directory Is Made Under A Random Name, For This User Alone, And Locked While In Use
 
+- Nothing is made in the spill directory until a spill file is first asked for, or the spill is set up ahead.
 - It is made in the spill directory exclusively, under a name drawn at random, with mode 0700.
+- It is made, and its lock file made and locked, under a name of its own before it takes its random name, so no directory under that name is ever without its lock.
 - A lock file inside it is held locked for as long as the spill is in use.
+- If it is removed while in use, the next spill file is made in a new one, under a new name.
 
 ## Setting Up The Spill Removes Spill Directories Left By Ended Processes, And Nothing Else
 
-- A spill directory whose lock no process holds, or which has no lock, is removed.
-- A spill directory whose lock a live process holds is kept.
+- A spill directory whose lock no process holds, or which has no lock, is removed, with everything in it.
+- A spill directory whose lock a live process holds is kept, whether it is still being made or in use.
 - Anything not named as a spill directory, not owned by this user, not of mode 0700, or reached through a symbolic link is kept.
+- An entry it cannot check is kept and counted, and does not stop the spill being set up.
 
 ## A Spill File Leaves No Name In The Spill Directory
 
@@ -43,4 +47,6 @@ What Debar writes to disk when a scan's produced bytes do not fit in memory, and
 
 ## Spill Keys Are Locked In Memory And Kept Out Of Core Dumps
 
-- The pages holding spill keys are locked, so they are never swapped, and excluded from core dumps.
+- Each scan's cipher is made once, from a key drawn onto a page of its own, and stays on that page.
+- Those pages are locked, so they are never swapped, and excluded from core dumps.
+- A page is wiped when its scan gives it back.

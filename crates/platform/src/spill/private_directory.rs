@@ -1,20 +1,29 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::SpillSetupError;
+use super::directory_descriptor::{ChildFile, DirectoryDescriptor};
 use crate::effective_user::EffectiveUser;
 use crate::randomness::fill_with_random_bytes;
 
 const NAME_PREFIX: &str = "debar-spill-";
+const BEING_MADE_PREFIX: &str = "debar-spill-making-";
 const RANDOM_NAME_BYTES: usize = 16;
 const LOCK_FILE: &str = "lock";
 const ONLY_THIS_USER: u32 = 0o700;
 const ONLY_THIS_USER_READS_AND_WRITES: u32 = 0o600;
 const PERMISSION_BITS: u32 = 0o7777;
 const MOST_NAMES_DRAWN: usize = 64;
+const DEEPEST_LEVEL_SWEPT: usize = 16;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SweepOutcome {
+    pub removed: usize,
+    pub not_checked: usize,
+}
 
 pub(super) struct PrivateDirectory {
     path: PathBuf,
@@ -23,14 +32,48 @@ pub(super) struct PrivateDirectory {
 
 impl PrivateDirectory {
     pub(super) fn make_in(spill_directory: &Path) -> Result<Self, SpillSetupError> {
+        let failed = |reason| SpillSetupError::MakeDirectory {
+            path: spill_directory.to_path_buf(),
+            reason,
+        };
+        let spill = DirectoryDescriptor::open(spill_directory).map_err(failed)?;
         for _ in 0..MOST_NAMES_DRAWN {
-            let path = spill_directory.join(random_name(RANDOM_NAME_BYTES, NAME_PREFIX)?);
-            match DirBuilder::new().mode(ONLY_THIS_USER).create(&path) {
+            let random = random_name(RANDOM_NAME_BYTES, "")?;
+            let being_made_name = OsString::from(format!("{BEING_MADE_PREFIX}{random}"));
+            let name = OsString::from(format!("{NAME_PREFIX}{random}"));
+            let being_made = spill_directory.join(&being_made_name);
+            match DirBuilder::new().mode(ONLY_THIS_USER).create(&being_made) {
                 Ok(()) => {}
                 Err(clash) if clash.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(reason) => {
+                    return Err(SpillSetupError::MakeDirectory {
+                        path: being_made,
+                        reason,
+                    });
+                }
+            }
+            let Some(lock) = take_the_lock(&being_made)? else {
+                continue;
+            };
+            let path = spill_directory.join(&name);
+            match spill.rename_child_without_replacing(&being_made_name, &name) {
+                Ok(()) => {}
+                Err(swept) if swept.kind() == io::ErrorKind::NotFound => continue,
+                Err(clash) if clash.kind() == io::ErrorKind::AlreadyExists => {
+                    remove(&spill, &being_made_name).map_err(|reason| {
+                        SpillSetupError::MakeDirectory {
+                            path: being_made,
+                            reason,
+                        }
+                    })?;
+                    continue;
+                }
                 Err(reason) => return Err(SpillSetupError::MakeDirectory { path, reason }),
             }
-            if let Some(lock) = take_the_lock(&path)? {
+            if is_still_in_place(&path, &lock).map_err(|reason| SpillSetupError::Lock {
+                path: path.join(LOCK_FILE),
+                reason,
+            })? {
                 return Ok(Self { path, _lock: lock });
             }
         }
@@ -43,30 +86,37 @@ impl PrivateDirectory {
         &self.path
     }
 
-    pub(super) fn sweep_the_others(&self) -> Result<(), SpillSetupError> {
-        let Some(spill_directory) = self.path.parent() else {
-            return Ok(());
+    pub(super) fn sweep_the_others(&self) -> Result<SweepOutcome, SpillSetupError> {
+        let Some((spill_directory, own_name)) = self.path.parent().zip(self.path.file_name())
+        else {
+            return Ok(SweepOutcome::default());
         };
-        let failed = |path: &Path| {
-            let path = path.to_path_buf();
-            move |reason| SpillSetupError::Sweep { path, reason }
+        let listing_failed = |reason| SpillSetupError::Sweep {
+            path: spill_directory.to_path_buf(),
+            reason,
         };
-        for entry in std::fs::read_dir(spill_directory).map_err(failed(spill_directory))? {
-            let entry = entry.map_err(failed(spill_directory))?;
-            let path = entry.path();
-            if path != self.path
-                && is_a_spill_directory_name(&entry.file_name())
-                && is_left_by_an_ended_process(&path).map_err(failed(&path))?
-            {
-                match std::fs::remove_dir_all(&path) {
-                    Err(reason) if reason.kind() != io::ErrorKind::NotFound => {
-                        return Err(SpillSetupError::Sweep { path, reason });
-                    }
-                    _ => {}
+        let spill = DirectoryDescriptor::open(spill_directory).map_err(listing_failed)?;
+        let mut outcome = SweepOutcome::default();
+        for name in spill.names().map_err(listing_failed)? {
+            if name == own_name || !is_a_spill_directory_name(&name) {
+                continue;
+            }
+            let path = spill_directory.join(&name);
+            match left_by_an_ended_process(&spill, &name) {
+                Checked::NotOurs | Checked::InUse => {}
+                Checked::CouldNotCheck => {
+                    outcome.not_checked = outcome.not_checked.saturating_add(1);
+                }
+                Checked::Failed(reason) => return Err(SpillSetupError::Sweep { path, reason }),
+                Checked::Left { directory, _lock } => {
+                    remove_everything_in(&directory, 0)
+                        .and_then(|()| remove_the_emptied(&spill, &name))
+                        .map_err(|reason| SpillSetupError::Sweep { path, reason })?;
+                    outcome.removed = outcome.removed.saturating_add(1);
                 }
             }
         }
-        Ok(())
+        Ok(outcome)
     }
 }
 
@@ -86,7 +136,10 @@ fn take_the_lock(directory: &Path) -> Result<Option<File>, SpillSetupError> {
         path: directory.join(LOCK_FILE),
         reason,
     };
-    match open_directory(directory)
+    match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(directory)
         .and_then(|opened| opened.set_permissions(Permissions::from_mode(ONLY_THIS_USER)))
     {
         Ok(()) => {}
@@ -101,7 +154,14 @@ fn take_the_lock(directory: &Path) -> Result<Option<File>, SpillSetupError> {
         .open(directory.join(LOCK_FILE))
     {
         Ok(lock) => lock,
-        Err(swept) if swept.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(swept_or_claimed)
+            if matches!(
+                swept_or_claimed.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists
+            ) =>
+        {
+            return Ok(None);
+        }
         Err(reason) => return Err(failed(reason)),
     };
     match lock.try_lock() {
@@ -116,7 +176,7 @@ fn take_the_lock(directory: &Path) -> Result<Option<File>, SpillSetupError> {
     }
 }
 
-fn is_still_in_place(directory: &Path, lock: &File) -> io::Result<bool> {
+pub(super) fn is_still_in_place(directory: &Path, lock: &File) -> io::Result<bool> {
     let locked = lock.metadata()?;
     match std::fs::symlink_metadata(directory.join(LOCK_FILE)) {
         Ok(named) => Ok(named.dev() == locked.dev() && named.ino() == locked.ino()),
@@ -127,7 +187,10 @@ fn is_still_in_place(directory: &Path, lock: &File) -> io::Result<bool> {
 
 fn is_a_spill_directory_name(name: &OsStr) -> bool {
     name.to_str()
-        .and_then(|name| name.strip_prefix(NAME_PREFIX))
+        .and_then(|name| {
+            name.strip_prefix(BEING_MADE_PREFIX)
+                .or_else(|| name.strip_prefix(NAME_PREFIX))
+        })
         .is_some_and(|random| {
             random.len() == RANDOM_NAME_BYTES * 2
                 && random
@@ -136,49 +199,91 @@ fn is_a_spill_directory_name(name: &OsStr) -> bool {
         })
 }
 
-fn is_left_by_an_ended_process(directory: &Path) -> io::Result<bool> {
-    let opened = match open_directory(directory) {
-        Ok(opened) => opened,
-        Err(not_ours) if is_not_a_directory_of_ours(&not_ours) => return Ok(false),
-        Err(reason) => return Err(reason),
+enum Checked {
+    NotOurs,
+    InUse,
+    CouldNotCheck,
+    Failed(io::Error),
+    Left {
+        directory: DirectoryDescriptor,
+        _lock: File,
+    },
+}
+
+fn left_by_an_ended_process(spill: &DirectoryDescriptor, name: &OsStr) -> Checked {
+    let Ok(directory) = spill.open_child_directory(name) else {
+        return Checked::CouldNotCheck;
     };
-    let found = opened.metadata()?;
+    let Ok(found) = directory.metadata() else {
+        return Checked::CouldNotCheck;
+    };
     if !found.is_dir()
         || !EffectiveUser::of_this_process().is(found.uid())
         || found.mode() & PERMISSION_BITS != ONLY_THIS_USER
     {
-        return Ok(false);
+        return Checked::NotOurs;
     }
-    let lock = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(directory.join(LOCK_FILE))
-    {
+    let lock_name = OsString::from(LOCK_FILE);
+    let lock = match directory.open_child_file(&lock_name, ChildFile::Existing) {
         Ok(lock) => lock,
-        Err(no_lock) if no_lock.kind() == io::ErrorKind::NotFound => return Ok(true),
-        Err(reason) => return Err(reason),
+        Err(no_lock) if no_lock.kind() == io::ErrorKind::NotFound => {
+            match directory.open_child_file(&lock_name, ChildFile::CreatedHere) {
+                Ok(claimed) => claimed,
+                Err(claimed_first) if claimed_first.kind() == io::ErrorKind::AlreadyExists => {
+                    return Checked::InUse;
+                }
+                Err(reason) => return Checked::Failed(reason),
+            }
+        }
+        Err(reason) => return Checked::Failed(reason),
     };
-    if !lock.metadata()?.is_file() {
-        return Ok(false);
+    match lock.metadata() {
+        Ok(lock_found) if lock_found.is_file() => {}
+        Ok(_) => return Checked::Failed(io::Error::from(io::ErrorKind::InvalidData)),
+        Err(reason) => return Checked::Failed(reason),
     }
     match lock.try_lock() {
-        Ok(()) => Ok(true),
-        Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(reason)) => Err(reason),
+        Ok(()) => Checked::Left {
+            directory,
+            _lock: lock,
+        },
+        Err(TryLockError::WouldBlock) => Checked::InUse,
+        Err(TryLockError::Error(reason)) => Checked::Failed(reason),
     }
 }
 
-fn is_not_a_directory_of_ours(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory
-    ) || error.raw_os_error() == Some(libc::ELOOP)
+fn remove(spill: &DirectoryDescriptor, name: &OsStr) -> io::Result<()> {
+    remove_everything_in(&spill.open_child_directory(name)?, 0)?;
+    remove_the_emptied(spill, name)
 }
 
-fn open_directory(directory: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(directory)
+fn remove_the_emptied(spill: &DirectoryDescriptor, name: &OsStr) -> io::Result<()> {
+    match spill.remove_child(name, true) {
+        Err(gone) if gone.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+fn remove_everything_in(directory: &DirectoryDescriptor, level: usize) -> io::Result<()> {
+    for name in directory.names()? {
+        match directory.remove_child(&name, false) {
+            Ok(()) => {}
+            Err(gone) if gone.kind() == io::ErrorKind::NotFound => {}
+            Err(is_a_directory) if is_a_directory.raw_os_error() == Some(libc::EISDIR) => {
+                if level >= DEEPEST_LEVEL_SWEPT {
+                    return Err(io::Error::other(format!(
+                        "it nests directories deeper than the {DEEPEST_LEVEL_SWEPT} levels the sweep removes"
+                    )));
+                }
+                let child = directory.open_child_directory(&name)?;
+                remove_everything_in(&child, level.saturating_add(1))?;
+                match directory.remove_child(&name, true) {
+                    Err(gone) if gone.kind() == io::ErrorKind::NotFound => {}
+                    removed => removed?,
+                }
+            }
+            Err(reason) => return Err(reason),
+        }
+    }
+    Ok(())
 }
