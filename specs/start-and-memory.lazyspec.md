@@ -23,6 +23,8 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 ## Scanning One File Holds At Most 32 MiB Of Memory
 
 - It is measured as the peak heap while scanning a file of 100 MiB whose regular expressions are matched over the whole of it, less the peak heap when the file is too small to be scanned.
+- A PDF stream whose second Flate filter retries from its second line, after 15 MiB that decode to nothing, is scanned within it too, and what follows the retry is detected.
+- So is a PDF stream whose second Flate filter retries from its third byte, after 16 MiB less 64 KiB that decode to nothing.
 
 ## A PDF's Object Streams Are Held Among The Produced Bytes
 

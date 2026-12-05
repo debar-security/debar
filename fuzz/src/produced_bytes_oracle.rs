@@ -9,8 +9,13 @@ use debar_scan::{
 use crate::held_bytes_losses::{
     Holder, Seen, Sighted, losses_the_held_bytes_limit_explains, objects_correspond,
 };
+use crate::scan_time_stop::{
+    AlertKind, Noted, StoppedReport, StoppedVerdict, reads_cut_short_by_the_stop,
+    the_report_a_scan_time_stop_leaves,
+};
 
 const NONE_HELD: u64 = 0;
+const SCAN_TIME: &str = "ScanTime";
 
 pub fn seen_alike_however_many_produced_bytes_are_held(
     settings: &ScanSettings<'_>,
@@ -109,6 +114,7 @@ fn the_scan_time_limit_reached_sooner_explains(
 ) -> bool {
     let Some((
         Sighting {
+            object: stopped_in,
             sight: Sight::Limit(Limit::ScanTime),
             ..
         },
@@ -117,80 +123,107 @@ fn the_scan_time_limit_reached_sooner_explains(
     else {
         return false;
     };
-    let mut limits_before_the_stop = fewer_held.limits.clone();
-    let Some(the_stop) = limits_before_the_stop
-        .iter()
-        .position(|limit| *limit == Limit::ScanTime)
-    else {
-        return false;
-    };
-    limits_before_the_stop.remove(the_stop);
-    let Some(after_the_stop) = held.seen.get(before_the_stop.len()..) else {
-        return false;
-    };
-    let lost: Vec<&Sighting> = after_the_stop.iter().collect();
     let kept: Vec<(usize, usize)> = (0..before_the_stop.len())
         .map(|index| (index, index))
         .collect();
     let held_ended_whole = matches!(held.ending, ScanEnding::Complete | ScanEnding::LimitReached);
+    let the_report_the_stop_leaves = the_report_a_scan_time_stop_leaves(
+        &before_the_stop.iter().map(noted).collect::<Vec<_>>(),
+        SCAN_TIME,
+        stopped_in.0,
+    );
     held_ended_whole
         && !held.limits.contains(&Limit::ScanTime)
         && fewer_held.ending == ScanEnding::LimitReached
-        && before_the_stop
-            .iter()
-            .zip(&held.seen)
-            .all(|(here, there)| here.seen_alike(there))
+        && held.seen.len() >= before_the_stop.len()
+        && seen_alike_up_to_the_stop(&held.seen, before_the_stop)
         && objects_correspond(&sighted(&held.seen), &sighted(before_the_stop), &kept).is_ok()
-        && the_verdict_admits_the_stop(fewer_held.verdict, before_the_stop)
-        && names_reported_before_the_stop_are_kept(held, fewer_held, before_the_stop)
-        && only_these_extra(limits_before_the_stop.iter().copied(), &[], &held.limits)
-        && only_these_extra(
-            fewer_held.reported.iter().map(String::as_str),
-            &[],
-            &held.reported.iter().map(String::as_str).collect::<Vec<_>>(),
-        )
-        && the_verdict_the_lost_names_leave(held, fewer_held, &lost, true)
+        && stopped_report(fewer_held).is_some_and(|report| report == the_report_the_stop_leaves)
 }
 
-fn names_reported_before_the_stop_are_kept(
-    held: &MatchedContent,
-    fewer_held: &MatchedContent,
-    before_the_stop: &[Sighting],
-) -> bool {
-    before_the_stop
-        .iter()
-        .filter_map(|sighting| match &sighting.sight {
-            Sight::Alert { name, .. } if held.reported.contains(name) => Some(name),
-            Sight::Alert { .. }
-            | Sight::Matched { .. }
-            | Sight::Hashed(_)
-            | Sight::SectionHashed { .. }
-            | Sight::Fact(_)
-            | Sight::Entry(_)
-            | Sight::Limit(_) => None,
-        })
-        .all(|name| fewer_held.reported.contains(name))
-}
-
-fn the_verdict_admits_the_stop(verdict: Verdict, before_the_stop: &[Sighting]) -> bool {
-    let an_alert_kept = |wanted: AlertClass| {
-        before_the_stop.iter().any(|sighting| {
-            matches!(
-                sighting.sight,
-                Sight::Alert {
-                    class,
-                    trusted: Some(false),
-                    ..
-                } if class == wanted
-            )
-        })
+fn seen_alike_up_to_the_stop(held: &[Sighting], before_the_stop: &[Sighting]) -> bool {
+    let Some((last, alike)) = before_the_stop.split_last() else {
+        return true;
     };
-    match verdict {
-        Verdict::NotWhollyScanned => true,
-        Verdict::StrongIndicator => an_alert_kept(AlertClass::Strong),
-        Verdict::PotentiallyUnwanted => an_alert_kept(AlertClass::PotentiallyUnwanted),
-        Verdict::NothingFound | Verdict::Trusted => false,
+    alike
+        .iter()
+        .zip(held)
+        .all(|(here, there)| here.seen_alike(there))
+        && held.get(alike.len()).is_some_and(|whole| {
+            last.seen_alike(whole) || the_same_pass_cut_short_by_the_stop(whole, last)
+        })
+}
+
+fn the_same_pass_cut_short_by_the_stop(whole: &Sighting, cut_short: &Sighting) -> bool {
+    let (
+        Sight::Matched {
+            matched_as,
+            length,
+            reads,
+        },
+        Sight::Matched {
+            matched_as: matched_as_cut_short,
+            length: length_cut_short,
+            reads: reads_cut_short,
+        },
+    ) = (&whole.sight, &cut_short.sight)
+    else {
+        return false;
+    };
+    whole.depth == cut_short.depth
+        && whole.ancestors == cut_short.ancestors
+        && whole.within == cut_short.within
+        && whole.kind == cut_short.kind
+        && matched_as == matched_as_cut_short
+        && length == length_cut_short
+        && reads_cut_short_by_the_stop(reads, reads_cut_short, |read| {
+            Some((read.offset, read.length))
+        })
+}
+
+fn noted(sighting: &Sighting) -> Noted {
+    match &sighting.sight {
+        Sight::Alert {
+            name,
+            class,
+            trusted,
+        } => Noted::Alert {
+            name: name.clone(),
+            kind: match class {
+                AlertClass::Weak => AlertKind::Weak,
+                AlertClass::Strong => AlertKind::Strong,
+                AlertClass::PotentiallyUnwanted => AlertKind::PotentiallyUnwanted,
+            },
+            trusted: *trusted,
+        },
+        Sight::Limit(limit) => Noted::Limit {
+            limit: format!("{limit:?}"),
+            object: sighting.object.0,
+        },
+        Sight::Matched { .. }
+        | Sight::Hashed(_)
+        | Sight::SectionHashed { .. }
+        | Sight::Fact(_)
+        | Sight::Entry(_) => Noted::Other,
     }
+}
+
+fn stopped_report(scanned: &MatchedContent) -> Option<StoppedReport> {
+    let verdict = match scanned.verdict {
+        Verdict::StrongIndicator => StoppedVerdict::StrongIndicator,
+        Verdict::PotentiallyUnwanted => StoppedVerdict::PotentiallyUnwanted,
+        Verdict::NotWhollyScanned => StoppedVerdict::NotWhollyScanned,
+        Verdict::NothingFound | Verdict::Trusted => return None,
+    };
+    Some(StoppedReport::of(
+        verdict,
+        scanned.reported.clone(),
+        scanned
+            .limits
+            .iter()
+            .map(|limit| format!("{limit:?}"))
+            .collect(),
+    ))
 }
 
 fn producing_again_crossed_the_scan_time(
@@ -883,6 +916,196 @@ mod tests {
                 matched(&document, 7),
             ]),
             &fewer_held,
+        ));
+    }
+
+    #[test]
+    fn a_name_reported_whose_alert_lies_after_the_scan_time_stop_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let later = part_of(&archive, 2, BINARY);
+        let held = MatchedContent {
+            verdict: Verdict::StrongIndicator,
+            reported: vec!["Test.Later".to_owned()],
+            ..complete(vec![
+                matched(&member, 9),
+                alert(&later, "Test.Later", AlertClass::Strong),
+            ])
+        };
+        let fewer_held = MatchedContent {
+            verdict: Verdict::StrongIndicator,
+            reported: vec!["Test.Later".to_owned()],
+            ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
+        };
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn a_limit_reached_before_the_scan_time_stop_is_carried_into_the_report() {
+        let (archive, member) = a_decoded_member();
+        let held = held_bytes_reached(vec![
+            held_bytes_named(&member),
+            matched(&member, 9),
+            matched(&archive, 7),
+        ]);
+        let fewer_held = MatchedContent {
+            limits: vec![Limit::MostProducedBytesHeld, Limit::ScanTime],
+            ..stopped_on_scan_time(vec![
+                held_bytes_named(&member),
+                matched(&member, 9),
+                scan_time_named(&archive),
+            ])
+        };
+
+        assert!(the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn a_limit_reached_before_the_scan_time_stop_and_dropped_from_the_report_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let held = held_bytes_reached(vec![
+            held_bytes_named(&member),
+            matched(&member, 9),
+            matched(&archive, 7),
+        ]);
+        let fewer_held = stopped_on_scan_time(vec![
+            held_bytes_named(&member),
+            matched(&member, 9),
+            scan_time_named(&archive),
+        ]);
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn a_trusted_alert_before_the_scan_time_stop_reports_no_name_and_no_detection() {
+        let (archive, member) = a_decoded_member();
+        let trusted = trusted_alert(&member, "Test.Body", AlertClass::Strong);
+        let held = complete(vec![
+            matched(&member, 9),
+            trusted.clone(),
+            matched(&archive, 7),
+        ]);
+        let reporting_it = MatchedContent {
+            verdict: Verdict::StrongIndicator,
+            reported: vec!["Test.Body".to_owned()],
+            ..stopped_on_scan_time(vec![
+                matched(&member, 9),
+                trusted.clone(),
+                scan_time_named(&archive),
+            ])
+        };
+        let reporting_nothing = stopped_on_scan_time(vec![
+            matched(&member, 9),
+            trusted,
+            scan_time_named(&archive),
+        ]);
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &reporting_it
+        ));
+        assert!(the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &reporting_nothing
+        ));
+    }
+
+    #[test]
+    fn a_scan_time_stop_left_out_of_the_report_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let fewer_held = MatchedContent {
+            limits: Vec::new(),
+            ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
+        };
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &a_member_matched_then_the_archive(&archive, &member),
+            &fewer_held,
+        ));
+    }
+
+    fn matched_in_runs(object: &Object, runs: &[(u64, u64, u8)]) -> Sighting {
+        sighted(
+            object,
+            object.depth,
+            object.kind,
+            Sight::Matched {
+                matched_as: object.kind,
+                length: 9,
+                reads: runs
+                    .iter()
+                    .map(|(offset, length, digest)| ContentRead {
+                        offset: *offset,
+                        length: *length,
+                        sha256: [*digest; 32],
+                    })
+                    .collect(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_pass_cut_short_by_the_scan_time_stop_after_reads_the_held_scan_makes_is_explained() {
+        let (archive, member) = a_decoded_member();
+        let held = complete(vec![
+            matched_in_runs(&member, &[(0, 4, 1), (4, 5, 2)]),
+            matched(&archive, 7),
+        ]);
+        let fewer_held = stopped_on_scan_time(vec![
+            matched_in_runs(&member, &[(0, 4, 1)]),
+            scan_time_named(&archive),
+        ]);
+
+        assert!(the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn a_pass_whose_last_read_the_scan_time_stop_cut_shorter_is_explained() {
+        let (archive, member) = a_decoded_member();
+        let held = complete(vec![
+            matched_in_runs(&member, &[(0, 4, 1), (4, 5, 2)]),
+            matched(&archive, 7),
+        ]);
+        let fewer_held = stopped_on_scan_time(vec![
+            matched_in_runs(&member, &[(0, 4, 1), (4, 3, 7)]),
+            scan_time_named(&archive),
+        ]);
+
+        assert!(the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn a_pass_cut_short_by_the_scan_time_stop_with_a_read_the_held_scan_does_not_make_is_not_explained()
+     {
+        let (archive, member) = a_decoded_member();
+        let held = complete(vec![
+            matched_in_runs(&member, &[(0, 4, 1), (4, 5, 2)]),
+            matched(&archive, 7),
+        ]);
+        let fewer_held = stopped_on_scan_time(vec![
+            matched_in_runs(&member, &[(0, 4, 3)]),
+            scan_time_named(&archive),
+        ]);
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &fewer_held
         ));
     }
 

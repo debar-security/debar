@@ -966,6 +966,8 @@ fn a_regular_expression_skipped_for_size_is_named(requirement: &str) {
 }
 
 const GZIP_FILE_TYPES: &str = "0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n";
+const PDF_FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
+const READ_TO_DECODE_NOTHING: usize = 8 * 1024 * 1024;
 const DECODED_BEYOND_THE_HELD_ROOM: usize = 64 * 1024 * 1024;
 const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
 const BYTES_DIGESTED_FOR_A_WORK_UNIT: u64 = 256;
@@ -983,6 +985,35 @@ fn gzip_databases(test: &str, hashes: Option<String>) -> (PathBuf, CompiledImage
     }
     let compiled = compile(&databases, &directory, "gzip").unwrap();
     (directory, compiled)
+}
+
+const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
+
+fn empty_stored_blocks(length: usize) -> Vec<u8> {
+    let mut data = vec![0x78, 0x9c];
+    while data.len() < length {
+        data.extend_from_slice(EMPTY_STORED_BLOCK);
+    }
+    data
+}
+
+fn pdf_with_one_flate_stream(test: &str, data: &[u8]) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), PDF_FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), MARKS_DATABASE.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "pdf").unwrap();
+    let mut document = format!(
+        "%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+        data.len()
+    )
+    .into_bytes();
+    document.extend_from_slice(data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let input = directory.join("input.pdf");
+    write_file(&input, &document).unwrap();
+    (input, compiled)
 }
 
 fn gzip_of(contents: &[u8]) -> Vec<u8> {
@@ -1040,6 +1071,16 @@ fn every_stage_that_works_on_scanned_content_counts_against_the_scan_time_limit(
         digest_work >= one_digest
             && digest_work <= one_digest + decoded_bytes / BYTES_READ_FOR_A_WORK_UNIT + 1,
         "{REQUIREMENT}: one SHA-256 of {decoded_bytes} bytes counted {digest_work}"
+    );
+
+    let decodes_to_nothing = empty_stored_blocks(READ_TO_DECODE_NOTHING);
+    let (input, pdf) =
+        pdf_with_one_flate_stream("every-stage-counts-pdf-filters", &decodes_to_nothing);
+    let read_by_the_filter = bytes_as_u64(decodes_to_nothing.len());
+    let filter_work = work_units_to_scan(&pdf.image, &input);
+    assert!(
+        filter_work >= read_by_the_filter / BYTES_DECODED_FOR_A_WORK_UNIT,
+        "{REQUIREMENT}: a filter reading {read_by_the_filter} bytes that decode to nothing counted {filter_work}"
     );
 
     let scanned = |milliseconds: &str| {

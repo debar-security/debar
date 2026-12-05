@@ -189,6 +189,12 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
         self.read_again_from.take()
     }
 
+    fn may_read_again(&self) -> bool {
+        self.produced == 0
+            && self.finished.is_none()
+            && matches!(self.phase, Phase::Start | Phase::Decoding(Attempt::First))
+    }
+
     fn begin_again_at(&mut self, offset: u64) {
         self.inflater.restart();
         self.consumed = offset;
