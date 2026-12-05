@@ -109,6 +109,18 @@ Debar adds no authentication, TLS or network policy of its own to any of them: t
 
 How this is built is in [ARCHITECTURE.md](./architecture-overview/ARCHITECTURE.md), "Where an object's bytes live".
 
+## Updates
+
+- **Compile once, map everywhere.** Only the updater fetches databases and compiles them. Every scanner, the daemon, the one-shot scanner and the library alike, maps the image the updater published and never needs the network, the compiler's memory or write access, so one update serves every scanner that can see its image.
+- **From the operator's mirror, verified before it is read.** The updater fetches from the mirrors the operator names, never from a publisher's own servers, and there is no default mirror: Debar documents how to run one with the publisher's supported mirroring tool. Every database is verified by its publisher's signature before a byte of it is parsed, and only ever moves forward in version. Incremental patches are applied where the format offers them.
+- **Compiled apart, published whole.** The compiler runs as a separate process within the memory and time the operator allows, and its image is checked as a scanner would open it before it is published, by one rename, so a scanner sees the old image or the new one, never a part.
+- **Switched with no scan lost.** A running scanner notices a new image between scans and switches to it while scans continue: each scan keeps the image it started with to its end, no scan waits, and private memory stays within its budget, because an image is mapped, not loaded.
+- **Rolled back in one step.** The previous image is kept, and one command puts it back and holds the versions it replaced until the operator releases them.
+- **Staleness said, never hidden.** Every result names the image that judged it and its age, and a scanner whose image is older than the operator allows says so in its results and its health, and keeps scanning.
+- **The reference updater's surface, in its package.** The first format's compatibility package accepts `freshclam`'s commands and `freshclam.conf`, translated onto `debar update`: its mirrors, private mirrors and proxy keys, its checks per day, its connection and receive timeouts and attempts, its scripted (incremental) updates, its extra and excluded databases, and its exit codes. Its DNS keys are accepted and change nothing, since versions are read from the mirror, and a mirror's unsigned local-format database is refused where that updater would take it unchecked. Its daemon's `RELOAD`, `SelfCheck` and `ConcurrentDatabaseReload` map onto the live switch, which is always concurrent and costs no second engine, and `NotifyClamd` needs nothing, since a scanner finds a new image by itself. Its commands run on an update, an error or an outdated engine are the package's to run, outside the engine. A mirror key naming the publisher's own servers is refused, naming the mirror recipe.
+
+How this is built is in [updater.md](./architecture-overview/updater.md); the swap inside a running daemon is piece 9's.
+
 ## Security model
 
 Debar is designed against this model, not secured after it is built: every piece's design is held against it (the `build` skill), and so is the security review that marks a piece done (`architecture-overview/ROADMAP.md`).
@@ -155,8 +167,11 @@ What the compiler reads: a publisher's databases, fetched through the operator's
 What the updater fetches from the operator's mirror over the network. **Who:** the mirror and whoever is on the path between; neither is trusted. **Wants:** tampering, evasion by serving old databases or none, exhaustion (a body without end, a full disk), crash or code execution in the updater.
 
 - **Bounded.** A download's size, the time it may take and the disk the updater uses are settings; past any of them, including a mirror that stalls, the download is refused and the databases in use stay (piece 8).
-- **Whole and forward.** An update is applied whole or not at all, and never replaces a database with an older version of it (piece 8).
+- **Verified before parsed.** A fetched file's signature is checked on its bytes as fetched, before it is decompressed or a line of it is read; a patch is applied only once its own signature verifies, and the database it builds is used only once its signed index verifies (piece 8).
+- **Whole and forward.** An update is applied whole or not at all, and never replaces a database with an older version of it, or with the version it already holds (piece 8).
+- **Parsed apart.** The compiler runs in a process of its own, with no network gate, within `update.compile-memory` and `update.compile-time`, so a database that exhausts or crashes it fails that update and leaves the image in use (piece 8).
 - **Staleness said.** A mirror that stops advancing leaves the databases' age reported, never a silent stale scanner (piece 8).
+- **Rollback.** The previous image is kept and put back in one step, and the versions it replaced are held out of later updates until the operator releases them (piece 8).
 
 ### The compiled image
 
@@ -165,6 +180,8 @@ What the updater fetches from the operator's mirror over the network. **Who:** t
 - **Unchangeable while used.** "A Compiled Image Is Written So That No One May Change It In Place"; "An Image Someone Else Could Change While Debar Uses It Is Refused"; memory shared with the outside is accepted only in a form no other party can change or shorten (§18).
 - **Bounded, and damaged means refused.** Opening an image does work bounded by its length, and a damaged image fails loud and is never read outside its bounds (§8, §15, §18; the `image_open` and `image_sections` fuzz targets).
 - **One image per scan.** A scan uses one image from start to end; a scanner takes a newer one only between scans (piece 8).
+- **Published whole, from a folder only the operator writes.** A new image is checked as a scanner opens it, then moved over the old one by one rename, never written in place; the updater refuses an image or database folder another user could write (piece 8).
+- **Local only.** An image is mapped from the machine's own filesystem; one shared across machines is copied onto each machine's disk first (piece 8; #26).
 
 ### Configuration and settings
 
@@ -176,6 +193,7 @@ The settings file, the environment and the command line, and the settings a requ
 - **No silent off.** No default or edge value, such as 0 or `unbounded`, stops content being scanned other than as the scan's mode reports a limit; in compatibility mode that is the reference scanner's default, which reports nothing unless alerts are asked for (§20; "Limits reported as each mode reports them" above).
 - **Per request only where marked.** Each setting says whether a request may set it ("Every Setting Has A Scoped Name, A Type, A Default, A Unit And A Description"); a request setting one that does not is refused (piece 9).
 - **The operator's own.** A settings file is read only if no other user may write it (piece 9).
+- **Secrets kept apart.** A secret, such as a proxy's password, is read only from a file of its own that no other user may read or write, and is never shown by `debar settings` or written to a log (piece 8).
 
 ### Results and logs
 
