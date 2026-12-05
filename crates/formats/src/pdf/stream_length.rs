@@ -1,4 +1,4 @@
-use crate::pdf::objects::{Home, ObjectTable, object_id};
+use crate::pdf::objects::{ObjectTable, PdfObject, object_id};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::tokens::{WalkedByte, is_digit, is_line_end, next_object, read_count, walked_byte};
 
@@ -6,26 +6,16 @@ const LENGTH_KEY: &[u8] = b"/Length";
 const SHORTEST_DICTIONARY_WITH_LENGTH: u64 = 8;
 const KEPT_BEFORE_THE_END: u64 = 5;
 
-pub trait ObjectStreamText {
-    fn length_value(&self, stream: usize, start: u64) -> Option<u64>;
-}
-
 pub fn declared_length<T: Searchable + ?Sized>(
     document: &T,
-    object_streams: &dyn ObjectStreamText,
     table: &ObjectTable,
     index: usize,
     dictionary_start: u64,
     dictionary_length: u64,
 ) -> u64 {
-    let Some((value_at, length)) = read_length(
-        document,
-        object_streams,
-        table,
-        index,
-        dictionary_start,
-        dictionary_length,
-    ) else {
+    let Some((value_at, length)) =
+        read_length(document, table, index, dictionary_start, dictionary_length)
+    else {
         return 0;
     };
     let size = document.length();
@@ -43,7 +33,6 @@ pub fn declared_length<T: Searchable + ?Sized>(
 
 fn read_length<T: Searchable + ?Sized>(
     document: &T,
-    object_streams: &dyn ObjectStreamText,
     table: &ObjectTable,
     index: usize,
     dictionary_start: u64,
@@ -86,24 +75,9 @@ fn read_length<T: Searchable + ?Sized>(
     }
     if document.byte(at) == Some(b' ') && document.byte(at.checked_add(1)?) == Some(b'R') {
         let target = table.find_from(index, object_id(length, generation))?;
-        let object = table.get(target)?;
-        length = match object.home {
-            Home::Document => length_object_value(document, object.start, object.size)?,
-            Home::ObjectStream(stream) => object_streams.length_value(stream, object.start)?,
-        };
+        length = table.get(target)?.length_value?;
     }
     Some((value_at, length))
-}
-
-pub fn length_object_value<T: Searchable + ?Sized>(text: &T, start: u64, size: u64) -> Option<u64> {
-    let whole = text.length();
-    if !contained(whole, start, size) {
-        return None;
-    }
-    let left = whole.checked_sub(start)?;
-    let value = next_object(text, start, left)?;
-    let left = left.checked_sub(value.checked_sub(start)?)?;
-    read_count(text, value, left)
 }
 
 fn contained(whole: u64, start: u64, size: u64) -> bool {
@@ -171,6 +145,15 @@ impl<'t, T: Searchable + ?Sized> MemberLengthValues<'t, T> {
             chain: None,
             within_a_skip: None,
         }
+    }
+
+    pub fn record(&mut self, object: &mut PdfObject) -> Walk<()> {
+        object.length_value = match self.value_of(object.start, object.size) {
+            Ok(value) => value,
+            Err(MemberWalkStopped::StartBeforeTheLatest { .. }) => None,
+            Err(refused @ MemberWalkStopped::ReadRefused { .. }) => return Err(refused),
+        };
+        Ok(())
     }
 
     pub fn value_of(&mut self, start: u64, size: u64) -> Walk<Option<u64>> {
@@ -351,8 +334,21 @@ impl<'t, T: Searchable + ?Sized> MemberLengthValues<'t, T> {
 mod tests {
     use std::cell::Cell;
 
-    use super::{MemberLengthValues, MemberWalkStopped, length_object_value};
+    use super::{MemberLengthValues, MemberWalkStopped, declared_length};
+    use crate::pdf::objects::{ObjectTable, find_objects};
     use crate::pdf::searchable::Searchable;
+    use crate::pdf::tokens::{next_object, read_count};
+
+    fn length_object_value<T: Searchable + ?Sized>(text: &T, start: u64, size: u64) -> Option<u64> {
+        let whole = text.length();
+        if !super::contained(whole, start, size) {
+            return None;
+        }
+        let left = whole.checked_sub(start)?;
+        let value = next_object(text, start, left)?;
+        let left = left.checked_sub(value.checked_sub(start)?)?;
+        read_count(text, value, left)
+    }
 
     struct CountedReads<'b> {
         bytes: &'b [u8],
@@ -616,5 +612,59 @@ mod tests {
             })
         );
         assert_eq!(walker.value_of(10, 4), Ok(Some(33)));
+    }
+
+    const SPACES_AFTER_THE_FIRST_TOKEN: usize = 200 * 1024;
+    const LOOKUPS: usize = 1_000;
+    const READS_FOR_A_BYTE_ADDED: u64 = 4;
+
+    fn document_with_lengths_in_one_large_object(lookups: usize) -> Vec<u8> {
+        let mut document = b"%PDF-1.5\n1 0 objA".to_vec();
+        document.resize(
+            document.len().saturating_add(SPACES_AFTER_THE_FIRST_TOKEN),
+            b' ',
+        );
+        document.extend_from_slice(b"9\nendobj\n");
+        for object in 2..lookups.saturating_add(2) {
+            document.extend_from_slice(
+                format!("{object} 0 obj\n<< /Length 1 0 R >>\nstream\nX\nendstream\nendobj\n")
+                    .as_bytes(),
+            );
+        }
+        document
+    }
+
+    fn bytes_read_for_every_declared_length(document: &[u8]) -> (Vec<u64>, u64) {
+        let text = CountedReads::of(document);
+        let mut table = ObjectTable::default();
+        find_objects(&text, &mut table);
+        let mut walk = MemberLengthValues::new(&text);
+        for index in 0..table.len() {
+            walk.record(table.get_mut(index).unwrap()).unwrap();
+        }
+        let lengths = (1..table.len())
+            .map(|index| {
+                let object = table.get(index).unwrap();
+                declared_length(&text, &table, index, object.start, object.size)
+            })
+            .collect();
+        (lengths, text.reads.get())
+    }
+
+    #[test]
+    fn more_lengths_pointing_at_one_large_document_object_read_only_the_bytes_they_add() {
+        let fewer = document_with_lengths_in_one_large_object(LOOKUPS);
+        let more = document_with_lengths_in_one_large_object(LOOKUPS.saturating_mul(2));
+        let (fewer_lengths, fewer_reads) = bytes_read_for_every_declared_length(&fewer);
+        let (more_lengths, more_reads) = bytes_read_for_every_declared_length(&more);
+
+        assert_eq!(fewer_lengths, vec![9; LOOKUPS]);
+        assert_eq!(more_lengths, vec![9; LOOKUPS.saturating_mul(2)]);
+        let added = more.length().saturating_sub(fewer.length());
+        let read_for_the_lookups_added = more_reads.saturating_sub(fewer_reads);
+        assert!(
+            read_for_the_lookups_added <= READS_FOR_A_BYTE_ADDED.saturating_mul(added),
+            "{LOOKUPS} more lookups read {read_for_the_lookups_added} more bytes for {added} bytes added"
+        );
     }
 }
