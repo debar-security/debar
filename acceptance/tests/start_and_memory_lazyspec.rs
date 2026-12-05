@@ -119,9 +119,30 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
         held_for_the_retry <= SCAN_MEMORY_BUDGET_BYTES,
         "{REQUIREMENT}: {held_for_the_retry} bytes for a retried PDF stream"
     );
+
+    let retrying_near_the_start = pdf_whose_second_flate_filter_retries_near_its_start(&directory);
+    let scanned = scan_holding_produced_bytes(
+        &databases.image,
+        "16MiB",
+        &retrying_near_the_start,
+        &directory,
+    )
+    .unwrap();
+    let held_for_the_retry = scanned
+        .peak_heap_bytes
+        .saturating_sub(nothing_scanned.peak_heap_bytes);
+    println!(
+        "peak heap bytes held for a PDF stream retried from its third byte after {RETRIED_NEAR_THE_START_AFTER_BYTES} bytes: {held_for_the_retry}"
+    );
+    assert!(
+        held_for_the_retry <= SCAN_MEMORY_BUDGET_BYTES,
+        "{REQUIREMENT}: {held_for_the_retry} bytes for a PDF stream retried near its start"
+    );
 }
 
 const RETRIED_AFTER_BYTES: usize = 15 * MEBIBYTE;
+const RETRIED_NEAR_THE_START_AFTER_BYTES: usize = 16 * MEBIBYTE - 64 * 1024;
+const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
 
 fn zlib_of(contents: &[u8]) -> Vec<u8> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
@@ -130,7 +151,6 @@ fn zlib_of(contents: &[u8]) -> Vec<u8> {
 }
 
 fn pdf_whose_second_flate_filter_retries(directory: &Path) -> PathBuf {
-    const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
     let mut retried = vec![0x78, 0x9c];
     while retried.len() < RETRIED_AFTER_BYTES {
         retried.extend_from_slice(EMPTY_STORED_BLOCK);
@@ -139,7 +159,22 @@ fn pdf_whose_second_flate_filter_retries(directory: &Path) -> PathBuf {
     retried.extend_from_slice(&zlib_of(
         format!("var x = '{}';", script_body(1)).as_bytes(),
     ));
-    let data = zlib_of(&retried);
+    pdf_of_a_stream_flated_twice(directory, "retried-stream.pdf", &retried)
+}
+
+fn pdf_whose_second_flate_filter_retries_near_its_start(directory: &Path) -> PathBuf {
+    const HEADER_WHOSE_SECOND_BYTE_ENDS_A_LINE: &[u8] = &[0x48, 0x0d];
+    const BROKEN_BLOCK: u8 = 0xff;
+    let mut retried = HEADER_WHOSE_SECOND_BYTE_ENDS_A_LINE.to_vec();
+    while retried.len() < RETRIED_NEAR_THE_START_AFTER_BYTES {
+        retried.extend_from_slice(EMPTY_STORED_BLOCK);
+    }
+    retried.push(BROKEN_BLOCK);
+    pdf_of_a_stream_flated_twice(directory, "retried-near-the-start.pdf", &retried)
+}
+
+fn pdf_of_a_stream_flated_twice(directory: &Path, name: &str, inner: &[u8]) -> PathBuf {
+    let data = zlib_of(inner);
     let mut document = format!(
         "%PDF-1.4\n1 0 obj\n<< /Filter [/FlateDecode /FlateDecode] /Length {} >>\nstream\n",
         data.len()
@@ -147,7 +182,7 @@ fn pdf_whose_second_flate_filter_retries(directory: &Path) -> PathBuf {
     .into_bytes();
     document.extend_from_slice(&data);
     document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
-    let path = directory.join("retried-stream.pdf");
+    let path = directory.join(name);
     write_file(&path, &document).unwrap();
     path
 }

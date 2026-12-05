@@ -4,7 +4,7 @@ use debar_platform::input::InputError;
 
 use crate::object::Object;
 use crate::pdf::filters::{
-    Decoded, HeldRoom, Resume, SourceFactory, StageOutcome, StageReport, pipeline,
+    Decoded, HeldRoom, Resume, SourceFactory, StageOutcome, StageReport, pipeline, room_made_for,
 };
 use crate::pdf::object_streams::Decoding;
 use crate::pdf::objects::Filter;
@@ -176,19 +176,24 @@ pub fn measure(
     })
 }
 
-fn pulled_within(source: &mut dyn Pull, room: &HeldRoom) -> Result<Option<Vec<u8>>, InputError> {
-    let mut held = Some(Vec::new());
+fn pulled_within(
+    source: &mut dyn Pull,
+    room: &Rc<HeldRoom>,
+) -> Result<Option<Vec<u8>>, InputError> {
+    let mut held = Some((Vec::new(), room.nothing_taken()));
     let mut fresh = Vec::new();
     while source.pull(&mut fresh)? {
-        if let Some(bytes) = &mut held {
-            if room.take(u64::try_from(fresh.len()).unwrap_or(u64::MAX)) {
+        if let Some((bytes, taken)) = &mut held {
+            if room_made_for(bytes, taken, fresh.len()) {
                 bytes.append(&mut fresh);
             } else {
-                room.give_back(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
                 held = None;
             }
         }
         fresh.clear();
     }
-    Ok(held)
+    Ok(held.map(|(mut bytes, _)| {
+        bytes.shrink_to_fit();
+        bytes
+    }))
 }

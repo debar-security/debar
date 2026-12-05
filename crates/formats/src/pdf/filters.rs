@@ -130,23 +130,48 @@ impl HeldRoom {
         })
     }
 
-    pub fn take(&self, bytes: u64) -> bool {
-        match self.held.get().checked_add(bytes) {
-            Some(held) if held <= self.most => {
-                self.held.set(held);
-                true
-            }
-            _ => false,
+    pub fn nothing_taken(self: &Rc<Self>) -> TakenFromTheRoom {
+        TakenFromTheRoom {
+            room: Rc::clone(self),
+            bytes: 0,
         }
-    }
-
-    pub fn give_back(&self, bytes: u64) {
-        self.held.set(self.held.get().saturating_sub(bytes));
     }
 
     #[cfg(test)]
     fn held(&self) -> u64 {
         self.held.get()
+    }
+}
+
+pub struct TakenFromTheRoom {
+    room: Rc<HeldRoom>,
+    bytes: u64,
+}
+
+impl TakenFromTheRoom {
+    pub fn covers(&mut self, bytes: &Vec<u8>) -> bool {
+        self.covers_capacity(capacity_of(bytes))
+    }
+
+    fn covers_capacity(&mut self, capacity: u64) -> bool {
+        let others = self.room.held.get().checked_sub(self.bytes);
+        let held = others.and_then(|others| others.checked_add(capacity));
+        match held {
+            Some(held) if held <= self.room.most || capacity <= self.bytes => {
+                self.room.held.set(held);
+                self.bytes = capacity;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Drop for TakenFromTheRoom {
+    fn drop(&mut self) {
+        let left = self.room.held.get().checked_sub(self.bytes);
+        debug_assert!(left.is_some(), "the room gave back more than it held");
+        self.room.held.set(left.unwrap_or(0));
     }
 }
 
@@ -158,6 +183,7 @@ pub struct Resume<'r> {
 struct RetryInput {
     from: u64,
     bytes: Vec<u8>,
+    taken: TakenFromTheRoom,
 }
 
 struct PlaceInTheChain {
@@ -176,10 +202,14 @@ impl<'a> Chain<'a> {
                 decoder.begin_again_at(offset);
             }
             let begins_at = begins_again_at.unwrap_or(0);
-            let retry_input =
-                (self.room.is_some() && decoder.may_read_again()).then(|| RetryInput {
+            let retry_input = self
+                .room
+                .as_ref()
+                .filter(|_| decoder.may_read_again())
+                .map(|room| RetryInput {
                     from: begins_at,
                     bytes: Vec::new(),
+                    taken: room.nothing_taken(),
                 });
             output = Box::new(FilterStage {
                 chain: Rc::clone(self),
@@ -193,7 +223,7 @@ impl<'a> Chain<'a> {
                 produced: 0,
                 report: Rc::clone(&place.report),
                 retry_input,
-                replay_held: 0,
+                replayed: None,
             });
         }
         output
@@ -212,7 +242,7 @@ struct FilterStage<'a> {
     produced: u64,
     report: Rc<Cell<StageReport>>,
     retry_input: Option<RetryInput>,
-    replay_held: u64,
+    replayed: Option<TakenFromTheRoom>,
 }
 
 impl FilterStage<'_> {
@@ -257,6 +287,7 @@ impl FilterStage<'_> {
         self.upstream_finished = false;
         self.left_to_skip = offset;
         self.input_at = offset;
+        self.replayed = None;
         self.pending = Vec::new();
     }
 
@@ -264,69 +295,52 @@ impl FilterStage<'_> {
         let Some(retry) = self.retry_input.as_mut() else {
             return;
         };
-        let taken = u64::try_from(consumed).unwrap_or(u64::MAX);
-        let fits = self
-            .chain
-            .room
-            .as_ref()
-            .is_some_and(|room| room.take(taken));
-        match self.pending.get(..consumed) {
-            Some(read) if fits => retry.bytes.extend_from_slice(read),
-            _ => {
-                if fits && let Some(room) = &self.chain.room {
-                    room.give_back(taken);
-                }
-                self.let_go_of_the_retry_input();
-            }
+        let kept = self
+            .pending
+            .get(..consumed)
+            .filter(|read| room_made_for(&mut retry.bytes, &mut retry.taken, read.len()));
+        match kept {
+            Some(read) => retry.bytes.extend_from_slice(read),
+            None => self.let_go_of_the_retry_input(),
         }
     }
 
     fn let_go_of_the_retry_input(&mut self) {
-        if let (Some(retry), Some(room)) = (self.retry_input.take(), &self.chain.room) {
-            room.give_back(u64::try_from(retry.bytes.len()).unwrap_or(u64::MAX));
-        }
+        self.retry_input = None;
     }
 
     fn replayed_from_the_retry_input(&mut self, offset: u64) -> bool {
-        let Some(retry) = self.retry_input.take() else {
+        let Some(mut retry) = self.retry_input.take() else {
             return false;
         };
-        let held = u64::try_from(retry.bytes.len()).unwrap_or(u64::MAX);
-        let replayed = offset
+        let skipped = offset
             .checked_sub(retry.from)
             .and_then(|skipped| usize::try_from(skipped).ok())
-            .and_then(|skipped| retry.bytes.get(skipped..));
-        let Some(replayed) = replayed else {
-            if let Some(room) = &self.chain.room {
-                room.give_back(held);
-            }
+            .filter(|skipped| *skipped <= retry.bytes.len());
+        let Some(skipped) = skipped else {
             return false;
         };
-        let replayed_length = u64::try_from(replayed.len()).unwrap_or(u64::MAX);
-        let mut pending = replayed.to_vec();
-        pending.append(&mut self.pending);
-        self.pending = pending;
-        self.input_at = offset;
-        if let Some(room) = &self.chain.room {
-            room.give_back(held.saturating_sub(replayed_length));
+        retry.bytes.drain(..skipped);
+        if !room_made_for(&mut retry.bytes, &mut retry.taken, self.pending.len()) {
+            return false;
         }
-        self.replay_held = replayed_length;
+        retry.bytes.append(&mut self.pending);
+        self.pending = retry.bytes;
+        self.input_at = offset;
+        self.replayed = Some(retry.taken);
         true
     }
 
-    fn replayed(&mut self, consumed: usize) {
-        let released = self
-            .replay_held
-            .min(u64::try_from(consumed).unwrap_or(u64::MAX));
-        self.replay_held = self.replay_held.saturating_sub(released);
-        if let Some(room) = &self.chain.room {
-            room.give_back(released);
+    fn release_what_was_replayed_once_read(&mut self) {
+        if self.pending.is_empty() && self.replayed.take().is_some() {
+            self.pending = Vec::new();
         }
     }
 
     fn finish(&mut self, outcome: StageOutcome) -> Result<(), InputError> {
         self.let_go_of_the_retry_input();
-        self.replayed(usize::MAX);
+        self.replayed = None;
+        self.pending = Vec::new();
         self.report.set(StageReport {
             outcome,
             produced: self.produced,
@@ -344,6 +358,22 @@ impl FilterStage<'_> {
 
 fn capacity_of(bytes: &Vec<u8>) -> u64 {
     u64::try_from(bytes.capacity()).unwrap_or(u64::MAX)
+}
+
+pub fn room_made_for(bytes: &mut Vec<u8>, taken: &mut TakenFromTheRoom, more: usize) -> bool {
+    let needed = bytes.len().saturating_add(more);
+    if needed <= bytes.capacity() {
+        return true;
+    }
+    let doubled = bytes.capacity().saturating_mul(2).max(needed);
+    let Some(target) = [doubled, needed]
+        .into_iter()
+        .find(|target| taken.covers_capacity(u64::try_from(*target).unwrap_or(u64::MAX)))
+    else {
+        return false;
+    };
+    bytes.reserve_exact(target.saturating_sub(bytes.len()));
+    taken.covers(bytes)
 }
 
 impl Decoded for FilterStage<'_> {
@@ -384,8 +414,8 @@ impl Pull for FilterStage<'_> {
                 )
                 .min(self.pending.len());
             self.kept_for_a_retry(consumed);
-            self.replayed(consumed);
             self.pending.drain(..consumed);
+            self.release_what_was_replayed_once_read();
             self.input_at = self
                 .input_at
                 .saturating_add(u64::try_from(consumed).unwrap_or(u64::MAX));
@@ -945,7 +975,14 @@ mod tests {
         while decoding.pull(&mut output).unwrap() {}
 
         assert!(output == decoded);
+        let least = u64::try_from(decoded.len()).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
         let most = read_and_written.div_ceil(BYTES_DECODED_FOR_A_WORK_UNIT);
+        assert!(
+            work.spent() >= least,
+            "charged {} units for {} bytes written, under {least}",
+            work.spent(),
+            decoded.len()
+        );
         assert!(
             work.spent() <= most,
             "charged {} units for {read_and_written} bytes read and written, past {most}",
