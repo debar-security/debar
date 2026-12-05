@@ -177,14 +177,16 @@ const MACH_O_PLACED: [Placed; 6] = [
         body: b"MACHEND9",
         at: 0x3f0,
     },
-    Placed {
-        name: "Test.MachOAnyEnd",
-        target: 0,
-        offset: "EOF-8",
-        body: b"MACH_END",
-        at: 0x3f8,
-    },
+    MACH_O_ANY_END,
 ];
+
+const MACH_O_ANY_END: Placed = Placed {
+    name: "Test.MachOAnyEnd",
+    target: 0,
+    offset: "EOF-8",
+    body: b"MACH_END",
+    at: 0x3f8,
+};
 
 const POWER_PC_ENTRY_POINT: Placed = Placed {
     name: "Test.PowerPcEntryPoint",
@@ -325,7 +327,7 @@ fn put(contents: &mut [u8], at: usize, field: &[u8]) {
     contents[at..at + field.len()].copy_from_slice(field);
 }
 
-fn mach_o_with(command_count: u32, section_flags: u32) -> Vec<u8> {
+fn mach_o_with(command_count: u32, alignment_exponent: u32, section_flags: u32) -> Vec<u8> {
     let mut file = vec![0u8; MACH_O_LENGTH];
     put(&mut file, 0, MACH_O_HEADER_START);
     put(&mut file, 16, &command_count.to_le_bytes());
@@ -336,35 +338,47 @@ fn mach_o_with(command_count: u32, section_flags: u32) -> Vec<u8> {
     put(&mut file, section + 32, &0x1000u64.to_le_bytes());
     put(&mut file, section + 40, &0x21u64.to_le_bytes());
     put(&mut file, section + 48, &0x200u32.to_le_bytes());
-    put(&mut file, section + 52, &5u32.to_le_bytes());
+    put(&mut file, section + 52, &alignment_exponent.to_le_bytes());
     put(&mut file, section + 64, &section_flags.to_le_bytes());
     let placed: Vec<&Placed> = MACH_O_PLACED.iter().collect();
     with_bodies(file, &placed)
 }
 
 fn mach_o_file() -> Vec<u8> {
-    mach_o_with(1, 0)
+    mach_o_with(1, 5, 0)
 }
 
-fn power_pc_mach_o_file() -> Vec<u8> {
+const POWER_PC_THREAD_BYTES: usize = 16 + 160;
+
+fn power_pc_mach_o_file(with_a_section: bool, last_entry_address: u32) -> Vec<u8> {
     let mut file = vec![0u8; MACH_O_LENGTH];
     put(&mut file, 0, &0xfeed_faceu32.to_be_bytes());
     put(&mut file, 4, &18u32.to_be_bytes());
-    put(&mut file, 16, &3u32.to_be_bytes());
-    put(&mut file, 28, &SEGMENT_32.to_be_bytes());
-    put(&mut file, 32, &(8 + 48 + 68u32).to_be_bytes());
-    put(&mut file, 28 + 8 + 40, &1u32.to_be_bytes());
-    let section = 28 + 8 + 48;
-    put(&mut file, section + 32, &0x1000u32.to_be_bytes());
-    put(&mut file, section + 36, &0x100u32.to_be_bytes());
-    put(&mut file, section + 40, &0x300u32.to_be_bytes());
-    let first_thread = section + 68;
-    for (thread, entry_address) in [(first_thread, 0x1040u32), (first_thread + 176, 0x1020)] {
-        put(&mut file, thread, &UNIX_THREAD.to_be_bytes());
-        put(&mut file, thread + 4, &(16 + 160u32).to_be_bytes());
-        put(&mut file, thread + 16, &entry_address.to_be_bytes());
+    let mut command_at = 28;
+    if with_a_section {
+        put(&mut file, command_at, &SEGMENT_32.to_be_bytes());
+        put(&mut file, command_at + 4, &(8 + 48 + 68u32).to_be_bytes());
+        put(&mut file, command_at + 8 + 40, &1u32.to_be_bytes());
+        let section = command_at + 8 + 48;
+        put(&mut file, section + 32, &0x1000u32.to_be_bytes());
+        put(&mut file, section + 36, &0x100u32.to_be_bytes());
+        put(&mut file, section + 40, &0x300u32.to_be_bytes());
+        command_at = section + 68;
     }
-    with_bodies(file, &[&POWER_PC_ENTRY_POINT])
+    let mut command_count = u32::from(with_a_section);
+    for entry_address in [0x1040u32, last_entry_address] {
+        put(&mut file, command_at, &UNIX_THREAD.to_be_bytes());
+        put(
+            &mut file,
+            command_at + 4,
+            &(POWER_PC_THREAD_BYTES as u32).to_be_bytes(),
+        );
+        put(&mut file, command_at + 16, &entry_address.to_be_bytes());
+        command_at += POWER_PC_THREAD_BYTES;
+        command_count += 1;
+    }
+    put(&mut file, 16, &command_count.to_be_bytes());
+    with_bodies(file, &[&POWER_PC_ENTRY_POINT, &MACH_O_ANY_END])
 }
 
 struct Slice {
@@ -373,6 +387,8 @@ struct Slice {
 }
 
 const SLICE_AT: usize = 0x1000;
+const BROKEN_SLICE_AT: usize = 0x100;
+const FIRST_SLICE_AT: usize = 0x40;
 const UNIVERSAL_LENGTH: usize = SLICE_AT + MACH_O_LENGTH + 0x100;
 
 fn universal_binary(slices: &[Slice]) -> Vec<u8> {
@@ -421,15 +437,27 @@ fn a_signature_placed_at_an_executables_entry_point_or_sections_is_detected_wher
     let placed: Vec<&Placed> = MACH_O_PLACED.iter().collect();
     assert_eq!(found, names(&placed), "{REQUIREMENT}");
 
-    let found = detected(&directory, &compiled.image, &mach_o_with(1, ZERO_FILL));
+    let found = detected(&directory, &compiled.image, &mach_o_with(1, 5, ZERO_FILL));
     let placed: Vec<&Placed> = MACH_O_PLACED
         .iter()
         .filter(|placed| placed.offset != "SE0")
         .collect();
     assert_eq!(found, names(&placed), "{REQUIREMENT}");
 
-    let found = detected(&directory, &compiled.image, &power_pc_mach_o_file());
-    assert_eq!(found, names(&[&POWER_PC_ENTRY_POINT]), "{REQUIREMENT}");
+    let power_pc_placed = names(&[&POWER_PC_ENTRY_POINT, &MACH_O_ANY_END]);
+    let found = detected(
+        &directory,
+        &compiled.image,
+        &power_pc_mach_o_file(true, 0x1020),
+    );
+    assert_eq!(found, power_pc_placed, "{REQUIREMENT}");
+
+    let found = detected(
+        &directory,
+        &compiled.image,
+        &power_pc_mach_o_file(false, 0x320),
+    );
+    assert_eq!(found, power_pc_placed, "{REQUIREMENT}");
 }
 
 #[test]
@@ -456,8 +484,14 @@ fn no_placed_signature_is_detected_in_an_executable_whose_header_does_not_parse(
         "{REQUIREMENT}"
     );
 
-    let found = detected(&directory, &compiled.image, &mach_o_with(0, 0));
-    assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
+    for broken_mach_o in [
+        mach_o_with(0, 5, 0),
+        mach_o_with(1, 32, 0),
+        power_pc_mach_o_file(true, 0x5000),
+    ] {
+        let found = detected(&directory, &compiled.image, &broken_mach_o);
+        assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
+    }
 
     let found = detected(&directory, &compiled.image, &universal_binary(&[]));
     assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
@@ -512,6 +546,46 @@ fn each_slice_of_a_mach_o_universal_binary_is_scanned_as_an_object_of_its_own() 
         &universal_binary(&[inside_the_header, the_mach_o_slice()]),
     );
     assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
+
+    let to_the_end_from_its_header = Slice {
+        offset: FIRST_SLICE_AT as u32,
+        size: (UNIVERSAL_LENGTH - FIRST_SLICE_AT) as u32,
+    };
+    let larger_slice_first = universal_binary(&[to_the_end_from_its_header, the_mach_o_slice()]);
+    let found = detected(&directory, &compiled.image, &larger_slice_first);
+    let both_slices: Vec<&Placed> = whole_slice
+        .iter()
+        .copied()
+        .chain([&UNIVERSAL_END])
+        .collect();
+    assert_eq!(found, names(&both_slices), "{REQUIREMENT}");
+    let room_for_the_smaller_slice_only = (UNIVERSAL_LENGTH + MACH_O_LENGTH + 0x100).to_string();
+    let found = detected_with(
+        &directory,
+        &compiled.image,
+        &larger_slice_first,
+        &[
+            "--every-match",
+            "--max-scan-size",
+            &room_for_the_smaller_slice_only,
+        ],
+    );
+    assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
+
+    let mut failing_slice_first = universal_binary(&[
+        Slice {
+            offset: BROKEN_SLICE_AT as u32,
+            size: MACH_O_LENGTH as u32,
+        },
+        the_mach_o_slice(),
+    ]);
+    put(
+        &mut failing_slice_first,
+        BROKEN_SLICE_AT,
+        &mach_o_with(0, 5, 0),
+    );
+    let found = detected(&directory, &compiled.image, &failing_slice_first);
+    assert_eq!(found, names(&whole_slice), "{REQUIREMENT}");
 }
 
 fn section_hash_databases(test: &str, executable: &[u8]) -> (PathBuf, CompiledImage) {

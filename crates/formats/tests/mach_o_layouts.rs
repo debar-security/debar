@@ -382,6 +382,13 @@ fn a_power_pc_entry_point_is_mapped_through_the_first_section_holding_it() {
         ),
         parsed(0x230, &[(0x200, 0x40)])
     );
+    let wrapping = Section {
+        address: 0xffff_ff00,
+        size: 0x200,
+        ..SECTION
+    };
+    assert_eq!(mapped(&[0xffff_ff80], &[wrapping]), None);
+    assert_eq!(mapped(&[0x80], &[wrapping]), None);
     let second = Section {
         offset: 0x300,
         size: 0x40,
