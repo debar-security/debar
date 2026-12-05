@@ -164,8 +164,11 @@ impl<'o> Walking<'o> {
         file: &CabinetFile,
         context: &mut ModuleContext,
     ) -> Result<Step<'o>, InputError> {
+        if context.admit(0).is_err() {
+            return Ok(Step::Ended);
+        }
         if context.scan_bytes_left() == Some(0) {
-            if file.length > 0 {
+            if self.content_left_unscanned(file) {
                 context.reached_silently(Limit::LargestScan);
             }
             return Ok(Step::Ended);
@@ -207,7 +210,9 @@ impl<'o> Walking<'o> {
         if offset > LARGEST_FILE_END {
             return Ok(Extraction::NoFile);
         }
-        let length = u64::from(file.length).min(LARGEST_FILE_END.saturating_sub(offset));
+        let declared = u64::from(file.length);
+        let length = declared.min(LARGEST_FILE_END.saturating_sub(offset));
+        let cut_at_the_largest_file_end = length < declared;
         let Some(folder) = self
             .catalogue
             .folders
@@ -252,14 +257,18 @@ impl<'o> Walking<'o> {
             });
         }
         if length == 0 {
-            return Ok(Extraction::Empty);
+            return Ok(if cut_at_the_largest_file_end {
+                Extraction::Lost
+            } else {
+                Extraction::Empty
+            });
         }
         let Some(active) = self.active.as_mut() else {
             return Ok(Extraction::NoFile);
         };
-        match &mut active.decoder {
-            Decoder::NotYetDecoded => Ok(Extraction::NotYetDecoded),
-            Decoder::Stored(stored) => stored_file(cabinet, stored, offset, length, room, context),
+        let extraction = match &mut active.decoder {
+            Decoder::NotYetDecoded => Extraction::NotYetDecoded,
+            Decoder::Stored(stored) => stored_file(cabinet, stored, offset, length, room, context)?,
             Decoder::Mszip {
                 stream,
                 from_the_start,
@@ -271,8 +280,25 @@ impl<'o> Walking<'o> {
                 length,
                 room,
                 context,
-            ),
-        }
+            )?,
+        };
+        Ok(match extraction {
+            Extraction::Bytes { bytes, whole, cut } => Extraction::Bytes {
+                bytes,
+                whole: whole && !cut_at_the_largest_file_end,
+                cut,
+            },
+            other => other,
+        })
+    }
+
+    fn content_left_unscanned(&self, file: &CabinetFile) -> bool {
+        file.length > 0
+            || self
+                .catalogue
+                .files
+                .get(self.next..)
+                .is_some_and(|later| later.iter().any(|later| later.length > 0))
     }
 }
 

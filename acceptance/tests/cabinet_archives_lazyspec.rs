@@ -663,6 +663,28 @@ fn a_file_that_spends_the_scan_size_limit_exactly(
         names(&["scan-size"]),
         "{requirement}: a file left unscanned because the scan-size limit is spent names scan-size among the limits reached, unless it is empty"
     );
+
+    let archive = cabinet(&[Folder::of(
+        Compression::Stored,
+        vec![
+            File::new("z.bin", &fills_the_scan),
+            File::new("e.txt", b""),
+            File::new("a.txt", small),
+        ],
+    )])
+    .unwrap();
+    let scan_size = (archive.len() + fills_the_scan.len()).to_string();
+    let found = objects(
+        directory,
+        &compiled.image,
+        &archive,
+        &["--max-scan-size", &scan_size],
+    );
+    assert_eq!(
+        (member_hashes(&found), limits_of(&found[0])),
+        (vec![sha256(&fills_the_scan)], names(&["scan-size"])),
+        "{requirement}: a later file left unscanned because the scan-size limit is spent names scan-size among the limits reached, though the next entry's file is empty"
+    );
 }
 
 #[test]

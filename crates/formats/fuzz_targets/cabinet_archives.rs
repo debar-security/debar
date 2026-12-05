@@ -171,7 +171,7 @@ fn wrapped(contents: &[u8], compression: u16) -> Vec<u8> {
 
 struct Bounds {
     deepest_level: u32,
-    most_files_when_every_object_counts: Option<u64>,
+    most_files: u64,
     finished: u64,
 }
 
@@ -184,13 +184,12 @@ impl ObjectObserver for Bounds {
             self.deepest_level
         );
         self.finished = self.finished.saturating_add(1);
-        if let Some(most_files) = self.most_files_when_every_object_counts {
-            assert!(
-                self.finished <= most_files,
-                "{} objects finished where {most_files} files are allowed",
-                self.finished
-            );
-        }
+        assert!(
+            self.finished <= self.most_files,
+            "{} objects finished where {} files are allowed",
+            self.finished,
+            self.most_files
+        );
     }
 }
 
@@ -219,8 +218,7 @@ fn fuzzed(input: &[u8]) {
     } else {
         object.to_vec()
     };
-    let found_after_a_host = flags & STUB_FLAG == STUB_FLAG;
-    let object = if found_after_a_host {
+    let object = if flags & STUB_FLAG == STUB_FLAG {
         [SELF_EXTRACTING_STUB, cabinet.as_slice()].concat()
     } else {
         cabinet
@@ -250,7 +248,7 @@ fn fuzzed(input: &[u8]) {
     let image = opened_image();
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),
-        most_files_when_every_object_counts: (!found_after_a_host).then_some(most_files),
+        most_files,
         finished: 0,
     };
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
