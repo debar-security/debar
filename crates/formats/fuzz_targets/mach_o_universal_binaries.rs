@@ -12,8 +12,9 @@ use debar_image::{
     Placement, RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    Completion, DeepestLevel, Facts, FinishedObject, FormatModules, LARGEST_OBJECT_LEFT_UNSCANNED,
+    Limits, Matching, ObjectObserver, ScanFailure, ScanReport, ScanSettings, ScanTime,
+    scan_with_modules,
 };
 
 #[global_allocator]
@@ -140,6 +141,48 @@ impl ObjectObserver for Bounds {
     }
 }
 
+struct SlicesReached {
+    at_depth_one: u64,
+}
+
+impl ObjectObserver for SlicesReached {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        if object.depth == 1 {
+            self.at_depth_one = self.at_depth_one.saturating_add(1);
+        }
+    }
+}
+
+fn no_part_outside_its_object(report: &ScanReport) {
+    assert!(
+        !matches!(
+            report.completion,
+            Completion::Incomplete(ScanFailure::PartOutsideItsObject { .. })
+        ),
+        "a slice was given outside the universal binary: {:?}",
+        report.completion
+    );
+}
+
+fn an_admitted_slice_is_scanned(image: &Image<'_>, object: &[u8], slice_length: usize) {
+    if u64::try_from(slice_length).unwrap_or(u64::MAX) <= LARGEST_OBJECT_LEFT_UNSCANNED {
+        return;
+    }
+    let mut reached = SlicesReached { at_depth_one: 0 };
+    let report = scan_with_modules(
+        image,
+        &object,
+        &ScanSettings::default(),
+        FormatModules::built_in(),
+        &mut reached,
+    );
+    no_part_outside_its_object(&report);
+    assert!(
+        reached.at_depth_one >= 1,
+        "the one slice of {slice_length} bytes was never scanned"
+    );
+}
+
 #[expect(clippy::unwrap_used)]
 fn deepest_level(level: u32) -> DeepestLevel {
     DeepestLevel::new(level).unwrap()
@@ -160,6 +203,7 @@ fn fuzzed(input: &[u8]) {
         return;
     };
     let [flags, file_steps, scan_steps, files] = *chosen;
+    let slice_length = (flags & 1 == 1).then_some(object.len());
     let object = if flags & 1 == 1 {
         wrapped(object)
     } else {
@@ -201,7 +245,11 @@ fn fuzzed(input: &[u8]) {
         FormatModules::built_in(),
         &mut bounds,
     );
+    no_part_outside_its_object(&report);
     drop(report);
+    if let Some(slice_length) = slice_length {
+        an_admitted_slice_is_scanned(&image, &object, slice_length);
+    }
     seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
         scan_with_modules(
             &image,

@@ -2,9 +2,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::cast_possible_truncation
+    clippy::arithmetic_side_effects
 )]
 
 use std::fmt::Write as _;
@@ -211,7 +209,13 @@ Test.ElfVersionExpression;Engine:81-255,Target:6;0&1;454c46454e545259;VI:0/ELF__
 Test.ElfVersionPattern;Engine:51-255,Target:6;0;VI:454c46454e545259
 ";
 
+const MACH_O_PARSING_OFF: &[u8] = b"MACHO:0x0\n";
+
 fn databases(test: &str) -> (PathBuf, CompiledImage) {
+    databases_switched(test, None)
+}
+
+fn databases_switched(test: &str, switch_lines: Option<&[u8]>) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -235,6 +239,9 @@ fn databases(test: &str) -> (PathBuf, CompiledImage) {
     write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
     write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
     write_file(&databases.join("local.ldb"), SECTION_COUNTS.as_bytes()).unwrap();
+    if let Some(switch_lines) = switch_lines {
+        write_file(&databases.join("daily.cfg"), switch_lines).unwrap();
+    }
     let compiled = compile(&databases, &directory, "loose").unwrap();
     (directory, compiled)
 }
@@ -323,6 +330,10 @@ const UNIX_THREAD: u32 = 5;
 const ZERO_FILL: u32 = 1;
 const MACH_O_LENGTH: usize = 0x400;
 
+fn word(value: usize) -> u32 {
+    u32::try_from(value).unwrap()
+}
+
 fn put(contents: &mut [u8], at: usize, field: &[u8]) {
     contents[at..at + field.len()].copy_from_slice(field);
 }
@@ -371,7 +382,7 @@ fn power_pc_mach_o_file(with_a_section: bool, last_entry_address: u32) -> Vec<u8
         put(
             &mut file,
             command_at + 4,
-            &(POWER_PC_THREAD_BYTES as u32).to_be_bytes(),
+            &word(POWER_PC_THREAD_BYTES).to_be_bytes(),
         );
         put(&mut file, command_at + 16, &entry_address.to_be_bytes());
         command_at += POWER_PC_THREAD_BYTES;
@@ -389,12 +400,14 @@ struct Slice {
 const SLICE_AT: usize = 0x1000;
 const BROKEN_SLICE_AT: usize = 0x100;
 const FIRST_SLICE_AT: usize = 0x40;
+const IN_THE_SECOND_ENTRY: usize = 40;
+const IN_THE_SECOND_ENTRY_END: usize = 0x100;
 const UNIVERSAL_LENGTH: usize = SLICE_AT + MACH_O_LENGTH + 0x100;
 
 fn universal_binary(slices: &[Slice]) -> Vec<u8> {
     let mut file = vec![0u8; UNIVERSAL_LENGTH];
     put(&mut file, 0, &0xcafe_babeu32.to_be_bytes());
-    put(&mut file, 4, &(slices.len() as u32).to_be_bytes());
+    put(&mut file, 4, &word(slices.len()).to_be_bytes());
     for (index, slice) in slices.iter().enumerate() {
         let entry = 8 + 20 * index;
         put(&mut file, entry, &0x0100_0007u32.to_be_bytes());
@@ -408,8 +421,8 @@ fn universal_binary(slices: &[Slice]) -> Vec<u8> {
 
 fn the_mach_o_slice() -> Slice {
     Slice {
-        offset: SLICE_AT as u32,
-        size: MACH_O_LENGTH as u32,
+        offset: word(SLICE_AT),
+        size: word(MACH_O_LENGTH),
     }
 }
 
@@ -458,6 +471,14 @@ fn a_signature_placed_at_an_executables_entry_point_or_sections_is_detected_wher
         &power_pc_mach_o_file(false, 0x320),
     );
     assert_eq!(found, power_pc_placed, "{REQUIREMENT}");
+
+    let (directory, compiled) = databases_switched(
+        "executable-placements-switched-off",
+        Some(MACH_O_PARSING_OFF),
+    );
+    let found = detected(&directory, &compiled.image, &mach_o_file());
+    let placed: Vec<&Placed> = MACH_O_PLACED.iter().collect();
+    assert_eq!(found, names(&placed), "{REQUIREMENT}");
 }
 
 #[test]
@@ -497,6 +518,75 @@ fn no_placed_signature_is_detected_in_an_executable_whose_header_does_not_parse(
     assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
 }
 
+fn where_the_walk_over_the_slices_ends(requirement: &str, directory: &Path, image: &Path) {
+    let whole_slice: Vec<&Placed> = MACH_O_PLACED.iter().collect();
+    let both_slices: Vec<&Placed> = whole_slice
+        .iter()
+        .copied()
+        .chain([&UNIVERSAL_END])
+        .collect();
+    let inside_the_header = Slice {
+        offset: 4,
+        size: word(MACH_O_LENGTH),
+    };
+    let found = detected(
+        directory,
+        image,
+        &universal_binary(&[inside_the_header, the_mach_o_slice()]),
+    );
+    assert_eq!(found, Vec::<String>::new(), "{requirement}");
+
+    let to_the_end_from_its_header = Slice {
+        offset: word(FIRST_SLICE_AT),
+        size: word(UNIVERSAL_LENGTH - FIRST_SLICE_AT),
+    };
+    let larger_slice_first = universal_binary(&[to_the_end_from_its_header, the_mach_o_slice()]);
+    let found = detected(directory, image, &larger_slice_first);
+    assert_eq!(found, names(&both_slices), "{requirement}");
+    let room_for_the_smaller_slice_only = (UNIVERSAL_LENGTH + MACH_O_LENGTH + 0x100).to_string();
+    let found = detected_with(
+        directory,
+        image,
+        &larger_slice_first,
+        &[
+            "--every-match",
+            "--max-scan-size",
+            &room_for_the_smaller_slice_only,
+        ],
+    );
+    assert_eq!(found, Vec::<String>::new(), "{requirement}");
+
+    let mut failing_slice_first = universal_binary(&[
+        Slice {
+            offset: word(BROKEN_SLICE_AT),
+            size: word(MACH_O_LENGTH),
+        },
+        the_mach_o_slice(),
+    ]);
+    put(
+        &mut failing_slice_first,
+        BROKEN_SLICE_AT,
+        &mach_o_with(0, 5, 0),
+    );
+    let found = detected(directory, image, &failing_slice_first);
+    assert_eq!(found, names(&whole_slice), "{requirement}");
+
+    let mut inside_the_next_entry = universal_binary(&[
+        Slice {
+            offset: word(IN_THE_SECOND_ENTRY),
+            size: word(IN_THE_SECOND_ENTRY_END - IN_THE_SECOND_ENTRY),
+        },
+        the_mach_o_slice(),
+    ]);
+    put(
+        &mut inside_the_next_entry,
+        IN_THE_SECOND_ENTRY_END - UNIVERSAL_END.body.len(),
+        UNIVERSAL_END.body,
+    );
+    let found = detected(directory, image, &inside_the_next_entry);
+    assert_eq!(found, names(&both_slices), "{requirement}");
+}
+
 #[test]
 fn each_slice_of_a_mach_o_universal_binary_is_scanned_as_an_object_of_its_own() {
     const REQUIREMENT: &str =
@@ -518,7 +608,7 @@ fn each_slice_of_a_mach_o_universal_binary_is_scanned_as_an_object_of_its_own() 
 
     for size in [0, u32::MAX] {
         let slice = Slice {
-            offset: SLICE_AT as u32,
+            offset: word(SLICE_AT),
             size,
         };
         let found = detected(&directory, &compiled.image, &universal_binary(&[slice]));
@@ -527,7 +617,7 @@ fn each_slice_of_a_mach_o_universal_binary_is_scanned_as_an_object_of_its_own() 
 
     let beyond_the_end = Slice {
         offset: 0x10_0000,
-        size: MACH_O_LENGTH as u32,
+        size: word(MACH_O_LENGTH),
     };
     let found = detected(
         &directory,
@@ -536,56 +626,16 @@ fn each_slice_of_a_mach_o_universal_binary_is_scanned_as_an_object_of_its_own() 
     );
     assert_eq!(found, names(&whole_slice), "{REQUIREMENT}");
 
-    let inside_the_header = Slice {
-        offset: 4,
-        size: MACH_O_LENGTH as u32,
-    };
+    where_the_walk_over_the_slices_ends(REQUIREMENT, &directory, &compiled.image);
+
+    let (directory, compiled) =
+        databases_switched("universal-binary-switched-off", Some(MACH_O_PARSING_OFF));
     let found = detected(
         &directory,
         &compiled.image,
-        &universal_binary(&[inside_the_header, the_mach_o_slice()]),
+        &universal_binary(&[the_mach_o_slice()]),
     );
     assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
-
-    let to_the_end_from_its_header = Slice {
-        offset: FIRST_SLICE_AT as u32,
-        size: (UNIVERSAL_LENGTH - FIRST_SLICE_AT) as u32,
-    };
-    let larger_slice_first = universal_binary(&[to_the_end_from_its_header, the_mach_o_slice()]);
-    let found = detected(&directory, &compiled.image, &larger_slice_first);
-    let both_slices: Vec<&Placed> = whole_slice
-        .iter()
-        .copied()
-        .chain([&UNIVERSAL_END])
-        .collect();
-    assert_eq!(found, names(&both_slices), "{REQUIREMENT}");
-    let room_for_the_smaller_slice_only = (UNIVERSAL_LENGTH + MACH_O_LENGTH + 0x100).to_string();
-    let found = detected_with(
-        &directory,
-        &compiled.image,
-        &larger_slice_first,
-        &[
-            "--every-match",
-            "--max-scan-size",
-            &room_for_the_smaller_slice_only,
-        ],
-    );
-    assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
-
-    let mut failing_slice_first = universal_binary(&[
-        Slice {
-            offset: BROKEN_SLICE_AT as u32,
-            size: MACH_O_LENGTH as u32,
-        },
-        the_mach_o_slice(),
-    ]);
-    put(
-        &mut failing_slice_first,
-        BROKEN_SLICE_AT,
-        &mach_o_with(0, 5, 0),
-    );
-    let found = detected(&directory, &compiled.image, &failing_slice_first);
-    assert_eq!(found, names(&whole_slice), "{REQUIREMENT}");
 }
 
 fn section_hash_databases(test: &str, executable: &[u8]) -> (PathBuf, CompiledImage) {

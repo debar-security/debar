@@ -2,10 +2,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::unnecessary_wraps
+    clippy::arithmetic_side_effects
 )]
 
 use debar_formats::executable_layout;
@@ -121,7 +118,7 @@ impl MachO {
     }
 
     fn segment(self, sections: &[Section]) -> Self {
-        let command = self.segment_command(sections, sections.len() as u32, None);
+        let command = self.segment_command(sections, word(sections.len()), None);
         self.command(command)
     }
 
@@ -130,7 +127,7 @@ impl MachO {
             Width::Bits32 => (SEGMENT_32, 48, 68),
             Width::Bits64 => (SEGMENT_64, 64, 80),
         };
-        let size = size.unwrap_or((8 + body + section_bytes * sections.len()) as u32);
+        let size = size.unwrap_or(word(8 + body + section_bytes * sections.len()));
         let mut fields = self.fields().word(command).word(size).zeros(16);
         fields = match self.width {
             Width::Bits32 => fields.zeros(24),
@@ -141,8 +138,8 @@ impl MachO {
             fields = fields.zeros(32);
             fields = match self.width {
                 Width::Bits32 => fields
-                    .word(section.address as u32)
-                    .word(section.size as u32),
+                    .word(u32::try_from(section.address).unwrap())
+                    .word(u32::try_from(section.size).unwrap()),
                 Width::Bits64 => fields.double(section.address).double(section.size),
             };
             fields = fields
@@ -161,7 +158,7 @@ impl MachO {
 
     fn other_command(self, command: u32, size: u32) -> Self {
         let mut bytes = self.fields().word(command).word(size).bytes;
-        bytes.resize((size as usize).max(8), 0);
+        bytes.resize(usize::try_from(size).unwrap().max(8), 0);
         self.command(bytes)
     }
 
@@ -171,7 +168,7 @@ impl MachO {
     }
 
     fn thread(self, state: Vec<u8>, size: Option<u32>) -> Self {
-        let size = size.unwrap_or(16 + state.len() as u32);
+        let size = size.unwrap_or(word(16 + state.len()));
         let mut bytes = self
             .fields()
             .word(UNIX_THREAD)
@@ -203,7 +200,7 @@ impl MachO {
             Width::Bits64 => 0xfeed_facf,
         };
         let commands: Vec<u8> = self.commands.concat();
-        let count = self.command_count.unwrap_or(self.commands.len() as u32);
+        let count = self.command_count.unwrap_or(word(self.commands.len()));
         let mut header = self
             .fields()
             .word(magic)
@@ -211,7 +208,7 @@ impl MachO {
             .word(0)
             .word(2)
             .word(count)
-            .word(commands.len() as u32)
+            .word(word(commands.len()))
             .word(0);
         if self.width == Width::Bits64 {
             header = header.zeros(4);
@@ -223,6 +220,10 @@ impl MachO {
         }
         file
     }
+}
+
+fn word(value: usize) -> u32 {
+    u32::try_from(value).unwrap()
 }
 
 fn thin() -> MachO {
@@ -250,18 +251,18 @@ fn sections(starts_and_lengths: &[(u32, u32)]) -> Vec<ExecutableSection> {
         .collect()
 }
 
-fn parsed(entry_point: u32, starts_and_lengths: &[(u32, u32)]) -> Option<ExecutableLayout> {
-    Some(ExecutableLayout {
+fn parsed(entry_point: u32, starts_and_lengths: &[(u32, u32)]) -> ExecutableLayout {
+    ExecutableLayout {
         entry_point,
         sections: sections(starts_and_lengths),
         version_information: Vec::new(),
-    })
+    }
 }
 
 #[test]
 fn a_thin_mach_o_gives_its_sections_rounded_to_their_alignment_and_entry_point_zero() {
     let file = thin().segment(&[SECTION]).bytes();
-    assert_eq!(layout_of(&file), parsed(0, &[(0x200, 0x40)]));
+    assert_eq!(layout_of(&file), Some(parsed(0, &[(0x200, 0x40)])));
 }
 
 #[test]
@@ -274,7 +275,7 @@ fn every_byte_order_and_width_is_read_from_the_magic() {
         let file = MachO::new(width, order, CPU_X86)
             .segment(&[SECTION])
             .bytes();
-        assert_eq!(layout_of(&file), parsed(0, &[(0x200, 0x40)]));
+        assert_eq!(layout_of(&file), Some(parsed(0, &[(0x200, 0x40)])));
     }
 }
 
@@ -306,7 +307,7 @@ fn a_command_count_of_zero_or_over_1024_fails() {
         most = most.other_command(UUID_COMMAND, 8);
     }
     let file = most.length(None).bytes();
-    assert_eq!(layout_of(&file), parsed(0, &[(0x200, 0x40)]));
+    assert_eq!(layout_of(&file), Some(parsed(0, &[(0x200, 0x40)])));
 }
 
 #[test]
@@ -317,7 +318,7 @@ fn the_shortest_mach_o_holds_its_header_and_one_command_head() {
             .length(None)
             .bytes();
         assert_eq!(file.len(), shortest);
-        assert_eq!(layout_of(&file), parsed(0, &[]));
+        assert_eq!(layout_of(&file), Some(parsed(0, &[])));
         assert_eq!(layout_of(&file[..shortest - 1]), None);
     }
 }
@@ -328,7 +329,7 @@ fn a_segment_command_of_the_other_width_gives_no_sections() {
     let file = thin()
         .command(other_width.segment_command(&[SECTION], 1, None))
         .bytes();
-    assert_eq!(layout_of(&file), parsed(0, &[]));
+    assert_eq!(layout_of(&file), Some(parsed(0, &[])));
 }
 
 #[test]
@@ -339,7 +340,7 @@ fn only_a_power_pc_thread_command_sets_the_entry_point() {
             .thread(vec![0x20; 168], None)
             .segment(&[SECTION])
             .bytes();
-        assert_eq!(layout_of(&file), parsed(0, &[(0x200, 0x40)]));
+        assert_eq!(layout_of(&file), Some(parsed(0, &[(0x200, 0x40)])));
     }
 }
 
@@ -350,7 +351,7 @@ fn an_x86_thread_state_is_read_but_its_command_size_ignored() {
         .thread(vec![0x20; 64], Some(200))
         .segment(&[SECTION])
         .bytes();
-    assert_eq!(layout_of(&file), parsed(0, &[(0x200, 0x40)]));
+    assert_eq!(layout_of(&file), Some(parsed(0, &[(0x200, 0x40)])));
     let cut_short = x86().thread(vec![0x20; 64], None).length(None).bytes();
     assert_eq!(layout_of(&cut_short[..cut_short.len() - 1]), None);
 }
@@ -367,11 +368,11 @@ fn a_power_pc_entry_point_is_mapped_through_the_first_section_holding_it() {
     };
     assert_eq!(
         mapped(&[0x1020], &[SECTION]),
-        parsed(0x220, &[(0x200, 0x40)])
+        Some(parsed(0x220, &[(0x200, 0x40)]))
     );
     assert_eq!(mapped(&[0x5000], &[SECTION]), None);
-    assert_eq!(mapped(&[0], &[SECTION]), parsed(0, &[(0x200, 0x40)]));
-    assert_eq!(mapped(&[0x220], &[]), parsed(0x220, &[]));
+    assert_eq!(mapped(&[0], &[SECTION]), Some(parsed(0, &[(0x200, 0x40)])));
+    assert_eq!(mapped(&[0x220], &[]), Some(parsed(0x220, &[])));
     assert_eq!(
         mapped(
             &[0x1020, 0x1030],
@@ -380,7 +381,7 @@ fn a_power_pc_entry_point_is_mapped_through_the_first_section_holding_it() {
                 ..SECTION
             }]
         ),
-        parsed(0x230, &[(0x200, 0x40)])
+        Some(parsed(0x230, &[(0x200, 0x40)]))
     );
     let wrapping = Section {
         address: 0xffff_ff00,
@@ -396,11 +397,11 @@ fn a_power_pc_entry_point_is_mapped_through_the_first_section_holding_it() {
     };
     assert_eq!(
         mapped(&[0x1020], &[SECTION, second]),
-        parsed(0x220, &[(0x200, 0x40), (0x300, 0x40)])
+        Some(parsed(0x220, &[(0x200, 0x40), (0x300, 0x40)]))
     );
     assert_eq!(
         mapped(&[0x1030], &[SECTION, second]),
-        parsed(0x330, &[(0x200, 0x40), (0x300, 0x40)])
+        Some(parsed(0x330, &[(0x200, 0x40), (0x300, 0x40)]))
     );
 }
 
@@ -413,7 +414,7 @@ fn a_power_pc_64_thread_state_is_312_bytes_and_its_entry_cut_to_32_bits() {
         ..SECTION
     };
     let file = file.thread(state, None).segment(&[section]).bytes();
-    assert_eq!(layout_of(&file), parsed(0x220, &[(0x200, 0x40)]));
+    assert_eq!(layout_of(&file), Some(parsed(0x220, &[(0x200, 0x40)])));
 }
 
 #[test]
@@ -423,7 +424,7 @@ fn a_command_size_is_followed_except_by_segments() {
             .other_command(UUID_COMMAND, size)
             .segment(&[SECTION])
             .bytes();
-        assert_eq!(layout_of(&file), parsed(0, &[(0x200, 0x40)]));
+        assert_eq!(layout_of(&file), Some(parsed(0, &[(0x200, 0x40)])));
     }
     let past_the_end = thin()
         .command_claiming(UUID_COMMAND, 0x10_0000)
@@ -434,11 +435,14 @@ fn a_command_size_is_followed_except_by_segments() {
         .segment(&[SECTION])
         .command_claiming(UUID_COMMAND, 0x10_0000)
         .bytes();
-    assert_eq!(layout_of(&past_the_end_last), parsed(0, &[(0x200, 0x40)]));
+    assert_eq!(
+        layout_of(&past_the_end_last),
+        Some(parsed(0, &[(0x200, 0x40)]))
+    );
     let file = thin();
     let empty = file.segment_command(&[], 0, Some(0x400));
     let file = file.command(empty).segment(&[SECTION]).bytes();
-    assert_eq!(layout_of(&file), parsed(0, &[(0x200, 0x40)]));
+    assert_eq!(layout_of(&file), Some(parsed(0, &[(0x200, 0x40)])));
 }
 
 #[test]
@@ -464,7 +468,7 @@ fn sections_are_kept_in_command_order_even_past_the_end_of_the_file() {
     let file = thin().segment(&[far]).segment(&[near]).bytes();
     assert_eq!(
         layout_of(&file),
-        parsed(0, &[(0x10_0000, 0x40), (0x300, 0x40)])
+        Some(parsed(0, &[(0x10_0000, 0x40), (0x300, 0x40)]))
     );
 }
 
@@ -483,7 +487,7 @@ fn a_section_size_is_rounded_to_its_alignment_unless_filled_with_zeros() {
             align: 31,
             ..section
         }),
-        parsed(0, &[(0x200, 0x8000_0000)])
+        Some(parsed(0, &[(0x200, 0x8000_0000)]))
     );
     assert_eq!(
         with(|section| Section {
@@ -502,14 +506,14 @@ fn a_section_size_is_rounded_to_its_alignment_unless_filled_with_zeros() {
     );
     for flags in [0x8000_0001, 0xc, 0x12] {
         let file = thin().segment(&[Section { flags, ..SECTION }]).bytes();
-        assert_eq!(layout_of(&file), parsed(0, &[(0x200, 0)]));
+        assert_eq!(layout_of(&file), Some(parsed(0, &[(0x200, 0)])));
     }
     assert_eq!(
         with(|section| Section {
             flags: 0x2,
             ..section
         }),
-        parsed(0, &[(0x200, 0x40)])
+        Some(parsed(0, &[(0x200, 0x40)]))
     );
     assert_eq!(
         with(|section| Section {
@@ -524,7 +528,7 @@ fn a_section_size_is_rounded_to_its_alignment_unless_filled_with_zeros() {
             flags: ZERO_FILL,
             ..section
         }),
-        parsed(0, &[(0x200, 0)])
+        Some(parsed(0, &[(0x200, 0)]))
     );
     assert_eq!(
         with(|section| Section {
@@ -540,7 +544,7 @@ fn a_section_size_is_rounded_to_its_alignment_unless_filled_with_zeros() {
             align: 0,
             ..section
         }),
-        parsed(0, &[(0x200, 0xffff_ffff)])
+        Some(parsed(0, &[(0x200, 0xffff_ffff)]))
     );
 }
 
