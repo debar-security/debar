@@ -14,8 +14,8 @@ use crate::held_bytes_losses::{
 use crate::ole2_document::{Node, ole2_document};
 use crate::scan_speed::{BZIP2_SLICE, BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM, benchmark_slices};
 use crate::scan_time_stop::{
-    AlertKind, Noted, StoppedReport, StoppedVerdict, reads_cut_short_by_the_stop,
-    the_report_a_scan_time_stop_leaves,
+    AlertKind, DerivedEnding, DerivedReport, DerivedVerdict, Noted, ScanTimeStop,
+    reads_cut_short_by_the_stop, the_report_sightings_leave,
 };
 use crate::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
 use crate::zip_archive::{Member, zip_archive};
@@ -500,15 +500,27 @@ fn stopped_on_the_scan_time(unbounded: &[Value], none_held: &[Value]) -> Result<
     let stopped_in = stop[OBJECT]
         .as_u64()
         .ok_or_else(|| format!("a limit sighting of no object: {stop}"))?;
-    let expected =
-        the_report_a_scan_time_stop_leaves(&noted_before_the_stop, SCAN_TIME_LIMIT, stopped_in);
-    let reported = stopped_report(none.report)?;
-    if reported != expected {
-        return Err(format!(
-            "the scan holding none reports {reported:?} where its sightings up to the stop leave {expected:?}"
-        ));
-    }
-    Ok(())
+    let noted_held = held
+        .seen
+        .iter()
+        .map(noted)
+        .collect::<Result<Vec<_>, String>>()?;
+    reports(
+        "the scan held without bound",
+        &held,
+        &the_report_sightings_leave(&noted_held, None),
+    )?;
+    reports(
+        "the scan holding none",
+        &none,
+        &the_report_sightings_leave(
+            &noted_before_the_stop,
+            Some(ScanTimeStop {
+                limit: SCAN_TIME_LIMIT,
+                object: stopped_in,
+            }),
+        ),
+    )
 }
 
 fn seen_alike_before_the_scan_time_stop(held_seen: &[Value], before_the_stop: &[Value]) -> bool {
@@ -573,20 +585,26 @@ fn noted(line: &Value) -> Result<Noted, String> {
     }
 }
 
-fn stopped_report(report: &Value) -> Result<StoppedReport, String> {
-    let verdict = match report["verdict"].as_str() {
-        Some("StrongIndicator") => StoppedVerdict::StrongIndicator,
-        Some("PotentiallyUnwanted") => StoppedVerdict::PotentiallyUnwanted,
-        Some("NotWhollyScanned") => StoppedVerdict::NotWhollyScanned,
+fn reports(which: &str, scanned: &Scanned<'_>, derived: &DerivedReport) -> Result<(), String> {
+    let ending = match scanned.ending["ending"].as_str() {
+        Some("complete") => DerivedEnding::Complete,
+        Some("limit-reached") => DerivedEnding::LimitReached,
+        _ => return Err(format!("{which} ended otherwise: {}", scanned.ending)),
+    };
+    let verdict = match scanned.report["verdict"].as_str() {
+        Some("StrongIndicator") => DerivedVerdict::StrongIndicator,
+        Some("PotentiallyUnwanted") => DerivedVerdict::PotentiallyUnwanted,
+        Some("NotWhollyScanned") => DerivedVerdict::NotWhollyScanned,
+        Some("NothingFound") => DerivedVerdict::NothingFound,
         _ => {
             return Err(format!(
-                "a scan stopped on the scan time reports the verdict {}",
-                report["verdict"]
+                "{which} reports the verdict {}",
+                scanned.report["verdict"]
             ));
         }
     };
     let strings = |field: &str| -> Vec<String> {
-        report[field]
+        scanned.report[field]
             .as_array()
             .into_iter()
             .flatten()
@@ -594,11 +612,14 @@ fn stopped_report(report: &Value) -> Result<StoppedReport, String> {
             .map(str::to_owned)
             .collect()
     };
-    Ok(StoppedReport::of(
-        verdict,
-        strings("reported"),
-        strings("limits"),
-    ))
+    let report = DerivedReport::of(verdict, strings("reported"), strings("limits"));
+    if ending != derived.ending() || report != *derived {
+        return Err(format!(
+            "{which} reports {report:?} ending {ending:?}, where its sightings leave {derived:?} ending {:?}",
+            derived.ending()
+        ));
+    }
+    Ok(())
 }
 
 fn seen_alike_up_to_the_stop(
@@ -766,9 +787,13 @@ fn the_verdict_the_lost_names_leave(
         NoneHeldStopped::HeldBytesLimit => none_held_named_the_held_bytes_limit,
         NoneHeldStopped::ReadAllowance(ending) => ended_on_the_read_allowance(ending),
     };
-    let none_held_found_nothing = none_held["verdict"] == "NothingFound"
-        || (none_held["verdict"] == "NotWhollyScanned"
-            && what_none_held_left_unscanned_is_explained);
+    if none_held["verdict"] == "NothingFound" {
+        return Err(format!(
+            "the scan with none held left content out and reports nothing found: {none_held}"
+        ));
+    }
+    let none_held_found_nothing =
+        none_held["verdict"] == "NotWhollyScanned" && what_none_held_left_unscanned_is_explained;
     let unchanged_with_the_names_that_remain = held["verdict"] == none_held["verdict"]
         && match none_held["verdict"].as_str() {
             Some("StrongIndicator") => none_held_seen
@@ -1059,20 +1084,27 @@ mod tests {
         ended(seen, &[], json!({ "ending": "complete" }))
     }
 
+    fn not_wholly_scanned(mut scanned: Vec<Value>) -> Vec<Value> {
+        if let Some(report) = scanned.iter_mut().rev().nth(1) {
+            report["verdict"] = json!("NotWhollyScanned");
+        }
+        scanned
+    }
+
     fn held_bytes_reached(seen: Vec<Value>) -> Vec<Value> {
-        ended(
+        not_wholly_scanned(ended(
             seen,
             &["MostProducedBytesHeld"],
             json!({ "ending": "limit-reached" }),
-        )
+        ))
     }
 
     fn held_bytes_reached_reporting(seen: Vec<Value>, limits: usize) -> Vec<Value> {
-        ended(
+        not_wholly_scanned(ended(
             seen,
             &vec!["MostProducedBytesHeld"; limits],
             json!({ "ending": "limit-reached" }),
-        )
+        ))
     }
 
     fn complete_reporting(seen: Vec<Value>, limits: usize) -> Vec<Value> {
@@ -1084,11 +1116,11 @@ mod tests {
     }
 
     fn read_allowance_spent(seen: Vec<Value>) -> Vec<Value> {
-        ended(
+        not_wholly_scanned(ended(
             seen,
             &[],
             json!({ "ending": "incomplete", "failure": "scanning read more than the 3355443200 bytes this scan is allowed to read" }),
-        )
+        ))
     }
 
     fn with_report(mut scanned: Vec<Value>, verdict: &str, reported: &[&str]) -> Vec<Value> {
@@ -1220,6 +1252,16 @@ mod tests {
     }
 
     #[test]
+    fn a_name_the_held_scan_drops_from_its_own_report_is_not_the_known_scan_time_difference() {
+        let (held, none_held) = a_member_then_a_stop(
+            json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": ["ScanTime"] }),
+        );
+        let held = with_report(held, "StrongIndicator", &[]);
+
+        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+    }
+
+    #[test]
     fn a_scan_time_stop_reporting_nothing_found_is_not_the_known_scan_time_difference() {
         let (held, none_held) = a_member_then_a_stop(
             json!({ "verdict": "NothingFound", "reported": [], "limits": ["ScanTime"] }),
@@ -1330,6 +1372,29 @@ mod tests {
         ]);
 
         assert_eq!(shows(VBA, &held, &none_held), Ok(()));
+    }
+
+    #[test]
+    fn vba_project_text_left_out_under_the_held_bytes_limit_with_a_clean_verdict_is_not_the_known_vba_difference()
+     {
+        let document = top_level(0, "Ole2");
+        let stream = part_of(&document, 2, "BinaryData");
+        let held = complete(vec![
+            vba_project_text(&document),
+            matched(&stream, 7),
+            matched(&document, 7),
+        ]);
+        let none_held = with_report(
+            held_bytes_reached(vec![
+                held_bytes_named(&document),
+                matched(&numbered(&stream, 1), 7),
+                matched(&document, 7),
+            ]),
+            "NothingFound",
+            &[],
+        );
+
+        assert!(shows(VBA, &held, &none_held).is_err());
     }
 
     #[test]
@@ -2323,7 +2388,7 @@ mod tests {
     fn a_lost_held_bytes_limit_sighting_cannot_stand_in_for_the_limit_an_object_adds_to_the_report_of_none_held()
      {
         let lost_limit = json!({ "sight": "limit", "limit": "MostProducedBytesHeld" });
-        let report = |limits: &[&str]| json!({ "verdict": "NothingFound", "reported": [], "limits": limits });
+        let report = |limits: &[&str]| json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": limits });
         let held = report(&["MostProducedBytesHeld"]);
         let stopped = || NoneHeldStopped::HeldBytesLimit;
 

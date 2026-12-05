@@ -20,22 +20,29 @@ pub enum Noted {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StoppedVerdict {
+pub enum DerivedVerdict {
     StrongIndicator,
     PotentiallyUnwanted,
     NotWhollyScanned,
+    NothingFound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DerivedEnding {
+    Complete,
+    LimitReached,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoppedReport {
-    pub verdict: StoppedVerdict,
+pub struct DerivedReport {
+    pub verdict: DerivedVerdict,
     pub reported: Vec<String>,
     pub limits: Vec<String>,
 }
 
-impl StoppedReport {
+impl DerivedReport {
     #[must_use]
-    pub fn of(verdict: StoppedVerdict, mut reported: Vec<String>, mut limits: Vec<String>) -> Self {
+    pub fn of(verdict: DerivedVerdict, mut reported: Vec<String>, mut limits: Vec<String>) -> Self {
         reported.sort();
         limits.sort();
         Self {
@@ -44,19 +51,30 @@ impl StoppedReport {
             limits,
         }
     }
+
+    #[must_use]
+    pub fn ending(&self) -> DerivedEnding {
+        if self.limits.is_empty() {
+            DerivedEnding::Complete
+        } else {
+            DerivedEnding::LimitReached
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ScanTimeStop<'l> {
+    pub limit: &'l str,
+    pub object: u64,
 }
 
 #[must_use]
-pub fn the_report_a_scan_time_stop_leaves(
-    before_the_stop: &[Noted],
-    scan_time: &str,
-    stopped_in: u64,
-) -> StoppedReport {
+pub fn the_report_sightings_leave(seen: &[Noted], stop: Option<ScanTimeStop<'_>>) -> DerivedReport {
     let mut reported = Vec::new();
     let mut a_strong_alert = false;
     let mut a_potentially_unwanted_alert = false;
     let mut limits_reached: Vec<(&str, u64)> = Vec::new();
-    for noted in before_the_stop {
+    for noted in seen {
         match noted {
             Noted::Alert {
                 name,
@@ -81,17 +99,21 @@ pub fn the_report_a_scan_time_stop_leaves(
             Noted::Alert { .. } | Noted::Other => {}
         }
     }
-    if !limits_reached.contains(&(scan_time, stopped_in)) {
-        limits_reached.push((scan_time, stopped_in));
+    if let Some(ScanTimeStop { limit, object }) = stop
+        && !limits_reached.contains(&(limit, object))
+    {
+        limits_reached.push((limit, object));
     }
     let verdict = if a_strong_alert {
-        StoppedVerdict::StrongIndicator
+        DerivedVerdict::StrongIndicator
     } else if a_potentially_unwanted_alert {
-        StoppedVerdict::PotentiallyUnwanted
+        DerivedVerdict::PotentiallyUnwanted
+    } else if limits_reached.is_empty() {
+        DerivedVerdict::NothingFound
     } else {
-        StoppedVerdict::NotWhollyScanned
+        DerivedVerdict::NotWhollyScanned
     };
-    StoppedReport::of(
+    DerivedReport::of(
         verdict,
         reported,
         limits_reached
@@ -124,11 +146,41 @@ pub fn reads_cut_short_by_the_stop<Read: PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::{
-        AlertKind, Noted, StoppedReport, StoppedVerdict, reads_cut_short_by_the_stop,
-        the_report_a_scan_time_stop_leaves,
+        AlertKind, DerivedReport, DerivedVerdict, Noted, ScanTimeStop, reads_cut_short_by_the_stop,
+        the_report_sightings_leave,
     };
 
     const SCAN_TIME: &str = "ScanTime";
+
+    fn stopped(before_the_stop: &[Noted]) -> DerivedReport {
+        the_report_sightings_leave(
+            before_the_stop,
+            Some(ScanTimeStop {
+                limit: SCAN_TIME,
+                object: 0,
+            }),
+        )
+    }
+
+    #[test]
+    fn a_whole_scan_with_no_alert_and_no_limit_leaves_nothing_found() {
+        assert_eq!(
+            the_report_sightings_leave(&[Noted::Other], None),
+            DerivedReport::of(DerivedVerdict::NothingFound, Vec::new(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_whole_scan_that_named_a_limit_leaves_not_wholly_scanned() {
+        assert_eq!(
+            the_report_sightings_leave(&[limit("MostProducedBytesHeld", 1)], None),
+            DerivedReport::of(
+                DerivedVerdict::NotWhollyScanned,
+                Vec::new(),
+                vec!["MostProducedBytesHeld".to_owned()]
+            )
+        );
+    }
 
     fn alert(name: &str, kind: AlertKind, trusted: Option<bool>) -> Noted {
         Noted::Alert {
@@ -148,9 +200,9 @@ mod tests {
     #[test]
     fn a_stop_before_any_alert_leaves_not_wholly_scanned_naming_the_scan_time() {
         assert_eq!(
-            the_report_a_scan_time_stop_leaves(&[Noted::Other], SCAN_TIME, 0),
-            StoppedReport::of(
-                StoppedVerdict::NotWhollyScanned,
+            stopped(&[Noted::Other]),
+            DerivedReport::of(
+                DerivedVerdict::NotWhollyScanned,
                 Vec::new(),
                 vec![SCAN_TIME.to_owned()]
             )
@@ -166,9 +218,9 @@ mod tests {
         ];
 
         assert_eq!(
-            the_report_a_scan_time_stop_leaves(&before_the_stop, SCAN_TIME, 0),
-            StoppedReport::of(
-                StoppedVerdict::PotentiallyUnwanted,
+            stopped(&before_the_stop),
+            DerivedReport::of(
+                DerivedVerdict::PotentiallyUnwanted,
                 vec!["Test.Unwanted".to_owned()],
                 vec![SCAN_TIME.to_owned()]
             )
@@ -184,9 +236,9 @@ mod tests {
         ];
 
         assert_eq!(
-            the_report_a_scan_time_stop_leaves(&before_the_stop, SCAN_TIME, 0),
-            StoppedReport::of(
-                StoppedVerdict::StrongIndicator,
+            stopped(&before_the_stop),
+            DerivedReport::of(
+                DerivedVerdict::StrongIndicator,
                 vec![
                     "Test.Body".to_owned(),
                     "Test.Body".to_owned(),
@@ -207,9 +259,9 @@ mod tests {
         ];
 
         assert_eq!(
-            the_report_a_scan_time_stop_leaves(&before_the_stop, SCAN_TIME, 0),
-            StoppedReport::of(
-                StoppedVerdict::NotWhollyScanned,
+            stopped(&before_the_stop),
+            DerivedReport::of(
+                DerivedVerdict::NotWhollyScanned,
                 Vec::new(),
                 vec![
                     "MostProducedBytesHeld".to_owned(),
