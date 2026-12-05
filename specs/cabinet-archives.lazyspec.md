@@ -1,0 +1,54 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Cabinet archives
+
+What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry is tested, as a user of the supported signature format observes it.
+
+## A CAB's Files Are Scanned As Objects Of Their Own
+
+- Each listed file is an object one level below the cabinet, in the order of the cabinet's file list, holding the bytes at its offset and length within its folder.
+- Files stored, or compressed with MSZIP, are decoded, whether each has a folder of its own or many share one, and whatever order they are listed in.
+- A file of length zero is not an object.
+- A detection in a file is reported on the file.
+
+## Each CAB Entry Is Tested Against Container Signatures By Its Name, Size And Position
+
+- Every listed file is tested before it is extracted, whether or not it is then scanned.
+- The name tested is the bytes of the name as stored, unchanged.
+- The compressed size tested is zero, the real size is the size the entry declares, and the position counts listed files from 0.
+- The container tested is the cabinet, of its own kind.
+
+## A CAB Archive After Other Bytes Is Scanned From Its Header When Every Entry Reads
+
+- An object that is not a cabinet and holds the cabinet signature after its first byte has a cabinet one level below it, from the signature for the length its header declares, and that cabinet's files are scanned.
+- Such a cabinet holding an entry whose folder does not exist is not scanned.
+
+## A CAB Entry Whose Folder Does Not Exist Is Passed Over
+
+- It is neither tested nor scanned, and takes no position.
+- The entries after it are tested and scanned.
+- `damaged-structure` is named among the limits reached.
+
+## A CAB File Cut Short By Damage Keeps What Its Folder Gave
+
+- A stored file whose folder's data ends early holds the whole 4,096-byte runs, counted from its own start, that the data held; the files after it in that folder are empty.
+- An MSZIP block that fails to decode is replaced by zeros to 32 KiB, and the blocks after it are still decoded.
+- An MSZIP file whose folder's data ends early holds what was decoded and zeros after it, up to 32 KiB of the block being decoded; the files after it in that folder are empty.
+- A file left shorter than it declares, or empty, names `damaged-structure` among the limits reached.
+
+## A CAB File Over A Size Limit Is Cut To Fit
+
+- A file larger than the file-size limit, or than what remains of the scan-size limit, is cut to fit, and those bytes are scanned.
+- A file cut to the file-size limit raises no limit alert.
+- Once the scan-size limit is spent, the cabinet ends after the next entry is tested.
+- The file-count limit ends the cabinet, and is reported when limit alerts are asked for.
+
+## A CAB File Compressed With LZX Or Quantum Is Tested But Not Yet Scanned
+
+- Its entry is tested against container signatures.
+- `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
+- A file of a folder whose compression is none of stored, MSZIP, Quantum or LZX is tested and not scanned, and names `damaged-structure`.

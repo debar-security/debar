@@ -279,6 +279,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
             SettingId::RegularExpressionInstructionsPerStep
         }
         Limit::LargestDecodedFolder
+        | Limit::UndecodedCompression
         | Limit::DamagedStructure
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds

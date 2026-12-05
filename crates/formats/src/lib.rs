@@ -2,6 +2,7 @@
 
 mod bzip2;
 mod bzip2_stream;
+mod cabinet;
 mod compressed_bits;
 mod context;
 mod decoded_child;
@@ -45,6 +46,7 @@ pub use module::{
 pub use object::Object;
 
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
+pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
@@ -62,6 +64,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &BZIP2_FILES,
     &XZ_FILES,
     &SEVEN_ZIP_ARCHIVES,
+    &CABINET_ARCHIVES,
     &TAR_ARCHIVES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

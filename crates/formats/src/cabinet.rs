@@ -1,0 +1,52 @@
+mod catalogue;
+mod data_blocks;
+mod files;
+mod folder_bytes;
+mod mszip;
+
+use debar_image::ObjectKind;
+
+use crate::cabinet::catalogue::{Damage, catalogue};
+use crate::cabinet::files::CabinetFiles;
+use crate::context::ModuleContext;
+use crate::module::{
+    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, PartSource, Stage,
+};
+use crate::object::Object;
+
+pub struct CabinetArchives;
+
+pub static CABINET_ARCHIVES: CabinetArchives = CabinetArchives;
+
+const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::MicrosoftCabinet];
+
+impl FormatModule for CabinetArchives {
+    fn kinds(&self) -> &[ObjectKind] {
+        &CLAIMED_KINDS
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(CabinetFiles::new(object)))
+    }
+
+    fn header_check(
+        &self,
+        from: &Object<'_>,
+        _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<HeaderCheck, ModuleError> {
+        Ok(match catalogue(from, Damage::Refused)? {
+            Some(catalogue) => HeaderCheck::Holds {
+                length: u64::from(catalogue.declared_length),
+            },
+            None => HeaderCheck::Fails,
+        })
+    }
+}
