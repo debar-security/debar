@@ -2,16 +2,16 @@
 #![no_main]
 
 use debar_image::{
-    LogicalOutcome,
-    Category, ContentSubsignature, Subsignature, CountComparison, CountTest, Expression, Image, ImageBuilder,
-    Indicator, KindDescription, LogicalConditions, LogicalSignature, MaskedByte, ObjectKind,
-    OwnBytes, Pattern, PatternElement, Placement, RecognitionRank, SignatureGroup,
+    Category, ContentSubsignature, CountComparison, CountTest, Expression, Image, ImageBuilder,
+    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte,
+    ObjectKind, OwnBytes, Pattern, PatternElement, Placement, RecognitionRank, SignatureGroup,
+    Subsignature,
 };
 use debar_matching::{
     GroupSelection, ObjectContext, PatternRequest, PatternScan, PatternSettings, ScanEnd,
     UnwantedCategories,
 };
-use libfuzzer_sys::fuzz_target;
+use debar_platform::input::ObjectBytes;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const SUBSIGNATURES: [&[u8]; 4] = [b"abc", b"bcab", b"cabca", b"ABC"];
@@ -45,9 +45,14 @@ fn count(choices: &mut Choices<'_>) -> CountTest {
     }
 }
 
-fn expression(choices: &mut Choices<'_>, depth: u32) -> Expression {
-    let choice = if depth >= DEEPEST { 0 } else { choices.next() % 5 };
+fn expression_from(choices: &mut Choices<'_>, depth: u32) -> Expression {
+    let choice = if depth >= DEEPEST {
+        0
+    } else {
+        choices.next() % 5
+    };
     let index = u16::from(choices.next() % 4);
+    let deeper = depth.saturating_add(1);
     match choice {
         0 => Expression::Subsignature { index, count: None },
         1 => Expression::Subsignature {
@@ -55,15 +60,15 @@ fn expression(choices: &mut Choices<'_>, depth: u32) -> Expression {
             count: Some(count(choices)),
         },
         2 => Expression::All(
-            Box::new(expression(choices, depth + 1)),
-            Box::new(expression(choices, depth + 1)),
+            Box::new(expression_from(choices, deeper)),
+            Box::new(expression_from(choices, deeper)),
         ),
         3 => Expression::Any(
-            Box::new(expression(choices, depth + 1)),
-            Box::new(expression(choices, depth + 1)),
+            Box::new(expression_from(choices, deeper)),
+            Box::new(expression_from(choices, deeper)),
         ),
         _ => Expression::Block {
-            inner: Box::new(expression(choices, depth + 1)),
+            inner: Box::new(expression_from(choices, deeper)),
             count: count(choices),
         },
     }
@@ -92,16 +97,18 @@ fn subsignature(bytes: &[u8], folded: bool) -> ContentSubsignature {
     }
 }
 
-fn image(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
+fn image_from(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
     let mut builder = ImageBuilder::new();
-    let names: Vec<String> = (0..4).map(|index| format!("Fuzz.Logical-{index}")).collect();
+    let names: Vec<String> = (0..4)
+        .map(|index| format!("Fuzz.Logical-{index}"))
+        .collect();
     let subsignatures: Vec<Subsignature> = SUBSIGNATURES
         .iter()
-        .map(|bytes| Subsignature::Content(subsignature(bytes, choices.next() % 2 == 0)))
+        .map(|bytes| Subsignature::Content(subsignature(bytes, choices.next().is_multiple_of(2))))
         .collect();
     let conditions = LogicalConditions::default();
     for name in &names {
-        let expression = expression(choices, 0);
+        let expression = expression_from(choices, 0);
         builder
             .add_logical_signature(&LogicalSignature {
                 outcome: LogicalOutcome::Detection,
@@ -134,6 +141,7 @@ fn image(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
     builder.finish().ok()
 }
 
+#[expect(clippy::expect_used)]
 fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
@@ -144,7 +152,7 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
             every_match: true,
             largest_object_for_regular_expressions: None,
         },
-        object_length: object.len() as u64,
+        object_length: ObjectBytes::length(object),
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
@@ -172,18 +180,28 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
         .collect()
 }
 
-fuzz_target!(|data: &[u8]| {
+#[expect(clippy::expect_used)]
+fn opened_image(bytes: &[u8]) -> Image<'_> {
+    Image::open(bytes).expect("the built image opens")
+}
+
+fn fuzzed(data: &[u8]) {
     let Some((&shape_length, rest)) = data.split_first() else {
         return;
     };
     let shape_length = usize::from(shape_length % 64).min(rest.len());
     let (shape, object) = rest.split_at(shape_length);
     let mut choices = Choices { bytes: shape };
-    let Some(bytes) = image(&mut choices) else {
+    let Some(bytes) = image_from(&mut choices) else {
         return;
     };
-    let image = Image::open(&bytes).expect("the built image opens");
+    let image = opened_image(&bytes);
     let whole = detections(&image, object, object.len());
     let chunk = usize::from(choices.next()).max(1);
     assert_eq!(detections(&image, object, chunk), whole);
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

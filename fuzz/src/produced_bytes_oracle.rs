@@ -103,6 +103,7 @@ fn as_sighted(sighting: &Sighting) -> Sighted {
         seen: match &sighting.sight {
             Sight::Matched { .. } => Seen::Matched,
             Sight::Hashed(_) => Seen::Hashed,
+            Sight::SectionHashed { .. } => Seen::SectionHashed,
             Sight::Alert { .. } => Seen::Alert,
             Sight::Fact(Fact::Script(_)) => Seen::ScriptFact,
             Sight::Fact(_) => Seen::OtherFact,
@@ -125,7 +126,11 @@ fn report_differs_only_by(
         match &sighting.sight {
             Sight::Alert { name, .. } => lost_alerts.push(name.as_str()),
             Sight::Limit(limit) => lost_limits.push(*limit),
-            Sight::Matched { .. } | Sight::Hashed(_) | Sight::Entry(_) | Sight::Fact(_) => {}
+            Sight::Matched { .. }
+            | Sight::Hashed(_)
+            | Sight::SectionHashed { .. }
+            | Sight::Entry(_)
+            | Sight::Fact(_) => {}
         }
     }
     let held_bytes_limits = |limits: &[Limit]| {
@@ -134,22 +139,23 @@ fn report_differs_only_by(
             .filter(|limit| **limit == Limit::MostProducedBytesHeld)
             .count()
     };
-    let mut named_only_with_none_held = held_bytes_limits(&none_held.limits)
-        .saturating_sub(held_bytes_limits(&held.limits))
-        .min(objects_adding_the_limit);
-    let none_held_limits: Vec<Limit> = none_held
-        .limits
-        .iter()
-        .copied()
-        .filter(|limit| {
-            let named_by_an_object =
-                *limit == Limit::MostProducedBytesHeld && named_only_with_none_held > 0;
-            if named_by_an_object {
-                named_only_with_none_held = named_only_with_none_held.saturating_sub(1);
-            }
-            !named_by_an_object
-        })
-        .collect();
+    let mut named_only_with_none_held = objects_adding_the_limit;
+    let mut held_limits_not_yet_found = held.limits.clone();
+    for limit in &none_held.limits {
+        if let Some(at) = held_limits_not_yet_found
+            .iter()
+            .position(|held_limit| held_limit == limit)
+        {
+            held_limits_not_yet_found.remove(at);
+        } else if *limit == Limit::MostProducedBytesHeld && named_only_with_none_held > 0 {
+            named_only_with_none_held = named_only_with_none_held.saturating_sub(1);
+        } else {
+            return false;
+        }
+    }
+    if named_only_with_none_held > 0 {
+        return false;
+    }
     let reported_explained = only_these_extra(
         held.reported.iter().map(String::as_str),
         &none_held
@@ -160,7 +166,7 @@ fn report_differs_only_by(
         &lost_alerts,
     );
     let limits_explained =
-        only_these_extra(held.limits.iter().copied(), &none_held_limits, &lost_limits);
+        only_these_extra(held_limits_not_yet_found.iter().copied(), &[], &lost_limits);
     let none_held_named_the_held_bytes_limit = held_bytes_limits(&none_held.limits) > 0;
     reported_explained
         && limits_explained
@@ -178,17 +184,27 @@ fn the_verdict_the_lost_names_leave(
     lost: &[&Sighting],
     none_held_named_the_held_bytes_limit: bool,
 ) -> bool {
-    let strong = |sighting: &Sighting| {
+    let counting_toward_the_verdict = |sighting: &Sighting, wanted: AlertClass| {
         matches!(
             sighting.sight,
             Sight::Alert {
-                class: AlertClass::Strong,
+                class,
+                trusted: Some(false),
                 ..
-            }
+            } if class == wanted
         )
     };
-    let a_strong_alert_lost = lost.iter().any(|sighting| strong(sighting));
-    let a_strong_alert_kept = none_held.seen.iter().any(strong);
+    let a_strong_alert_lost = lost
+        .iter()
+        .any(|sighting| counting_toward_the_verdict(sighting, AlertClass::Strong));
+    let a_strong_alert_kept = none_held
+        .seen
+        .iter()
+        .any(|sighting| counting_toward_the_verdict(sighting, AlertClass::Strong));
+    let a_potentially_unwanted_alert_kept = none_held
+        .seen
+        .iter()
+        .any(|sighting| counting_toward_the_verdict(sighting, AlertClass::PotentiallyUnwanted));
     let some_name_lost = none_held.reported.len() < held.reported.len();
     let every_name_lost = none_held.reported.is_empty() && !held.reported.is_empty();
     let none_held_found_nothing = match none_held.verdict {
@@ -196,7 +212,13 @@ fn the_verdict_the_lost_names_leave(
         Verdict::NotWhollyScanned => none_held_named_the_held_bytes_limit,
         Verdict::StrongIndicator | Verdict::PotentiallyUnwanted | Verdict::Trusted => false,
     };
-    held.verdict == none_held.verdict
+    let unchanged_with_the_names_that_remain = held.verdict == none_held.verdict
+        && match none_held.verdict {
+            Verdict::StrongIndicator => a_strong_alert_kept,
+            Verdict::PotentiallyUnwanted => a_potentially_unwanted_alert_kept,
+            Verdict::NothingFound | Verdict::NotWhollyScanned | Verdict::Trusted => true,
+        };
+    unchanged_with_the_names_that_remain
         || (held.verdict == Verdict::NothingFound && none_held_found_nothing)
         || (every_name_lost
             && none_held_found_nothing
@@ -208,6 +230,7 @@ fn the_verdict_the_lost_names_leave(
             && !none_held.reported.is_empty()
             && a_strong_alert_lost
             && !a_strong_alert_kept
+            && a_potentially_unwanted_alert_kept
             && held.verdict == Verdict::StrongIndicator
             && none_held.verdict == Verdict::PotentiallyUnwanted)
 }
@@ -328,6 +351,14 @@ mod tests {
     }
 
     fn alert(object: &Object, name: &str, class: AlertClass) -> Sighting {
+        alert_sighted(object, name, class, false)
+    }
+
+    fn trusted_alert(object: &Object, name: &str, class: AlertClass) -> Sighting {
+        alert_sighted(object, name, class, true)
+    }
+
+    fn alert_sighted(object: &Object, name: &str, class: AlertClass, trusted: bool) -> Sighting {
         sighted(
             object,
             object.depth,
@@ -335,6 +366,23 @@ mod tests {
             Sight::Alert {
                 name: name.to_owned(),
                 class,
+                trusted: Some(trusted),
+            },
+        )
+    }
+
+    fn section_hashed(object: &Object, start: u32, md5_first_byte: u8) -> Sighting {
+        sighted(
+            object,
+            object.depth,
+            object.kind,
+            Sight::SectionHashed {
+                start,
+                length: 0x200,
+                digests: ObjectDigests {
+                    md5: Some([md5_first_byte; 16]),
+                    ..ObjectDigests::default()
+                },
             },
         )
     }
@@ -479,6 +527,7 @@ mod tests {
             Sight::Alert {
                 name: "Test.Vba".to_owned(),
                 class: AlertClass::Strong,
+                trusted: Some(false),
             },
         );
 
@@ -632,6 +681,7 @@ mod tests {
                 Sight::Alert {
                     name: "Test.Macro".to_owned(),
                     class: AlertClass::Strong,
+                    trusted: Some(false),
                 },
             ),
             matched(&document, 7),
@@ -673,6 +723,7 @@ mod tests {
                 Sight::Alert {
                     name: "Test.Macro".to_owned(),
                     class: AlertClass::Strong,
+                    trusted: Some(false),
                 },
             ),
             matched(&document, 7),
@@ -1012,6 +1063,7 @@ mod tests {
                 Sight::Alert {
                     name: "Test.Macro".to_owned(),
                     class: AlertClass::Strong,
+                    trusted: Some(false),
                 },
             ),
             matched(&document, 7),
@@ -1108,5 +1160,386 @@ mod tests {
         );
 
         assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn a_scan_holding_none_that_names_the_limit_in_a_sighting_but_not_in_its_report_is_not_a_known_defect()
+     {
+        let document = top_level(0, OLE2);
+        let stream = part_of(&document, 2, BINARY);
+        let held = complete(vec![
+            vba_project_text(&document),
+            matched(&stream, 7),
+            matched(&document, 7),
+        ]);
+        let seen = vec![
+            held_bytes_named(&document),
+            matched(&numbered(&stream, 1), 7),
+            matched(&document, 7),
+        ];
+
+        assert!(a_known_defect_explains(
+            &held,
+            &held_bytes_reached(seen.clone())
+        ));
+        assert!(!a_known_defect_explains(
+            &held,
+            &MatchedContent {
+                limits: Vec::new(),
+                ..held_bytes_reached(seen)
+            }
+        ));
+    }
+
+    #[test]
+    fn an_object_naming_the_limit_beside_one_the_held_scan_reports_adds_it_to_the_report_of_the_scan_holding_none()
+     {
+        let zip = top_level(0, ZIP);
+        let first = part_of(&zip, 1, OLE2);
+        let second = part_of(&zip, 3, OLE2);
+        let held = with_limits(
+            complete(vec![
+                vba_project_text(&first),
+                held_bytes_named(&first),
+                vba_project_text(&second),
+                matched(&second, 8),
+            ]),
+            1,
+        );
+        let seen = vec![
+            held_bytes_named(&first),
+            held_bytes_named(&numbered(&second, 2)),
+            matched(&numbered(&second, 2), 8),
+        ];
+
+        assert!(a_known_defect_explains(
+            &held,
+            &with_limits(held_bytes_reached(seen.clone()), 2)
+        ));
+        assert!(!a_known_defect_explains(
+            &held,
+            &with_limits(held_bytes_reached(seen), 1)
+        ));
+    }
+
+    fn vba_text_with_a_strong_alert_lost(
+        kept: Vec<Sighting>,
+        none_held_verdict: Verdict,
+        none_held_reported: &[&str],
+    ) -> (MatchedContent, MatchedContent) {
+        let document = top_level(0, OLE2);
+        let mut held = complete(vec![
+            vba_project_text(&document),
+            alert_in_script(&document),
+            matched(&document, 7),
+        ]);
+        held.seen.extend(kept.clone());
+        held.verdict = Verdict::StrongIndicator;
+        held.reported = vec!["Test.Macro".to_owned()];
+        held.reported
+            .extend(none_held_reported.iter().map(|name| (*name).to_owned()));
+        let mut seen = vec![held_bytes_named(&document), matched(&document, 7)];
+        seen.extend(kept);
+        let mut none_held = held_bytes_reached(seen);
+        none_held.verdict = none_held_verdict;
+        none_held.reported = none_held_reported
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        (held, none_held)
+    }
+
+    fn alert_in_script(document: &Object) -> Sighting {
+        sighted(
+            document,
+            1,
+            SCRIPT,
+            Sight::Alert {
+                name: "Test.Macro".to_owned(),
+                class: AlertClass::Strong,
+                trusted: Some(false),
+            },
+        )
+    }
+
+    #[test]
+    fn an_unchanged_strong_verdict_after_the_only_strong_name_is_lost_is_not_a_known_defect() {
+        let (held, none_held) =
+            vba_text_with_a_strong_alert_lost(Vec::new(), Verdict::StrongIndicator, &[]);
+
+        assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn an_unchanged_strong_verdict_while_a_strong_name_remains_is_a_known_defect() {
+        let document = top_level(0, OLE2);
+        let (held, none_held) = vba_text_with_a_strong_alert_lost(
+            vec![alert(&document, "Test.Other", AlertClass::Strong)],
+            Verdict::StrongIndicator,
+            &["Test.Other"],
+        );
+
+        assert!(a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn an_unchanged_strong_verdict_whose_only_remaining_strong_alert_is_trusted_is_not_a_known_defect()
+     {
+        let document = top_level(0, OLE2);
+        let (held, none_held) = vba_text_with_a_strong_alert_lost(
+            vec![trusted_alert(&document, "Test.Other", AlertClass::Strong)],
+            Verdict::StrongIndicator,
+            &[],
+        );
+
+        assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    fn vba_text_with_a_potentially_unwanted_alert_lost(
+        kept: Vec<Sighting>,
+        none_held_reported: &[&str],
+    ) -> (MatchedContent, MatchedContent) {
+        let document = top_level(0, OLE2);
+        let mut held = complete(vec![
+            vba_project_text(&document),
+            sighted(
+                &document,
+                1,
+                SCRIPT,
+                Sight::Alert {
+                    name: "Test.Unwanted".to_owned(),
+                    class: AlertClass::PotentiallyUnwanted,
+                    trusted: Some(false),
+                },
+            ),
+            matched(&document, 7),
+        ]);
+        held.seen.extend(kept.clone());
+        held.verdict = Verdict::PotentiallyUnwanted;
+        held.reported = vec!["Test.Unwanted".to_owned()];
+        held.reported
+            .extend(none_held_reported.iter().map(|name| (*name).to_owned()));
+        let mut seen = vec![held_bytes_named(&document), matched(&document, 7)];
+        seen.extend(kept);
+        let mut none_held = held_bytes_reached(seen);
+        none_held.verdict = Verdict::PotentiallyUnwanted;
+        none_held.reported = none_held_reported
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        (held, none_held)
+    }
+
+    #[test]
+    fn an_unchanged_potentially_unwanted_verdict_after_the_only_such_name_is_lost_is_not_a_known_defect()
+     {
+        let (held, none_held) = vba_text_with_a_potentially_unwanted_alert_lost(Vec::new(), &[]);
+
+        assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn an_unchanged_potentially_unwanted_verdict_while_such_a_name_remains_is_a_known_defect() {
+        let document = top_level(0, OLE2);
+        let (held, none_held) = vba_text_with_a_potentially_unwanted_alert_lost(
+            vec![alert(
+                &document,
+                "Test.Other",
+                AlertClass::PotentiallyUnwanted,
+            )],
+            &["Test.Other"],
+        );
+
+        assert!(a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_beside_a_kept_trusted_strong_alert_is_a_known_defect()
+     {
+        let document = top_level(0, OLE2);
+        let (mut held, mut none_held) = vba_text_with_its_alert_lost(
+            AlertClass::PotentiallyUnwanted,
+            Verdict::PotentiallyUnwanted,
+            &["Test.Unwanted"],
+        );
+        let trusted = trusted_alert(&document, "Test.Trusted", AlertClass::Strong);
+        held.seen.insert(1, trusted.clone());
+        none_held.seen.insert(1, trusted);
+
+        assert!(a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_as_the_lost_strong_alert_was_trusted_is_not_a_known_defect()
+     {
+        let document = top_level(0, OLE2);
+        let mut held = complete(vec![
+            vba_project_text(&document),
+            sighted(
+                &document,
+                1,
+                SCRIPT,
+                Sight::Alert {
+                    name: "Test.Macro".to_owned(),
+                    class: AlertClass::Strong,
+                    trusted: Some(true),
+                },
+            ),
+            matched(&document, 7),
+            alert(&document, "Test.Unwanted", AlertClass::PotentiallyUnwanted),
+        ]);
+        held.verdict = Verdict::StrongIndicator;
+        held.reported = vec!["Test.Macro".to_owned(), "Test.Unwanted".to_owned()];
+        let mut none_held = held_bytes_reached(vec![
+            held_bytes_named(&document),
+            matched(&document, 7),
+            alert(&document, "Test.Unwanted", AlertClass::PotentiallyUnwanted),
+        ]);
+        none_held.verdict = Verdict::PotentiallyUnwanted;
+        none_held.reported = vec!["Test.Unwanted".to_owned()];
+
+        assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn section_digests_that_differ_with_none_held_are_a_difference() {
+        let executable = top_level(0, ObjectKind::WindowsExecutable);
+        let held = complete(vec![
+            matched(&executable, 7),
+            section_hashed(&executable, 0x200, 1),
+        ]);
+        let none_held = complete(vec![
+            matched(&executable, 7),
+            section_hashed(&executable, 0x200, 2),
+        ]);
+
+        assert!(first_difference(&held, &none_held).is_some());
+        assert!(first_difference(&held, &held.clone()).is_none());
+    }
+
+    #[test]
+    fn a_section_digest_lost_with_none_held_is_not_a_known_defect_even_where_a_vba_loss_is() {
+        let document = top_level(0, OLE2);
+        let held = complete(vec![
+            vba_project_text(&document),
+            section_hashed(&document, 0x200, 1),
+            matched(&document, 7),
+        ]);
+        let vba_alone = held_bytes_reached(vec![
+            held_bytes_named(&document),
+            section_hashed(&document, 0x200, 1),
+            matched(&document, 7),
+        ]);
+        let with_the_digest_lost =
+            held_bytes_reached(vec![held_bytes_named(&document), matched(&document, 7)]);
+
+        assert!(a_known_defect_explains(&held, &vba_alone));
+        assert!(!a_known_defect_explains(&held, &with_the_digest_lost));
+    }
+
+    fn vba_view_losing_strong_and_unwanted_alerts_beside(
+        kept_unwanted: Sighting,
+    ) -> (MatchedContent, MatchedContent) {
+        let document = top_level(0, OLE2);
+        let lost = |name: &str, class: AlertClass| {
+            sighted(
+                &document,
+                1,
+                SCRIPT,
+                Sight::Alert {
+                    name: name.to_owned(),
+                    class,
+                    trusted: Some(false),
+                },
+            )
+        };
+        let kept = vec![
+            trusted_alert(&document, "Test.TrustedStrong", AlertClass::Strong),
+            kept_unwanted,
+        ];
+        let mut held = complete(
+            [
+                vba_project_text(&document),
+                lost("Test.Macro", AlertClass::Strong),
+                lost("Test.Unwanted", AlertClass::PotentiallyUnwanted),
+                matched(&document, 7),
+            ]
+            .into_iter()
+            .chain(kept.clone())
+            .collect(),
+        );
+        held.verdict = Verdict::StrongIndicator;
+        held.reported = ["Test.Macro", "Test.Retained", "Test.Unwanted"]
+            .map(str::to_owned)
+            .to_vec();
+        let mut none_held = held_bytes_reached(
+            [held_bytes_named(&document), matched(&document, 7)]
+                .into_iter()
+                .chain(kept)
+                .collect(),
+        );
+        none_held.verdict = Verdict::PotentiallyUnwanted;
+        none_held.reported = vec!["Test.Retained".to_owned()];
+        (held, none_held)
+    }
+
+    #[test]
+    fn a_strong_verdict_falling_to_potentially_unwanted_needs_an_untrusted_potentially_unwanted_alert_to_remain()
+     {
+        let document = top_level(0, OLE2);
+        let (held, none_held) = vba_view_losing_strong_and_unwanted_alerts_beside(alert(
+            &document,
+            "Test.Kept",
+            AlertClass::PotentiallyUnwanted,
+        ));
+        assert!(a_known_defect_explains(&held, &none_held));
+
+        let (held, none_held) = vba_view_losing_strong_and_unwanted_alerts_beside(trusted_alert(
+            &document,
+            "Test.TrustedUnwanted",
+            AlertClass::PotentiallyUnwanted,
+        ));
+        assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn an_unchanged_strong_verdict_whose_only_remaining_alert_is_weak_and_never_trust_checked_is_not_a_known_defect()
+     {
+        let document = top_level(0, OLE2);
+        let weak = sighted(
+            &document,
+            document.depth,
+            document.kind,
+            Sight::Alert {
+                name: "Test.Weak".to_owned(),
+                class: AlertClass::Weak,
+                trusted: None,
+            },
+        );
+        let (held, none_held) =
+            vba_text_with_a_strong_alert_lost(vec![weak], Verdict::StrongIndicator, &[]);
+
+        assert!(!a_known_defect_explains(&held, &none_held));
+    }
+
+    #[test]
+    fn a_lost_held_bytes_limit_sighting_cannot_stand_in_for_the_limit_an_object_adds_to_the_report_of_none_held()
+     {
+        let document = top_level(0, OLE2);
+        let lost_limit = held_bytes_named(&document);
+        let held = with_limits(complete(Vec::new()), 1);
+
+        assert!(!report_differs_only_by(
+            &held,
+            &with_limits(held_bytes_reached(Vec::new()), 1),
+            &[&lost_limit],
+            1
+        ));
+        assert!(report_differs_only_by(
+            &held,
+            &with_limits(held_bytes_reached(Vec::new()), 2),
+            &[&lost_limit],
+            1
+        ));
     }
 }

@@ -98,11 +98,12 @@ unsafe_code = "forbid"
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 disallowed_methods = "forbid"
-disallowed_types = "forbid"
+disallowed_types = "deny"
 "#;
 
 #[test]
-fn the_fuzz_crate_outside_the_workspace_copying_its_lints_is_accepted() {
+fn the_fuzz_crate_outside_the_workspace_copying_its_lints_but_for_the_types_its_macro_uses_is_accepted()
+ {
     let members = [manifest("debar-fuzz", FUZZ_COPYING_THE_WORKSPACE_LINTS)];
 
     let findings = lint_table_findings(WORKSPACE_FORBIDDING_UNSAFE, &members).unwrap();
@@ -111,7 +112,43 @@ fn the_fuzz_crate_outside_the_workspace_copying_its_lints_is_accepted() {
 }
 
 #[test]
-fn the_fuzz_crate_allowing_the_gate_lints_is_reported() {
+fn the_fuzz_crate_forbidding_the_types_its_macro_uses_is_reported() {
+    let fuzz = FUZZ_COPYING_THE_WORKSPACE_LINTS.replace(
+        r#"disallowed_types = "deny""#,
+        r#"disallowed_types = "forbid""#,
+    );
+    let members = [manifest("debar-fuzz", &fuzz)];
+
+    let findings = lint_table_findings(WORKSPACE_FORBIDDING_UNSAFE, &members).unwrap();
+
+    assert_eq!(
+        findings,
+        vec![LintTableFinding::CopyDiffers {
+            member: "debar-fuzz".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn the_fuzz_crate_allowing_the_types_outright_is_reported() {
+    let fuzz = FUZZ_COPYING_THE_WORKSPACE_LINTS.replace(
+        r#"disallowed_types = "deny""#,
+        r#"disallowed_types = "allow""#,
+    );
+    let members = [manifest("debar-fuzz", &fuzz)];
+
+    let findings = lint_table_findings(WORKSPACE_FORBIDDING_UNSAFE, &members).unwrap();
+
+    assert_eq!(
+        findings,
+        vec![LintTableFinding::CopyDiffers {
+            member: "debar-fuzz".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn the_fuzz_crate_allowing_the_methods_gate_is_reported() {
     let fuzz = FUZZ_COPYING_THE_WORKSPACE_LINTS.replace(
         r#"disallowed_methods = "forbid""#,
         r#"disallowed_methods = "allow""#,

@@ -10,6 +10,7 @@ pub enum Holder {
 pub enum Seen {
     Matched,
     Hashed,
+    SectionHashed,
     Alert,
     ScriptFact,
     OtherFact,
@@ -55,10 +56,12 @@ pub fn losses_the_held_bytes_limit_explains(
         .collect();
     let mut naming = objects_naming_the_limit(none_held, &naming_in_both, &held_object_of)?;
     naming.extend(adding.iter().map(|(object, holder)| (*object, *holder)));
-    let lost: BTreeSet<usize> = aligned.lost.iter().copied().collect();
+    let script_views_lost_whole =
+        ole2_objects_whose_script_views_are_lost_whole(held, &aligned.lost);
     let explains = |(object, holder): (&u64, &Holder), index: usize| {
-        held.get(index)
-            .is_some_and(|sighting| is_left_out_of(held, &lost, *object, *holder, sighting))
+        held.get(index).is_some_and(|sighting| {
+            is_left_out_of(&script_views_lost_whole, *object, *holder, sighting)
+        })
     };
     if let Some(unexplained) = aligned
         .lost
@@ -91,10 +94,25 @@ pub fn losses_the_held_bytes_limit_explains(
     })
 }
 
-fn are_its_script_views_lost_whole(held: &[Sighted], lost: &BTreeSet<usize>, ole2: u64) -> bool {
-    held.iter().enumerate().all(|(index, sighted)| {
-        lost.contains(&index) || !(sighted.object == ole2 && sighted.a_script)
-    })
+fn ole2_objects_whose_script_views_are_lost_whole(
+    held: &[Sighted],
+    lost: &[usize],
+) -> BTreeSet<u64> {
+    let lost: BTreeSet<usize> = lost.iter().copied().collect();
+    let mut script_views_kept: BTreeSet<u64> = BTreeSet::new();
+    let mut script_views_seen: BTreeSet<u64> = BTreeSet::new();
+    for (index, sighted) in held.iter().enumerate() {
+        if sighted.a_script {
+            script_views_seen.insert(sighted.object);
+            if !lost.contains(&index) {
+                script_views_kept.insert(sighted.object);
+            }
+        }
+    }
+    script_views_seen
+        .difference(&script_views_kept)
+        .copied()
+        .collect()
 }
 
 pub fn objects_correspond(
@@ -259,8 +277,7 @@ fn objects_naming_the_limit(
 }
 
 fn is_left_out_of(
-    held: &[Sighted],
-    lost: &BTreeSet<usize>,
+    script_views_lost_whole: &BTreeSet<u64>,
     object: u64,
     holder: Holder,
     sighting: &Sighted,
@@ -271,7 +288,7 @@ fn is_left_out_of(
             sighting.object == object
                 && sighting.a_script
                 && what_matching_saw
-                && are_its_script_views_lost_whole(held, lost, object)
+                && script_views_lost_whole.contains(&object)
         }
         Holder::Other => false,
     }

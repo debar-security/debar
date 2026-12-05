@@ -6,7 +6,12 @@ use std::process::{Command, ExitCode};
 
 use xtask::borrowed_pieces::release_blockers;
 use xtask::exact_versions::loose_requirements;
-use xtask::layers::{deny_wrapper_findings, layer_findings};
+use xtask::fuzz_allowances::FuzzTree;
+use xtask::fuzz_roots::{WorkspaceMember, fuzz_roots, pinned_channel};
+use xtask::fuzz_tree::{
+    FuzzTreeReading, lies_under_a_symlink, list_directory, read_the_fuzz_tree, the_fuzz_tree_screen,
+};
+use xtask::layers::{deny_wrapper_findings, fuzz_dependency_findings, layer_findings};
 use xtask::lint_tables::{
     MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
 };
@@ -24,6 +29,7 @@ use xtask::workspace::Workspace;
 use xtask::{autofix, claiming};
 
 const NIGHTLY_TOOLCHAIN_FILE: &str = "rust-toolchain-nightly";
+const STABLE_TOOLCHAIN_FILE: &str = "rust-toolchain.toml";
 const ROADMAP: &str = "architecture-overview/ROADMAP.md";
 const WORKSPACE_MANIFEST: &str = "Cargo.toml";
 const DENY_CONFIGURATION: &str = "deny.toml";
@@ -31,9 +37,9 @@ const WORKFLOWS: &str = ".github/workflows";
 const MIRI_CRATES: [&str; 1] = ["debar-platform"];
 const MIRI_FLAGS_FOR_THE_FILESYSTEM_GATE: &str = "-Zmiri-disable-isolation";
 const FUZZ_DIRECTORY: &str = "fuzz";
+const XTASK_MANIFEST: &str = "xtask/Cargo.toml";
 const FUZZ_MANIFEST: &str = "fuzz/Cargo.toml";
 const FUZZ_PACKAGE: &str = "debar-fuzz";
-const FUZZ_LIBRARY_ROOT: &str = "src/lib.rs";
 const FUZZ_SECONDS_PER_TARGET: u32 = 60;
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
@@ -83,7 +89,32 @@ impl Check {
         }
     }
 
+    fn reads_the_fuzz_tree(self) -> bool {
+        matches!(
+            self,
+            Self::Dependencies
+                | Self::LintTables
+                | Self::Layers
+                | Self::ReferenceMentions
+                | Self::UnsafeCode
+                | Self::FuzzTargets
+        )
+    }
+
+    fn hands_the_fuzz_manifest_to_cargo(self) -> bool {
+        matches!(
+            self,
+            Self::Dependencies | Self::UnsafeCode | Self::FuzzTargets
+        )
+    }
+
     fn run(self, root: &Path) -> Result<(), Failure> {
+        if self.reads_the_fuzz_tree() {
+            screen_the_fuzz_tree(root)?;
+        }
+        if self.hands_the_fuzz_manifest_to_cargo() {
+            screen_the_fuzz_manifest(root)?;
+        }
         match self {
             Self::Format => run_command(root, "cargo", &["fmt", "--all", "--check"]),
             Self::Lints => run_command(
@@ -112,21 +143,24 @@ impl Check {
             Self::UnsafeCode => check_unsafe_code(root),
             Self::Workflows => run_command(root, "zizmor", &[WORKFLOWS]),
             Self::FuzzTargets => {
+                check_lint_tables(root)?;
                 let fuzz = root.join(FUZZ_DIRECTORY);
-                run_command(&fuzz, "cargo", &["check", "--bins", "--locked"])?;
-                run_command(
-                    &fuzz,
-                    "rustfmt",
-                    &["--check", "--edition", "2024", FUZZ_LIBRARY_ROOT],
-                )?;
+                let pinned = format!("+{}", pinned_stable_channel(root)?);
+                run_command(&fuzz, "cargo", &[&pinned, "fmt", "--check"])?;
                 run_command(
                     &fuzz,
                     "cargo",
                     &[
-                        "clippy", "--lib", "--tests", "--locked", "--", "-D", "warnings",
+                        &pinned,
+                        "clippy",
+                        "--all-targets",
+                        "--locked",
+                        "--",
+                        "-D",
+                        "warnings",
                     ],
                 )?;
-                run_command(&fuzz, "cargo", &["test", "--lib", "--locked"])
+                run_command(&fuzz, "cargo", &[&pinned, "test", "--lib", "--locked"])
             }
         }
     }
@@ -224,7 +258,30 @@ fn usage() -> Failure {
     ))
 }
 
+fn screen_the_fuzz_tree(root: &Path) -> Result<(), Failure> {
+    let tracked = tracked_paths(root)?;
+    let is_symlinked = |path: &str| lies_under_a_symlink(root, path);
+    report_findings(&the_fuzz_tree_screen(&tracked, &is_symlinked))
+}
+
+fn screen_the_fuzz_manifest(root: &Path) -> Result<(), Failure> {
+    let manifest = read_text(root, FUZZ_MANIFEST)?;
+    let members = workspace_members(root)?;
+    let mut findings: Vec<String> = fuzz_roots(&manifest, &[], &members)
+        .1
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    findings.extend(
+        fuzz_dependency_findings(&manifest, &members)?
+            .iter()
+            .map(ToString::to_string),
+    );
+    report_findings(&findings)
+}
+
 fn run_every_change_check(root: &Path) -> Result<(), Failure> {
+    screen_the_fuzz_tree(root)?;
     let failed: Vec<&str> = EVERY_CHANGE
         .iter()
         .filter_map(|check| {
@@ -262,6 +319,8 @@ fn run_miri(root: &Path) -> Result<(), Failure> {
 }
 
 fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
+    Check::LintTables.run(root)?;
+    screen_the_fuzz_manifest(root)?;
     let nightly = read_text(root, NIGHTLY_TOOLCHAIN_FILE)?;
     let toolchain = format!("+{}", nightly.trim());
     let fuzz = root.join(FUZZ_DIRECTORY);
@@ -314,9 +373,32 @@ fn check_dependencies(root: &Path) -> Result<(), Failure> {
         "cargo",
         &["deny", "--locked", "check", "--allow", "unused-wrapper"],
     );
+    let denied_in_the_fuzz_workspace = run_command(
+        root,
+        "cargo",
+        &[
+            "deny",
+            "--manifest-path",
+            FUZZ_MANIFEST,
+            "--locked",
+            "--config",
+            DENY_CONFIGURATION,
+            "check",
+            "--allow",
+            "unused-wrapper",
+        ],
+    );
     let exact = report_findings(&loose_requirements(&workspace(root)?));
+    let exact_in_the_fuzz_workspace = workspace(&root.join(FUZZ_DIRECTORY))
+        .and_then(|fuzz| report_findings(&loose_requirements(&fuzz)));
     let reviewed = check_unsafe_reviews(root);
-    every_failure([denied, exact, reviewed])
+    every_failure([
+        denied,
+        denied_in_the_fuzz_workspace,
+        exact,
+        exact_in_the_fuzz_workspace,
+        reviewed,
+    ])
 }
 
 fn check_unsafe_reviews(root: &Path) -> Result<(), Failure> {
@@ -408,10 +490,64 @@ fn check_layers(root: &Path) -> Result<(), Failure> {
         root,
         DENY_CONFIGURATION,
     )?)?);
+    findings.extend(fuzz_dependency_findings(
+        &read_text(root, FUZZ_MANIFEST)?,
+        &workspace_members(root)?,
+    )?);
     report_findings(&findings)
 }
 
+fn workspace_members(root: &Path) -> Result<Vec<WorkspaceMember>, Failure> {
+    Ok(workspace(root)?
+        .members
+        .iter()
+        .filter_map(|member| {
+            let directory = Path::new(&member.manifest_path)
+                .parent()?
+                .strip_prefix(root)
+                .ok()?
+                .to_string_lossy()
+                .into_owned();
+            Some(WorkspaceMember {
+                name: member.name.clone(),
+                directory,
+            })
+        })
+        .collect())
+}
+
+fn read_the_fuzz_tree_of(root: &Path) -> Result<FuzzTreeReading, Failure> {
+    let tracked = tracked_paths(root)?;
+    let is_symlinked = |path: &str| lies_under_a_symlink(root, path);
+    let linked = the_fuzz_tree_screen(&tracked, &is_symlinked);
+    if !linked.is_empty() {
+        return Ok(FuzzTreeReading {
+            findings: linked,
+            manifest: None,
+        });
+    }
+    let workspace_members = workspace_members(root)?;
+    let read = |path: &str| read_text(root, path).ok();
+    let list = |directory: &str| list_directory(root, directory);
+    let exists = |path: &str| root.join(path).symlink_metadata().is_ok();
+    Ok(read_the_fuzz_tree(
+        &tracked,
+        &workspace_members,
+        &FuzzTree {
+            read: &read,
+            is_symlinked: &is_symlinked,
+            list: &list,
+            exists: &exists,
+        },
+    ))
+}
+
 fn check_lint_tables(root: &Path) -> Result<(), Failure> {
+    let reading = read_the_fuzz_tree_of(root)?;
+    let Some(fuzz_manifest) = reading.manifest else {
+        return report_findings(&reading.findings);
+    };
+    let tracked = tracked_paths(root)?;
     let members = workspace(root)?
         .members
         .into_iter()
@@ -421,19 +557,25 @@ fn check_lint_tables(root: &Path) -> Result<(), Failure> {
                 name: member.name,
             })
         })
-        .collect::<Result<Vec<_>, Failure>>()?;
-    let members = members
+        .collect::<Result<Vec<_>, Failure>>()?
         .into_iter()
         .chain(std::iter::once(MemberManifest {
-            text: read_text(root, FUZZ_MANIFEST)?,
+            text: fuzz_manifest,
             name: FUZZ_PACKAGE.to_owned(),
         }))
         .collect::<Vec<_>>();
     let mut findings = lint_table_findings(&read_text(root, WORKSPACE_MANIFEST)?, &members)?;
-    findings.extend(clippy_configurations_outside_the_root(&tracked_paths(
-        root,
-    )?));
+    findings.extend(clippy_configurations_outside_the_root(&tracked));
+    findings.extend(reading.findings);
     report_findings(&findings)
+}
+
+fn pinned_stable_channel(root: &Path) -> Result<String, Failure> {
+    pinned_channel(&read_text(root, STABLE_TOOLCHAIN_FILE)?).ok_or_else(|| {
+        Failure(format!(
+            "{STABLE_TOOLCHAIN_FILE} names no `channel` that is a plain version"
+        ))
+    })
 }
 
 fn check_reference_mentions(root: &Path) -> Result<(), Failure> {
@@ -590,8 +732,15 @@ fn command_output(root: &Path, program: &str, arguments: &[&str]) -> Result<Stri
 }
 
 fn repository_root() -> Result<PathBuf, Failure> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| Failure("the xtask crate has no parent directory".to_owned()))
+    let directory = std::env::current_dir()?;
+    let toplevel = command_output(&directory, "git", &["rev-parse", "--show-toplevel"])?;
+    let root = PathBuf::from(toplevel.strip_suffix('\n').unwrap_or(&toplevel));
+    if root.join(XTASK_MANIFEST).is_file() {
+        Ok(root)
+    } else {
+        Err(Failure(format!(
+            "{} holds no {XTASK_MANIFEST}, so it is not the Debar repository; run cargo xtask from inside it, not from a nested repository",
+            root.display()
+        )))
+    }
 }

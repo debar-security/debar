@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use debar_formats::{
     AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FormatModule, HeaderCheck, Limit,
     MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome,
@@ -427,6 +425,7 @@ impl ObjectBytes for DecodedThroughFilters {
     }
 }
 
+#[must_use]
 pub fn exact(text: &[u8]) -> Pattern {
     Pattern {
         before: None,
@@ -526,96 +525,120 @@ pub struct ContainerWriter {
     bytes: Vec<u8>,
 }
 
+impl Default for ContainerWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ContainerWriter {
+    #[must_use]
     pub fn new() -> Self {
         let mut bytes = MAGIC.to_vec();
         bytes.extend_from_slice(&[0; 4]);
         Self { bytes }
     }
 
+    #[must_use]
     pub fn length(&self) -> u64 {
         self.bytes.as_slice().length()
     }
 
+    #[must_use]
     pub fn window(mut self, offset: u64, length: u64) -> Self {
         self.bytes.push(WINDOW);
         self.number(offset).number(length)
     }
 
+    #[must_use]
     pub fn view(mut self, offset: u64, length: u64) -> Self {
         self.bytes.push(VIEW);
         self.number(offset).number(length)
     }
 
+    #[must_use]
     pub fn produced(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(PRODUCED);
         self.short(bytes.len()).raw(bytes)
     }
 
+    #[must_use]
     pub fn inverted(mut self, bytes: &[u8]) -> Self {
         self.bytes.extend_from_slice(&[INVERTED, INVERTED_CHILD]);
         let inverted: Vec<u8> = bytes.iter().map(|byte| !byte).collect();
         self.short(bytes.len()).raw(&inverted)
     }
 
+    #[must_use]
     pub fn inverted_view(mut self, bytes: &[u8]) -> Self {
         self.bytes.extend_from_slice(&[INVERTED, INVERTED_VIEW]);
         let inverted: Vec<u8> = bytes.iter().map(|byte| !byte).collect();
         self.short(bytes.len()).raw(&inverted)
     }
 
+    #[must_use]
     pub fn repeated(mut self, unit: &[u8], times: u32) -> Self {
         self.bytes.push(REPEATED);
         self.short(unit.len()).raw(unit).number(u64::from(times))
     }
 
+    #[must_use]
     pub fn stored(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(STORED);
         self.number(bytes.length()).raw(bytes)
     }
 
+    #[must_use]
     pub fn regenerated(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(REGENERATED);
         self.number(bytes.length()).raw(bytes)
     }
 
+    #[must_use]
     pub fn decoded_through_filters(mut self, bytes: &[u8], filters: u8) -> Self {
         self.bytes.push(DECODED);
         self.bytes.push(filters);
         self.number(bytes.length()).raw(bytes)
     }
 
+    #[must_use]
     pub fn charged_on_every_read(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(CHARGED);
         self.number(bytes.length()).raw(bytes)
     }
 
+    #[must_use]
     pub fn entry(mut self, name: &[u8], size: u32) -> Self {
         self.bytes.push(ENTRY);
         self.bytes.push(u8::try_from(name.len()).unwrap_or(u8::MAX));
         self.raw(name).number(u64::from(size))
     }
 
+    #[must_use]
     pub fn fact(mut self, code: u8) -> Self {
         self.bytes.extend_from_slice(&[FACT, code]);
         self
     }
 
+    #[must_use]
     pub fn quiet_limit(mut self) -> Self {
         self.bytes.push(QUIET_LIMIT);
         self
     }
 
+    #[must_use]
     pub fn end(mut self) -> Self {
         self.bytes.push(END);
         self
     }
 
+    #[must_use]
     pub fn raw(mut self, bytes: &[u8]) -> Self {
         self.bytes.extend_from_slice(bytes);
         self
     }
 
+    #[must_use]
     pub fn finish(mut self) -> Vec<u8> {
         let length = u32::try_from(self.bytes.len()).unwrap_or(u32::MAX);
         if let Some(declared) = self.bytes.get_mut(4..8) {

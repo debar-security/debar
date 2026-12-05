@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 #[path = "modules/test_container.rs"]
+#[allow(dead_code)]
 mod test_container;
 
 use std::alloc::System;

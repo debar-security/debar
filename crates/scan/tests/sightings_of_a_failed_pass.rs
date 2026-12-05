@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 #[path = "modules/test_container.rs"]
+#[allow(dead_code)]
 mod test_container;
 
 use debar_image::Image;

@@ -591,6 +591,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             let Some(found) = hashed_windows.of(window) else {
                 continue;
             };
+            if self.observer.records_sightings() {
+                self.sighted(Sight::SectionHashed {
+                    start: window.start(),
+                    length: window.length(),
+                    digests: *found,
+                });
+            }
             for detection in executable_section_detections(self.image, length, found, hashes)? {
                 if self.alert(detection.name, detection.indicator)? == Flow::Abort {
                     if cut_by_the_scan_time {
@@ -927,18 +934,27 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             }
             Indicator::PotentiallyUnwanted => AlertClass::PotentiallyUnwanted,
         };
+        let alerting = match class {
+            AlertClass::Weak => None,
+            AlertClass::Strong => Some(Alerting::Strong),
+            AlertClass::PotentiallyUnwanted => Some(Alerting::PotentiallyUnwanted),
+        };
+        let trust_checked = alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up());
         if self.observer.records_sightings() {
             self.sighted(Sight::Alert {
                 name: name.clone(),
                 class,
+                trusted: trust_checked
+                    .as_ref()
+                    .and_then(|checked| checked.as_ref().ok())
+                    .copied(),
             });
         }
-        let alerting = match class {
-            AlertClass::Weak => return Ok(Flow::Continue),
-            AlertClass::Strong => Alerting::Strong,
-            AlertClass::PotentiallyUnwanted => Alerting::PotentiallyUnwanted,
+        let trusted = trust_checked.transpose()?;
+        let Some(alerting) = alerting else {
+            return Ok(Flow::Continue);
         };
-        if self.trusted_by_a_layer_each_from_the_current_up()? {
+        if trusted == Some(true) {
             return Ok(Flow::Continue);
         }
         let layer = self.current().id;

@@ -3,20 +3,45 @@
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::{Image, ImageBuilder, ObjectKind};
-use debar_matching::{ObjectContext, UnwantedCategories, 
-    ExecutableLayout, ExecutableSection, GroupSelection, PatternRequest, PatternScan,
-    PatternSettings,
+use debar_matching::{
+    ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
+    PatternScan, PatternSettings, UnwantedCategories,
 };
-use libfuzzer_sys::fuzz_target;
+use debar_platform::input::ObjectBytes;
 
 const OBJECT_SEPARATOR: &[u8] = b"\n--object--\n";
 
-fuzz_target!(|data: &[u8]| {
+#[expect(clippy::expect_used)]
+fn opened_image(bytes: &[u8]) -> Image<'_> {
+    Image::open(bytes).expect("a built image opens")
+}
+
+#[expect(clippy::expect_used)]
+fn scanned_in_chunks(
+    image: &Image<'_>,
+    request: PatternRequest<'_>,
+    layout: ExecutableLayout,
+    object: &[u8],
+) {
+    let mut scan = PatternScan::new(image, request, || Ok(Some(layout))).expect("the scan starts");
+    for chunk in object.chunks(7) {
+        scan.feed(chunk).expect("a chunk is accepted");
+    }
+    scan.finish()
+        .and_then(debar_matching::ScanEnd::into_outcomes)
+        .expect("the scan finishes");
+}
+
+fn fuzzed(data: &[u8]) {
     let (database, object) = match data
         .windows(OBJECT_SEPARATOR.len())
         .position(|window| window == OBJECT_SEPARATOR)
-    {
-        Some(at) => (&data[..at], &data[at + OBJECT_SEPARATOR.len()..]),
+        .and_then(|at| data.split_at_checked(at))
+        .and_then(|(database, from_the_separator)| {
+            let (_, object) = from_the_separator.split_at_checked(OBJECT_SEPARATOR.len())?;
+            Some((database, object))
+        }) {
+        Some(found) => found,
         None => (data, &b"an object to scan"[..]),
     };
     let files = [DatabaseFile {
@@ -30,7 +55,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(bytes) = builder.finish() else {
         return;
     };
-    let image = Image::open(&bytes).expect("a built image opens");
+    let image = opened_image(&bytes);
     let settings = PatternSettings {
         bounds: &debar_matching::MatchingBounds::DEFAULT,
         potentially_unwanted: true,
@@ -61,17 +86,16 @@ fuzz_target!(|data: &[u8]| {
         let request = PatternRequest {
             selection: GroupSelection::ForKindRecognisingTypes(kind),
             settings,
-            object_length: object.len() as u64,
+            object_length: ObjectBytes::length(object),
             context: ObjectContext::TOP_LEVEL,
             image_fuzzy_hash: None,
         };
         let layout = layout.clone();
-        let mut scan = PatternScan::new(&image, request, || Ok(Some(layout))).expect("the scan starts");
-        for chunk in object.chunks(7) {
-            scan.feed(chunk).expect("a chunk is accepted");
-        }
-        scan.finish()
-            .and_then(debar_matching::ScanEnd::into_outcomes)
-            .expect("the scan finishes");
+        scanned_in_chunks(&image, request, layout, object);
     }
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

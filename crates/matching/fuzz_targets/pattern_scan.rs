@@ -6,13 +6,13 @@ use debar_image::{
     KindDescription, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, RecognitionRank, SignatureGroup,
 };
-use debar_matching::{ObjectContext, UnwantedCategories, 
-    ExecutableLayout, ExecutableSection, GroupSelection, PatternRequest, PatternScan,
-    PatternSettings,
+use debar_matching::{
+    ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
+    PatternScan, PatternSettings, UnwantedCategories,
 };
+use debar_platform::input::ObjectBytes;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
-use libfuzzer_sys::fuzz_target;
 
 fn exact(text: &[u8]) -> Vec<PatternElement> {
     text.iter()
@@ -20,7 +20,25 @@ fn exact(text: &[u8]) -> Vec<PatternElement> {
         .collect()
 }
 
-fn patterns() -> Vec<(Pattern, Placement)> {
+fn mixed_elements() -> Vec<PatternElement> {
+    let mut mixed = exact(b"ab");
+    mixed.push(PatternElement::Choice(vec![
+        vec![MaskedByte::exactly(b'c')],
+        vec![MaskedByte::exactly(b'd'), MaskedByte::ANY],
+    ]));
+    mixed.push(PatternElement::NoneOf {
+        width: 1,
+        excluded: vec![vec![MaskedByte::exactly(b'x')]],
+    });
+    mixed.push(PatternElement::OneOf(ByteSet::of(*b"0123456789")));
+    mixed.push(PatternElement::Byte(MaskedByte {
+        value: 0x40,
+        mask: 0xf0,
+    }));
+    mixed
+}
+
+fn fixed_patterns() -> Vec<(Pattern, Placement)> {
     let word_edge = ContextTest {
         sequences: vec![vec![ByteSet::of(*b" .")]],
         negated: false,
@@ -43,45 +61,11 @@ fn patterns() -> Vec<(Pattern, Placement)> {
         maximum: None,
     });
     chained.extend(exact(b"gamma"));
-    let mut mixed = exact(b"ab");
-    mixed.push(PatternElement::Choice(vec![
-        vec![MaskedByte::exactly(b'c')],
-        vec![MaskedByte::exactly(b'd'), MaskedByte::ANY],
-    ]));
-    mixed.push(PatternElement::NoneOf {
-        width: 1,
-        excluded: vec![vec![MaskedByte::exactly(b'x')]],
-    });
-    mixed.push(PatternElement::OneOf(ByteSet::of(*b"0123456789")));
-    mixed.push(PatternElement::Byte(MaskedByte {
-        value: 0x40,
-        mask: 0xf0,
-    }));
+    let mixed = mixed_elements();
     vec![
-        (
-            Pattern {
-                before: None,
-                elements: exact(b"EICAR-LIKE"),
-                after: None,
-            },
-            Placement::Anywhere,
-        ),
-        (
-            Pattern {
-                before: None,
-                elements: gapped,
-                after: None,
-            },
-            Placement::Anywhere,
-        ),
-        (
-            Pattern {
-                before: None,
-                elements: chained,
-                after: None,
-            },
-            Placement::Anywhere,
-        ),
+        plain(exact(b"EICAR-LIKE"), Placement::Anywhere),
+        plain(gapped, Placement::Anywhere),
+        plain(chained, Placement::Anywhere),
         (
             Pattern {
                 before: Some(word_edge.clone()),
@@ -90,53 +74,30 @@ fn patterns() -> Vec<(Pattern, Placement)> {
             },
             Placement::Anywhere,
         ),
-        (
-            Pattern {
-                before: None,
-                elements: exact(b"%PDF"),
-                after: None,
-            },
+        plain(
+            exact(b"%PDF"),
             Placement::FromStart {
                 distance: 0,
                 shift: 8,
             },
         ),
-        (
-            Pattern {
-                before: None,
-                elements: exact(b"END"),
-                after: None,
-            },
+        plain(
+            exact(b"END"),
             Placement::BeforeEnd {
                 distance: 16,
                 shift: 13,
             },
         ),
-        (
-            Pattern {
-                before: None,
-                elements: exact(b"q"),
-                after: None,
-            },
-            Placement::Anywhere,
-        ),
-        (
-            Pattern {
-                before: None,
-                elements: exact(b"EP"),
-                after: None,
-            },
+        plain(exact(b"q"), Placement::Anywhere),
+        plain(
+            exact(b"EP"),
             Placement::InExecutable {
                 anchor: ExecutableAnchor::BeforeEntryPoint { distance: 3 },
                 shift: 9,
             },
         ),
-        (
-            Pattern {
-                before: None,
-                elements: exact(b"S1"),
-                after: None,
-            },
+        plain(
+            exact(b"S1"),
             Placement::InExecutable {
                 anchor: ExecutableAnchor::SectionStart {
                     section: 1,
@@ -145,12 +106,8 @@ fn patterns() -> Vec<(Pattern, Placement)> {
                 shift: 4,
             },
         ),
-        (
-            Pattern {
-                before: None,
-                elements: exact(b"SE"),
-                after: None,
-            },
+        plain(
+            exact(b"SE"),
             Placement::InExecutable {
                 anchor: ExecutableAnchor::WholeSection {
                     section: 0,
@@ -159,34 +116,22 @@ fn patterns() -> Vec<(Pattern, Placement)> {
                 shift: 6,
             },
         ),
-        (
-            Pattern {
-                before: None,
-                elements: exact(b"VI"),
-                after: None,
-            },
+        plain(
+            exact(b"VI"),
             Placement::InExecutable {
                 anchor: ExecutableAnchor::VersionInformation,
                 shift: 0,
             },
         ),
-        (
-            Pattern {
-                before: None,
-                elements: exact(b"LAST"),
-                after: None,
-            },
+        plain(
+            exact(b"LAST"),
             Placement::InExecutable {
                 anchor: ExecutableAnchor::LastSectionStart { distance: 0 },
                 shift: 0,
             },
         ),
-        (
-            Pattern {
-                before: None,
-                elements: exact(b"TAIL"),
-                after: None,
-            },
+        plain(
+            exact(b"TAIL"),
             Placement::InExecutable {
                 anchor: ExecutableAnchor::BeforeEnd { distance: 4 },
                 shift: 0,
@@ -195,11 +140,23 @@ fn patterns() -> Vec<(Pattern, Placement)> {
     ]
 }
 
-fn image() -> Vec<u8> {
-    let names: Vec<String> = (0..patterns().len())
+fn plain(elements: Vec<PatternElement>, placement: Placement) -> (Pattern, Placement) {
+    (
+        Pattern {
+            before: None,
+            elements,
+            after: None,
+        },
+        placement,
+    )
+}
+
+#[expect(clippy::expect_used)]
+fn compiled_image() -> Vec<u8> {
+    let names: Vec<String> = (0..fixed_patterns().len())
         .map(|index| format!("Fuzz.Pattern-{index}"))
         .collect();
-    let patterns = patterns();
+    let patterns = fixed_patterns();
     let mut builder = ImageBuilder::new();
     for ((pattern, placement), name) in patterns.iter().zip(&names) {
         builder
@@ -235,6 +192,7 @@ fn image() -> Vec<u8> {
     builder.finish().expect("the fixed image builds")
 }
 
+#[expect(clippy::expect_used)]
 fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
     let settings = PatternSettings {
         bounds: &debar_matching::MatchingBounds::DEFAULT,
@@ -246,7 +204,7 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
         settings,
-        object_length: object.len() as u64,
+        object_length: ObjectBytes::length(object),
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
@@ -277,12 +235,22 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
         .collect()
 }
 
-fuzz_target!(|data: &[u8]| {
+#[expect(clippy::expect_used)]
+fn opened_image(bytes: &[u8]) -> Image<'_> {
+    Image::open(bytes).expect("the fixed image opens")
+}
+
+fn fuzzed(data: &[u8]) {
     let Some((&chunk, object)) = data.split_first() else {
         return;
     };
-    let bytes = image();
-    let image = Image::open(&bytes).expect("the fixed image opens");
+    let bytes = compiled_image();
+    let image = opened_image(&bytes);
     let whole = detections(&image, object, object.len());
     assert_eq!(detections(&image, object, usize::from(chunk)), whole);
-});
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}
