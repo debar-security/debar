@@ -54,7 +54,7 @@ Fail, naming the file and what was loosened, if the change:
 - Removes a protective file from this check's `paths`.
 - Changes a blocking check's `mode`, `paths` or `id`, or narrows what it fails on, without the pull request saying why.
 - Disallows fewer methods or types, allows a lint or lowers its level in `clippy.toml`, `[workspace.lints]`, a crate's lint table, `deny.toml` or `xtask/src/lint_tables.rs`, widens an exemption or allowlist, removes a check, a ban or a licence restriction, or lets more crates depend on an outside-facing crate.
-- Adds `#[allow]`, `#![allow]` or `#[expect]` of a lint in product code (every line under `crates/*/src/` outside an inline `#[cfg(test)]` module), or in a test file or fuzz target beyond what the next section permits.
+- Adds `#[allow]`, `#![allow]` or `#[expect]` of a lint anywhere, in any crate or tool (product code, `xtask/src/`, `acceptance/src/`, the platform crate included), except the two places the next section permits: a test file with the listed lints, and a fuzz target in the listed forms.
 - Changes a pinned digest, hash, version, release name or action SHA without the pull request description saying why, or to a value not traceable to the named upstream release.
 - Raises a figure in either `acceptance/best-*.json` file, a budget, the speed ratchet's tolerance or a calibration in `acceptance/src/`, or lowers how many times faster than the reference Debar must be.
 - Deletes, skips (`#[ignore]`) or weakens a test or assertion, or rewords or removes a requirement in `specs/`, without the same pull request replacing it with an equal or stronger one.
