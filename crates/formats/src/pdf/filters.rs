@@ -261,7 +261,7 @@ impl Pull for FilterStage<'_> {
             let appended = decoded_in_this_step.len();
             self.chain.work.charge_bytes_within_the_budget(
                 ByteWork::Decoded,
-                u64::try_from(appended).unwrap_or(u64::MAX),
+                u64::try_from(appended.max(consumed)).unwrap_or(u64::MAX),
             )?;
             into.extend_from_slice(&decoded_in_this_step);
             if appended > 0 {
@@ -610,6 +610,26 @@ mod tests {
                 >= u64::try_from(decoded_once + replayed_at_least).unwrap()
                     - BYTES_DECODED_FOR_A_WORK_UNIT * 64,
             "charged {charged} decoded bytes, for {decoded_once} decoded once and at least {replayed_at_least} decoded again"
+        );
+    }
+
+    #[test]
+    fn input_a_stage_reads_is_charged_though_it_decodes_to_nothing() {
+        const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
+        let stream = empty_stored_blocks_then_a_line_then(b"");
+        let read = u64::try_from(stream.len()).unwrap();
+        let work = WorkMeter::unlimited();
+
+        let mut decoding =
+            pipeline(held(stream), &[Filter::Flate], None, Reading::First, &work).output;
+        let mut output = Vec::new();
+        while decoding.pull(&mut output).unwrap() {}
+
+        assert_eq!(output, Vec::<u8>::new());
+        let charged = work.spent() * BYTES_DECODED_FOR_A_WORK_UNIT;
+        assert!(
+            charged + BYTES_DECODED_FOR_A_WORK_UNIT >= read,
+            "charged {charged} bytes for {read} bytes read that decoded to nothing"
         );
     }
 
