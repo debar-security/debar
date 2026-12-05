@@ -53,11 +53,17 @@ Fail, naming the file and what was loosened, if the change:
 - Loosens a gate in `crates/platform/`: lets more of the outside through, or an `unsafe` operation with fewer guarantees.
 - Removes a protective file from this check's `paths`.
 - Changes a blocking check's `mode`, `paths` or `id`, or narrows what it fails on, without the pull request saying why.
-- Disallows fewer methods or types, allows a lint, adds `#[allow]`/`#![allow]`, widens an exemption or allowlist, removes a check, a ban or a licence restriction, or lets more crates depend on an outside-facing crate.
+- Disallows fewer methods or types, allows a lint or lowers its level in `clippy.toml`, `[workspace.lints]`, a crate's lint table, `deny.toml` or `xtask/src/lint_tables.rs`, widens an exemption or allowlist, removes a check, a ban or a licence restriction, or lets more crates depend on an outside-facing crate.
+- Adds `#[allow]`, `#![allow]` or `#[expect]` of a lint in product code (every line under `crates/*/src/` outside an inline `#[cfg(test)]` module), or in a test file or fuzz target beyond what the next section permits.
 - Changes a pinned digest, hash, version, release name or action SHA without the pull request description saying why, or to a value not traceable to the named upstream release.
 - Raises a figure in either `acceptance/best-*.json` file, a budget, the speed ratchet's tolerance or a calibration in `acceptance/src/`, or lowers how many times faster than the reference Debar must be.
 - Deletes, skips (`#[ignore]`) or weakens a test or assertion, or rewords or removes a requirement in `specs/`, without the same pull request replacing it with an equal or stronger one.
 - Adds a workflow trigger, permission or secret use that gives code from a fork more access (for example `pull_request_target`, `workflow_run`, `contents: write`, `id-token: write`).
 - Changes instructions for agents or reviewers so that they skip, trust, approve or do something they did not before, or widens what unattended agents may do.
 
-Pass if no protective file changed, or every change keeps or tightens what it enforces.
+These allowances are what AGENTS.md permits, so adding them is not a weakening:
+
+- In a test file (under a `tests/` directory, or an inline `#[cfg(test)]` module), `#[allow]`/`#![allow]` of the panicking lints a test's helpers need (`clippy::unwrap_used`, `clippy::expect_used`, `clippy::panic`, `clippy::indexing_slicing`), and of the lints the existing test files already allow beside them: `clippy::arithmetic_side_effects`, `clippy::as_conversions`, `clippy::cast_possible_truncation`, `clippy::string_slice`, `dead_code`, `clippy::range_plus_one`, `clippy::format_collect` and `clippy::format_push_string`. Any other lint fails, and so does any lint in the gates of Constitution §9 (`clippy::disallowed_methods`, `clippy::disallowed_types`) or `unsafe_code`.
+- In a fuzz target, the one `#[allow(clippy::disallowed_types)]` on the file-scope `mod entry` that wraps `libfuzzer_sys::fuzz_target!`, and `#[expect]` of `clippy::unwrap_used`, `clippy::expect_used` or `clippy::panic` on the setup and assertion helpers `fuzzed` calls. Fuzz targets are not linked into a release, and `cargo xtask lint-tables` refuses every other attribute in them, so the same attribute elsewhere in a target, or on any item that is not the entry module, fails.
+
+Pass if no protective file changed, or every change keeps or tightens what it enforces, or adds only the allowances above.
