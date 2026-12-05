@@ -74,15 +74,23 @@ How this is built is in [ARCHITECTURE.md](./architecture-overview/ARCHITECTURE.m
 
 ## Updates
 
-- **Compile once, map everywhere.** Only the updater fetches databases and compiles them. Every scanner, the daemon, the one-shot scanner and the library alike, maps the image the updater published and never needs the network, the compiler's memory or write access, so one update serves every scanner that can see its image.
-- **From the operator's mirror, verified before it is read.** The updater fetches from the mirrors the operator names, never from a publisher's own servers, and there is no default mirror: Debar documents how to run one with the publisher's supported mirroring tool. Every database is verified by its publisher's signature before a byte of it is parsed, and only ever moves forward in version. Incremental patches are applied where the format offers them.
-- **Compiled apart, published whole.** The compiler runs as a separate process within the memory and time the operator allows, and its image is checked as a scanner would open it before it is published, by one rename, so a scanner sees the old image or the new one, never a part.
-- **Switched with no scan lost.** A running scanner notices a new image between scans and switches to it while scans continue: each scan keeps the image it started with to its end, no scan waits, and private memory stays within its budget, because an image is mapped, not loaded.
-- **Rolled back in one step.** The previous image is kept, and one command puts it back and holds the versions it replaced until the operator releases them.
-- **Staleness said, never hidden.** Every result names the image that judged it and its age, and a scanner whose image is older than the operator allows says so in its results and its health, and keeps scanning.
-- **The reference updater's surface, in its package.** The first format's compatibility package accepts `freshclam`'s commands and `freshclam.conf`, translated onto `debar update`: its mirrors, private mirrors and proxy keys, its checks per day, its connection and receive timeouts and attempts, its scripted (incremental) updates, its extra and excluded databases, and its exit codes. Its DNS keys are accepted and change nothing, since versions are read from the mirror, and a mirror's unsigned local-format database is refused where that updater would take it unchecked. Its daemon's `RELOAD`, `SelfCheck` and `ConcurrentDatabaseReload` map onto the live switch, which is always concurrent and costs no second engine, and `NotifyClamd` needs nothing, since a scanner finds a new image by itself. Its commands run on an update, an error or an outdated engine are the package's to run, outside the engine. A mirror key naming the publisher's own servers is refused, naming the mirror recipe.
+- **Compile once, map everywhere.** Only the updater takes in databases and compiles them. Every scanner (the daemon, the one-shot scanner, a program linking the library) maps the image the updater published, and never needs the network, the compiler's memory or write access. So one update serves every scanner that can see its image.
+- **Never from a publisher's own servers.** A publisher may control who downloads from its servers, separately from what may be done with its databases. The first format's publisher allows only its own supported tools to download, and may rate-limit or block any other client. So by default Debar takes databases from a folder that the publisher's supported mirroring tool fills (`debar update --from FOLDER`), which needs no mirror and no server. A deployment with many machines can serve that tool's output from a mirror it runs instead.
+- **Whole, signed and current.** Only whole databases the publisher signed are taken. Each one is verified before anything inside it is read. Versions only move forward, from a floor that exists even before the first update. A set older than the operator allows is refused, so a source frozen in the past is noticed.
+- **Compiled apart, published as a generation.** The compiler runs as a separate process, within the memory and time the operator allows. Its image is checked as a scanner would open it. The image is then published, together with the databases it was built from, as one generation, by one rename. So a scanner sees one whole generation or the next, never part of one.
+- **Swapped with no scan lost.** A running process notices a new image between scans and swaps to it while scans continue. Each scan keeps the image it started with to its end, and no scan waits. Private memory stays within its budget, because an image is mapped, not loaded.
+- **Rolled back in one step.** The previous generation is kept. One command makes it current again, and holds out the versions it replaced until the operator releases them.
+- **Staleness said, never hidden.** Native results and a process's health name the image, and say how long ago its newest signatures were signed. A process past the age the operator allows says so, and keeps scanning.
+- **The reference updater's surface, in its package.** The first format's compatibility package translates onto `debar update`:
+  - `freshclam`'s commands and `freshclam.conf`: its mirror, private-mirror and proxy keys, checks per day, connection timeout, attempts, scripted (incremental) updates, extra and excluded databases, and exit codes;
+  - `ReceiveTimeout`, as a download receiving too little for that long; its 0 is translated to an explicit `unbounded` and logged;
+  - its DNS keys, which are accepted and logged as ignored, since versions are read from the folder or mirror;
+  - a mirror's database that the publisher did not sign as a whole, which is refused;
+  - a mirror key naming the publisher's own servers, which is refused, naming the folder recipe. The recipe keeps the publisher's mirroring tool fetching, and points Debar at its folder.
 
-How this is built is in [updater.md](./architecture-overview/updater.md); the swap inside a running daemon is piece 9's.
+  Its daemon's `RELOAD` means "check now". `SelfCheck` sets how often a process checks. `ConcurrentDatabaseReload` is accepted, since the swap is always concurrent. `NotifyClamd` needs nothing, since a process finds a new image by itself. The commands it runs on an update, an error or an outdated engine are the package's to run, outside the engine.
+
+How this is built is in [updater.md](./architecture-overview/updater.md).
 
 ## Security model
 
@@ -130,11 +138,11 @@ What the compiler reads: a publisher's databases, fetched through the operator's
 What the updater fetches from the operator's mirror over the network. **Who:** the mirror and whoever is on the path between; neither is trusted. **Wants:** tampering, evasion by serving old databases or none, exhaustion (a body without end, a full disk), crash or code execution in the updater.
 
 - **Bounded.** A download's size, the time it may take and the disk the updater uses are settings; past any of them, including a mirror that stalls, the download is refused and the databases in use stay (piece 8).
-- **Verified before parsed.** A fetched file's signature is checked on its bytes as fetched, before it is decompressed or a line of it is read; a patch is applied only once its own signature verifies, and the database it builds is used only once its signed index verifies (piece 8).
-- **Whole and forward.** An update is applied whole or not at all, and never replaces a database with an older version of it, or with the version it already holds (piece 8).
+- **Verified before parsed.** Before a database is verified, only its fixed-size header, its signature container, a mirror's version answer and a patch's framing are parsed, each bounded and fuzzed. Its signature is checked on the file as taken, before anything inside it is decompressed or read. Only whole databases the publisher signed are taken (piece 8).
+- **Whole, forward and fresh.** An update is applied whole or not at all, as one generation. It never takes a database below its floor: the version held, the version the Debar release was tested with, and the operator's minimum. It refuses a set whose newest signature is older than `update.max-age`, even into an empty folder (piece 8).
 - **Parsed apart.** The compiler runs in a process of its own, with no network gate, within `update.compile-memory` and `update.compile-time`, so a database that exhausts or crashes it fails that update and leaves the image in use (piece 8).
 - **Staleness said.** A mirror that stops advancing leaves the databases' age reported, never a silent stale scanner (piece 8).
-- **Rollback.** The previous image is kept and put back in one step, and the versions it replaced are held out of later updates until the operator releases them (piece 8).
+- **Rollback.** The previous generation, image and databases together, is kept and made current in one step. The versions it replaced are held out of every later update until the operator releases them (piece 8).
 
 ### The compiled image
 
@@ -143,8 +151,8 @@ What the updater fetches from the operator's mirror over the network. **Who:** t
 - **Unchangeable while used.** "A Compiled Image Is Written So That No One May Change It In Place"; "An Image Someone Else Could Change While Debar Uses It Is Refused"; memory shared with the outside is accepted only in a form no other party can change or shorten (§18).
 - **Bounded, and damaged means refused.** Opening an image does work bounded by its length, and a damaged image fails loud and is never read outside its bounds (§8, §15, §18; the `image_open` and `image_sections` fuzz targets).
 - **One image per scan.** A scan uses one image from start to end; a scanner takes a newer one only between scans (piece 8).
-- **Published whole, from a folder only the operator writes.** A new image is checked as a scanner opens it, then moved over the old one by one rename, never written in place; the updater refuses an image or database folder another user could write (piece 8).
-- **Local only.** An image is mapped from the machine's own filesystem; one shared across machines is copied onto each machine's disk first (piece 8; #26).
+- **Published whole, from a folder only the operator writes.** A new image is checked as a scanner opens it. It is then published with its databases as one generation by one rename, never written in place. The updater refuses a folder another user could write (piece 8).
+- **Local only.** An image on a network or user-space filesystem (by a named list of types) is refused. An image shared across machines is copied onto each machine's disk first (piece 8; #26).
 
 ### Configuration and settings
 

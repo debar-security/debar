@@ -13,7 +13,7 @@ From the top down:
 | **Format modules** | Turn one object of one kind into its parts and its facts: unpack an archive, parse a document, normalise text, run a signature's program | Calls another format module, or decides what is scanned next |
 | **Matching engine** | Given an object's bytes and facts, report which signatures in the image match | Knows where the bytes came from |
 | **Image** | The compiled form of all loaded databases, read in place from a memory map | Parses a database at scan time |
-| **Platform** | The gates to everything outside the process: scanned content, the filesystem, memory maps, the network, the clock and randomness (Constitution §9) | Holds any scanning logic |
+| **Platform** | The gates to everything outside the process: scanned content, the filesystem, memory maps, the network, the clock and randomness (Constitution §9), threads, and child processes with the resource limits a process sets on itself, which only the updater and the compiler use ([updater.md](./updater.md)) | Holds any scanning logic |
 
 ## Beside the layers
 
