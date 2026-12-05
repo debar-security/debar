@@ -20,6 +20,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/scan-limits.lazyspec.md`, "A Scan That Leaves Content Unscanned Is Never Reported As Nothing Found".
 - **Never a false positive because**: it is not a detection. No signature name is reported and the verdict is not a threat class; it names the limits that left content unscanned.
 
+## A cabinet file compressed with LZX or Quantum is reported as not wholly scanned
+
+- **Debar reports**: in native mode, a cabinet holding a file of an LZX or Quantum folder, where nothing is detected, has the verdict `NotWhollyScanned`, naming `undecoded-compression` among the limits reached. The file's entry is still tested against container signatures; its content is not scanned, because Debar does not decode these methods yet.
+- **The reference scanner reports**: `OK` when nothing in the cabinet matches, having decoded and scanned the file. Where the file's content would match, the reference detects it and Debar does not: that is a miss, named by the verdict, not a case beyond the reference.
+- **Settings that matter**: native mode only. Compatibility mode and the comparison report report nothing found, the comparison report listing `undecoded-compression` among its limits.
+- **Proved by**: `specs/cabinet-archives.lazyspec.md`, "A CAB File Compressed With LZX Or Quantum Is Tested But Not Yet Scanned".
+- **Never a false positive because**: it is not a detection. No signature name is reported; the verdict names the method Debar left undecoded.
+
 ## A file identical to one the scan time limit cut short is still scanned
 
 - **Debar reports**: each file's own verdict and detections, as when it is scanned alone, even when an identical file earlier in the same run reached the scan time limit.
