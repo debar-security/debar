@@ -1,0 +1,259 @@
+# The updater and live update
+
+Piece 8's design: how a format's published databases reach a running scanner.
+
+- They are taken from a folder or a mirror, verified, and compiled into an image.
+- The image and its databases are published together as one generation, which can be rolled back.
+- Every running process swaps to the new image between scans, with no scan lost.
+
+It spans:
+
+- the platform layer: the process gate, file identity and folder locks through the filesystem gate, and the network gate;
+- the updater and the compiler beside the layers;
+- the format parts;
+- the interfaces layer's image handle, which the library and the daemon both use.
+
+The principles are in [PRODUCT.md](../PRODUCT.md), "Updates". The requirements this design upholds are in its "Security model".
+
+**Compile once, map everywhere.** The updater is the only program that takes in databases and the only one that runs the compiler. A scanner (the one-shot scanner, a program linking the library, the daemon) never fetches, never compiles and never parses a database. It maps the image the updater published, and swaps to a newer one between scans. So a scanner needs no network, no compiler memory and no write access, and one compile serves every scanner that can see its image.
+
+## Where databases come from
+
+A publisher may control who downloads from its servers, separately from what may be done with its databases. The first format's publisher allows its two supported tools to download and may block any other client. So Debar never fetches from a publisher's servers. It takes databases from one of two places:
+
+- **A folder** (`debar update --from FOLDER`), filled by the publisher's supported mirroring tool on the same machine or a shared one. **This is the documented default**: it needs no mirror, no HTTP server and no network in Debar, and the publisher's own tool keeps its access rules.
+- **A mirror the operator runs** (`update.mirrors`), serving that same tool's output over HTTP or HTTPS, for many machines behind one address.
+
+**Either way, only whole databases the publisher signed are taken**, by the same rules: signed or refused, forward only, fresh enough (below). A database the publisher did not sign as a whole is refused, whatever tool made it, so a folder or mirror holding anything but the mirroring tool's output is refused. The format part verifies a whole database by its publisher's signature, in the forms named in "Verify" below, with nothing inferred. Patches stay off until build step 5 confirms they can be verified.
+
+**Switching.** A deployment that runs the format's own updater today replaces it with the publisher's mirroring tool and points `--from` at that tool's folder. The first format's compatibility package does this in its recipe.
+
+**One fetching host per site.** A publisher may limit whole downloads per address, and the mirroring tool takes whole files. So one host per site runs it, and shares its folder or serves it as a mirror to the rest.
+
+The operator's own unsigned files are never taken from either place. They are read only from `update.own-databases`, a folder no other user may write.
+
+## Generations
+
+A **generation** is one image together with the verified databases it was built from. A generation is never changed once made, and the updater never compiles from anything but a generation's databases plus what it has just verified.
+
+- Generations live in `update.directory`, each a folder of its own holding its `databases` and its `image`, read-only.
+- **The current generation is the one whose image is the file at `image.path`**: the same file, by a hard link, so one rename publishes a generation whole, and nothing else records which generation is current. `image.path` must be on the same filesystem as `update.directory`, or the updater refuses to start, naming both.
+- A new generation starts from hard links to the current generation's databases, with the newly verified databases beside them. It is complete, its image built and checked, before it is published.
+- The updater keeps `update.keep-previous` generations beside the current one, and removes the oldest beyond that after a publish. A process still mapping a removed image keeps a whole, unchanging file until it unmaps it: removing a name never touches the file a mapping holds, on the filesystems an image is mapped from in place ("Local only, or copied" below).
+
+## The steps of an update
+
+`debar update` runs one update and ends. `debar update --every` runs one in each `update.interval`, starting each at a random offset within it.
+
+**Locks.** Each updater takes an advisory lock (`flock`) on a lock file in `update.directory`, and another beside `image.path`. Each lock file is opened or created, never created exclusively, so a crash leaves nothing to clear: the kernel releases the lock with the process. An updater that cannot take a lock ends at once, naming the folder.
+
+**Folders.** `update.directory`, `update.own-databases` and the folder of `image.path` must be owned by the operator's user and writable by no other user. Otherwise the updater refuses to start, naming the folder: a folder others could write would let them rename another file over `image.path`.
+
+1. **Ask each format part what is wanted.** A format part owns its format's update rules (Constitution §11):
+   - which databases it publishes;
+   - how a folder or mirror states their current versions;
+   - the incremental patches it offers, and how one is applied;
+   - how a database is verified;
+   - how old a database may be.
+
+   The updater knows none of these, and needs no service other than the folder or mirror. It hands the part the current generation's databases and a way to read from the source. The part answers with what to take: nothing, a patch from the version held, or a whole database.
+2. **Take it into a private staging folder.** The staging folder is made exclusively under a random name inside `update.directory`, with mode 0700. It is swept as the spill's private directory is ([ARCHITECTURE.md](./ARCHITECTURE.md), "Setting the spill up"). Before anything is taken, the updater checks that the filesystem has room for the downloads and one image, and refuses the update otherwise, naming the space it needs.
+   - **From a folder,** each file is read through the filesystem gate, which bounds its size by `update.download-size`.
+   - **From a mirror,** every request goes through the network gate:
+     - the response head is bounded to 16 KiB and 64 headers;
+     - each download's size is bounded by `update.download-size` and its time by `update.download-time`;
+     - a download receiving less than one byte a second for `update.receive-timeout` is ended;
+     - at most 3 redirects are followed, and never from HTTPS to HTTP;
+     - each mirror is tried at most `update.attempts` times before the next one in `update.mirrors`.
+
+     When a mirror answers with a retry-later status, the updater keeps that time across runs. It stays away from that mirror until then, and reports the wait in its result and its exit status, never as an update made. The staging folder is bounded by `update.disk-space`. HTTP is allowed: integrity rests on the publisher's signature, not on the connection.
+3. **Verify, parsing only what verification needs.** Before a database is verified, only these are parsed, each bounded and fuzzed:
+   - the database's fixed-size header, whose values are only hints until verified;
+   - its detached signature container, at most `update.download-size`;
+   - a mirror's version answer, which is a header read by range;
+   - a patch's framing.
+
+   Then:
+   - **Signed.** Each database's signature must verify over the file as taken, before anything inside it is decompressed or read. The format part accepts the forms its publisher signs with. For the first format, there are two:
+     - the detached signature, which covers the whole file, header included;
+     - when no detached signature verifies, the older signature in the header, which covers only the contents after the header.
+
+     A patch is applied only once its own signature verifies, and only as build step 5 allows.
+   - **Version and time only from what is signed.** A database's version and the time the publisher signed it are read only from bytes its verified signature covers:
+     - under the detached signature, the header itself;
+     - under the older form, the copy of those fields inside the signed contents, which must equal the header's, or the database is refused.
+
+     The header's values before verification, the detached signature's file name, and a mirror's version answer are hints for what to take, never trusted. So an old database relabelled with a newer version or time is refused.
+   - **Forward only.** A database's version must be at least its floor: the version the current generation holds, the version this Debar release was built and tested with, and any minimum the operator sets in `update.minimum-versions`. A version below its floor is refused, and one equal to the current generation's is nothing new. A mirror cannot take a deployment back to signatures it has moved past, even when no generation exists yet.
+   - **Fresh enough.** A database carries the time the publisher signed it. A set whose newest signed time is older than `update.max-age` is refused, so a source frozen in the past cannot pass itself off as current to a pipeline that builds from an empty folder each time.
+   - **Not held.** A version held by a rollback (below) is skipped, and the database stays at the current generation's version.
+
+   Any failure discards the staging folder, leaves the current generation as it is, and fails the update loud.
+4. **Compile in a separate process.** The updater makes the new generation's folder and runs the compiler as a child process through the process gate. The compiler reads that generation's databases, with `update.own-databases` beside them.
+   - Before it reads a byte, the child limits its own memory to `update.compile-memory` through the platform's resource-limit gate.
+   - The updater ends the child after `update.compile-time`.
+   - The child holds no network gate. It starts with no inherited descriptors except its input and output folders.
+
+   A compiler that fails, runs out of memory or time, or refuses a line fails the update loud. The new generation is removed, and the current generation stays unchanged.
+5. **Check the new image as a scanner would.** The updater opens the new image through the same path a scanner uses, verifies every section's checksum, and scans the format part's test object, which must be detected. An image that fails any of these is never published, and its generation is removed.
+6. **Publish whole.** The updater hard-links the new generation's image under a partial name in `image.path`'s folder, flushes the generation and the folder to disk, and moves the link over `image.path` by one rename. That rename is the only commit. A crash at any point leaves `image.path` naming one whole generation's image, never part of one, and never an image without the databases it was built from.
+
+## Rollback
+
+`debar update --rollback` makes the newest generation older than the current one current again: it hard-links that generation's image over `image.path` by one rename, the same commit a publish makes. "Older" is by publish order, so a generation rolled back from is never a rollback's target: a second rollback goes further back if `update.keep-previous` kept an older generation, and otherwise fails loud.
+
+- **Before the rename,** the updater checks that the previous image opens on this engine as a scanner would open it. When there is no older generation, or its image will not open, the rollback fails loud and changes nothing.
+- **The versions held.** The versions it rolled back from are recorded as held in `update.directory`. Later updates skip exactly those versions, and every other database keeps the version of the restored generation. So the next update, whatever else changes, does not bring a held version back. A newer version than the one held is taken as usual.
+- **Releasing the hold.** `debar update --release` releases the hold.
+- **Running processes** swap back to the restored image as they swap forward.
+
+## The swap
+
+The format-neutral swap belongs to piece 8, in the interfaces layer's image handle. The library and the daemon both use it, and a long-running program linking the library gets it as the daemon does. Piece 9's daemon calls it, and a compatibility package's reload command means "check now".
+
+- **One image per scan.** A process holds its current image as one shared handle. Each scan takes the handle when it starts and keeps it to its end.
+- **The signal.** A new image is ready exactly when the identity of the file at `image.path` (its device and file number, read through the filesystem gate) differs from the identity of the image the process maps. Between scans, and at most once each `image.check-interval`, the process reads that identity. Nothing is sent to a process, so the updater needs no route into one, and the daemon changes no state from any endpoint.
+- **Opening.** On the signal, the process opens the new image off the scan path, as a scanner opens one at start. It reads the header and the start tables and verifies their checksums. The open has a budget of its own, measured while scans run, not as a start: build step 2 writes it as a requirement, "A Newer Image Is Opened Within Its Budget While Scans Continue", beside the memory one. It does not read every section: the updater verified those before publishing, and every access is still bounds-checked. Then the process swaps the handle.
+- **Draining.** Scans admitted before the swap finish on the old image, and every scan admitted after takes the new one. No scan is lost, waits or is refused. The old image is unmapped when its last scan ends. A process holds at most two images: it does not open a third while scans still hold the oldest, and checks again once they have ended.
+- **A new image that will not open** (damaged, refused, or for a newer engine) is reported in the process's health. The process keeps the image it has and tries again at the next check.
+- **Native mode names the image.** Each native result, and the process's health, names the image's digest, its databases' versions and its signatures' age. Compatibility mode's output stays exactly the reference scanner's.
+
+**Memory.** An image is a shared, read-only, file-backed mapping, outside private memory as the budget counts it. A swap holds a second image's start tables in private memory while two images are held. Build step 2 measures that cost, and the time an open takes while scans run, on the pinned databases on both architectures, before writing the requirement "Switching To A Newer Image Holds Private Memory Within Its Budget" into `specs/start-and-memory.lazyspec.md`. Resident image pages are page cache: at most the pages scans touched in each of the two images, shared and reclaimable. Address space grows by one image's size while two are held. Nothing that grows with the databases is built in memory to swap: that cost was paid once, by the updater, on disk.
+
+## With no image
+
+A first install has no image until its first update succeeds, and an update that is refused leaves none.
+
+- **`debar scan` and a program opening the library** with no image at `image.path` fail loud at start, naming `image.path` and `debar update --from FOLDER`. They never scan without signatures.
+- **The daemon** starts, reports "no image" in its health, and is not ready. It answers a scan with a retryable error saying so. It keeps checking each `image.check-interval`, and becomes ready when the first image appears.
+- **The image handle** (build step 2) holds no image until one is published, and says so.
+
+## Staleness
+
+**The signatures' age** is how long ago the publisher signed the newest database in the current generation, not when the image was built. So an image rebuilt every night from a frozen source shows its signatures' true age. A process whose signatures are older than `image.stale-after` says so in its health and in each native result, and keeps scanning. `update.max-age` refuses a stale set at the updater, before it is compiled.
+
+## Deployment shapes
+
+| Shape | Who updates | How scanners get the image |
+| --- | --- | --- |
+| **A host** running the daemon, a program linking the library, or `debar scan` | the publisher's mirroring tool on a timer, then `debar update --from` (the systemd timer of the deployment setups) | a running process swaps at its next check; each `debar scan` maps the newest image when it starts |
+| **Containers on one host** (a shared volume) | an updater container, the only one with network | the scanner containers map the image read-only from a volume on the host's local filesystem; they need no network and no write access |
+| **Kubernetes** | one updater per node (a DaemonSet) writing a host-local volume, or the fleet shape; never an updater in every pod, which would compile once per pod | as containers on one host |
+| **A fleet** | one updater, in the operator's build pipeline | the image ships as an artefact of the deployment (in the container image, or copied to each machine's local disk and renamed into place), carried and verified by the deployment's own artefact pipeline |
+| **Serverless, one scan per invocation** | the operator's build pipeline, on its own schedule | the image is baked into the function's container image, so a cold start maps it, pages in only what the scan touches, and never swaps. Or, to keep detection lag apart from deploys, a cold start copies the newest image from the operator's storage to the function's local `/tmp`, at the cost of that copy's time and `/tmp` space. Either way each native result names its signatures' age |
+
+**Local only, or copied.** An image is mapped in place only from a filesystem on an allow-list of local ones, read through the filesystem gate: the local disk filesystems (ext2, ext3 and ext4, XFS, Btrfs, F2FS, ZFS), tmpfs, and the overlay that container images use. On these, every writer passes the local kernel's permission checks, which "An Image Someone Else Could Change While Debar Uses It Is Refused" relies on.
+
+An image on any other filesystem (NFS, SMB, FUSE, 9p, virtiofs, vboxsf, a cluster filesystem, or one not yet named) is copied first, into an unnamed file in `image.copy-directory`, which must be on a listed filesystem, and the copy is mapped. No other process can name, change or shorten that file, so the mapping meets Constitution §18 with no exception, wherever the image came from (#26). The cost is one copy of the image, about 496 MB today, of time and of space in `image.copy-directory`, at each start and each swap on such a filesystem. A serverless cold start that copies the image to `/tmp` already pays it, and gVisor sandboxes, which serve files over 9p, map the copy. The signal is still read from `image.path` itself.
+
+An overlay whose lower layers sit on a shared filesystem, such as a container image served from a network or host-shared volume, is treated as that filesystem and gets the copy path too.
+
+## Against the security model
+
+This design touches these entry points of [PRODUCT.md](../PRODUCT.md), "Security model":
+
+- **The updater's downloads:** bounded, verified before anything but the fixed framing is parsed, forward only from a floor that exists before the first generation, fresh enough, staleness reported.
+- **Signature databases:** whole and signed, or refused; the operator's own files only from their own folder.
+- **The compiled image:** published whole with its databases by one rename, never changed in place, from folders only the operator can write, mapped in place only from an allow-listed local filesystem and otherwise from a private copy.
+- **Configuration and settings:** the mirror list, and the proxy's credentials, read only from a file no other user may read or write.
+- **Temporary space:** the private staging folder, within `update.disk-space`.
+- **Threads and concurrent scans:** one image per scan.
+
+It opens one new entry point: the process gate, and the resource-limit gate the compiler child uses. Only the updater and the compiler use them, never a scanner, and ARCHITECTURE's Platform row names them.
+
+By design, an attacker on the network or in control of a mirror can still withhold updates: serve nothing new, serve the version already held, or stall. The updater then keeps the current generation and says how old its signatures are. `update.max-age` refuses anything older than the operator allows, but nothing can make a deployment newer than its source. A false positive or a broken image from the publisher itself is answered by rollback.
+
+## Settings
+
+| Setting | What it bounds or decides | Default |
+| --- | --- | --- |
+| `image.path` | the image a scanner maps and the updater publishes; `--image` becomes it | the image in Debar's data folder |
+| `image.check-interval` | how often a running process reads the image's identity | 5 s |
+| `image.copy-directory` | where an image on a filesystem outside the allow-list is copied before it is mapped; it must be on a listed filesystem | `/var/tmp` |
+| `image.stale-after` | the signatures' age past which health and native results say they are stale; scanning never stops for it | 7 days |
+| `update.directory` | the generations, locks, holds and staging | Debar's data folder |
+| `update.own-databases` | the operator's own unsigned files | none |
+| `update.mirrors` | the mirrors, in order, that the updater fetches from when not run with `--from` | none; `debar update` without `--from` refuses to run without one, naming the setting and the folder recipe |
+| `update.proxy`, `update.proxy-credentials-file` | the HTTP proxy, and a file holding its user and password | none |
+| `update.minimum-versions` | a floor per database, beside the current generation's and the release's | none |
+| `update.max-age` | the oldest newest-signed-time a set may have to be taken; `unbounded` lets an operator run a frozen set on purpose, still reported stale | 3 days, below `image.stale-after`, so a set taken at the limit has days before it is stale |
+| `update.interval` | the time between updates under `--every` | 2 h |
+| `update.attempts` | tries per mirror before the next | 3 |
+| `update.connect-timeout`, `update.receive-timeout` | a connection's setup, and how long a download may receive less than one byte a second | 30 s, 60 s |
+| `update.download-size`, `update.download-time` | one file's size, and one download's time | twice the largest database the format part names; 10 min |
+| `update.disk-space` | the staging folder | the downloads' sizes plus one image, as the format part reckons them |
+| `update.compile-memory`, `update.compile-time` | the compiler child's memory and time | build step 1's recorded peak on the pinned databases, with room for growth; 10 min |
+| `update.keep-previous` | the earlier generations kept for rollback | 1 |
+| `update.incremental` | whether patches are fetched where the format offers them | off until build step 5 shows patched databases can be verified |
+
+## Build order
+
+Not started. Each build step is one outcome a reviewer can check. It writes its requirements through `/lazyspec` together with the code that meets them, and adds its settings to the settings table with the defaults above. Build steps 1 to 4 meet the piece's done-when; build step 6 completes what the first release promises.
+
+1. **Publish a generation from a folder.**
+   - **Builds:**
+     - `debar update --from FOLDER`;
+     - the locks, and the refusal of a folder others could write;
+     - verification: whole and signed, the floor (including the release's own), `update.max-age`;
+     - generations;
+     - the process gate and the resource-limit gate, with the compiler as a child within its memory and time;
+     - the new image checked as a scanner opens it and by the test object;
+     - the free-space check;
+     - publication by one rename;
+     - the image's identity and its signatures' age read from it;
+     - the filesystem allow-list, and the private copy of an image from any other filesystem.
+   - **Records** the compile's peak memory on the pinned databases, on both architectures, beside the requirement that bounds it, and sets `update.compile-memory`'s default from it.
+   - **Settings:** `image.path`, `image.copy-directory`, `update.directory`, `update.own-databases`, `update.minimum-versions`, `update.max-age`, `update.compile-memory`, `update.compile-time`, `update.download-size`.
+   - **Checked by:**
+     - a folder holding an older, a tampered, an unsigned, a locally patched and a too-old database, and an old database under a relabelled header (with its detached signature, renamed to match, and without it), each refused with the current generation unchanged, including when no generation exists;
+     - a compile that fails, is killed, or runs out of memory or time;
+     - a crash between any two operations, after which `image.path` names one whole generation;
+     - an image outside the allow-list copied, and the copy mapped;
+     - a first install with no image: `debar scan` fails loud naming `image.path` and the update command, and a failed first update leaves no image and says so;
+     - fuzz targets over the header and the signature container.
+2. **The swap.**
+   - **Builds:** the shared image handle in the interfaces layer, the identity check between scans, opening off the scan path, draining, and at most two images held.
+   - **Measures** an open's private memory and its time while scans run, on both architectures, before the memory requirement is written.
+   - **Setting:** `image.check-interval`.
+   - **Checked by:**
+     - concurrent scans across a publish: `debar scan` over a tree at several `threads.scans`, and the library under a test harness, every scan getting a result that names one image and the detections that image gives it;
+     - "Switching To A Newer Image Holds Private Memory Within Its Budget" and "A Newer Image Is Opened Within Its Budget While Scans Continue";
+     - a run of publishes faster than a long scan, never holding a third image;
+     - a handle with no image reporting none, and taking the first image published.
+
+   This build step and build step 1 bring a running scanner from one published set of databases to the next.
+3. **Rollback and the hold.**
+   - **Builds:** `--rollback`, `--release`, the held versions, and `update.keep-previous` generations kept, with the oldest removed after a publish.
+   - **Checked by:**
+     - a rollback during concurrent scans, which swaps them back;
+     - a rollback with no older generation (a second rollback at the default depth among them), or one whose image will not open, which fails loud and changes nothing;
+     - a rollback followed by another database's update, after which the held version is not in the new generation or its image.
+4. **The network gate, and whole databases from a mirror.**
+   - **Builds:**
+     - the network gate: HTTP and HTTPS, a proxy, every bound above, and a retry-later time that is kept and reported;
+     - its crate, chosen by "Depend with care", with its unsafe code reviewed;
+     - the format part's reading of a mirror's versions;
+     - the staging folder;
+     - `debar update` from `update.mirrors`.
+   - **Settings:** `update.mirrors`, `update.proxy`, `update.proxy-credentials-file`, `update.attempts`, `update.connect-timeout`, `update.receive-timeout`, `update.download-time`, `update.disk-space`.
+   - **Checked by:**
+     - a mirror served on loopback by the test that serves an older version, a tampered file, an unsigned file, a too-old set to an empty folder, an old database under a relabelled header and version answer, a body without end, a stall, an oversized head, a redirect from HTTPS to HTTP, and a retry-later answer, each leaving the current generation in use;
+     - a fuzz target over the part's reading of a mirror's version answer.
+5. **Incremental patches.**
+   - **Before anything else,** confirm on a real official patch, recorded in the study folder, whether patches keep the signed index of a database's contents, so that a patched database can be verified before it is used.
+     - **If they do:** the format part applies its format's patches, verifies the result through that index (a bounded, fuzzed parse of its archive before verification), and fetches the whole database when a patch is missing, fails or is too far behind.
+     - **If they do not:** patches are not used, `update.incremental` is removed, and every update takes whole signed databases.
+   - **Setting:** `update.incremental`.
+   - **Checked by:**
+     - a set reached by patches compiling to the same image, byte for byte, as the whole databases of the same versions;
+     - a fuzz target over a patch's framing and script.
+6. **Cadence, staleness and the deployment recipes.**
+   - **Builds:**
+     - `debar update --every`, at a random offset within `update.interval`;
+     - an engine too old for a database, reported as outdated;
+     - the signatures' age in health and native results, with `image.stale-after`;
+     - the recipes, in the deployment setups (piece 9's step 7; the serverless recipe with #163): the mirroring tool and `--from` on a systemd timer, a shared volume, a Kubernetes DaemonSet, and a serverless image.
+   - **Settings:** `update.interval`, `image.stale-after`.
+   - **Checked by:** its requirements, and each recipe run in CI, the serverless one under a gVisor runtime.
+
+The first format's compatibility package translates its updater's configuration and commands, and its daemon's reload keys and command, onto these in its own repository, as part of piece 9.
