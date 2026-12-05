@@ -40,3 +40,4 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - Both scans keep their time limit and limit on reading, so a scan that stops only because fewer produced bytes are held is seen differently.
 - Known exception, a defect (#92): an OLE2 whose VBA `dir` stream cannot be held leaves out its VBA project text; it names the held-bytes limit, and the scan holding none may end on that limit where the other completes.
 - Known exception, a defect (#72): content produced again reads its source again, and those reads count against the scan's limit on reading, so a scan holding fewer produced bytes can stop on that limit, seeing alike up to the stop.
+- Known exception, a defect (#203): content produced again is decoded again, whether a decompressed member or a PDF stream through its filters, and that work counts against the scan's time limit, so a scan holding fewer produced bytes can stop on that limit, seeing alike up to the stop.

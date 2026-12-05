@@ -7,11 +7,16 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use serde_json::Value;
 
+use crate::bzip2_files::bzip2_file;
 use crate::held_bytes_losses::{
     Holder, Seen, Sighted, losses_the_held_bytes_limit_explains, objects_correspond,
 };
 use crate::ole2_document::{Node, ole2_document};
 use crate::scan_speed::{BZIP2_SLICE, BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM, benchmark_slices};
+use crate::scan_time_stop::{
+    AlertKind, DerivedEnding, DerivedReport, DerivedVerdict, Noted, ScanTimeStop,
+    reads_cut_short_by_the_stop, the_report_sightings_leave,
+};
 use crate::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
 use crate::zip_archive::{Member, zip_archive};
 use crate::{Outcome, pinned_databases, release_binaries, run, write_file};
@@ -28,6 +33,12 @@ const TRAILER: &[u8] = b"trailer\n<</Root 1 0 R>>\n%%EOF\n";
 const MODULE_SOURCE: &[u8] = b"Attribute VB_Name = \"Module1\"\r\nSub AutoOpen()\r\n    MsgBox \"Hello World\"\r\nEnd Sub\r\n";
 const PRODUCERS_ONLY: &str = "https://github.com/debar-security/debar/issues/92";
 const DECODED_AGAIN_ON_EVERY_READ: &str = "https://github.com/debar-security/debar/issues/72";
+const DECODING_AGAIN_SPENDS_THE_SCAN_TIME: &str =
+    "https://github.com/debar-security/debar/issues/203";
+const SCAN_TIME_LIMIT: &str = "ScanTime";
+const DEFAULT_SCAN_TIME_MILLISECONDS: u64 = 120_000;
+const DECODED_AGAIN_BYTES: usize = 24 * MEBIBYTE;
+const RUN_OF_ONE_BYTE: usize = 255;
 const HELD_BYTES_LIMIT: &str = "MostProducedBytesHeld";
 const OBJECT: &str = "object";
 const PARENT: &str = "parent";
@@ -38,6 +49,7 @@ const ALLOWANCE_SPENT_END: &str = " bytes this scan is allowed to read";
 pub enum KnownDifference {
     VbaProjectTextLeftOut,
     ReadAllowanceSpentProducingAgain,
+    ScanTimeSpentProducingAgain,
 }
 
 impl KnownDifference {
@@ -50,6 +62,9 @@ impl KnownDifference {
             Self::ReadAllowanceSpentProducingAgain => {
                 "content produced again reads its source again, and those reads spend the read allowance, so the scan holding none stops early"
             }
+            Self::ScanTimeSpentProducingAgain => {
+                "content produced again is decoded again, and that work spends the scan time, so the scan holding none stops early"
+            }
         }
     }
 
@@ -58,6 +73,7 @@ impl KnownDifference {
         match self {
             Self::VbaProjectTextLeftOut => PRODUCERS_ONLY,
             Self::ReadAllowanceSpentProducingAgain => DECODED_AGAIN_ON_EVERY_READ,
+            Self::ScanTimeSpentProducingAgain => DECODING_AGAIN_SPENDS_THE_SCAN_TIME,
         }
     }
 
@@ -69,6 +85,9 @@ impl KnownDifference {
             }
             Self::ReadAllowanceSpentProducingAgain => {
                 "remove its mark from acceptance/src/produced_bytes.rs; the fuzz oracle has no tolerance for it"
+            }
+            Self::ScanTimeSpentProducingAgain => {
+                "remove its case from the married test and the_scan_time_limit_reached_sooner_explains from the fuzz oracle"
             }
         }
     }
@@ -82,6 +101,7 @@ impl KnownDifference {
             Self::ReadAllowanceSpentProducingAgain => {
                 stopped_on_the_read_allowance(unbounded, none_held)
             }
+            Self::ScanTimeSpentProducingAgain => stopped_on_the_scan_time(unbounded, none_held),
         }
     }
 }
@@ -183,13 +203,72 @@ fn spends_the_read_allowance_producing_again(slice_kind: &str, slice: &Path) -> 
 }
 
 pub fn seen_by_signatures(image: &Path, input: &Path, held: &str) -> Outcome<Vec<Value>> {
+    seen_by_signatures_within(image, input, held, DEFAULT_SCAN_TIME_MILLISECONDS)
+}
+
+pub fn seen_by_signatures_within(
+    image: &Path,
+    input: &Path,
+    held: &str,
+    scan_time_milliseconds: u64,
+) -> Outcome<Vec<Value>> {
     let output = run(Command::new(&release_binaries()?.debar)
         .arg("matched-content")
         .arg("--image")
         .arg(image)
         .arg(format!("--memory.produced-bytes={held}"))
+        .arg(format!("--limits.scan-time={scan_time_milliseconds}ms"))
         .arg(input))?;
     Ok(trace_of(&String::from_utf8_lossy(&output))?)
+}
+
+pub fn a_member_decoded_again_past_a_scan_time(into: &Path) -> Outcome<PathBuf> {
+    let mut seed = 0x2545_f491_u32;
+    let mut decoded = Vec::with_capacity(DECODED_AGAIN_BYTES);
+    while decoded.len() < DECODED_AGAIN_BYTES {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let byte = seed.to_be_bytes()[0];
+        decoded.extend(std::iter::repeat_n(byte, RUN_OF_ONE_BYTE));
+    }
+    let path = into.join("decoded-again.bz2");
+    write_file(&path, &bzip2_file(&decoded))?;
+    Ok(path)
+}
+
+pub fn shortest_scan_time_seen_whole(image: &Path, input: &Path, held: &str) -> Outcome<u64> {
+    let mut seen_whole_within = DEFAULT_SCAN_TIME_MILLISECONDS;
+    let mut stopped_within = 0u64;
+    if reaches_the_scan_time(&seen_by_signatures_within(
+        image,
+        input,
+        held,
+        seen_whole_within,
+    )?) {
+        return Err(format!(
+            "{} is not seen whole at the default scan time",
+            input.display()
+        )
+        .into());
+    }
+    while seen_whole_within.saturating_sub(stopped_within) > 1 {
+        let between = stopped_within.saturating_add(seen_whole_within) / 2;
+        if reaches_the_scan_time(&seen_by_signatures_within(image, input, held, between)?) {
+            stopped_within = between;
+        } else {
+            seen_whole_within = between;
+        }
+    }
+    Ok(seen_whole_within)
+}
+
+fn reaches_the_scan_time(lines: &[Value]) -> bool {
+    scanned(lines).is_ok_and(|trace| names_the_scan_time(trace.report))
+}
+
+fn names_the_scan_time(report: &Value) -> bool {
+    report["limits"]
+        .as_array()
+        .is_some_and(|limits| limits.iter().any(|limit| limit == SCAN_TIME_LIMIT))
 }
 
 fn trace_of(output: &str) -> Result<Vec<Value>, String> {
@@ -295,7 +374,7 @@ fn left_out_and_named(unbounded: &[Value], none_held: &[Value]) -> Result<LeftOu
         none.seen,
         &lost_lines,
         losses.objects_adding_the_limit,
-        NoneHeldStopped::OnTheHeldBytesLimit,
+        NoneHeldStopped::HeldBytesLimit,
     )?;
     Ok(LeftOut {
         sighted: held_sighted,
@@ -372,39 +451,7 @@ fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Re
         ));
     }
     let stopped_at = none.seen.len();
-    let (alike, stopped_pass) = match none.seen.split_last() {
-        Some((last, before)) if last["sight"] == "matched" => (before, Some(last)),
-        _ => (none.seen, None),
-    };
-    let seen_alike_up_to_the_stop = held.seen.get(..alike.len()).is_some_and(|held_alike| {
-        held_alike
-            .iter()
-            .zip(alike)
-            .all(|(held_line, line)| seen_alike(held_line, line))
-    }) && stopped_pass.is_none_or(|cut_short| {
-        held.seen
-            .get(alike.len())
-            .is_some_and(|whole| is_the_same_pass_cut_short(whole, cut_short))
-    });
-    if !seen_alike_up_to_the_stop {
-        return Err("the scans part before the stop".to_owned());
-    }
-    objects_differing(
-        unbounded,
-        none_held,
-        alike
-            .len()
-            .saturating_add(usize::from(stopped_pass.is_some())),
-    )?;
-    let reached_a_produced_part = none.seen.iter().any(|line| {
-        line["sight"] == "matched" && line["depth"].as_u64().is_some_and(|depth| depth > 0)
-    });
-    if !reached_a_produced_part {
-        return Err(
-            "the scan holding none stopped before any part produced from the file reached matching"
-                .to_owned(),
-        );
-    }
+    seen_alike_up_to_the_stop(unbounded, none_held, held.seen, none.seen)?;
     let lost: Vec<&Value> = held
         .seen
         .get(stopped_at..)
@@ -417,8 +464,204 @@ fn stopped_on_the_read_allowance(unbounded: &[Value], none_held: &[Value]) -> Re
         none.seen,
         &lost,
         0,
-        NoneHeldStopped::OnTheReadAllowance(none.ending),
+        NoneHeldStopped::ReadAllowance(none.ending),
     )
+}
+
+fn stopped_on_the_scan_time(unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
+    let (held, none) = (scanned(unbounded)?, scanned(none_held)?);
+    if none.ending["ending"] != "limit-reached" {
+        return Err(format!(
+            "the scan with none held ended otherwise: {}",
+            none.ending
+        ));
+    }
+    let Some((stop, before_the_stop)) = none
+        .seen
+        .split_last()
+        .filter(|(stop, _)| stop["sight"] == "limit" && stop["limit"] == SCAN_TIME_LIMIT)
+    else {
+        return Err("the scan with none held does not end on the scan time".to_owned());
+    };
+    if held.ending["ending"] == "incomplete" || names_the_scan_time(held.report) {
+        return Err(format!(
+            "the scan held without bound did not finish within the scan time: {} {}",
+            held.ending, held.report
+        ));
+    }
+    if !seen_alike_before_the_scan_time_stop(held.seen, before_the_stop) {
+        return Err("the scans part before the stop".to_owned());
+    }
+    objects_differing(unbounded, none_held, before_the_stop.len())?;
+    let noted_before_the_stop = before_the_stop
+        .iter()
+        .map(noted)
+        .collect::<Result<Vec<_>, String>>()?;
+    let stopped_in = stop[OBJECT]
+        .as_u64()
+        .ok_or_else(|| format!("a limit sighting of no object: {stop}"))?;
+    let noted_held = held
+        .seen
+        .iter()
+        .map(noted)
+        .collect::<Result<Vec<_>, String>>()?;
+    reports(
+        "the scan held without bound",
+        &held,
+        &the_report_sightings_leave(&noted_held, None),
+    )?;
+    reports(
+        "the scan holding none",
+        &none,
+        &the_report_sightings_leave(
+            &noted_before_the_stop,
+            Some(ScanTimeStop {
+                limit: SCAN_TIME_LIMIT,
+                object: stopped_in,
+            }),
+        ),
+    )
+}
+
+fn seen_alike_before_the_scan_time_stop(held_seen: &[Value], before_the_stop: &[Value]) -> bool {
+    let Some((last, alike)) = before_the_stop.split_last() else {
+        return true;
+    };
+    alike
+        .iter()
+        .zip(held_seen)
+        .all(|(line, held_line)| seen_alike(held_line, line))
+        && held_seen.get(alike.len()).is_some_and(|whole| {
+            seen_alike(whole, last) || the_same_pass_cut_short_by_the_stop(whole, last)
+        })
+}
+
+fn the_same_pass_cut_short_by_the_stop(whole: &Value, cut_short: &Value) -> bool {
+    let without_reads = |line: &Value| {
+        let mut line = without_identity(line);
+        if let Some(fields) = line.as_object_mut() {
+            fields.remove("reads");
+        }
+        line
+    };
+    let reads = |line: &Value| line["reads"].as_array().cloned();
+    whole["sight"] == "matched"
+        && without_reads(whole) == without_reads(cut_short)
+        && matches!(
+            (reads(whole), reads(cut_short)),
+            (Some(whole_reads), Some(cut_reads))
+                if reads_cut_short_by_the_stop(&whole_reads, &cut_reads, |read| {
+                    read["offset"].as_u64().zip(read["length"].as_u64())
+                })
+        )
+}
+
+fn noted(line: &Value) -> Result<Noted, String> {
+    match line["sight"].as_str() {
+        Some("alert") => Ok(Noted::Alert {
+            name: line["name"]
+                .as_str()
+                .ok_or_else(|| format!("an alert of no name: {line}"))?
+                .to_owned(),
+            kind: match line["class"].as_str() {
+                Some("Weak") => AlertKind::Weak,
+                Some("Strong") => AlertKind::Strong,
+                Some("PotentiallyUnwanted") => AlertKind::PotentiallyUnwanted,
+                _ => return Err(format!("an alert of no known class: {line}")),
+            },
+            trusted: line["trusted"].as_bool(),
+        }),
+        Some("limit") => Ok(Noted::Limit {
+            limit: line["limit"]
+                .as_str()
+                .ok_or_else(|| format!("a limit of no name: {line}"))?
+                .to_owned(),
+            object: line[OBJECT]
+                .as_u64()
+                .ok_or_else(|| format!("a limit sighting of no object: {line}"))?,
+        }),
+        Some(_) => Ok(Noted::Other),
+        None => Err(format!("a sighting of no sight: {line}")),
+    }
+}
+
+fn reports(which: &str, scanned: &Scanned<'_>, derived: &DerivedReport) -> Result<(), String> {
+    let ending = match scanned.ending["ending"].as_str() {
+        Some("complete") => DerivedEnding::Complete,
+        Some("limit-reached") => DerivedEnding::LimitReached,
+        _ => return Err(format!("{which} ended otherwise: {}", scanned.ending)),
+    };
+    let verdict = match scanned.report["verdict"].as_str() {
+        Some("StrongIndicator") => DerivedVerdict::StrongIndicator,
+        Some("PotentiallyUnwanted") => DerivedVerdict::PotentiallyUnwanted,
+        Some("NotWhollyScanned") => DerivedVerdict::NotWhollyScanned,
+        Some("NothingFound") => DerivedVerdict::NothingFound,
+        _ => {
+            return Err(format!(
+                "{which} reports the verdict {}",
+                scanned.report["verdict"]
+            ));
+        }
+    };
+    let strings = |field: &str| -> Vec<String> {
+        scanned.report[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    let report = DerivedReport::of(verdict, strings("reported"), strings("limits"));
+    if ending != derived.ending() || report != *derived {
+        return Err(format!(
+            "{which} reports {report:?} ending {ending:?}, where its sightings leave {derived:?} ending {:?}",
+            derived.ending()
+        ));
+    }
+    Ok(())
+}
+
+fn seen_alike_up_to_the_stop(
+    unbounded: &[Value],
+    none_held: &[Value],
+    held_seen: &[Value],
+    before_the_stop: &[Value],
+) -> Result<(), String> {
+    let (alike, stopped_pass) = match before_the_stop.split_last() {
+        Some((last, before)) if last["sight"] == "matched" => (before, Some(last)),
+        _ => (before_the_stop, None),
+    };
+    let alike_up_to_the_stop = held_seen.get(..alike.len()).is_some_and(|held_alike| {
+        held_alike
+            .iter()
+            .zip(alike)
+            .all(|(held_line, line)| seen_alike(held_line, line))
+    }) && stopped_pass.is_none_or(|cut_short| {
+        held_seen
+            .get(alike.len())
+            .is_some_and(|whole| is_the_same_pass_cut_short(whole, cut_short))
+    });
+    if !alike_up_to_the_stop {
+        return Err("the scans part before the stop".to_owned());
+    }
+    objects_differing(
+        unbounded,
+        none_held,
+        alike
+            .len()
+            .saturating_add(usize::from(stopped_pass.is_some())),
+    )?;
+    let reached_a_produced_part = before_the_stop.iter().any(|line| {
+        line["sight"] == "matched" && line["depth"].as_u64().is_some_and(|depth| depth > 0)
+    });
+    if !reached_a_produced_part {
+        return Err(
+            "the scan holding none stopped before any part produced from the file reached matching"
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 fn is_the_same_pass_cut_short(whole: &Value, cut_short: &Value) -> bool {
@@ -461,8 +704,8 @@ fn ended_on_the_read_allowance(ending: &Value) -> bool {
 
 #[derive(Clone, Copy)]
 enum NoneHeldStopped<'v> {
-    OnTheHeldBytesLimit,
-    OnTheReadAllowance(&'v Value),
+    HeldBytesLimit,
+    ReadAllowance(&'v Value),
 }
 
 fn report_differs_only_by(
@@ -473,14 +716,7 @@ fn report_differs_only_by(
     objects_adding_the_limit: usize,
     stopped: NoneHeldStopped<'_>,
 ) -> Result<(), String> {
-    let names = |report: &Value, field: &str| -> Vec<String> {
-        report[field]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(Value::to_string)
-            .collect()
-    };
+    let names = report_names;
     let lost_as = |sight: &str, field: &str| -> Vec<String> {
         lost.iter()
             .filter(|line| line["sight"] == sight)
@@ -514,6 +750,27 @@ fn report_differs_only_by(
             "{named_only_with_none_held} objects name the held-bytes limit only with none held, and its report leaves the limit out"
         ));
     }
+    the_verdict_the_lost_names_leave(held, none_held, none_held_seen, lost, stopped)
+}
+
+fn report_names(report: &Value, field: &str) -> Vec<String> {
+    report[field]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(Value::to_string)
+        .collect()
+}
+
+fn the_verdict_the_lost_names_leave(
+    held: &Value,
+    none_held: &Value,
+    none_held_seen: &[Value],
+    lost: &[&Value],
+    stopped: NoneHeldStopped<'_>,
+) -> Result<(), String> {
+    let names = report_names;
+    let held_bytes = Value::from(HELD_BYTES_LIMIT).to_string();
     let (held_names, none_held_names) = (names(held, "reported"), names(none_held, "reported"));
     let some_name_lost = none_held_names.len() < held_names.len();
     let every_name_lost = none_held_names.is_empty() && !held_names.is_empty();
@@ -527,12 +784,16 @@ fn report_differs_only_by(
         held_bytes_named_by(none_held) > 0
     };
     let what_none_held_left_unscanned_is_explained = match stopped {
-        NoneHeldStopped::OnTheHeldBytesLimit => none_held_named_the_held_bytes_limit,
-        NoneHeldStopped::OnTheReadAllowance(ending) => ended_on_the_read_allowance(ending),
+        NoneHeldStopped::HeldBytesLimit => none_held_named_the_held_bytes_limit,
+        NoneHeldStopped::ReadAllowance(ending) => ended_on_the_read_allowance(ending),
     };
-    let none_held_found_nothing = none_held["verdict"] == "NothingFound"
-        || (none_held["verdict"] == "NotWhollyScanned"
-            && what_none_held_left_unscanned_is_explained);
+    if none_held["verdict"] == "NothingFound" {
+        return Err(format!(
+            "the scan with none held left content out and reports nothing found: {none_held}"
+        ));
+    }
+    let none_held_found_nothing =
+        none_held["verdict"] == "NotWhollyScanned" && what_none_held_left_unscanned_is_explained;
     let unchanged_with_the_names_that_remain = held["verdict"] == none_held["verdict"]
         && match none_held["verdict"].as_str() {
             Some("StrongIndicator") => none_held_seen
@@ -823,20 +1084,27 @@ mod tests {
         ended(seen, &[], json!({ "ending": "complete" }))
     }
 
+    fn not_wholly_scanned(mut scanned: Vec<Value>) -> Vec<Value> {
+        if let Some(report) = scanned.iter_mut().rev().nth(1) {
+            report["verdict"] = json!("NotWhollyScanned");
+        }
+        scanned
+    }
+
     fn held_bytes_reached(seen: Vec<Value>) -> Vec<Value> {
-        ended(
+        not_wholly_scanned(ended(
             seen,
             &["MostProducedBytesHeld"],
             json!({ "ending": "limit-reached" }),
-        )
+        ))
     }
 
     fn held_bytes_reached_reporting(seen: Vec<Value>, limits: usize) -> Vec<Value> {
-        ended(
+        not_wholly_scanned(ended(
             seen,
             &vec!["MostProducedBytesHeld"; limits],
             json!({ "ending": "limit-reached" }),
-        )
+        ))
     }
 
     fn complete_reporting(seen: Vec<Value>, limits: usize) -> Vec<Value> {
@@ -848,11 +1116,11 @@ mod tests {
     }
 
     fn read_allowance_spent(seen: Vec<Value>) -> Vec<Value> {
-        ended(
+        not_wholly_scanned(ended(
             seen,
             &[],
             json!({ "ending": "incomplete", "failure": "scanning read more than the 3355443200 bytes this scan is allowed to read" }),
-        )
+        ))
     }
 
     fn with_report(mut scanned: Vec<Value>, verdict: &str, reported: &[&str]) -> Vec<Value> {
@@ -921,6 +1189,171 @@ mod tests {
 
     const VBA: KnownDifference = KnownDifference::VbaProjectTextLeftOut;
     const READ_ALLOWANCE: KnownDifference = KnownDifference::ReadAllowanceSpentProducingAgain;
+    const SCAN_TIME: KnownDifference = KnownDifference::ScanTimeSpentProducingAgain;
+
+    fn scan_time_named(object: &Object) -> Value {
+        sighted(
+            object,
+            object.depth,
+            object.kind,
+            &json!({ "sight": "limit", "limit": "ScanTime" }),
+        )
+    }
+
+    fn scan_time_reached(stopped_at: &Object, mut seen: Vec<Value>) -> Vec<Value> {
+        seen.push(scan_time_named(stopped_at));
+        with_report(
+            ended(seen, &["ScanTime"], json!({ "ending": "limit-reached" })),
+            "NotWhollyScanned",
+            &[],
+        )
+    }
+
+    #[test]
+    fn a_stop_on_the_scan_time_that_sees_the_same_up_to_it_is_the_known_scan_time_difference() {
+        let archive = top_level(0, "Bzip2");
+        let member = part_of(&archive, 1, "BinaryData");
+        let held = complete(vec![matched(&member, 9), matched(&archive, 7)]);
+        let none_held = scan_time_reached(&archive, vec![matched(&member, 9)]);
+
+        assert_eq!(shows(SCAN_TIME, &held, &none_held), Ok(()));
+    }
+
+    fn a_member_then_a_stop(report: Value) -> (Vec<Value>, Vec<Value>) {
+        let archive = top_level(0, "Bzip2");
+        let member = part_of(&archive, 1, "BinaryData");
+        let later = part_of(&archive, 2, "BinaryData");
+        let held = with_report(
+            complete(vec![
+                matched(&member, 9),
+                sighted(
+                    &later,
+                    1,
+                    "BinaryData",
+                    &json!({ "sight": "alert", "name": "Test.Later", "class": "Strong", "trusted": false }),
+                ),
+            ]),
+            "StrongIndicator",
+            &["Test.Later"],
+        );
+        let mut none_held = vec![matched(&member, 9), scan_time_named(&archive), report];
+        none_held.push(json!({ "ending": "limit-reached" }));
+        (held, none_held)
+    }
+
+    #[test]
+    fn a_scan_time_stop_reporting_what_its_sightings_up_to_the_stop_leave_is_the_known_difference()
+    {
+        let (held, none_held) = a_member_then_a_stop(
+            json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": ["ScanTime"] }),
+        );
+
+        assert_eq!(shows(SCAN_TIME, &held, &none_held), Ok(()));
+    }
+
+    #[test]
+    fn a_name_the_held_scan_drops_from_its_own_report_is_not_the_known_scan_time_difference() {
+        let (held, none_held) = a_member_then_a_stop(
+            json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": ["ScanTime"] }),
+        );
+        let held = with_report(held, "StrongIndicator", &[]);
+
+        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn a_scan_time_stop_reporting_nothing_found_is_not_the_known_scan_time_difference() {
+        let (held, none_held) = a_member_then_a_stop(
+            json!({ "verdict": "NothingFound", "reported": [], "limits": ["ScanTime"] }),
+        );
+
+        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn a_scan_time_stop_leaving_the_scan_time_out_of_its_report_is_not_the_known_difference() {
+        let (held, none_held) = a_member_then_a_stop(
+            json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": [] }),
+        );
+
+        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn a_scan_time_stop_reporting_a_name_found_only_after_the_stop_is_not_the_known_difference() {
+        let (held, none_held) = a_member_then_a_stop(
+            json!({ "verdict": "StrongIndicator", "reported": ["Test.Later"], "limits": ["ScanTime"] }),
+        );
+
+        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+    }
+
+    fn matched_in_runs(object: &Object, runs: &[(u64, u64, &str)]) -> Value {
+        let reads: Vec<Value> = runs
+            .iter()
+            .map(|(offset, length, digest)| json!({ "offset": offset, "length": length, "sha256": digest }))
+            .collect();
+        sighted(
+            object,
+            object.depth,
+            object.kind,
+            &json!({ "sight": "matched", "matched_as": object.kind, "length": 9, "reads": reads }),
+        )
+    }
+
+    fn a_pass_cut_short_to(cut_reads: &[(u64, u64, &str)]) -> (Vec<Value>, Vec<Value>) {
+        let archive = top_level(0, "Bzip2");
+        let member = part_of(&archive, 1, "BinaryData");
+        let held = complete(vec![
+            matched_in_runs(&member, &[(0, 4, "a"), (4, 5, "b")]),
+            matched(&archive, 7),
+        ]);
+        let none_held = scan_time_reached(&archive, vec![matched_in_runs(&member, cut_reads)]);
+        (held, none_held)
+    }
+
+    #[test]
+    fn a_pass_cut_short_by_the_scan_time_stop_after_reads_the_held_scan_makes_is_the_known_difference()
+     {
+        let (held, none_held) = a_pass_cut_short_to(&[(0, 4, "a")]);
+
+        assert_eq!(shows(SCAN_TIME, &held, &none_held), Ok(()));
+    }
+
+    #[test]
+    fn a_pass_whose_last_read_the_scan_time_stop_cut_shorter_is_the_known_difference() {
+        let (held, none_held) = a_pass_cut_short_to(&[(0, 4, "a"), (4, 3, "d")]);
+
+        assert_eq!(shows(SCAN_TIME, &held, &none_held), Ok(()));
+    }
+
+    #[test]
+    fn a_pass_cut_short_by_the_scan_time_stop_with_a_read_the_held_scan_does_not_make_is_not_the_known_difference()
+     {
+        let (held, none_held) = a_pass_cut_short_to(&[(0, 4, "c")]);
+
+        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn a_scan_time_reached_by_both_scans_is_not_the_known_scan_time_difference() {
+        let archive = top_level(0, "Bzip2");
+        let member = part_of(&archive, 1, "BinaryData");
+        let held = scan_time_reached(&archive, vec![matched(&member, 9)]);
+        let none_held = scan_time_reached(&archive, vec![matched(&member, 9)]);
+
+        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+    }
+
+    #[test]
+    fn a_scan_time_sighting_in_a_scan_that_completed_is_not_the_known_scan_time_difference() {
+        let archive = top_level(0, "Bzip2");
+        let member = part_of(&archive, 1, "BinaryData");
+        let held = complete(vec![matched(&member, 9), matched(&archive, 7)]);
+        let none_held = complete(vec![matched(&member, 9), scan_time_named(&archive)]);
+
+        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+    }
 
     #[test]
     fn vba_project_text_left_out_where_the_ole2_names_the_held_bytes_limit_is_the_known_vba_difference()
@@ -939,6 +1372,29 @@ mod tests {
         ]);
 
         assert_eq!(shows(VBA, &held, &none_held), Ok(()));
+    }
+
+    #[test]
+    fn vba_project_text_left_out_under_the_held_bytes_limit_with_a_clean_verdict_is_not_the_known_vba_difference()
+     {
+        let document = top_level(0, "Ole2");
+        let stream = part_of(&document, 2, "BinaryData");
+        let held = complete(vec![
+            vba_project_text(&document),
+            matched(&stream, 7),
+            matched(&document, 7),
+        ]);
+        let none_held = with_report(
+            held_bytes_reached(vec![
+                held_bytes_named(&document),
+                matched(&numbered(&stream, 1), 7),
+                matched(&document, 7),
+            ]),
+            "NothingFound",
+            &[],
+        );
+
+        assert!(shows(VBA, &held, &none_held).is_err());
     }
 
     #[test]
@@ -974,7 +1430,7 @@ mod tests {
                 &[],
                 &[&lost_alert],
                 0,
-                NoneHeldStopped::OnTheHeldBytesLimit
+                NoneHeldStopped::HeldBytesLimit
             ),
             Ok(())
         );
@@ -985,7 +1441,7 @@ mod tests {
         let on_the_allowance = json!({ "ending": "incomplete", "failure": "scanning read more than the 3355443200 bytes this scan is allowed to read" });
 
         assert_eq!(
-            nothing_found_against_not_wholly_scanned_stopped(NoneHeldStopped::OnTheReadAllowance(
+            nothing_found_against_not_wholly_scanned_stopped(NoneHeldStopped::ReadAllowance(
                 &on_the_allowance
             )),
             Ok(())
@@ -998,7 +1454,7 @@ mod tests {
         let otherwise = json!({ "ending": "incomplete", "failure": "a read failed" });
 
         let refused = nothing_found_against_not_wholly_scanned_stopped(
-            NoneHeldStopped::OnTheReadAllowance(&otherwise),
+            NoneHeldStopped::ReadAllowance(&otherwise),
         );
 
         assert!(
@@ -1932,9 +2388,9 @@ mod tests {
     fn a_lost_held_bytes_limit_sighting_cannot_stand_in_for_the_limit_an_object_adds_to_the_report_of_none_held()
      {
         let lost_limit = json!({ "sight": "limit", "limit": "MostProducedBytesHeld" });
-        let report = |limits: &[&str]| json!({ "verdict": "NothingFound", "reported": [], "limits": limits });
+        let report = |limits: &[&str]| json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": limits });
         let held = report(&["MostProducedBytesHeld"]);
-        let stopped = || NoneHeldStopped::OnTheHeldBytesLimit;
+        let stopped = || NoneHeldStopped::HeldBytesLimit;
 
         assert!(
             report_differs_only_by(

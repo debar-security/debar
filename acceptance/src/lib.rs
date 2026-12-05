@@ -18,6 +18,7 @@ pub mod largest_file;
 pub mod ole2_document;
 pub mod produced_bytes;
 pub mod scan_speed;
+mod scan_time_stop;
 pub mod seven_zip_archive;
 pub mod small_object_cost;
 pub mod tar_archive;

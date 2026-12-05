@@ -3,6 +3,8 @@
 #[path = "../../acceptance/src/held_bytes_losses.rs"]
 mod held_bytes_losses;
 mod produced_bytes_oracle;
+#[path = "../../acceptance/src/scan_time_stop.rs"]
+mod scan_time_stop;
 #[path = "../../crates/scan/tests/modules/test_container.rs"]
 pub mod test_container;
 mod within_the_allocator_bound;
