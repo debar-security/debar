@@ -6,7 +6,7 @@
 
 # Executables
 
-What a scan finds at the places an extended signature names inside a Windows executable or an ELF file: its entry point, its sections, its end and a Windows executable's version information.
+What a scan finds at the places an extended signature names inside a Windows executable, an ELF file or a Mach-O file: its entry point, its sections, its end and a Windows executable's version information; and how a Mach-O universal binary's slices are scanned.
 
 ## A Signature Placed At An Executable's Entry Point Or Sections Is Detected Where The Reference Scanner Places It
 
@@ -17,6 +17,8 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - `EOF-n` counts back from the end of the file, as in any other file.
 - A logical signature's `NumberOfSections` condition holds when the executable has that many sections.
 - In an ELF file, a regular expression placed at `VI` is searched for across the whole file, and a pattern placed at `VI` never matches.
+- A Mach-O file's sections are those its segment commands list, in order; each starts at its file offset and runs for its size rounded up to its alignment, or for nothing when it is filled with zeros.
+- A Mach-O file's entry point is at offset 0, except in a PowerPC file, where it is the entry address its last thread command gives, mapped through the first section holding it.
 
 ## No Placed Signature Is Detected In An Executable Whose Header Does Not Parse
 
@@ -24,6 +26,14 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - That includes a signature for any kind of object placed before the end.
 - Signatures at an absolute offset or anywhere are still detected.
 - In an ELF file whose header does not parse, a regular expression placed at `VI` is not detected.
+- A Mach-O universal binary's own header never parses.
+
+## Each Slice Of A Mach-O Universal Binary Is Scanned As An Object Of Its Own
+
+- A signature placed at a slice's entry point, sections or end is detected where the reference scanner places it within that slice.
+- A slice whose size is 0 runs to the end of the file, and one that runs past the end is cut there.
+- A slice that starts at or past the end of the file is skipped, and the next slice is still scanned.
+- A slice that starts inside the universal binary's header ends the walk: no later slice is scanned.
 
 ## A Signature Placed In A Windows Executable's Version Information Is Detected Where The Reference Scanner Places It
 

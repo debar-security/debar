@@ -2,7 +2,9 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::cast_possible_truncation
 )]
 
 use std::fmt::Write as _;
@@ -19,13 +21,16 @@ use acceptance::windows_executable::{
     utf16, version_resources, version_string_from_its_key, with_resource_directory,
 };
 use acceptance::{
-    CompiledImage, comparison_report_with, compile, detections, lowercase_hex, scratch_directory,
-    write_file,
+    CompiledImage, comparison_report_objects, comparison_report_with, compile, detections,
+    lowercase_hex, scratch_directory, write_file,
 };
 
 const FILE_TYPES: &str = "\
 0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE
 0:0:7f454c46:ELF:CL_TYPE_ANY:CL_TYPE_ELF
+0:0:cffaedfe:Mach-O LE 64-bit:CL_TYPE_ANY:CL_TYPE_MACHO
+0:0:feedface:Mach-O BE:CL_TYPE_ANY:CL_TYPE_MACHO
+1:0:cafebabe0000000?:Universal Binary:CL_TYPE_ANY:CL_TYPE_MACHO_UNIBIN
 ";
 
 struct Placed {
@@ -134,6 +139,69 @@ const ELF_PLACED: [Placed; 3] = [
     },
 ];
 
+const MACH_O_HEADER_START: &[u8] = b"\xcf\xfa\xed\xfe\x07\x00\x00\x01";
+
+const MACH_O_PLACED: [Placed; 6] = [
+    Placed {
+        name: "Test.MachOEntryPoint",
+        target: 9,
+        offset: "EP+0",
+        body: MACH_O_HEADER_START,
+        at: 0,
+    },
+    Placed {
+        name: "Test.MachOSection",
+        target: 9,
+        offset: "S0+16",
+        body: b"MACHSECT",
+        at: 0x210,
+    },
+    Placed {
+        name: "Test.MachOLastSection",
+        target: 9,
+        offset: "SL+0",
+        body: b"MACHLAST",
+        at: 0x200,
+    },
+    Placed {
+        name: "Test.MachOWholeSection",
+        target: 9,
+        offset: "SE0",
+        body: b"MACHROUN",
+        at: 0x238,
+    },
+    Placed {
+        name: "Test.MachOEnd",
+        target: 9,
+        offset: "EOF-16",
+        body: b"MACHEND9",
+        at: 0x3f0,
+    },
+    Placed {
+        name: "Test.MachOAnyEnd",
+        target: 0,
+        offset: "EOF-8",
+        body: b"MACH_END",
+        at: 0x3f8,
+    },
+];
+
+const POWER_PC_ENTRY_POINT: Placed = Placed {
+    name: "Test.PowerPcEntryPoint",
+    target: 9,
+    offset: "EP+0",
+    body: b"PPCENTRY",
+    at: 0x320,
+};
+
+const UNIVERSAL_END: Placed = Placed {
+    name: "Test.UniversalEnd",
+    target: 0,
+    offset: "EOF-8",
+    body: b"FAT__END",
+    at: 0,
+};
+
 const SECTION_COUNTS: &str = "\
 Test.TwoSections;Engine:51-255,Target:1,NumberOfSections:2-2;0;4d5a0000
 Test.ThreeSections;Engine:51-255,Target:1,NumberOfSections:3-3;0;4d5a0000
@@ -149,6 +217,8 @@ fn databases(test: &str) -> (PathBuf, CompiledImage) {
         .iter()
         .chain([&MISPLACED])
         .chain(&ELF_PLACED)
+        .chain(&MACH_O_PLACED)
+        .chain([&POWER_PC_ENTRY_POINT, &UNIVERSAL_END])
         .map(|placed| {
             format!(
                 "{}:{}:{}:{}",
@@ -174,7 +244,11 @@ fn detected(directory: &Path, image: &Path, contents: &[u8]) -> Vec<String> {
 fn detected_with(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) -> Vec<String> {
     let input = directory.join("input");
     write_file(&input, contents).unwrap();
-    let mut names = detections(&comparison_report_with(image, options, &input, directory).unwrap());
+    let mut names: Vec<String> = comparison_report_objects(image, options, &input, directory)
+        .unwrap()
+        .iter()
+        .flat_map(detections)
+        .collect();
     names.sort();
     names.dedup();
     names
@@ -241,6 +315,88 @@ fn elf_file() -> Vec<u8> {
     with_bodies(elf, &placed)
 }
 
+const SEGMENT_64: u32 = 0x19;
+const SEGMENT_32: u32 = 0x1;
+const UNIX_THREAD: u32 = 5;
+const ZERO_FILL: u32 = 1;
+const MACH_O_LENGTH: usize = 0x400;
+
+fn put(contents: &mut [u8], at: usize, field: &[u8]) {
+    contents[at..at + field.len()].copy_from_slice(field);
+}
+
+fn mach_o_with(command_count: u32, section_flags: u32) -> Vec<u8> {
+    let mut file = vec![0u8; MACH_O_LENGTH];
+    put(&mut file, 0, MACH_O_HEADER_START);
+    put(&mut file, 16, &command_count.to_le_bytes());
+    put(&mut file, 32, &SEGMENT_64.to_le_bytes());
+    put(&mut file, 36, &(8 + 64 + 80u32).to_le_bytes());
+    put(&mut file, 32 + 8 + 56, &1u32.to_le_bytes());
+    let section = 32 + 8 + 64;
+    put(&mut file, section + 32, &0x1000u64.to_le_bytes());
+    put(&mut file, section + 40, &0x21u64.to_le_bytes());
+    put(&mut file, section + 48, &0x200u32.to_le_bytes());
+    put(&mut file, section + 52, &5u32.to_le_bytes());
+    put(&mut file, section + 64, &section_flags.to_le_bytes());
+    let placed: Vec<&Placed> = MACH_O_PLACED.iter().collect();
+    with_bodies(file, &placed)
+}
+
+fn mach_o_file() -> Vec<u8> {
+    mach_o_with(1, 0)
+}
+
+fn power_pc_mach_o_file() -> Vec<u8> {
+    let mut file = vec![0u8; MACH_O_LENGTH];
+    put(&mut file, 0, &0xfeed_faceu32.to_be_bytes());
+    put(&mut file, 4, &18u32.to_be_bytes());
+    put(&mut file, 16, &3u32.to_be_bytes());
+    put(&mut file, 28, &SEGMENT_32.to_be_bytes());
+    put(&mut file, 32, &(8 + 48 + 68u32).to_be_bytes());
+    put(&mut file, 28 + 8 + 40, &1u32.to_be_bytes());
+    let section = 28 + 8 + 48;
+    put(&mut file, section + 32, &0x1000u32.to_be_bytes());
+    put(&mut file, section + 36, &0x100u32.to_be_bytes());
+    put(&mut file, section + 40, &0x300u32.to_be_bytes());
+    let first_thread = section + 68;
+    for (thread, entry_address) in [(first_thread, 0x1040u32), (first_thread + 176, 0x1020)] {
+        put(&mut file, thread, &UNIX_THREAD.to_be_bytes());
+        put(&mut file, thread + 4, &(16 + 160u32).to_be_bytes());
+        put(&mut file, thread + 16, &entry_address.to_be_bytes());
+    }
+    with_bodies(file, &[&POWER_PC_ENTRY_POINT])
+}
+
+struct Slice {
+    offset: u32,
+    size: u32,
+}
+
+const SLICE_AT: usize = 0x1000;
+const UNIVERSAL_LENGTH: usize = SLICE_AT + MACH_O_LENGTH + 0x100;
+
+fn universal_binary(slices: &[Slice]) -> Vec<u8> {
+    let mut file = vec![0u8; UNIVERSAL_LENGTH];
+    put(&mut file, 0, &0xcafe_babeu32.to_be_bytes());
+    put(&mut file, 4, &(slices.len() as u32).to_be_bytes());
+    for (index, slice) in slices.iter().enumerate() {
+        let entry = 8 + 20 * index;
+        put(&mut file, entry, &0x0100_0007u32.to_be_bytes());
+        put(&mut file, entry + 8, &slice.offset.to_be_bytes());
+        put(&mut file, entry + 12, &slice.size.to_be_bytes());
+    }
+    put(&mut file, SLICE_AT, &mach_o_file());
+    put(&mut file, UNIVERSAL_LENGTH - 8, UNIVERSAL_END.body);
+    file
+}
+
+fn the_mach_o_slice() -> Slice {
+    Slice {
+        offset: SLICE_AT as u32,
+        size: MACH_O_LENGTH as u32,
+    }
+}
+
 #[test]
 fn a_signature_placed_at_an_executables_entry_point_or_sections_is_detected_where_the_reference_scanner_places_it()
  {
@@ -260,6 +416,20 @@ fn a_signature_placed_at_an_executables_entry_point_or_sections_is_detected_wher
     expected.push("Test.ElfVersionExpression.UNOFFICIAL".to_owned());
     expected.sort();
     assert_eq!(found, expected, "{REQUIREMENT}");
+
+    let found = detected(&directory, &compiled.image, &mach_o_file());
+    let placed: Vec<&Placed> = MACH_O_PLACED.iter().collect();
+    assert_eq!(found, names(&placed), "{REQUIREMENT}");
+
+    let found = detected(&directory, &compiled.image, &mach_o_with(1, ZERO_FILL));
+    let placed: Vec<&Placed> = MACH_O_PLACED
+        .iter()
+        .filter(|placed| placed.offset != "SE0")
+        .collect();
+    assert_eq!(found, names(&placed), "{REQUIREMENT}");
+
+    let found = detected(&directory, &compiled.image, &power_pc_mach_o_file());
+    assert_eq!(found, names(&[&POWER_PC_ENTRY_POINT]), "{REQUIREMENT}");
 }
 
 #[test]
@@ -285,6 +455,63 @@ fn no_placed_signature_is_detected_in_an_executable_whose_header_does_not_parse(
         !found.contains(&"Test.ElfVersionExpression.UNOFFICIAL".to_owned()),
         "{REQUIREMENT}"
     );
+
+    let found = detected(&directory, &compiled.image, &mach_o_with(0, 0));
+    assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
+
+    let found = detected(&directory, &compiled.image, &universal_binary(&[]));
+    assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
+}
+
+#[test]
+fn each_slice_of_a_mach_o_universal_binary_is_scanned_as_an_object_of_its_own() {
+    const REQUIREMENT: &str =
+        "Each Slice Of A Mach-O Universal Binary Is Scanned As An Object Of Its Own";
+    let (directory, compiled) = databases("universal-binary-slices");
+    let whole_slice: Vec<&Placed> = MACH_O_PLACED.iter().collect();
+    let slice_to_the_end: Vec<&Placed> = MACH_O_PLACED
+        .iter()
+        .filter(|placed| !placed.offset.starts_with("EOF"))
+        .chain([&UNIVERSAL_END])
+        .collect();
+
+    let found = detected(
+        &directory,
+        &compiled.image,
+        &universal_binary(&[the_mach_o_slice()]),
+    );
+    assert_eq!(found, names(&whole_slice), "{REQUIREMENT}");
+
+    for size in [0, u32::MAX] {
+        let slice = Slice {
+            offset: SLICE_AT as u32,
+            size,
+        };
+        let found = detected(&directory, &compiled.image, &universal_binary(&[slice]));
+        assert_eq!(found, names(&slice_to_the_end), "{REQUIREMENT}");
+    }
+
+    let beyond_the_end = Slice {
+        offset: 0x10_0000,
+        size: MACH_O_LENGTH as u32,
+    };
+    let found = detected(
+        &directory,
+        &compiled.image,
+        &universal_binary(&[beyond_the_end, the_mach_o_slice()]),
+    );
+    assert_eq!(found, names(&whole_slice), "{REQUIREMENT}");
+
+    let inside_the_header = Slice {
+        offset: 4,
+        size: MACH_O_LENGTH as u32,
+    };
+    let found = detected(
+        &directory,
+        &compiled.image,
+        &universal_binary(&[inside_the_header, the_mach_o_slice()]),
+    );
+    assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
 }
 
 fn section_hash_databases(test: &str, executable: &[u8]) -> (PathBuf, CompiledImage) {
