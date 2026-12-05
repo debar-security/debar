@@ -265,13 +265,10 @@ impl<'o> Extraction<'_, 'o> {
                 object.size,
             ),
             Home::ObjectStream(stream) => {
-                match self.streams.text_of(
-                    stream,
-                    object.start,
-                    object.size,
-                    context.room_to_produce(),
-                    context,
-                )? {
+                match self
+                    .streams
+                    .text_of(stream, object.start, object.size, None, context)?
+                {
                     None => return Ok(Extracted::Nothing),
                     Some(ObjectText::InAHeldStream { bytes, .. }) => {
                         (ScriptText::ObjectStream(bytes), object.start, object.size)
@@ -357,7 +354,7 @@ impl<'o> Extraction<'_, 'o> {
             stream,
             object.start,
             object.size,
-            context.room_to_produce_a_part(),
+            context.room_to_decode(),
             context,
         )?;
         Ok(match text {

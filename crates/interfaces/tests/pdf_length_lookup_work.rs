@@ -20,6 +20,8 @@ const LARGE_MEMBER_BYTES: usize = 16 * 1024 * 1024;
 const LARGE_MEMBER: u32 = 5;
 const LOOKUPS: usize = 20_000;
 const SPACES_AFTER_THE_FIRST_TOKEN: usize = 200 * 1024;
+const SPACES_PAST_TWO_MILLISECONDS_OF_WORK: usize = 64 * 1024 * 1024;
+const LOOKUPS_INTO_THE_SPACED_OBJECT: usize = 16;
 const WORK_UNITS_FOR_A_BYTE_ADDED: u64 = 1;
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -83,11 +85,23 @@ fn pdf_with_lengths_in_one_large_member(
 fn pdf_with_lengths_in_one_large_document_object(
     lookups: usize,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let mut document = format!("%PDF-1.5\n{LARGE_MEMBER} 0 objA").into_bytes();
-    document.resize(
-        document.len().saturating_add(SPACES_AFTER_THE_FIRST_TOKEN),
-        b' ',
-    );
+    pdf_with_lengths_in_one_document_object_spaced(lookups, SPACES_AFTER_THE_FIRST_TOKEN)
+}
+
+fn pdf_with_lengths_in_one_document_object_spaced(
+    lookups: usize,
+    spaces: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    pdf_with_lengths_in_one_document_object_starting("A", lookups, spaces)
+}
+
+fn pdf_with_lengths_in_one_document_object_starting(
+    first_token: &str,
+    lookups: usize,
+    spaces: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut document = format!("%PDF-1.5\n{LARGE_MEMBER} 0 obj{first_token}").into_bytes();
+    document.resize(document.len().saturating_add(spaces), b' ');
     document.extend_from_slice(b"9\nendobj\n");
     for object in (10..).take(lookups) {
         write!(
@@ -264,5 +278,57 @@ fn a_length_pointing_at_a_document_object_ends_the_stream_where_that_object_says
         .get(..declared)
         .ok_or("declared past the stream")?;
     assert_eq!(extracted.0, vec![expected.to_vec()]);
+    Ok(())
+}
+
+#[test]
+fn the_walk_through_one_long_document_object_stops_at_the_scan_time_limit_named() -> Outcome {
+    let image = pdf_image()?;
+    let image = Image::open(&image)?;
+    let walked = pdf_with_lengths_in_one_document_object_starting(
+        "A",
+        LOOKUPS_INTO_THE_SPACED_OBJECT,
+        SPACES_PAST_TWO_MILLISECONDS_OF_WORK,
+    )?;
+    let not_walked = pdf_with_lengths_in_one_document_object_starting(
+        "/",
+        LOOKUPS_INTO_THE_SPACED_OBJECT,
+        SPACES_PAST_TWO_MILLISECONDS_OF_WORK,
+    )?;
+    let work_a_millisecond = ScanTime::from_milliseconds(1).work_allowed();
+    let whole_walked = scanned(&image, &walked, &[])?;
+    let whole_not_walked = scanned(&image, &not_walked, &[])?;
+    let two_milliseconds = work_a_millisecond.saturating_mul(2);
+    let added_by_the_walk = whole_walked
+        .work_spent
+        .saturating_sub(whole_not_walked.work_spent);
+    assert!(
+        added_by_the_walk > two_milliseconds,
+        "the walk added {added_by_the_walk} work units to {}, past {two_milliseconds} expected",
+        whole_not_walked.work_spent
+    );
+    let past_all_but_the_walk = whole_not_walked
+        .work_spent
+        .div_ceil(work_a_millisecond)
+        .saturating_add(1);
+    let limit = [("limits.scan-time", format!("{past_all_but_the_walk}ms"))];
+
+    let without_the_walk = scanned(&image, &not_walked, &limit)?;
+    let with_the_walk = scanned(&image, &walked, &limit)?;
+
+    assert!(
+        matches!(without_the_walk.completion, Completion::Complete),
+        "{past_all_but_the_walk}ms: {:?}",
+        without_the_walk.completion
+    );
+    assert!(
+        with_the_walk
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::ScanTime),
+        "{past_all_but_the_walk}ms of {} work units: {:?}",
+        whole_walked.work_spent,
+        with_the_walk.limits
+    );
     Ok(())
 }

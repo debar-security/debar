@@ -143,7 +143,7 @@ impl<'o> ObjectStreams<'o> {
         stream: usize,
         start: u64,
         size: u64,
-        most_copied: u64,
+        largest_part: Option<u64>,
         context: &ModuleContext,
     ) -> Result<Option<ObjectText<'o>>, InputError> {
         let (whole, decoding) = match self.streams.get(stream).map(|found| &found.content) {
@@ -175,6 +175,8 @@ impl<'o> ObjectStreams<'o> {
             .filter(|kept| kept.serving.stream == stream)
             .map(KeptServing::released);
         let window = window_of(Rc::clone(&decoding), start, length);
+        let room = context.room_to_produce();
+        let most_copied = largest_part.map_or(room, |largest| largest.min(room));
         if length > most_copied {
             self.serving = serving.and_then(|serving| serving.kept_within(context));
             return Ok(Some(ObjectText::DecodedAgain {
@@ -822,9 +824,7 @@ mod tests {
         ends_short.set(true);
         let last = table.get(1).unwrap();
 
-        let room = room_of(1 << 20);
-        let past_the_decoding =
-            streams.text_of(0, last.start, last.size, room.room_to_produce(), &room);
+        let past_the_decoding = streams.text_of(0, last.start, last.size, None, &room_of(1 << 20));
 
         assert!(
             matches!(
@@ -869,16 +869,72 @@ mod tests {
 
         let room = room_within(1 << 20, Some(scan_size_left));
         let text = streams
-            .text_of(
-                0,
-                member.start,
-                member.size,
-                room.room_to_produce_a_part(),
-                &room,
-            )
+            .text_of(0, member.start, member.size, room.room_to_decode(), &room)
             .unwrap();
 
         assert!(matches!(text, Some(ObjectText::DecodedAgain { .. })));
+    }
+
+    fn wide_member(bytes: usize) -> Vec<u8> {
+        let mut member = b"<< /Wide 1 ".to_vec();
+        member.resize(bytes, b' ');
+        member.extend_from_slice(b">>");
+        member
+    }
+
+    fn two_members_decoded_again(work: &WorkMeter) -> (ObjectStreams<'static>, Vec<(u64, u64)>) {
+        let (stream, layout) = object_stream(&[wide_member(1024), wide_member(200 * 1024)]);
+        let length = u64::try_from(stream.len()).unwrap();
+        let mut streams = ObjectStreams::default();
+        let mut table = ObjectTable::default();
+        streams
+            .add_decoded_again(
+                counted_decoding(stream, &Rc::new(Cell::new(0)), &Rc::new(Cell::new(0)), work),
+                length,
+                layout,
+                &mut FoundObjects {
+                    table: &mut table,
+                    signs: &mut DocumentSigns::default(),
+                    work: work.clone(),
+                },
+            )
+            .unwrap();
+        let members = table
+            .objects()
+            .iter()
+            .map(|member| (member.start, member.size))
+            .collect();
+        (streams, members)
+    }
+
+    #[test]
+    fn a_member_that_fits_once_the_previous_members_serving_is_released_is_copied() {
+        const AMPLE_ROOM: u64 = 1 << 20;
+        let work = WorkMeter::unlimited();
+        let (mut measuring, members) = two_members_decoded_again(&work);
+        let (first_start, first_size) = members[0];
+        let (second_start, second_size) = members[1];
+        let ample = room_of(AMPLE_ROOM);
+        drop(
+            measuring
+                .text_of(0, first_start, first_size, None, &ample)
+                .unwrap(),
+        );
+        let kept_by_the_serving = AMPLE_ROOM - ample.room_to_produce();
+        assert!(kept_by_the_serving > 0, "the serving was not kept");
+        let (mut streams, _) = two_members_decoded_again(&work);
+        let fits_once_released = room_of(second_size + kept_by_the_serving - 1);
+
+        let first = streams
+            .text_of(0, first_start, first_size, None, &fits_once_released)
+            .unwrap();
+        assert!(matches!(first, Some(ObjectText::Copied { .. })));
+        drop(first);
+        let second = streams
+            .text_of(0, second_start, second_size, None, &fits_once_released)
+            .unwrap();
+
+        assert!(matches!(second, Some(ObjectText::Copied { .. })));
     }
 
     struct RefusingText<'b> {
