@@ -12,14 +12,16 @@ use toml::{Table, Value as TomlValue};
 use crate::comparison_report::lowercase_hex;
 use crate::setting_values::{MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken};
 use crate::settings_table::{
-    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
+    DEFAULT_SPILL_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, SCOPE_SEPARATOR, Setting,
+    SettingId, settings_table,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSettings {
     pub output_format: OutputFormat,
     pub scans_at_once: Threads,
     pub deepest_level: u64,
+    pub spill_directory: PathBuf,
 }
 
 impl CommandSettings {
@@ -38,14 +40,19 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
         (SettingId::ScansAtOnce, Value::Threads(threads)) => command.scans_at_once = threads,
         (SettingId::WalkDepth, Value::Count(levels)) => command.deepest_level = levels,
+        (SettingId::SpillDirectory, Value::Directory(path)) => command.spill_directory = path,
         (
-            SettingId::OutputFormat | SettingId::ScansAtOnce | SettingId::WalkDepth,
+            SettingId::OutputFormat
+            | SettingId::ScansAtOnce
+            | SettingId::WalkDepth
+            | SettingId::SpillDirectory,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
-            | Value::Threads(_),
+            | Value::Threads(_)
+            | Value::Directory(_),
         )
         | (
             SettingId::FileSize
@@ -348,7 +355,7 @@ impl EffectiveSettings {
             ..ScanSettings::default()
         };
         for entry in &self.settings {
-            apply_to_scan(entry.setting.id, entry.value, &mut scan);
+            apply_to_scan(entry.setting.id, entry.value.clone(), &mut scan);
         }
         scan
     }
@@ -359,9 +366,10 @@ impl EffectiveSettings {
             output_format: OutputFormat::Auto,
             scans_at_once: Threads::Auto,
             deepest_level: DEFAULT_WALK_DEPTH,
+            spill_directory: PathBuf::from(DEFAULT_SPILL_DIRECTORY),
         };
         for entry in &self.settings {
-            apply_to_command(entry.setting.id, entry.value, &mut command);
+            apply_to_command(entry.setting.id, entry.value.clone(), &mut command);
         }
         command
     }
@@ -374,7 +382,7 @@ impl EffectiveSettings {
                 hasher.update(format!(
                     "{} = {}\n",
                     entry.setting.name(),
-                    entry.setting.kind.written(entry.value)
+                    entry.setting.kind.written(entry.value.clone())
                 ));
             }
         }
@@ -511,9 +519,16 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
-            | Value::Threads(_),
+            | Value::Threads(_)
+            | Value::Directory(_),
         )
-        | (SettingId::OutputFormat | SettingId::ScansAtOnce | SettingId::WalkDepth, _) => {}
+        | (
+            SettingId::OutputFormat
+            | SettingId::ScansAtOnce
+            | SettingId::WalkDepth
+            | SettingId::SpillDirectory,
+            _,
+        ) => {}
     }
 }
 
@@ -543,7 +558,7 @@ mod tests {
                 continue;
             }
             let name = entry.setting.name();
-            entry.value = match entry.value {
+            entry.value = match entry.value.clone() {
                 Value::Switch(on) => Value::Switch(!on),
                 Value::Amount(Amount::Bounded(amount)) => {
                     Value::Amount(Amount::Bounded(amount.checked_sub(1).unwrap()))
@@ -553,7 +568,7 @@ mod tests {
                 Value::Depth(level) => Value::Depth(
                     debar_scan::DeepestLevel::new(level.level().checked_sub(1).unwrap()).unwrap(),
                 ),
-                Value::OutputFormat(_) | Value::Threads(_) => continue,
+                Value::OutputFormat(_) | Value::Threads(_) | Value::Directory(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");
         }

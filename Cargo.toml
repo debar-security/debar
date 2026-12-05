@@ -21,6 +21,7 @@ license = "MPL-2.0"
 publish = false
 
 [workspace.dependencies]
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "zeroize"] }
 base64ct = { version = "=1.8.3", default-features = false, features = ["alloc"] }
 cap = { version = "=0.1.2", default-features = false, features = ["stats"] }
 cms = { version = "=0.2.3", default-features = false, features = ["alloc"] }
@@ -49,6 +50,7 @@ sha1 = { version = "=0.11.0", default-features = false }
 sha2 = { version = "=0.11.1", default-features = false }
 x509-cert = { version = "=0.2.5", default-features = false }
 zerocopy = { version = "=0.8.63", features = ["derive"] }
+zeroize = { version = "=1.9.1", default-features = false }
 syn = { version = "=2.0.119", features = ["full", "visit"] }
 toml = { version = "=1.2.1", default-features = false, features = ["parse", "serde", "std"] }
 

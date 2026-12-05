@@ -30,5 +30,7 @@ disallowed_methods = "allow"
 disallowed_types = "allow"
 
 [dependencies]
+aes-gcm.workspace = true
 libc.workspace = true
 memmap2.workspace = true
+zeroize.workspace = true

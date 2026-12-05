@@ -1,4 +1,5 @@
 use std::fmt;
+use std::path::PathBuf;
 
 use debar_platform::threads::ThreadCount;
 use debar_scan::DeepestLevel;
@@ -32,9 +33,10 @@ pub enum Kind {
     Switch { default: bool },
     OutputFormat { default: OutputFormat },
     Threads,
+    Directory { default: &'static str },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Amount(Amount),
     Count(u64),
@@ -42,6 +44,7 @@ pub enum Value {
     Switch(bool),
     OutputFormat(OutputFormat),
     Threads(Threads),
+    Directory(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +119,7 @@ enum Number {
 
 impl Kind {
     #[must_use]
-    pub const fn default_value(self) -> Value {
+    pub fn default_value(self) -> Value {
         match self {
             Self::Size { default }
             | Self::Count { default, .. }
@@ -130,6 +133,7 @@ impl Kind {
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
             Self::Threads => Value::Threads(Threads::Auto),
+            Self::Directory { default } => Value::Directory(PathBuf::from(default)),
         }
     }
 
@@ -146,6 +150,7 @@ impl Kind {
             Self::Switch { .. } => "switch",
             Self::OutputFormat { .. } => "choice",
             Self::Threads => "thread count",
+            Self::Directory { .. } => "directory",
         }
     }
 
@@ -164,6 +169,7 @@ impl Kind {
             Self::Switch { .. } => "none, true or false",
             Self::OutputFormat { .. } => "none, one of the choices",
             Self::Threads => "threads, or auto for the cores this process may use",
+            Self::Directory { .. } => "none, an absolute path",
         }
     }
 
@@ -234,6 +240,13 @@ impl Kind {
                 .find(|format| format.name() == text)
                 .map(Value::OutputFormat)
                 .ok_or_else(not_of_its_kind),
+            Self::Directory { .. } => {
+                if text.starts_with('/') && !text.contains('\0') {
+                    Ok(Value::Directory(PathBuf::from(text)))
+                } else {
+                    Err(not_of_its_kind())
+                }
+            }
             Self::Threads => {
                 if text == AUTO {
                     return Ok(Value::Threads(Threads::Auto));
@@ -266,7 +279,8 @@ impl Kind {
             | Self::Depth { .. }
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
-            | Self::Threads => &NO_UNIT,
+            | Self::Threads
+            | Self::Directory { .. } => &NO_UNIT,
         }
     }
 
@@ -297,6 +311,7 @@ impl Kind {
             Self::Threads => {
                 format!("a whole number from 1 to {MOST_SCANS_AT_ONCE}, or {AUTO}")
             }
+            Self::Directory { .. } => "an absolute path, starting with /".to_owned(),
         }
     }
 
@@ -310,6 +325,7 @@ impl Kind {
             Value::OutputFormat(format) => return WrittenValue::Text(format.name().to_owned()),
             Value::Threads(Threads::Auto) => return WrittenValue::Text(AUTO.to_owned()),
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
+            Value::Directory(path) => return WrittenValue::Text(path.display().to_string()),
         };
         match self {
             Self::Size { .. } | Self::BoundedSize { .. } | Self::Duration { .. } => {
@@ -322,7 +338,8 @@ impl Kind {
             | Self::Depth { .. }
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
-            | Self::Threads => WrittenValue::Number(amount),
+            | Self::Threads
+            | Self::Directory { .. } => WrittenValue::Number(amount),
         }
     }
 }
@@ -499,7 +516,7 @@ mod tests {
             (OUTPUTS, "7", "7"),
         ] {
             let value = kind.parse(text).unwrap();
-            let shown = kind.written(value).to_string();
+            let shown = kind.written(value.clone()).to_string();
             assert_eq!(shown, written);
             assert_eq!(kind.parse(shown.trim_matches('"')), Ok(value));
         }

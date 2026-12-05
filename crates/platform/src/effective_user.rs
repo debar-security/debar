@@ -9,6 +9,10 @@ impl EffectiveUser {
         Self(unsafe { libc::geteuid() })
     }
 
+    pub(crate) fn is(self, user: u32) -> bool {
+        user == self.0
+    }
+
     pub(crate) fn trusts_files_owned_by(self, owner: u32) -> bool {
         owner == self.0 || owner == ADMINISTRATOR
     }
