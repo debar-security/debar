@@ -119,7 +119,12 @@ struct PlaceInTheChain {
 }
 
 impl<'a> Chain<'a> {
-    fn stages(self: &Rc<Self>, through: usize, reading: Reading) -> Box<dyn Decoded + 'a> {
+    fn stages(
+        self: &Rc<Self>,
+        through: usize,
+        reading: Reading,
+        built_for: BuiltFor,
+    ) -> Box<dyn Decoded + 'a> {
         let mut output = (self.source)(reading);
         for (position, place) in self.places.iter().enumerate().take(through) {
             let mut decoder = decoder(place.filter, self.limit);
@@ -139,9 +144,25 @@ impl<'a> Chain<'a> {
                 upstream_finished: false,
                 produced: 0,
                 report: Rc::clone(&place.report),
+                built_for,
             });
         }
         output
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuiltFor {
+    TheDecoding,
+    ARetry,
+}
+
+impl BuiltFor {
+    const fn work(self) -> ByteWork {
+        match self {
+            Self::TheDecoding => ByteWork::Decoded,
+            Self::ARetry => ByteWork::DecodedAgainForARetry,
+        }
     }
 }
 
@@ -156,6 +177,7 @@ struct FilterStage<'a> {
     upstream_finished: bool,
     produced: u64,
     report: Rc<Cell<StageReport>>,
+    built_for: BuiltFor,
 }
 
 impl FilterStage<'_> {
@@ -192,7 +214,9 @@ impl FilterStage<'_> {
         if offset >= self.input_at {
             return;
         }
-        self.upstream = self.chain.stages(self.position, Reading::Again);
+        self.upstream = self
+            .chain
+            .stages(self.position, Reading::Again, BuiltFor::ARetry);
         self.upstream_finished = false;
         self.left_to_skip = offset;
         self.input_at = offset;
@@ -260,7 +284,7 @@ impl Pull for FilterStage<'_> {
             }
             let appended = decoded_in_this_step.len();
             self.chain.work.charge_bytes_within_the_budget(
-                ByteWork::Decoded,
+                self.built_for.work(),
                 u64::try_from(appended.max(consumed)).unwrap_or(u64::MAX),
             )?;
             into.extend_from_slice(&decoded_in_this_step);
@@ -311,7 +335,7 @@ pub fn pipeline<'a>(
         .iter()
         .map(|place| Rc::clone(&place.report))
         .collect();
-    let output = chain.stages(filters.len(), reading);
+    let output = chain.stages(filters.len(), reading, BuiltFor::TheDecoding);
     Pipeline { output, reports }
 }
 
@@ -610,6 +634,34 @@ mod tests {
                 >= u64::try_from(decoded_once + replayed_at_least).unwrap()
                     - BYTES_DECODED_FOR_A_WORK_UNIT * 64,
             "charged {charged} decoded bytes, for {decoded_once} decoded once and at least {replayed_at_least} decoded again"
+        );
+    }
+
+    #[test]
+    fn output_a_stage_decodes_again_for_a_later_filters_retry_is_charged_at_the_retry_rate() {
+        const BYTES_DECODED_AGAIN_FOR_A_RETRY_FOR_A_WORK_UNIT: u64 = 32;
+        let payload = b"payload under a retried filter".repeat(10);
+        let retried = empty_stored_blocks_then_a_line_then(&zlib(&payload));
+        let decoded_again = u64::try_from(retried.len()).unwrap() - 1;
+        let work = WorkMeter::unlimited();
+
+        let mut decoding = pipeline(
+            held(zlib(&retried)),
+            &[Filter::Flate, Filter::Flate],
+            None,
+            Reading::First,
+            &work,
+        )
+        .output;
+        let mut output = Vec::new();
+        while decoding.pull(&mut output).unwrap() {}
+
+        assert!(output == payload);
+        let charged_again = work.spent() * BYTES_DECODED_AGAIN_FOR_A_RETRY_FOR_A_WORK_UNIT;
+        assert!(
+            charged_again >= decoded_again,
+            "charged {} units for {decoded_again} bytes decoded again for a retry",
+            work.spent()
         );
     }
 

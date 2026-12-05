@@ -89,6 +89,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - Decoding compressed content, digesting it and matching it each count against the scan time limit as they are done, every time they are done.
 - Decoding counts one unit of the limit's work for each 256 bytes it writes out, and digesting one for each 256 bytes each digest takes in.
 - A filter of a PDF stream that reads more than it writes counts one unit for each 256 bytes it reads, so a stream that decodes to nothing still counts.
+- A filter of a PDF stream decoded again so that a later filter can retry counts one unit for each 32 bytes it writes out.
 - A gzip file whose decoding alone needs more than the scan time limit stops where the limit is reached and names `scan-time` among the limits reached; with the limit switched off, its decoded content is scanned to its end.
 
 ## A Scan That Leaves Content Unscanned Is Never Reported As Nothing Found

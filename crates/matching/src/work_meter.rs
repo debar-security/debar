@@ -7,9 +7,12 @@ const PARTS_OF_A_UNIT: u64 = 1024;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
+const BYTES_DECODED_AGAIN_FOR_A_RETRY_FOR_A_UNIT: u64 = 32;
 const PARTS_FOR_A_BYTE_READ: u64 = PARTS_OF_A_UNIT / BYTES_READ_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
+const PARTS_FOR_A_BYTE_DECODED_AGAIN_FOR_A_RETRY: u64 =
+    PARTS_OF_A_UNIT / BYTES_DECODED_AGAIN_FOR_A_RETRY_FOR_A_UNIT;
 const WORK_REFUSED: u64 = 1 << 63;
 const PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ: u64 = PARTS_OF_A_UNIT - PARTS_FOR_A_BYTE_READ;
 
@@ -18,6 +21,7 @@ pub enum ByteWork {
     Read,
     MatchedBeyondItsRead,
     Decoded,
+    DecodedAgainForARetry,
     Digested,
 }
 
@@ -27,6 +31,7 @@ impl ByteWork {
             Self::Read => PARTS_FOR_A_BYTE_READ,
             Self::MatchedBeyondItsRead => PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ,
             Self::Decoded => PARTS_FOR_A_BYTE_DECODED,
+            Self::DecodedAgainForARetry => PARTS_FOR_A_BYTE_DECODED_AGAIN_FOR_A_RETRY,
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
         }
     }

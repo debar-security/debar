@@ -970,6 +970,7 @@ const PDF_FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PD
 const READ_TO_DECODE_NOTHING: usize = 8 * 1024 * 1024;
 const DECODED_BEYOND_THE_HELD_ROOM: usize = 64 * 1024 * 1024;
 const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
+const BYTES_DECODED_AGAIN_FOR_A_RETRY_FOR_A_WORK_UNIT: u64 = 32;
 const BYTES_DIGESTED_FOR_A_WORK_UNIT: u64 = 256;
 const BYTES_READ_FOR_A_WORK_UNIT: u64 = 1024;
 const ONE_MILLISECOND_OF_WORK: &str = "1";
@@ -987,28 +988,40 @@ fn gzip_databases(test: &str, hashes: Option<String>) -> (PathBuf, CompiledImage
     (directory, compiled)
 }
 
-fn pdf_with_a_stream_that_decodes_to_nothing(test: &str) -> (PathBuf, CompiledImage, u64) {
-    const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
+const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
+
+fn empty_stored_blocks(length: usize) -> Vec<u8> {
+    let mut data = vec![0x78, 0x9c];
+    while data.len() < length {
+        data.extend_from_slice(EMPTY_STORED_BLOCK);
+    }
+    data
+}
+
+fn zlib_of(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn pdf_with_one_stream(test: &str, data: &[u8], filters: usize) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
     write_file(&databases.join("types.ftm"), PDF_FILE_TYPES.as_bytes()).unwrap();
     write_file(&databases.join("local.ndb"), MARKS_DATABASE.as_bytes()).unwrap();
     let compiled = compile(&databases, &directory, "pdf").unwrap();
-    let mut data = vec![0x78, 0x9c];
-    while data.len() < READ_TO_DECODE_NOTHING {
-        data.extend_from_slice(EMPTY_STORED_BLOCK);
-    }
     let mut document = format!(
-        "%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+        "%PDF-1.4\n1 0 obj\n<< /Filter [{}] /Length {} >>\nstream\n",
+        "/FlateDecode ".repeat(filters),
         data.len()
     )
     .into_bytes();
-    document.extend_from_slice(&data);
+    document.extend_from_slice(data);
     document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
-    let input = directory.join("decodes-to-nothing.pdf");
+    let input = directory.join("input.pdf");
     write_file(&input, &document).unwrap();
-    (input, compiled, bytes_as_u64(data.len()))
+    (input, compiled)
 }
 
 fn gzip_of(contents: &[u8]) -> Vec<u8> {
@@ -1068,12 +1081,25 @@ fn every_stage_that_works_on_scanned_content_counts_against_the_scan_time_limit(
         "{REQUIREMENT}: one SHA-256 of {decoded_bytes} bytes counted {digest_work}"
     );
 
-    let (decodes_to_nothing, pdf, read_by_the_filter) =
-        pdf_with_a_stream_that_decodes_to_nothing("every-stage-counts-pdf-filters");
-    let filter_work = work_units_to_scan(&pdf.image, &decodes_to_nothing);
+    let decodes_to_nothing = empty_stored_blocks(READ_TO_DECODE_NOTHING);
+    let (input, pdf) =
+        pdf_with_one_stream("every-stage-counts-pdf-filters", &decodes_to_nothing, 1);
+    let read_by_the_filter = bytes_as_u64(decodes_to_nothing.len());
+    let filter_work = work_units_to_scan(&pdf.image, &input);
     assert!(
         filter_work >= read_by_the_filter / BYTES_DECODED_FOR_A_WORK_UNIT,
         "{REQUIREMENT}: a filter reading {read_by_the_filter} bytes that decode to nothing counted {filter_work}"
+    );
+
+    let mut retried = empty_stored_blocks(READ_TO_DECODE_NOTHING);
+    retried.push(b'\r');
+    retried.extend_from_slice(&zlib_of(LAST_MARK));
+    let (input, pdf) = pdf_with_one_stream("every-stage-counts-pdf-retries", &zlib_of(&retried), 2);
+    let decoded_again = bytes_as_u64(retried.len());
+    let retry_work = work_units_to_scan(&pdf.image, &input);
+    assert!(
+        retry_work >= decoded_again / BYTES_DECODED_AGAIN_FOR_A_RETRY_FOR_A_WORK_UNIT,
+        "{REQUIREMENT}: a filter decoding {decoded_again} bytes again for a later filter's retry counted {retry_work}"
     );
 
     let scanned = |milliseconds: &str| {
