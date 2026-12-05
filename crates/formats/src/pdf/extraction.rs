@@ -213,7 +213,6 @@ impl<'o> Extraction<'_, 'o> {
     ) -> u64 {
         let declared = declared_length(
             self.document,
-            &*self.streams,
             self.table,
             index,
             object.start,
@@ -265,7 +264,7 @@ impl<'o> Extraction<'_, 'o> {
             Home::ObjectStream(stream) => {
                 match self
                     .streams
-                    .text_of(stream, object.start, object.size, context)?
+                    .text_of(stream, object.start, object.size, None, context)?
                 {
                     None => return Ok(Extracted::Nothing),
                     Some(ObjectText::InAHeldStream { bytes, .. }) => {
@@ -276,10 +275,11 @@ impl<'o> Extraction<'_, 'o> {
                         (ScriptText::ObjectStream(Rc::new(bytes)), 0, length)
                     }
                     Some(ObjectText::DecodedAgain { decoding, length }) => (
-                        ScriptText::Document(Object::regenerable(
-                            Box::new(Regenerated::new(pulls_of(&decoding), length)),
-                            context.work(),
-                        )),
+                        ScriptText::DecodedAgain {
+                            decoding,
+                            length,
+                            work: context.work(),
+                        },
                         0,
                         length,
                     ),
@@ -288,17 +288,21 @@ impl<'o> Extraction<'_, 'o> {
         };
         let room = context.room_to_produce_a_part();
         let mut admitted = |so_far: u64| context.admit(so_far).is_ok();
-        let gathered = match (&text, object.home) {
-            (ScriptText::Document(_), Home::Document) => {
+        let gathered = match &text {
+            ScriptText::Document(_) => {
                 gathered_scripts(self.document, start, size, room, &mut admitted)
             }
-            (ScriptText::Document(produced), Home::ObjectStream(_)) => {
-                let produced = DocumentBytes::new(produced.clone());
+            ScriptText::DecodedAgain {
+                decoding,
+                length,
+                work,
+            } => {
+                let produced = DocumentBytes::new(decoded_again(decoding, *length, work));
                 let gathered = gathered_scripts(&produced, start, size, room, &mut admitted);
                 produced.take_failure()?;
                 gathered
             }
-            (ScriptText::ObjectStream(bytes), _) => {
+            ScriptText::ObjectStream(bytes) => {
                 gathered_scripts(bytes.as_slice(), start, size, room, &mut admitted)
             }
         };
@@ -343,9 +347,13 @@ impl<'o> Extraction<'_, 'o> {
                 page_text,
             });
         };
-        let text = self
-            .streams
-            .text_of(stream, object.start, object.size, context)?;
+        let text = self.streams.text_of(
+            stream,
+            object.start,
+            object.size,
+            context.room_to_decode(),
+            context,
+        )?;
         Ok(match text {
             None => Extracted::Nothing,
             Some(ObjectText::InAHeldStream {
@@ -525,6 +533,18 @@ fn held_elsewhere<'o>(
 enum ScriptText<'o> {
     Document(Object<'o>),
     ObjectStream(Rc<HeldBytes>),
+    DecodedAgain {
+        decoding: Decoding<'o>,
+        length: u64,
+        work: WorkMeter,
+    },
+}
+
+fn decoded_again<'o>(decoding: &Decoding<'o>, length: u64, work: &WorkMeter) -> Object<'o> {
+    Object::regenerable(
+        Box::new(Regenerated::new(pulls_of(decoding), length)),
+        work.clone(),
+    )
 }
 
 fn regenerated_scripts<'o>(
@@ -559,6 +579,13 @@ fn scripts_pulled(text: ScriptText<'_>, start: u64, size: u64, pieces: u64) -> P
             ScriptText::Document(document) => {
                 ScriptSource::Document(DocumentBytes::reading_again(document.clone()))
             }
+            ScriptText::DecodedAgain {
+                decoding,
+                length,
+                work,
+            } => ScriptSource::Document(DocumentBytes::reading_again(decoded_again(
+                decoding, *length, work,
+            ))),
             ScriptText::ObjectStream(bytes) => ScriptSource::ObjectStream(Rc::clone(bytes)),
         };
         Box::new(ScriptsPull {
