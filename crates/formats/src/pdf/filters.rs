@@ -3,6 +3,7 @@ mod ascii_hex;
 mod first_attempt;
 mod flate;
 mod lzw;
+mod pending_input;
 mod run_length;
 
 use std::cell::Cell;
@@ -11,6 +12,7 @@ use std::rc::Rc;
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::pdf::filters::pending_input::PendingInput;
 use crate::pdf::objects::Filter;
 use crate::pulled::{Pull, Reading, WindowSource};
 
@@ -218,7 +220,7 @@ impl<'a> Chain<'a> {
                 left_to_skip: begins_at,
                 input_at: begins_at,
                 decoder,
-                pending: Vec::new(),
+                pending: PendingInput::new(),
                 upstream_finished: false,
                 produced: 0,
                 report: Rc::clone(&place.report),
@@ -237,7 +239,7 @@ struct FilterStage<'a> {
     left_to_skip: u64,
     input_at: u64,
     decoder: Box<dyn Decoder>,
-    pending: Vec<u8>,
+    pending: PendingInput,
     upstream_finished: bool,
     produced: u64,
     report: Rc<Cell<StageReport>>,
@@ -248,12 +250,14 @@ struct FilterStage<'a> {
 impl FilterStage<'_> {
     fn refill(&mut self) -> Result<(), InputError> {
         while !self.upstream_finished {
-            let held = self.pending.len();
-            if !self.upstream.pull(&mut self.pending)? {
+            let written_into = self.pending.written_into();
+            let held = written_into.len();
+            if !self.upstream.pull(written_into)? {
                 self.upstream_finished = true;
             }
-            let skipped = skippable(self.left_to_skip, self.pending.len().saturating_sub(held));
-            self.pending.drain(held..held.saturating_add(skipped));
+            let written_into = self.pending.written_into();
+            let skipped = skippable(self.left_to_skip, written_into.len().saturating_sub(held));
+            written_into.drain(held..held.saturating_add(skipped));
             self.left_to_skip = self
                 .left_to_skip
                 .saturating_sub(u64::try_from(skipped).unwrap_or(u64::MAX));
@@ -288,7 +292,7 @@ impl FilterStage<'_> {
         self.left_to_skip = offset;
         self.input_at = offset;
         self.replayed = None;
-        self.pending = Vec::new();
+        self.pending = PendingInput::new();
     }
 
     fn kept_for_a_retry(&mut self, consumed: usize) {
@@ -297,6 +301,7 @@ impl FilterStage<'_> {
         };
         let kept = self
             .pending
+            .unread()
             .get(..consumed)
             .filter(|read| room_made_for(&mut retry.bytes, &mut retry.taken, read.len()));
         match kept {
@@ -320,12 +325,11 @@ impl FilterStage<'_> {
         let Some(skipped) = skipped else {
             return false;
         };
-        retry.bytes.drain(..skipped);
         if !room_made_for(&mut retry.bytes, &mut retry.taken, self.pending.len()) {
             return false;
         }
-        retry.bytes.append(&mut self.pending);
-        self.pending = retry.bytes;
+        retry.bytes.extend_from_slice(self.pending.unread());
+        self.pending = PendingInput::resuming_within(retry.bytes, skipped);
         self.input_at = offset;
         self.replayed = Some(retry.taken);
         true
@@ -333,14 +337,14 @@ impl FilterStage<'_> {
 
     fn release_what_was_replayed_once_read(&mut self) {
         if self.pending.is_empty() && self.replayed.take().is_some() {
-            self.pending = Vec::new();
+            self.pending = PendingInput::new();
         }
     }
 
     fn finish(&mut self, outcome: StageOutcome) -> Result<(), InputError> {
         self.let_go_of_the_retry_input();
         self.replayed = None;
-        self.pending = Vec::new();
+        self.pending = PendingInput::new();
         self.report.set(StageReport {
             outcome,
             produced: self.produced,
@@ -378,7 +382,8 @@ pub fn room_made_for(bytes: &mut Vec<u8>, taken: &mut TakenFromTheRoom, more: us
 
 impl Decoded for FilterStage<'_> {
     fn kept_bytes(&self) -> u64 {
-        capacity_of(&self.pending)
+        u64::try_from(self.pending.capacity())
+            .unwrap_or(u64::MAX)
             .saturating_add(
                 self.retry_input
                     .as_ref()
@@ -408,13 +413,13 @@ impl Pull for FilterStage<'_> {
             let consumed = self
                 .decoder
                 .decode(
-                    &self.pending,
+                    self.pending.unread(),
                     self.upstream_finished,
                     &mut decoded_in_this_step,
                 )
                 .min(self.pending.len());
             self.kept_for_a_retry(consumed);
-            self.pending.drain(..consumed);
+            self.pending.consume(consumed);
             self.release_what_was_replayed_once_read();
             self.input_at = self
                 .input_at
