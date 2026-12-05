@@ -35,7 +35,7 @@ mod xz;
 mod zip;
 
 pub use context::{ContextOfTheObject, ModuleContext, PartOutcome};
-pub use executable_layout::executable_layout;
+pub use executable_layout::{ExecutableIcons, executable_icons, executable_layout};
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };

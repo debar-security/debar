@@ -3,7 +3,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::logical_expression::{ExpressionMalformed, ExpressionStep, expression_holds};
 use crate::model::{
-    Category, CountComparison, CountTest, InclusiveRange, KindCondition, LogicalConditions,
+    Category, CountComparison, CountTest, IconGroup, IconGroupNames, InclusiveRange, KindCondition,
+    LogicalConditions,
 };
 use crate::model::{LogicalOutcome, SignatureProgramId};
 use crate::names::NameId;
@@ -16,7 +17,7 @@ use crate::pattern_group::PatternSignatureId;
 
 const PART_COUNT: usize = 6;
 const MOST_INTERMEDIATES: usize = 16;
-const MOST_ICON_GROUPS: usize = 2;
+const ICON_GROUP_FIELDS: usize = 2;
 const NONE: u32 = u32::MAX;
 const ANY_KIND: u16 = u16::MAX;
 const CATEGORY_MALWARE: u8 = 1;
@@ -34,6 +35,10 @@ const HAS_FILE_SIZE: u16 = 2;
 const HAS_ENTRY_POINT: u16 = 4;
 const HAS_NUMBER_OF_SECTIONS: u16 = 8;
 const HAS_HANDLER_TYPE: u16 = 16;
+const HAS_FIRST_ICON_GROUP: u16 = 32;
+const HAS_SECOND_ICON_GROUP: u16 = 64;
+const FIRST_ICON_GROUP_IS_ANY: u16 = 128;
+const SECOND_ICON_GROUP_IS_ANY: u16 = 256;
 const IN_SECOND_PASS: u8 = 1;
 const HAS_NO_PATTERN: u8 = 2;
 
@@ -123,13 +128,12 @@ struct ConditionsEntry {
     container: U16,
     handler_type: U16,
     intermediate_count: U16,
-    icon_group_count: U16,
     intermediates: [U16; MOST_INTERMEDIATES],
     file_size: [U32; 2],
     entry_point: [U32; 2],
     number_of_sections: [U32; 2],
-    icon_group_starts: [U32; MOST_ICON_GROUPS],
-    icon_group_lengths: [U32; MOST_ICON_GROUPS],
+    icon_group_starts: [U32; ICON_GROUP_FIELDS],
+    icon_group_lengths: [U32; ICON_GROUP_FIELDS],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -164,7 +168,6 @@ pub struct PendingLogicalSignature {
 pub enum LogicalGroupNotBuilt {
     BeyondThirtyTwoBits,
     IntermediatesBeyondSixteen,
-    IconGroupsBeyondTwo,
 }
 
 pub struct BuiltLogicalGroup {
@@ -314,9 +317,6 @@ impl Parts {
         if conditions.intermediates.len() > MOST_INTERMEDIATES {
             return Err(LogicalGroupNotBuilt::IntermediatesBeyondSixteen);
         }
-        if conditions.icon_groups.len() > MOST_ICON_GROUPS {
-            return Err(LogicalGroupNotBuilt::IconGroupsBeyondTwo);
-        }
         let mut present = 0;
         let range = |range: Option<InclusiveRange>, flag: u16, present: &mut u16| {
             range.map_or([U32::new(0), U32::new(0)], |range| {
@@ -343,16 +343,34 @@ impl Parts {
         for (slot, kind) in intermediates.iter_mut().zip(&conditions.intermediates) {
             *slot = U16::new(kind_code(*kind));
         }
-        let mut icon_group_starts = [U32::new(0); MOST_ICON_GROUPS];
-        let mut icon_group_lengths = [U32::new(0); MOST_ICON_GROUPS];
-        for (index, name) in conditions.icon_groups.iter().enumerate() {
-            let (start, length) = self.text(name)?;
-            if let (Some(start_slot), Some(length_slot)) = (
-                icon_group_starts.get_mut(index),
-                icon_group_lengths.get_mut(index),
-            ) {
-                *start_slot = U32::new(start);
-                *length_slot = U32::new(length);
+        let mut icon_group_starts = [U32::new(0); ICON_GROUP_FIELDS];
+        let mut icon_group_lengths = [U32::new(0); ICON_GROUP_FIELDS];
+        let fields = [
+            (
+                &conditions.icon_groups.first,
+                HAS_FIRST_ICON_GROUP,
+                FIRST_ICON_GROUP_IS_ANY,
+            ),
+            (
+                &conditions.icon_groups.second,
+                HAS_SECOND_ICON_GROUP,
+                SECOND_ICON_GROUP_IS_ANY,
+            ),
+        ];
+        for ((group, named_flag, any_flag), (start_slot, length_slot)) in fields.into_iter().zip(
+            icon_group_starts
+                .iter_mut()
+                .zip(icon_group_lengths.iter_mut()),
+        ) {
+            match group {
+                None => {}
+                Some(IconGroup::Any) => present |= any_flag,
+                Some(IconGroup::Named(name)) => {
+                    let (start, length) = self.text(name)?;
+                    *start_slot = U32::new(start);
+                    *length_slot = U32::new(length);
+                    present |= named_flag;
+                }
             }
         }
         Ok(ConditionsEntry {
@@ -361,9 +379,6 @@ impl Parts {
             handler_type: U16::new(handler_type),
             intermediate_count: U16::new(
                 u16::try_from(conditions.intermediates.len()).map_err(too_large)?,
-            ),
-            icon_group_count: U16::new(
-                u16::try_from(conditions.icon_groups.len()).map_err(too_large)?,
             ),
             intermediates,
             file_size,
@@ -469,7 +484,7 @@ pub struct ConditionsRecord<'m> {
     pub entry_point: Option<InclusiveRange>,
     pub number_of_sections: Option<InclusiveRange>,
     pub handler_type: Option<ObjectKind>,
-    pub icon_groups: Vec<&'m str>,
+    pub icon_groups: IconGroupNames<&'m str>,
 }
 
 fn layout<E>(_: E) -> LogicalGroupMalformed {
@@ -659,16 +674,30 @@ impl<'m> LogicalGroup<'m> {
             .iter()
             .map(|code| kind_of_code(code.get()).ok_or(LogicalGroupMalformed::Layout))
             .collect::<Result<Vec<_>, _>>()?;
-        let icon_groups = entry
-            .icon_group_starts
-            .iter()
-            .zip(&entry.icon_group_lengths)
-            .take(usize::from(entry.icon_group_count.get()))
-            .map(|(start, length)| {
-                self.text_at(start.get(), length.get())
-                    .ok_or(LogicalGroupMalformed::Layout)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let icon_group = |flag: u16,
+                          any_flag: u16,
+                          field: usize|
+         -> Result<Option<IconGroup<&'m str>>, LogicalGroupMalformed> {
+            if present & any_flag != 0 {
+                return Ok(Some(IconGroup::Any));
+            }
+            if present & flag == 0 {
+                return Ok(None);
+            }
+            let (Some(start), Some(length)) = (
+                entry.icon_group_starts.get(field),
+                entry.icon_group_lengths.get(field),
+            ) else {
+                return Err(LogicalGroupMalformed::Layout);
+            };
+            self.text_at(start.get(), length.get())
+                .map(|name| Some(IconGroup::Named(name)))
+                .ok_or(LogicalGroupMalformed::Layout)
+        };
+        let icon_groups = IconGroupNames {
+            first: icon_group(HAS_FIRST_ICON_GROUP, FIRST_ICON_GROUP_IS_ANY, 0)?,
+            second: icon_group(HAS_SECOND_ICON_GROUP, SECOND_ICON_GROUP_IS_ANY, 1)?,
+        };
         Ok(Some(ConditionsRecord {
             container: if present & HAS_CONTAINER == 0 {
                 None

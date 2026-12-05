@@ -3,9 +3,9 @@ use debar_scan::{
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PAGE_NORMALISED,
     DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED,
     DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
-    DEFAULT_MOST_FILES, DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
-    DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
-    LARGEST_DECODER_HISTORY_TAKEN,
+    DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
+    DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
 };
 
 use debar_matching::{
@@ -75,6 +75,7 @@ pub enum SettingId {
     ModuleOutputs,
     ReadsPerScannedByte,
     SectionHashBytesPerObjectByte,
+    IconGroupEntries,
     RegularExpressionSteps,
     RegularExpressionChoices,
     RegularExpressionStack,
@@ -159,7 +160,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 30] {
+pub fn settings_table() -> [Setting; 31] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -371,6 +372,22 @@ pub fn settings_table() -> [Setting; 30] {
             bound: Bound::Resource {
                 bounds: "the bytes hashed for one object's sections",
                 sizing: "processor time grows with the bytes hashed; sections are read in one forward pass, so hashing costs one more read of the program, or one more decode of a program produced again from a compressed member, plus the digests, all counted by `limits.scan-time`; reading the scanned file itself is outside `limits.reads-per-scanned-byte`",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::IconGroupEntries,
+            scope: Scope::Limits,
+            setting: "icon-group-entries",
+            kind: Kind::BoundedCountFromOne {
+                unit: "entries",
+                default: DEFAULT_MOST_ICON_GROUP_ENTRIES,
+            },
+            does: "How many entries of a Windows program's first icon group are measured for icon signatures; the icons of later entries are not compared, and `icon-group-entries` is named among the limits reached when an entry is left unmeasured, with no limit alert.",
+            bound: Bound::Resource {
+                bounds: "the icons measured for one Windows program",
+                sizing: "each entry decodes the icons it names, each at most 256 by 256 pixels, scaled to at most 32 by 32 before it is measured, all counted by `limits.scan-time`; processor: measured at the default of 100 entries of the largest icons the walk accepts, it added 2.6 seconds to one scan on an Apple M2 Max (4.37 against 1.75), about 26 milliseconds an entry, and a 32 by 32 icon of distinct colours costs about 30 microseconds a colour; memory: one decoded icon, at most 256 KiB, is held at a time, and peak resident memory was the same within 0.1 % at 1, 10 and 100 entries; disk: none",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

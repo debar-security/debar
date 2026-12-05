@@ -11,12 +11,14 @@ use std::path::PathBuf;
 
 use debar_formats::{
     Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
+    executable_icons,
 };
 use debar_image::{
     BacktrackingProgram, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category,
     ContentSubsignature, CountComparison, CountTest, Digest, EngineFeature, Expression,
     ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed, HashPurpose,
-    HashSignature, HashedSize, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
+    HashSignature, HashedSize, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint,
+    IconSignature, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
     LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, ObjectKind, OwnBytes,
     Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
     RegularExpressionSubsignature, SignatureGroup, Subsignature, TextNormalisation, TreeRepetition,
@@ -24,8 +26,8 @@ use debar_image::{
 };
 use debar_interfaces::{EffectiveSettings, GivenSettings};
 use debar_matching::{
-    DigestNeed, GroupSelection, ObjectContext, ObjectDigests, PatternRequest, PatternSettings,
-    SecondPassRoute, UnwantedCategories, scan_object,
+    DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint, ObjectContext, ObjectDigests,
+    PatternRequest, PatternSettings, SecondPassRoute, UnwantedCategories, WorkMeter, scan_object,
 };
 use debar_platform::filesystem::write_file_atomically;
 use debar_platform::input::{InputError, ScannedFile};
@@ -3636,4 +3638,307 @@ fn memory_decoder_bounds_the_history_a_7z_folder_is_decoded_with_and_the_7z_head
         "{REQUIREMENT}"
     );
     ppmd_models_and_bcj2_conversions(REQUIREMENT, &image);
+}
+
+const ICON_RESOURCES_ADDRESS: u32 = 0x2000;
+const ICON_RESOURCES_AT: usize = 0x400;
+const SUBDIRECTORY_BIT: u32 = 0x8000_0000;
+const LIKE_THE_LAST_ICON: &str = "Test.LikeTheLastIcon";
+
+fn icon_bitmap(colour: [u8; 3]) -> Vec<u8> {
+    let mut bitmap = Vec::new();
+    bitmap.extend(40u32.to_le_bytes());
+    bitmap.extend(16u32.to_le_bytes());
+    bitmap.extend(32u32.to_le_bytes());
+    bitmap.extend(1u16.to_le_bytes());
+    bitmap.extend(24u16.to_le_bytes());
+    bitmap.resize(40, 0);
+    for y in 0..16 {
+        for x in 0..16 {
+            let inside = (4..12).contains(&x) && (4..12).contains(&y);
+            bitmap.extend(if inside { colour } else { [0xff, 0xff, 0xff] });
+        }
+    }
+    bitmap.resize(bitmap.len() + 16 * 4, 0);
+    bitmap
+}
+
+fn icon_of_colours_no_other_icon_has(variant: u32) -> Vec<u8> {
+    let mut bitmap = icon_bitmap([0xff, 0xff, 0xff]);
+    for (index, pixel) in bitmap[40..40 + 16 * 16 * 3]
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let colour = (variant << 8) | u32::try_from(index).unwrap();
+        pixel.copy_from_slice(&colour.to_le_bytes()[..3]);
+    }
+    bitmap
+}
+
+fn resource_directory(bytes: &mut Vec<u8>, entries: &[(u32, u32)]) -> usize {
+    let at = bytes.len();
+    bytes.resize(at + 16, 0);
+    bytes[at + 14..at + 16].copy_from_slice(&u16::try_from(entries.len()).unwrap().to_le_bytes());
+    for (name, offset) in entries {
+        bytes.extend(name.to_le_bytes());
+        bytes.extend(offset.to_le_bytes());
+    }
+    at
+}
+
+fn resource_data(bytes: &mut Vec<u8>, contents: &[u8]) -> u32 {
+    let entry = bytes.len();
+    let contents_at = u32::try_from(entry + 16).unwrap();
+    bytes.extend((ICON_RESOURCES_ADDRESS + contents_at).to_le_bytes());
+    bytes.extend(u32::try_from(contents.len()).unwrap().to_le_bytes());
+    bytes.resize(entry + 16, 0);
+    bytes.extend_from_slice(contents);
+    bytes.resize(bytes.len().next_multiple_of(4), 0);
+    u32::try_from(entry).unwrap()
+}
+
+fn program_with_one_icon_group(icons: &[Option<Vec<u8>>]) -> Vec<u8> {
+    let languages: Vec<Vec<Vec<u8>>> = icons
+        .iter()
+        .map(|icon| icon.iter().cloned().collect())
+        .collect();
+    program_with_one_icon_group_in_languages(&languages)
+}
+
+fn program_with_one_icon_group_in_languages(icons: &[Vec<Vec<u8>>]) -> Vec<u8> {
+    let ids: Vec<u16> = (1..=u16::try_from(icons.len()).unwrap()).collect();
+    let mut group = vec![0, 0, 1, 0];
+    group.extend(u16::try_from(ids.len()).unwrap().to_le_bytes());
+    for id in &ids {
+        group.extend([16, 16, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0]);
+        group.extend(id.to_le_bytes());
+    }
+    let mut tree = Vec::new();
+    resource_directory(&mut tree, &[(3, 0), (14, 0)]);
+    let mut icon_names = Vec::new();
+    for (id, languages) in ids.iter().zip(icons) {
+        if languages.is_empty() {
+            continue;
+        }
+        let in_each_language: Vec<(u32, u32)> = (0x409..)
+            .zip(languages)
+            .map(|(language, icon)| (language, resource_data(&mut tree, icon)))
+            .collect();
+        let language = resource_directory(&mut tree, &in_each_language);
+        icon_names.push((
+            u32::from(*id),
+            SUBDIRECTORY_BIT | u32::try_from(language).unwrap(),
+        ));
+    }
+    let group_data = resource_data(&mut tree, &group);
+    let group_language = resource_directory(&mut tree, &[(0x409, group_data)]);
+    let icon_types = resource_directory(&mut tree, &icon_names);
+    let group_names = resource_directory(
+        &mut tree,
+        &[(1, SUBDIRECTORY_BIT | u32::try_from(group_language).unwrap())],
+    );
+    tree[20..24]
+        .copy_from_slice(&(SUBDIRECTORY_BIT | u32::try_from(icon_types).unwrap()).to_le_bytes());
+    tree[28..32]
+        .copy_from_slice(&(SUBDIRECTORY_BIT | u32::try_from(group_names).unwrap()).to_le_bytes());
+    let resources_length = u32::try_from(tree.len()).unwrap();
+    let mut program = vec![0u8; ICON_RESOURCES_AT];
+    let mut put = |at: usize, field: &[u8]| program[at..at + field.len()].copy_from_slice(field);
+    put(0, b"MZ");
+    put(0x3c, &0x80u32.to_le_bytes());
+    put(0x80, b"PE\0\0");
+    put(0x86, &2u16.to_le_bytes());
+    put(0x94, &0xe0u16.to_le_bytes());
+    put(0x98, &0x10bu16.to_le_bytes());
+    put(0x98 + 16, &0x1000u32.to_le_bytes());
+    put(0x98 + 32, &0x1000u32.to_le_bytes());
+    put(0x98 + 36, &0x200u32.to_le_bytes());
+    put(0x98 + 60, &0x200u32.to_le_bytes());
+    put(0x98 + 92, &16u32.to_le_bytes());
+    put(0x98 + 112, &ICON_RESOURCES_ADDRESS.to_le_bytes());
+    put(0x98 + 116, &resources_length.to_le_bytes());
+    for (index, (address, raw_pointer, raw_size)) in [
+        (0x1000u32, 0x200u32, 0x200u32),
+        (ICON_RESOURCES_ADDRESS, 0x400u32, resources_length),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = 0x178 + index * 40;
+        put(at + 8, &raw_size.to_le_bytes());
+        put(at + 12, &address.to_le_bytes());
+        put(at + 16, &raw_size.to_le_bytes());
+        put(at + 20, &raw_pointer.to_le_bytes());
+    }
+    program.extend(tree);
+    program
+}
+
+fn listed_points(points: [MeasuredPoint; 3]) -> [IconPoint; 3] {
+    points.map(|point| IconPoint {
+        average: u16::try_from(point.average).unwrap(),
+        x: u8::try_from(point.x).unwrap(),
+        y: u8::try_from(point.y).unwrap(),
+    })
+}
+
+fn icon_signature_of(icon: &MeasuredIcon) -> IconSignature {
+    IconSignature {
+        name: "Test.Icon".to_owned(),
+        first_group: 0,
+        second_group: 0,
+        metrics: IconMetrics {
+            edge_length: u8::try_from(icon.side).unwrap(),
+            colour: listed_points(icon.colour),
+            gray: listed_points(icon.gray),
+            bright: listed_points(icon.bright),
+            dark: listed_points(icon.dark),
+            edge: listed_points(icon.edge),
+            no_edge: listed_points(icon.no_edge),
+            red_sum: u8::try_from(icon.spread.red).unwrap(),
+            green_sum: u8::try_from(icon.spread.green).unwrap(),
+            blue_sum: u8::try_from(icon.spread.blue).unwrap(),
+            colour_count: u8::try_from(icon.spread.coloured_share).unwrap(),
+        },
+    }
+}
+
+fn icon_image(signature: IconSignature) -> Vec<u8> {
+    let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
+    builder.describe_object_kind(
+        ObjectKind::WindowsExecutable,
+        KindDescription {
+            executable: true,
+            ..matched_kind(ObjectKind::WindowsExecutable)
+        },
+    );
+    builder.set_engine_features(&[EngineFeature::ExecutableIcons]);
+    builder.set_icon_groups(IconGroups {
+        first: vec!["G1".to_owned()],
+        second: vec!["G2".to_owned()],
+        signatures: vec![signature],
+    });
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::Detection,
+            group: RAW,
+            category: Category::Malware,
+            name: LIKE_THE_LAST_ICON,
+            indicator: Indicator::Strong,
+            expression: &leaf(0),
+            subsignatures: &[content(b"MZ")],
+            conditions: &LogicalConditions {
+                icon_groups: IconGroupNames {
+                    first: Some(IconGroup::Named("G1".to_owned())),
+                    second: None,
+                },
+                ..LogicalConditions::default()
+            },
+        })
+        .unwrap();
+    builder.finish().unwrap()
+}
+
+fn icon_entries_scanned(
+    image: &Image<'_>,
+    program: &[u8],
+    entries: &str,
+) -> (Vec<String>, Vec<Limit>) {
+    let report = scan(
+        image,
+        &Held(program),
+        &settings(&[("limits.icon-group-entries", entries.to_owned())]),
+        &mut Unobserved,
+    );
+    let limits = report.limits.iter().map(|reached| reached.limit).collect();
+    let found = report
+        .reported
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    (found, limits)
+}
+
+#[test]
+fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compared() {
+    const REQUIREMENT: &str =
+        "limits.icon-group-entries Bounds The Icon Group Entries Whose Icons Are Compared";
+    let last_icon = icon_bitmap([0, 0, 0xff]);
+    let alone = program_with_one_icon_group(&[Some(last_icon.clone())]);
+    let measured = executable_icons(&alone.as_slice(), &WorkMeter::unlimited(), 1).unwrap();
+    let image = icon_image(icon_signature_of(&measured.icons[0]));
+    let image = Image::open(&image).unwrap();
+    let program = program_with_one_icon_group(&[
+        Some(icon_bitmap([0xff, 0xff, 0xff])),
+        None,
+        Some(last_icon),
+    ]);
+
+    let (found, limits) = icon_entries_scanned(&image, &program, "3");
+    assert_eq!(found, [LIKE_THE_LAST_ICON], "{REQUIREMENT}");
+    assert!(
+        !limits.contains(&Limit::IconGroupEntries),
+        "{REQUIREMENT}: {limits:?}"
+    );
+
+    let (found, limits) = icon_entries_scanned(&image, &program, "2");
+    assert!(found.is_empty(), "{REQUIREMENT}");
+    assert_eq!(
+        limits,
+        [Limit::IconGroupEntries],
+        "{REQUIREMENT}: {limits:?}"
+    );
+
+    measuring_icons_is_charged_to_the_scan_time(&image, REQUIREMENT);
+
+    for refused in ["unbounded", "0"] {
+        let given = EffectiveSettings::from_given(&GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: vec![("limits.icon-group-entries".to_owned(), refused.to_owned())],
+        });
+        assert!(given.is_err(), "{REQUIREMENT}: {refused}");
+    }
+}
+
+const LANGUAGES_OF_ONE_ENTRY: u32 = 16;
+const ONE_COLOURS_MEASURING_UNITS: u64 = 632;
+
+fn measuring_icons_is_charged_to_the_scan_time(image: &Image<'_>, requirement: &str) {
+    let languages: Vec<Vec<u8>> = (1..=LANGUAGES_OF_ONE_ENTRY)
+        .map(icon_of_colours_no_other_icon_has)
+        .collect();
+    let program = program_with_one_icon_group_in_languages(&[languages]);
+    let scanned = |scan_time: &str| {
+        scan(
+            image,
+            &Held(&program),
+            &settings(&[("limits.scan-time", scan_time.to_owned())]),
+            &mut Unobserved,
+        )
+    };
+    let unbounded = scanned("unbounded");
+    assert_eq!(unbounded.limits, [], "{requirement}");
+    let within = scanned("1ms");
+    assert!(
+        unbounded.work_spent > work_units_a_millisecond() * u64::from(LANGUAGES_OF_ONE_ENTRY),
+        "{requirement}: {}",
+        unbounded.work_spent
+    );
+    assert_eq!(
+        within
+            .limits
+            .iter()
+            .map(|reached| reached.limit)
+            .collect::<Vec<_>>(),
+        [Limit::ScanTime],
+        "{requirement}"
+    );
+    assert!(
+        within.work_spent <= work_units_a_millisecond() + ONE_COLOURS_MEASURING_UNITS,
+        "{requirement}: {}",
+        within.work_spent
+    );
 }

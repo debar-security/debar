@@ -5,6 +5,7 @@ mod byte_values;
 mod certificate_rules;
 mod container_entries;
 mod digests;
+mod executable_icons;
 mod executable_layout;
 mod hash_lookup;
 mod logical_state;
@@ -29,13 +30,16 @@ pub use certificate_rules::{
 pub use container_entries::{ContainerEntry, ContainerEntryError, container_entry_detections};
 pub use debar_platform::input::ObjectBytes;
 pub use digests::{DigestNeed, DigestsInProgress, ObjectDigests};
+pub use executable_icons::{IconLikeness, IconSpread, MeasuredIcon, MeasuredPoint};
 pub use executable_layout::{ExecutableLayout, ExecutableSection, VersionInformationNeed};
 pub use hash_lookup::{
     HashDetection, HashSettings, Trust, executable_section_detections,
     executable_section_digest_need, whole_object_detections, whole_object_digest_need,
     whole_object_trust, whole_object_trust_digest_need,
 };
-pub use logical_state::{LogicalEvent, LogicalFindings, ObjectContext, UnwantedCategories};
+pub use logical_state::{
+    LogicalEvent, LogicalFindings, ObjectContext, SignatureOutcome, UnwantedCategories,
+};
 pub use matching_bounds::MatchingBounds;
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,

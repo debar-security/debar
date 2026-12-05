@@ -4,10 +4,12 @@ pub(crate) mod header_fields;
 mod mach_o;
 mod version_information;
 mod windows_executable;
+mod windows_executable_icons;
 
 pub(crate) use windows_executable::{
     CertificateTableEntry, certificate_table_entry, hashed_sections,
 };
+pub use windows_executable_icons::{ExecutableIcons, executable_icons};
 
 use debar_image::ObjectKind;
 use debar_matching::{ExecutableLayout, VersionInformationNeed, WorkMeter};

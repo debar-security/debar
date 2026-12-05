@@ -1,7 +1,7 @@
 use std::fmt;
 
 use debar_image::{
-    ByteSet, ContentSubsignature, ContextTest, Expression, InclusiveRange, Indicator,
+    ByteSet, ContentSubsignature, ContextTest, Expression, IconGroup, InclusiveRange, Indicator,
     KindCondition, LogicalConditions, MaskedByte, ObjectKind, Pattern, PatternElement, Placement,
     Subsignature,
 };
@@ -29,6 +29,7 @@ const LONGEST_LINE: usize = 32_767;
 const COMMENT_MARK: u8 = b'#';
 const MOST_SUBSIGNATURES: usize = 64;
 const DESCRIPTION_SEPARATOR: u8 = b',';
+const ANY_ICON_GROUP: &[u8] = b"*";
 const MOST_ATTRIBUTES: usize = 10;
 const KEY_SEPARATOR: u8 = b':';
 const RANGE_SEPARATOR: u8 = b'-';
@@ -281,7 +282,7 @@ fn read_logical_line<'a>(
     if target >= TARGET_COUNT {
         return Ok(ReadLogicalLine::TargetNotLoaded);
     }
-    if !description.conditions.icon_groups.is_empty() && target != PORTABLE_EXECUTABLE_TARGET {
+    if description.conditions.icon_groups.names_any() && target != PORTABLE_EXECUTABLE_TARGET {
         return Err(MalformedLogicalLine::IconGroupOnTarget { target });
     }
     if (description.conditions.entry_point.is_some()
@@ -408,13 +409,20 @@ const ATTRIBUTES: [(&[u8], Attribute); 10] = [
     (b"IconGroup2", Attribute::IconGroup2),
 ];
 
+fn icon_group(value: &[u8]) -> IconGroup<String> {
+    if value == ANY_ICON_GROUP {
+        IconGroup::Any
+    } else {
+        IconGroup::Named(String::from_utf8_lossy(value).into_owned())
+    }
+}
+
 fn read_description(field: &[u8]) -> Result<Option<Description>, MalformedLogicalLine> {
     let mut description = Description {
         target: None,
         engine: None,
         conditions: LogicalConditions::default(),
     };
-    let mut icon_groups: [Option<String>; 2] = [None, None];
     for (position, attribute) in field
         .split(|byte| *byte == DESCRIPTION_SEPARATOR)
         .take(MOST_ATTRIBUTES)
@@ -476,16 +484,14 @@ fn read_description(field: &[u8]) -> Result<Option<Description>, MalformedLogica
                 }
                 conditions.intermediates = kinds;
             }
-            Attribute::IconGroup1 | Attribute::IconGroup2 => {
-                let slot = usize::from(matches!(kind, Attribute::IconGroup2));
-                let text = String::from_utf8_lossy(value).into_owned();
-                if let Some(group) = icon_groups.get_mut(slot) {
-                    *group = Some(text);
-                }
+            Attribute::IconGroup1 => {
+                conditions.icon_groups.first = Some(icon_group(value));
+            }
+            Attribute::IconGroup2 => {
+                conditions.icon_groups.second = Some(icon_group(value));
             }
         }
     }
-    description.conditions.icon_groups = icon_groups.into_iter().flatten().collect();
     Ok(Some(description))
 }
 

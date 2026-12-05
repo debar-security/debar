@@ -6,7 +6,7 @@
 
 # Executables
 
-What a scan finds at the places an extended signature names inside a Windows executable, an ELF file or a Mach-O file: its entry point, its sections, its end and a Windows executable's version information; and how a Mach-O universal binary's slices are scanned.
+What a scan finds at the places an extended signature names inside a Windows executable, an ELF file or a Mach-O file: its entry point, its sections, its end and a Windows executable's version information; how a Mach-O universal binary's slices are scanned; and how a Windows executable's icons are compared with icon signatures.
 
 ## A Signature Placed At An Executable's Entry Point Or Sections Is Detected Where The Reference Scanner Places It
 
@@ -69,3 +69,15 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - Reaching that bound names `section-hash-bytes-per-object-byte` among the limits reached and raises no limit alert.
 - Once started, hashing runs on to that bound even past the scan time limit, and then names `scan-time` among the limits reached.
 - Sections hashed before hashing stopped are still looked up.
+
+## A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected
+
+- A logical signature naming `IconGroup1`, `IconGroup2` or both is detected only when an icon of the executable is like an icon signature whose groups it names, as the reference scanner judges likeness on amd64 or on arm64.
+- An icon is judged the same way on every platform Debar runs on.
+- An omitted `IconGroup1` or `IconGroup2`, or one naming `*`, names every group of its field; a group no icon signature names selects none.
+- Only the icons of the first name under the executable's icon groups that holds a group are compared, in every language.
+- An icon that is a PNG image, smaller than 16 or larger than 256 pixels a side, or far from square is never like an icon signature.
+- A library (a DLL) is never detected by its icons.
+- Icons are compared from at most `limits.icon-group-entries` icon group entries, 100 by default; `--max-iconspe` sets it, 0 meaning 1.
+- An icon that cannot be read is skipped, and the others are still compared.
+- With a switch line turning icon matching off, no executable is detected by its icons.

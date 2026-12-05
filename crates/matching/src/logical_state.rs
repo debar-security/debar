@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use debar_image::{
-    Category, ConditionsRecord, Image, ImageError, Indicator, KindCondition, LogicalGroup,
-    LogicalGroupMalformed, LogicalOutcome, LogicalSignatureId, LogicalSignatureRecord,
-    MatchingPass, NameId, ObjectKind, SignatureGroup, UnwantedCategory,
+    Category, ConditionsRecord, IconGroupNames, Image, ImageError, Indicator, KindCondition,
+    LogicalGroup, LogicalGroupMalformed, LogicalOutcome, LogicalSignatureId,
+    LogicalSignatureRecord, MatchingPass, NameId, ObjectKind, SignatureGroup, UnwantedCategory,
 };
 
 use crate::executable_layout::LayoutState;
@@ -53,6 +53,33 @@ pub enum LogicalEvent {
     Detection(PatternDetection),
     Rescan(ObjectKind),
     ProgramTrigger(LogicalOutcome),
+    IfIconsMatch {
+        icon_groups: IconGroupNames<String>,
+        then: SignatureOutcome,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignatureOutcome {
+    Detection(PatternDetection),
+    ProgramTrigger(LogicalOutcome),
+}
+
+impl SignatureOutcome {
+    fn is_strong_detection(&self) -> bool {
+        match self {
+            Self::Detection(detection) => detection.indicator == Indicator::Strong,
+            Self::ProgramTrigger(_) => false,
+        }
+    }
+
+    #[must_use]
+    pub fn into_event(self) -> LogicalEvent {
+        match self {
+            Self::Detection(detection) => LogicalEvent::Detection(detection),
+            Self::ProgramTrigger(outcome) => LogicalEvent::ProgramTrigger(outcome),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -65,21 +92,27 @@ impl LogicalFindings {
     pub fn detections(&self) -> impl Iterator<Item = &PatternDetection> {
         self.events.iter().filter_map(|event| match event {
             LogicalEvent::Detection(detection) => Some(detection),
-            LogicalEvent::Rescan(_) | LogicalEvent::ProgramTrigger(_) => None,
+            LogicalEvent::Rescan(_)
+            | LogicalEvent::ProgramTrigger(_)
+            | LogicalEvent::IfIconsMatch { .. } => None,
         })
     }
 
     pub fn rescans(&self) -> impl Iterator<Item = ObjectKind> {
         self.events.iter().filter_map(|event| match event {
             LogicalEvent::Rescan(kind) => Some(*kind),
-            LogicalEvent::Detection(_) | LogicalEvent::ProgramTrigger(_) => None,
+            LogicalEvent::Detection(_)
+            | LogicalEvent::ProgramTrigger(_)
+            | LogicalEvent::IfIconsMatch { .. } => None,
         })
     }
 
     pub fn program_triggers(&self) -> impl Iterator<Item = LogicalOutcome> {
         self.events.iter().filter_map(|event| match event {
             LogicalEvent::ProgramTrigger(outcome) => Some(*outcome),
-            LogicalEvent::Detection(_) | LogicalEvent::Rescan(_) => None,
+            LogicalEvent::Detection(_)
+            | LogicalEvent::Rescan(_)
+            | LogicalEvent::IfIconsMatch { .. } => None,
         })
     }
 
@@ -432,26 +465,30 @@ impl<'m> LogicalState<'m> {
                 findings.events.push(LogicalEvent::Rescan(kind));
                 continue;
             }
-            if conditions
-                .as_ref()
-                .is_some_and(|conditions| !conditions.icon_groups.is_empty())
-            {
-                continue;
-            }
-            if record.outcome != LogicalOutcome::Detection {
-                findings
-                    .events
-                    .push(LogicalEvent::ProgramTrigger(record.outcome));
-                continue;
-            }
-            let name = image.signature_name(record.name)?;
-            let strong = name.indicator == Indicator::Strong;
-            findings
-                .events
-                .push(LogicalEvent::Detection(PatternDetection {
+            let outcome = if record.outcome == LogicalOutcome::Detection {
+                let name = image.signature_name(record.name)?;
+                SignatureOutcome::Detection(PatternDetection {
                     name: name.text,
                     indicator: name.indicator,
-                }));
+                })
+            } else {
+                SignatureOutcome::ProgramTrigger(record.outcome)
+            };
+            if let Some(icon_groups) = conditions
+                .as_ref()
+                .map(|conditions| conditions.icon_groups)
+                .filter(IconGroupNames::names_any)
+            {
+                if let LayoutState::Known(_) = layout {
+                    findings.events.push(LogicalEvent::IfIconsMatch {
+                        icon_groups: icon_groups.map(str::to_owned),
+                        then: outcome,
+                    });
+                }
+                continue;
+            }
+            let strong = outcome.is_strong_detection();
+            findings.events.push(outcome.into_event());
             if strong && !settings.every_match {
                 return Ok(());
             }

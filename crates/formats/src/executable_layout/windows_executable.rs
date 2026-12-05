@@ -11,6 +11,8 @@ const NEW_HEADER_POINTER_AT: u64 = 0x3c;
 const NEW_HEADER_MAGIC: &[u8] = b"PE\0\0";
 const FILE_HEADER_BYTES: u64 = 24;
 const SECTION_COUNT_AT: usize = 6;
+const CHARACTERISTICS_AT: usize = 22;
+const LIBRARY_FLAG: u16 = 0x2000;
 const OPTIONAL_HEADER_BYTES_AT: usize = 20;
 const PE32_PLUS_MAGIC: u16 = 0x20b;
 const ENTRY_POINT_AT: usize = 16;
@@ -47,6 +49,7 @@ struct Headers {
     section_alignment: u32,
     file_alignment: u32,
     header_bytes: u32,
+    is_library: bool,
     resource_directory: Option<ResourceDirectory>,
     certificate_table: CertificateTableEntry,
     section_table: Vec<SectionHeader>,
@@ -117,6 +120,28 @@ pub fn certificate_table_entry(
 ) -> Result<Option<CertificateTableEntry>, InputError> {
     Ok(parsed(object, SectionsBeyondTheEnd::KeptEmpty)?
         .map(|parsed| parsed.headers.certificate_table))
+}
+
+pub struct ProgramResources {
+    pub root: u32,
+    pub addresses: AddressIndex,
+}
+
+pub fn program_resources(object: &dyn ObjectBytes) -> Result<Option<ProgramResources>, InputError> {
+    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
+        return Ok(None);
+    };
+    if parsed.headers.is_library {
+        return Ok(None);
+    }
+    Ok(parsed
+        .headers
+        .resource_directory
+        .filter(|resources| resources.size != 0 && resources.address != 0)
+        .map(|resources| ProgramResources {
+            root: resources.address,
+            addresses: parsed.addresses,
+        }))
 }
 
 pub struct HashedSections {
@@ -222,6 +247,9 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     let Some((section_count, optional_header_bytes)) = file_header_fields(&file_header) else {
         return Ok(None);
     };
+    let is_library = HeaderFields::of(&file_header, ByteOrder::Little)
+        .u16_at(CHARACTERISTICS_AT)
+        .is_some_and(|characteristics| characteristics & LIBRARY_FLAG != 0);
     if section_count == 0 || optional_header_bytes < PE32.fixed_bytes {
         return Ok(None);
     }
@@ -283,6 +311,7 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
         section_alignment: optional.section_alignment,
         file_alignment: optional.file_alignment,
         header_bytes: optional.header_bytes,
+        is_library,
         resource_directory,
         certificate_table,
         section_table: parsed_headers,
