@@ -162,7 +162,7 @@ fn certificate_rules_load_with_their_fields_and_a_blank_serial_stops_later_seria
         .collect();
     let names: Vec<_> = rules
         .iter()
-        .map(|rule| rule.name.clone().unwrap())
+        .map(|rule| rule.reported_name.clone())
         .collect();
     assert_eq!(
         names,

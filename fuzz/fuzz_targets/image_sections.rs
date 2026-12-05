@@ -32,7 +32,8 @@ fn digest(seed: u8) -> [u8; 16] {
 fn add_carried_sections(builder: &mut ImageBuilder) {
     builder.set_engine_features(&[EngineFeature::ArchiveZip, EngineFeature::PhishingEngine]);
     builder.add_certificate_rule(CertificateRule {
-        name: Some("Fuzz.Certificate".to_owned()),
+        reported_name: "Fuzz.Certificate".to_owned(),
+        indicator: Indicator::Strong,
         trust: CertificateTrust::Blocked,
         subject: [1; 20],
         serial: [2; 20],

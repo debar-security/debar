@@ -1,18 +1,18 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, ContextOfTheObject, Fact, FormatModule, HeaderCheck, Limit,
     ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
-    ProducedBytesHeld, Reached, Stage,
+    ProducedBytesHeld, Reached, Stage, embedded_certificates_last_first,
 };
 use debar_image::{
     EngineAlert, EngineFeature, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes,
     TypingRules,
 };
 use debar_matching::{
-    BacktrackingBound, ExecutableSection, GroupSelection, LogicalEvent, MatchedGroups,
-    ObjectContext, PatternDetection, PatternRequest, PatternSettings, Trust, TypeFound,
-    container_entry_detections, executable_section_detections, executable_section_digest_need,
-    whole_object_detections, whole_object_digest_need, whole_object_trust,
-    whole_object_trust_digest_need,
+    BacktrackingBound, BlockingRules, ExecutableSection, GroupSelection, LogicalEvent,
+    MatchedGroups, ObjectContext, PatternDetection, PatternRequest, PatternSettings, Trust,
+    TypeFound, container_entry_detections, executable_section_detections,
+    executable_section_digest_need, whole_object_detections, whole_object_digest_need,
+    whole_object_trust, whole_object_trust_digest_need,
 };
 
 use debar_platform::input::InputError;
@@ -666,6 +666,11 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             });
         };
         let matched_as = as_kind.unwrap_or(kind);
+        if matched_as == ObjectKind::WindowsExecutable
+            && self.blocked_certificates()? == Flow::Abort
+        {
+            return Ok(PassEnd::Aborted);
+        }
         let selection = if recognising_types && self.current().arrival != Arrival::Embedded {
             GroupSelection::ForKindRecognisingTypes(matched_as)
         } else {
@@ -689,6 +694,31 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             types_found,
             matched_groups,
         })
+    }
+
+    fn blocked_certificates(&mut self) -> Result<Flow, ScanFailure> {
+        if !self.executable_certificates_switched_on()? {
+            return Ok(Flow::Continue);
+        }
+        let rules = BlockingRules::of(self.image)?;
+        if rules.is_empty() {
+            return Ok(Flow::Continue);
+        }
+        let bytes = &self.current().bytes;
+        let certificates = embedded_certificates_last_first(bytes, &bytes.work())?;
+        for detection in rules.detections(&certificates) {
+            if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn executable_certificates_switched_on(&self) -> Result<bool, ScanFailure> {
+        Ok(self
+            .image
+            .engine_features()?
+            .is_some_and(|features| features.contains(EngineFeature::ExecutableCertificates)))
     }
 
     fn found_at_offsets(

@@ -19,6 +19,7 @@ const FILE_ALIGNMENT_AT: usize = 36;
 const HEADERS_BYTES_AT: usize = 60;
 const DATA_DIRECTORY_BYTES: u64 = 8;
 const RESOURCE_DIRECTORY_INDEX: u32 = 2;
+const CERTIFICATE_TABLE_INDEX: u32 = 4;
 const MOST_DATA_DIRECTORIES: u32 = 16;
 const SECTION_HEADER_BYTES: usize = 40;
 const SECTION_TABLE_ENTRY_BYTES: u64 = 40;
@@ -47,7 +48,16 @@ struct Headers {
     file_alignment: u32,
     header_bytes: u32,
     resource_directory: Option<ResourceDirectory>,
+    certificate_table: CertificateTableEntry,
     section_table: Vec<SectionHeader>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CertificateTableEntry {
+    pub entry_end: u64,
+    pub aligned_header_bytes: u32,
+    pub offset: u32,
+    pub size: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -100,6 +110,13 @@ pub fn layout(
             .collect(),
         version_information,
     }))
+}
+
+pub fn certificate_table_entry(
+    object: &dyn ObjectBytes,
+) -> Result<Option<CertificateTableEntry>, InputError> {
+    Ok(parsed(object, SectionsBeyondTheEnd::KeptEmpty)?
+        .map(|parsed| parsed.headers.certificate_table))
 }
 
 pub struct HashedSections {
@@ -234,10 +251,24 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     if optional_header_bytes < least_optional_header_bytes {
         return Ok(None);
     }
+    let data_directories_at = optional_header_at.saturating_add(shape.fixed_bytes);
     let resource_directory = if data_directories > RESOURCE_DIRECTORY_INDEX {
-        resource_directory(object, optional_header_at.saturating_add(shape.fixed_bytes))?
+        resource_directory(object, data_directories_at)?
     } else {
         None
+    };
+    let certificate_table_entry_at = data_directories_at
+        .saturating_add(DATA_DIRECTORY_BYTES.saturating_mul(u64::from(CERTIFICATE_TABLE_INDEX)));
+    let (offset, size) = if data_directories > CERTIFICATE_TABLE_INDEX {
+        data_directory(object, certificate_table_entry_at)?.unwrap_or_default()
+    } else {
+        (0, 0)
+    };
+    let certificate_table = CertificateTableEntry {
+        entry_end: certificate_table_entry_at.saturating_add(DATA_DIRECTORY_BYTES),
+        aligned_header_bytes: aligned_up(optional.header_bytes, optional.section_alignment),
+        offset,
+        size,
     };
     let section_table_at = optional_header_at.saturating_add(optional_header_bytes);
     let section_table_bytes = u64::from(section_count).saturating_mul(SECTION_TABLE_ENTRY_BYTES);
@@ -253,6 +284,7 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
         file_alignment: optional.file_alignment,
         header_bytes: optional.header_bytes,
         resource_directory,
+        certificate_table,
         section_table: parsed_headers,
     }))
 }
@@ -263,14 +295,15 @@ fn resource_directory(
 ) -> Result<Option<ResourceDirectory>, InputError> {
     let at = data_directories_at
         .saturating_add(DATA_DIRECTORY_BYTES.saturating_mul(u64::from(RESOURCE_DIRECTORY_INDEX)));
+    Ok(data_directory(object, at)?.map(|(address, size)| ResourceDirectory { address, size }))
+}
+
+fn data_directory(object: &dyn ObjectBytes, at: u64) -> Result<Option<(u32, u32)>, InputError> {
     let Some(directory) = read_within(object, at, DATA_DIRECTORY_BYTES)? else {
         return Ok(None);
     };
     let fields = HeaderFields::of(&directory, ByteOrder::Little);
-    Ok(fields
-        .u32_at(0)
-        .zip(fields.u32_at(4))
-        .map(|(address, size)| ResourceDirectory { address, size }))
+    Ok(fields.u32_at(0).zip(fields.u32_at(4)))
 }
 
 struct OptionalHeaderFields {

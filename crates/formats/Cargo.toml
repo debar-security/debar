@@ -14,6 +14,7 @@ flate2.workspace = true
 lzma-rust2.workspace = true
 ppmd-rust.workspace = true
 memchr.workspace = true
+sha1.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]

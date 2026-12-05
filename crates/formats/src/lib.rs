@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod authenticode;
 mod bzip2;
 mod bzip2_stream;
 mod cabinet;
@@ -32,6 +33,7 @@ mod windows_executable_sections;
 mod xz;
 mod zip;
 
+pub use authenticode::embedded_certificates_last_first;
 pub use context::{ContextOfTheObject, ModuleContext, PartOutcome};
 pub use executable_layout::executable_layout;
 pub use facts::{
