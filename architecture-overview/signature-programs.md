@@ -1,15 +1,15 @@
 # Signature programs
 
-How Debar runs signatures that are programs (piece 7). It is a proposal until the owner agrees it; once built, what it promises is written as requirements in `specs/`, and this file keeps only the design they rest on.
+How Debar runs signatures that are programs (piece 7). What it promises is written as requirements in `specs/` by the slices that build it; this file holds the design they rest on.
 
 A signature program is a trigger, which is an ordinary logical signature, and code. The code runs when its trigger matches, or when a format module reaches a hook point, and may report a detection or hand back new content to scan. It is written in its signature format's own bytecode, against that format's own set of calls. The pinned databases hold 82 that load: 72 run when their trigger matches, 8 at the two hook points of a Windows executable, and 2 at the hook points of a PDF.
 
 ## What a program observes and produces
 
-What follows is Debar's side. Everything about how the reference scanner does it is in the study folder's note on signature programs.
+What follows is Debar's side. Everything about how the reference scanner does it, and every figure about it quoted here, is in the study folder's note on signature programs.
 
-- **It reads** the object it runs on, through calls that read, seek and search its bytes; its trigger's count and first offset for each subsignature; the object's size; and, for an executable, its layout facts. Hook programs also see the facts of their hook point.
-- **It produces** at most one detection name, chosen while it runs; or new content, scanned as a child of its object; or nothing. A run that fails reports nothing, and the scan goes on.
+- **It reads** the object it runs on, through calls that read, seek and search its bytes; its trigger's count and first offset for each subsignature; the object's size; and, for an executable, its layout facts. Hook programs also see the facts of their hook point, and zero counts and offsets.
+- **It produces** at most one detection name, chosen while it runs; or new content, scanned as a child of its object, after which the run carries on; or nothing. A run that fails reports nothing, and the scan goes on.
 - **It can observe** its own memory: values, layout, which accesses fail and the pointer values themselves. These are what the signatures were tested against, so Debar reproduces them as the study folder records them (Constitution §2), except where the format leaves a result to the platform or to chance ("Where Debar gives one answer", below).
 - **The calls the pinned programs use** are 28 of the format's 107. The study folder's survey groups each pinned program by the first set of calls and facts it needs, and the build is sliced along those groups (below).
 
@@ -19,76 +19,94 @@ What follows is Debar's side. Everything about how the reference scanner does it
 | --- | --- | --- | --- | --- |
 | **An interpreter over a form lowered when the image is built** | Safe Rust; every access checked; no executable memory | Counted work, never a clock; one defined answer for every operation | Rarely run: a program costs nothing until its trigger matches; a dispatch per instruction | One module of a few thousand lines, no dependency |
 | An interpreter over the format's own bytecode, read at scan time | Same | Same | The format's encoding decoded on every run; type tables walked while it runs | Similar, but the format's encoding reaches the scan path, against §11 and "the image is read in place" |
-| Translate to WebAssembly when the image is built, run in an embedded engine | Depends on a large dependency with its own `unsafe`, reviewed and recorded (§18) | The engine's fuel metering is deterministic | Fast | A compiler of our own anyway, plus the engine. Its memory checks cover the whole linear memory, not each object, so a read past an object that must fail would succeed: checks would still have to be emitted, so the engine adds little |
+| Translate to WebAssembly when the image is built, run in an embedded engine | Depends on a large dependency with its own `unsafe`, reviewed and recorded (§18) | The engine's fuel metering is deterministic | Fast | A compiler of our own anyway, plus the engine. Its memory checks cover the whole linear memory, not each region, so a read past a region that must fail would succeed: checks would still have to be emitted, so the engine adds little |
 | Native code, generated when the image is built or as a scanner starts | Executable memory and `unsafe`; a code-generation dependency the size of the rest of Debar | Possible with counted instructions | Fastest, but programs run too rarely for it to show | Breaks "the same image on amd64 and arm64" if built into the image; a JIT costs start time against the 50 ms readiness budget |
 | Each pinned program rewritten by hand in Rust | Safe | Safe | Fast | Does not load the databases unchanged: every new program in an update would need a release |
 
-**Recommended: the first.** It is the only option that is safe Rust with no new dependency, keeps the format's encoding out of the image and the scan path, and gives one defined answer on every platform. Speed is not where programs cost: they run only after a rare trigger, and the scan-speed ratchet catches any cost they add.
+**Chosen: the first.** It is the only option that is safe Rust with no new dependency, keeps the format's encoding out of the image and the scan path, and gives one defined answer on every platform. Speed is not where programs cost: they run only after a rare trigger, and the scan-speed ratchet catches any cost they add.
 
 ## The design
 
 ### Lowered when the image is built
 
-The signature-format part already parses each program and checks it at load. It also lowers it into Debar's own program form, and only that form goes into the image:
+The signature-format part already parses each program and checks it at load. It also lowers it into Debar's own program form, and only that form goes into the image. Every rule of the format that a program can observe is lowered into neutral data here, so the runtime holds none of them (Constitution §11):
 
-- **Values in numbered slots of fixed width.** Memory is held as byte regions, and the part computes every type's size, alignment and member offsets. An element address is then a region, an offset and a scaled index, and no type table is read while a program runs.
+- **Values in numbered slots, and operations by explicit variant.** Each arithmetic, comparison, cast and shift is lowered to a variant that says exactly what it does: its width class, whether its result is masked to a declared width, how a 1-bit operand is read in a signed comparison, and the declared width a shift amount is checked against. The format's width rules are then the part's choice of variants, not the runtime's knowledge.
+- **Memory as regions with computed layouts.** The part computes every type's size, alignment and member offsets, and lays out each function's frame and the program's globals as the format does. An element address is a region, an offset and a scaled index; no type table is read while a program runs.
+- **Globals as the format initialises them.** The part writes each global's starting bytes, which hold exactly what the format puts there: only pointer and integer-array initialisers take effect, integer and struct initialisers read zero, and a zero pointer initialiser is a pointer to the start of the globals, not null. A direct read of the global at offset 0 is lowered to the constant zero.
+- **A pointer-numbering policy.** How the program sees a pointer's value is a small table the part writes: the number of each fact region, of the globals, the first number given to a buffer a call returns, and the rule for numbering frames as calls are entered and return. The runtime numbers regions by that table.
+- **A layout table for every fact region.** The trigger's counts and offsets, the object's size, an executable's facts, the host's description and a disassembled instruction are each a region whose fields, offsets and widths the part writes. The runtime fills a region by Debar's fact names, through the table.
 - **Control flow as instruction indices.** Every branch target, slot, constant and callee is checked to exist, and every call's arguments to match its callee. The runtime never meets an instruction that names something absent.
-- **Calls to the outside as host calls in Debar's own words.** These are a closed set the runtime defines: read the object, find bytes in it, report a detection, hand back new content, the executable's layout facts, and so on. The part maps each of the format's calls onto one, or onto a constant where the format's answer is fixed for the version Debar implements: the engine's level, and the environment a program can ask about.
-- **Not yet runnable, never half-run.** A program that uses a call with no host call yet, or does something the format leaves undefined, is accounted by the compiler as not yet runnable. It is never run half-way.
+- **Calls to the outside as host calls in Debar's own words.** These are a closed set the runtime defines: read the object, find bytes in it, report a detection, hand back new content, the executable's layout facts, and so on. Each lowered call carries the values the format uses for "not found" and for failure. The part maps each of the format's calls onto one, or onto a constant where the format's answer is fixed for the version Debar implements, such as the engine's level. Answers that depend on the scan's settings, the scan and database options, are computed from those settings through a mapping table the part writes.
 - **Fixed-width instruction records read in place**, like the backtracking programs, so a scanner decodes nothing at start.
 - **The rule for a reported name's class.** A program chooses its name while it runs, so the part writes the rule that gives a name its class into the image: strong, potentially unwanted or weak. The scan core applies it to names that did not exist when the image was built.
+- **Not yet runnable, never half-run.** A program that uses a call with no host call yet, or does something the format leaves undefined, is accounted by the compiler as not yet runnable, and is never run half-way.
 
-The image's current program section, which mirrors the format's own encoding, is replaced by this one. Nothing in the image or above the part names the format's opcodes, type numbering or calls (Constitution §11).
+The image's program section holds only this form. Nothing in the image or above the part names the format's opcodes, type numbering or calls.
+
+**What cannot be lowered.** Nothing found so far. The x86 decoder that disassembly needs is Debar's own and describes the x86 instruction set, not the format; only how its output is laid out, and the format's numbering of what it decodes, are tables the part writes. A rule found while building that cannot be lowered is listed here with its reason before the runtime depends on it.
 
 ### Run by an interpreter in the format-modules layer
 
-The runtime is a module of `debar-formats` (ARCHITECTURE: format modules "run a signature's program"); no new crate. It is given a program from the image, the object's bytes through `ObjectBytes`, the facts its trigger or hook point supplies, and the scan's work meter. It runs the program and returns what the run produced. It never calls another format module, and decides nothing about what is scanned next.
+The runtime is a module of `debar-formats`, as ARCHITECTURE gives format modules "run a signature's program"; no new crate. It is given a program from the image, the object's bytes through `ObjectBytes`, the facts its trigger or hook point supplies, and the scan's work meter. It runs the program and returns what the run produced. It never calls another format module, and decides nothing about what is scanned next.
 
-- **Memory.** Each run has its own regions: its globals, set from the image; a frame per call; its allocations; and read-only regions for the facts it is given. A pointer is a region and an offset, encoded as the program can observe it. Every load, store, copy and comparison is checked against its region before it touches a byte, and a failed check ends the run as a fault. Values are little-endian on every platform, and frames start zeroed.
-- **Safe Rust only.** No `unsafe`, no executable memory, no native code generated. Slots and regions are reached with fallible accessors (the workspace denies indexing that can panic).
-- **Work.** Every instruction counts against the run's instruction allowance and against the scan time limit, which counts work, never a clock (Constitution §16). The bytes a host call reads or searches also count against the scan time limit. Exhausting the allowance faults the run; exhausting the scan time limit ends the scan, as it does today.
-- **Outcomes.** A run ends with a detection name, new content to scan, nothing, or a fault: a bound reached, an access outside a region, a division by zero, or an abort the program asked for. A fault reports nothing, and the scan goes on. A fault caused by one of Debar's own bounds is named among the limits reached, so native mode reports the file as not wholly scanned rather than clean.
-- **The environment.** Every value a program can ask about its host is a constant written by the part, the same on every platform: the engine's level, the platform, the options. No program can give a different verdict on amd64 and arm64.
+- **Memory.** Each run has its own regions: its globals, set from the image; a frame per call; the buffers its calls return; and writable copies of the facts it is given. A pointer is a region and an offset, numbered by the part's policy. Every load, store, copy and comparison is checked against its region before it touches a byte; the region is the whole frame or the whole block of globals, as the format checks it. A failed check ends the run as a fault. Values are little-endian on every platform, and frames start zeroed.
+- **Calls nest as the format nests them.** A call fails the run when the format's frame count is already active, and a frame as large as the format refuses cannot be made. Both are reproduced behaviour (Constitution §2 and §20: a size that reproduces what a signature observes is behaviour, not a limit), each a requirement, and a run that meets them faults like any other failure, not as a limit reached.
+- **Safe Rust only.** No `unsafe`, no executable memory, no native code generated. Slots and regions are reached with fallible accessors, as the workspace denies indexing that can panic.
+- **Work.** Every instruction counts against the run's allowance (`limits.program-instructions`) and against the scan time limit, at one unit of the limit's work for each 11 instructions. That rate follows from the scan time limit's calibration and the fastest rate the study folder measured for the reference, rounded so that Debar's limit is never shorter than the reference's for the same run. It is a requirement beside the decoding and digesting rates. The bytes a host call reads or searches count as reading does. Exhausting the allowance faults the run, as a limit reached; exhausting the scan time limit ends the scan, as it does today.
+- **Outcomes.** A run ends with a detection name, nothing, or a fault: an access outside a region, a division by zero, the format's call depth, an abort, or `limits.program-instructions` or `memory.program` reached. A fault reports nothing and drops any name the run had set, and the scan goes on. A fault caused by one of Debar's own bounds is named among the limits reached, so native mode reports the file as not wholly scanned rather than clean.
+- **Re-entrant, and suspended while new content is scanned.** A run's whole state (its regions, frames, position and remaining allowance) is a value of its own. When a program hands back new content, the run is suspended, and the scan core scans the content as a child of the program's object, one level deeper. Any program the child triggers runs nested, with state of its own. The suspended run then resumes with the value the format's call returns to it: zero when nothing was written since the last hand-back; the format's refusal value when the limits refuse the content, which then stays pending; otherwise the child scan's result in the format's codes. That result is clean even when something inside was detected unless one detection is asked for, and otherwise says detected, too deep, out of time or too large. The codes are a table the part writes. The child's detection becomes the run's name only when one detection is asked for, as the format does. Content still unscanned when a run ends is scanned then, whatever the run's outcome. Nesting is bounded by `limits.depth`.
 
 ### Driven by the scan core
 
 Matching already reports a program's trigger as a logical event in evaluation order. It will also hand over what the program may read of the trigger: each subsignature's count and first offset. The scan core runs the program at that point in the order, the way it handles a rescan there:
 
 - **A detection** goes into the object's evidence exactly as a logical signature's would. In first-match mode, a strong one ends the scan.
-- **New content** is scanned as a child of the object, one level deeper, under every limit a child counts against. A detection inside it is reported at the program's object where the format does that.
-- **Hook programs** run where a format module publishes a hook point as a fact. The scan core runs every hook program of that kind whose trigger matched in the object's own pass, or which has no trigger. A format module never runs a program itself, so no format module calls another.
+- **New content** suspends the run while it is scanned as a child (above), under every limit a child counts against.
+- **Not yet runnable.** When the trigger of a program the image marks not yet runnable matches, the scan core records a `not-scanned` record (`what: step`, `cause: not-built`) at that object, as ARCHITECTURE's "What is not scanned" does for any step not built. A file with nothing detected is then not wholly scanned, never nothing found (Constitution §15). The compiler's account names every program not yet runnable, so an update that brings one is visible as it compiles.
+
+**Hook points are suspend points.** A format module that reaches a hook point does not run programs. It hands the scan core a hook point, the way it hands over a part, with the facts the hook may read: the hook's kind in Debar's words, its phase, and the facts' regions. The scan core runs, in order, every hook program of that kind whose trigger matched in the object's own pass, or which has no trigger. It then resumes the module with one outcome from a closed enum, matched without a catch-all arm:
+
+- **Continue.**
+- **Stop, clean:** the module stops its walk of the object, and what it has not handed over is not scanned, as the format does.
+- **Detection:** the name goes into the evidence, and the module stops.
+- **Flags changed:** the module carries on with the flags the hook set, for example which of a PDF's objects are extracted.
+
+Only the scan core calls the runtime. Hooks see zero counts and offsets, as the format gives them. How closely the after-unpacking hook of a Windows executable matches the reference also depends on Debar's unpackers, since that hook runs only where unpacking did not end the walk first.
 
 ### Where Debar gives one answer
 
-Where the format leaves a result to the machine, Debar gives one answer on every platform (Constitution §16). Each is recorded in the study folder's differences with the evidence that no pinned program reaches it:
+Where the format leaves a result to the machine, Debar gives one answer on every platform (Constitution §16). Each is recorded in the study folder's differences:
 
-- **The per-run bound is counted instructions, not elapsed time**, so a run finishes or not by what it does, never by how busy the machine is.
-- **A value read before it is written reads zero**, since frames start zeroed.
-- **An operation whose result differs by platform**, such as a 32-bit signed division that overflows, gets one defined result.
-- **The host's description** (architecture, system, versions) is one fixed description.
+- **The per-run bound is counted instructions, not elapsed time.** A run finishes or not by what it does, never by how busy the machine is. The default lets a run do what the reference does in its default time on the fastest machine measured. The pinned programs' own run lengths are not yet known; slice 1b measures each one's worst case by fuzzing and records it.
+- **A value read before it is written reads zero**, since frames start zeroed. Unlike the items below, pinned programs can observe this: by the study folder's survey, 7 read frame bytes that the format leaves holding whatever an earlier frame put there, on particular inputs, and 8 more could not be decided. What the format leaves there depends on the order of earlier runs, which is not one answer; zeroing is a decision for the owner.
+- **A program's globals start fresh for every run.** In the format they persist across runs and scans; no pinned program stores into its globals, so none can tell, and persisting them would make one file's verdict depend on the files scanned before it.
+- **An operation whose result differs by platform**, such as a 32-bit signed division that overflows, gets one defined result: the wrapped value. No pinned program contains one.
+- **The host's description** (architecture, system, versions) is one fixed description, of Linux on amd64. The one pinned program that reads it reads only the architecture, and only to stop on SPARC.
 
 ### Bounds, as settings
 
 Each bound is a setting (Constitution §20), and gets a requirement in `specs/` in the slice that builds it.
 
-| Setting | Bounds | Proposed default |
+| Setting | Bounds | Default |
 | --- | --- | --- |
-| `limits.program-instructions` | Instructions one run may execute, a host call counting as one | 2,500,000,000: what the reference's default per-run time allows at its measured rate, so the same runs finish |
-| `limits.program-calls` | Calls active at once in one run | 10,000, the format's own depth |
-| `memory.program` | Bytes one run may hold: globals, frames and allocations | 4 MiB, measured against the pinned programs in the first slice (largest frame 13,448 bytes) |
+| `limits.program-instructions` | Instructions one run may execute, a host call counting as one | 3,200,000,000: the fastest rate the study folder measured for the reference, times the format's default per-run time of 10 s |
+| `memory.program` | Bytes all the runs of one scan hold together, nested runs included: globals, frames, buffers and fact regions | 1 MiB: every pinned program's fixed needs (frames, globals and constant allocations, from the study folder's survey) held at every level of `limits.depth` at once, with room to spare |
 | `matching.programs` | Whether programs run at all | on |
-| `matching.unsigned-programs` | Whether programs from files outside a signed container run | off |
+| `matching.unsigned-programs` | Whether programs from database files outside the format's signed containers run (a file of the unsigned container kind, or one loaded on its own, is unsigned) | off |
+
+`memory.program` is one total for the scan, not one per run, so nesting cannot multiply it. It is part of a scan's peak memory (ARCHITECTURE, "Peak memory") and of what `memory.budget` admits, and its default is sized so that every 32 MiB memory requirement still holds; slice 2 measures it.
 
 Content a program hands back counts against `limits.file-size`, `limits.scan-size`, `limits.files` and `limits.depth` like any other child, and is produced bytes, kept as ARCHITECTURE's "Where an object's bytes live" keeps any module's output. No new setting bounds it.
 
-A scan runs one program at a time, so `memory.program` is added once to a scan's peak memory (ARCHITECTURE, "Peak memory") and to what `memory.budget` admits. Slice 2 measures that every 32 MiB memory requirement still holds at the defaults.
+**Why Debar's own program bounds do not bind first** (ARCHITECTURE, "Compatibility mode"): `limits.program-instructions` lets every run do what the reference does in its default time at its fastest measured rate; `memory.program` holds every pinned program's fixed needs. The exception is allocations: seven pinned programs allocate amounts that follow the input (a size read from the file, up to the format's own ceiling of 1 GiB per call). On an input built to make them allocate more than `memory.program` leaves, Debar's bound binds first, and the file is reported not wholly scanned, never clean. Those seven are in slices 3 and 4, which measure their real allocations on built inputs and the malware coverage, and raise the default if the 32 MiB requirements allow it.
 
-The compatibility package maps the reference's per-run time option onto `limits.program-instructions` at the rate the study folder measured, and its switches onto the two `matching.` settings.
+The compatibility package maps the reference's per-run time option onto `limits.program-instructions` at the same measured rate, and its switches onto the two `matching.` settings.
 
 ### Entry points (PRODUCT.md, "Security model")
 
-- **Signature databases.** "Signature programs confined" is upheld by construction: the host calls are the only way out of a run, and none reaches a file, the network, the clock, the environment or another object. It becomes a requirement in the second slice. A malformed program still fails the compile, naming it.
-- **Scanned content.** Every run is bounded by the settings above and by the scan time limit. It is memory safe, checked by fuzzing and in safe Rust. A Debar bound that stops a run is reported, never clean in native mode.
+- **Signature databases.** "Signature programs confined" is upheld by construction: the host calls are the only way out of a run, and none reaches a file, the network, the clock, the environment or another object. It becomes a requirement in slice 2. A malformed program still fails the compile, naming it.
+- **Scanned content.** Every run is bounded by the settings above and by the scan time limit. It is memory safe, checked by fuzzing and in safe Rust. A Debar bound that stops a run, and a program not yet runnable whose trigger matched, are reported, never clean in native mode.
 - **The compiled image.** The program section is read in place and bounded like every section. A damaged one fails loud, and an instruction that names something absent faults the run; it never reads out of bounds.
 - **Configuration.** The new settings follow the settings rules: lifting a bound is the operator's.
 
@@ -98,7 +116,7 @@ The compatibility package maps the reference's per-run time option onto `limits.
 - **The program reader** over a damaged image section.
 - **The runtime**, over programs generated to pass the lowering checks, with arbitrary object bytes and small bounds. It asserts that every run ends within its bounds, without a panic.
 
-The pinned programs, each with inputs built from its trigger, seed the corpus.
+The pinned programs, each with inputs built from its trigger, seed the corpus. Fuzzing them also measures each pinned program's worst-case instructions and memory.
 
 ## The build, in slices
 
@@ -106,12 +124,16 @@ Ordered by the detections each makes possible, from the survey in the study fold
 
 | # | Outcome | Programs | Names | Checked by |
 | --- | --- | --- | --- | --- |
-| 1 | The runtime, the lowering and the host calls that read the object: every program in the first group lowers and runs within its bounds | 65 | 73 | The compiler's account shows 65 runnable; each program runs on inputs built from its trigger; the three fuzz targets run |
-| 2 | Triggered programs run in the scan: trigger counts and offsets from matching, the scan core driving runs in evaluation order, the class rule, the settings, "Signature programs confined" in `specs/` | the same 65 | 73 | The harness's one remaining difference (`Eicar-Signature`) is gone; the reference's throughput is re-measured with programs on, and every budget passes |
+| 1a | The lowering and the image's program section: every program in the first group lowers, with its variants, layouts and policy as data | 65 | 73 | The compiler's account shows 65 lowered; the image is the same byte for byte across runs and architectures; the reader fuzz target runs |
+| 1b | The runtime and the host calls that read the object | 65 | 73 | Each of the 65 runs on inputs built from its trigger; the runtime fuzz target runs; each program's worst-case instructions and memory are measured and recorded |
+| 2 | Triggered programs run in the scan: trigger counts and offsets from matching, the scan core driving runs in evaluation order, the class rule, the settings and the instruction charge as requirements, not-runnable programs reported, "Signature programs confined" in `specs/` | the same 65 | 73 | The comparison shows no difference these programs make (today that is `Eicar-Signature`); the reference's throughput is re-measured with programs on; every budget passes, the 32 MiB memory requirements among them |
 | 3 | Executable facts and the allocation and search calls for triggered programs | 3 | 3 | Account; requirement tests on built inputs |
-| 4 | The two hook points of a Windows executable and new content handed back (`write`, extraction, the end-of-run scan, switching input) | 7 | 3 of their own, plus names found in what they write | The harness on built executables; real malware coverage |
-| 5 | x86 disassembly as a host call, Debar's own decoder, giving what the format's call gives | 4 (2 of them hook programs, which need slice 4 too) | 5 | Account; requirement tests; fuzz target for the decoder |
+| 4 | The two hook points of a Windows executable as suspend points, and new content handed back (`write`, extraction, the end-of-run scan, nested runs) | 7 | 3 of their own, plus names found in what they write | The harness on built executables; real malware coverage. Needs piece 6's executable module; the after-unpacking hook also depends on its unpackers |
+| 5 | x86 disassembly as a host call, Debar's own decoder, giving what the format's call gives | 4 (2 of them hook programs, which need slice 4 too) | 5 | Account; requirement tests; a fuzz target for the decoder |
 | 6 | Icon matching as a host call, once piece 6 matches icons | 1 | 1 | Account; harness |
-| 7 | The PDF hook points, with the PDF and object flags a hook can read and change | 2 | 0 | Account shows every pinned program runnable; the PDF ratchet holds |
 
-Slice 1 and slice 2 together are the outcome the roadmap waits on: 65 of 82 programs, and the only difference the comparison still shows. Slices 4 and 5 share the programs that need both a hook point and disassembly; whichever lands second makes them runnable. Piece 7 is done when the account shows every pinned program runnable and the comparison and the malware coverage show no difference a program makes.
+**The PDF hook points are not built.** Both pinned PDF hook programs end without effect at the functionality level Debar implements, at every hook point measured, so running them changes no result. Leaving them out is a difference a signature could observe only through a PDF hook program that does something, which no pinned database holds. It is recorded under Constitution §2 in the study folder's differences, with that evidence, for a person's decision.
+
+What makes this a rule rather than a list of programs: the part marks a program **inert** when every path through it, with the format's fixed answers folded in as constants, ends without a name, new content, a flag change or a stop. An inert program needs no hook point and is never reported. A hook program that is not inert, and whose hook point Debar does not build, is not yet runnable, and is reported as above when an object reaches that point.
+
+Slices 1a, 1b and 2 together are the outcome the roadmap waits on: 65 of 82 programs, and the only difference the comparison shows that a program makes. Slices 4 and 5 share the programs that need both a hook point and disassembly; whichever lands second makes them runnable. Piece 7 is done when the account shows every pinned program runnable but the two PDF hooks, and the comparison and the malware coverage show no difference a program makes.
