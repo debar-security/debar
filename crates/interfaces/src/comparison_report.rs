@@ -280,6 +280,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::MostProducedBytesHeld => "held-bytes",
         Limit::LargestDecoderHistory => "decoder",
         Limit::LargestDecodedFolder => "decoded-folder-size",
+        Limit::UndecodedCompression => "undecoded-compression",
         Limit::DamagedStructure => "damaged-structure",
         Limit::SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
         Limit::LargestHashedSection => "largest-hashed-section",

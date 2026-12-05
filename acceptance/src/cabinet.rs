@@ -1,0 +1,228 @@
+use std::io::{self, Write as _};
+
+use flate2::Compression as Level;
+use flate2::write::DeflateEncoder;
+
+const SIGNATURE: &[u8] = b"MSCF";
+const HEADER_BYTES: usize = 36;
+const FOLDER_BYTES: usize = 8;
+const FILE_FIXED_BYTES: usize = 16;
+pub const DATA_HEADER_BYTES: usize = 8;
+pub const FOLDER_INDEX_AT: usize = 8;
+const VERSION_MINOR: u8 = 3;
+const VERSION_MAJOR: u8 = 1;
+const STORED: u16 = 0;
+const MSZIP: u16 = 1;
+const MSZIP_MARK: &[u8] = b"CK";
+pub const BLOCK_BYTES: usize = 32 * 1024;
+const ARCHIVE_ATTRIBUTE: u16 = 0x20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
+    Stored,
+    Mszip,
+    Declared(u16),
+}
+
+#[derive(Debug, Clone)]
+pub struct File {
+    pub name: Vec<u8>,
+    pub contents: Vec<u8>,
+}
+
+impl File {
+    #[must_use]
+    pub fn new(name: &str, contents: &[u8]) -> Self {
+        Self {
+            name: name.as_bytes().to_vec(),
+            contents: contents.to_vec(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Folder {
+    pub compression: Compression,
+    pub files: Vec<File>,
+}
+
+impl Folder {
+    #[must_use]
+    pub fn of(compression: Compression, files: Vec<File>) -> Self {
+        Self { compression, files }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Layout {
+    pub blocks_at: Vec<Vec<usize>>,
+    pub file_entries_at: Vec<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Built {
+    pub bytes: Vec<u8>,
+    pub layout: Layout,
+}
+
+pub fn cabinet(folders: &[Folder]) -> io::Result<Vec<u8>> {
+    let listing: Vec<(usize, usize)> = folders
+        .iter()
+        .enumerate()
+        .flat_map(|(folder, contents)| (0..contents.files.len()).map(move |file| (folder, file)))
+        .collect();
+    Ok(cabinet_listing(folders, &listing)?.bytes)
+}
+
+pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Result<Built> {
+    let listed = listing
+        .iter()
+        .map(|&(folder, file)| listed_file(folders, folder, file))
+        .collect::<io::Result<Vec<Listed<'_>>>>()?;
+    let mut folder_data = Vec::new();
+    for folder in folders {
+        let joined: Vec<u8> = folder
+            .files
+            .iter()
+            .flat_map(|file| file.contents.iter().copied())
+            .collect();
+        folder_data.push(data_blocks(folder.compression, &joined)?);
+    }
+    let files_start = sum([HEADER_BYTES, product(FOLDER_BYTES, folders.len())?])?;
+    let file_table_bytes = listed.iter().try_fold(0usize, |total, listed| {
+        sum([total, FILE_FIXED_BYTES, listed.file.name.len(), 1])
+    })?;
+    let mut data_start = sum([files_start, file_table_bytes])?;
+    let mut layout = Layout::default();
+    let mut folder_table = Vec::new();
+    for (folder, blocks) in folders.iter().zip(&folder_data) {
+        folder_table.extend_from_slice(&u32_of(data_start)?.to_le_bytes());
+        folder_table.extend_from_slice(&u16_of(blocks.len())?.to_le_bytes());
+        let code = match folder.compression {
+            Compression::Stored => STORED,
+            Compression::Mszip => MSZIP,
+            Compression::Declared(code) => code,
+        };
+        folder_table.extend_from_slice(&code.to_le_bytes());
+        let mut starts = Vec::new();
+        for block in blocks {
+            starts.push(data_start);
+            data_start = sum([data_start, block.len()])?;
+        }
+        layout.blocks_at.push(starts);
+    }
+    let mut out = Vec::with_capacity(data_start);
+    out.extend_from_slice(SIGNATURE);
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&u32_of(data_start)?.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&u32_of(files_start)?.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.push(VERSION_MINOR);
+    out.push(VERSION_MAJOR);
+    out.extend_from_slice(&u16_of(folders.len())?.to_le_bytes());
+    out.extend_from_slice(&u16_of(listing.len())?.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&folder_table);
+    for listed in &listed {
+        layout.file_entries_at.push(out.len());
+        out.extend_from_slice(&u32_of(listed.file.contents.len())?.to_le_bytes());
+        out.extend_from_slice(&u32_of(listed.offset)?.to_le_bytes());
+        out.extend_from_slice(&u16_of(listed.folder)?.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&ARCHIVE_ATTRIBUTE.to_le_bytes());
+        out.extend_from_slice(&listed.file.name);
+        out.push(0);
+    }
+    for blocks in &folder_data {
+        for block in blocks {
+            out.extend_from_slice(block);
+        }
+    }
+    Ok(Built { bytes: out, layout })
+}
+
+struct Listed<'f> {
+    folder: usize,
+    offset: usize,
+    file: &'f File,
+}
+
+fn listed_file(folders: &[Folder], folder: usize, file: usize) -> io::Result<Listed<'_>> {
+    let files = &folders
+        .get(folder)
+        .ok_or_else(|| not_listed(folder, file))?
+        .files;
+    let earlier = files.get(..file).ok_or_else(|| not_listed(folder, file))?;
+    Ok(Listed {
+        folder,
+        offset: earlier.iter().try_fold(0usize, |total, earlier| {
+            sum([total, earlier.contents.len()])
+        })?,
+        file: files.get(file).ok_or_else(|| not_listed(folder, file))?,
+    })
+}
+
+fn not_listed(folder: usize, file: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("the listing names file {file} of folder {folder}, which the folders do not hold"),
+    )
+}
+
+fn sum<const N: usize>(terms: [usize; N]) -> io::Result<usize> {
+    terms
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)
+        .ok_or_else(too_large)
+}
+
+fn product(left: usize, right: usize) -> io::Result<usize> {
+    left.checked_mul(right).ok_or_else(too_large)
+}
+
+fn too_large() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the cabinet is larger than memory can address",
+    )
+}
+
+fn data_blocks(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+    let mut blocks = Vec::new();
+    for block in joined.chunks(BLOCK_BYTES) {
+        let packed = match compression {
+            Compression::Stored | Compression::Declared(_) => block.to_vec(),
+            Compression::Mszip => {
+                let mut encoder = DeflateEncoder::new(Vec::new(), Level::default());
+                encoder.write_all(block)?;
+                [MSZIP_MARK, encoder.finish()?.as_slice()].concat()
+            }
+        };
+        let mut data = Vec::with_capacity(packed.len().saturating_add(DATA_HEADER_BYTES));
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&u16_of(packed.len())?.to_le_bytes());
+        data.extend_from_slice(&u16_of(block.len())?.to_le_bytes());
+        data.extend_from_slice(&packed);
+        blocks.push(data);
+    }
+    Ok(blocks)
+}
+
+fn beyond_its_field() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "a value does not fit its field in the cabinet",
+    )
+}
+
+fn u32_of(value: usize) -> io::Result<u32> {
+    u32::try_from(value).map_err(|_| beyond_its_field())
+}
+
+fn u16_of(value: usize) -> io::Result<u16> {
+    u16::try_from(value).map_err(|_| beyond_its_field())
+}

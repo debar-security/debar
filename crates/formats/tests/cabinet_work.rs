@@ -1,0 +1,518 @@
+#![forbid(unsafe_code)]
+
+use std::alloc::System;
+use std::cell::RefCell;
+use std::io::Write as _;
+
+use cap::Cap;
+use debar_formats::{
+    CABINET_ARCHIVES, ContextOfTheObject, FormatModule, Limit, ModuleContext, ModuleError,
+    ModuleOutput, Object, ProducedBytesHeld, Reached, Room,
+};
+use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
+use debar_platform::input::{InputError, ObjectBytes};
+use flate2::Compression as Level;
+use flate2::write::DeflateEncoder;
+
+#[global_allocator]
+static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
+static MEASURING_THE_ALLOCATOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+type Outcome = Result<(), Box<dyn std::error::Error>>;
+type Built = Result<Vec<u8>, Box<dyn std::error::Error>>;
+
+const SIGNATURE: &[u8] = b"MSCF";
+const HEADER_BYTES: usize = 36;
+const FOLDER_BYTES: usize = 8;
+const FILE_ENTRY_BYTES: usize = 18;
+const FILE_NAME: &[u8] = b"f\0";
+const BLOCK_HEADER_BYTES: usize = 8;
+const STORED: u16 = 0;
+const MSZIP: u16 = 1;
+const MSZIP_MARK: &[u8] = b"CK";
+const BLOCK_DATA_BYTES: usize = 32 * 1024;
+const STORED_BLOCKS: usize = 128;
+const ENTRIES: usize = 400;
+const ALLOCATED_FOR_THE_CATALOGUE: usize = 256 * 1024;
+const ALLOCATED_FOR_EACH_ENTRY: usize = 1024;
+const MSZIP_BLOCKS: usize = 16;
+const RESTARTED_BLOCKS: usize = 3;
+const ONE_BYTE_BLOCKS: usize = 4200;
+const MSZIP_DECODER_HOLDS_AT_MOST: usize = 64 * 1024;
+const HELD_FOR_THE_CATALOGUE_AND_ITS_STATE: usize = 8 * 1024;
+const MALFORMED_FINAL_DEFLATE_BLOCK: u8 = 0b111;
+const LARGEST_FILE_END: u32 = 32_768 * 65_535;
+
+struct Member {
+    offset: u32,
+    length: u32,
+}
+
+struct Block {
+    payload: Vec<u8>,
+    decoded_length: usize,
+}
+
+fn added(terms: &[usize]) -> Result<usize, &'static str> {
+    terms
+        .iter()
+        .try_fold(0usize, |total, term| total.checked_add(*term))
+        .ok_or("the cabinet is larger than memory can address")
+}
+
+fn one_folder_cabinet(compression: u16, blocks: &[Block], members: &[Member]) -> Built {
+    let files_at = added(&[HEADER_BYTES, FOLDER_BYTES])?;
+    let data_at = added(&[
+        files_at,
+        FILE_ENTRY_BYTES
+            .checked_mul(members.len())
+            .ok_or("too many members")?,
+    ])?;
+    let block_bytes: Vec<usize> = blocks
+        .iter()
+        .map(|block| added(&[BLOCK_HEADER_BYTES, block.payload.len()]))
+        .collect::<Result<_, _>>()?;
+    let length = added(&[data_at, added(&block_bytes)?])?;
+    let mut cabinet = Vec::with_capacity(length);
+    cabinet.extend_from_slice(SIGNATURE);
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&u32::try_from(length)?.to_le_bytes());
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&u32::try_from(files_at)?.to_le_bytes());
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&[3, 1]);
+    cabinet.extend_from_slice(&1u16.to_le_bytes());
+    cabinet.extend_from_slice(&u16::try_from(members.len())?.to_le_bytes());
+    cabinet.extend_from_slice(&[0; 6]);
+    cabinet.extend_from_slice(&u32::try_from(data_at)?.to_le_bytes());
+    cabinet.extend_from_slice(&u16::try_from(blocks.len())?.to_le_bytes());
+    cabinet.extend_from_slice(&compression.to_le_bytes());
+    for member in members {
+        cabinet.extend_from_slice(&member.length.to_le_bytes());
+        cabinet.extend_from_slice(&member.offset.to_le_bytes());
+        cabinet.extend_from_slice(&[0; 8]);
+        cabinet.extend_from_slice(FILE_NAME);
+    }
+    for block in blocks {
+        cabinet.extend_from_slice(&0u32.to_le_bytes());
+        cabinet.extend_from_slice(&u16::try_from(block.payload.len())?.to_le_bytes());
+        cabinet.extend_from_slice(&u16::try_from(block.decoded_length)?.to_le_bytes());
+        cabinet.extend_from_slice(&block.payload);
+    }
+    Ok(cabinet)
+}
+
+const UNBOUNDED: Room = Room {
+    scan_time_spent: false,
+    largest_file: None,
+    scan_bytes_left: None,
+    files_left: None,
+};
+
+fn context(held: &ProducedBytesHeld) -> ModuleContext {
+    context_within(held, UNBOUNDED)
+}
+
+fn context_within(held: &ProducedBytesHeld, room: Room) -> ModuleContext {
+    ModuleContext::new(
+        ContextOfTheObject {
+            room,
+            room_to_produce: u64::MAX,
+            most_files: None,
+            deepest_level: 16,
+            most_decoded_script_bytes: None,
+            largest_page_normalised: None,
+            largest_page_without_tags: None,
+            largest_text_normalised: None,
+            largest_vba_module: None,
+            largest_decoder_history: 0,
+            found_inside_another: false,
+            facts_wanted: false,
+            current_kind: ObjectKind::MicrosoftCabinet,
+            text_normalised_in_pieces_of: None,
+        },
+        None,
+        WorkMeter::unlimited(),
+        held,
+    )
+}
+
+#[test]
+fn entries_listed_back_and_forth_over_a_large_stored_folder_cost_each_a_step_per_block_not_per_run()
+-> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let last_byte = u32::try_from(
+        STORED_BLOCKS
+            .checked_mul(BLOCK_DATA_BYTES)
+            .and_then(|end| end.checked_sub(1))
+            .ok_or("the folder is larger than memory can address")?,
+    )?;
+    let members = (0..u32::try_from(ENTRIES)?)
+        .map(|entry| Member {
+            offset: if entry % 2 == 0 {
+                last_byte.saturating_sub(entry)
+            } else {
+                entry
+            },
+            length: 1,
+        })
+        .collect::<Vec<_>>();
+    let blocks = (0..STORED_BLOCKS)
+        .map(|_| Block {
+            payload: vec![b'x'; BLOCK_DATA_BYTES],
+            decoded_length: BLOCK_DATA_BYTES,
+        })
+        .collect::<Vec<_>>();
+    let cabinet = one_folder_cabinet(STORED, &blocks, &members)?;
+    let held = ProducedBytesHeld::default();
+    let object = Object::held(cabinet, WorkMeter::unlimited());
+    let before = ALLOCATOR.total_allocated();
+    let mut files = CABINET_ARCHIVES.open(object, &mut context(&held))?;
+    let mut parts = 0usize;
+    while let Some(output) = files.next(&mut context(&held))? {
+        if matches!(output, ModuleOutput::Part(_)) {
+            parts = parts.saturating_add(1);
+        }
+    }
+    let allocated = ALLOCATOR.total_allocated().saturating_sub(before);
+
+    assert_eq!(parts, ENTRIES, "every one-byte file is extracted");
+    let bound = ENTRIES
+        .checked_mul(ALLOCATED_FOR_EACH_ENTRY)
+        .and_then(|entries| entries.checked_add(ALLOCATED_FOR_THE_CATALOGUE))
+        .ok_or("the bound is larger than memory can address")?;
+    assert!(
+        allocated <= bound,
+        "walking {ENTRIES} entries over {STORED_BLOCKS} blocks allocated {allocated} bytes, more than {bound}"
+    );
+    Ok(())
+}
+
+fn mszip_cabinet_of_one_large_member() -> Built {
+    let mut blocks = Vec::new();
+    for block in 0..MSZIP_BLOCKS {
+        let decoded: Vec<u8> = (0..BLOCK_DATA_BYTES)
+            .map(|at| u8::try_from((at ^ block) % 251).unwrap_or(0))
+            .collect();
+        let mut encoder = DeflateEncoder::new(Vec::new(), Level::default());
+        encoder.write_all(&decoded)?;
+        blocks.push(Block {
+            payload: [MSZIP_MARK, encoder.finish()?.as_slice()].concat(),
+            decoded_length: BLOCK_DATA_BYTES,
+        });
+    }
+    let length = MSZIP_BLOCKS
+        .checked_mul(BLOCK_DATA_BYTES)
+        .ok_or("the member is larger than memory can address")?;
+    one_folder_cabinet(
+        MSZIP,
+        &blocks,
+        &[Member {
+            offset: 0,
+            length: u32::try_from(length)?,
+        }],
+    )
+}
+
+#[test]
+fn a_cabinet_entry_is_handed_on_before_its_file_is_decoded() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cabinet = mszip_cabinet_of_one_large_member()?;
+    let held = ProducedBytesHeld::default();
+
+    let work = WorkMeter::unlimited();
+    let mut files = CABINET_ARCHIVES.open(
+        Object::held(cabinet.clone(), work.clone()),
+        &mut context(&held),
+    )?;
+    let first = files.next(&mut context(&held))?;
+    let spent_on_the_entry = work.spent();
+    let second = files.next(&mut context(&held))?;
+    assert!(matches!(first, Some(ModuleOutput::Entry(_))));
+    assert!(matches!(second, Some(ModuleOutput::Part(_))));
+    assert!(
+        spent_on_the_entry.saturating_add(1) < work.spent(),
+        "the entry was handed on after {spent_on_the_entry} units, its file after {}",
+        work.spent()
+    );
+
+    let mut files = CABINET_ARCHIVES.open(
+        Object::held(
+            cabinet,
+            WorkMeter::allowing(spent_on_the_entry.saturating_add(1)),
+        ),
+        &mut context(&held),
+    )?;
+    assert!(matches!(
+        files.next(&mut context(&held))?,
+        Some(ModuleOutput::Entry(_))
+    ));
+    assert!(matches!(
+        files.next(&mut context(&held)),
+        Err(ModuleError::Input(InputError::WorkSpent))
+    ));
+    Ok(())
+}
+
+struct FirstReadsKept<'b> {
+    bytes: &'b [u8],
+    read_first: RefCell<Vec<bool>>,
+    read_again_unread: RefCell<Vec<u64>>,
+}
+
+impl<'b> FirstReadsKept<'b> {
+    fn of(bytes: &'b [u8]) -> Self {
+        Self {
+            bytes,
+            read_first: RefCell::new(vec![false; bytes.len()]),
+            read_again_unread: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn offsets(offset: u64, into: &[u8]) -> std::ops::Range<usize> {
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        start..start.saturating_add(into.len())
+    }
+}
+
+impl ObjectBytes for FirstReadsKept<'_> {
+    fn length(&self) -> u64 {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_at(offset, into)?;
+        let mut read_first = self.read_first.borrow_mut();
+        for at in Self::offsets(offset, into) {
+            if let Some(read) = read_first.get_mut(at) {
+                *read = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_at(offset, into)?;
+        let read_first = self.read_first.borrow();
+        let mut unread = self.read_again_unread.borrow_mut();
+        for at in Self::offsets(offset, into) {
+            if !read_first.get(at).copied().unwrap_or(false) {
+                unread.push(u64::try_from(at).unwrap_or(u64::MAX));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn incompressible(length: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+fn mszip_cabinet_read_again_from_its_start() -> Built {
+    let mut blocks = Vec::new();
+    for block in 0..RESTARTED_BLOCKS {
+        let decoded = incompressible(BLOCK_DATA_BYTES, u64::try_from(block)?.saturating_add(7));
+        let mut encoder = DeflateEncoder::new(Vec::new(), Level::default());
+        encoder.write_all(&decoded)?;
+        blocks.push(Block {
+            payload: [MSZIP_MARK, encoder.finish()?.as_slice()].concat(),
+            decoded_length: BLOCK_DATA_BYTES,
+        });
+    }
+    let first_block = u32::try_from(BLOCK_DATA_BYTES)?;
+    one_folder_cabinet(
+        MSZIP,
+        &blocks,
+        &[
+            Member {
+                offset: 0,
+                length: first_block,
+            },
+            Member {
+                offset: 0,
+                length: first_block.saturating_mul(u32::try_from(RESTARTED_BLOCKS)?),
+            },
+        ],
+    )
+}
+
+#[test]
+fn a_folder_decoded_again_reads_for_the_first_time_every_byte_it_had_not_read() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cabinet = mszip_cabinet_read_again_from_its_start()?;
+    let bytes = FirstReadsKept::of(&cabinet);
+    let held = ProducedBytesHeld::default();
+    let mut files = CABINET_ARCHIVES.open(
+        Object::borrowed(&bytes, WorkMeter::unlimited()),
+        &mut context(&held),
+    )?;
+    let mut parts = 0usize;
+    while let Some(output) = files.next(&mut context(&held))? {
+        if matches!(output, ModuleOutput::Part(_)) {
+            parts = parts.saturating_add(1);
+        }
+    }
+
+    assert_eq!(parts, 2, "both files are extracted");
+    let unread = bytes.read_again_unread.borrow();
+    assert!(
+        unread.is_empty(),
+        "{} bytes were read again without having been read, the first at {:?}",
+        unread.len(),
+        unread.first()
+    );
+    Ok(())
+}
+
+#[test]
+fn an_mszip_decoder_over_blocks_of_one_byte_holds_no_more_than_one_decoder_is_allowed() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let blocks = MSZIP_MARK
+        .iter()
+        .copied()
+        .chain(std::iter::repeat_n(
+            MALFORMED_FINAL_DEFLATE_BLOCK,
+            ONE_BYTE_BLOCKS,
+        ))
+        .map(|byte| Block {
+            payload: vec![byte],
+            decoded_length: 1,
+        })
+        .collect::<Vec<_>>();
+    let cabinet = one_folder_cabinet(
+        MSZIP,
+        &blocks,
+        &[
+            Member {
+                offset: 0,
+                length: 1,
+            },
+            Member {
+                offset: 1,
+                length: 1,
+            },
+        ],
+    )?;
+    let held = ProducedBytesHeld::default();
+    let object = Object::held(cabinet, WorkMeter::unlimited());
+    let before = ALLOCATOR.allocated();
+    let mut files = CABINET_ARCHIVES.open(object, &mut context(&held))?;
+    let mut decoding = 0usize;
+    while let Some(output) = files.next(&mut context(&held))? {
+        if matches!(output, ModuleOutput::Part(_)) {
+            drop(output);
+            decoding = decoding.max(ALLOCATOR.allocated().saturating_sub(before));
+        }
+    }
+
+    let bound = MSZIP_DECODER_HOLDS_AT_MOST
+        .checked_add(HELD_FOR_THE_CATALOGUE_AND_ITS_STATE)
+        .ok_or("the bound is larger than memory can address")?;
+    assert!(decoding > 0, "a file was decoded");
+    assert!(
+        decoding <= bound,
+        "decoding over {ONE_BYTE_BLOCKS} one-byte blocks held {decoding} bytes, more than {bound}"
+    );
+    Ok(())
+}
+
+fn walked(
+    cabinet: Vec<u8>,
+    work: WorkMeter,
+    room: Room,
+) -> Result<(usize, Vec<Reached>), ModuleError> {
+    let held = ProducedBytesHeld::default();
+    let mut opening = context_within(&held, room);
+    let mut files = CABINET_ARCHIVES.open(Object::held(cabinet, work), &mut opening)?;
+    let mut reached = opening.into_refusals();
+    let mut parts = 0usize;
+    loop {
+        let mut walking = context_within(&held, room);
+        let output = files.next(&mut walking);
+        reached.extend(walking.into_refusals());
+        match output? {
+            Some(ModuleOutput::Part(_)) => parts = parts.saturating_add(1),
+            Some(_) => {}
+            None => return Ok((parts, reached)),
+        }
+    }
+}
+
+fn stored_blocks(count: usize) -> Vec<Block> {
+    (0..count)
+        .map(|_| Block {
+            payload: vec![b'x'; BLOCK_DATA_BYTES],
+            decoded_length: BLOCK_DATA_BYTES,
+        })
+        .collect()
+}
+
+#[test]
+fn a_file_cut_to_nothing_at_the_largest_file_end_is_named_as_damage() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cabinet = one_folder_cabinet(
+        STORED,
+        &stored_blocks(1),
+        &[Member {
+            offset: LARGEST_FILE_END,
+            length: 1,
+        }],
+    )?;
+
+    let (parts, reached) = walked(cabinet, WorkMeter::unlimited(), UNBOUNDED)?;
+
+    assert_eq!(parts, 0);
+    assert!(
+        reached.contains(&Reached::Silently(Limit::DamagedStructure)),
+        "{reached:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_file_count_limit_ends_a_cabinet_before_its_next_file_is_decoded() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cabinet = mszip_cabinet_of_one_large_member()?;
+    let work = WorkMeter::unlimited();
+    let mut files = CABINET_ARCHIVES.open(
+        Object::held(cabinet.clone(), work.clone()),
+        &mut context(&ProducedBytesHeld::default()),
+    )?;
+    files.next(&mut context(&ProducedBytesHeld::default()))?;
+    let spent_on_the_entry = work.spent();
+    let no_files_left = Room {
+        files_left: Some(0),
+        ..UNBOUNDED
+    };
+
+    let (parts, reached) = walked(
+        cabinet,
+        WorkMeter::allowing(spent_on_the_entry.saturating_add(1)),
+        no_files_left,
+    )?;
+
+    assert_eq!(parts, 0);
+    assert_eq!(reached, [Reached::Alerting(Limit::MostFiles)]);
+    Ok(())
+}

@@ -11,6 +11,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 pub mod bzip2_files;
+pub mod cabinet;
 pub mod coded_streams;
 mod held_bytes_losses;
 pub mod largest_file;

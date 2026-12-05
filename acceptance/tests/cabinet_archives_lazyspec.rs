@@ -1,0 +1,864 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use acceptance::cabinet::{
+    BLOCK_BYTES, Compression, DATA_HEADER_BYTES, FOLDER_INDEX_AT, File, Folder, cabinet,
+    cabinet_listing,
+};
+use acceptance::produced_bytes::seen_by_signatures;
+use acceptance::{
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    scratch_directory, write_file,
+};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+const FILE_TYPES: &str = "\
+0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
+1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+";
+const BODIES: &str = "\
+Test.Member:0:*:4d454d424552424f4459
+Test.Inner:0:*:494e4e4552424f445954455854
+";
+const MEMBER: &str = "Test.Member.UNOFFICIAL";
+const INNER: &str = "Test.Inner.UNOFFICIAL";
+const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
+const LIMIT_ALERT: &str = "Heuristics.Limits.Exceeded";
+const STORED_RUN: usize = 4096;
+const LZX_WINDOW_21: u16 = 0x1503;
+const QUANTUM_WINDOW_16: u16 = 0x1002;
+const UNKNOWN_COMPRESSION: u16 = 5;
+const MSZIP_MARK_BYTES: usize = 2;
+const STORED_DEFLATE_HEADER_BYTES: usize = 5;
+const DEFLATE_BLOCK_TYPE_BITS: u8 = 0b110;
+const DEFLATE_FINAL_BIT: u8 = 0b1;
+const DECODED_BEFORE_THE_FAILURE: usize = 64;
+const INPUT_REQUEST_BYTES: usize = 4096;
+
+fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let mut files = vec![("types.ftm", FILE_TYPES), ("local.ndb", BODIES)];
+    if !container_signatures.is_empty() {
+        files.push(("local.cdb", container_signatures));
+    }
+    for (name, contents) in files {
+        write_file(&databases.join(name), contents.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn objects(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) -> Vec<Value> {
+    let input = directory.join("input");
+    write_file(&input, contents).unwrap();
+    let mut all = vec!["--every-match"];
+    all.extend_from_slice(options);
+    comparison_report_objects(image, &all, &input, directory).unwrap()
+}
+
+fn text_holding(body: &[u8], tag: &str, repeated: usize) -> Vec<u8> {
+    let mut text = Vec::new();
+    for line in 0..repeated {
+        text.extend_from_slice(format!("line {line} of {tag}, words and words\n").as_bytes());
+    }
+    text.extend_from_slice(body);
+    text.push(b'\n');
+    text
+}
+
+fn text_of_length(tag: &str, length: usize) -> Vec<u8> {
+    let mut text = Vec::new();
+    let mut line = 0usize;
+    while text.len() < length {
+        text.extend_from_slice(format!("{tag} line {line}, plain words\n").as_bytes());
+        line += 1;
+    }
+    text.truncate(length);
+    text
+}
+
+fn noise(seed: u32, length: usize) -> Vec<u8> {
+    let mut state = seed;
+    (0..length)
+        .map(|_| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            state.to_be_bytes()[1]
+        })
+        .collect()
+}
+
+fn stub(length: u32) -> Vec<u8> {
+    (0..length)
+        .map(|at| u8::try_from(at.wrapping_mul(7).wrapping_add(3) % 251).unwrap())
+        .collect()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    lowercase_hex(&Sha256::digest(bytes))
+}
+
+fn children_of<'f>(found: &'f [Value], parent: &Value) -> Vec<&'f Value> {
+    found
+        .iter()
+        .filter(|object| object["parent"] == parent["id"])
+        .collect()
+}
+
+fn members(found: &[Value]) -> Vec<&Value> {
+    children_of(found, &found[0])
+}
+
+fn hashes(objects: &[&Value]) -> Vec<String> {
+    objects
+        .iter()
+        .map(|object| object["sha256"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn member_hashes(found: &[Value]) -> Vec<String> {
+    hashes(&members(found))
+}
+
+fn distinct(object: &Value) -> Vec<String> {
+    let mut names = detections(object);
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn limits_of(object: &Value) -> BTreeSet<String> {
+    object["limits"]
+        .as_array()
+        .map_or_else(BTreeSet::new, |limits| {
+            limits
+                .iter()
+                .filter_map(|limit| limit.as_str().map(str::to_owned))
+                .collect()
+        })
+}
+
+fn names(listed: &[&str]) -> BTreeSet<String> {
+    listed.iter().map(|name| (*name).to_owned()).collect()
+}
+
+fn limit_alerts(found: &[Value]) -> Vec<String> {
+    found
+        .iter()
+        .flat_map(detections)
+        .filter(|name| name.starts_with(LIMIT_ALERT))
+        .collect()
+}
+
+fn container_detections(object: &Value) -> Vec<String> {
+    distinct(object)
+        .into_iter()
+        .filter(|name| name != MEMBER && name != INNER)
+        .collect()
+}
+
+#[test]
+fn a_cabs_files_are_scanned_as_objects_of_their_own() {
+    const REQUIREMENT: &str = "A CAB's Files Are Scanned As Objects Of Their Own";
+    let (directory, compiled) = databases("cab-files", "");
+    let first = text_holding(b"MEMBERBODY", "the first stored file", 40);
+    let second = text_holding(b"INNERBODYTEXT", "the second stored file", 40);
+    let large = text_holding(
+        b"INNERBODYTEXT",
+        "a compressed file over three blocks",
+        2_500,
+    );
+    let last = text_holding(b"MEMBERBODY", "the last compressed file", 40);
+    let alone = text_holding(b"INNERBODYTEXT", "a file in a folder of its own", 40);
+    let head = text_holding(
+        b"MEMBERBODY",
+        "a file listed after the one it precedes",
+        1_000,
+    );
+    let tail = text_holding(
+        b"INNERBODYTEXT",
+        "a file listed before the one it follows",
+        1_000,
+    );
+    assert!(large.len() > 2 * BLOCK_BYTES);
+    let folders = [
+        Folder::of(
+            Compression::Stored,
+            vec![
+                File::new("first.txt", &first),
+                File::new("second.txt", &second),
+            ],
+        ),
+        Folder::of(
+            Compression::Mszip,
+            vec![
+                File::new("large.txt", &large),
+                File::new("empty.txt", b""),
+                File::new("last.txt", &last),
+            ],
+        ),
+        Folder::of(Compression::Mszip, vec![File::new("alone.txt", &alone)]),
+        Folder::of(
+            Compression::Mszip,
+            vec![File::new("head.txt", &head), File::new("tail.txt", &tail)],
+        ),
+    ];
+    let built = cabinet_listing(
+        &folders,
+        &[
+            (0, 1),
+            (1, 0),
+            (0, 0),
+            (1, 1),
+            (1, 2),
+            (2, 0),
+            (3, 1),
+            (3, 0),
+        ],
+    )
+    .unwrap();
+
+    let found = objects(&directory, &compiled.image, &built.bytes, &[]);
+
+    assert_eq!(found[0]["type"], "CL_TYPE_MSCAB", "{REQUIREMENT}");
+    let files = members(&found);
+    assert_eq!(
+        hashes(&files),
+        [
+            sha256(&second),
+            sha256(&large),
+            sha256(&first),
+            sha256(&last),
+            sha256(&alone),
+            sha256(&tail),
+            sha256(&head)
+        ],
+        "{REQUIREMENT}"
+    );
+    for file in &files {
+        assert_eq!(file["depth"], 1, "{REQUIREMENT}");
+    }
+    let reported: Vec<Vec<String>> = files.iter().map(|file| distinct(file)).collect();
+    assert_eq!(
+        reported,
+        [
+            vec![INNER],
+            vec![INNER],
+            vec![MEMBER],
+            vec![MEMBER],
+            vec![INNER],
+            vec![INNER],
+            vec![MEMBER]
+        ],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(limits_of(&found[0]), names(&[]), "{REQUIREMENT}");
+}
+
+#[test]
+fn each_cab_entry_is_tested_against_container_signatures_by_its_name_size_and_position() {
+    const REQUIREMENT: &str =
+        "Each CAB Entry Is Tested Against Container Signatures By Its Name, Size And Position";
+    let evil = b"seventeen bytes!\n";
+    let size = evil.len();
+    let signatures = format!(
+        "\
+Test.First:CL_TYPE_MSCAB:*:^readme\\.txt$:0:*:0:0:*:
+Test.Entry:CL_TYPE_MSCAB:*:^d/evil\\.exe$:0:{size}:0:1:*:
+Test.Empty:CL_TYPE_MSCAB:*:^e\\.txt$:0:0:*:2:*:
+Test.Kept:CL_TYPE_MSCAB:*:^dir\\\\sub/x\\.bin$:*:*:*:3:*:
+Test.Normalised:CL_TYPE_MSCAB:*:^dir/sub/x\\.bin$:*:*:*:3:*:
+Test.Unextracted:CL_TYPE_MSCAB:*:^z\\.bin$:0:3000:*:4:*:
+Test.AsZip:CL_TYPE_ZIP:*:evil:*:*:*:*:*:
+Test.WrongPosition:CL_TYPE_MSCAB:*:^d/evil\\.exe$:*:*:*:2:*:
+"
+    );
+    let (directory, compiled) = databases("cab-container-signatures", &signatures);
+    let archive = cabinet(&[
+        Folder::of(
+            Compression::Mszip,
+            vec![
+                File::new("readme.txt", b"a readme to come first\n"),
+                File::new("d/evil.exe", evil),
+                File::new("e.txt", b""),
+                File::new("dir\\sub/x.bin", b"a name kept as stored\n"),
+            ],
+        ),
+        Folder::of(
+            Compression::Declared(UNKNOWN_COMPRESSION),
+            vec![File::new("z.bin", &text_of_length("unextracted", 3000))],
+        ),
+    ])
+    .unwrap();
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        distinct(&found[0]),
+        [
+            "Test.Empty.UNOFFICIAL",
+            "Test.Entry.UNOFFICIAL",
+            "Test.First.UNOFFICIAL",
+            "Test.Kept.UNOFFICIAL",
+            "Test.Unextracted.UNOFFICIAL",
+        ],
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn a_cab_archive_after_other_bytes_is_scanned_from_its_header_when_every_entry_reads() {
+    const REQUIREMENT: &str =
+        "A CAB Archive After Other Bytes Is Scanned From Its Header When Every Entry Reads";
+    let (directory, compiled) = databases("cab-after-other-bytes", "");
+    let inside = text_holding(b"MEMBERBODY", "a file of a cabinet after a stub", 30);
+    let archive = cabinet(&[Folder::of(
+        Compression::Mszip,
+        vec![File::new("a.txt", &inside)],
+    )])
+    .unwrap();
+    let host = [stub(4096), archive.clone(), stub(3000)].concat();
+
+    let found = objects(&directory, &compiled.image, &host, &[]);
+
+    let embedded = members(&found);
+    assert_eq!(hashes(&embedded), [sha256(&archive)], "{REQUIREMENT}");
+    assert_eq!(embedded[0]["type"], "CL_TYPE_MSCAB", "{REQUIREMENT}");
+    let files = children_of(&found, embedded[0]);
+    assert_eq!(hashes(&files), [sha256(&inside)], "{REQUIREMENT}");
+    assert_eq!(distinct(files[0]), [MEMBER], "{REQUIREMENT}");
+
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::Stored,
+            vec![
+                File::new("lost.bin", b"an entry without a folder\n"),
+                File::new("a.txt", &inside),
+            ],
+        )],
+        &[(0, 0), (0, 1)],
+    )
+    .unwrap();
+    let mut damaged = built.bytes;
+    let index_at = built.layout.file_entries_at[0] + FOLDER_INDEX_AT;
+    damaged[index_at] = 9;
+    let host = [stub(4096), damaged.clone(), stub(3000)].concat();
+
+    let found = objects(&directory, &compiled.image, &host, &[]);
+
+    assert_eq!(
+        members(&found).len(),
+        0,
+        "{REQUIREMENT}: an entry without its folder"
+    );
+    let found = objects(&directory, &compiled.image, &damaged, &[]);
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&inside)],
+        "{REQUIREMENT}: the same cabinet at the start of the file"
+    );
+}
+
+#[test]
+fn a_cab_entry_whose_folder_does_not_exist_is_passed_over() {
+    const REQUIREMENT: &str = "A CAB Entry Whose Folder Does Not Exist Is Passed Over";
+    let (directory, compiled) = databases(
+        "cab-entry-without-folder",
+        "\
+Test.Lost:CL_TYPE_MSCAB:*:^lost\\.bin$:*:*:*:*:*:
+Test.B:CL_TYPE_MSCAB:*:^b\\.txt$:*:*:*:0:*:
+Test.C:CL_TYPE_MSCAB:*:^c\\.txt$:*:*:*:1:*:
+",
+    );
+    let second = text_holding(b"MEMBERBODY", "the second entry", 30);
+    let third = text_holding(b"INNERBODYTEXT", "the third entry", 30);
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::Stored,
+            vec![
+                File::new("lost.bin", b"an entry without a folder\n"),
+                File::new("b.txt", &second),
+                File::new("c.txt", &third),
+            ],
+        )],
+        &[(0, 0), (0, 1), (0, 2)],
+    )
+    .unwrap();
+    let mut archive = built.bytes;
+    archive[built.layout.file_entries_at[0] + FOLDER_INDEX_AT] = 7;
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        container_detections(&found[0]),
+        ["Test.B.UNOFFICIAL", "Test.C.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&second), sha256(&third)],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["damaged-structure"]),
+        "{REQUIREMENT}"
+    );
+    for entry_at in &built.layout.file_entries_at {
+        archive[entry_at + FOLDER_INDEX_AT] = 7;
+    }
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+    assert!(
+        container_detections(&found[0]).is_empty() && members(&found).is_empty(),
+        "{REQUIREMENT}: a cabinet whose every entry is passed over"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["damaged-structure"]),
+        "{REQUIREMENT}: a cabinet whose every entry is passed over still names damaged-structure"
+    );
+}
+
+#[test]
+fn a_cab_file_cut_short_by_damage_keeps_what_its_folder_gave() {
+    const REQUIREMENT: &str = "A CAB File Cut Short By Damage Keeps What Its Folder Gave";
+    let (directory, compiled) = databases("cab-damage", "");
+    a_stored_folder_cut_short(&directory, &compiled, REQUIREMENT);
+    an_mszip_block_that_fails_to_decode(&directory, &compiled, REQUIREMENT);
+    an_mszip_folder_cut_short(&directory, &compiled, REQUIREMENT);
+}
+
+fn a_stored_folder_cut_short(directory: &Path, compiled: &CompiledImage, requirement: &str) {
+    let files = [
+        text_of_length("first", 20_000),
+        text_of_length("second", 20_000),
+        text_of_length("third", 20_000),
+    ];
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::Stored,
+            vec![
+                File::new("a.txt", &files[0]),
+                File::new("b.txt", &files[1]),
+                File::new("c.txt", &files[2]),
+            ],
+        )],
+        &[(0, 0), (0, 1), (0, 2)],
+    )
+    .unwrap();
+    let cut_at = built.layout.blocks_at[0][1] + DATA_HEADER_BYTES + 1000;
+    let found = objects(directory, &compiled.image, &built.bytes[..cut_at], &[]);
+    let held_of_the_second = (BLOCK_BYTES - 20_000) / STORED_RUN * STORED_RUN;
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&files[0]), sha256(&files[1][..held_of_the_second])],
+        "{requirement}: a stored folder cut in its second block"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["damaged-structure"]),
+        "{requirement}"
+    );
+    let reversed = cabinet_listing(
+        &[Folder::of(
+            Compression::Stored,
+            vec![
+                File::new("a.txt", &files[0]),
+                File::new("b.txt", &files[1]),
+                File::new("c.txt", &files[2]),
+            ],
+        )],
+        &[(0, 1), (0, 0)],
+    )
+    .unwrap();
+    let cut_at = reversed.layout.blocks_at[0][1] + DATA_HEADER_BYTES + 1000;
+    let found = objects(directory, &compiled.image, &reversed.bytes[..cut_at], &[]);
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&files[1][..held_of_the_second]), sha256(&files[0])],
+        "{requirement}: a file listed after the cut at a lower offset holds the same bytes it holds when listed first"
+    );
+}
+
+fn an_mszip_block_that_fails_to_decode(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    let first = text_of_length("first compressed", 40_000);
+    let second = text_of_length("second compressed", 40_000);
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::Mszip,
+            vec![File::new("a.txt", &first), File::new("b.txt", &second)],
+        )],
+        &[(0, 0), (0, 1)],
+    )
+    .unwrap();
+    let deflate_at = built.layout.blocks_at[0][1] + DATA_HEADER_BYTES + MSZIP_MARK_BYTES;
+    let mut bad_block = built.bytes.clone();
+    bad_block[deflate_at] |= 0x06;
+    let mut decoded = [first.as_slice(), second.as_slice()].concat();
+    decoded[BLOCK_BYTES..2 * BLOCK_BYTES].fill(0);
+    let found = objects(directory, &compiled.image, &bad_block, &[]);
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&decoded[..40_000]), sha256(&decoded[40_000..])],
+        "{requirement}: an MSZIP block that fails to decode"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["damaged-structure"]),
+        "{requirement}: a file decoded at or after an MSZIP block that failed to decode"
+    );
+
+    let kept = [b'Q'; DECODED_BEFORE_THE_FAILURE];
+    let length = u16::try_from(kept.len()).unwrap();
+    let failing_part_way = [
+        &[0u8][..],
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        &kept,
+        &[DEFLATE_FINAL_BIT | DEFLATE_BLOCK_TYPE_BITS],
+    ]
+    .concat();
+    let payload_end = built.layout.blocks_at[0][2];
+    assert!(deflate_at + failing_part_way.len() <= payload_end);
+    let mut bad_block = built.bytes.clone();
+    bad_block[deflate_at..deflate_at + failing_part_way.len()].copy_from_slice(&failing_part_way);
+    let mut decoded = [first.as_slice(), second.as_slice()].concat();
+    decoded[BLOCK_BYTES..BLOCK_BYTES + kept.len()].copy_from_slice(&kept);
+    decoded[BLOCK_BYTES + kept.len()..2 * BLOCK_BYTES].fill(0);
+    let found = objects(directory, &compiled.image, &bad_block, &[]);
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&decoded[..40_000]), sha256(&decoded[40_000..])],
+        "{requirement}: an MSZIP block that fails to decode keeps what was decoded of it, followed by zeros to 32 KiB"
+    );
+}
+
+fn stored_deflate_bytes_within(payload: &[u8], read: usize, requirement: &str) -> usize {
+    let mut at = MSZIP_MARK_BYTES;
+    let mut decoded = 0;
+    while at + STORED_DEFLATE_HEADER_BYTES <= read {
+        let header = payload[at];
+        assert_eq!(
+            header & DEFLATE_BLOCK_TYPE_BITS,
+            0,
+            "{requirement}: the first block holds only stored deflate blocks, so its payload maps to its bytes one to one"
+        );
+        let length = usize::from(u16::from_le_bytes([payload[at + 1], payload[at + 2]]));
+        at += STORED_DEFLATE_HEADER_BYTES;
+        decoded += length.min(read.saturating_sub(at));
+        at += length;
+        if header & DEFLATE_FINAL_BIT != 0 {
+            break;
+        }
+    }
+    decoded
+}
+
+fn an_mszip_folder_cut_short(directory: &Path, compiled: &CompiledImage, requirement: &str) {
+    let first = noise(7, 40_000);
+    let second = text_of_length("after the cut", 10_000);
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::Mszip,
+            vec![File::new("a.bin", &first), File::new("b.txt", &second)],
+        )],
+        &[(0, 0), (0, 1)],
+    )
+    .unwrap();
+    let cut_at = built.layout.blocks_at[0][1] + DATA_HEADER_BYTES + 100;
+    let input = &built.bytes[..cut_at];
+    let written = directory.join("objects");
+    std::fs::create_dir_all(&written).unwrap();
+    let input_path = directory.join("input");
+    write_file(&input_path, input).unwrap();
+    let found = comparison_report_objects(
+        &compiled.image,
+        &["--objects", written.to_str().unwrap(), "--every-match"],
+        &input_path,
+        directory,
+    )
+    .unwrap();
+    let files = members(&found);
+    assert_eq!(
+        files.len(),
+        1,
+        "{requirement}: an MSZIP folder cut in its second block"
+    );
+    assert_eq!(files[0]["size"], BLOCK_BYTES, "{requirement}");
+    let held = std::fs::read(written.join(files[0]["sha256"].as_str().unwrap())).unwrap();
+    let first_block = built.layout.blocks_at[0][0];
+    let payload_length = usize::from(u16::from_le_bytes([
+        built.bytes[first_block + 4],
+        built.bytes[first_block + 5],
+    ]));
+    let payload_at = first_block + DATA_HEADER_BYTES;
+    let payload = &built.bytes[payload_at..payload_at + payload_length];
+    let decoded_before_the_cut = stored_deflate_bytes_within(
+        payload,
+        payload_length / INPUT_REQUEST_BYTES * INPUT_REQUEST_BYTES,
+        requirement,
+    );
+    assert_eq!(
+        held[..decoded_before_the_cut],
+        first[..decoded_before_the_cut],
+        "{requirement}: every byte read in whole requests before the cut is kept"
+    );
+    assert!(
+        held[decoded_before_the_cut..].iter().all(|byte| *byte == 0),
+        "{requirement}: the rest of the block being decoded is zeros"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["damaged-structure"]),
+        "{requirement}"
+    );
+}
+
+fn a_file_that_spends_the_scan_size_limit_exactly(
+    directory: &Path,
+    compiled: &CompiledImage,
+    small: &[u8],
+    requirement: &str,
+) {
+    let fills_the_scan = noise(15, 20_000);
+    let archive = cabinet(&[Folder::of(
+        Compression::Stored,
+        vec![
+            File::new("z.bin", &fills_the_scan),
+            File::new("a.txt", small),
+        ],
+    )])
+    .unwrap();
+    let scan_size = (archive.len() + fills_the_scan.len()).to_string();
+    let found = objects(
+        directory,
+        &compiled.image,
+        &archive,
+        &["--max-scan-size", &scan_size],
+    );
+    assert_eq!(
+        (member_hashes(&found), container_detections(&found[0])),
+        (
+            vec![sha256(&fills_the_scan)],
+            vec!["Test.A.UNOFFICIAL".to_owned()]
+        ),
+        "{requirement}: a file that spends the scan-size limit exactly"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["scan-size"]),
+        "{requirement}: a file left unscanned because the scan-size limit is spent names scan-size among the limits reached, unless it is empty"
+    );
+
+    let archive = cabinet(&[Folder::of(
+        Compression::Stored,
+        vec![
+            File::new("z.bin", &fills_the_scan),
+            File::new("e.txt", b""),
+            File::new("a.txt", small),
+        ],
+    )])
+    .unwrap();
+    let scan_size = (archive.len() + fills_the_scan.len()).to_string();
+    let found = objects(
+        directory,
+        &compiled.image,
+        &archive,
+        &["--max-scan-size", &scan_size],
+    );
+    assert_eq!(
+        (member_hashes(&found), limits_of(&found[0])),
+        (vec![sha256(&fills_the_scan)], names(&["scan-size"])),
+        "{requirement}: a later file left unscanned because the scan-size limit is spent names scan-size among the limits reached, though the next entry's file is empty"
+    );
+
+    let found = objects(
+        directory,
+        &compiled.image,
+        &archive,
+        &["--max-scan-size", &scan_size, "--max-files", "2"],
+    );
+    assert_eq!(
+        (member_hashes(&found), limits_of(&found[0])),
+        (
+            vec![sha256(&fills_the_scan)],
+            names(&["files", "scan-size"])
+        ),
+        "{requirement}: a file left unscanned because the scan-size limit is spent names scan-size among the limits reached, unless it is empty, when the file-count limit is spent on the same file"
+    );
+}
+
+#[test]
+fn a_cab_file_over_a_size_limit_is_cut_to_fit() {
+    const REQUIREMENT: &str = "A CAB File Over A Size Limit Is Cut To Fit";
+    let (directory, compiled) = databases(
+        "cab-size-limits",
+        "\
+Test.A:CL_TYPE_MSCAB:*:^a\\.txt$:*:*:*:1:*:
+Test.C:CL_TYPE_MSCAB:*:^c\\.txt$:*:*:*:2:*:
+",
+    );
+    let mut large = noise(14, 4096).repeat(74);
+    large.truncate(300_000);
+    let small = text_holding(b"MEMBERBODY", "a small file", 10);
+    let archive = cabinet(&[Folder::of(
+        Compression::Mszip,
+        vec![File::new("z.txt", &large), File::new("a.txt", &small)],
+    )])
+    .unwrap();
+    assert!(archive.len() < 50_000);
+
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &archive,
+        &["--max-file-size", "50000", "--alert-exceeds-max"],
+    );
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&large[..50_000]), sha256(&small)],
+        "{REQUIREMENT}: the file-size limit"
+    );
+    assert_eq!(limit_alerts(&found), Vec::<String>::new(), "{REQUIREMENT}");
+
+    let left_for_the_file = 69_218;
+    let scan_size = (archive.len() + left_for_the_file).to_string();
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &archive,
+        &["--max-scan-size", &scan_size, "--alert-exceeds-max"],
+    );
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&large[..left_for_the_file])],
+        "{REQUIREMENT}: the scan-size limit"
+    );
+    assert_eq!(
+        container_detections(&found[0]),
+        ["Test.A.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+
+    a_file_that_spends_the_scan_size_limit_exactly(&directory, &compiled, &small, REQUIREMENT);
+
+    let files = [
+        text_holding(b"nothing", "the first of three", 10),
+        text_holding(b"nothing", "the second of three", 10),
+        text_holding(b"nothing", "the third of three", 10),
+    ];
+    let archive = cabinet(&[Folder::of(
+        Compression::Stored,
+        vec![
+            File::new("a.txt", &files[0]),
+            File::new("b.txt", &files[1]),
+            File::new("c.txt", &files[2]),
+        ],
+    )])
+    .unwrap();
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &archive,
+        &["--max-files", "2", "--alert-exceeds-max"],
+    );
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&files[0])],
+        "{REQUIREMENT}: the file-count limit"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|object| distinct(object).contains(&MAX_FILES.to_owned())),
+        "{REQUIREMENT}"
+    );
+    assert!(
+        found
+            .iter()
+            .all(|object| !distinct(object).contains(&"Test.C.UNOFFICIAL".to_owned())),
+        "{REQUIREMENT}: the file-count limit ends entry tests"
+    );
+}
+
+#[test]
+fn a_cab_file_compressed_with_lzx_or_quantum_is_tested_and_reported_as_not_wholly_scanned() {
+    const REQUIREMENT: &str =
+        "A CAB File Compressed With LZX Or Quantum Is Tested And Reported As Not Wholly Scanned";
+    let (directory, compiled) = databases(
+        "cab-lzx-quantum",
+        "\
+Test.Lzx:CL_TYPE_MSCAB:*:^l\\.bin$:0:3000:*:0:*:
+Test.Quantum:CL_TYPE_MSCAB:*:^q\\.bin$:0:3000:*:1:*:
+Test.Unknown:CL_TYPE_MSCAB:*:^u\\.bin$:0:3000:*:3:*:
+",
+    );
+    let body = text_of_length("plain content", 3000);
+    let stored = text_holding(b"INNERBODYTEXT", "a stored file beside them", 20);
+    let archive = cabinet(&[
+        Folder::of(
+            Compression::Declared(LZX_WINDOW_21),
+            vec![File::new("l.bin", &body)],
+        ),
+        Folder::of(
+            Compression::Declared(QUANTUM_WINDOW_16),
+            vec![File::new("q.bin", &body)],
+        ),
+        Folder::of(Compression::Stored, vec![File::new("s.txt", &stored)]),
+        Folder::of(
+            Compression::Declared(UNKNOWN_COMPRESSION),
+            vec![File::new("u.bin", &body)],
+        ),
+    ])
+    .unwrap();
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        container_detections(&found[0]),
+        [
+            "Test.Lzx.UNOFFICIAL",
+            "Test.Quantum.UNOFFICIAL",
+            "Test.Unknown.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(member_hashes(&found), [sha256(&stored)], "{REQUIREMENT}");
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["damaged-structure", "undecoded-compression"]),
+        "{REQUIREMENT}"
+    );
+
+    let only_lzx = cabinet(&[Folder::of(
+        Compression::Declared(LZX_WINDOW_21),
+        vec![File::new("l.bin", &body)],
+    )])
+    .unwrap();
+    let input = directory.join("native-input");
+    write_file(&input, &only_lzx).unwrap();
+    let (_, without_container_signatures) = databases("cab-lzx-native", "");
+    let seen = seen_by_signatures(&without_container_signatures.image, &input, "1MiB").unwrap();
+    let [.., report, _ending] = seen.as_slice() else {
+        panic!("{REQUIREMENT}: the scan printed no report");
+    };
+    assert_eq!(
+        (&report["verdict"], &report["limits"]),
+        (&json!("NotWhollyScanned"), &json!(["UndecodedCompression"])),
+        "{REQUIREMENT}: native mode"
+    );
+}

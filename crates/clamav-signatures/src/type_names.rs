@@ -208,7 +208,7 @@ enum ActionAtAnOffset {
     EmbeddedInAnExecutable { starts_before_the_match: u16 },
 }
 
-const ACTIONS_AT_AN_OFFSET: [(ObjectKind, EngineFeature, ActionAtAnOffset); 15] = [
+const ACTIONS_AT_AN_OFFSET: [(ObjectKind, EngineFeature, ActionAtAnOffset); 16] = [
     (
         ObjectKind::Mhtml,
         EngineFeature::MailMbox,
@@ -263,6 +263,11 @@ const ACTIONS_AT_AN_OFFSET: [(ObjectKind, EngineFeature, ActionAtAnOffset); 15] 
         ObjectKind::EggSelfExtracting,
         EngineFeature::ArchiveEgg,
         ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::Egg),
+    ),
+    (
+        ObjectKind::CabinetSelfExtracting,
+        EngineFeature::ArchiveCab,
+        ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::MicrosoftCabinet),
     ),
     (
         ObjectKind::SevenZipSelfExtracting,

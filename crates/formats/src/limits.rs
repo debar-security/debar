@@ -10,6 +10,7 @@ pub enum Limit {
     MostProducedBytesHeld,
     LargestDecoderHistory,
     LargestDecodedFolder,
+    UndecodedCompression,
     DamagedStructure,
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
