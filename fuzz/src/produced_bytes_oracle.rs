@@ -2,8 +2,8 @@ use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
 use debar_scan::{
     AlertClass, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits, MatchedContent, Matching,
-    ObjectObserver, ScanEnding, ScanReport, ScanSettings, Sight, Sighting, Verdict,
-    matched_content,
+    ObjectObserver, ScanEnding, ScanReport, ScanSettings, ScanTime, Sight, Sighting, Unobserved,
+    Verdict, matched_content,
 };
 
 use crate::held_bytes_losses::{
@@ -16,17 +16,23 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
     settings: &ScanSettings<'_>,
     scanning: impl Fn(&ScanSettings<'_>, &mut dyn ObjectObserver) -> ScanReport,
 ) {
-    let scanned_holding = |most_produced_bytes_held: Option<u64>| {
-        let settings = ScanSettings {
+    let holding =
+        |most_produced_bytes_held: Option<u64>, longest_scan: Option<ScanTime>| ScanSettings {
             matching: Matching::EveryMatch,
             facts: Facts::Gathered,
             limits: Limits {
                 most_produced_bytes_held,
+                longest_scan,
                 ..settings.limits
             },
             ..*settings
         };
+    let scanned_holding = |most_produced_bytes_held: Option<u64>| {
+        let settings = holding(most_produced_bytes_held, settings.limits.longest_scan);
         matched_content(|observer| scanning(&settings, observer))
+    };
+    let work_spent_without_a_scan_time_holding = |most_produced_bytes_held: Option<u64>| {
+        scanning(&holding(most_produced_bytes_held, None), &mut Unobserved).work_spent
     };
     let unbounded = scanned_holding(None);
     let given = settings
@@ -47,7 +53,12 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
         };
         assert!(
             a_known_defect_explains(&unbounded, &fewer_held)
-                || the_scan_time_limit_reached_sooner_explains(&unbounded, &fewer_held),
+                || (the_scan_time_limit_reached_sooner_explains(&unbounded, &fewer_held)
+                    && producing_again_crossed_the_scan_time(
+                        settings.limits.longest_scan,
+                        work_spent_without_a_scan_time_holding(None),
+                        work_spent_without_a_scan_time_holding(Some(room)),
+                    )),
             "what a signature sees depends on how many produced bytes are held: {difference}\nunbounded: {unbounded:#?}\nholding {room} bytes: {fewer_held:#?}"
         );
     }
@@ -118,6 +129,9 @@ fn the_scan_time_limit_reached_sooner_explains(
         return false;
     };
     let lost: Vec<&Sighting> = after_the_stop.iter().collect();
+    let kept: Vec<(usize, usize)> = (0..before_the_stop.len())
+        .map(|index| (index, index))
+        .collect();
     let held_ended_whole = matches!(held.ending, ScanEnding::Complete | ScanEnding::LimitReached);
     held_ended_whole
         && !held.limits.contains(&Limit::ScanTime)
@@ -126,6 +140,9 @@ fn the_scan_time_limit_reached_sooner_explains(
             .iter()
             .zip(&held.seen)
             .all(|(here, there)| here.seen_alike(there))
+        && objects_correspond(&sighted(&held.seen), &sighted(before_the_stop), &kept).is_ok()
+        && the_verdict_admits_the_stop(fewer_held.verdict, before_the_stop)
+        && names_reported_before_the_stop_are_kept(held, fewer_held, before_the_stop)
         && only_these_extra(limits_before_the_stop.iter().copied(), &[], &held.limits)
         && only_these_extra(
             fewer_held.reported.iter().map(String::as_str),
@@ -133,6 +150,60 @@ fn the_scan_time_limit_reached_sooner_explains(
             &held.reported.iter().map(String::as_str).collect::<Vec<_>>(),
         )
         && the_verdict_the_lost_names_leave(held, fewer_held, &lost, true)
+}
+
+fn names_reported_before_the_stop_are_kept(
+    held: &MatchedContent,
+    fewer_held: &MatchedContent,
+    before_the_stop: &[Sighting],
+) -> bool {
+    before_the_stop
+        .iter()
+        .filter_map(|sighting| match &sighting.sight {
+            Sight::Alert { name, .. } if held.reported.contains(name) => Some(name),
+            Sight::Alert { .. }
+            | Sight::Matched { .. }
+            | Sight::Hashed(_)
+            | Sight::SectionHashed { .. }
+            | Sight::Fact(_)
+            | Sight::Entry(_)
+            | Sight::Limit(_) => None,
+        })
+        .all(|name| fewer_held.reported.contains(name))
+}
+
+fn the_verdict_admits_the_stop(verdict: Verdict, before_the_stop: &[Sighting]) -> bool {
+    let an_alert_kept = |wanted: AlertClass| {
+        before_the_stop.iter().any(|sighting| {
+            matches!(
+                sighting.sight,
+                Sight::Alert {
+                    class,
+                    trusted: Some(false),
+                    ..
+                } if class == wanted
+            )
+        })
+    };
+    match verdict {
+        Verdict::NotWhollyScanned => true,
+        Verdict::StrongIndicator => an_alert_kept(AlertClass::Strong),
+        Verdict::PotentiallyUnwanted => an_alert_kept(AlertClass::PotentiallyUnwanted),
+        Verdict::NothingFound | Verdict::Trusted => false,
+    }
+}
+
+fn producing_again_crossed_the_scan_time(
+    longest_scan: Option<ScanTime>,
+    held_work_spent: u64,
+    fewer_held_work_spent: u64,
+) -> bool {
+    longest_scan.is_some_and(|longest| {
+        let allowed = longest.work_allowed();
+        held_work_spent <= allowed
+            && fewer_held_work_spent >= allowed
+            && fewer_held_work_spent > held_work_spent
+    })
 }
 
 fn as_sighted(sighting: &Sighting) -> Sighted {
@@ -251,11 +322,11 @@ fn the_verdict_the_lost_names_leave(
         .any(|sighting| counting_toward_the_verdict(sighting, AlertClass::PotentiallyUnwanted));
     let some_name_lost = none_held.reported.len() < held.reported.len();
     let every_name_lost = none_held.reported.is_empty() && !held.reported.is_empty();
-    let none_held_found_nothing = match none_held.verdict {
-        Verdict::NothingFound => true,
-        Verdict::NotWhollyScanned => a_limit_explains_not_wholly_scanned,
-        Verdict::StrongIndicator | Verdict::PotentiallyUnwanted | Verdict::Trusted => false,
-    };
+    if none_held.verdict == Verdict::NothingFound {
+        return false;
+    }
+    let none_held_found_nothing =
+        none_held.verdict == Verdict::NotWhollyScanned && a_limit_explains_not_wholly_scanned;
     let unchanged_with_the_names_that_remain = held.verdict == none_held.verdict
         && match none_held.verdict {
             Verdict::StrongIndicator => a_strong_alert_kept,
@@ -304,12 +375,13 @@ mod tests {
     use debar_image::ObjectKind;
     use debar_matching::ObjectDigests;
     use debar_scan::{
-        AlertClass, ContentRead, LayerId, MatchedContent, ScanEnding, Sight, Sighting, Verdict,
+        AlertClass, ContentRead, LayerId, MatchedContent, ScanEnding, ScanTime, Sight, Sighting,
+        Verdict,
     };
 
     use super::{
-        a_known_defect_explains, first_difference, report_differs_only_by,
-        the_scan_time_limit_reached_sooner_explains,
+        a_known_defect_explains, first_difference, producing_again_crossed_the_scan_time,
+        report_differs_only_by, the_scan_time_limit_reached_sooner_explains,
     };
 
     const OLE2: ObjectKind = ObjectKind::Ole2;
@@ -480,6 +552,7 @@ mod tests {
 
     fn held_bytes_reached(seen: Vec<Sighting>) -> MatchedContent {
         MatchedContent {
+            verdict: Verdict::NotWhollyScanned,
             limits: vec![Limit::MostProducedBytesHeld],
             ..scanned(seen, ScanEnding::LimitReached)
         }
@@ -595,6 +668,220 @@ mod tests {
 
         assert!(!the_scan_time_limit_reached_sooner_explains(
             &complete(vec![matched(&member, 9), matched(&archive, 7)]),
+            &fewer_held,
+        ));
+    }
+
+    fn a_member_matched_then_the_archive(archive: &Object, member: &Object) -> MatchedContent {
+        complete(vec![matched(member, 9), matched(archive, 7)])
+    }
+
+    #[test]
+    fn a_clean_verdict_over_a_scan_stopped_on_scan_time_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let fewer_held = MatchedContent {
+            verdict: Verdict::NothingFound,
+            ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
+        };
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &a_member_matched_then_the_archive(&archive, &member),
+            &fewer_held,
+        ));
+    }
+
+    #[test]
+    fn a_detection_lost_to_the_scan_time_stop_with_a_clean_verdict_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let held = MatchedContent {
+            verdict: Verdict::StrongIndicator,
+            reported: vec!["Test.Body".to_owned()],
+            ..complete(vec![
+                matched(&member, 9),
+                alert(&member, "Test.Body", AlertClass::Strong),
+            ])
+        };
+        let fewer_held = MatchedContent {
+            verdict: Verdict::NothingFound,
+            ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
+        };
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn a_detection_verdict_kept_by_an_alert_before_the_scan_time_stop_is_explained() {
+        let (archive, member) = a_decoded_member();
+        let found = alert(&member, "Test.Body", AlertClass::Strong);
+        let held = MatchedContent {
+            verdict: Verdict::StrongIndicator,
+            reported: vec!["Test.Body".to_owned()],
+            ..complete(vec![
+                matched(&member, 9),
+                found.clone(),
+                matched(&archive, 7),
+            ])
+        };
+        let fewer_held = MatchedContent {
+            verdict: Verdict::StrongIndicator,
+            reported: vec!["Test.Body".to_owned()],
+            ..stopped_on_scan_time(vec![matched(&member, 9), found, scan_time_named(&archive)])
+        };
+
+        assert!(the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn the_scan_time_limit_reached_on_both_sides_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let held = stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)]);
+        let fewer_held = stopped_on_scan_time(vec![scan_time_named(&archive)]);
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn a_scan_time_sighting_in_a_scan_that_did_not_end_on_a_limit_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let fewer_held = MatchedContent {
+            ending: ScanEnding::Complete,
+            ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
+        };
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &a_member_matched_then_the_archive(&archive, &member),
+            &fewer_held,
+        ));
+    }
+
+    #[test]
+    fn a_scan_time_stop_beside_a_held_scan_that_did_not_end_whole_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let held = scanned(
+            vec![matched(&member, 9), matched(&archive, 7)],
+            ScanEnding::Incomplete("an object could not be read".to_owned()),
+        );
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)]),
+        ));
+    }
+
+    #[test]
+    fn a_name_reported_only_holding_fewer_bytes_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let fewer_held = MatchedContent {
+            reported: vec!["Test.Body".to_owned()],
+            ..stopped_on_scan_time(vec![matched(&member, 9), scan_time_named(&archive)])
+        };
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &a_member_matched_then_the_archive(&archive, &member),
+            &fewer_held,
+        ));
+    }
+
+    #[test]
+    fn sightings_before_the_scan_time_stop_that_belong_to_other_objects_are_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let sibling = part_of(&archive, 2, BINARY);
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &complete(vec![
+                matched(&member, 9),
+                matched(&sibling, 9),
+                matched(&archive, 7)
+            ]),
+            &stopped_on_scan_time(vec![
+                matched(&member, 9),
+                matched(&member, 9),
+                scan_time_named(&archive),
+            ]),
+        ));
+    }
+
+    #[test]
+    fn producing_again_crosses_the_scan_time_only_where_the_allowance_lies_between_the_spends() {
+        let longest = ScanTime::from_milliseconds(5);
+        let allowed = longest.work_allowed();
+
+        assert!(producing_again_crossed_the_scan_time(
+            Some(longest),
+            allowed.saturating_sub(1),
+            allowed.saturating_add(1)
+        ));
+        assert!(!producing_again_crossed_the_scan_time(
+            Some(longest),
+            allowed.saturating_add(1),
+            allowed.saturating_add(2)
+        ));
+        assert!(!producing_again_crossed_the_scan_time(
+            Some(longest),
+            allowed.saturating_sub(2),
+            allowed.saturating_sub(1)
+        ));
+        assert!(!producing_again_crossed_the_scan_time(
+            None,
+            allowed.saturating_sub(1),
+            allowed.saturating_add(1)
+        ));
+    }
+
+    #[test]
+    fn a_name_reported_before_the_scan_time_stop_and_missing_from_the_report_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let found = alert(&member, "Test.Body", AlertClass::Strong);
+        let later = part_of(&archive, 2, BINARY);
+        let held = MatchedContent {
+            verdict: Verdict::StrongIndicator,
+            reported: vec!["Test.Body".to_owned(), "Test.Later".to_owned()],
+            ..complete(vec![
+                matched(&member, 9),
+                found.clone(),
+                alert(&later, "Test.Later", AlertClass::Strong),
+            ])
+        };
+        let fewer_held = MatchedContent {
+            verdict: Verdict::StrongIndicator,
+            reported: vec!["Test.Later".to_owned()],
+            ..stopped_on_scan_time(vec![matched(&member, 9), found, scan_time_named(&archive)])
+        };
+
+        assert!(!the_scan_time_limit_reached_sooner_explains(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn content_left_out_under_the_held_bytes_limit_with_a_clean_verdict_is_not_a_known_defect() {
+        let document = top_level(0, OLE2);
+        let stream = part_of(&document, 2, BINARY);
+        let fewer_held = MatchedContent {
+            verdict: Verdict::NothingFound,
+            ..held_bytes_reached(vec![
+                held_bytes_named(&document),
+                matched(&numbered(&stream, 1), 7),
+                matched(&document, 7),
+            ])
+        };
+
+        assert!(!a_known_defect_explains(
+            &complete(vec![
+                vba_project_text(&document),
+                matched(&stream, 7),
+                matched(&document, 7),
+            ]),
             &fewer_held,
         ));
     }

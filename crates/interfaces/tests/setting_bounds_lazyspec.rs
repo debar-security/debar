@@ -418,6 +418,80 @@ fn limits_reads_per_scanned_byte_bounds_the_bytes_one_scan_reads_from_the_file()
         report.completion
     );
     a_pdf_whose_streams_are_read_again_keeps_its_allowance(REQUIREMENT);
+    a_pdf_stream_decoded_again_builds_its_source_at_most_once_more_for_each_filter(REQUIREMENT);
+}
+
+const RETRIED_FLATE_FILTERS: usize = 8;
+
+fn pdf_with_one_stream(data: &[u8], filters: usize) -> Vec<u8> {
+    let mut document = b"%PDF-1.5\n".to_vec();
+    document.extend_from_slice(
+        format!(
+            "1 0 obj\n<< /Filter [{}] /Length {}>>\nstream\n",
+            "/FlateDecode ".repeat(filters),
+            data.len()
+        )
+        .as_bytes(),
+    );
+    document.extend_from_slice(data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    document
+}
+
+fn zlib(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn after_a_first_line_that_inflates_to_nothing(second_line: &[u8]) -> Vec<u8> {
+    [&[0x78, 0x9c, b'\r'], second_line].concat()
+}
+
+fn a_pdf_stream_decoded_again_builds_its_source_at_most_once_more_for_each_filter(
+    requirement: &str,
+) {
+    let image = pdf_image();
+    let image = Image::open(&image).unwrap();
+    let payload: Vec<u8> = (0..64 * 1024u32)
+        .flat_map(|at| format!("{at:x} ").into_bytes())
+        .collect();
+    let once = zlib(&payload);
+    let mut retried = payload.clone();
+    for _ in 0..RETRIED_FLATE_FILTERS {
+        retried = after_a_first_line_that_inflates_to_nothing(&zlib(&retried));
+    }
+    let nothing_held = [("memory.produced-bytes", "0B".to_owned())];
+    let test = "reads-per-scanned-byte-pdf-stream-filters";
+    let built_once =
+        report_from_the_file(&image, test, &pdf_with_one_stream(&once, 1), &nothing_held);
+    let built_for_each_filter = report_from_the_file(
+        &image,
+        test,
+        &pdf_with_one_stream(&retried, RETRIED_FLATE_FILTERS),
+        &nothing_held,
+    );
+    for scanned in [&built_once, &built_for_each_filter] {
+        assert!(
+            matches!(scanned.report.completion, Completion::Complete),
+            "{requirement}: {test} {:?}",
+            scanned.report.completion
+        );
+    }
+    let first_decoding_read_once = 1;
+    let decodings = first_decoding_read_once
+        + built_once
+            .bytes_read_again
+            .div_ceil(u64::try_from(once.len()).unwrap());
+    let filters = u64::try_from(RETRIED_FLATE_FILTERS).unwrap();
+    let retried_length = u64::try_from(retried.len()).unwrap();
+    let most = decodings * (filters + 1) * retried_length;
+    let least = filters * retried_length;
+    let read_again = built_for_each_filter.bytes_read_again;
+    assert!(
+        built_once.bytes_read_again > 0 && (least..most).contains(&read_again),
+        "{requirement}: {test} read {read_again} bytes again for {RETRIED_FLATE_FILTERS} retried filters, outside {least}..{most}, in {decodings} decodings"
+    );
 }
 
 fn a_pdf_whose_streams_are_read_again_keeps_its_allowance(requirement: &str) {
