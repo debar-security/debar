@@ -357,7 +357,55 @@ pub struct LogicalConditions {
     pub entry_point: Option<InclusiveRange>,
     pub number_of_sections: Option<InclusiveRange>,
     pub handler_type: Option<ObjectKind>,
-    pub icon_groups: Vec<String>,
+    pub icon_groups: IconGroupNames<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconGroup<Name> {
+    Any,
+    Named(Name),
+}
+
+impl<Name> IconGroup<Name> {
+    pub fn map<Other>(self, rename: impl FnOnce(Name) -> Other) -> IconGroup<Other> {
+        match self {
+            Self::Any => IconGroup::Any,
+            Self::Named(name) => IconGroup::Named(rename(name)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IconGroupNames<Name> {
+    pub first: Option<IconGroup<Name>>,
+    pub second: Option<IconGroup<Name>>,
+}
+
+impl<Name> IconGroupNames<Name> {
+    #[must_use]
+    pub const fn names_any(&self) -> bool {
+        self.first.is_some() || self.second.is_some()
+    }
+
+    pub fn map<Other>(self, rename: impl Fn(Name) -> Other) -> IconGroupNames<Other> {
+        IconGroupNames {
+            first: self.first.map(|group| group.map(&rename)),
+            second: self.second.map(|group| group.map(&rename)),
+        }
+    }
+
+    pub fn as_names(&self) -> IconGroupNames<&Name> {
+        IconGroupNames {
+            first: self.first.as_ref().map(|group| match group {
+                IconGroup::Any => IconGroup::Any,
+                IconGroup::Named(name) => IconGroup::Named(name),
+            }),
+            second: self.second.as_ref().map(|group| match group {
+                IconGroup::Any => IconGroup::Any,
+                IconGroup::Named(name) => IconGroup::Named(name),
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

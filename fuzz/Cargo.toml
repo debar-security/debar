@@ -271,6 +271,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "executable_icons"
+path = "../crates/formats/fuzz_targets/executable_icons.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "seven_zip_archives"
 path = "../crates/formats/fuzz_targets/seven_zip_archives.rs"
 test = false
