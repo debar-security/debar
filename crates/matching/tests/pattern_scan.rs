@@ -16,8 +16,8 @@ use debar_image::{
     Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_matching::{
-    GroupSelection, ObjectContext, PatternRequest, PatternScan, PatternSettings, ScanProgress,
-    UnwantedCategories, scan_object,
+    GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternScan, PatternSettings,
+    ScanProgress, UnwantedCategories, scan_object,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -342,8 +342,18 @@ fn engine_detections(
     chunks: &[usize],
     every_match: bool,
 ) -> Vec<String> {
+    engine_detections_within(image, object, chunks, every_match, &MatchingBounds::DEFAULT)
+}
+
+fn engine_detections_within(
+    image: &Image<'_>,
+    object: &[u8],
+    chunks: &[usize],
+    every_match: bool,
+    bounds: &MatchingBounds,
+) -> Vec<String> {
     let settings = PatternSettings {
-        bounds: &debar_matching::MatchingBounds::DEFAULT,
+        bounds,
         potentially_unwanted: false,
         unwanted_categories: UnwantedCategories::Every,
         every_match,
@@ -836,5 +846,172 @@ fn a_next_part_found_only_within_its_gap_of_a_repeated_first_part_is_matched_at_
             engine_detections(&image, &far, &[chunk], true),
             Vec::<String>::new()
         );
+    }
+}
+
+fn chain_of_parts(parts: &[&[u8]], placement: Placement) -> Model {
+    let mut elements = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            elements.push(PatternElement::PartBreak {
+                minimum: 0,
+                maximum: None,
+            });
+        }
+        elements.extend(exact_bytes(part));
+    }
+    Model {
+        names: vec!["Test.Chain".to_owned()],
+        patterns: vec![Pattern {
+            before: None,
+            elements,
+            after: None,
+        }],
+        placements: vec![placement],
+    }
+}
+
+fn assert_found_at_every_chunk_size(model: &Model, object: &[u8]) {
+    let bytes = model.image();
+    let image = Image::open(&bytes).unwrap();
+    for every_match in [true, false] {
+        for chunk in [1, 7, 4096, 100_000] {
+            assert_eq!(
+                engine_detections(&image, object, &[chunk], every_match),
+                ["Test.Chain"],
+                "chunk {chunk}, every_match {every_match}"
+            );
+        }
+    }
+}
+
+fn assert_chain_found_at_every_chunk_size(parts: &[&[u8]]) {
+    let placed: Vec<(usize, &[u8])> = parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| (100 + 1000 * index, *part))
+        .collect();
+    assert_found_at_every_chunk_size(
+        &chain_of_parts(parts, Placement::Anywhere),
+        &object_with(&placed, 1_000 * parts.len() + 10_000),
+    );
+}
+
+#[test]
+fn a_chain_whose_parts_without_an_anchor_each_wait_for_the_end_is_matched_to_its_last_part() {
+    assert_chain_found_at_every_chunk_size(&[b"abcd", b"X", b"ij", b"Y", b"op", b"Z", b"uv"]);
+}
+
+#[test]
+fn a_chain_of_ten_parts_without_an_anchor_between_anchored_parts_is_matched_to_its_last_part() {
+    assert_chain_found_at_every_chunk_size(&[
+        b"abcd", b"A", b"bc", b"B", b"cd", b"C", b"de", b"D", b"ef", b"E", b"fg", b"F", b"gh",
+        b"G", b"hi", b"H", b"ij", b"I", b"jk", b"J", b"kl",
+    ]);
+}
+
+#[test]
+fn a_part_found_on_its_own_waits_for_a_first_part_placed_by_a_range_reaching_past_it() {
+    let model = chain_of_parts(
+        &[b"abcd", b"efgh"],
+        Placement::FromStart {
+            distance: 0,
+            shift: 10_000,
+        },
+    );
+    let object = object_with(&[(100, b"abcd"), (1_100, b"efgh")], 20_000);
+    assert_found_at_every_chunk_size(&model, &object);
+}
+
+fn random_part_break(random: &mut Random) -> PatternElement {
+    let minimum = random.below(3) as u32;
+    PatternElement::PartBreak {
+        minimum,
+        maximum: random.chance(50).then(|| minimum + random.below(20) as u32),
+    }
+}
+
+fn random_placement_with_ranges(random: &mut Random) -> Placement {
+    match random.below(4) {
+        0 => Placement::FromStart {
+            distance: random.below(40) as u32,
+            shift: random.below(300) as u32,
+        },
+        1 => Placement::BeforeEnd {
+            distance: random.below(300) as u32,
+            shift: random.below(300) as u32,
+        },
+        _ => Placement::Anywhere,
+    }
+}
+
+fn random_chained_model(random: &mut Random, count: usize) -> Model {
+    let patterns = (0..count)
+        .map(|_| {
+            let first = random_pattern(random);
+            let mut elements = first.elements;
+            for _ in 0..random.below(4) {
+                elements.push(random_part_break(random));
+                elements.extend(random_pattern(random).elements);
+            }
+            Pattern {
+                before: first.before,
+                elements,
+                after: None,
+            }
+        })
+        .collect();
+    Model {
+        names: (0..count)
+            .map(|index| format!("Test.Chained-{index}"))
+            .collect(),
+        placements: (0..count)
+            .map(|_| random_placement_with_ranges(random))
+            .collect(),
+        patterns,
+    }
+}
+
+#[test]
+fn candidates_waiting_beside_the_queue_give_the_detections_of_verifying_in_anchor_order() {
+    let in_anchor_order = MatchingBounds {
+        queued_reach: None,
+        ..MatchingBounds::DEFAULT
+    };
+    let mut random = Random(3);
+    for _ in 0..1_500 {
+        let count = 1 + random.below(6) as usize;
+        let model = random_chained_model(&mut random, count);
+        let bytes = model.image();
+        let image = Image::open(&bytes).unwrap();
+        for _ in 0..3 {
+            let object = random_object(&mut random);
+            let whole = [object.len().max(1)];
+            for every_match in [true, false] {
+                let expected = engine_detections_within(
+                    &image,
+                    &object,
+                    &whole,
+                    every_match,
+                    &in_anchor_order,
+                );
+                for reach in [0, 2, 9] {
+                    let waiting = MatchingBounds {
+                        queued_reach: Some(reach),
+                        ..MatchingBounds::DEFAULT
+                    };
+                    let chunks: Vec<usize> = (0..1 + random.below(4))
+                        .map(|_| 1 + random.below(40) as usize)
+                        .collect();
+                    for split in [&whole[..], &chunks[..], &[1][..]] {
+                        assert_eq!(
+                            engine_detections_within(&image, &object, split, every_match, &waiting),
+                            expected,
+                            "reach {reach}, chunks {split:?}, every_match {every_match}, object {object:02x?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
