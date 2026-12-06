@@ -6,6 +6,7 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde_json::Value;
 use sha1::{Digest as _, Sha1};
@@ -21,7 +22,7 @@ use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
-    peak_heap_bytes_to_scan, scratch_directory, write_file,
+    peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
 };
 
 const FILE_TYPES: &str = "\
@@ -32,6 +33,8 @@ const FILE_TYPES: &str = "\
 const UNRELATED_SIGNATURE: &str = "Test.Unrelated:0:*:6e6f742d696e2d616e792d66696c65\n";
 
 const UNNAMED_RULE: &str = "(unnamed CRB rule)";
+const TAMPERED_AT: usize = 0x410;
+const DAMAGED: &[u8] = b"a damaged certificate";
 
 #[derive(Clone, Copy)]
 enum Serial {
@@ -100,6 +103,35 @@ fn sorted(names: &[&str]) -> Vec<String> {
     let mut names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
     names.sort();
     names
+}
+
+fn once_per_rule_and_when_tampered(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    leaf_and_any_serial_each_twice: &[&Certificate],
+) {
+    let repeated = signed_executable(&SignedData::embedding(leaf_and_any_serial_each_twice));
+    assert_eq!(
+        detected(directory, image, &repeated),
+        sorted(&["Test.Block.Leaf", "Test.Block.AnySerial"]),
+        "{requirement}: each matching rule is reported once"
+    );
+
+    let mut tampered = signed_executable_whose_digest_matches(&SignedData::embedding(
+        leaf_and_any_serial_each_twice,
+    ));
+    tampered[TAMPERED_AT] ^= 0xff;
+    assert_eq!(
+        detected(directory, image, &tampered),
+        sorted(&["Test.Block.Leaf", "Test.Block.AnySerial"]),
+        "{requirement}: an executable changed after it was signed"
+    );
+    let first_match = reports(directory, image, &[], &tampered);
+    assert_eq!(
+        first_match[0]["verdict"], "strong_indicator",
+        "{requirement}: an executable changed after it was signed, without every match"
+    );
 }
 
 fn class_and_exponent(
@@ -232,6 +264,13 @@ fn a_windows_executable_whose_signature_embeds_a_blocked_certificate_is_detected
         "{REQUIREMENT}: a rule for a certificate the signature does not embed detects nothing"
     );
 
+    once_per_rule_and_when_tampered(
+        REQUIREMENT,
+        &directory,
+        image,
+        &[&leaf, &any_serial, &leaf, &any_serial_reissued],
+    );
+
     let archived = zip_archive(&[Member::stored("signed.exe", &blocked)]);
     assert_eq!(
         detected(&directory, image, &archived),
@@ -353,6 +392,57 @@ fn the_table_is_framed(
     }
 }
 
+fn broken_structure_recorded_at(image: &Path, directory: &Path, contents: &[u8]) -> Option<usize> {
+    let at = contents
+        .windows(DAMAGED.len())
+        .position(|window| window == DAMAGED)?
+        .checked_sub(2)?;
+    let input = directory.join("damaged");
+    write_file(&input, contents).unwrap();
+    let lines = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("matched-content")
+        .arg("--image")
+        .arg(image)
+        .arg(&input))
+    .unwrap();
+    String::from_utf8_lossy(&lines)
+        .contains(&format!("BrokenStructure {{ at: {at} }}"))
+        .then_some(at)
+}
+
+fn damaged_lists(requirement: &str, directory: &Path, image: &Path, leaf: &Certificate) {
+    let damaged = element(SET, DAMAGED);
+    for (certificates, what) in [
+        (
+            vec![leaf.bytes(), damaged.clone()],
+            "damage after the blocked certificate",
+        ),
+        (
+            vec![damaged.clone(), leaf.bytes()],
+            "damage before the blocked certificate",
+        ),
+    ] {
+        let mut signed_data = SignedData::embedding(&[]);
+        signed_data.certificates = certificates;
+        let contents = signed_executable(&signed_data);
+        assert!(
+            detected(directory, image, &contents).is_empty(),
+            "{requirement}: {what} blocks nothing"
+        );
+        assert!(
+            broken_structure_recorded_at(image, directory, &contents).is_some(),
+            "{requirement}: {what} is recorded as a broken-structure fact"
+        );
+    }
+    let mut not_a_certificate = SignedData::embedding(&[]);
+    not_a_certificate.certificates = vec![leaf.bytes(), element(SEQUENCE, DAMAGED)];
+    assert_eq!(
+        detected(directory, image, &signed_executable(&not_a_certificate)),
+        sorted(&["Test.Block.Leaf"]),
+        "{requirement}: a certificate that does not parse is skipped, and the list is still read"
+    );
+}
+
 #[test]
 fn no_certificate_is_blocked_where_the_reference_scanner_does_not_reach_the_certificates() {
     const REQUIREMENT: &str =
@@ -408,6 +498,8 @@ fn no_certificate_is_blocked_where_the_reference_scanner_does_not_reach_the_cert
         ))),
         "{REQUIREMENT}: an indefinite length is not read"
     );
+
+    damaged_lists(REQUIREMENT, &directory, image, &leaf);
 
     let mut followed = embedding_the_leaf.content_info();
     followed.extend_from_slice(&element(SEQUENCE, b"after the first signature"));

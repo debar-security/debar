@@ -24,7 +24,7 @@ pub struct CertificateList {
 pub enum ListedCertificate {
     Read(EmbeddedCertificate),
     EveryOneRead,
-    ListUnreadable,
+    ListUnreadable { at: u64 },
 }
 
 impl CertificateList {
@@ -46,10 +46,11 @@ impl CertificateList {
     ) -> Result<ListedCertificate, InputError> {
         let encoded = Encoded::new(object, work);
         while !self.left.is_empty() {
+            let at = self.left.at;
             match certificate(&encoded, &mut self.left) {
                 Ok(CertificateOutcome::Read(read)) => return Ok(ListedCertificate::Read(read)),
                 Ok(CertificateOutcome::Skipped) => {}
-                Err(Unread::Structure) => return Ok(ListedCertificate::ListUnreadable),
+                Err(Unread::Structure) => return Ok(ListedCertificate::ListUnreadable { at }),
                 Err(Unread::Input(error)) => return Err(error),
             }
         }

@@ -155,8 +155,15 @@ fn certificate_moduli(object: &CountedReads<'_>, work: WorkMeter) -> Vec<usize> 
                 ended = true;
             }
             Ok(None) | Err(ModuleError::Input(InputError::WorkSpent)) => return moduli,
+            Err(ModuleError::Damaged { at }) => {
+                assert!(!ended);
+                assert!(at < ObjectBytes::length(object));
+                return moduli;
+            }
             Ok(Some(_)) => panic!("the signature module yields only certificates"),
-            Err(error) => panic!("only the work budget stops the signature module: {error:?}"),
+            Err(error) => {
+                panic!("only the work budget and damage stop the signature module: {error:?}")
+            }
         }
     }
 }

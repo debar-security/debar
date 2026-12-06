@@ -13,8 +13,8 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - A certificate is blocked by a rule with its subject and public key's modulus, and with its serial unless the rule does not compare serials; the key's exponent is not compared.
 - The detection is reported under the rule's name, or `(unnamed CRB rule)` for a rule without one, and its class follows that name as for any other signature.
 - A rule whose name makes it potentially unwanted is reported as potentially unwanted whatever the potentially-unwanted settings and categories say.
-- It is detected whether or not the signature or its signer verifies.
-- Asked for every detection, each blocked certificate the signature embeds is detected.
+- It is detected whether or not the signature or its signer verifies, and when the executable was changed after it was signed.
+- Asked for every detection, each blocking rule that matches a certificate the signature embeds is reported once, however many embedded certificates it matches.
 - A blocking rule for a certificate the signature does not embed detects nothing.
 - An executable inside an archive is detected as it is alone.
 
@@ -26,6 +26,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - The signed data must have version 1, exactly one digest algorithm, Authenticode content and a certificate list.
 - A length written with more bytes than it needs is read; an indefinite length is not.
 - Bytes after the first signature in the table are ignored.
+- A certificate list damaged where a certificate should start blocks nothing, not even a certificate read before the damage, and the damage is recorded as a broken-structure fact about the executable.
 
 ## A Certificate The Reference Scanner Skips Is Never Blocked
 

@@ -55,9 +55,9 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
                 self.list = None;
                 Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead))
             }
-            ListedCertificate::ListUnreadable => {
+            ListedCertificate::ListUnreadable { at } => {
                 self.list = None;
-                Ok(None)
+                Err(ModuleError::Damaged { at })
             }
         }
     }
