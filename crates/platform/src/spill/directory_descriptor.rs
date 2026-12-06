@@ -54,6 +54,10 @@ impl DirectoryDescriptor {
             .map(File::from)
     }
 
+    pub(super) fn child_identity(&self, name: &OsStr) -> io::Result<Metadata> {
+        File::from(self.open_at(name, libc::O_PATH | libc::O_NOFOLLOW)?).metadata()
+    }
+
     pub(super) fn remove_child(&self, name: &OsStr, is_a_directory: bool) -> io::Result<()> {
         let name = c_name(name)?;
         let flags = if is_a_directory {
@@ -141,6 +145,7 @@ mod tests {
                     .open_child_file(name, ChildFile::Existing)
                     .map(drop),
                 directory.remove_child(name, true),
+                directory.child_identity(name).map(drop),
                 directory.rename_child_without_replacing(name, OsStr::new("x")),
                 directory.rename_child_without_replacing(OsStr::new("x"), name),
             ] {

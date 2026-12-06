@@ -234,6 +234,14 @@ fn left_by_an_ended_process(spill: &DirectoryDescriptor, name: &OsStr) -> Checke
     {
         return Checked::NotOurs;
     }
+    match open_or_claim_the_lock(&directory) {
+        Ok(Some(lock)) => lock_it_if_still_the_directorys(directory, lock),
+        Ok(None) => Checked::InUse,
+        Err(reason) => Checked::Failed(reason),
+    }
+}
+
+fn open_or_claim_the_lock(directory: &DirectoryDescriptor) -> io::Result<Option<File>> {
     let lock_name = OsString::from(LOCK_FILE);
     let lock = match directory.open_child_file(&lock_name, ChildFile::Existing) {
         Ok(lock) => lock,
@@ -241,25 +249,38 @@ fn left_by_an_ended_process(spill: &DirectoryDescriptor, name: &OsStr) -> Checke
             match directory.open_child_file(&lock_name, ChildFile::CreatedHere) {
                 Ok(claimed) => claimed,
                 Err(claimed_first) if claimed_first.kind() == io::ErrorKind::AlreadyExists => {
-                    return Checked::InUse;
+                    return Ok(None);
                 }
-                Err(reason) => return Checked::Failed(reason),
+                Err(reason) => return Err(reason),
             }
         }
+        Err(reason) => return Err(reason),
+    };
+    if lock.metadata()?.is_file() {
+        Ok(Some(lock))
+    } else {
+        Err(io::Error::from(io::ErrorKind::InvalidData))
+    }
+}
+
+fn lock_it_if_still_the_directorys(directory: DirectoryDescriptor, lock: File) -> Checked {
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Checked::InUse,
+        Err(TryLockError::Error(reason)) => return Checked::Failed(reason),
+    }
+    let locked = match lock.metadata() {
+        Ok(locked) => locked,
         Err(reason) => return Checked::Failed(reason),
     };
-    match lock.metadata() {
-        Ok(lock_found) if lock_found.is_file() => {}
-        Ok(_) => return Checked::Failed(io::Error::from(io::ErrorKind::InvalidData)),
-        Err(reason) => return Checked::Failed(reason),
-    }
-    match lock.try_lock() {
-        Ok(()) => Checked::Left {
+    match directory.child_identity(OsStr::new(LOCK_FILE)) {
+        Ok(named) if named.dev() == locked.dev() && named.ino() == locked.ino() => Checked::Left {
             directory,
             _lock: lock,
         },
-        Err(TryLockError::WouldBlock) => Checked::InUse,
-        Err(TryLockError::Error(reason)) => Checked::Failed(reason),
+        Ok(_) => Checked::InUse,
+        Err(gone) if gone.kind() == io::ErrorKind::NotFound => Checked::InUse,
+        Err(reason) => Checked::Failed(reason),
     }
 }
 
@@ -297,4 +318,78 @@ fn remove_everything_in(directory: &DirectoryDescriptor, level: usize) -> io::Re
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn a_left_directory(test: &str) -> (PathBuf, DirectoryDescriptor) {
+        let spill = std::env::temp_dir()
+            .join(format!(
+                "debar-private-directory-tests-{}",
+                std::process::id()
+            ))
+            .join(test);
+        let _ = std::fs::remove_dir_all(&spill);
+        std::fs::create_dir_all(&spill).unwrap();
+        let left = spill.join(format!(
+            "{NAME_PREFIX}{}",
+            "7".repeat(RANDOM_NAME_BYTES * 2)
+        ));
+        std::fs::create_dir(&left).unwrap();
+        std::fs::set_permissions(&left, Permissions::from_mode(ONLY_THIS_USER)).unwrap();
+        std::fs::write(left.join(LOCK_FILE), b"").unwrap();
+        let opened = DirectoryDescriptor::open(&left).unwrap();
+        (left, opened)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    fn a_lock_whose_name_now_holds_another_lock_does_not_make_its_directory_left() {
+        let (left, directory) = a_left_directory("stale-lock");
+        let opened_by_the_first_sweeper = open_or_claim_the_lock(&directory).unwrap().unwrap();
+
+        let second_sweeper = File::options()
+            .write(true)
+            .open(left.join(LOCK_FILE))
+            .unwrap();
+        second_sweeper.lock().unwrap();
+        std::fs::remove_file(left.join(LOCK_FILE)).unwrap();
+        drop(second_sweeper);
+        let makers_lock = File::create_new(left.join(LOCK_FILE)).unwrap();
+        makers_lock.lock().unwrap();
+
+        assert!(matches!(
+            lock_it_if_still_the_directorys(directory, opened_by_the_first_sweeper),
+            Checked::InUse
+        ));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    fn a_lock_still_named_by_its_directory_and_free_makes_it_left() {
+        let (_, directory) = a_left_directory("free-lock");
+        let lock = open_or_claim_the_lock(&directory).unwrap().unwrap();
+
+        assert!(matches!(
+            lock_it_if_still_the_directorys(directory, lock),
+            Checked::Left { .. }
+        ));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    fn a_lock_whose_name_is_gone_does_not_make_its_directory_left() {
+        let (left, directory) = a_left_directory("gone-lock");
+        let lock = open_or_claim_the_lock(&directory).unwrap().unwrap();
+        std::fs::remove_file(left.join(LOCK_FILE)).unwrap();
+
+        assert!(matches!(
+            lock_it_if_still_the_directorys(directory, lock),
+            Checked::InUse
+        ));
+    }
 }
