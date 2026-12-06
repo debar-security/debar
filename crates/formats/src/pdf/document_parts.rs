@@ -217,7 +217,7 @@ mod tests {
     const ROOM: u64 = 64 * 1024;
     const SCRIPT_BYTES: usize = 40 * 1024;
 
-    fn context(held: &ProducedBytesHeld) -> ModuleContext {
+    fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
         context_within(held, None, ROOM, WorkMeter::unlimited())
     }
 
@@ -226,7 +226,7 @@ mod tests {
         scan_bytes_left: Option<u64>,
         room_to_produce: u64,
         work: WorkMeter,
-    ) -> ModuleContext {
+    ) -> ModuleContext<'_> {
         ModuleContext::new(
             ContextOfTheObject {
                 room: Room {

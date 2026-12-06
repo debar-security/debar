@@ -1,7 +1,7 @@
 mod open_pages;
 mod slots;
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -28,7 +28,10 @@ pub struct KeptBytesSettings {
 }
 
 pub struct KeptBytes {
-    stack: Rc<SharedStack>,
+    stack: OnceCell<Rc<SharedStack>>,
+    spill: Option<Arc<Spill>>,
+    settings: KeptBytesSettings,
+    held: ProducedBytesHeld,
 }
 
 struct SharedStack {
@@ -44,54 +47,82 @@ impl KeptBytes {
         held: &ProducedBytesHeld,
     ) -> Self {
         Self {
-            stack: Rc::new_cyclic(|itself| SharedStack {
+            stack: OnceCell::new(),
+            spill,
+            settings,
+            held: held.clone(),
+        }
+    }
+
+    pub fn take_fault(&self) -> Option<StoreFault> {
+        let stack = self.stack.get()?;
+        if !stack.faulted.replace(false) {
+            return None;
+        }
+        stack.stack.borrow_mut().fault.take()
+    }
+
+    fn stack(&self) -> &Rc<SharedStack> {
+        self.stack.get_or_init(|| {
+            Rc::new_cyclic(|itself| SharedStack {
                 itself: itself.clone(),
                 faulted: Cell::new(false),
                 stack: RefCell::new(Stack {
-                    spill,
+                    spill: self.spill.clone(),
                     spilled: None,
                     chunks: Vec::new(),
                     extent: 0,
                     units: Vec::new(),
                     producing: false,
-                    held: held.clone(),
-                    settings,
+                    held: self.held.clone(),
+                    settings: self.settings,
                     fault: None,
                     chunks_held: 0,
                 }),
-            }),
-        }
-    }
-
-    pub fn take_fault(&self) -> Option<StoreFault> {
-        if !self.stack.faulted.replace(false) {
-            return None;
-        }
-        self.stack.stack.borrow_mut().fault.take()
-    }
-
-    pub fn store(&self) -> Rc<dyn ByteStore> {
-        Rc::<SharedStack>::clone(&self.stack)
+            })
+        })
     }
 
     #[cfg(test)]
     fn chunks_spilled(&self) -> usize {
-        self.stack
-            .stack
-            .borrow()
-            .chunks
-            .iter()
-            .filter(|chunk| matches!(chunk, Chunk::Spilled { .. }))
-            .count()
+        self.stack.get().map_or(0, |stack| {
+            stack
+                .stack
+                .borrow()
+                .chunks
+                .iter()
+                .filter(|chunk| matches!(chunk, Chunk::Spilled { .. }))
+                .count()
+        })
     }
 
     #[cfg(test)]
     fn extent(&self) -> u64 {
-        self.stack.stack.borrow().extent
+        self.stack
+            .get()
+            .map_or(0, |stack| stack.stack.borrow().extent)
     }
 }
 
-impl ByteStore for SharedStack {
+impl ByteStore for KeptBytes {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        self.stack().produce()
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        self.stack
+            .get()
+            .map_or(0, |stack| stack.stack.borrow().memory_it_can_give_back())
+    }
+
+    fn give_back_memory(&self, bytes: u64) {
+        if let Some(stack) = self.stack.get() {
+            stack.give_back_memory(bytes);
+        }
+    }
+}
+
+impl SharedStack {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
         let Some(stack) = self.itself.upgrade() else {
             return Err(StoreError::Fault(StoreFault::ProducedWhileProducing));
@@ -102,10 +133,6 @@ impl ByteStore for SharedStack {
             unit,
             finished: false,
         }))
-    }
-
-    fn memory_it_can_give_back(&self) -> u64 {
-        self.stack.borrow().memory_it_can_give_back()
     }
 
     fn give_back_memory(&self, bytes: u64) {

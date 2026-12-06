@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
-use debar_formats::{Limit, ProducedBytesHeld, StoreError, StoreFault};
+use debar_formats::{ByteStore, Limit, ProducedBytesHeld, StoreError, StoreFault};
 use debar_platform::input::ObjectBytes;
 use debar_platform::spill::Spill;
 
@@ -51,7 +51,7 @@ fn bytes_produced_within_memory_are_read_back_as_written_without_a_spill() {
     let (kept, held) = kept_within(12 * CHUNK_LENGTH, None);
     let bytes = counting(5 * 128 * 1024 + 17);
 
-    let mut production = kept.store().produce().unwrap();
+    let mut production = kept.produce().unwrap();
     production.write(&bytes).unwrap();
     let unit = production.finished();
 
@@ -67,7 +67,7 @@ fn bytes_produced_within_memory_are_read_back_as_written_without_a_spill() {
 fn bytes_beyond_memory_with_no_spill_are_refused_at_memory_produced_bytes() {
     let (kept, _held) = kept_within(0, None);
 
-    let mut production = kept.store().produce().unwrap();
+    let mut production = kept.produce().unwrap();
     let written = production.write(&counting(3 * 128 * 1024));
 
     assert!(matches!(
@@ -88,10 +88,10 @@ fn bytes_beyond_memory_are_spilled_and_read_back_as_written_in_any_order() {
     let outer = counting(3 * 128 * 1024 + 5);
     let inner: Vec<u8> = counting(6 * 128 * 1024 + 99).into_iter().rev().collect();
 
-    let mut production = kept.store().produce().unwrap();
+    let mut production = kept.produce().unwrap();
     production.write(&outer).unwrap();
     let outer_unit = production.finished();
-    let mut production = kept.store().produce().unwrap();
+    let mut production = kept.produce().unwrap();
     for piece in inner.chunks(10_000) {
         production.write(piece).unwrap();
     }
@@ -111,7 +111,7 @@ fn bytes_beyond_memory_are_spilled_and_read_back_as_written_in_any_order() {
     assert_eq!(read_whole(&*inner_unit), inner);
     assert!(backwards.iter().all(|(at, byte)| inner[*at] == *byte));
     drop(inner_unit);
-    let mut production = kept.store().produce().unwrap();
+    let mut production = kept.produce().unwrap();
     production.write(&inner).unwrap();
     let written_again = production.finished();
     assert_eq!(read_whole(&*written_again), inner);
@@ -126,10 +126,10 @@ fn bytes_beyond_memory_are_spilled_and_read_back_as_written_in_any_order() {
 fn memory_held_for_kept_bytes_is_given_back_to_the_spill_when_asked_and_read_back_alike() {
     let (kept, held) = kept_within(12 * CHUNK_LENGTH, Some(a_spill()));
     let bytes = counting(6 * 128 * 1024 + 3);
-    let mut production = kept.store().produce().unwrap();
+    let mut production = kept.produce().unwrap();
     production.write(&bytes).unwrap();
     let unit = production.finished();
-    let store = kept.store();
+    let store = &kept;
     let held_before = held.bytes();
     let could_give_back = store.memory_it_can_give_back();
 
@@ -145,10 +145,10 @@ fn memory_held_for_kept_bytes_is_given_back_to_the_spill_when_asked_and_read_bac
 #[test]
 fn memory_held_without_a_spill_is_never_given_back() {
     let (kept, held) = kept_within(12 * CHUNK_LENGTH, None);
-    let mut production = kept.store().produce().unwrap();
+    let mut production = kept.produce().unwrap();
     production.write(&counting(6 * 128 * 1024)).unwrap();
     let _unit = production.finished();
-    let store = kept.store();
+    let store = &kept;
 
     store.give_back_memory(CHUNK_LENGTH);
 
@@ -159,10 +159,10 @@ fn memory_held_without_a_spill_is_never_given_back() {
 #[test]
 fn a_unit_freed_below_a_live_one_is_reclaimed_when_the_one_above_it_is_freed() {
     let (kept, _held) = kept_within(16 * CHUNK_LENGTH, None);
-    let mut production = kept.store().produce().unwrap();
+    let mut production = kept.produce().unwrap();
     production.write(&counting(1000)).unwrap();
     let below = production.finished();
-    let mut production = kept.store().produce().unwrap();
+    let mut production = kept.produce().unwrap();
     production.write(&counting(2000)).unwrap();
     let above = production.finished();
 
@@ -177,7 +177,7 @@ fn a_unit_freed_below_a_live_one_is_reclaimed_when_the_one_above_it_is_freed() {
 #[test]
 fn a_production_dropped_before_it_finished_gives_its_bytes_back() {
     let (kept, _held) = kept_within(16 * CHUNK_LENGTH, None);
-    let mut production = kept.store().produce().unwrap();
+    let mut production = kept.produce().unwrap();
     production.write(&counting(300_000)).unwrap();
 
     drop(production);
@@ -188,9 +188,9 @@ fn a_production_dropped_before_it_finished_gives_its_bytes_back() {
 #[test]
 fn a_second_production_while_one_is_being_produced_is_a_defect() {
     let (kept, _held) = kept_within(16 * CHUNK_LENGTH, None);
-    let _first = kept.store().produce().unwrap();
+    let _first = kept.produce().unwrap();
 
-    let second = kept.store().produce();
+    let second = kept.produce();
 
     assert!(matches!(
         second,
@@ -210,7 +210,7 @@ fn bytes_past_the_kept_bound_fail_the_scan_as_a_defect() {
         &held,
     );
 
-    let mut production = kept.store().produce().unwrap();
+    let mut production = kept.produce().unwrap();
     production.write(&counting(1000)).unwrap();
     let past = production.write(&[0]);
 

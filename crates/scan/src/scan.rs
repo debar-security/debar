@@ -15,7 +15,6 @@ use debar_matching::{
     whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
 };
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use debar_platform::input::InputError;
@@ -108,8 +107,7 @@ pub fn scan_with_modules(
         limit_alerted: false,
         facts: Vec::new(),
         held_by_modules,
-        store: kept.store(),
-        kept,
+        kept: &kept,
         uncounted_outputs: 0,
         uncounted_outputs_allowed: settings.limits.most_uncounted_module_outputs,
         observer,
@@ -167,15 +165,14 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     limit_alerted: bool,
     facts: Vec<ObjectFact>,
     held_by_modules: ProducedBytesHeld,
-    kept: KeptBytes,
-    store: Rc<dyn ByteStore>,
+    kept: &'b KeptBytes,
     uncounted_outputs: u64,
     uncounted_outputs_allowed: u64,
     observer: &'b mut dyn ObjectObserver,
     blocking_rules: Option<BlockingRules>,
 }
 
-impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
+impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn scan_top_level(&mut self) -> Result<Flow, ScanFailure> {
         let flow = self.top_level_steps();
         let flow = self.stopped_if_the_work_was_spent(flow);
@@ -435,7 +432,10 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(())
     }
 
-    fn module_context(&self, last_part: Option<PartOutcome>) -> Result<ModuleContext, ScanFailure> {
+    fn module_context(
+        &self,
+        last_part: Option<PartOutcome>,
+    ) -> Result<ModuleContext<'b>, ScanFailure> {
         let text_normalised_in_pieces_of = self
             .image
             .object_kinds()?
@@ -462,12 +462,12 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             self.ledger.shared_work(),
             &self.held_by_modules,
         )
-        .keeping_produced_bytes_in(Rc::clone(&self.store)))
+        .keeping_produced_bytes_in(self.kept))
     }
 
     fn room_to_produce(&self) -> u64 {
         self.room_free_now()
-            .saturating_add(self.store.memory_it_can_give_back())
+            .saturating_add(self.kept.memory_it_can_give_back())
     }
 
     fn room_free_now(&self) -> u64 {
@@ -478,7 +478,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     fn room_made_for(&self, bytes: u64) -> Result<u64, ScanFailure> {
         let free = self.room_free_now();
         if bytes > free {
-            self.store.give_back_memory(bytes.saturating_sub(free));
+            self.kept.give_back_memory(bytes.saturating_sub(free));
             if let Some(fault) = self.kept.take_fault() {
                 return Err(ScanFailure::Store(fault));
             }

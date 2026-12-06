@@ -92,7 +92,7 @@ impl std::fmt::Write for WriteBytes<'_> {
     }
 }
 
-fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext {
+fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext<'_> {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {

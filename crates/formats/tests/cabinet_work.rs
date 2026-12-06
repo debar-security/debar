@@ -152,11 +152,11 @@ impl ObjectBytes for Kept {
     }
 }
 
-fn context(held: &ProducedBytesHeld) -> ModuleContext {
+fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
     context_within(held, UNBOUNDED)
 }
 
-fn context_within(held: &ProducedBytesHeld, room: Room) -> ModuleContext {
+fn context_within(held: &ProducedBytesHeld, room: Room) -> ModuleContext<'_> {
     ModuleContext::new(
         ContextOfTheObject {
             room,
@@ -178,7 +178,7 @@ fn context_within(held: &ProducedBytesHeld, room: Room) -> ModuleContext {
         WorkMeter::unlimited(),
         held,
     )
-    .keeping_produced_bytes_in(Rc::new(InMemory))
+    .keeping_produced_bytes_in(&InMemory)
 }
 
 #[test]
