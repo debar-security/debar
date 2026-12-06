@@ -1,14 +1,19 @@
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::Arc;
 
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{MappedFile, MappingError};
+use debar_platform::spill::Spill;
 use debar_scan::{
-    Facts, Limits, Matching, ScanEnding, ScanSettings, Sight, Sighting, matched_content, scan,
+    Facts, Limits, Matching, ScanEnding, ScanSettings, Sight, Sighting, SpillOfTheProcess,
+    matched_content, scan,
 };
 use serde_json::{Map, Value, json};
 
 use crate::comparison_report::{ReadyImageError, lowercase_hex, ready_image};
+use crate::settings_table::DEFAULT_SPILL_DIRECTORY;
 
 #[derive(Debug)]
 pub enum MatchedContentError {
@@ -36,10 +41,15 @@ pub fn matched_content_lines(
 ) -> Result<String, MatchedContentError> {
     let mapped = MappedFile::open(image_path).map_err(MatchedContentError::Mapping)?;
     let image = ready_image(&mapped).map_err(MatchedContentError::Image)?;
+    let spill = Arc::new(Spill::in_directory(
+        Path::new(DEFAULT_SPILL_DIRECTORY),
+        NonZeroUsize::MIN,
+    ));
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
         facts: Facts::Gathered,
         limits,
+        spill: Some(SpillOfTheProcess(&spill)),
         ..ScanSettings::default()
     };
     let file =

@@ -3,12 +3,12 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use lzma_rust2::filter::StreamFilter;
 use lzma_rust2::{Action, FilterConfig, Lzma2Stream, Status};
 
+use crate::byte_stream::ByteStream;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::{DamagedContent, DecodedStream};
 use crate::filter_chain::FilterChain;
 use crate::lzma_history::refers_back_beyond_the_window;
 use crate::object::Object;
-use crate::regenerated::ByteStream;
 use crate::xz::block_check::{BlockCheck, CheckKind};
 use crate::xz::headers::{
     BlockHeader, BlocksSummary, FilterFlags, FoundAt, IndexRecord, NextInStream, Read, StreamFlags,

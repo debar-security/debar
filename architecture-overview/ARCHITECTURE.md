@@ -85,6 +85,18 @@ The scan core alone gives each object a residence. Format modules never see the 
 - **Only the store reads again.** Holding, spilling, reading back, decoding again and read-ahead go through the store's own reads, which the read allowance (`limits.reads-per-scanned-byte`) does not count. Each logical read of required content counts once: a pass, or a module's read of a range.
 - **Under `memory-only`, content produced from a stream is read again from what is still held.** A second read is served from the produced bytes `memory.produced-bytes` still holds, or by producing again from the stream's bytes `stream.memory` still holds; only when the bytes it needs are in neither is `stream.memory` reached.
 
+### How a module produces into the store
+
+A format module that produces bytes writes them through its `ModuleContext`, and the scan core's byte store decides where they live; a module never sees the room left.
+
+- `context.produce()` starts a unit at the top of the stack and returns a `Production`. One production is live at a time; starting a second while one is open is the fault `ProducedWhileProducing`, a defect in Debar.
+- `production.write(bytes)` appends to the unit; `production.length()` is what it holds so far. A module writes its whole object before handing it on, stopping, as before, a little past the size limits it is given (`LARGEST_WRITE_PAST_A_LIMIT`, a term of the kept bound).
+- `production.finished()` gives the unit as bytes to read, which the module hands on as `PartBytes::Kept`. Dropping a production before it is finished, or the kept unit once its part is scanned, frees its bytes.
+- A write fails with `StoreError::Refused(limit)`, a limit reached, when a scan with no spill has no room in memory, or with `StoreError::Fault`, which fails the scan: the spill could not be set up or written, a spilled chunk could not be opened again, or the kept bound was passed. A module returns either with `?`; the scan core reports it.
+- A read of kept bytes that cannot open a spilled page fails with `InputError::SpillUnreadable`, which ends the scan with `spill-unreadable`.
+
+Inside the store, units are packed into 128 KiB chunks. The stack's top two chunks stay in memory; a chunk below them is held while `memory.produced-bytes` has room, counted with what modules hold, and sealed into the scan's spill file otherwise, from the spill of the process given in the scan settings. Spilled pages are read back through a small cache of opened pages.
+
 ### The work charge
 
 `limits.scan-time` is charged at the rates of "Every Stage That Works On Scanned Content Counts Against The Scan Time Limit" (`specs/scan-limits.lazyspec.md`), for reading, decoding, digesting and matching required content. One rule decides what is charged:

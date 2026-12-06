@@ -58,13 +58,14 @@ impl Drop for HeldBytes {
 }
 
 #[derive(Debug)]
-pub(crate) struct ChargedRoom {
+pub struct ChargedRoom {
     charged: u64,
     held: ProducedBytesHeld,
 }
 
 impl ChargedRoom {
-    pub(crate) fn charged_to(held: &ProducedBytesHeld, bytes: u64) -> Self {
+    #[must_use]
+    pub fn charged_to(held: &ProducedBytesHeld, bytes: u64) -> Self {
         held.charge(bytes);
         Self {
             charged: bytes,

@@ -41,7 +41,7 @@ impl ObjectBytes for CountedReads<'_> {
     }
 }
 
-fn fresh_context() -> ModuleContext {
+fn fresh_context() -> ModuleContext<'static> {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {

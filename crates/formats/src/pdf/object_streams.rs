@@ -751,11 +751,11 @@ mod tests {
         assert_eq!(length_value_of_the_first_member(&[b" 1 "]), [Some(1); 2]);
     }
 
-    fn room_of(room_to_produce: u64) -> ModuleContext {
+    fn room_of(room_to_produce: u64) -> ModuleContext<'static> {
         room_within(room_to_produce, None)
     }
 
-    fn room_within(room_to_produce: u64, scan_bytes_left: Option<u64>) -> ModuleContext {
+    fn room_within(room_to_produce: u64, scan_bytes_left: Option<u64>) -> ModuleContext<'static> {
         ModuleContext::new(
             ContextOfTheObject {
                 room: Room {

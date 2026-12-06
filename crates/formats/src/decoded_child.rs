@@ -1,10 +1,14 @@
 use std::marker::PhantomData;
 
+use crate::byte_store::Production;
+use crate::byte_stream::ByteStream;
 use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
-use crate::regenerated::{ByteStream, Gathered, Regenerated, gather};
+
+const DECODED_WINDOW_BYTES: usize = 64 * 1024;
+pub const LARGEST_WRITE_PAST_A_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DamagedContent {
@@ -79,14 +83,16 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
+        const { assert!(S::LIMITS_CHECKED_EVERY <= LARGEST_WRITE_PAST_A_LIMIT) };
         let largest_history = context.largest_decoder_history();
         let mut stream = S::from_the_start(&self.source, largest_history);
-        let gathered = gather(
+        let mut production = context.produce()?;
+        produce_into(
             &mut stream,
+            production.as_mut(),
             first_check_past(context.room_to_decode(), S::LIMITS_CHECKED_EVERY),
-            context.room_to_produce_a_part(),
         )?;
-        let length = gathered.length();
+        let length = production.length();
         let damaged_at = stream.damaged_at();
         if stream.history_outgrown() {
             context.reached_silently(Limit::LargestDecoderHistory);
@@ -105,15 +111,30 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         if let Some(at) = damaged_at {
             self.step = Step::Damaged { at };
         }
-        Ok(Some(match gathered {
-            Gathered::Held(bytes) => PartBytes::Produced(bytes),
-            Gathered::Measured(length) => PartBytes::Regenerable(Box::new(Regenerated::<S>::new(
-                self.source.clone(),
-                largest_history,
-                length,
-            ))),
-        }))
+        Ok(Some(PartBytes::Kept(production.finished())))
     }
+}
+
+fn produce_into<'o, S: ByteStream<'o>>(
+    stream: &mut S,
+    production: &mut dyn Production,
+    most_produced: u64,
+) -> Result<(), ModuleError> {
+    let mut window = vec![0u8; DECODED_WINDOW_BYTES];
+    while production.length() < most_produced {
+        let room = usize::try_from(most_produced.saturating_sub(production.length()))
+            .unwrap_or(usize::MAX)
+            .min(window.len());
+        let Some(into) = window.get_mut(..room) else {
+            break;
+        };
+        let made = stream.next_bytes(into)?;
+        let Some(fresh) = into.get(..made).filter(|fresh| !fresh.is_empty()) else {
+            break;
+        };
+        production.write(fresh)?;
+    }
+    Ok(())
 }
 
 fn first_check_past(room: Option<u64>, checked_every: u64) -> u64 {
