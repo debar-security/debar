@@ -134,6 +134,45 @@ fn once_per_rule_and_when_tampered(
     );
 }
 
+fn overlapping_rules(requirement: &str, leaf: &Certificate) {
+    let compared = Rule {
+        name: "Test.Block.Compared",
+        certificate: leaf,
+        serial: Serial::Compared,
+    };
+    let any_serial = Rule {
+        name: "Test.Block.AnySerial",
+        certificate: leaf,
+        serial: Serial::Ignored,
+    };
+    let embedded_twice = signed_executable(&SignedData::embedding(&[leaf, leaf]));
+    for (test, rules) in [
+        (
+            "executable-signatures-overlap-compared-first",
+            [&compared, &any_serial],
+        ),
+        (
+            "executable-signatures-overlap-any-serial-first",
+            [&any_serial, &compared],
+        ),
+    ] {
+        let rules: Vec<Rule<'_>> = rules
+            .into_iter()
+            .map(|rule| Rule {
+                name: rule.name,
+                certificate: rule.certificate,
+                serial: rule.serial,
+            })
+            .collect();
+        let (directory, compiled) = databases(test, &rules);
+        assert_eq!(
+            detected(&directory, &compiled.image, &embedded_twice),
+            ["Test.Block.AnySerial"],
+            "{requirement}: {test}: one name, the rule loaded last"
+        );
+    }
+}
+
 fn class_and_exponent(
     requirement: &str,
     directory: &Path,
@@ -270,6 +309,8 @@ fn a_windows_executable_whose_signature_embeds_a_blocked_certificate_is_detected
         image,
         &[&leaf, &any_serial, &leaf, &any_serial_reissued],
     );
+
+    overlapping_rules(REQUIREMENT, &leaf);
 
     let archived = zip_archive(&[Member::stored("signed.exe", &blocked)]);
     assert_eq!(
