@@ -1,5 +1,4 @@
 use std::fmt;
-use std::rc::Rc;
 
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -10,7 +9,7 @@ use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
 use crate::limits::{Limit, Reached, Room};
 
 #[derive(Clone)]
-pub struct ModuleContext {
+pub struct ModuleContext<'s> {
     room: Room,
     room_to_produce: u64,
     largest_decoder_history: u64,
@@ -29,10 +28,10 @@ pub struct ModuleContext {
     work: WorkMeter,
     refusals: Vec<Reached>,
     produced_bytes_held: ProducedBytesHeld,
-    store: Option<Rc<dyn ByteStore>>,
+    store: Option<&'s dyn ByteStore>,
 }
 
-impl fmt::Debug for ModuleContext {
+impl fmt::Debug for ModuleContext<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ModuleContext")
@@ -69,7 +68,7 @@ pub enum PartOutcome {
     Refused(Limit),
 }
 
-impl ModuleContext {
+impl<'s> ModuleContext<'s> {
     #[must_use]
     pub fn new(
         object: ContextOfTheObject,
@@ -101,13 +100,13 @@ impl ModuleContext {
     }
 
     #[must_use]
-    pub fn keeping_produced_bytes_in(mut self, store: Rc<dyn ByteStore>) -> Self {
+    pub fn keeping_produced_bytes_in(mut self, store: &'s dyn ByteStore) -> Self {
         self.store = Some(store);
         self
     }
 
     pub fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-        match &self.store {
+        match self.store {
             Some(store) => store.produce(),
             None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
         }
@@ -196,11 +195,8 @@ impl ModuleContext {
 
     #[must_use]
     pub fn room_to_produce(&self) -> u64 {
-        self.room_free_now().saturating_add(
-            self.store
-                .as_ref()
-                .map_or(0, |store| store.memory_it_can_give_back()),
-        )
+        self.room_free_now()
+            .saturating_add(self.store.map_or(0, ByteStore::memory_it_can_give_back))
     }
 
     fn room_free_now(&self) -> u64 {
@@ -211,7 +207,7 @@ impl ModuleContext {
     fn room_made_for(&self, bytes: u64) -> bool {
         let free = self.room_free_now();
         if bytes > free
-            && let Some(store) = &self.store
+            && let Some(store) = self.store
         {
             store.give_back_memory(bytes.saturating_sub(free));
         }
