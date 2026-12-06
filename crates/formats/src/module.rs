@@ -5,6 +5,7 @@ use debar_image::{EngineFeature, ObjectKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
 use crate::facts::Fact;
 use crate::held_bytes::HeldBytes;
@@ -102,6 +103,7 @@ pub enum PartBytes<'o> {
         length: u64,
     },
     Regenerable(Box<dyn ObjectBytes + 'o>),
+    Kept(Rc<dyn ObjectBytes>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +125,7 @@ pub struct ContainerEntry {
 pub enum ModuleError {
     Input(InputError),
     Damaged { at: u64 },
+    Store(StoreError),
 }
 
 impl fmt::Display for ModuleError {
@@ -130,11 +133,18 @@ impl fmt::Display for ModuleError {
         match self {
             Self::Input(error) => write!(formatter, "{error}"),
             Self::Damaged { at } => write!(formatter, "the object is damaged at {at}"),
+            Self::Store(error) => write!(formatter, "{error}"),
         }
     }
 }
 
 impl std::error::Error for ModuleError {}
+
+impl From<StoreError> for ModuleError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
 
 impl From<InputError> for ModuleError {
     fn from(error: InputError) -> Self {

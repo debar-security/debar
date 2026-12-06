@@ -1,12 +1,10 @@
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::{DataBlocks, Piece, joined};
 use crate::cabinet::mszip::{FRAME_BYTES, Frame, MszipFrames};
 use crate::object::Object;
-use crate::pulled::Pull;
 
 const STORED_RUN_BYTES: u64 = 4096;
-const PIECE_PULLED_BYTES: u64 = 64 * 1024;
 
 pub struct StoredFolder {
     blocks: DataBlocks,
@@ -78,47 +76,6 @@ pub fn cut_to(pieces: &mut Vec<Piece>, most: u64) {
         left = left.saturating_sub(piece.length);
         true
     });
-}
-
-pub struct StoredPieces<'o> {
-    cabinet: Object<'o>,
-    pieces: Vec<Piece>,
-    next: usize,
-    at_in_piece: u64,
-}
-
-impl<'o> StoredPieces<'o> {
-    pub const fn new(cabinet: Object<'o>, pieces: Vec<Piece>) -> Self {
-        Self {
-            cabinet,
-            pieces,
-            next: 0,
-            at_in_piece: 0,
-        }
-    }
-}
-
-impl Pull for StoredPieces<'_> {
-    fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
-        let Some(piece) = self.pieces.get(self.next).copied() else {
-            return Ok(false);
-        };
-        let taken = piece
-            .length
-            .saturating_sub(self.at_in_piece)
-            .min(PIECE_PULLED_BYTES);
-        let held = into.len();
-        into.resize(held.saturating_add(usize::try_from(taken).unwrap_or(0)), 0);
-        let fresh = into.get_mut(held..).unwrap_or_default();
-        self.cabinet
-            .read_again_at(piece.offset.saturating_add(self.at_in_piece), fresh)?;
-        self.at_in_piece = self.at_in_piece.saturating_add(taken);
-        if self.at_in_piece >= piece.length {
-            self.next = self.next.saturating_add(1);
-            self.at_in_piece = 0;
-        }
-        Ok(true)
-    }
 }
 
 pub struct MszipStream<'o> {
@@ -231,50 +188,5 @@ impl<'o> MszipStream<'o> {
             .at
             .saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
         (from, self.frame_from)
-    }
-}
-
-pub struct MszipFile<'o> {
-    stream: MszipStream<'o>,
-    offset: u64,
-    reached: bool,
-    left: u64,
-}
-
-impl<'o> MszipFile<'o> {
-    pub fn new(cabinet: Object<'o>, blocks: &DataBlocks, offset: u64, length: u64) -> Self {
-        Self {
-            stream: MszipStream::new(cabinet, blocks.reading_again()),
-            offset,
-            reached: false,
-            left: length,
-        }
-    }
-}
-
-impl Pull for MszipFile<'_> {
-    fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
-        if !self.reached {
-            self.reached = true;
-            if !self.stream.reached(self.offset)? {
-                self.left = 0;
-            }
-        }
-        if self.left == 0 {
-            return Ok(false);
-        }
-        let before = into.len();
-        let wanted = self.left.min(PIECE_PULLED_BYTES);
-        self.stream.emitted(wanted, &mut |bytes| {
-            into.extend_from_slice(bytes);
-            Ok(Wanted::More)
-        })?;
-        let pulled = u64::try_from(into.len().saturating_sub(before)).unwrap_or(0);
-        self.left = if pulled == 0 {
-            0
-        } else {
-            self.left.saturating_sub(pulled)
-        };
-        Ok(pulled > 0)
     }
 }

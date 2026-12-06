@@ -39,6 +39,11 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - A scan that fails after a detection gets the `verdict` `detected`, its detections and its `error` in one record.
 - The other paths are still scanned.
 
+## A File Whose Produced Bytes Cannot Be Spilled Gets An Error Record, And Is Never Clean
+
+- Produced bytes a scan cannot hold within `memory.produced-bytes` are sealed into its spill in `spill.directory`, and the file is scanned whole: an xz file whose signature lies past its first MiB of content is detected at `0B`.
+- When the spill cannot be made, as in a `spill.directory` that does not exist, that file gets an error record of kind `spill-write-failed`, not retryable, with no `verdict`, and `debar scan` exits 3.
+
 ## debar scan Exits With The Worst Outcome Of Its Files
 
 - 1 when any file is detected, whatever the others are, a record with both a detection and an error included, and even when the results cannot all be written.

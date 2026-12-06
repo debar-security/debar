@@ -41,7 +41,6 @@ const DYNAMIC_BLOCK: u32 = 2;
 const REPEAT_PREVIOUS: u16 = 16;
 const REPEAT_ZERO_SHORT: u16 = 17;
 const REPEAT_ZERO_LONG: u16 = 18;
-pub const DECODER_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Frame {

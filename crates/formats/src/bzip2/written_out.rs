@@ -1,10 +1,10 @@
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_stream::ByteStream;
 use crate::bzip2_stream::{Bzip2, Event};
 use crate::decoded_child::DecodedStream;
 use crate::object::Object;
-use crate::regenerated::ByteStream;
 
 const OUTPUT_BUFFER_BYTES: usize = 8192;
 const INPUT_READ_BYTES: u64 = 8192;

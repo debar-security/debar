@@ -43,13 +43,6 @@ pub struct FourStreamSource {
 }
 
 impl FourStreamSource {
-    pub fn decoder_memory(self) -> u64 {
-        [self.jumps, self.calls, self.main]
-            .into_iter()
-            .map(|sub_stream| self.coder_source(sub_stream).decoder_memory())
-            .fold(self.largest_history, u64::saturating_add)
-    }
-
     const fn coder_source(self, sub_stream: SubStream) -> CoderSource {
         CoderSource {
             main: Some(sub_stream.coder),

@@ -1,5 +1,7 @@
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::Arc;
 
 use debar_image::{Image, ImageError, ObjectKind};
 use debar_platform::filesystem::{
@@ -7,12 +9,15 @@ use debar_platform::filesystem::{
 };
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{ExpectedAccess, MappedFile, MappingError};
+use debar_platform::spill::Spill;
 use debar_scan::{
     Completion, FinishedObject, LayerId, Limit, ObjectBytes, ObjectObserver, ScanFailure,
-    ScanReport, ScanSettings, Verdict, scan,
+    ScanReport, ScanSettings, SpillOfTheProcess, Verdict, scan,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+
+use crate::settings_table::DEFAULT_SPILL_DIRECTORY;
 
 const REPORT_SCHEMA_VERSION: u32 = 1;
 const SCANNER_NAME: &str = "Debar";
@@ -68,7 +73,15 @@ pub fn write_comparison_report(
         views: Vec::new(),
         objects_directory: objects,
     };
-    let scanned = scan(&image, &file, settings, &mut records);
+    let spill = Arc::new(Spill::in_directory(
+        Path::new(DEFAULT_SPILL_DIRECTORY),
+        NonZeroUsize::MIN,
+    ));
+    let settings = ScanSettings {
+        spill: Some(SpillOfTheProcess(&spill)),
+        ..*settings
+    };
+    let scanned = scan(&image, &file, &settings, &mut records);
     if let Completion::Incomplete(failure) = scanned.completion {
         return Err(ComparisonReportError::Scan(failure));
     }

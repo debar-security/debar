@@ -1049,8 +1049,8 @@ fn every_stage_that_works_on_scanned_content_counts_against_the_scan_time_limit(
     let compressed_work = work_units_to_scan(&compiled.image, &compressed);
     let one_decode = decoded_bytes / BYTES_DECODED_FOR_A_WORK_UNIT;
     assert!(
-        compressed_work >= raw_work + 2 * one_decode,
-        "{REQUIREMENT}: decoded beyond the held room, the member is decoded to measure it and again to match it: {raw_work} raw, {compressed_work} compressed"
+        compressed_work >= raw_work + one_decode,
+        "{REQUIREMENT}: the member's decoding counts beside matching it: {raw_work} raw, {compressed_work} compressed"
     );
 
     let digest_line = |size: usize| format!("{}:{size}:Test.Listed\n", "0".repeat(64));

@@ -1,10 +1,9 @@
-use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
 
+use crate::byte_store::Production;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact};
 use crate::limits::Limit;
@@ -12,13 +11,12 @@ use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
-use crate::pulled::{Pull, PullFactory, Reading, Regenerated};
+use crate::pulled::{Pull, Reading};
 use crate::seven_zip::folder::Decoding;
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
 use crate::seven_zip::opening::{Archive, LARGEST_ALLOCATION, Opened, opened};
 use crate::seven_zip::walk::{Content, FileRecord, FolderPlace, Walk};
 
-const PIECE_FROM_THE_CURSOR: u64 = 64 * 1024;
 const WALKED_RECORD_BYTES: usize = 32;
 
 pub struct Entries<'o> {
@@ -55,7 +53,7 @@ struct DecodedFolder<'o> {
 
 enum FolderContent<'o> {
     Cut {
-        cursor: Rc<RefCell<FolderCursor<'o>>>,
+        cursor: Box<FolderCursor<'o>>,
         available: u64,
         member_checks: Vec<MemberCheck>,
         cut_by_the_history: bool,
@@ -280,7 +278,7 @@ impl<'o> Walking<'o> {
         object: &Object<'o>,
         record: &FileRecord,
         context: &mut ModuleContext,
-    ) -> Result<Extraction<'o>, InputError> {
+    ) -> Result<Extraction<'o>, ModuleError> {
         let Some(place) = record.place else {
             return Ok(Extraction::Empty);
         };
@@ -305,16 +303,10 @@ impl<'o> Walking<'o> {
                 Opening::NotDecoded => return Ok(Extraction::NotDecoded),
             }
         }
-        let Some(decoded) = &self.decoded_folder else {
+        let Some(decoded) = &mut self.decoded_folder else {
             return Ok(Extraction::Failed);
         };
-        cut(
-            object,
-            &decoded.content,
-            place,
-            record,
-            context.room_to_produce(),
-        )
+        cut(&mut decoded.content, place, record, context)
     }
 
     fn members_of(
@@ -446,7 +438,7 @@ impl<'o> Walking<'o> {
         self.decoded_folder = Some(DecodedFolder {
             index,
             content: FolderContent::Cut {
-                cursor: Rc::new(RefCell::new(FolderCursor::new(object.clone(), source))),
+                cursor: Box::new(FolderCursor::new(object.clone(), source)),
                 available: pass.length,
                 cut_by_the_history,
                 member_checks: pass.member_checks,
@@ -557,19 +549,18 @@ fn whole_folder(
 }
 
 fn cut<'o>(
-    object: &Object<'o>,
-    content: &FolderContent<'o>,
+    folder: &mut FolderContent<'o>,
     place: FolderPlace,
     record: &FileRecord,
-    room_to_produce: u64,
-) -> Result<Extraction<'o>, InputError> {
-    let (cursor, available, member_checks, cut_by_the_history) = match content {
+    context: &ModuleContext,
+) -> Result<Extraction<'o>, ModuleError> {
+    let (cursor, available, member_checks, cut_by_the_history) = match folder {
         FolderContent::Cut {
             cursor,
             available,
             member_checks,
             cut_by_the_history,
-        } => (cursor, available, member_checks, *cut_by_the_history),
+        } => (cursor, *available, member_checks, *cut_by_the_history),
         FolderContent::Encrypted => return Ok(Extraction::Encrypted),
         FolderContent::NotDecoded => return Ok(Extraction::NotDecoded),
     };
@@ -577,7 +568,7 @@ fn cut<'o>(
     if place
         .offset
         .checked_add(size)
-        .is_none_or(|end| end > *available)
+        .is_none_or(|end| end > available)
     {
         return Ok(if cut_by_the_history {
             Extraction::NotDecoded
@@ -598,25 +589,9 @@ fn cut<'o>(
     {
         return Ok(Extraction::Failed);
     }
-    if size <= room_to_produce {
-        let mut held = Vec::new();
-        cursor.borrow_mut().read(place.offset, size, &mut held)?;
-        return Ok(Extraction::Bytes(PartBytes::Produced(held)));
-    }
-    let source = cursor.borrow().source;
-    Ok(Extraction::Bytes(PartBytes::Regenerable(Box::new(
-        Regenerated::with_decoders_within(
-            member_in_folder(
-                object.clone(),
-                Rc::clone(cursor),
-                source,
-                place.offset,
-                size,
-            ),
-            size,
-            source.decoder_memory(),
-        ),
-    ))))
+    let mut production = context.produce()?;
+    cursor.copy(place.offset, size, production.as_mut())?;
+    Ok(Extraction::Bytes(PartBytes::Kept(production.finished())))
 }
 
 impl<'o> FolderCursor<'o> {
@@ -631,7 +606,12 @@ impl<'o> FolderCursor<'o> {
         }
     }
 
-    fn read(&mut self, offset: u64, size: u64, into: &mut Vec<u8>) -> Result<(), InputError> {
+    fn copy(
+        &mut self,
+        offset: u64,
+        size: u64,
+        into: &mut dyn Production,
+    ) -> Result<(), ModuleError> {
         if offset < self.at {
             *self = Self::new(self.object.clone(), self.source);
         }
@@ -648,7 +628,7 @@ impl<'o> FolderCursor<'o> {
                 break;
             };
             left = left.saturating_sub(piece.length());
-            into.extend_from_slice(piece);
+            into.write(piece)?;
         }
         Ok(())
     }
@@ -670,108 +650,6 @@ impl<'o> FolderCursor<'o> {
             .at
             .saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
         Ok(self.ahead.get(start..self.ahead_taken))
-    }
-}
-
-fn member_in_folder<'o>(
-    object: Object<'o>,
-    cursor: Rc<RefCell<FolderCursor<'o>>>,
-    source: FolderSource,
-    offset: u64,
-    size: u64,
-) -> PullFactory<'o> {
-    let first_read = Cell::new(true);
-    Box::new(move || {
-        if first_read.replace(false) {
-            return Box::new(FromTheCursor {
-                cursor: Rc::clone(&cursor),
-                at: offset,
-                end: offset.saturating_add(size),
-                fallen_behind: None,
-                object: object.clone(),
-                source,
-            });
-        }
-        Box::new(FileInFolder {
-            folder: FolderBytes::new(object.clone(), source, Reading::Again),
-            skip: offset,
-            left: size,
-        })
-    })
-}
-
-struct FromTheCursor<'o> {
-    cursor: Rc<RefCell<FolderCursor<'o>>>,
-    at: u64,
-    end: u64,
-    fallen_behind: Option<FileInFolder<'o>>,
-    object: Object<'o>,
-    source: FolderSource,
-}
-
-impl Pull for FromTheCursor<'_> {
-    fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
-        if let Some(fresh) = &mut self.fallen_behind {
-            return fresh.pull(into);
-        }
-        let left = self.end.saturating_sub(self.at);
-        if left == 0 {
-            return Ok(false);
-        }
-        let mut cursor = self.cursor.borrow_mut();
-        if cursor.at > self.at {
-            drop(cursor);
-            let mut fresh = FileInFolder {
-                folder: FolderBytes::new(self.object.clone(), self.source, Reading::Again),
-                skip: self.at,
-                left,
-            };
-            let pulled = fresh.pull(into);
-            self.fallen_behind = Some(fresh);
-            return pulled;
-        }
-        let before = into.len();
-        cursor.read(self.at, left.min(PIECE_FROM_THE_CURSOR), into)?;
-        let read = into.len().saturating_sub(before);
-        self.at = self
-            .at
-            .saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
-        Ok(read > 0)
-    }
-}
-
-struct FileInFolder<'o> {
-    folder: FolderBytes<'o>,
-    skip: u64,
-    left: u64,
-}
-
-impl Pull for FileInFolder<'_> {
-    fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
-        while self.left > 0 {
-            let mut fresh = Vec::new();
-            if !self.folder.pull(&mut fresh)? {
-                return Ok(false);
-            }
-            let skipped = usize::try_from(self.skip)
-                .unwrap_or(usize::MAX)
-                .min(fresh.len());
-            self.skip = self
-                .skip
-                .saturating_sub(fresh.get(..skipped).unwrap_or_default().length());
-            let rest = fresh.get(skipped..).unwrap_or_default();
-            let taken = usize::try_from(self.left)
-                .unwrap_or(usize::MAX)
-                .min(rest.len());
-            let kept = rest.get(..taken).unwrap_or_default();
-            if kept.is_empty() {
-                continue;
-            }
-            self.left = self.left.saturating_sub(kept.length());
-            into.extend_from_slice(kept);
-            return Ok(true);
-        }
-        Ok(false)
     }
 }
 

@@ -36,6 +36,11 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
+    pub fn kept(bytes: Rc<dyn ObjectBytes>, work: WorkMeter) -> Self {
+        Self::whole(bytes, Source::Positional, work)
+    }
+
+    #[must_use]
     pub fn regenerable(producer: Box<dyn ObjectBytes + 'o>, work: WorkMeter) -> Self {
         Self::whole(Rc::from(producer), Source::Regenerated, work)
     }
