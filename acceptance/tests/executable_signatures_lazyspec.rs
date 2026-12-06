@@ -1282,6 +1282,126 @@ fn a_certificate_embedded_again_counts_only_as_its_earlier_copy() {
     );
 }
 
+fn root_key_with_exponent(exponent: u32) -> Option<TestKey> {
+    let private = BigUint::parse_bytes(ROOT_KEY.private_exponent.as_bytes(), 16)?;
+    let multiple_of_the_order = BigUint::from(0x0001_0001u32) * private - 1u32;
+    let inverse = BigUint::from(exponent).modinv(&multiple_of_the_order)?;
+    let width = ROOT_KEY.modulus.len();
+    Some(TestKey {
+        modulus: ROOT_KEY.modulus,
+        private_exponent: Box::leak(format!("{inverse:0width$x}").into_boxed_str()),
+    })
+}
+
+fn root_with_exponent(chain: &Chain, exponent: &[u8], key: TestKey) -> Certificate {
+    let mut root = chain.root.clone();
+    root.exponent = exponent.to_vec();
+    root.extensions = Some(vec![basic_constraints(true)]);
+    root.signed_with = Some(key);
+    root
+}
+
+fn signed_by_itself(certificate: &Certificate, key: TestKey) -> Vec<u8> {
+    signed_with(&[certificate], &Signing::by(certificate, key))
+}
+
+#[test]
+fn a_certificate_trusted_by_a_rule_must_carry_the_rules_public_key() {
+    const REQUIREMENT: &str = "A Certificate Trusted By A Rule Must Carry The Rule's Public Key";
+    let chain = chain();
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-rule-key",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let (exponent, key) = [3u32, 5, 7, 11, 13, 17]
+        .into_iter()
+        .find_map(|exponent| root_key_with_exponent(exponent).map(|key| (exponent, key)))
+        .unwrap();
+    let other_exponent = root_with_exponent(&chain, &exponent.to_be_bytes(), key);
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &signed_by_itself(&other_exponent, key)
+        ),
+        "{REQUIREMENT}: a certificate whose exponent is not the rule's"
+    );
+    let as_the_rule = root_with_exponent(&chain, &[0x01, 0x00, 0x01], ROOT_KEY);
+    assert!(
+        trusted(
+            &directory,
+            &compiled.image,
+            &signed_by_itself(&as_the_rule, ROOT_KEY)
+        ),
+        "{REQUIREMENT}: a certificate carrying the rule's key"
+    );
+
+    let identity = TestKey {
+        modulus: ROOT_KEY.modulus,
+        private_exponent: "01",
+    };
+    let exponent_one = root_with_exponent(&chain, &[0x01], identity);
+    let leaf = signed_certificate(
+        "Debar Test Signer",
+        "Debar Test Root CA",
+        LEAF_KEY,
+        identity,
+        vec![
+            basic_constraints(false),
+            key_usage(DIGITAL_SIGNATURE),
+            extended_key_usage(&[CODE_SIGNING]),
+        ],
+    );
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &signed_by_itself(&exponent_one, identity)
+        ),
+        "{REQUIREMENT}: a certificate whose exponent is below 3 and not the rule's"
+    );
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &signed_with(&[&exponent_one, &leaf], &by_the_leaf_certificate(&leaf))
+        ),
+        "{REQUIREMENT}: a certificate signed by one whose exponent is not the rule's"
+    );
+    let mut issued_exponent_one = signed_certificate(
+        "Debar Test Signer",
+        "Debar Test Root CA",
+        LEAF_KEY,
+        ROOT_KEY,
+        vec![
+            basic_constraints(false),
+            key_usage(DIGITAL_SIGNATURE),
+            extended_key_usage(&[CODE_SIGNING]),
+        ],
+    );
+    issued_exponent_one.exponent = vec![0x01];
+    let leaf_identity = TestKey {
+        modulus: LEAF_KEY.modulus,
+        private_exponent: "01",
+    };
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &signed_with(
+                &[&issued_exponent_one],
+                &Signing::by(&issued_exponent_one, leaf_identity)
+            )
+        ),
+        "{REQUIREMENT}: a signature under a public exponent below 3"
+    );
+}
+
+fn by_the_leaf_certificate(leaf: &Certificate) -> Signing<'_> {
+    Signing::by(leaf, LEAF_KEY)
+}
+
 fn with_table(executable: Vec<u8>, mut table: Vec<u8>, declared_length: Option<u32>) -> Vec<u8> {
     if let Some(declared_length) = declared_length {
         table[..4].copy_from_slice(&declared_length.to_le_bytes());

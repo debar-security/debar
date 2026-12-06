@@ -12,6 +12,7 @@ const SEQUENCE: u8 = 0x30;
 const OCTET_STRING: u8 = 0x04;
 const MODULAR_STEPS_PER_EXPONENT_BIT: u64 = 2;
 const MODULUS_BYTES_PER_DIGESTED_BYTE: u64 = 32;
+const SMALLEST_EXPONENT: u8 = 3;
 
 const SHA1_IDENTIFIER: [u8; 9] = [0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00];
 const MD5_IDENTIFIER: [u8; 12] = [
@@ -45,6 +46,13 @@ pub fn signature_verifies(
         return Ok(false);
     }
     let exponent = without_leading_zeros(key.exponent);
+    if exponent.len() < 2
+        && exponent
+            .first()
+            .is_none_or(|byte| *byte < SMALLEST_EXPONENT)
+    {
+        return Ok(false);
+    }
     if signature.len() > modulus.len() || (signature.len() == modulus.len() && signature >= modulus)
     {
         return Ok(false);

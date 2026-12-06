@@ -69,6 +69,8 @@ fn rule_trusts(rule: &TrustingRule, read: &ReadCertificate) -> bool {
         && read.uses.within(rule.uses)
         && rule.subject == read.subject
         && without_leading_zeros(&rule.modulus) == without_leading_zeros(&read.modulus)
+        && without_leading_zeros(&rule.exponent.to_be_bytes())
+            == without_leading_zeros(&read.exponent)
 }
 
 fn key_digest(modulus: &[u8], exponent: &[u8]) -> [u8; KEY_DIGEST_LENGTH] {
