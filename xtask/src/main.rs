@@ -41,6 +41,8 @@ const XTASK_MANIFEST: &str = "xtask/Cargo.toml";
 const FUZZ_MANIFEST: &str = "fuzz/Cargo.toml";
 const FUZZ_PACKAGE: &str = "debar-fuzz";
 const FUZZ_SECONDS_PER_TARGET: u32 = 60;
+const FUZZ_CORPUS_DIRECTORY: &str = "corpus";
+const FUZZ_SEEDS_DIRECTORY: &str = "seeds";
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
 #[derive(Clone, Copy)]
@@ -344,12 +346,17 @@ fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
         .filter(|target| !target.is_empty())
         .filter(|target| {
             eprintln!("==> fuzz {target} for {seconds} s");
-            run_command(
-                &fuzz,
-                "cargo",
-                &[&toolchain, "fuzz", "run", target, "--", &time_limit],
-            )
-            .is_err()
+            let corpus = format!("{FUZZ_CORPUS_DIRECTORY}/{target}");
+            let seeds = format!("{FUZZ_SEEDS_DIRECTORY}/{target}");
+            if std::fs::create_dir_all(fuzz.join(&corpus)).is_err() {
+                return true;
+            }
+            let mut arguments = vec![toolchain.as_str(), "fuzz", "run", target, &corpus];
+            if fuzz.join(&seeds).is_dir() {
+                arguments.push(&seeds);
+            }
+            arguments.extend(["--", &time_limit]);
+            run_command(&fuzz, "cargo", &arguments).is_err()
         })
         .collect();
     if failed.is_empty() {

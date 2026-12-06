@@ -1,16 +1,16 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, ContextOfTheObject, Fact, FormatModule, HeaderCheck, Limit,
     ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
-    ProducedBytesHeld, Reached, Stage, embedded_certificates_last_first,
+    ProducedBytesHeld, Reached, Stage,
 };
 use debar_image::{
     EngineAlert, EngineFeature, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes,
     TypingRules,
 };
 use debar_matching::{
-    BacktrackingBound, BlockingRules, ExecutableSection, GroupSelection, LogicalEvent,
-    MatchedGroups, ObjectContext, PatternDetection, PatternRequest, PatternSettings, Trust,
-    TypeFound, container_entry_detections, executable_section_detections,
+    BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
+    LogicalEvent, MatchedGroups, ObjectContext, PatternDetection, PatternRequest, PatternSettings,
+    Trust, TypeFound, container_entry_detections, executable_section_detections,
     executable_section_digest_need, whole_object_detections, whole_object_digest_need,
     whole_object_trust, whole_object_trust_digest_need,
 };
@@ -99,6 +99,7 @@ pub fn scan_with_modules(
         uncounted_outputs: 0,
         uncounted_outputs_allowed: settings.limits.most_uncounted_module_outputs,
         observer,
+        blocking_rules: None,
     };
     let completion = match scan.scan_top_level() {
         Ok(Flow::Continue | Flow::Abort) if scan.limits.is_empty() => Completion::Complete,
@@ -156,6 +157,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     uncounted_outputs: u64,
     uncounted_outputs_allowed: u64,
     observer: &'b mut dyn ObjectObserver,
+    blocking_rules: Option<BlockingRules>,
 }
 
 impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
@@ -301,6 +303,11 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             if !self.image_uses_the_output_of(module)? {
                 continue;
             }
+            if module.engine_feature_needed() == Some(EngineFeature::ExecutableCertificates)
+                && self.blocking_rules()?.is_empty()
+            {
+                continue;
+            }
             if self.run_module(module)? == Flow::Abort {
                 return Ok(Flow::Abort);
             }
@@ -323,6 +330,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             Err(error) => return self.module_stopped(error),
         };
         let mut last_part = None;
+        let mut blocked = BlockedCertificates::default();
         loop {
             let mut context = self.module_context(last_part)?;
             let output = parts.next(&mut context);
@@ -350,6 +358,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 Ok(Some(ModuleOutput::Fact(fact))) => self.module_fact(fact)?,
                 Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
                     self.executable_sections(&sections)?
+                }
+                Ok(Some(ModuleOutput::EmbeddedCertificate(certificate))) => {
+                    blocked.saw(self.blocking_rules()?, &certificate);
+                    Flow::Continue
+                }
+                Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead)) => {
+                    self.certificates_blocked(std::mem::take(&mut blocked))?
                 }
             };
             if flow == Flow::Abort {
@@ -613,6 +628,24 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(Flow::Continue)
     }
 
+    fn blocking_rules(&mut self) -> Result<&BlockingRules, ScanFailure> {
+        let rules = match self.blocking_rules.take() {
+            Some(rules) => rules,
+            None => BlockingRules::of(self.image)?,
+        };
+        Ok(self.blocking_rules.insert(rules))
+    }
+
+    fn certificates_blocked(&mut self, blocked: BlockedCertificates) -> Result<Flow, ScanFailure> {
+        let detections = blocked.detections(self.blocking_rules()?);
+        for detection in detections {
+            if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
     fn image_uses_the_output_of(&self, module: &dyn FormatModule) -> Result<bool, ScanFailure> {
         let Some(needed) = module.engine_feature_needed() else {
             return Ok(true);
@@ -666,11 +699,6 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             });
         };
         let matched_as = as_kind.unwrap_or(kind);
-        if matched_as == ObjectKind::WindowsExecutable
-            && self.blocked_certificates()? == Flow::Abort
-        {
-            return Ok(PassEnd::Aborted);
-        }
         let selection = if recognising_types && self.current().arrival != Arrival::Embedded {
             GroupSelection::ForKindRecognisingTypes(matched_as)
         } else {
@@ -694,31 +722,6 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             types_found,
             matched_groups,
         })
-    }
-
-    fn blocked_certificates(&mut self) -> Result<Flow, ScanFailure> {
-        if !self.executable_certificates_switched_on()? {
-            return Ok(Flow::Continue);
-        }
-        let rules = BlockingRules::of(self.image)?;
-        if rules.is_empty() {
-            return Ok(Flow::Continue);
-        }
-        let bytes = &self.current().bytes;
-        let certificates = embedded_certificates_last_first(bytes, &bytes.work())?;
-        for detection in rules.detections(&certificates) {
-            if self.alert(detection.name, detection.indicator)? == Flow::Abort {
-                return Ok(Flow::Abort);
-            }
-        }
-        Ok(Flow::Continue)
-    }
-
-    fn executable_certificates_switched_on(&self) -> Result<bool, ScanFailure> {
-        Ok(self
-            .image
-            .engine_features()?
-            .is_some_and(|features| features.contains(EngineFeature::ExecutableCertificates)))
     }
 
     fn found_at_offsets(

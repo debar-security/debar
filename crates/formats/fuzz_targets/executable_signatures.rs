@@ -5,7 +5,11 @@ use std::alloc::System;
 use std::cell::Cell;
 
 use cap::Cap;
-use debar_formats::embedded_certificates_last_first;
+use debar_formats::{
+    ContextOfTheObject, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SIGNATURES,
+};
+use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -21,6 +25,8 @@ const SECURITY_DIRECTORY_AT: usize = OPTIONAL_HEADER_AT + 96 + 4 * 8;
 const HEADERS_END: usize = 0x400;
 const SHORTEST_MODULUS: usize = 128;
 const LONGEST_MODULUS: usize = 513;
+const UNLIMITED_WORK: u8 = 0xff;
+const WORK_UNITS_PER_BUDGET_STEP: u64 = 4;
 
 struct CountedReads<'b> {
     bytes: &'b [u8],
@@ -98,18 +104,74 @@ fn set_memory_limit(bytes: usize) {
     ALLOCATOR.set_limit(bytes).unwrap();
 }
 
-#[expect(clippy::unwrap_used)]
-fn certificate_moduli(object: &CountedReads<'_>) -> Vec<usize> {
-    embedded_certificates_last_first(object, &WorkMeter::unlimited())
-        .unwrap()
-        .iter()
-        .map(|certificate| certificate.modulus.len())
-        .collect()
+fn fresh_context() -> ModuleContext {
+    ModuleContext::new(
+        ContextOfTheObject {
+            room: Room {
+                scan_time_spent: false,
+                largest_file: None,
+                scan_bytes_left: None,
+                files_left: None,
+            },
+            room_to_produce: 0,
+            largest_decoder_history: 0,
+            most_files: None,
+            deepest_level: 16,
+            most_decoded_script_bytes: None,
+            largest_page_normalised: None,
+            largest_page_without_tags: None,
+            largest_text_normalised: None,
+            largest_vba_module: None,
+            found_inside_another: false,
+            facts_wanted: false,
+            current_kind: ObjectKind::WindowsExecutable,
+            text_normalised_in_pieces_of: None,
+        },
+        None,
+        WorkMeter::unlimited(),
+        &ProducedBytesHeld::default(),
+    )
+}
+
+#[expect(clippy::panic)]
+fn certificate_moduli(object: &CountedReads<'_>, work: WorkMeter) -> Vec<usize> {
+    let mut context = fresh_context();
+    let mut moduli = Vec::new();
+    let mut certificates =
+        match WINDOWS_EXECUTABLE_SIGNATURES.open(Object::borrowed(object, work), &mut context) {
+            Ok(certificates) => certificates,
+            Err(ModuleError::Input(InputError::WorkSpent)) => return moduli,
+            Err(error) => panic!("only the work budget stops the signature module: {error:?}"),
+        };
+    let mut ended = false;
+    loop {
+        match certificates.next(&mut context) {
+            Ok(Some(ModuleOutput::EmbeddedCertificate(certificate))) => {
+                assert!(!ended);
+                moduli.push(certificate.modulus.len());
+            }
+            Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead)) => {
+                assert!(!ended);
+                ended = true;
+            }
+            Ok(None) | Err(ModuleError::Input(InputError::WorkSpent)) => return moduli,
+            Ok(Some(_)) => panic!("the signature module yields only certificates"),
+            Err(error) => panic!("only the work budget stops the signature module: {error:?}"),
+        }
+    }
 }
 
 fn fuzzed(input: &[u8]) {
-    let Some((chosen, rest)) = input.split_first() else {
+    let Some((&chosen, rest)) = input.split_first() else {
         return;
+    };
+    let Some((&budget, rest)) = rest.split_first() else {
+        return;
+    };
+    let work = if budget == UNLIMITED_WORK {
+        WorkMeter::unlimited()
+    } else {
+        WorkMeter::allowing(u64::from(budget).saturating_mul(WORK_UNITS_PER_BUDGET_STEP))
     };
     let built;
     let object = if chosen & 1 == 0 {
@@ -123,7 +185,7 @@ fn fuzzed(input: &[u8]) {
         bytes: object,
         read: Cell::new(0),
     };
-    let moduli = certificate_moduli(&counted);
+    let moduli = certificate_moduli(&counted, work);
     let length = ObjectBytes::length(object);
     assert!(
         counted.read.get()

@@ -7,8 +7,9 @@ mod validity_times;
 use debar_matching::{EmbeddedCertificate, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::authenticode::encoded_elements::{Encoded, Span, Unread};
-use crate::authenticode::signed_data::embedded_certificates_in_order;
+use crate::authenticode::certificates::{CertificateOutcome, certificate};
+use crate::authenticode::encoded_elements::{Cursor, Encoded, Span, Unread};
+use crate::authenticode::signed_data::certificate_list;
 use crate::executable_layout::{CertificateTableEntry, certificate_table_entry};
 use crate::little_endian::{Fields, read_within};
 
@@ -16,20 +17,43 @@ const TABLE_HEADER_BYTES: u64 = 8;
 const SIGNATURE_REVISION: u16 = 0x0200;
 const SIGNED_DATA_TYPE: u16 = 2;
 
-pub fn embedded_certificates_last_first(
-    object: &dyn ObjectBytes,
-    work: &WorkMeter,
-) -> Result<Vec<EmbeddedCertificate>, InputError> {
-    let Some(signature) = signature_in_the_table(object)? else {
-        return Ok(Vec::new());
-    };
-    match embedded_certificates_in_order(&Encoded::new(object, work), signature) {
-        Ok(mut certificates) => {
-            certificates.reverse();
-            Ok(certificates)
+pub struct CertificateList {
+    left: Cursor,
+}
+
+pub enum ListedCertificate {
+    Read(EmbeddedCertificate),
+    EveryOneRead,
+    ListUnreadable,
+}
+
+impl CertificateList {
+    pub fn of(object: &dyn ObjectBytes, work: &WorkMeter) -> Result<Option<Self>, InputError> {
+        let Some(signature) = signature_in_the_table(object)? else {
+            return Ok(None);
+        };
+        match certificate_list(&Encoded::new(object, work), signature) {
+            Ok(left) => Ok(Some(Self { left })),
+            Err(Unread::Structure) => Ok(None),
+            Err(Unread::Input(error)) => Err(error),
         }
-        Err(Unread::Structure) => Ok(Vec::new()),
-        Err(Unread::Input(error)) => Err(error),
+    }
+
+    pub fn next(
+        &mut self,
+        object: &dyn ObjectBytes,
+        work: &WorkMeter,
+    ) -> Result<ListedCertificate, InputError> {
+        let encoded = Encoded::new(object, work);
+        while !self.left.is_empty() {
+            match certificate(&encoded, &mut self.left) {
+                Ok(CertificateOutcome::Read(read)) => return Ok(ListedCertificate::Read(read)),
+                Ok(CertificateOutcome::Skipped) => {}
+                Err(Unread::Structure) => return Ok(ListedCertificate::ListUnreadable),
+                Err(Unread::Input(error)) => return Err(error),
+            }
+        }
+        Ok(ListedCertificate::EveryOneRead)
     }
 }
 

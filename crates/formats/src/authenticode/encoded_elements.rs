@@ -8,6 +8,7 @@ const LONG_LENGTH: u8 = 0x80;
 const INDEFINITE_LENGTH: u8 = 0x80;
 const DIGEST_CHUNK: usize = 4096;
 pub const SHA1_LENGTH: usize = 20;
+pub const LONGEST_FIELD_READ: u64 = 513;
 
 #[derive(Debug)]
 pub enum Unread {
@@ -133,6 +134,9 @@ impl<'o> Encoded<'o> {
     }
 
     pub fn bytes(&self, at: u64, length: u64) -> Reading<Vec<u8>> {
+        if length > LONGEST_FIELD_READ {
+            return Err(Unread::Structure);
+        }
         let end = at.checked_add(length).ok_or(Unread::Structure)?;
         if end > self.object.length() {
             return Err(Unread::Structure);

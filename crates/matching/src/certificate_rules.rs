@@ -44,20 +44,35 @@ impl BlockingRules {
     }
 
     #[must_use]
-    pub fn detections(
-        &self,
-        certificates_in_testing_order: &[EmbeddedCertificate],
-    ) -> Vec<CertificateDetection> {
-        certificates_in_testing_order
+    pub fn blocked_by(&self, certificate: &EmbeddedCertificate) -> Option<usize> {
+        self.newest_first
             .iter()
-            .filter_map(|certificate| {
-                self.newest_first
-                    .iter()
-                    .find(|rule| blocks(rule, certificate))
-                    .map(|rule| CertificateDetection {
-                        name: rule.reported_name.clone(),
-                        indicator: rule.indicator,
-                    })
+            .position(|rule| blocks(rule, certificate))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct BlockedCertificates {
+    rules_last_seen_first: Vec<usize>,
+}
+
+impl BlockedCertificates {
+    pub fn saw(&mut self, rules: &BlockingRules, certificate: &EmbeddedCertificate) {
+        let Some(rule) = rules.blocked_by(certificate) else {
+            return;
+        };
+        self.rules_last_seen_first.retain(|seen| *seen != rule);
+        self.rules_last_seen_first.insert(0, rule);
+    }
+
+    #[must_use]
+    pub fn detections(self, rules: &BlockingRules) -> Vec<CertificateDetection> {
+        self.rules_last_seen_first
+            .into_iter()
+            .filter_map(|rule| rules.newest_first.get(rule))
+            .map(|rule| CertificateDetection {
+                name: rule.reported_name.clone(),
+                indicator: rule.indicator,
             })
             .collect()
     }

@@ -23,7 +23,9 @@ pub use backtracking_search::{
     BacktrackingBound, BacktrackingBounds, BacktrackingSearch, DEFAULT_LIVE_CHOICES,
     DEFAULT_STACK_ENTRIES, DEFAULT_STEPS_PER_START, backtracking_search,
 };
-pub use certificate_rules::{BlockingRules, CertificateDetection, EmbeddedCertificate};
+pub use certificate_rules::{
+    BlockedCertificates, BlockingRules, CertificateDetection, EmbeddedCertificate,
+};
 pub use container_entries::{ContainerEntry, ContainerEntryError, container_entry_detections};
 pub use debar_platform::input::ObjectBytes;
 pub use digests::{DigestNeed, DigestsInProgress, ObjectDigests};

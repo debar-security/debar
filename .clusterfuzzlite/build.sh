@@ -11,4 +11,7 @@ if [ -z "$targets" ]; then
 fi
 for target in $targets; do
   cp "target/x86_64-unknown-linux-gnu/release/$target" "$OUT/"
+  if [ -d "seeds/$target" ]; then
+    (cd "seeds/$target" && zip -q -r "$OUT/${target}_seed_corpus.zip" .)
+  fi
 done

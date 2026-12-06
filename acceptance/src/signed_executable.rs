@@ -1,3 +1,5 @@
+use sha2::{Digest as _, Sha256};
+
 use crate::windows_executable::{WindowsExecutable, WindowsSection};
 
 pub const SEQUENCE: u8 = 0x30;
@@ -30,6 +32,9 @@ const SECURITY_DIRECTORY_AT: usize = NEW_HEADER_AT + 4 + 20 + 96 + 4 * 8;
 const CERTIFICATE_REVISION: u16 = 0x0200;
 const SIGNED_DATA_TYPE: u16 = 2;
 const TABLE_ALIGNMENT: usize = 8;
+const CHECKSUM_AT: usize = NEW_HEADER_AT + 4 + 20 + 64;
+const AFTER_CHECKSUM: usize = CHECKSUM_AT + 4;
+const AFTER_SECURITY_DIRECTORY: usize = SECURITY_DIRECTORY_AT + 8;
 
 #[must_use]
 pub fn element(tag: u8, contents: &[u8]) -> Vec<u8> {
@@ -100,6 +105,7 @@ pub struct Certificate {
     pub not_after: (u8, &'static str),
     pub key_algorithm: &'static [u8],
     pub modulus: Vec<u8>,
+    pub exponent: Vec<u8>,
     pub inner_algorithm: &'static [u8],
     pub outer_algorithm: &'static [u8],
 }
@@ -121,6 +127,7 @@ impl Certificate {
             not_after: (UTC_TIME, "300101000000Z"),
             key_algorithm: RSA_ENCRYPTION,
             modulus,
+            exponent: vec![0x01, 0x00, 0x01],
             inner_algorithm: SHA256_WITH_RSA,
             outer_algorithm: SHA256_WITH_RSA,
         }
@@ -152,7 +159,7 @@ impl Certificate {
             SEQUENCE,
             &joined(&[
                 element(INTEGER, &self.modulus),
-                element(INTEGER, &[0x01, 0x00, 0x01]),
+                element(INTEGER, &self.exponent),
             ]),
         );
         let mut key_bits = vec![0u8];
@@ -195,6 +202,7 @@ pub struct SignedData {
     pub content_type: &'static [u8],
     pub certificates_tag: u8,
     pub certificates: Vec<Vec<u8>>,
+    pub file_digest: [u8; 32],
 }
 
 impl SignedData {
@@ -209,6 +217,7 @@ impl SignedData {
                 .iter()
                 .map(|certificate| certificate.bytes())
                 .collect(),
+            file_digest: [0; 32],
         }
     }
 
@@ -223,7 +232,7 @@ impl SignedData {
                 ),
                 element(
                     SEQUENCE,
-                    &joined(&[algorithm(SHA256), element(OCTET_STRING, &[0u8; 32])]),
+                    &joined(&[algorithm(SHA256), element(OCTET_STRING, &self.file_digest)]),
                 ),
             ]),
         );
@@ -331,5 +340,29 @@ pub fn signed_executable(signed_data: &SignedData) -> Vec<u8> {
             CertificateTableHeader::default(),
             &signed_data.content_info(),
         ),
+    )
+}
+
+#[must_use]
+pub fn authenticode_sha256(executable: &[u8]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    for range in [
+        0..CHECKSUM_AT,
+        AFTER_CHECKSUM..SECURITY_DIRECTORY_AT,
+        AFTER_SECURITY_DIRECTORY..executable.len(),
+    ] {
+        digest.update(executable.get(range).unwrap_or_default());
+    }
+    digest.finalize().into()
+}
+
+#[must_use]
+pub fn signed_executable_whose_digest_matches(signed_data: &SignedData) -> Vec<u8> {
+    let executable = unsigned_executable();
+    let mut matching = signed_data.clone();
+    matching.file_digest = authenticode_sha256(&executable);
+    with_certificate_table(
+        executable,
+        &certificate_table(CertificateTableHeader::default(), &matching.content_info()),
     )
 }

@@ -12,15 +12,16 @@ use sha1::{Digest as _, Sha1};
 
 use acceptance::signed_executable::{
     Certificate, CertificateTableHeader, EC_PUBLIC_KEY, FIRST_CONTEXT, GENERALIZED_TIME,
-    MD2_WITH_RSA, SEQUENCE, SHA1_WITH_RSA, SIGNED_DATA, SignedData, UTC_TIME, algorithm,
-    certificate_table, element, element_with_four_length_bytes, name_contents,
-    set_security_directory, signed_executable, unsigned_executable, with_certificate_table,
+    INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, SEQUENCE, SET, SHA1_WITH_RSA, SIGNED_DATA,
+    SignedData, UTC_TIME, algorithm, certificate_table, element, element_with_four_length_bytes,
+    name_contents, set_security_directory, signed_executable,
+    signed_executable_whose_digest_matches, unsigned_executable, with_certificate_table,
 };
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
-    scratch_directory, write_file,
+    peak_heap_bytes_to_scan, scratch_directory, write_file,
 };
 
 const FILE_TYPES: &str = "\
@@ -99,6 +100,49 @@ fn sorted(names: &[&str]) -> Vec<String> {
     let mut names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
     names.sort();
     names
+}
+
+fn class_and_exponent(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    unwanted: &Certificate,
+    leaf: &Certificate,
+) {
+    let unwanted_only = signed_executable(&SignedData::embedding(&[unwanted]));
+
+    for settings in [
+        &[][..],
+        &["--potentially-unwanted"][..],
+        &[
+            "--potentially-unwanted",
+            "--unwanted-category-not-containing",
+            "Test",
+        ][..],
+    ] {
+        let unwanted_report = reports(directory, image, settings, &unwanted_only);
+        assert_eq!(
+            unwanted_report[0]["verdict"], "potentially_unwanted",
+            "{requirement}: whatever the potentially-unwanted settings say, {settings:?}"
+        );
+        assert_eq!(
+            detections(&unwanted_report[0]),
+            ["PUA.Test.Block.Unwanted"],
+            "{requirement}: {settings:?}"
+        );
+    }
+
+    let mut other_exponent = leaf.clone();
+    other_exponent.exponent = vec![0x03];
+    assert_eq!(
+        detected(
+            directory,
+            image,
+            &signed_executable(&SignedData::embedding(&[&other_exponent]))
+        ),
+        sorted(&["Test.Block.Leaf"]),
+        "{requirement}: the key's exponent is not compared"
+    );
 }
 
 #[test]
@@ -180,12 +224,7 @@ fn a_windows_executable_whose_signature_embeds_a_blocked_certificate_is_detected
         "{REQUIREMENT}"
     );
 
-    let unwanted_only = signed_executable(&SignedData::embedding(&[&unwanted]));
-    let unwanted_report = reports(&directory, image, &[], &unwanted_only);
-    assert_eq!(
-        unwanted_report[0]["verdict"], "potentially_unwanted",
-        "{REQUIREMENT}: the class follows the rule's name"
-    );
+    class_and_exponent(REQUIREMENT, &directory, image, &unwanted, &leaf);
 
     let issued_by_a_blocked_root = signed_executable(&SignedData::embedding(&[&wrong_serial]));
     assert!(
@@ -243,41 +282,32 @@ fn table_of(signature: &[u8]) -> Vec<u8> {
     )
 }
 
-#[test]
-fn no_certificate_is_blocked_where_the_reference_scanner_does_not_reach_the_certificates() {
-    const REQUIREMENT: &str =
-        "No Certificate Is Blocked Where The Reference Scanner Does Not Reach The Certificates";
-    let leaf = Certificate::named("Debar Test Leaf", 1);
-    let (directory, compiled) = leaf_databases("executable-signatures-unreached", &leaf);
-    let image = &compiled.image;
-    let blocked = |contents: &[u8]| !detected(&directory, image, contents).is_empty();
-    let embedding_the_leaf = SignedData::embedding(&[&leaf]);
-    let signed = signed_executable(&embedding_the_leaf);
-    assert!(
-        blocked(&signed),
-        "{REQUIREMENT}: the unchanged file is blocked"
-    );
-
-    let mut header_unparsed = signed.clone();
+fn the_table_is_framed(
+    requirement: &str,
+    blocked: &dyn Fn(&[u8]) -> bool,
+    signed: &[u8],
+    embedding_the_leaf: &SignedData,
+) {
+    let mut header_unparsed = signed.to_vec();
     header_unparsed[0x80..0x84].copy_from_slice(b"PX\0\0");
     assert!(
         !blocked(&header_unparsed),
-        "{REQUIREMENT}: header does not parse"
+        "{requirement}: header does not parse"
     );
 
-    let mut appended = signed.clone();
+    let mut appended = signed.to_vec();
     appended.push(0);
     assert!(
         !blocked(&appended),
-        "{REQUIREMENT}: the table must end the file"
+        "{requirement}: the table must end the file"
     );
 
-    let mut overlapping = signed.clone();
+    let mut overlapping = signed.to_vec();
     let length = u32::try_from(overlapping.len()).unwrap();
     set_security_directory(&mut overlapping, 0x100, length - 0x100);
     assert!(
         !blocked(&overlapping),
-        "{REQUIREMENT}: the table overlaps the headers"
+        "{requirement}: the table overlaps the headers"
     );
 
     let headers_wrapping_to_nothing = with_certificate_table(
@@ -302,7 +332,7 @@ fn no_certificate_is_blocked_where_the_reference_scanner_does_not_reach_the_cert
     );
     assert!(
         !blocked(&headers_wrapping_to_nothing),
-        "{REQUIREMENT}: the security directory entry lies beyond the headers"
+        "{requirement}: the security directory entry lies beyond the headers"
     );
 
     for header in [
@@ -319,8 +349,26 @@ fn no_certificate_is_blocked_where_the_reference_scanner_does_not_reach_the_cert
             unsigned_executable(),
             &certificate_table(header, &embedding_the_leaf.content_info()),
         );
-        assert!(!blocked(&wrong_header), "{REQUIREMENT}: {header:?}");
+        assert!(!blocked(&wrong_header), "{requirement}: {header:?}");
     }
+}
+
+#[test]
+fn no_certificate_is_blocked_where_the_reference_scanner_does_not_reach_the_certificates() {
+    const REQUIREMENT: &str =
+        "No Certificate Is Blocked Where The Reference Scanner Does Not Reach The Certificates";
+    let leaf = Certificate::named("Debar Test Leaf", 1);
+    let (directory, compiled) = leaf_databases("executable-signatures-unreached", &leaf);
+    let image = &compiled.image;
+    let blocked = |contents: &[u8]| !detected(&directory, image, contents).is_empty();
+    let embedding_the_leaf = SignedData::embedding(&[&leaf]);
+    let signed = signed_executable(&embedding_the_leaf);
+    assert!(
+        blocked(&signed),
+        "{REQUIREMENT}: the unchanged file is blocked"
+    );
+
+    the_table_is_framed(REQUIREMENT, &blocked, &signed, &embedding_the_leaf);
 
     let mut version_two = embedding_the_leaf.clone();
     version_two.version = 2;
@@ -444,5 +492,114 @@ fn a_certificate_the_reference_scanner_skips_is_never_blocked() {
         ]),
         "{REQUIREMENT}: a four-digit year 2051 reads as 2020, so a certificate from 2020 to 2051 ends as it starts and is skipped; \
          keys other than RSA of 1,024 to 4,096 bits, version 2, MD2 and differing algorithms are skipped; the others are still tested"
+    );
+}
+
+#[test]
+fn a_blocked_certificate_stays_detected_when_every_match_is_asked_for_even_where_the_files_digest_matches()
+ {
+    const REQUIREMENT: &str = "A Blocked Certificate Stays Detected When Every Match Is Asked For, Even Where The File's Digest Matches";
+    let leaf = Certificate::named("Debar Test Leaf", 1);
+    let (directory, compiled) = leaf_databases("executable-signatures-digest-matches", &leaf);
+
+    let reports = reports(
+        &directory,
+        &compiled.image,
+        &["--every-match"],
+        &signed_executable_whose_digest_matches(&SignedData::embedding(&[&leaf])),
+    );
+
+    let names: Vec<String> = reports.iter().flat_map(detections).collect();
+    assert_eq!(names, ["Test.Block.Leaf"], "{REQUIREMENT}");
+    assert_eq!(reports[0]["verdict"], "strong_indicator", "{REQUIREMENT}");
+}
+
+const MOST_HEAP_FOR_A_SIGNATURE: u64 = 1024 * 1024;
+const LONG_ALGORITHM_IDENTIFIER: usize = 16 * 1024 * 1024;
+const MANY_CERTIFICATES: usize = 20_000;
+
+fn with_table_header(signature: &[u8], header: CertificateTableHeader) -> Vec<u8> {
+    with_certificate_table(unsigned_executable(), &certificate_table(header, signature))
+}
+
+fn heap_held_reading(directory: &Path, image: &Path, signature: &[u8], what: &str) -> u64 {
+    let read = directory.join(format!("{what}-read"));
+    let unread = directory.join(format!("{what}-unread"));
+    write_file(
+        &read,
+        &with_table_header(signature, CertificateTableHeader::default()),
+    )
+    .unwrap();
+    write_file(
+        &unread,
+        &with_table_header(
+            signature,
+            CertificateTableHeader {
+                revision: 0x0100,
+                ..CertificateTableHeader::default()
+            },
+        ),
+    )
+    .unwrap();
+    let reading = peak_heap_bytes_to_scan(image, &read, directory).unwrap();
+    let not_reading = peak_heap_bytes_to_scan(image, &unread, directory).unwrap();
+    reading.saturating_sub(not_reading)
+}
+
+fn signature_with_a_long_algorithm_identifier() -> Vec<u8> {
+    let long_identifier = element(
+        SEQUENCE,
+        &element(OBJECT_ID, &vec![0x2a; LONG_ALGORITHM_IDENTIFIER]),
+    );
+    let signed_data = element(
+        SEQUENCE,
+        &[
+            element(INTEGER, &[1]),
+            element(SET, &long_identifier),
+            element(SEQUENCE, &element(OBJECT_ID, INDIRECT_DATA)),
+        ]
+        .concat(),
+    );
+    element(
+        SEQUENCE,
+        &[
+            element(OBJECT_ID, SIGNED_DATA),
+            element(FIRST_CONTEXT, &signed_data),
+        ]
+        .concat(),
+    )
+}
+
+#[test]
+fn reading_an_executables_signature_holds_memory_that_does_not_grow_with_the_signature() {
+    const REQUIREMENT: &str =
+        "Reading An Executable's Signature Holds Memory That Does Not Grow With The Signature";
+    let leaf = Certificate::named("Debar Test Leaf", 1);
+    let (directory, compiled) = leaf_databases("executable-signatures-heap", &leaf);
+    let many: Vec<&Certificate> = std::iter::repeat_n(&leaf, MANY_CERTIFICATES).collect();
+
+    let long_identifier = heap_held_reading(
+        &directory,
+        &compiled.image,
+        &signature_with_a_long_algorithm_identifier(),
+        "long-identifier",
+    );
+    let many_certificates = heap_held_reading(
+        &directory,
+        &compiled.image,
+        &SignedData::embedding(&many).content_info(),
+        "many-certificates",
+    );
+
+    println!(
+        "heap held reading a long identifier: {long_identifier}, many certificates: {many_certificates}"
+    );
+    assert!(
+        long_identifier < MOST_HEAP_FOR_A_SIGNATURE,
+        "{REQUIREMENT}: {long_identifier} bytes"
+    );
+    assert!(
+        many_certificates < MOST_HEAP_FOR_A_SIGNATURE,
+        "{REQUIREMENT}: {many_certificates} bytes"
     );
 }

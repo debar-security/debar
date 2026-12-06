@@ -103,10 +103,21 @@ fn one_of_or_the_last<A: Copy>(
     if identifier.contents.length == 0 {
         return Err(Unread::Structure);
     }
-    let written = encoded.bytes(identifier.contents.at, identifier.contents.length)?;
-    let (_, algorithm) = known
+    let length = identifier.contents.length;
+    let written = if known
         .iter()
-        .find(|(candidate, _)| *candidate == written.as_slice())
+        .any(|(candidate, _)| u64::try_from(candidate.len()).ok() == Some(length))
+    {
+        Some(encoded.bytes(identifier.contents.at, length)?)
+    } else {
+        None
+    };
+    let (_, algorithm) = written
+        .and_then(|written| {
+            known
+                .iter()
+                .find(|(candidate, _)| *candidate == written.as_slice())
+        })
         .or_else(|| known.last())
         .ok_or(Unread::Structure)?;
     nothing_but_an_optional_null(encoded, &mut parameters)?;
