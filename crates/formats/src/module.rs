@@ -84,6 +84,7 @@ pub enum ModuleOutput<'o> {
     ExecutableSections(Vec<ExecutableSection>),
     EmbeddedCertificate(EmbeddedCertificate),
     EveryEmbeddedCertificateRead,
+    ObjectTrusted,
 }
 
 pub struct Part<'o> {

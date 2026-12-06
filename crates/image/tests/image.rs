@@ -5,7 +5,7 @@ use debar_image::{
     Category, DatabaseRecord, Digest, DigestAlgorithm, HashPurpose, HashSignature, HashedSize,
     Image, ImageBuilder, ImageError, Indicator, KindDescription, MaskedByte, ObjectKind, OwnBytes,
     PartitionKey, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, Provenance,
-    RecognitionRank, SignatureGroup,
+    RecognitionRank, SecondsSinceTheEpoch, SignatureGroup,
 };
 
 fn md5(seed: u32) -> Digest {
@@ -44,6 +44,7 @@ fn image_of(signatures: &[HashSignature<'_>]) -> Vec<u8> {
             declared_signature_count: 3,
             functionality_level: 90,
             provenance: Provenance::DetachedSignatureVerified,
+            built: Some(SecondsSinceTheEpoch(1_700_000_000)),
         })
         .unwrap();
     for signature in signatures {
@@ -173,6 +174,14 @@ fn the_databases_are_recorded_in_the_image() {
     assert_eq!(
         databases[0].provenance,
         Provenance::DetachedSignatureVerified
+    );
+    assert_eq!(
+        databases[0].built,
+        Some(SecondsSinceTheEpoch(1_700_000_000))
+    );
+    assert_eq!(
+        image.newest_database_build_time().unwrap(),
+        Some(SecondsSinceTheEpoch(1_700_000_000))
     );
 }
 

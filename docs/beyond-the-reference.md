@@ -108,6 +108,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/executables.lazyspec.md`, "A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected".
 - **Never a false positive because**: the icon Debar detects is in the file, as an extraction independent of Debar shows, and the reference scanner detects that same icon under the same signature names and class when an ordinary executable holds it. The proof, run on both of the reference scanner's builds, is recorded in the study folder. Admitted by the owner's decision on pull request #209.
 
+## A signed executable is judged at the databases' build time, not at the clock
+
+- **Debar reports**: the detections of a Windows executable whose Authenticode signature has no countersignature that verifies and whose signer's certificate is not valid at the moment Debar judges it: `matching.certificate-validity-time`, or by default the newest build time the loaded databases record. With no such moment, as with loose databases and the setting unset, it reports them for every such executable.
+- **The reference scanner reports**: `OK` for the same file when the signer's certificate is valid at its own clock when it scans and the signature verifies through a trusting certificate rule.
+- **Settings that matter**: `matching.certificate-validity-time` in native mode; in compatibility mode and the comparison report, the build time the loaded databases record; trusting certificate rules (`.crb`).
+- **Proved by**: `specs/executable-signatures.lazyspec.md`, "An Executable's Signer Must Be Valid At The Databases' Build Time Or At The Moment Set".
+- **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file with its clock at that moment, which its trust follows. Judging at a fixed moment keeps the verdict the same on every run (Constitution §16), a person's decision recorded on [#212](https://github.com/debar-security/debar/issues/212). The opposite case, a file the reference scanner scans because its signer has expired at its clock while Debar trusts it at the databases' build time, is a detection Debar does not make.
+
 # Gaps
 
 Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/debar-security/debar/issues/155) lists what each needs.

@@ -1,4 +1,4 @@
-use zerocopy::little_endian::{U32, U64};
+use zerocopy::little_endian::{I64, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub const MAGIC: [u8; 8] = *b"DEBARIMG";
@@ -41,6 +41,8 @@ pub struct DatabaseEntry {
     pub declared_signature_count: U32,
     pub functionality_level: U32,
     pub provenance: U32,
+    pub built_recorded: U32,
+    pub built: I64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

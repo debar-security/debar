@@ -80,7 +80,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::Switch(_)
             | Value::OutputFormat(_)
             | Value::Threads(_)
-            | Value::Directory(_),
+            | Value::Directory(_)
+            | Value::Moment(_),
         )
         | (
             SettingId::FileSize
@@ -109,7 +110,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
-            | SettingId::RawOnly,
+            | SettingId::RawOnly
+            | SettingId::CertificateValidityTime,
             _,
         ) => {}
     }
@@ -514,6 +516,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         }
         (SettingId::PotentiallyUnwanted, Value::Switch(on)) => scan.potentially_unwanted = on,
         (SettingId::HeuristicPrecedence, Value::Switch(on)) => scan.heuristic_precedence = on,
+        (SettingId::CertificateValidityTime, Value::Moment(moment)) => {
+            scan.certificate_validity_time = moment;
+        }
         (SettingId::RawOnly, Value::Switch(on)) => {
             scan.object_steps = if on {
                 ObjectSteps::RawOnly
@@ -548,14 +553,16 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
-            | SettingId::RawOnly,
+            | SettingId::RawOnly
+            | SettingId::CertificateValidityTime,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
             | Value::Threads(_)
-            | Value::Directory(_),
+            | Value::Directory(_)
+            | Value::Moment(_),
         )
         | (
             SettingId::OutputFormat
@@ -573,6 +580,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
 mod tests {
     use super::*;
     use crate::setting_values::Amount;
+    use debar_image::SecondsSinceTheEpoch;
 
     #[test]
     fn the_default_settings_are_the_scan_core_s_defaults() {
@@ -605,6 +613,8 @@ mod tests {
                 Value::Depth(level) => Value::Depth(
                     debar_scan::DeepestLevel::new(level.level().checked_sub(1).unwrap()).unwrap(),
                 ),
+                Value::Moment(None) => Value::Moment(Some(SecondsSinceTheEpoch(0))),
+                Value::Moment(Some(_)) => Value::Moment(None),
                 Value::OutputFormat(_) | Value::Threads(_) | Value::Directory(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");

@@ -1,0 +1,49 @@
+use std::fmt::Write as _;
+
+use md5::Md5;
+use sha2::{Digest as _, Sha256};
+
+use crate::lowercase_hex;
+
+const HEADER_BYTES: usize = 512;
+const TAR_BLOCK: usize = 512;
+const TAR_SIZE_FIELD_AT: usize = 124;
+
+#[must_use]
+pub fn unsigned_container(stem: &str, members: &[(&str, &[u8])], build_seconds: u64) -> Vec<u8> {
+    let fields = |md5: &str| {
+        format!("ClamAV-VDB:01 Jan 2026 00-00 +0000:42:2:90:{md5}:sig:builder:{build_seconds}")
+    };
+    let mut info = format!("{}\n", fields("X"));
+    for (name, contents) in members {
+        let _ = writeln!(
+            info,
+            "{name}:{}:{}",
+            contents.len(),
+            lowercase_hex(&Sha256::digest(contents))
+        );
+    }
+    let mut tar = tar_member("COPYING", b"licence text\n");
+    tar.extend(tar_member(&format!("{stem}.info"), info.as_bytes()));
+    for (name, contents) in members {
+        tar.extend(tar_member(name, contents));
+    }
+    let mut container = fields(&lowercase_hex(&Md5::digest(&tar))).into_bytes();
+    container.resize(HEADER_BYTES, b' ');
+    container.extend(tar);
+    container
+}
+
+fn tar_member(name: &str, contents: &[u8]) -> Vec<u8> {
+    let mut header = vec![0u8; TAR_BLOCK];
+    for (slot, byte) in header.iter_mut().zip(name.bytes()) {
+        *slot = byte;
+    }
+    let size = format!("{:011o}\0", contents.len());
+    for (slot, byte) in header.iter_mut().skip(TAR_SIZE_FIELD_AT).zip(size.bytes()) {
+        *slot = byte;
+    }
+    header.extend_from_slice(contents);
+    header.resize(header.len().next_multiple_of(TAR_BLOCK), 0);
+    header
+}

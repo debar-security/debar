@@ -48,7 +48,9 @@ mod zip;
 
 pub use arj_main_header::starts_with_an_arj_main_header;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
-pub use context::{ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
+pub use context::{
+    ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome, SignatureTrust,
+};
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use executable_layout::{ExecutableIcons, executable_icons, executable_layout};

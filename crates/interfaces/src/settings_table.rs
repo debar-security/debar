@@ -93,6 +93,7 @@ pub enum SettingId {
     PotentiallyUnwanted,
     HeuristicPrecedence,
     RawOnly,
+    CertificateValidityTime,
     OutputFormat,
     ScansAtOnce,
     WalkDepth,
@@ -167,7 +168,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 33] {
+pub fn settings_table() -> [Setting; 32] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -561,6 +562,16 @@ pub fn settings_table() -> [Setting; 33] {
             setting: "raw-only",
             kind: Kind::Switch { default: false },
             does: "Types each object and matches its raw bytes once against the signatures for any kind, with no format module, no object found inside it and no other pass.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::CertificateValidityTime,
+            scope: Scope::Matching,
+            setting: "certificate-validity-time",
+            kind: Kind::Moment,
+            does: "The moment at which a Windows executable's signer certificate must be valid for its Authenticode signature to trust the file, when the signature has no countersignature that verifies; `databases`, the default, is the newest build time the loaded databases record. Trust by an in-date certificate therefore needs signed databases or this setting: with neither, such a signature never trusts the file, and the file is scanned as any other. No clock is read, so the same file, databases and settings give the same verdict on every run.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

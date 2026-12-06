@@ -1,3 +1,5 @@
+use debar_image::{CivilTime, SecondsSinceTheEpoch};
+
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Unread};
 
 const UTC_TIME: u8 = 0x17;
@@ -6,13 +8,6 @@ const UTC_TIME_LENGTH: u64 = 13;
 const GENERALIZED_TIME_LENGTH: u64 = 15;
 const UTC_CENTURY_TURN: i64 = 50;
 const ZULU: u8 = b'Z';
-const SECONDS_IN_A_MINUTE: i64 = 60;
-const SECONDS_IN_AN_HOUR: i64 = 3600;
-const SECONDS_IN_A_DAY: i64 = 86_400;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SecondsSinceTheEpoch(pub i64);
-
 pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SecondsSinceTheEpoch> {
     let element = encoded.next(cursor)?;
     let length = match element.tag {
@@ -48,13 +43,14 @@ pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<Seco
         }
         second
     };
-    let days = days_since_the_epoch(year, month).saturating_add(day.saturating_sub(1));
-    Ok(SecondsSinceTheEpoch(
-        days.saturating_mul(SECONDS_IN_A_DAY)
-            .saturating_add(hour.saturating_mul(SECONDS_IN_AN_HOUR))
-            .saturating_add(minute.saturating_mul(SECONDS_IN_A_MINUTE))
-            .saturating_add(second),
-    ))
+    Ok(SecondsSinceTheEpoch::of_civil_time(CivilTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    }))
 }
 
 struct Digits<'t> {
@@ -92,27 +88,4 @@ impl Digits<'_> {
     fn next_is(&self, expected: u8) -> bool {
         self.text.get(self.at) == Some(&expected)
     }
-}
-
-fn days_since_the_epoch(year: i64, month: i64) -> i64 {
-    let year_from_march = if month <= 2 {
-        year.saturating_sub(1)
-    } else {
-        year
-    };
-    let era = year_from_march.div_euclid(400);
-    let year_of_era = year_from_march.rem_euclid(400);
-    let month_from_march = month.saturating_add(9).rem_euclid(12);
-    let day_of_year = month_from_march
-        .saturating_mul(153)
-        .saturating_add(2)
-        .div_euclid(5);
-    let day_of_era = year_of_era
-        .saturating_mul(365)
-        .saturating_add(year_of_era.div_euclid(4))
-        .saturating_sub(year_of_era.div_euclid(100))
-        .saturating_add(day_of_year);
-    era.saturating_mul(146_097)
-        .saturating_add(day_of_era)
-        .saturating_sub(719_468)
 }

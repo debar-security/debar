@@ -2,6 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use debar_formats::LARGEST_WRITE_PAST_A_LIMIT;
+use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
 
 use crate::process_spill::ProcessSpill;
@@ -154,6 +155,7 @@ pub struct ScanSettings<'s> {
     pub facts: Facts,
     pub not_scanned: NotScannedRecords,
     pub object_steps: ObjectSteps,
+    pub certificate_validity_time: Option<SecondsSinceTheEpoch>,
     pub spill: SpillOfTheProcess<'s>,
 }
 

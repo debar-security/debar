@@ -1,7 +1,8 @@
 use std::fmt;
+use std::rc::Rc;
 
-use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use debar_image::{ObjectKind, SecondsSinceTheEpoch};
+use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
@@ -31,6 +32,7 @@ pub struct ModuleContext<'s> {
     work: WorkMeter,
     refusals: Vec<Reached>,
     produced_bytes_held: ProducedBytesHeld,
+    signature_trust: Option<SignatureTrust>,
     store: Option<&'s dyn ByteStore>,
 }
 
@@ -42,8 +44,15 @@ impl fmt::Debug for ModuleContext<'_> {
             .field("current_kind", &self.current_kind)
             .field("refusals", &self.refusals)
             .field("keeps_produced_bytes", &self.store.is_some())
+            .field("signature_trust", &self.signature_trust)
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignatureTrust {
+    pub rules: Rc<TrustingRules>,
+    pub moment: Option<SecondsSinceTheEpoch>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +109,7 @@ impl<'s> ModuleContext<'s> {
             work,
             refusals: Vec::new(),
             produced_bytes_held: produced_bytes_held.clone(),
+            signature_trust: None,
             store: None,
         }
     }
@@ -115,6 +125,17 @@ impl<'s> ModuleContext<'s> {
             Some(store) => store.produce(),
             None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
         }
+    }
+
+    #[must_use]
+    pub fn with_signature_trust(mut self, signature_trust: Option<SignatureTrust>) -> Self {
+        self.signature_trust = signature_trust;
+        self
+    }
+
+    #[must_use]
+    pub const fn signature_trust(&self) -> Option<&SignatureTrust> {
+        self.signature_trust.as_ref()
     }
 
     #[must_use]

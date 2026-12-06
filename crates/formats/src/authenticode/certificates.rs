@@ -1,9 +1,12 @@
-use debar_matching::EmbeddedCertificate;
+use debar_image::SecondsSinceTheEpoch;
+use debar_matching::{CertificateUses, EmbeddedCertificate};
 
 use crate::authenticode::algorithms::{
-    RSA_ENCRYPTION, SignatureAlgorithm, expect_algorithm, signature_algorithm,
+    DigestAlgorithm, RSA_ENCRYPTION, SignatureAlgorithm, expect_algorithm, signature_algorithm,
 };
-use crate::authenticode::encoded_elements::{Cursor, Element, Encoded, Reading, Span, Unread};
+use crate::authenticode::encoded_elements::{
+    Cursor, Element, Encoded, Reading, SHA1_LENGTH, Span, Unread,
+};
 use crate::authenticode::validity_times::validity_time;
 
 const SEQUENCE: u8 = 0x30;
@@ -26,10 +29,55 @@ const BASIC_CONSTRAINTS: [u8; 3] = [0x55, 0x1d, 0x13];
 const SHORTEST_KEY_USAGE: u64 = 4;
 const LONGEST_KEY_USAGE: u64 = 5;
 const MOST_UNUSED_BITS: u8 = 7;
+const KEY_CERTIFICATE_SIGNING: u8 = 0x04;
+const PURPOSE_PREFIX_LENGTH: u64 = 8;
+const LONGER_PURPOSE_LENGTH: u64 = 10;
+const CODE_SIGNING_PURPOSE: [u8; 8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x03];
+const TIME_STAMPING_PURPOSE: [u8; 8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08];
 
 pub enum CertificateOutcome {
-    Read(EmbeddedCertificate),
+    Read(ReadCertificate),
     Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadCertificate {
+    pub subject: [u8; SHA1_LENGTH],
+    pub issuer: [u8; SHA1_LENGTH],
+    pub serial: [u8; SHA1_LENGTH],
+    pub modulus: Vec<u8>,
+    pub exponent: Vec<u8>,
+    pub validity: Validity,
+    pub uses: CertificateUses,
+    pub digest_algorithm: DigestAlgorithm,
+    pub to_be_signed: Span,
+    pub signature: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Validity {
+    pub not_before: SecondsSinceTheEpoch,
+    pub not_after: SecondsSinceTheEpoch,
+}
+
+impl Validity {
+    pub fn holds_at(self, moment: SecondsSinceTheEpoch) -> bool {
+        self.not_before <= moment && moment <= self.not_after
+    }
+
+    pub fn within(self, wider: Self) -> bool {
+        self.not_before >= wider.not_before && self.not_after <= wider.not_after
+    }
+}
+
+impl ReadCertificate {
+    pub fn as_embedded(&self) -> EmbeddedCertificate {
+        EmbeddedCertificate {
+            subject: self.subject,
+            serial: self.serial,
+            modulus: self.modulus.clone(),
+        }
+    }
 }
 
 pub fn certificate(encoded: &Encoded<'_>, list: &mut Cursor) -> Reading<CertificateOutcome> {
@@ -41,8 +89,9 @@ pub fn certificate(encoded: &Encoded<'_>, list: &mut Cursor) -> Reading<Certific
     }
 }
 
-fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<EmbeddedCertificate> {
+fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCertificate> {
     let mut certificate = Cursor::over(whole.contents);
+    let to_be_signed_at = certificate.at;
     let to_be_signed = encoded.expect(&mut certificate, SEQUENCE)?;
     let mut fields = Cursor::over(to_be_signed.contents);
     let first = encoded.next(&mut fields)?;
@@ -60,27 +109,48 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<Embedded
     };
     let serial = encoded.sha1_of(serial.contents)?;
     let inner_algorithm = signature_algorithm(encoded, &mut fields)?;
-    encoded.expect(&mut fields, SEQUENCE)?;
-    validity(encoded, &mut fields)?;
+    let issuer_name = encoded.expect(&mut fields, SEQUENCE)?;
+    let issuer = encoded.sha1_of(issuer_name.contents)?;
+    let validity = validity(encoded, &mut fields)?;
     let subject_name = encoded.expect(&mut fields, SEQUENCE)?;
     let subject = encoded.sha1_of(subject_name.contents)?;
-    let modulus = rsa_modulus(encoded, &mut fields)?;
+    let (modulus, exponent) = rsa_key(encoded, &mut fields)?;
     if version == Version::One && !fields.is_empty() {
         return Err(Unread::Structure);
     }
-    optional_fields(encoded, &mut fields)?;
+    let uses = match version {
+        Version::One => CertificateUses {
+            code_signing: false,
+            time_stamping: true,
+            certificate_signing: true,
+        },
+        Version::Three => optional_fields(encoded, &mut fields)?,
+    };
     let outer_algorithm = signature_algorithm(encoded, &mut certificate)?;
-    if inner_algorithm != outer_algorithm || !inner_algorithm.can_digest() {
+    if inner_algorithm != outer_algorithm {
         return Err(Unread::Structure);
     }
+    let Some(digest_algorithm) = inner_algorithm.digest() else {
+        return Err(Unread::Structure);
+    };
     let signature = encoded.expect(&mut certificate, BIT_STRING)?;
     if signature.contents.length > LONGEST_SIGNATURE || !certificate.is_empty() {
         return Err(Unread::Structure);
     }
-    Ok(EmbeddedCertificate {
+    Ok(ReadCertificate {
         subject,
+        issuer,
         serial,
         modulus,
+        exponent,
+        validity,
+        uses,
+        digest_algorithm,
+        to_be_signed: Span {
+            at: to_be_signed_at,
+            length: to_be_signed.contents.end().saturating_sub(to_be_signed_at),
+        },
+        signature: signature.contents,
     })
 }
 
@@ -90,7 +160,7 @@ enum Version {
     Three,
 }
 
-fn validity(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<()> {
+fn validity(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<Validity> {
     let validity = encoded.expect(fields, SEQUENCE)?;
     let mut times = Cursor::over(validity.contents);
     let not_before = validity_time(encoded, &mut times)?;
@@ -98,10 +168,13 @@ fn validity(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<()> {
     if not_before >= not_after || !times.is_empty() {
         return Err(Unread::Structure);
     }
-    Ok(())
+    Ok(Validity {
+        not_before,
+        not_after,
+    })
 }
 
-fn rsa_modulus(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<Vec<u8>> {
+fn rsa_key(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<(Vec<u8>, Vec<u8>)> {
     let key_information = encoded.expect(fields, SEQUENCE)?;
     let mut key_information = Cursor::over(key_information.contents);
     expect_algorithm(encoded, &mut key_information, &RSA_ENCRYPTION)?;
@@ -134,11 +207,16 @@ fn rsa_modulus(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<Vec<u8>> {
     {
         return Err(Unread::Structure);
     }
-    encoded.bytes(exponent.contents.at, exponent.contents.length)?;
-    Ok(modulus_bytes)
+    let exponent_bytes = encoded.bytes(exponent.contents.at, exponent.contents.length)?;
+    Ok((modulus_bytes, exponent_bytes))
 }
 
-fn optional_fields(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<()> {
+fn optional_fields(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<CertificateUses> {
+    let mut uses = CertificateUses {
+        code_signing: false,
+        time_stamping: false,
+        certificate_signing: false,
+    };
     let mut last_tag = VERSION_FIELD;
     while !fields.is_empty() {
         let field = encoded.next(fields)?;
@@ -151,18 +229,21 @@ fn optional_fields(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<()> {
             let extensions = encoded.expect(&mut holder, SEQUENCE)?;
             if !holder.is_empty() {
                 return if fields.is_empty() {
-                    Ok(())
+                    Ok(uses)
                 } else {
                     Err(Unread::Structure)
                 };
             }
-            each_extension(encoded, extensions.contents)?;
+            uses = uses_from_extensions(encoded, extensions.contents)?;
         }
     }
-    Ok(())
+    Ok(uses)
 }
 
-fn each_extension(encoded: &Encoded<'_>, extensions: Span) -> Reading<()> {
+fn uses_from_extensions(encoded: &Encoded<'_>, extensions: Span) -> Reading<CertificateUses> {
+    let mut certificate_signing = false;
+    let mut key_usage_seen = false;
+    let mut purposes: Option<Purposes> = None;
     let mut extensions = Cursor::over(extensions);
     while !extensions.is_empty() {
         let extension = encoded.expect(&mut extensions, SEQUENCE)?;
@@ -183,66 +264,114 @@ fn each_extension(encoded: &Encoded<'_>, extensions: Span) -> Reading<()> {
         }
         let identifier = encoded.bytes(identifier.contents.at, EXTENSION_OBJECT_ID_LENGTH)?;
         if identifier == KEY_USAGE {
-            key_usage(encoded, value.contents)?;
+            key_usage_seen = true;
+            certificate_signing = key_usage_allows_certificate_signing(encoded, value.contents)?;
         } else if identifier == EXTENDED_KEY_USAGE {
-            extended_key_usage(encoded, value.contents)?;
+            let seen = extended_key_usage(encoded, value.contents)?;
+            let before = purposes.unwrap_or_default();
+            purposes = Some(Purposes {
+                code_signing: before.code_signing || seen.code_signing,
+                time_stamping: before.time_stamping || seen.time_stamping,
+            });
         } else if identifier == BASIC_CONSTRAINTS {
-            basic_constraints(encoded, value.contents)?;
+            certificate_signing =
+                basic_constraints_allow_certificate_signing(encoded, value.contents)?;
         }
     }
-    Ok(())
+    let purposes = purposes.unwrap_or(Purposes {
+        code_signing: true,
+        time_stamping: true,
+    });
+    Ok(CertificateUses {
+        code_signing: purposes.code_signing,
+        time_stamping: purposes.time_stamping,
+        certificate_signing: certificate_signing || !key_usage_seen,
+    })
 }
 
-fn key_usage(encoded: &Encoded<'_>, value: Span) -> Reading<()> {
+#[derive(Debug, Clone, Copy, Default)]
+struct Purposes {
+    code_signing: bool,
+    time_stamping: bool,
+}
+
+fn key_usage_allows_certificate_signing(encoded: &Encoded<'_>, value: Span) -> Reading<bool> {
     if !(SHORTEST_KEY_USAGE..=LONGEST_KEY_USAGE).contains(&value.length) {
         return Err(Unread::Structure);
     }
     let usage = encoded.bytes(value.at, value.length)?;
+    let unused_bits = usage.get(2).copied().ok_or(Unread::Structure)?;
     let well_formed = usage.first() == Some(&BIT_STRING)
         && usage.get(1).map(|length| u64::from(*length)) == Some(value.length.saturating_sub(2))
-        && usage
-            .get(2)
-            .is_some_and(|unused| *unused <= MOST_UNUSED_BITS);
-    if well_formed {
-        Ok(())
-    } else {
-        Err(Unread::Structure)
+        && unused_bits <= MOST_UNUSED_BITS;
+    if !well_formed {
+        return Err(Unread::Structure);
     }
+    let mut first_byte = usage.get(3).copied().ok_or(Unread::Structure)?;
+    if value.length == SHORTEST_KEY_USAGE {
+        let unused_mask = 1u8
+            .checked_shl(u32::from(unused_bits))
+            .map_or(0, |bit| bit.wrapping_sub(1));
+        first_byte &= !unused_mask;
+    }
+    Ok(first_byte & KEY_CERTIFICATE_SIGNING != 0)
 }
 
-fn extended_key_usage(encoded: &Encoded<'_>, value: Span) -> Reading<()> {
+fn extended_key_usage(encoded: &Encoded<'_>, value: Span) -> Reading<Purposes> {
     let mut value = Cursor::over(value);
-    let purposes = encoded.expect(&mut value, SEQUENCE)?;
+    let listed = encoded.expect(&mut value, SEQUENCE)?;
     if !value.is_empty() {
         return Err(Unread::Structure);
     }
-    let mut purposes = Cursor::over(purposes.contents);
-    while !purposes.is_empty() {
-        encoded.expect(&mut purposes, OBJECT_ID)?;
+    let mut seen = Purposes::default();
+    let mut listed = Cursor::over(listed.contents);
+    while !listed.is_empty() {
+        let purpose = encoded.expect(&mut listed, OBJECT_ID)?;
+        if purpose.contents.length != PURPOSE_PREFIX_LENGTH
+            && purpose.contents.length != LONGER_PURPOSE_LENGTH
+        {
+            continue;
+        }
+        let prefix = encoded.bytes(purpose.contents.at, PURPOSE_PREFIX_LENGTH)?;
+        if prefix == CODE_SIGNING_PURPOSE {
+            seen.code_signing = true;
+        } else if prefix == TIME_STAMPING_PURPOSE {
+            seen.time_stamping = true;
+        }
     }
-    Ok(())
+    Ok(seen)
 }
 
-fn basic_constraints(encoded: &Encoded<'_>, value: Span) -> Reading<()> {
+fn basic_constraints_allow_certificate_signing(
+    encoded: &Encoded<'_>,
+    value: Span,
+) -> Reading<bool> {
     let mut value = Cursor::over(value);
     let constraints = encoded.expect(&mut value, SEQUENCE)?;
     if constraints.contents.length == 0 {
-        return Ok(());
+        return Ok(false);
     }
     let mut constraints = Cursor::over(constraints.contents);
     let first = encoded.next(&mut constraints)?;
     match first.tag {
         BOOLEAN if first.contents.length == 1 => {
-            encoded.bytes(first.contents.at, 1)?;
-            Ok(())
+            let authority = encoded.bytes(first.contents.at, 1)?;
+            Ok(authority != [0])
         }
-        INTEGER => Ok(()),
+        INTEGER => Ok(false),
         _ => Err(Unread::Structure),
     }
 }
 
 impl SignatureAlgorithm {
-    const fn can_digest(self) -> bool {
-        !matches!(self, Self::Md2WithRsa | Self::BareRsa)
+    pub const fn digest(self) -> Option<DigestAlgorithm> {
+        match self {
+            Self::Sha1WithRsa => Some(DigestAlgorithm::Sha1),
+            Self::Md5WithRsa => Some(DigestAlgorithm::Md5),
+            Self::Sha256WithRsa => Some(DigestAlgorithm::Sha256),
+            Self::Sha384WithRsa => Some(DigestAlgorithm::Sha384),
+            Self::Sha512WithRsa => Some(DigestAlgorithm::Sha512),
+            Self::Md2WithRsa | Self::BareRsa => None,
+        }
     }
 }
