@@ -23,6 +23,7 @@ use crate::names::{NameId, NamesMalformed, NamesView};
 use crate::object_kinds::{KindsMalformed, ObjectKinds};
 use crate::pattern_group::{GroupMalformed, PatternGroup};
 use crate::plug_in_subsignatures::{PlugInSubsignatures, PlugInsMalformed};
+use crate::seconds_since_the_epoch::SecondsSinceTheEpoch;
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
 use crate::signature_programs::SignaturePrograms;
 use crate::type_magic::{MagicMalformed, TypeMagic};
@@ -269,9 +270,18 @@ impl<'m> Image<'m> {
                     declared_signature_count: entry.declared_signature_count.get(),
                     functionality_level: entry.functionality_level.get(),
                     provenance,
+                    built: build_time(entry)?,
                 })
             })
             .collect()
+    }
+
+    pub fn newest_database_build_time(&self) -> Result<Option<SecondsSinceTheEpoch>, ImageError> {
+        Ok(self
+            .databases()?
+            .into_iter()
+            .filter_map(|database| database.built)
+            .max())
     }
 
     pub fn hash_partition(
@@ -462,6 +472,14 @@ impl<'m> Image<'m> {
     fn section_bytes(&self, kind: SectionKind, qualifier: u32) -> Result<&'m [u8], ImageError> {
         self.optional_section_bytes(kind, qualifier)
             .ok_or(ImageError::SectionMissing { kind, qualifier })
+    }
+}
+
+fn build_time(entry: &DatabaseEntry) -> Result<Option<SecondsSinceTheEpoch>, ImageError> {
+    match entry.built_recorded.get() {
+        0 => Ok(None),
+        1 => Ok(Some(SecondsSinceTheEpoch(entry.built.get()))),
+        _ => Err(ImageError::DatabasesMalformed),
     }
 }
 

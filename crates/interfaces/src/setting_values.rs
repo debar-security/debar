@@ -1,6 +1,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use debar_image::{CivilTime, SecondsSinceTheEpoch};
 use debar_platform::threads::ThreadCount;
 use debar_scan::DeepestLevel;
 
@@ -34,6 +35,7 @@ pub enum Kind {
     OutputFormat { default: OutputFormat },
     Threads,
     Directory { default: &'static str },
+    Moment,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +47,7 @@ pub enum Value {
     OutputFormat(OutputFormat),
     Threads(Threads),
     Directory(PathBuf),
+    Moment(Option<SecondsSinceTheEpoch>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +81,7 @@ pub enum Threads {
 pub const AUTO: &str = "auto";
 
 pub const UNBOUNDED: &str = "unbounded";
+pub const DATABASES: &str = "databases";
 
 const SIZE_UNITS: [(&str, u64); 5] = [
     ("TiB", 1 << 40),
@@ -134,6 +138,7 @@ impl Kind {
             Self::OutputFormat { default } => Value::OutputFormat(default),
             Self::Threads => Value::Threads(Threads::Auto),
             Self::Directory { default } => Value::Directory(PathBuf::from(default)),
+            Self::Moment => Value::Moment(None),
         }
     }
 
@@ -151,6 +156,7 @@ impl Kind {
             Self::OutputFormat { .. } => "choice",
             Self::Threads => "thread count",
             Self::Directory { .. } => "directory",
+            Self::Moment => "moment",
         }
     }
 
@@ -170,6 +176,9 @@ impl Kind {
             Self::OutputFormat { .. } => "none, one of the choices",
             Self::Threads => "threads, or auto for the cores this process may use",
             Self::Directory { .. } => "none, an absolute path",
+            Self::Moment => {
+                "a moment in RFC 3339, such as 2026-12-06T00:00:00Z, or seconds since 1970-01-01T00:00:00Z, or databases for the newest build time the loaded databases record"
+            }
         }
     }
 
@@ -265,6 +274,14 @@ impl Kind {
                     Number::Unreadable => Err(not_of_its_kind()),
                 }
             }
+            Self::Moment => {
+                if text == DATABASES {
+                    return Ok(Value::Moment(None));
+                }
+                moment(text)
+                    .map(|moment| Value::Moment(Some(moment)))
+                    .ok_or_else(not_of_its_kind)
+            }
         }
     }
 
@@ -280,7 +297,8 @@ impl Kind {
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
             | Self::Threads
-            | Self::Directory { .. } => &NO_UNIT,
+            | Self::Directory { .. }
+            | Self::Moment => &NO_UNIT,
         }
     }
 
@@ -312,6 +330,9 @@ impl Kind {
                 format!("a whole number from 1 to {MOST_SCANS_AT_ONCE}, or {AUTO}")
             }
             Self::Directory { .. } => "an absolute path, starting with /".to_owned(),
+            Self::Moment => format!(
+                "a moment in RFC 3339, a whole number of seconds since 1970-01-01T00:00:00Z, or {DATABASES}"
+            ),
         }
     }
 
@@ -326,6 +347,8 @@ impl Kind {
             Value::Threads(Threads::Auto) => return WrittenValue::Text(AUTO.to_owned()),
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
             Value::Directory(path) => return WrittenValue::Text(path.display().to_string()),
+            Value::Moment(None) => return WrittenValue::Text(DATABASES.to_owned()),
+            Value::Moment(Some(moment)) => return WrittenValue::Text(rfc_3339(moment)),
         };
         match self {
             Self::Size { .. } | Self::BoundedSize { .. } | Self::Duration { .. } => {
@@ -339,7 +362,8 @@ impl Kind {
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
             | Self::Threads
-            | Self::Directory { .. } => WrittenValue::Number(amount),
+            | Self::Directory { .. }
+            | Self::Moment => WrittenValue::Number(amount),
         }
     }
 }
@@ -419,6 +443,96 @@ fn with_largest_whole_unit(amount: u64, units: &[(&str, u64)]) -> String {
         .unwrap_or_else(|| amount.to_string())
 }
 
+fn moment(text: &str) -> Option<SecondsSinceTheEpoch> {
+    if let Ok(seconds) = text.parse::<i64>() {
+        return Some(SecondsSinceTheEpoch(seconds));
+    }
+    rfc_3339_moment(text.as_bytes())
+}
+
+fn rfc_3339_moment(text: &[u8]) -> Option<SecondsSinceTheEpoch> {
+    let field = |from: usize, digits: usize| -> Option<i64> {
+        let written = text.get(from..from.checked_add(digits)?)?;
+        if !written.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(written).ok()?.parse().ok()
+    };
+    let separated = |at: usize, separators: &[u8]| {
+        text.get(at)
+            .is_some_and(|written| separators.contains(written))
+    };
+    if !(separated(4, b"-")
+        && separated(7, b"-")
+        && separated(10, b"Tt")
+        && separated(13, b":")
+        && separated(16, b":"))
+    {
+        return None;
+    }
+    let year = field(0, 4)?;
+    let month = field(5, 2).filter(|month| (1..=12).contains(month))?;
+    let day = field(8, 2).filter(|day| (1..=days_in_the_month(year, month)).contains(day))?;
+    let hour = field(11, 2).filter(|hour| (0..=23).contains(hour))?;
+    let minute = field(14, 2).filter(|minute| (0..=59).contains(minute))?;
+    let second = field(17, 2).filter(|second| (0..=60).contains(second))?;
+    let mut at = 19;
+    if separated(at, b".") {
+        let fraction_digits = text
+            .get(at.checked_add(1)?..)?
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if fraction_digits == 0 {
+            return None;
+        }
+        at = at.checked_add(1)?.checked_add(fraction_digits)?;
+    }
+    let east_of_utc = match text.get(at..)? {
+        b"Z" | b"z" => 0,
+        offset if offset.len() == 6 && separated(at.checked_add(3)?, b":") => {
+            let hours = field(at.checked_add(1)?, 2).filter(|hours| (0..=23).contains(hours))?;
+            let minutes =
+                field(at.checked_add(4)?, 2).filter(|minutes| (0..=59).contains(minutes))?;
+            let seconds = hours
+                .checked_mul(3600)?
+                .checked_add(minutes.checked_mul(60)?)?;
+            match offset.first()? {
+                b'+' => seconds,
+                b'-' => seconds.checked_neg()?,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let local = SecondsSinceTheEpoch::of_civil_time(CivilTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    });
+    Some(SecondsSinceTheEpoch(local.0.checked_sub(east_of_utc)?))
+}
+
+const fn days_in_the_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn rfc_3339(moment: SecondsSinceTheEpoch) -> String {
+    let time = moment.civil_time();
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        time.year, time.month, time.day, time.hour, time.minute, time.second
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,6 +550,7 @@ mod tests {
     const DURATION: Kind = Kind::Duration {
         default: Amount::Bounded(0),
     };
+    const MOMENT: Kind = Kind::Moment;
 
     fn too_large(largest: &str) -> Result<Value, ValueNotTaken> {
         Err(ValueNotTaken::TooLarge {
@@ -555,6 +670,59 @@ mod tests {
             let shown = kind.written(value.clone()).to_string();
             assert_eq!(shown, written);
             assert_eq!(kind.parse(shown.trim_matches('"')), Ok(value));
+        }
+    }
+
+    #[test]
+    fn a_moment_is_read_in_rfc_3339_or_as_seconds_since_the_epoch() {
+        for (text, seconds) in [
+            ("2026-12-06T00:00:00Z", 1_796_515_200),
+            ("2026-12-06t00:00:00z", 1_796_515_200),
+            ("2026-12-06T02:00:00+02:00", 1_796_515_200),
+            ("2026-12-05T23:30:00.75-00:30", 1_796_515_200),
+            ("1796515200", 1_796_515_200),
+            ("-1", -1),
+        ] {
+            assert_eq!(
+                MOMENT.parse(text),
+                Ok(Value::Moment(Some(SecondsSinceTheEpoch(seconds)))),
+                "{text}"
+            );
+        }
+        assert_eq!(MOMENT.parse("databases"), Ok(Value::Moment(None)));
+    }
+
+    #[test]
+    fn a_moment_that_is_not_one_is_refused() {
+        for text in [
+            "2026-02-29T00:00:00Z",
+            "2026-12-06T24:00:00Z",
+            "2026-12-06 00:00:00Z",
+            "2026-12-06T00:00:00",
+            "2026-12-06T00:00:00.Z",
+            "2026-12-06T00:00:00+0200",
+            "1.5",
+            "",
+            "now",
+        ] {
+            assert!(
+                matches!(MOMENT.parse(text), Err(ValueNotTaken::NotOfItsKind { .. })),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_moment_is_written_in_rfc_3339_and_reads_back() {
+        for (text, written) in [
+            ("1796515200", "\"2026-12-06T00:00:00Z\""),
+            ("2026-12-06T02:00:00+02:00", "\"2026-12-06T00:00:00Z\""),
+            ("databases", "\"databases\""),
+        ] {
+            let value = MOMENT.parse(text).unwrap();
+            let shown = MOMENT.written(value.clone()).to_string();
+            assert_eq!(shown, written);
+            assert_eq!(MOMENT.parse(shown.trim_matches('"')), Ok(value));
         }
     }
 }

@@ -6,7 +6,7 @@
 
 # Executable signatures
 
-What the certificate rules do to a Windows executable that carries an Authenticode signature: the certificates the signature embeds are read as the reference scanner reads them, and one a blocking rule names is detected.
+What the certificate rules do to a Windows executable that carries an Authenticode signature: the certificates the signature embeds are read as the reference scanner reads them, one a blocking rule names is detected, and a signature that verifies through a trusting rule trusts the executable.
 
 ## A Windows Executable Whose Signature Embeds A Blocked Certificate Is Detected Under The Rule's Name
 
@@ -44,4 +44,26 @@ What the certificate rules do to a Windows executable that carries an Authentico
 ## Reading An Executable's Signature Holds Memory That Does Not Grow With The Signature
 
 - A signature whose algorithm identifier is declared 16 MiB long adds less than 1 MiB to a scan's peak heap over the same file with a certificate table that is not read.
-- So does a signature embedding 20,000 certificates.
+- So does a signature embedding 20,000 copies of one certificate.
+- What the trust check keeps for each distinct embedded certificate counts against `memory.produced-bytes`; a signature whose certificates do not fit there does not trust the executable, which is scanned as any other, and `memory.produced-bytes` is named among the limits reached.
+
+## A Windows Executable Whose Signature Verifies Through A Trusting Rule Is Trusted And Not Scanned
+
+- The signature trusts the executable when its signer's certificate is embedded and trusted for signing code, the signer's signature over the signed attributes verifies, those attributes give the digest of the signed content, and the signed content gives the executable's Authenticode digest.
+- An embedded certificate is trusted directly by a trusting rule with its subject and modulus, its serial unless the rule does not compare serials, a validity starting no earlier than the rule's, and uses within the rule's.
+- An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
+- Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512.
+- A trusted executable reports no detection and its verdict is trusted: none of its signatures or hashes are matched and nothing inside it is scanned. An archive holding it is scanned as usual.
+- An executable that embeds a blocked certificate is never trusted by its signature.
+- An executable changed after it was signed, or whose chain or signatures do not verify, is scanned as any other.
+
+## An Executable's Signer Must Be Valid At The Databases' Build Time Or At The Moment Set
+
+- Without a countersignature that verifies, the signer's certificate must be valid at `matching.certificate-validity-time`, or by default at the newest build time the loaded databases record.
+- With no such moment, because no loaded database records a build time and the setting is not set, the signature does not trust the executable, which is scanned as any other.
+- A countersignature by a certificate trusted for time stamping, signed at a time within the signer's validity, trusts the executable at any moment and with none; one that does not verify keeps the signature from trusting it.
+- A timestamp in the RFC 3161 form is not verified: a signature carrying only that needs the moment.
+
+## A Certificate Embedded Again Counts Only As Its Earlier Copy
+
+- A certificate with the issuer, serial, subject, key and signature algorithm of one embedded before it, and a validity and uses within that one's, is not read again, even when only its own signature verifies.

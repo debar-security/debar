@@ -71,6 +71,14 @@ impl<'o> Encoded<'o> {
         Self { object, work }
     }
 
+    pub fn object(&self) -> &'o dyn ObjectBytes {
+        self.object
+    }
+
+    pub fn work(&self) -> &'o WorkMeter {
+        self.work
+    }
+
     pub fn next(&self, cursor: &mut Cursor) -> Reading<Element> {
         if cursor.left < SHORTEST_HEADER {
             return Err(Unread::Structure);

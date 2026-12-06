@@ -1,5 +1,7 @@
-use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use std::rc::Rc;
+
+use debar_image::{ObjectKind, SecondsSinceTheEpoch};
+use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
 use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
@@ -25,6 +27,13 @@ pub struct ModuleContext {
     work: WorkMeter,
     refusals: Vec<Reached>,
     produced_bytes_held: ProducedBytesHeld,
+    signature_trust: Option<SignatureTrust>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignatureTrust {
+    pub rules: Rc<TrustingRules>,
+    pub moment: Option<SecondsSinceTheEpoch>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +88,19 @@ impl ModuleContext {
             work,
             refusals: Vec::new(),
             produced_bytes_held: produced_bytes_held.clone(),
+            signature_trust: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_signature_trust(mut self, signature_trust: Option<SignatureTrust>) -> Self {
+        self.signature_trust = signature_trust;
+        self
+    }
+
+    #[must_use]
+    pub const fn signature_trust(&self) -> Option<&SignatureTrust> {
+        self.signature_trust.as_ref()
     }
 
     #[must_use]

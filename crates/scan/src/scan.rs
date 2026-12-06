@@ -1,7 +1,7 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, ContextOfTheObject, Fact, FormatModule, HeaderCheck, Limit,
     ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
-    ProducedBytesHeld, Reached, Stage,
+    ProducedBytesHeld, Reached, SignatureTrust, Stage,
 };
 use debar_image::{
     EngineAlert, EngineFeature, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes,
@@ -10,12 +10,13 @@ use debar_image::{
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     LogicalEvent, MatchedGroups, ObjectContext, PatternDetection, PatternRequest, PatternSettings,
-    Trust, TypeFound, container_entry_detections, executable_section_detections,
+    Trust, TrustingRules, TypeFound, container_entry_detections, executable_section_detections,
     executable_section_digest_need, whole_object_detections, whole_object_digest_need,
     whole_object_trust, whole_object_trust_digest_need,
 };
 
 use debar_platform::input::InputError;
+use std::rc::Rc;
 
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
@@ -100,6 +101,7 @@ pub fn scan_with_modules(
         uncounted_outputs_allowed: settings.limits.most_uncounted_module_outputs,
         observer,
         blocking_rules: None,
+        signature_trust: None,
     };
     let completion = match scan.scan_top_level() {
         Ok(Flow::Continue | Flow::Abort) if scan.limits.is_empty() => Completion::Complete,
@@ -107,6 +109,12 @@ pub fn scan_with_modules(
         Err(failure) => Completion::Incomplete(failure),
     };
     scan.report(completion)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrustDigests {
+    ComputedWithinTheBudget,
+    AlreadyHeld,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +166,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     uncounted_outputs_allowed: u64,
     observer: &'b mut dyn ObjectObserver,
     blocking_rules: Option<BlockingRules>,
+    signature_trust: Option<SignatureTrust>,
 }
 
 impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
@@ -277,6 +286,9 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         if self.run_modules(kind, Stage::BeforeOwnBytes)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
+        if self.current().trusted_by_its_signature {
+            return Ok(Flow::Continue);
+        }
         let PassEnd::Finished { matched_groups, .. } = self.own_bytes(kind)? else {
             return Ok(Flow::Abort);
         };
@@ -303,13 +315,17 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             if !self.image_uses_the_output_of(module)? {
                 continue;
             }
-            if module.engine_feature_needed() == Some(EngineFeature::ExecutableCertificates)
-                && self.blocking_rules()?.is_empty()
-            {
-                continue;
+            if module.engine_feature_needed() == Some(EngineFeature::ExecutableCertificates) {
+                let trusting = self.signature_trust()?.is_some();
+                if !trusting && self.blocking_rules()?.is_empty() {
+                    continue;
+                }
             }
             if self.run_module(module)? == Flow::Abort {
                 return Ok(Flow::Abort);
+            }
+            if self.current().trusted_by_its_signature {
+                break;
             }
         }
         Ok(Flow::Continue)
@@ -331,6 +347,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         };
         let mut last_part = None;
         let mut blocked = BlockedCertificates::default();
+        let mut any_certificate_blocked = false;
         loop {
             let mut context = self.module_context(last_part)?;
             let output = parts.next(&mut context);
@@ -364,7 +381,15 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                     Flow::Continue
                 }
                 Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead)) => {
+                    any_certificate_blocked = !blocked.is_empty();
                     self.certificates_blocked(std::mem::take(&mut blocked))?
+                }
+                Ok(Some(ModuleOutput::ObjectTrusted)) => {
+                    if !any_certificate_blocked {
+                        self.layers.trust_the_current_by_its_signature();
+                        return Ok(Flow::Continue);
+                    }
+                    Flow::Continue
                 }
             };
             if flow == Flow::Abort {
@@ -416,7 +441,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             last_part,
             self.ledger.shared_work(),
             &self.held_by_modules,
-        ))
+        )
+        .with_signature_trust(self.signature_trust.clone()))
     }
 
     fn room_to_produce(&self) -> u64 {
@@ -634,6 +660,23 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             None => BlockingRules::of(self.image)?,
         };
         Ok(self.blocking_rules.insert(rules))
+    }
+
+    fn signature_trust(&mut self) -> Result<Option<&SignatureTrust>, ScanFailure> {
+        if self.signature_trust.is_none() {
+            let rules = TrustingRules::of(self.image)?;
+            if !rules.is_empty() {
+                let moment = match self.settings.certificate_validity_time {
+                    Some(moment) => Some(moment),
+                    None => self.image.newest_database_build_time()?,
+                };
+                self.signature_trust = Some(SignatureTrust {
+                    rules: Rc::new(rules),
+                    moment,
+                });
+            }
+        }
+        Ok(self.signature_trust.as_ref())
     }
 
     fn certificates_blocked(&mut self, blocked: BlockedCertificates) -> Result<Flow, ScanFailure> {
@@ -959,6 +1002,15 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
     }
 
     fn alert(&mut self, name: String, indicator: Indicator) -> Result<Flow, ScanFailure> {
+        self.alert_checked_with(name, indicator, TrustDigests::ComputedWithinTheBudget)
+    }
+
+    fn alert_checked_with(
+        &mut self,
+        name: String,
+        indicator: Indicator,
+        digests: TrustDigests,
+    ) -> Result<Flow, ScanFailure> {
         let class = match indicator {
             Indicator::Weak => AlertClass::Weak,
             Indicator::Strong => AlertClass::Strong,
@@ -972,7 +1024,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             AlertClass::Strong => Some(Alerting::Strong),
             AlertClass::PotentiallyUnwanted => Some(Alerting::PotentiallyUnwanted),
         };
-        let trust_checked = alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up());
+        let trust_checked =
+            alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up(digests));
         if self.observer.records_sightings() {
             self.sighted(Sight::Alert {
                 name: name.clone(),
@@ -1014,7 +1067,10 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         })
     }
 
-    fn trusted_by_a_layer_each_from_the_current_up(&mut self) -> Result<bool, ScanFailure> {
+    fn trusted_by_a_layer_each_from_the_current_up(
+        &mut self,
+        digests: TrustDigests,
+    ) -> Result<bool, ScanFailure> {
         let image = self.image;
         let mut trusted_from = None;
         for layer in self.layers.each_from_the_current_up() {
@@ -1023,8 +1079,13 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             if need.is_empty() {
                 continue;
             }
-            let work = layer.bytes.work();
-            let digests = work.unstopped_while(|| layer.digests(need))?;
+            let digests = match digests {
+                TrustDigests::ComputedWithinTheBudget => layer.digests(need)?,
+                TrustDigests::AlreadyHeld if layer.digests.missing_from(need).is_empty() => {
+                    layer.digests
+                }
+                TrustDigests::AlreadyHeld => continue,
+            };
             if whole_object_trust(image, length, &digests)? == Trust::Trusted {
                 trusted_from = Some(layer.id);
                 break;
@@ -1097,7 +1158,12 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         let Some(name) = self.image.engine_alert_name(alert)? else {
             return Ok(Flow::Continue);
         };
-        self.alert(name.text, name.indicator)
+        let digests = if limit == Limit::ScanTime {
+            TrustDigests::AlreadyHeld
+        } else {
+            TrustDigests::ComputedWithinTheBudget
+        };
+        self.alert_checked_with(name.text, name.indicator, digests)
     }
 
     fn typing_rules(&self) -> Result<TypingRules, ScanFailure> {

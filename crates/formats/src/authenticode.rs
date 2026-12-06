@@ -1,39 +1,79 @@
 mod algorithms;
 mod certificates;
+mod digests;
 mod encoded_elements;
+mod rsa;
 mod signed_data;
+mod signer_info;
+mod trust_store;
 mod validity_times;
 
-use debar_matching::{EmbeddedCertificate, WorkMeter};
+use debar_image::SecondsSinceTheEpoch;
+use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::authenticode::algorithms::digest_algorithm;
+pub use crate::authenticode::certificates::ReadCertificate;
 use crate::authenticode::certificates::{CertificateOutcome, certificate};
-use crate::authenticode::encoded_elements::{Cursor, Encoded, Span, Unread};
-use crate::authenticode::signed_data::certificate_list;
+use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Span, Unread};
+use crate::authenticode::signed_data::{SignedData, signed_data};
+use crate::authenticode::signer_info::{SignerJudgement, signer_verifies};
+use crate::authenticode::trust_store::TrustStore;
+pub use crate::authenticode::trust_store::{HELD_CERTIFICATE_BYTES, HeldCertificate};
 use crate::executable_layout::{CertificateTableEntry, certificate_table_entry};
 use crate::little_endian::{Fields, read_within};
 
 const TABLE_HEADER_BYTES: u64 = 8;
 const SIGNATURE_REVISION: u16 = 0x0200;
 const SIGNED_DATA_TYPE: u16 = 2;
+const CHECKSUM_BYTES: u64 = 4;
+const DATA_DIRECTORY_BYTES: u64 = 8;
+const SEQUENCE: u8 = 0x30;
+const OCTET_STRING: u8 = 0x04;
+const OBJECT_ID: u8 = 0x06;
+const PE_IMAGE_DATA: [u8; 10] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x0f];
 
 pub struct CertificateList {
     left: Cursor,
+    signature: Signature,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Signature {
+    signed: SignedData,
+    digested_regions: [Span; 3],
 }
 
 pub enum ListedCertificate {
-    Read(EmbeddedCertificate),
+    Read {
+        certificate: ReadCertificate,
+        at: u64,
+    },
     EveryOneRead,
-    ListUnreadable { at: u64 },
+    ListUnreadable {
+        at: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Judgement {
+    Trusted,
+    NotTrusted,
 }
 
 impl CertificateList {
     pub fn of(object: &dyn ObjectBytes, work: &WorkMeter) -> Result<Option<Self>, InputError> {
-        let Some(signature) = signature_in_the_table(object)? else {
+        let Some((table, digested_regions)) = signature_in_the_table(object)? else {
             return Ok(None);
         };
-        match certificate_list(&Encoded::new(object, work), signature) {
-            Ok(left) => Ok(Some(Self { left })),
+        match signed_data(&Encoded::new(object, work), table) {
+            Ok(signed) => Ok(Some(Self {
+                left: Cursor::over(signed.certificates),
+                signature: Signature {
+                    signed,
+                    digested_regions,
+                },
+            })),
             Err(Unread::Structure) => Ok(None),
             Err(Unread::Input(error)) => Err(error),
         }
@@ -48,7 +88,9 @@ impl CertificateList {
         while !self.left.is_empty() {
             let at = self.left.at;
             match certificate(&encoded, &mut self.left) {
-                Ok(CertificateOutcome::Read(read)) => return Ok(ListedCertificate::Read(read)),
+                Ok(CertificateOutcome::Read(certificate)) => {
+                    return Ok(ListedCertificate::Read { certificate, at });
+                }
                 Ok(CertificateOutcome::Skipped) => {}
                 Err(Unread::Structure) => return Ok(ListedCertificate::ListUnreadable { at }),
                 Err(Unread::Input(error)) => return Err(error),
@@ -56,9 +98,63 @@ impl CertificateList {
         }
         Ok(ListedCertificate::EveryOneRead)
     }
+
+    pub fn judge(
+        &self,
+        object: &dyn ObjectBytes,
+        work: &WorkMeter,
+        held: &[HeldCertificate],
+        rules: &TrustingRules,
+        moment: Option<SecondsSinceTheEpoch>,
+    ) -> Result<Judgement, InputError> {
+        let encoded = Encoded::new(object, work);
+        match self.signature.judged(&encoded, held, rules, moment) {
+            Ok(judgement) => Ok(judgement),
+            Err(Unread::Structure) => Ok(Judgement::NotTrusted),
+            Err(Unread::Input(error)) => Err(error),
+        }
+    }
 }
 
-fn signature_in_the_table(object: &dyn ObjectBytes) -> Result<Option<Span>, InputError> {
+impl Signature {
+    fn judged(
+        &self,
+        encoded: &Encoded<'_>,
+        held: &[HeldCertificate],
+        rules: &TrustingRules,
+        moment: Option<SecondsSinceTheEpoch>,
+    ) -> Reading<Judgement> {
+        let store = TrustStore::built(rules, held, encoded, self.signed.certificates)?;
+        if signer_verifies(encoded, &self.signed, &store, moment)? == SignerJudgement::NotVerified {
+            return Ok(Judgement::NotTrusted);
+        }
+        self.file_digest_matches(encoded)
+    }
+
+    fn file_digest_matches(&self, encoded: &Encoded<'_>) -> Reading<Judgement> {
+        let mut content = Cursor::over(self.signed.indirect_data);
+        let image_data = encoded.expect(&mut content, SEQUENCE)?;
+        let mut image_data = Cursor::over(image_data.contents);
+        encoded.expect_exactly(&mut image_data, OBJECT_ID, &PE_IMAGE_DATA)?;
+        let digest_info = encoded.expect(&mut content, SEQUENCE)?;
+        if !content.is_empty() {
+            return Err(Unread::Structure);
+        }
+        let mut digest_info = Cursor::over(digest_info.contents);
+        let algorithm = digest_algorithm(encoded, &mut digest_info)?;
+        let computed = encoded.digest_of(algorithm, &[], &self.digested_regions)?;
+        encoded.expect_exactly(&mut digest_info, OCTET_STRING, computed.as_slice())?;
+        Ok(if digest_info.is_empty() {
+            Judgement::Trusted
+        } else {
+            Judgement::NotTrusted
+        })
+    }
+}
+
+fn signature_in_the_table(
+    object: &dyn ObjectBytes,
+) -> Result<Option<(Span, [Span; 3])>, InputError> {
     let Some(entry) = certificate_table_entry(object)? else {
         return Ok(None);
     };
@@ -73,10 +169,28 @@ fn signature_in_the_table(object: &dyn ObjectBytes) -> Result<Option<Span>, Inpu
     if fields.u16_at(4) != SIGNATURE_REVISION || fields.u16_at(6) != SIGNED_DATA_TYPE {
         return Ok(None);
     }
-    Ok(Some(Span {
-        at: offset.saturating_add(TABLE_HEADER_BYTES),
-        length: u64::from(entry.size).saturating_sub(TABLE_HEADER_BYTES),
-    }))
+    Ok(Some((
+        Span {
+            at: offset.saturating_add(TABLE_HEADER_BYTES),
+            length: u64::from(entry.size).saturating_sub(TABLE_HEADER_BYTES),
+        },
+        digested_regions(&entry),
+    )))
+}
+
+fn digested_regions(entry: &CertificateTableEntry) -> [Span; 3] {
+    let between = |at: u64, end: u64| Span {
+        at,
+        length: end.saturating_sub(at),
+    };
+    [
+        between(0, entry.checksum_at),
+        between(
+            entry.checksum_at.saturating_add(CHECKSUM_BYTES),
+            entry.entry_end.saturating_sub(DATA_DIRECTORY_BYTES),
+        ),
+        between(entry.entry_end, u64::from(entry.offset)),
+    ]
 }
 
 fn table_ends_the_file_after_the_headers(entry: &CertificateTableEntry, length: u64) -> bool {

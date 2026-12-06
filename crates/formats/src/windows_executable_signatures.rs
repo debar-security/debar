@@ -1,7 +1,13 @@
 use debar_image::{EngineFeature, ObjectKind};
+use debar_matching::ByteWork;
 
-use crate::authenticode::{CertificateList, ListedCertificate};
-use crate::context::ModuleContext;
+use crate::authenticode::{
+    CertificateList, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement, ListedCertificate,
+    ReadCertificate,
+};
+use crate::context::{ModuleContext, SignatureTrust};
+use crate::held_bytes::ChargedRoom;
+use crate::limits::Limit;
 use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
 use crate::object::Object;
 
@@ -10,6 +16,7 @@ pub struct WindowsExecutableSignatures;
 pub static WINDOWS_EXECUTABLE_SIGNATURES: WindowsExecutableSignatures = WindowsExecutableSignatures;
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::WindowsExecutable];
+const FEWEST_HELD_AT_ONCE: usize = 4;
 
 impl FormatModule for WindowsExecutableSignatures {
     fn kinds(&self) -> &[ObjectKind] {
@@ -27,38 +34,125 @@ impl FormatModule for WindowsExecutableSignatures {
     fn open<'o>(
         &self,
         object: Object<'o>,
-        _context: &mut ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        let list = CertificateList::of(&object, &object.work())?;
-        Ok(Box::new(EmbeddedCertificates { object, list }))
+        let Some(list) = CertificateList::of(&object, &object.work())? else {
+            return Ok(Box::new(EmbeddedCertificates {
+                object,
+                step: Step::Done,
+            }));
+        };
+        let held = context
+            .signature_trust()
+            .filter(|trust| !trust.rules.is_empty())
+            .map(|trust| HeldCertificates {
+                trust: trust.clone(),
+                held: Vec::new(),
+                rooms: Vec::new(),
+            });
+        Ok(Box::new(EmbeddedCertificates {
+            object,
+            step: Step::Listing { list, held },
+        }))
     }
 }
 
 struct EmbeddedCertificates<'o> {
     object: Object<'o>,
-    list: Option<CertificateList>,
+    step: Step,
+}
+
+enum Step {
+    Listing {
+        list: CertificateList,
+        held: Option<HeldCertificates>,
+    },
+    Judging {
+        list: CertificateList,
+        held: HeldCertificates,
+    },
+    Done,
+}
+
+struct HeldCertificates {
+    trust: SignatureTrust,
+    held: Vec<HeldCertificate>,
+    rooms: Vec<ChargedRoom>,
 }
 
 impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
     fn next(
         &mut self,
-        _context: &mut ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        let Some(list) = &mut self.list else {
-            return Ok(None);
-        };
-        match list.next(&self.object, &self.object.work())? {
-            ListedCertificate::Read(certificate) => {
-                Ok(Some(ModuleOutput::EmbeddedCertificate(certificate)))
+        match std::mem::replace(&mut self.step, Step::Done) {
+            Step::Listing { mut list, mut held } => {
+                match list.next(&self.object, &self.object.work())? {
+                    ListedCertificate::Read { certificate, at } => {
+                        if let Some(holding) = held.take() {
+                            held = holding.holding(&certificate, at, &self.object, context)?;
+                        }
+                        self.step = Step::Listing { list, held };
+                        Ok(Some(ModuleOutput::EmbeddedCertificate(
+                            certificate.as_embedded(),
+                        )))
+                    }
+                    ListedCertificate::EveryOneRead => {
+                        if let Some(held) = held {
+                            self.step = Step::Judging { list, held };
+                        }
+                        Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead))
+                    }
+                    ListedCertificate::ListUnreadable { at } => Err(ModuleError::Damaged { at }),
+                }
             }
-            ListedCertificate::EveryOneRead => {
-                self.list = None;
-                Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead))
+            Step::Judging { list, held } => {
+                let judgement = list.judge(
+                    &self.object,
+                    &self.object.work(),
+                    &held.held,
+                    &held.trust.rules,
+                    held.trust.moment,
+                )?;
+                Ok(match judgement {
+                    Judgement::Trusted => Some(ModuleOutput::ObjectTrusted),
+                    Judgement::NotTrusted => None,
+                })
             }
-            ListedCertificate::ListUnreadable { at } => {
-                self.list = None;
-                Err(ModuleError::Damaged { at })
-            }
+            Step::Done => Ok(None),
         }
+    }
+}
+
+impl HeldCertificates {
+    fn holding(
+        mut self,
+        certificate: &ReadCertificate,
+        at: u64,
+        object: &Object<'_>,
+        context: &mut ModuleContext,
+    ) -> Result<Option<Self>, ModuleError> {
+        let candidate = HeldCertificate::of(certificate, at, &self.trust.rules);
+        let compared = self.held.len().saturating_mul(HELD_CERTIFICATE_BYTES);
+        object.work().charge_bytes_within_the_budget(
+            ByteWork::Read,
+            u64::try_from(compared).unwrap_or(u64::MAX),
+        )?;
+        if self.held.iter().any(|earlier| candidate.repeats(earlier)) {
+            return Ok(Some(self));
+        }
+        if self.held.len() == self.held.capacity() {
+            let more = self.held.capacity().max(FEWEST_HELD_AT_ONCE);
+            let bytes =
+                u64::try_from(more.saturating_mul(HELD_CERTIFICATE_BYTES)).unwrap_or(u64::MAX);
+            let Some(room) = context.charge(bytes) else {
+                context.reached_silently(Limit::MostProducedBytesHeld);
+                return Ok(None);
+            };
+            self.rooms.push(room);
+            self.held.reserve_exact(more);
+        }
+        self.held.push(candidate);
+        Ok(Some(self))
     }
 }

@@ -3,14 +3,15 @@
 
 use std::alloc::System;
 use std::cell::Cell;
+use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
     ContextOfTheObject, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
-    ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SIGNATURES,
+    ProducedBytesHeld, Room, SignatureTrust, WINDOWS_EXECUTABLE_SIGNATURES,
 };
-use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use debar_image::{ObjectKind, SecondsSinceTheEpoch};
+use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 #[global_allocator]
@@ -27,6 +28,22 @@ const SHORTEST_MODULUS: usize = 128;
 const LONGEST_MODULUS: usize = 513;
 const UNLIMITED_WORK: u8 = 0xff;
 const WORK_UNITS_PER_BUDGET_STEP: u64 = 4;
+const ROOM_TO_HOLD_CERTIFICATES: u64 = 1024 * 1024;
+const JUDGED_AT: SecondsSinceTheEpoch = SecondsSinceTheEpoch(1_780_272_000);
+const TRUSTED_ROOT_SUBJECT: [u8; 20] = [
+    0xe0, 0x47, 0xc2, 0xa6, 0xa6, 0xb6, 0xc8, 0xb4, 0x50, 0xdf, 0x79, 0xca, 0xb9, 0xa7, 0xed, 0x44,
+    0x8d, 0xa2, 0x96, 0x1d,
+];
+const TRUSTED_ROOT_MODULUS: [u8; 128] = [
+    0xca, 0xbb, 0xcb, 0xf9, 0x4c, 0xec, 0x32, 0x32, 0x8d, 0x56, 0xce, 0xd8, 0x36, 0xb9, 0xb1, 0xac,
+    0x69, 0x20, 0xa7, 0x19, 0x92, 0xa3, 0x46, 0xd0, 0xb1, 0x32, 0x9b, 0x78, 0x44, 0x82, 0xd4, 0x72,
+    0xc1, 0xa4, 0xde, 0xf8, 0x29, 0xf8, 0xdd, 0x79, 0x03, 0x46, 0x77, 0xd8, 0xb8, 0x3b, 0x5a, 0xad,
+    0xf0, 0xe8, 0x6a, 0x00, 0x9e, 0x56, 0x0d, 0x3d, 0x38, 0x3c, 0x00, 0x32, 0xdc, 0xf4, 0xab, 0x31,
+    0xbd, 0x32, 0xd3, 0xea, 0x13, 0xd6, 0x45, 0x11, 0xa2, 0x39, 0x19, 0xd2, 0xbe, 0x7a, 0x49, 0xcf,
+    0x17, 0x07, 0x29, 0xf1, 0xef, 0xca, 0xcf, 0xd9, 0x5d, 0xa4, 0x5d, 0xf1, 0x78, 0x87, 0xe8, 0xda,
+    0x7e, 0xb3, 0xc6, 0x5d, 0x7b, 0xcc, 0x25, 0xc9, 0x9a, 0x2b, 0xe9, 0x5e, 0x68, 0xbb, 0xc8, 0x21,
+    0x64, 0x23, 0xa3, 0xe8, 0x9a, 0xb0, 0xac, 0xc8, 0x6c, 0x91, 0x52, 0x85, 0x77, 0x53, 0x63, 0xff,
+];
 
 struct CountedReads<'b> {
     bytes: &'b [u8],
@@ -104,7 +121,25 @@ fn set_memory_limit(bytes: usize) {
     ALLOCATOR.set_limit(bytes).unwrap();
 }
 
-fn fresh_context() -> ModuleContext {
+fn trust() -> SignatureTrust {
+    SignatureTrust {
+        rules: Rc::new(TrustingRules::listed_newest_first(vec![TrustingRule {
+            subject: TRUSTED_ROOT_SUBJECT,
+            serial: None,
+            modulus: TRUSTED_ROOT_MODULUS.to_vec(),
+            exponent: 65537,
+            uses: CertificateUses {
+                code_signing: true,
+                time_stamping: true,
+                certificate_signing: true,
+            },
+            not_before: SecondsSinceTheEpoch(0),
+        }])),
+        moment: Some(JUDGED_AT),
+    }
+}
+
+fn fresh_context(trusting: bool) -> ModuleContext {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -113,7 +148,7 @@ fn fresh_context() -> ModuleContext {
                 scan_bytes_left: None,
                 files_left: None,
             },
-            room_to_produce: 0,
+            room_to_produce: ROOM_TO_HOLD_CERTIFICATES,
             largest_decoder_history: 0,
             most_files: None,
             deepest_level: 16,
@@ -131,11 +166,12 @@ fn fresh_context() -> ModuleContext {
         WorkMeter::unlimited(),
         &ProducedBytesHeld::default(),
     )
+    .with_signature_trust(trusting.then(trust))
 }
 
 #[expect(clippy::panic)]
-fn certificate_moduli(object: &CountedReads<'_>, work: WorkMeter) -> Vec<usize> {
-    let mut context = fresh_context();
+fn certificate_moduli(object: &CountedReads<'_>, work: WorkMeter, trusting: bool) -> Vec<usize> {
+    let mut context = fresh_context(trusting);
     let mut moduli = Vec::new();
     let mut certificates =
         match WINDOWS_EXECUTABLE_SIGNATURES.open(Object::borrowed(object, work), &mut context) {
@@ -153,6 +189,9 @@ fn certificate_moduli(object: &CountedReads<'_>, work: WorkMeter) -> Vec<usize> 
             Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead)) => {
                 assert!(!ended);
                 ended = true;
+            }
+            Ok(Some(ModuleOutput::ObjectTrusted)) => {
+                assert!(ended && trusting);
             }
             Ok(None) | Err(ModuleError::Input(InputError::WorkSpent)) => return moduli,
             Err(ModuleError::Damaged { at }) => {
@@ -175,6 +214,7 @@ fn fuzzed(input: &[u8]) {
     let Some((&budget, rest)) = rest.split_first() else {
         return;
     };
+    let trusting = chosen & 2 != 0 && budget != UNLIMITED_WORK;
     let work = if budget == UNLIMITED_WORK {
         WorkMeter::unlimited()
     } else {
@@ -192,13 +232,14 @@ fn fuzzed(input: &[u8]) {
         bytes: object,
         read: Cell::new(0),
     };
-    let moduli = certificate_moduli(&counted, work);
+    let moduli = certificate_moduli(&counted, work, trusting);
     let length = ObjectBytes::length(object);
     assert!(
-        counted.read.get()
-            <= length
-                .saturating_mul(READS_PER_SIGNATURE_BYTE)
-                .saturating_add(HEADER_READ_ALLOWANCE)
+        trusting
+            || counted.read.get()
+                <= length
+                    .saturating_mul(READS_PER_SIGNATURE_BYTE)
+                    .saturating_add(HEADER_READ_ALLOWANCE)
     );
     set_memory_limit(usize::MAX);
     for modulus in moduli {
