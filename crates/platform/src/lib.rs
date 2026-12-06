@@ -3,6 +3,8 @@ mod effective_user;
 pub mod filesystem;
 pub mod input;
 pub mod mapped_file;
+pub mod randomness;
+pub mod spill;
 pub mod stopwatch;
 pub mod threads;
 pub mod walk;

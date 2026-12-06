@@ -15,12 +15,15 @@ use debar_matching::{
 
 use crate::setting_values::{Amount, Kind, OutputFormat};
 
+pub const DEFAULT_SPILL_DIRECTORY: &str = "/var/tmp";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Limits,
     Memory,
     Matching,
     Output,
+    Spill,
     Threads,
     Walk,
 }
@@ -33,6 +36,7 @@ impl Scope {
             Self::Memory => "memory",
             Self::Matching => "matching",
             Self::Output => "output",
+            Self::Spill => "spill",
             Self::Threads => "threads",
             Self::Walk => "walk",
         }
@@ -42,7 +46,7 @@ impl Scope {
     pub const fn changes_results(self) -> bool {
         match self {
             Self::Limits | Self::Memory | Self::Matching | Self::Walk => true,
-            Self::Output | Self::Threads => false,
+            Self::Output | Self::Spill | Self::Threads => false,
         }
     }
 
@@ -50,7 +54,7 @@ impl Scope {
     pub const fn reaches_the_scan_core(self) -> bool {
         match self {
             Self::Limits | Self::Memory | Self::Matching => true,
-            Self::Output | Self::Threads | Self::Walk => false,
+            Self::Output | Self::Spill | Self::Threads | Self::Walk => false,
         }
     }
 }
@@ -86,6 +90,7 @@ pub enum SettingId {
     OutputFormat,
     ScansAtOnce,
     WalkDepth,
+    SpillDirectory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,7 +159,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 29] {
+pub fn settings_table() -> [Setting; 30] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -579,6 +584,21 @@ pub fn settings_table() -> [Setting; 29] {
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::SpillDirectory,
+            scope: Scope::Spill,
+            setting: "directory",
+            kind: Kind::Directory {
+                default: DEFAULT_SPILL_DIRECTORY,
+            },
+            does: "The directory in which Debar makes its private spill directory, under a random name only this user may enter, for the produced bytes a scan cannot hold in memory. Nothing is made there until a scan first spills. `/var/tmp` is kept on disk, where `/tmp` is often memory.",
+            bound: Bound::Resource {
+                bounds: "the filesystem that holds the bytes scans spill",
+                sizing: "that filesystem needs room for what scans spill at once; where it is kept in memory, the spill is memory beside the scans' own",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
         },
     ]
 }
