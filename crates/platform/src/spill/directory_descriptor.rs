@@ -1,9 +1,9 @@
-use std::ffi::{CString, OsStr, OsString};
-use std::fs::{File, Metadata, OpenOptions};
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 const ONLY_THIS_USER_READS_AND_WRITES: libc::mode_t = 0o600;
@@ -31,6 +31,10 @@ impl DirectoryDescriptor {
         self.opened.metadata()
     }
 
+    pub(super) fn set_mode(&self, mode: libc::mode_t) -> io::Result<()> {
+        self.opened.set_permissions(Permissions::from_mode(mode))
+    }
+
     pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
         let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
         std::fs::read_dir(through_the_descriptor)?
@@ -52,6 +56,23 @@ impl DirectoryDescriptor {
         };
         self.open_at(name, libc::O_RDWR | libc::O_NOFOLLOW | creation)
             .map(File::from)
+    }
+
+    pub(super) fn open_unnamed_file(&self) -> io::Result<File> {
+        self.open_relative(c".", libc::O_TMPFILE | libc::O_RDWR)
+            .map(File::from)
+    }
+
+    pub(super) fn make_child_directory(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
+        let name = c_name(name)?;
+        // SAFETY: the descriptor is open for as long as self, and name is a
+        // NUL-terminated string that outlives the call, which only reads it.
+        let outcome = unsafe { libc::mkdirat(self.opened.as_raw_fd(), name.as_ptr(), mode) };
+        if outcome == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
 
     pub(super) fn child_identity(&self, name: &OsStr) -> io::Result<Metadata> {
@@ -102,7 +123,10 @@ impl DirectoryDescriptor {
     }
 
     fn open_at(&self, name: &OsStr, flags: libc::c_int) -> io::Result<OwnedFd> {
-        let name = c_name(name)?;
+        self.open_relative(&c_name(name)?, flags)
+    }
+
+    fn open_relative(&self, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
         // SAFETY: the descriptor is open for as long as self, and name is a
         // NUL-terminated string that outlives the call, which only reads it.
         let opened = unsafe {
@@ -145,6 +169,7 @@ mod tests {
                     .open_child_file(name, ChildFile::Existing)
                     .map(drop),
                 directory.remove_child(name, true),
+                directory.make_child_directory(name, 0o700),
                 directory.child_identity(name).map(drop),
                 directory.rename_child_without_replacing(name, OsStr::new("x")),
                 directory.rename_child_without_replacing(OsStr::new("x"), name),

@@ -32,12 +32,14 @@ What Debar writes to disk when a scan's produced bytes do not fit in memory, and
 - It is made in the spill directory exclusively, under a name drawn at random, with mode 0700.
 - It is made, and its lock file made and locked, under a name of its own before it takes its random name, so no directory under that name is ever without its lock.
 - A lock file inside it is held locked for as long as the spill is in use.
+- Every spill file is made in the directory it locked, through that directory's descriptor, even when another directory is put at its name.
 - If it is removed while in use, the next spill file is made in a new one, under a new name.
 
 ## Setting Up The Spill Removes Spill Directories Left By Ended Processes, And Nothing Else
 
 - A spill directory whose lock no process holds, or which has no lock, is removed, with everything in it.
 - A spill directory whose lock a live process holds is kept, whether it is still being made or in use.
+- A spill directory whose lock file is removed or replaced while it is checked is kept and not counted as unchecked: another live process is removing or making it.
 - Anything not named as a spill directory, not owned by this user, not of mode 0700, or reached through a symbolic link is kept.
 - An entry it cannot check is kept and counted, and does not stop the spill being set up.
 - A directory it cannot remove, or that is filled again while it is removed, is kept and named with why, and does not stop the spill being set up.

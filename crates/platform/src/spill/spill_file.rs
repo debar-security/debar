@@ -1,17 +1,17 @@
+use std::ffi::OsString;
 use std::fmt;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
-use std::path::Path;
+use std::os::unix::fs::FileExt;
 
 use super::SpillSetupError;
-use super::private_directory::random_name;
+use super::directory_descriptor::ChildFile;
+use super::private_directory::{PrivateDirectory, random_name};
 use super::sealing::{
     CHUNK_BYTES, ChunkPlace, OpeningError, PageInChunk, SLOT_BYTES, ScanKey, Seal, SealedSlot,
     SealingError, ciphertext_offset_in_slot, tag_offset_in_slot,
 };
 
-const ONLY_THIS_USER_READS_AND_WRITES: u32 = 0o600;
 const NAMED_FILE_PREFIX: &str = "spill-";
 const RANDOM_NAME_BYTES: usize = 16;
 
@@ -85,7 +85,10 @@ pub struct SpillFile {
 }
 
 impl SpillFile {
-    pub(super) fn create_in(directory: &Path, key: ScanKey) -> Result<Self, SpillSetupError> {
+    pub(super) fn create_in(
+        directory: &PrivateDirectory,
+        key: ScanKey,
+    ) -> Result<Self, SpillSetupError> {
         Ok(Self {
             file: unnamed_file_in(directory)?,
             key,
@@ -178,32 +181,25 @@ pub(super) fn is_a_shortage_of_disk(error: &io::Error) -> bool {
     )
 }
 
-fn unnamed_file_in(directory: &Path) -> Result<File, SpillSetupError> {
+fn unnamed_file_in(private: &PrivateDirectory) -> Result<File, SpillSetupError> {
     let failed = |reason| SpillSetupError::SpillFile {
-        path: directory.to_path_buf(),
+        path: private.path().to_path_buf(),
         reason,
     };
-    match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .mode(ONLY_THIS_USER_READS_AND_WRITES)
-        .custom_flags(libc::O_TMPFILE)
-        .open(directory)
-    {
+    if !private.still_holds_its_lock().map_err(failed)? {
+        return Err(failed(io::Error::from(io::ErrorKind::NotFound)));
+    }
+    let directory = private.descriptor();
+    match directory.open_unnamed_file() {
         Ok(file) => return Ok(file),
         Err(unsupported) if has_no_unnamed_files(&unsupported) => {}
         Err(reason) => return Err(failed(reason)),
     }
-    let named = directory.join(random_name(RANDOM_NAME_BYTES, NAMED_FILE_PREFIX)?);
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(ONLY_THIS_USER_READS_AND_WRITES)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&named)
+    let named = OsString::from(random_name(RANDOM_NAME_BYTES, NAMED_FILE_PREFIX)?);
+    let file = directory
+        .open_child_file(&named, ChildFile::CreatedHere)
         .map_err(failed)?;
-    std::fs::remove_file(&named).map_err(failed)?;
+    directory.remove_child(&named, false).map_err(failed)?;
     Ok(file)
 }
 

@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{DirBuilder, File, OpenOptions, Permissions, TryLockError};
+use std::fs::{File, Metadata, TryLockError};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::SpillSetupError;
@@ -14,7 +14,6 @@ const BEING_MADE_PREFIX: &str = "debar-spill-making-";
 const RANDOM_NAME_BYTES: usize = 16;
 const LOCK_FILE: &str = "lock";
 const ONLY_THIS_USER: u32 = 0o700;
-const ONLY_THIS_USER_READS_AND_WRITES: u32 = 0o600;
 const PERMISSION_BITS: u32 = 0o7777;
 const MOST_NAMES_DRAWN: usize = 64;
 const DEEPEST_LEVEL_SWEPT: usize = 16;
@@ -40,7 +39,10 @@ pub enum KeptBecause {
 
 pub(super) struct PrivateDirectory {
     path: PathBuf,
-    _lock: File,
+    name: OsString,
+    spill: DirectoryDescriptor,
+    directory: DirectoryDescriptor,
+    lock: File,
 }
 
 impl PrivateDirectory {
@@ -55,7 +57,7 @@ impl PrivateDirectory {
             let being_made_name = OsString::from(format!("{BEING_MADE_PREFIX}{random}"));
             let name = OsString::from(format!("{NAME_PREFIX}{random}"));
             let being_made = spill_directory.join(&being_made_name);
-            match DirBuilder::new().mode(ONLY_THIS_USER).create(&being_made) {
+            match spill.make_child_directory(&being_made_name, ONLY_THIS_USER) {
                 Ok(()) => {}
                 Err(clash) if clash.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(reason) => {
@@ -65,7 +67,13 @@ impl PrivateDirectory {
                     });
                 }
             }
-            let Some(lock) = take_the_lock(&being_made)? else {
+            let lock_failed = |reason| SpillSetupError::Lock {
+                path: being_made.join(LOCK_FILE),
+                reason,
+            };
+            let Some((directory, lock)) =
+                take_the_lock(&spill, &being_made_name).map_err(lock_failed)?
+            else {
                 continue;
             };
             let path = spill_directory.join(&name);
@@ -73,12 +81,12 @@ impl PrivateDirectory {
                 Ok(()) => {}
                 Err(swept) if swept.kind() == io::ErrorKind::NotFound => continue,
                 Err(clash) if clash.kind() == io::ErrorKind::AlreadyExists => {
-                    remove(&spill, &being_made_name).map_err(|reason| {
-                        SpillSetupError::MakeDirectory {
+                    remove_the_unpublished(&spill, &being_made_name, &directory).map_err(
+                        |reason| SpillSetupError::MakeDirectory {
                             path: being_made,
                             reason,
-                        }
-                    })?;
+                        },
+                    )?;
                     continue;
                 }
                 Err(unsupported)
@@ -94,11 +102,20 @@ impl PrivateDirectory {
                 }
                 Err(reason) => return Err(SpillSetupError::MakeDirectory { path, reason }),
             }
-            if is_still_in_place(&path, &lock).map_err(|reason| SpillSetupError::Lock {
-                path: path.join(LOCK_FILE),
-                reason,
-            })? {
-                return Ok(Self { path, _lock: lock });
+            let published = is_named_by(&spill, &name, &directory)
+                .and_then(|named| Ok(named && holds_its_lock(&directory, &lock)?))
+                .map_err(|reason| SpillSetupError::Lock {
+                    path: path.join(LOCK_FILE),
+                    reason,
+                })?;
+            if published {
+                return Ok(Self {
+                    path,
+                    name,
+                    spill,
+                    directory,
+                    lock,
+                });
             }
         }
         Err(SpillSetupError::NoUnusedName {
@@ -110,44 +127,62 @@ impl PrivateDirectory {
         &self.path
     }
 
+    pub(super) fn descriptor(&self) -> &DirectoryDescriptor {
+        &self.directory
+    }
+
+    pub(super) fn still_holds_its_lock(&self) -> io::Result<bool> {
+        holds_its_lock(&self.directory, &self.lock)
+    }
+
     pub(super) fn sweep_the_others(&self) -> Result<SweepOutcome, SpillSetupError> {
-        let Some((spill_directory, own_name)) = self.path.parent().zip(self.path.file_name())
-        else {
-            return Ok(SweepOutcome::default());
-        };
-        let listing_failed = |reason| SpillSetupError::Sweep {
-            path: spill_directory.to_path_buf(),
-            reason,
-        };
-        let spill = DirectoryDescriptor::open(spill_directory).map_err(listing_failed)?;
+        let spill_directory = self.path.parent().unwrap_or(&self.path);
+        let names = self
+            .spill
+            .names()
+            .map_err(|reason| SpillSetupError::Sweep {
+                path: spill_directory.to_path_buf(),
+                reason,
+            })?;
         let mut outcome = SweepOutcome::default();
-        for name in spill.names().map_err(listing_failed)? {
-            if name == own_name || !is_a_spill_directory_name(&name) {
+        for name in names {
+            if name == self.name || !is_a_spill_directory_name(&name) {
                 continue;
             }
-            match left_by_an_ended_process(&spill, &name) {
-                Checked::NotOurs | Checked::InUse => {}
-                Checked::CouldNotCheck => {
-                    outcome.not_checked = outcome.not_checked.saturating_add(1);
-                }
-                Checked::Left { directory, _lock } => {
-                    let because = match remove_the_left(&spill, &name, &directory) {
-                        Removal::Removed => {
-                            outcome.removed = outcome.removed.saturating_add(1);
-                            continue;
-                        }
-                        Removal::Gone => continue,
-                        Removal::Refilled => KeptBecause::RefilledWhileRemoved,
-                        Removal::Failed(reason) => KeptBecause::RemovalFailed(reason.kind()),
-                    };
-                    outcome.not_removed.push(NotRemoved {
-                        path: spill_directory.join(&name),
-                        because,
-                    });
-                }
-            }
+            let checked = left_by_an_ended_process(&self.spill, &name);
+            tally(&mut outcome, &self.spill, spill_directory, &name, checked);
         }
         Ok(outcome)
+    }
+}
+
+fn tally(
+    outcome: &mut SweepOutcome,
+    spill: &DirectoryDescriptor,
+    spill_directory: &Path,
+    name: &OsStr,
+    checked: Checked,
+) {
+    match checked {
+        Checked::NotOurs | Checked::InUse => {}
+        Checked::CouldNotCheck => {
+            outcome.not_checked = outcome.not_checked.saturating_add(1);
+        }
+        Checked::Left { directory, _lock } => {
+            let because = match remove_the_left(spill, name, &directory) {
+                Removal::Removed => {
+                    outcome.removed = outcome.removed.saturating_add(1);
+                    return;
+                }
+                Removal::Gone => return,
+                Removal::Refilled => KeptBecause::RefilledWhileRemoved,
+                Removal::Failed(reason) => KeptBecause::RemovalFailed(reason.kind()),
+            };
+            outcome.not_removed.push(NotRemoved {
+                path: spill_directory.join(name),
+                because,
+            });
+        }
     }
 }
 
@@ -162,28 +197,17 @@ pub(super) fn random_name(random_bytes: usize, prefix: &str) -> Result<String, S
     Ok(name)
 }
 
-fn take_the_lock(directory: &Path) -> Result<Option<File>, SpillSetupError> {
-    let failed = |reason| SpillSetupError::Lock {
-        path: directory.join(LOCK_FILE),
-        reason,
-    };
-    match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(directory)
-        .and_then(|opened| opened.set_permissions(Permissions::from_mode(ONLY_THIS_USER)))
-    {
-        Ok(()) => {}
+fn take_the_lock(
+    spill: &DirectoryDescriptor,
+    being_made_name: &OsStr,
+) -> io::Result<Option<(DirectoryDescriptor, File)>> {
+    let directory = match spill.open_child_directory(being_made_name) {
+        Ok(directory) => directory,
         Err(swept) if swept.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(reason) => return Err(failed(reason)),
-    }
-    let lock = match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(ONLY_THIS_USER_READS_AND_WRITES)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(directory.join(LOCK_FILE))
-    {
+        Err(reason) => return Err(reason),
+    };
+    directory.set_mode(ONLY_THIS_USER)?;
+    let lock = match directory.open_child_file(OsStr::new(LOCK_FILE), ChildFile::CreatedHere) {
         Ok(lock) => lock,
         Err(swept_or_claimed)
             if matches!(
@@ -193,27 +217,44 @@ fn take_the_lock(directory: &Path) -> Result<Option<File>, SpillSetupError> {
         {
             return Ok(None);
         }
-        Err(reason) => return Err(failed(reason)),
+        Err(reason) => return Err(reason),
     };
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(None),
-        Err(TryLockError::Error(reason)) => return Err(failed(reason)),
+        Err(TryLockError::Error(reason)) => return Err(reason),
     }
-    if is_still_in_place(directory, &lock).map_err(failed)? {
-        Ok(Some(lock))
+    if holds_its_lock(&directory, &lock)? {
+        Ok(Some((directory, lock)))
     } else {
         Ok(None)
     }
 }
 
-pub(super) fn is_still_in_place(directory: &Path, lock: &File) -> io::Result<bool> {
+fn holds_its_lock(directory: &DirectoryDescriptor, lock: &File) -> io::Result<bool> {
     let locked = lock.metadata()?;
-    match std::fs::symlink_metadata(directory.join(LOCK_FILE)) {
-        Ok(named) => Ok(named.dev() == locked.dev() && named.ino() == locked.ino()),
+    match directory.child_identity(OsStr::new(LOCK_FILE)) {
+        Ok(named) => Ok(is_the_same(&named, &locked)),
         Err(swept) if swept.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(reason) => Err(reason),
     }
+}
+
+fn is_named_by(
+    spill: &DirectoryDescriptor,
+    name: &OsStr,
+    directory: &DirectoryDescriptor,
+) -> io::Result<bool> {
+    let held = directory.metadata()?;
+    match spill.child_identity(name) {
+        Ok(named) => Ok(is_the_same(&named, &held)),
+        Err(gone) if gone.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(reason) => Err(reason),
+    }
+}
+
+fn is_the_same(one: &Metadata, other: &Metadata) -> bool {
+    one.dev() == other.dev() && one.ino() == other.ino()
 }
 
 fn is_a_spill_directory_name(name: &OsStr) -> bool {
@@ -303,7 +344,7 @@ fn lock_it_if_still_the_directorys(directory: DirectoryDescriptor, lock: File) -
         return Checked::CouldNotCheck;
     };
     match directory.child_identity(OsStr::new(LOCK_FILE)) {
-        Ok(named) if named.dev() == locked.dev() && named.ino() == locked.ino() => Checked::Left {
+        Ok(named) if is_the_same(&named, &locked) => Checked::Left {
             directory,
             _lock: lock,
         },
@@ -333,9 +374,17 @@ fn finish_removing(spill: &DirectoryDescriptor, name: &OsStr) -> Removal {
     }
 }
 
-fn remove(spill: &DirectoryDescriptor, name: &OsStr) -> io::Result<()> {
-    remove_everything_in(&spill.open_child_directory(name)?, 0)?;
-    remove_the_emptied(spill, name)
+fn remove_the_unpublished(
+    spill: &DirectoryDescriptor,
+    being_made_name: &OsStr,
+    directory: &DirectoryDescriptor,
+) -> io::Result<()> {
+    remove_everything_in(directory, 0)?;
+    if is_named_by(spill, being_made_name, directory)? {
+        remove_the_emptied(spill, being_made_name)
+    } else {
+        Ok(())
+    }
 }
 
 fn remove_the_emptied(spill: &DirectoryDescriptor, name: &OsStr) -> io::Result<()> {
@@ -371,6 +420,8 @@ fn remove_everything_in(directory: &DirectoryDescriptor, level: usize) -> io::Re
 
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     use super::*;
@@ -401,7 +452,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH, list a descriptor through /proc or tell the effective user"
+    )]
     fn a_candidate_removed_before_its_lock_is_looked_up_is_not_checked_and_fails_nothing() {
         let (left, _) = a_left_directory("vanished");
         let (spill, name) = spill_of(&left);
@@ -415,7 +469,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH, list a descriptor through /proc or tell the effective user"
+    )]
     fn a_left_directory_a_maker_refills_while_it_is_removed_is_kept() {
         let (left, _) = a_left_directory("refilled");
         let (spill, name) = spill_of(&left);
@@ -431,7 +488,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH, list a descriptor through /proc or tell the effective user"
+    )]
     fn a_left_directory_renamed_away_while_it_is_removed_is_gone() {
         let (left, _) = a_left_directory("renamed-away");
         let (spill, name) = spill_of(&left);
@@ -447,7 +507,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH, list a descriptor through /proc or tell the effective user"
+    )]
     fn a_lock_whose_name_now_holds_another_lock_does_not_make_its_directory_left() {
         let (left, directory) = a_left_directory("stale-lock");
         let opened_by_the_first_sweeper = open_or_claim_the_lock(&directory).unwrap().unwrap();
@@ -469,7 +532,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH, list a descriptor through /proc or tell the effective user"
+    )]
     fn a_lock_still_named_by_its_directory_and_free_makes_it_left() {
         let (_, directory) = a_left_directory("free-lock");
         let lock = open_or_claim_the_lock(&directory).unwrap().unwrap();
@@ -481,15 +547,41 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH, list a descriptor through /proc or tell the effective user"
+    )]
     fn a_lock_whose_name_is_gone_does_not_make_its_directory_left() {
         let (left, directory) = a_left_directory("gone-lock");
+        let (spill, name) = spill_of(&left);
         let lock = open_or_claim_the_lock(&directory).unwrap().unwrap();
         std::fs::remove_file(left.join(LOCK_FILE)).unwrap();
+        let checked = lock_it_if_still_the_directorys(directory, lock);
+        assert!(matches!(checked, Checked::InUse));
 
-        assert!(matches!(
-            lock_it_if_still_the_directorys(directory, lock),
-            Checked::InUse
-        ));
+        let mut outcome = SweepOutcome::default();
+        tally(&mut outcome, &spill, left.parent().unwrap(), &name, checked);
+        assert_eq!(outcome, SweepOutcome::default());
+        assert!(left.exists());
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH, list a descriptor through /proc or tell the effective user"
+    )]
+    fn a_directory_put_at_an_unpublished_name_is_left_untouched_by_the_cleanup() {
+        let (left, _) = a_left_directory("unpublished");
+        let (spill, name) = spill_of(&left);
+        let held = spill.open_child_directory(&name).unwrap();
+        std::fs::write(left.join("spill-made-here"), b"x").unwrap();
+        let moved_away = left.with_file_name("moved-away");
+        std::fs::rename(&left, &moved_away).unwrap();
+        std::fs::create_dir(&left).unwrap();
+
+        remove_the_unpublished(&spill, &name, &held).unwrap();
+
+        assert_eq!(std::fs::read_dir(&moved_away).unwrap().count(), 0);
+        assert!(left.is_dir(), "the directory put at the name is kept");
     }
 }

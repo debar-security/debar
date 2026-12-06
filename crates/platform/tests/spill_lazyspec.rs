@@ -63,7 +63,9 @@ fn on_disk(spill: &Spill) -> File {
         .map(|entry| entry.unwrap().path())
         .find(|link| {
             std::fs::read_link(link).is_ok_and(|target| {
-                target.starts_with(&private) && target.file_name().unwrap() != "lock"
+                target.starts_with(&private)
+                    && target != private
+                    && target.file_name().unwrap() != "lock"
             })
         })
         .unwrap();
@@ -393,6 +395,8 @@ fn the_private_spill_directory_is_made_under_a_random_name_for_this_user_alone_a
         .unwrap();
     drop(first_file);
 
+    a_directory_put_at_its_name_takes_no_spill_file(requirement);
+
     let racing = scratch_directory("private-race");
     std::thread::scope(|scope| {
         let setting_up: Vec<_> = (0..16)
@@ -413,6 +417,34 @@ fn the_private_spill_directory_is_made_under_a_random_name_for_this_user_alone_a
         let made = std::fs::read_dir(&racing).unwrap().count();
         assert_eq!(made, 16, "{requirement}: nothing else is left behind");
     });
+}
+
+fn a_directory_put_at_its_name_takes_no_spill_file(requirement: &str) {
+    let spill_directory = scratch_directory("private-substituted");
+    let spill = set_up_in(&spill_directory, 1);
+    let private = spill.private_directory().unwrap();
+    let moved_away = spill_directory.join("moved-away");
+    std::fs::rename(&private, &moved_away).unwrap();
+    std::fs::create_dir(&private).unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut file = spill.file_for_a_scan().unwrap();
+    file.seal_chunk(Slot(0), STACK_CHUNK_SEVEN, &marked_chunk(100))
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_dir(&private).unwrap().count(),
+        0,
+        "{requirement}: a directory put at its name receives nothing"
+    );
+    let in_the_one_it_locked = std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.unwrap().path()).ok())
+        .any(|target| target.starts_with(&moved_away) && target.file_name().unwrap() != "lock");
+    assert!(
+        in_the_one_it_locked,
+        "{requirement}: the spill file is made in the directory it locked"
+    );
 }
 
 #[test]
@@ -442,8 +474,8 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
         0o700,
         false,
     );
-    let owned_by_another_user =
-        std::os::unix::fs::chown(&another_users, Some(ANOTHER_USER), None).is_ok();
+    let _ = std::os::unix::fs::chown(&another_users, Some(ANOTHER_USER), None);
+    let owned_by_another_user = std::fs::metadata(&another_users).unwrap().uid() == ANOTHER_USER;
 
     let left_half_made = left_directory(
         &spill_directory,

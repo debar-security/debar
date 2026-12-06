@@ -67,27 +67,27 @@ impl Spill {
     pub fn file_for_a_scan(&self) -> Result<SpillFile, SpillSetupError> {
         let mut state = self.state();
         for _ in 0..MOST_SET_UPS {
-            if state.keys.is_none() {
-                state.keys =
-                    Some(KeyPages::lock(self.scans_at_once).map_err(SpillSetupError::KeyPages)?);
-            }
-            let Some(keys) = state.keys.clone() else {
-                continue;
-            };
             if state.set_up.is_none() {
                 let directory = PrivateDirectory::make_in(&self.made_in)?;
                 let swept = directory.sweep_the_others()?;
-                match probe(directory.path(), &keys) {
+                let keys = match &state.keys {
+                    Some(keys) => Arc::clone(keys),
+                    None => {
+                        KeyPages::lock(self.scans_at_once).map_err(SpillSetupError::KeyPages)?
+                    }
+                };
+                match probe(&directory, &keys) {
                     Ok(()) => state.set_up = Some(SetUp { directory, swept }),
-                    Err(gone) if gone.is_the_private_directory_gone() => continue,
+                    Err(gone) if gone.is_the_private_directory_gone() => {}
                     Err(error) => return Err(error),
                 }
+                state.keys = Some(keys);
             }
-            let Some(set_up) = &state.set_up else {
+            let (Some(set_up), Some(keys)) = (&state.set_up, &state.keys) else {
                 continue;
             };
             let key = keys.key_for_a_scan().map_err(SpillSetupError::KeyPages)?;
-            match SpillFile::create_in(set_up.directory.path(), key) {
+            match SpillFile::create_in(&set_up.directory, key) {
                 Err(gone) if gone.is_the_private_directory_gone() => state.set_up = None,
                 made => return made,
             }
@@ -118,7 +118,10 @@ impl Spill {
     }
 }
 
-fn probe(private_directory: &Path, keys: &Arc<KeyPages>) -> Result<(), SpillSetupError> {
+fn probe(
+    private_directory: &PrivateDirectory,
+    keys: &Arc<KeyPages>,
+) -> Result<(), SpillSetupError> {
     let key = keys.key_for_a_scan().map_err(SpillSetupError::KeyPages)?;
     let mut file = SpillFile::create_in(private_directory, key)?;
     let mut chunk = vec![0; CHUNK_BYTES];
