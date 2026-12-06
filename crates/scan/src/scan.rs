@@ -534,7 +534,8 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
 
     fn scan_part(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
         let (bytes, produced) = self.part_bytes(part.bytes)?;
-        let held_while_scanned = ChargedRoom::charged_to(&self.held_by_modules, produced);
+        let held_while_scanned =
+            (produced > 0).then(|| ChargedRoom::charged_to(&self.held_by_modules, produced));
         let child = match part.role {
             PartRole::Child { kind } => self.scan_child(Arrival::Part, kind, bytes),
             PartRole::View { matched_as } => self.scan_view(matched_as, bytes),
