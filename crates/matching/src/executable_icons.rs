@@ -50,53 +50,80 @@ pub struct MeasuredIcon {
 
 pub struct IconLikeness {
     signatures: IconGroups,
-    icons: Vec<MeasuredIcon>,
+    icons: Option<Vec<MeasuredIcon>>,
     alike: Vec<Option<bool>>,
 }
 
 impl IconLikeness {
     #[must_use]
-    pub fn of(signatures: IconGroups, icons: Vec<MeasuredIcon>) -> Self {
+    pub fn of(signatures: IconGroups) -> Self {
         let alike = vec![None; signatures.signatures.len()];
         Self {
             signatures,
-            icons,
+            icons: None,
             alike,
         }
     }
 
+    #[must_use]
+    pub fn names_a_signature(&self, named: IconGroupNames<&[u8]>) -> bool {
+        let Some((first, second)) = self.choices(named) else {
+            return false;
+        };
+        self.signatures.signatures.iter().any(|signature| {
+            first.admits(signature.first_group) && second.admits(signature.second_group)
+        })
+    }
+
+    #[must_use]
+    pub const fn has_icons(&self) -> bool {
+        self.icons.is_some()
+    }
+
+    pub fn set_icons(&mut self, icons: Vec<MeasuredIcon>) {
+        self.icons = Some(icons);
+    }
+
     pub fn any_alike(
         &mut self,
-        named: IconGroupNames<&str>,
+        named: IconGroupNames<&[u8]>,
         work: &WorkMeter,
     ) -> Result<bool, InputError> {
-        if self.signatures.first.is_empty() || self.signatures.second.is_empty() {
+        let Some((first, second)) = self.choices(named) else {
             return Ok(false);
-        }
-        let first = GroupChoice::of(named.first, &self.signatures.first);
-        let second = GroupChoice::of(named.second, &self.signatures.second);
-        let comparisons = u64::try_from(self.icons.len()).unwrap_or(u64::MAX);
+        };
+        let icons = self.icons.as_deref().unwrap_or_default();
         for (signature, alike) in self.signatures.signatures.iter().zip(&mut self.alike) {
             if !(first.admits(signature.first_group) && second.admits(signature.second_group)) {
                 continue;
             }
-            let is_alike = if let Some(known) = *alike {
-                known
-            } else {
-                work.charge_bytes_within_the_budget(
-                    ByteWork::Decoded,
-                    comparisons.saturating_mul(COMPARISON_COST_BYTES),
-                )?;
-                *alike.insert(self.icons.iter().any(|icon| {
-                    size_bucket(u32::from(signature.metrics.edge_length)) == size_bucket(icon.side)
-                        && similar_enough(icon, &signature.metrics)
-                }))
-            };
-            if is_alike {
-                return Ok(true);
+            if let Some(known) = *alike {
+                if known {
+                    return Ok(true);
+                }
+                continue;
             }
+            let bucket = size_bucket(u32::from(signature.metrics.edge_length));
+            for icon in icons.iter().filter(|icon| size_bucket(icon.side) == bucket) {
+                work.charge_bytes_within_the_budget(ByteWork::Decoded, COMPARISON_COST_BYTES)?;
+                if similar_enough(icon, &signature.metrics) {
+                    *alike = Some(true);
+                    return Ok(true);
+                }
+            }
+            *alike = Some(false);
         }
         Ok(false)
+    }
+
+    fn choices(&self, named: IconGroupNames<&[u8]>) -> Option<(GroupChoice, GroupChoice)> {
+        if self.signatures.first.is_empty() || self.signatures.second.is_empty() {
+            return None;
+        }
+        Some((
+            GroupChoice::of(named.first, &self.signatures.first),
+            GroupChoice::of(named.second, &self.signatures.second),
+        ))
     }
 }
 
@@ -108,13 +135,13 @@ enum GroupChoice {
 }
 
 impl GroupChoice {
-    fn of(wanted: Option<IconGroup<&str>>, group_names: &[String]) -> Self {
+    fn of(wanted: Option<IconGroup<&[u8]>>, group_names: &[Vec<u8>]) -> Self {
         let Some(IconGroup::Named(wanted)) = wanted else {
             return Self::Every;
         };
         group_names
             .iter()
-            .position(|name| name == wanted)
+            .position(|name| name.as_slice() == wanted)
             .and_then(|index| u16::try_from(index).ok())
             .map_or(Self::Nothing, Self::Only)
     }

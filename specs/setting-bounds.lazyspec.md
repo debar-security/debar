@@ -45,9 +45,11 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## limits.icon-group-entries Bounds The Icon Group Entries Whose Icons Are Compared
 
-- The icons of a Windows program's first icon group name are compared from at most this many of its entries; an icon named only by a later entry is not compared, and `icon-group-entries` is named among the limits reached with no limit alert.
+- The icons of a Windows program's first icon group name that holds a group are compared from at most this many of its entries; an icon named only by a later entry is not compared, and `icon-group-entries` is named among the limits reached with no limit alert.
 - An entry naming no icon still counts.
 - Measuring an entry's icons, in every language, is charged to `limits.scan-time` before it is done; a scan that reaches the limit while measuring names `scan-time` among the limits reached and spends at most one colour's measuring past it.
+- A logical signature whose named icon groups hold no icon signature has no icons measured for it and spends nothing of `limits.scan-time` on icons.
+- A logical signature whose icons cannot be compared within `limits.scan-time` is not detected, and the other detections of the same pass are still reported.
 - It takes no `unbounded` and no 0.
 
 ## memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member

@@ -28,12 +28,20 @@ enum Entry {
 
 #[derive(Default)]
 struct Directory {
+    named: usize,
     ids: Vec<Entry>,
 }
 
 impl Directory {
     fn of(ids: Vec<Entry>) -> Self {
-        Self { ids }
+        Self { named: 0, ids }
+    }
+
+    fn with_named_first(named: usize, entries: Vec<Entry>) -> Self {
+        Self {
+            named,
+            ids: entries,
+        }
     }
 
     fn lay_out(&self, bytes: &mut Vec<u8>) -> Outcome<u32> {
@@ -41,8 +49,13 @@ impl Directory {
         bytes.resize(at.saturating_add(16), 0);
         put(
             bytes,
+            at.saturating_add(12),
+            &u16::try_from(self.named)?.to_le_bytes(),
+        )?;
+        put(
+            bytes,
             at.saturating_add(14),
-            &u16::try_from(self.ids.len())?.to_le_bytes(),
+            &u16::try_from(self.ids.len().saturating_sub(self.named))?.to_le_bytes(),
         )?;
         let first_entry = bytes.len();
         bytes.resize(
@@ -370,6 +383,53 @@ fn the_first_icon_group_name_holding_a_group_is_the_one_measured() -> Outcome {
         ),
     ]);
     assert_eq!(printed_icons(&program(&tree, 0)?)?, [BLACK_RING_SIGNATURE]);
+    Ok(())
+}
+
+#[test]
+fn a_name_level_counting_named_and_id_entries_past_sixty_five_thousand_is_walked_in_full() -> Outcome
+{
+    let mut names = vec![Entry::Directory(
+        SUBDIRECTORY | 0x100,
+        Directory::of(vec![Entry::Data(ENGLISH, group(&[1]))]),
+    )];
+    names.extend((0..u32::from(u16::MAX)).map(|id| Entry::Raw(id, 0)));
+    let tree = Directory::of(vec![
+        Entry::Directory(
+            ICON_TYPE,
+            Directory::of(vec![Entry::Directory(
+                1,
+                Directory::of(vec![Entry::Data(ENGLISH, red_square())]),
+            )]),
+        ),
+        Entry::Directory(ICON_GROUP_TYPE, Directory::with_named_first(1, names)),
+    ]);
+    assert_eq!(printed_icons(&program(&tree, 0)?)?, [RED_SQUARE_SIGNATURE]);
+    Ok(())
+}
+
+#[test]
+fn the_first_icon_group_name_is_kept_even_when_its_group_cannot_be_read() -> Outcome {
+    let tree = Directory::of(vec![
+        Entry::Directory(
+            ICON_TYPE,
+            Directory::of(vec![Entry::Directory(
+                1,
+                Directory::of(vec![Entry::Data(ENGLISH, red_square())]),
+            )]),
+        ),
+        Entry::Directory(
+            ICON_GROUP_TYPE,
+            Directory::of(vec![
+                Entry::Directory(
+                    1,
+                    Directory::of(vec![Entry::Data(ENGLISH, vec![0, 0, 1, 0])]),
+                ),
+                Entry::Directory(2, Directory::of(vec![Entry::Data(ENGLISH, group(&[1]))])),
+            ]),
+        ),
+    ]);
+    assert_eq!(printed_icons(&program(&tree, 0)?)?, Vec::<String>::new());
     Ok(())
 }
 

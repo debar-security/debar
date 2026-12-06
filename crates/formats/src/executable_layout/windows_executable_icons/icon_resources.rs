@@ -189,7 +189,10 @@ impl<'p, 'o> Resources<'p, 'o> {
                 first_entry_at.saturating_add(u64::from(named).saturating_mul(ENTRY_BYTES)),
                 u64::from(ids),
             ),
-            Skip::Nothing => (first_entry_at, u64::from(named.wrapping_add(ids))),
+            Skip::Nothing => (
+                first_entry_at,
+                u64::from(named).saturating_add(u64::from(ids)),
+            ),
         };
         let in_the_object = self
             .pages

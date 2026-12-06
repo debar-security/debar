@@ -190,12 +190,11 @@ pub fn read_line(
     Ok(ReadIconLine::Signature)
 }
 
-fn group_index(names: &mut Vec<String>, name: &[u8]) -> Result<u16, MalformedIconLine> {
-    let name = String::from_utf8_lossy(name);
-    let index = if let Some(index) = names.iter().position(|known| *known == name) {
+fn group_index(names: &mut Vec<Vec<u8>>, name: &[u8]) -> Result<u16, MalformedIconLine> {
+    let index = if let Some(index) = names.iter().position(|known| known.as_slice() == name) {
         index
     } else {
-        names.push(name.into_owned());
+        names.push(name.to_vec());
         names.len().saturating_sub(1)
     };
     if names.len() > MOST_GROUPS {

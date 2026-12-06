@@ -46,8 +46,8 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         not_before: 0,
     });
     builder.set_icon_groups(IconGroups {
-        first: vec!["MS".to_owned()],
-        second: vec!["IE".to_owned()],
+        first: vec![b"MS".to_vec()],
+        second: vec![b"IE".to_vec()],
         signatures: vec![IconSignature {
             name: "Fuzz.Icon".to_owned(),
             first_group: 0,

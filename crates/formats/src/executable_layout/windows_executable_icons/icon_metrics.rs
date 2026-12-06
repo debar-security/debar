@@ -334,7 +334,7 @@ impl Grid {
                     (x..x.saturating_add(window)).map(move |column| index_of(side, column, row))
                 })
                 .map(|index| values.get(index).copied().unwrap_or(0))
-                .fold(0u32, u32::wrapping_add)
+                .fold(0u32, u32::saturating_add)
         };
         Self {
             window,

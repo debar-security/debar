@@ -409,11 +409,11 @@ const ATTRIBUTES: [(&[u8], Attribute); 10] = [
     (b"IconGroup2", Attribute::IconGroup2),
 ];
 
-fn icon_group(value: &[u8]) -> IconGroup<String> {
+fn icon_group(value: &[u8]) -> IconGroup<Vec<u8>> {
     if value == ANY_ICON_GROUP {
         IconGroup::Any
     } else {
-        IconGroup::Named(String::from_utf8_lossy(value).into_owned())
+        IconGroup::Named(value.to_vec())
     }
 }
 

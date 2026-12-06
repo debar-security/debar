@@ -304,9 +304,9 @@ impl Parts {
         Ok(())
     }
 
-    fn text(&mut self, text: &str) -> Result<(u32, u32), LogicalGroupNotBuilt> {
+    fn text(&mut self, text: &[u8]) -> Result<(u32, u32), LogicalGroupNotBuilt> {
         let start = u32::try_from(self.text.len()).map_err(too_large)?;
-        self.text.extend_from_slice(text.as_bytes());
+        self.text.extend_from_slice(text);
         Ok((start, u32::try_from(text.len()).map_err(too_large)?))
     }
 
@@ -484,7 +484,7 @@ pub struct ConditionsRecord<'m> {
     pub entry_point: Option<InclusiveRange>,
     pub number_of_sections: Option<InclusiveRange>,
     pub handler_type: Option<ObjectKind>,
-    pub icon_groups: IconGroupNames<&'m str>,
+    pub icon_groups: IconGroupNames<&'m [u8]>,
 }
 
 fn layout<E>(_: E) -> LogicalGroupMalformed {
@@ -677,7 +677,7 @@ impl<'m> LogicalGroup<'m> {
         let icon_group = |flag: u16,
                           any_flag: u16,
                           field: usize|
-         -> Result<Option<IconGroup<&'m str>>, LogicalGroupMalformed> {
+         -> Result<Option<IconGroup<&'m [u8]>>, LogicalGroupMalformed> {
             if present & any_flag != 0 {
                 return Ok(Some(IconGroup::Any));
             }
@@ -720,9 +720,9 @@ impl<'m> LogicalGroup<'m> {
         }))
     }
 
-    fn text_at(&self, start: u32, length: u32) -> Option<&'m str> {
+    fn text_at(&self, start: u32, length: u32) -> Option<&'m [u8]> {
         let start = usize::try_from(start).ok()?;
         let end = start.checked_add(usize::try_from(length).ok()?)?;
-        std::str::from_utf8(self.text.get(start..end)?).ok()
+        self.text.get(start..end)
     }
 }

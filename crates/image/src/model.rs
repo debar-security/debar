@@ -357,7 +357,7 @@ pub struct LogicalConditions {
     pub entry_point: Option<InclusiveRange>,
     pub number_of_sections: Option<InclusiveRange>,
     pub handler_type: Option<ObjectKind>,
-    pub icon_groups: IconGroupNames<String>,
+    pub icon_groups: IconGroupNames<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -54,7 +54,7 @@ pub enum LogicalEvent {
     Rescan(ObjectKind),
     ProgramTrigger(LogicalOutcome),
     IfIconsMatch {
-        icon_groups: IconGroupNames<String>,
+        icon_groups: IconGroupNames<Vec<u8>>,
         then: SignatureOutcome,
     },
 }
@@ -481,7 +481,7 @@ impl<'m> LogicalState<'m> {
             {
                 if let LayoutState::Known(_) = layout {
                     findings.events.push(LogicalEvent::IfIconsMatch {
-                        icon_groups: icon_groups.map(str::to_owned),
+                        icon_groups: icon_groups.map(<[u8]>::to_vec),
                         then: outcome,
                     });
                 }

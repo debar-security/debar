@@ -240,8 +240,47 @@ fn an_icon_group_of_a_star_is_any_group_and_a_name_is_that_group() {
         icon_groups(1),
         IconGroupNames {
             first: None,
-            second: Some(IconGroup::Named("SOME")),
+            second: Some(IconGroup::Named(b"SOME".as_slice())),
         }
+    );
+}
+
+#[test]
+fn icon_group_names_are_kept_byte_for_byte_in_both_files() {
+    let icons = [
+        b"Icon.Raw:".as_slice(),
+        &[0xC3],
+        b":G2:10fe80404fe80804fe80408000000000004000000800ff0000ff0400ff0800ff0000ff0400ff08008c03098c09098c030303060608000013000b64000019\n",
+    ]
+    .concat();
+    let logical = [
+        b"Raw;Engine:51-255,Target:1,IconGroup1:".as_slice(),
+        &[0xC3],
+        b";0;41424344\n",
+    ]
+    .concat();
+    let files = [
+        DatabaseFile {
+            name: "test.idb",
+            contents: &icons,
+        },
+        DatabaseFile {
+            name: "test.ldb",
+            contents: &logical,
+        },
+    ];
+    let mut builder = ImageBuilder::new();
+    compile(&files, &mut builder).unwrap();
+    let bytes = builder.finish().unwrap();
+    let image = Image::open(&bytes).unwrap();
+    let groups = image.icon_groups().unwrap().unwrap();
+    assert_eq!(groups.first, [vec![0xC3]]);
+    let group = image.logical_group(SignatureGroup(1)).unwrap().unwrap();
+    let record = group.signature(LogicalSignatureId(0)).unwrap();
+    let conditions = group.conditions(&record).unwrap().unwrap();
+    assert_eq!(
+        conditions.icon_groups.first,
+        Some(IconGroup::Named([0xC3].as_slice()))
     );
 }
 

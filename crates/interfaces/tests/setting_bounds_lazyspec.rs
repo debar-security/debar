@@ -3806,6 +3806,14 @@ fn icon_signature_of(icon: &MeasuredIcon) -> IconSignature {
 }
 
 fn icon_image(signature: IconSignature) -> Vec<u8> {
+    icon_image_naming(signature, b"G1", &[])
+}
+
+fn icon_image_naming(
+    signature: IconSignature,
+    first_group: &[u8],
+    unconditional_after: &[&str],
+) -> Vec<u8> {
     let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
     builder.describe_object_kind(
         ObjectKind::WindowsExecutable,
@@ -3816,8 +3824,8 @@ fn icon_image(signature: IconSignature) -> Vec<u8> {
     );
     builder.set_engine_features(&[EngineFeature::ExecutableIcons]);
     builder.set_icon_groups(IconGroups {
-        first: vec!["G1".to_owned()],
-        second: vec!["G2".to_owned()],
+        first: vec![b"G1".to_vec()],
+        second: vec![b"G2".to_vec()],
         signatures: vec![signature],
     });
     builder
@@ -3831,13 +3839,27 @@ fn icon_image(signature: IconSignature) -> Vec<u8> {
             subsignatures: &[content(b"MZ")],
             conditions: &LogicalConditions {
                 icon_groups: IconGroupNames {
-                    first: Some(IconGroup::Named("G1".to_owned())),
+                    first: Some(IconGroup::Named(first_group.to_vec())),
                     second: None,
                 },
                 ..LogicalConditions::default()
             },
         })
         .unwrap();
+    for name in unconditional_after {
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: RAW,
+                category: Category::Malware,
+                name,
+                indicator: Indicator::Strong,
+                expression: &leaf(0),
+                subsignatures: &[content(b"MZ")],
+                conditions: &LogicalConditions::default(),
+            })
+            .unwrap();
+    }
     builder.finish().unwrap()
 }
 
@@ -3892,6 +3914,8 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
     );
 
     measuring_icons_is_charged_to_the_scan_time(&image, REQUIREMENT);
+    icons_are_measured_only_for_a_group_holding_an_icon_signature(&measured.icons[0], REQUIREMENT);
+    a_time_out_on_icons_keeps_the_other_detections_of_the_pass(&measured.icons[0], REQUIREMENT);
 
     for refused in ["unbounded", "0"] {
         let given = EffectiveSettings::from_given(&GivenSettings {
@@ -3941,4 +3965,64 @@ fn measuring_icons_is_charged_to_the_scan_time(image: &Image<'_>, requirement: &
         "{requirement}: {}",
         within.work_spent
     );
+}
+
+const UNCONDITIONAL: &str = "Test.Unconditional";
+
+fn program_of_many_colours() -> Vec<u8> {
+    let languages: Vec<Vec<u8>> = (1..=LANGUAGES_OF_ONE_ENTRY)
+        .map(icon_of_colours_no_other_icon_has)
+        .collect();
+    program_with_one_icon_group_in_languages(&[languages])
+}
+
+fn icons_are_measured_only_for_a_group_holding_an_icon_signature(
+    icon: &MeasuredIcon,
+    requirement: &str,
+) {
+    let program = program_of_many_colours();
+    let spent = |first_group: &[u8]| {
+        let image = icon_image_naming(icon_signature_of(icon), first_group, &[]);
+        let image = Image::open(&image).unwrap();
+        scan(
+            &image,
+            &Held(&program),
+            &settings(&[("limits.scan-time", "unbounded".to_owned())]),
+            &mut Unobserved,
+        )
+        .work_spent
+    };
+    let measured_for_a_signature = spent(b"G1");
+    let spent_with_no_signature = spent(b"G2");
+    assert!(
+        measured_for_a_signature > work_units_a_millisecond() * u64::from(LANGUAGES_OF_ONE_ENTRY),
+        "{requirement}: {measured_for_a_signature}"
+    );
+    assert!(
+        spent_with_no_signature < work_units_a_millisecond(),
+        "{requirement}: {spent_with_no_signature}"
+    );
+}
+
+fn a_time_out_on_icons_keeps_the_other_detections_of_the_pass(
+    icon: &MeasuredIcon,
+    requirement: &str,
+) {
+    let program = program_of_many_colours();
+    let image = icon_image_naming(icon_signature_of(icon), b"G1", &[UNCONDITIONAL]);
+    let image = Image::open(&image).unwrap();
+    let report = scan(
+        &image,
+        &Held(&program),
+        &settings(&[("limits.scan-time", "1ms".to_owned())]),
+        &mut Unobserved,
+    );
+    let found: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+    assert_eq!(found, [UNCONDITIONAL], "{requirement}");
+    assert_eq!(limits, [Limit::ScanTime], "{requirement}");
 }

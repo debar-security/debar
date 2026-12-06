@@ -38,8 +38,8 @@ pub struct IconSignature {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct IconGroups {
-    pub first: Vec<String>,
-    pub second: Vec<String>,
+    pub first: Vec<Vec<u8>>,
+    pub second: Vec<Vec<u8>>,
     pub signatures: Vec<IconSignature>,
 }
 
@@ -70,7 +70,7 @@ pub fn build(groups: &IconGroups) -> Result<Vec<u8>, RecordTooLarge> {
     for table in [&groups.first, &groups.second] {
         names.count_of(table.len())?;
         for name in table {
-            names.bytes(name.as_bytes())?;
+            names.bytes(name)?;
         }
     }
     writer.record(&names)?;
@@ -112,7 +112,7 @@ pub fn read(bytes: &[u8]) -> Result<IconGroups, RecordMalformed> {
     }
     for table in [&mut groups.first, &mut groups.second] {
         for _ in 0..names.count(4)? {
-            table.push(names.text()?.to_owned());
+            table.push(names.bytes()?.to_vec());
         }
     }
     names.finish()?;

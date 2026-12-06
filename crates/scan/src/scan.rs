@@ -9,8 +9,9 @@ use debar_image::{
 };
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
-    IconLikeness, LogicalEvent, MatchedGroups, ObjectContext, PatternDetection, PatternRequest,
-    PatternSettings, Trust, TypeFound, container_entry_detections, executable_section_detections,
+    IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
+    PatternRequest, PatternSettings, Trust, TypeFound, container_entry_detections,
+    executable_section_detections,
     executable_section_digest_need, whole_object_detections, whole_object_digest_need,
     whole_object_trust, whole_object_trust_digest_need,
 };
@@ -893,7 +894,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             let event = match self.with_its_icons_compared(event, &mut icons, &bytes)? {
                 IconsSettled::Event(event) => event,
                 IconsSettled::NotAlike => continue,
-                IconsSettled::ScanTimeSpent => return Ok(PassEnd::Aborted),
+                IconsSettled::Aborted => return Ok(PassEnd::Aborted),
             };
             let child = match event {
                 LogicalEvent::Detection(detection) => {
@@ -937,43 +938,56 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         };
         let compared = match icons {
             Some(compared) => compared,
-            None => icons.insert(self.icons_compared(bytes)?),
+            None => icons.insert(IconLikeness::of(self.icon_signatures()?)),
         };
+        let named = icon_groups.as_names().map(Vec::as_slice);
+        if !compared.names_a_signature(named) {
+            return Ok(IconsSettled::NotAlike);
+        }
+        if !compared.has_icons() {
+            compared.set_icons(self.measured_icons(bytes)?);
+        }
         let alike = if self.ledger.scan_time_spent() {
             Err(InputError::WorkSpent)
         } else {
-            compared.any_alike(
-                icon_groups.as_names().map(String::as_str),
-                &self.ledger.shared_work(),
-            )
+            compared.any_alike(named, &self.ledger.shared_work())
         };
         match alike {
             Ok(true) => Ok(IconsSettled::Event(then.into_event())),
             Ok(false) => Ok(IconsSettled::NotAlike),
             Err(InputError::WorkSpent) => {
-                self.limit_reached(Limit::ScanTime)?;
-                Ok(IconsSettled::ScanTimeSpent)
+                self.record_the_limit(Limit::ScanTime);
+                Ok(match self.alert_the_limit(Limit::ScanTime)? {
+                    Flow::Continue => IconsSettled::NotAlike,
+                    Flow::Abort => IconsSettled::Aborted,
+                })
             }
             Err(failure) => Err(failure.into()),
         }
     }
 
-    fn icons_compared(&mut self, bytes: &dyn ObjectBytes) -> Result<IconLikeness, ScanFailure> {
+    fn icon_signatures(&self) -> Result<IconGroups, ScanFailure> {
         let switched_on = self
             .image
             .engine_features()?
             .is_some_and(|features| features.contains(EngineFeature::ExecutableIcons));
-        let signatures = match self.image.icon_groups()? {
+        Ok(match self.image.icon_groups()? {
             Some(signatures) if switched_on => signatures,
-            Some(_) | None => return Ok(IconLikeness::of(IconGroups::default(), Vec::new())),
-        };
+            Some(_) | None => IconGroups::default(),
+        })
+    }
+
+    fn measured_icons(
+        &mut self,
+        bytes: &dyn ObjectBytes,
+    ) -> Result<Vec<MeasuredIcon>, ScanFailure> {
         let work = self.ledger.shared_work();
         let measured =
             executable_icons(bytes, &work, self.settings.limits.most_icon_group_entries)?;
         if measured.icon_entry_limit_reached {
             self.limit_reached_silently(Limit::IconGroupEntries);
         }
-        Ok(IconLikeness::of(signatures, measured.icons))
+        Ok(measured.icons)
     }
 
     fn stopped_by_the_scan_time_limit(
@@ -1377,5 +1391,5 @@ const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
 enum IconsSettled {
     Event(LogicalEvent),
     NotAlike,
-    ScanTimeSpent,
+    Aborted,
 }

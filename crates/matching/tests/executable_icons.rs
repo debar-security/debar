@@ -230,25 +230,33 @@ fn icon_signature(
 
 fn groups_of(signatures: Vec<IconSignature>) -> IconGroups {
     IconGroups {
-        first: vec!["G1".to_owned(), "H1".to_owned()],
-        second: vec!["G2".to_owned(), "H2".to_owned()],
+        first: vec![b"G1".to_vec(), b"H1".to_vec()],
+        second: vec![b"G2".to_vec(), b"H2".to_vec()],
         signatures,
     }
 }
 
-const EVERY_GROUP: IconGroupNames<&str> = IconGroupNames {
+const UNLIKE_ITS_SIGNATURE: usize = 5;
+
+const EVERY_GROUP: IconGroupNames<&[u8]> = IconGroupNames {
     first: None,
     second: None,
 };
 
 fn any_icon_matches(
     signatures: &IconGroups,
-    named: IconGroupNames<&str>,
+    named: IconGroupNames<&[u8]>,
     icons: &[MeasuredIcon],
 ) -> bool {
-    IconLikeness::of(signatures.clone(), icons.to_vec())
+    likeness(signatures, icons)
         .any_alike(named, &WorkMeter::unlimited())
         .is_ok_and(|alike| alike)
+}
+
+fn likeness(signatures: &IconGroups, icons: &[MeasuredIcon]) -> IconLikeness {
+    let mut likeness = IconLikeness::of(signatures.clone());
+    likeness.set_icons(icons.to_vec());
+    likeness
 }
 
 #[test]
@@ -270,8 +278,8 @@ fn only_signatures_in_both_named_groups_are_compared() -> Outcome {
     let icons = [measured_icon(icon)?];
     let groups = groups_of(vec![icon_signature("Self", 0, 0, signature)?]);
     let named = |first: Option<&'static str>, second: Option<&'static str>| IconGroupNames {
-        first: first.map(IconGroup::Named),
-        second: second.map(IconGroup::Named),
+        first: first.map(|name| IconGroup::Named(name.as_bytes())),
+        second: second.map(|name| IconGroup::Named(name.as_bytes())),
     };
     assert!(any_icon_matches(&groups, named(Some("G1"), None), &icons));
     assert!(any_icon_matches(&groups, named(None, Some("G2")), &icons));
@@ -332,7 +340,7 @@ fn a_field_naming_any_group_admits_every_group() -> Outcome {
     };
     let any_and_wrong = IconGroupNames {
         first: Some(IconGroup::Any),
-        second: Some(IconGroup::Named("G2")),
+        second: Some(IconGroup::Named(b"G2".as_slice())),
     };
     assert!(any_icon_matches(&groups, any_first, &icons));
     assert!(any_icon_matches(&groups, any_both, &icons));
@@ -342,22 +350,91 @@ fn a_field_naming_any_group_admits_every_group() -> Outcome {
 
 #[test]
 fn each_signature_is_compared_with_the_icons_once_and_charged_before_it_is() -> Outcome {
-    let (_, signature, _) = MODEL_CASES[0];
-    let (other, _, _) = MODEL_CASES[2];
+    let (other, signature, _) = MODEL_CASES[UNLIKE_ITS_SIGNATURE];
     let icons = vec![measured_icon(other)?; 8];
     let groups = groups_of(vec![icon_signature("Self", 0, 0, signature)?]);
     let work = WorkMeter::unlimited();
-    let mut likeness = IconLikeness::of(groups.clone(), icons.clone());
-    assert!(!likeness.any_alike(EVERY_GROUP, &work)?);
+    let mut compared = likeness(&groups, &icons);
+    assert!(!compared.any_alike(EVERY_GROUP, &work)?);
     let one_comparison_set = work.spent();
     assert!(one_comparison_set > 0);
-    assert!(!likeness.any_alike(EVERY_GROUP, &work)?);
+    assert!(!compared.any_alike(EVERY_GROUP, &work)?);
     assert_eq!(work.spent(), one_comparison_set);
 
     let tight = WorkMeter::allowing(1);
     assert!(matches!(
-        IconLikeness::of(groups, icons).any_alike(EVERY_GROUP, &tight),
+        likeness(&groups, &icons).any_alike(EVERY_GROUP, &tight),
         Err(InputError::WorkSpent)
     ));
+    Ok(())
+}
+
+#[test]
+fn comparing_stops_at_the_first_icon_found_alike() -> Outcome {
+    let (other, signature, _) = MODEL_CASES[UNLIKE_ITS_SIGNATURE];
+    let groups = groups_of(vec![icon_signature("Self", 0, 0, signature)?]);
+    let mut alike_first = vec![measured_icon(other)?; 8];
+    alike_first.insert(0, measured_icon(signature)?);
+    let mut alike_last = vec![measured_icon(other)?; 8];
+    alike_last.push(measured_icon(signature)?);
+    let spent = |icons: &[MeasuredIcon]| -> Result<u64, InputError> {
+        let work = WorkMeter::unlimited();
+        assert!(likeness(&groups, icons).any_alike(EVERY_GROUP, &work)?);
+        Ok(work.spent())
+    };
+    assert!(spent(&alike_first)? < spent(&alike_last)?);
+    Ok(())
+}
+
+#[test]
+fn a_signature_the_budget_stopped_partway_is_compared_again_in_full() -> Outcome {
+    let (other, signature, _) = MODEL_CASES[UNLIKE_ITS_SIGNATURE];
+    let groups = groups_of(vec![icon_signature("Self", 0, 0, signature)?]);
+    let icons = vec![measured_icon(other)?; 8];
+    let in_full = WorkMeter::unlimited();
+    assert!(!likeness(&groups, &icons).any_alike(EVERY_GROUP, &in_full)?);
+    let mut stopped = likeness(&groups, &icons);
+    let partway = WorkMeter::allowing(in_full.spent() / 2);
+    assert!(matches!(
+        stopped.any_alike(EVERY_GROUP, &partway),
+        Err(InputError::WorkSpent)
+    ));
+    let again = WorkMeter::unlimited();
+    assert!(!stopped.any_alike(EVERY_GROUP, &again)?);
+    assert_eq!(again.spent(), in_full.spent());
+    Ok(())
+}
+
+#[test]
+fn only_named_groups_holding_an_icon_signature_call_for_icons() -> Outcome {
+    let (_, signature, _) = MODEL_CASES[0];
+    let groups = IconLikeness::of(groups_of(vec![icon_signature("Self", 0, 0, signature)?]));
+    let first = |name: &'static [u8]| IconGroupNames {
+        first: Some(IconGroup::Named(name)),
+        second: None,
+    };
+    assert!(groups.names_a_signature(EVERY_GROUP));
+    assert!(groups.names_a_signature(first(b"G1")));
+    assert!(!groups.names_a_signature(first(b"H1")));
+    assert!(!groups.names_a_signature(first(b"NOSUCH")));
+    assert!(!IconLikeness::of(IconGroups::default()).names_a_signature(EVERY_GROUP));
+    Ok(())
+}
+
+#[test]
+fn group_names_are_compared_byte_for_byte() -> Outcome {
+    let (icon, signature, _) = MODEL_CASES[0];
+    let mut groups = groups_of(vec![icon_signature("Self", 2, 0, signature)?]);
+    groups.first.push(vec![0xC3]);
+    groups.first.push(vec![0xFF]);
+    let icons = [measured_icon(icon)?];
+    let named = |name: &'static [u8]| IconGroupNames {
+        first: Some(IconGroup::Named(name)),
+        second: None,
+    };
+    let signature_in_the_third_group = likeness(&groups, &icons).names_a_signature(named(&[0xC3]));
+    assert!(signature_in_the_third_group);
+    assert!(!likeness(&groups, &icons).names_a_signature(named(&[0xFF])));
+    assert!(!likeness(&groups, &icons).names_a_signature(named("\u{FFFD}".as_bytes())));
     Ok(())
 }

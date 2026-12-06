@@ -1159,9 +1159,11 @@ fn damaged_directories(executable: &[u8]) -> Vec<Vec<u8>> {
 const RED_SQUARE: &str = "10fe80404fe80804fe80408000000000004000000800ff0000ff0400ff0800ff0000ff0400ff08008c03098c09098c030303060608000013000b64000019";
 const BETWEEN_TWO_ARITHMETICS: &str = "20f110c03d170c02a92101000000170000d130e6131af813174d1708e71a044b0317150017aa0003430f162b07163c0a03000000090d001900080124413e";
 const ROUNDED_EACH_OPERATION: &str = "20bf50e03b2a0a049161010000001704f0d1316a1018dc00005c0800dc00010002171b08132e0c17880f12330a04080711000005000c001900082c0e283f";
+const RED_RECTANGLE: &str = "18fe80606fe80c06fe8060c000000000006000000c00ff0000ff0600ff0c00ff0000ff0600ff0c006d050d6d0d0d6d050500080a03000008001164000019";
 const ICON_SIGNATURES: &str = "\
 # icon signatures
 Red.Square:G1:G2:{RED}
+Red.Rectangle:G1:G2:{RECTANGLE}
 Two.Colours:H1:H2:{TWO}
 Two.Colours.Over.Gray:J1:J2:{EACH}
 ";
@@ -1186,6 +1188,7 @@ fn icon_databases(test: &str, switch_lines: Option<&[u8]>) -> (PathBuf, Compiled
     std::fs::create_dir(&databases).unwrap();
     let icons = ICON_SIGNATURES
         .replace("{RED}", RED_SQUARE)
+        .replace("{RECTANGLE}", RED_RECTANGLE)
         .replace("{TWO}", BETWEEN_TWO_ARITHMETICS)
         .replace("{EACH}", ROUNDED_EACH_OPERATION);
     write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
@@ -1275,6 +1278,28 @@ fn two_colours_over_two_grays(colours: [[u8; 3]; 2], grays: [u8; 2]) -> Vec<u8> 
     .bytes()
 }
 
+fn red_rectangle_32_wide(height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend(40u32.to_le_bytes());
+    bytes.extend(32u32.to_le_bytes());
+    bytes.extend((height * 2).to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(24u16.to_le_bytes());
+    bytes.resize(40, 0);
+    for y in (0..height).rev() {
+        for x in 0..32 {
+            let inside = (8..24).contains(&x) && (height / 4..height * 3 / 4).contains(&y);
+            bytes.extend(if inside {
+                [0, 0, 0xff]
+            } else {
+                [0xff, 0xff, 0xff]
+            });
+        }
+    }
+    bytes.resize(bytes.len() + 4 * usize::try_from(height).unwrap(), 0);
+    bytes
+}
+
 fn png_icon() -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.resize(64, 0);
@@ -1361,6 +1386,17 @@ fn icons_are_compared_up_to_the_entry_limit(directory: &Path, image: &Path, requ
         red_square_detections,
         "{requirement}"
     );
+    let red_first = one_group(vec![red_square(), black_ring()]);
+    assert_eq!(
+        detected_with(
+            directory,
+            image,
+            &red_first,
+            &["--every-match", "--max-iconspe", "0"]
+        ),
+        red_square_detections,
+        "{requirement}: 0 means 1"
+    );
 }
 
 fn only_the_first_name_holding_a_group_is_compared(
@@ -1444,6 +1480,25 @@ fn a_windows_executable_whose_icon_is_like_an_icon_signature_in_the_named_groups
             "{REQUIREMENT}: {side} by {height_field}"
         );
     }
+
+    assert_eq!(
+        detected(
+            &directory,
+            image,
+            &one_group(vec![red_rectangle_32_wide(24)])
+        ),
+        red_square_detections,
+        "{REQUIREMENT}: 32 by 24 is square enough"
+    );
+    assert!(
+        detected(
+            &directory,
+            image,
+            &one_group(vec![red_rectangle_32_wide(23)])
+        )
+        .is_empty(),
+        "{REQUIREMENT}: 32 by 23 is far from square"
+    );
 
     let unreadable_first = one_group(vec![png_icon(), red_square()]);
     assert_eq!(
