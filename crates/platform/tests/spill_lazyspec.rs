@@ -428,23 +428,49 @@ fn a_directory_put_at_its_name_takes_no_spill_file(requirement: &str) {
     std::fs::create_dir(&private).unwrap();
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
 
+    let open_before = open_descriptors();
     let mut file = spill.file_for_a_scan().unwrap();
     file.seal_chunk(Slot(0), STACK_CHUNK_SEVEN, &marked_chunk(100))
         .unwrap();
+    let spill_files: Vec<PathBuf> = open_descriptors()
+        .into_iter()
+        .filter(|(descriptor, _)| !open_before.iter().any(|(before, _)| before == descriptor))
+        .map(|(_, target)| target)
+        .collect();
 
+    assert_eq!(
+        spill_files.len(),
+        1,
+        "{requirement}: one spill file is opened: {spill_files:?}"
+    );
+    for target in &spill_files {
+        assert_eq!(
+            target.parent(),
+            Some(moved_away.as_path()),
+            "{requirement}: the spill file is made in the directory it locked, not {}",
+            target.display()
+        );
+        assert!(
+            !target.starts_with(&private),
+            "{requirement}: a directory put at its name receives no spill file"
+        );
+    }
     assert_eq!(
         std::fs::read_dir(&private).unwrap().count(),
         0,
         "{requirement}: a directory put at its name receives nothing"
     );
-    let in_the_one_it_locked = std::fs::read_dir("/proc/self/fd")
+}
+
+fn open_descriptors() -> Vec<(std::ffi::OsString, PathBuf)> {
+    std::fs::read_dir("/proc/self/fd")
         .unwrap()
-        .filter_map(|entry| std::fs::read_link(entry.unwrap().path()).ok())
-        .any(|target| target.starts_with(&moved_away) && target.file_name().unwrap() != "lock");
-    assert!(
-        in_the_one_it_locked,
-        "{requirement}: the spill file is made in the directory it locked"
-    );
+        .filter_map(|entry| {
+            let entry = entry.unwrap();
+            let target = std::fs::read_link(entry.path()).ok()?;
+            (!target.starts_with("/proc")).then(|| (entry.file_name(), target))
+        })
+        .collect()
 }
 
 #[test]
