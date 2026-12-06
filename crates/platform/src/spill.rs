@@ -65,23 +65,38 @@ impl Spill {
     }
 
     pub fn file_for_a_scan(&self) -> Result<SpillFile, SpillSetupError> {
+        self.file_for_a_scan_probed_by(&mut probe)
+    }
+
+    fn file_for_a_scan_probed_by(
+        &self,
+        probe: &mut impl FnMut(&PrivateDirectory, &Arc<KeyPages>) -> Result<(), SpillSetupError>,
+    ) -> Result<SpillFile, SpillSetupError> {
         let mut state = self.state();
+        let mut keys_not_yet_proved = None;
         for _ in 0..MOST_SET_UPS {
             if state.set_up.is_none() {
                 let directory = PrivateDirectory::make_in(&self.made_in)?;
                 let swept = directory.sweep_the_others()?;
-                let keys = match &state.keys {
+                let keys = match state.keys.as_ref().or(keys_not_yet_proved.as_ref()) {
                     Some(keys) => Arc::clone(keys),
                     None => {
                         KeyPages::lock(self.scans_at_once).map_err(SpillSetupError::KeyPages)?
                     }
                 };
                 match probe(&directory, &keys) {
-                    Ok(()) => state.set_up = Some(SetUp { directory, swept }),
-                    Err(gone) if gone.is_the_private_directory_gone() => {}
+                    Ok(()) => {
+                        state.set_up = Some(SetUp { directory, swept });
+                        state.keys = Some(keys);
+                    }
+                    Err(gone) if gone.is_the_private_directory_gone() => {
+                        if state.keys.is_none() {
+                            keys_not_yet_proved = Some(keys);
+                        }
+                        continue;
+                    }
                     Err(error) => return Err(error),
                 }
-                state.keys = Some(keys);
             }
             let (Some(set_up), Some(keys)) = (&state.set_up, &state.keys) else {
                 continue;
@@ -253,3 +268,70 @@ impl fmt::Display for SpillSetupError {
 }
 
 impl std::error::Error for SpillSetupError {}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Weak;
+
+    use super::*;
+
+    fn spill_in(test: &str, scans_at_once: NonZeroUsize) -> (PathBuf, Spill) {
+        let directory = std::env::temp_dir()
+            .join(format!("debar-spill-unit-tests-{}", std::process::id()))
+            .join(test);
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let spill = Spill::in_directory(&directory, scans_at_once);
+        (directory, spill)
+    }
+
+    fn always_gone(
+        locked: &mut Vec<Weak<KeyPages>>,
+    ) -> impl FnMut(&PrivateDirectory, &Arc<KeyPages>) -> Result<(), SpillSetupError> {
+        |directory, keys| {
+            locked.push(Arc::downgrade(keys));
+            Err(SpillSetupError::SpillFile {
+                path: directory.path().to_path_buf(),
+                reason: io::Error::from(io::ErrorKind::NotFound),
+            })
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot lock memory")]
+    fn key_pages_locked_by_a_setup_that_never_succeeds_are_released_with_its_error() {
+        let (_, spill) = spill_in("never-set-up", NonZeroUsize::MIN);
+        let mut locked = Vec::new();
+
+        let outcome = spill.file_for_a_scan_probed_by(&mut always_gone(&mut locked));
+
+        assert!(matches!(
+            outcome,
+            Err(SpillSetupError::PrivateDirectoryKeptVanishing { .. })
+        ));
+        assert_eq!(locked.len(), MOST_SET_UPS);
+        assert!(locked.iter().all(|pool| pool.ptr_eq(&locked[0])));
+        assert!(locked[0].upgrade().is_none());
+        assert!(spill.state().keys.is_none());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot lock memory")]
+    fn key_pages_that_live_scans_use_are_kept_when_setting_up_again_fails() {
+        let (_, spill) = spill_in("set-up-again", NonZeroUsize::new(2).unwrap());
+        let live_scan = spill.file_for_a_scan().unwrap();
+        let in_use = Arc::downgrade(spill.state().keys.as_ref().unwrap());
+        std::fs::remove_dir_all(spill.private_directory().unwrap()).unwrap();
+        let mut locked = Vec::new();
+
+        let outcome = spill.file_for_a_scan_probed_by(&mut always_gone(&mut locked));
+
+        assert!(matches!(
+            outcome,
+            Err(SpillSetupError::PrivateDirectoryKeptVanishing { .. })
+        ));
+        assert!(locked.iter().all(|pool| pool.ptr_eq(&in_use)));
+        assert!(spill.state().keys.is_some());
+        drop(live_scan);
+    }
+}

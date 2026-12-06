@@ -1,12 +1,6 @@
 #![forbid(unsafe_code)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss
-)]
 
+use std::error::Error;
 use std::hint::black_box;
 use std::num::NonZeroUsize;
 
@@ -17,40 +11,42 @@ use debar_platform::spill::{
 use debar_platform::stopwatch::Stopwatch;
 
 const MEBIBYTE: usize = 1 << 20;
+const MILLISECONDS_PER_SECOND: f64 = 1e3;
+const USAGE: &str = "usage: spill_sealing_cost seal|open|copy MEBIBYTES";
 const PLACE: ChunkPlace = ChunkPlace {
     content: SpilledContent::Stack,
     chunk: 0,
 };
 
-fn main() {
-    let arguments: Vec<String> = std::env::args().collect();
-    let (Some(work), Some(mebibytes)) = (arguments.get(1), arguments.get(2)) else {
-        eprintln!("usage: spill_sealing_cost seal|open|copy MEBIBYTES");
-        std::process::exit(2);
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut arguments = std::env::args().skip(1);
+    let (Some(work), Some(mebibytes)) = (arguments.next(), arguments.next()) else {
+        return Err(USAGE.into());
     };
-    let chunks = mebibytes.parse::<usize>().unwrap() * MEBIBYTE / CHUNK_BYTES;
-    let pages = KeyPages::lock(NonZeroUsize::MIN).unwrap();
-    let mut key = pages.key_for_a_scan().unwrap();
-    let chunk: Vec<u8> = (0..CHUNK_BYTES).map(|index| index as u8).collect();
+    let mebibytes: u32 = mebibytes.parse()?;
+    let chunks = usize::try_from(mebibytes)?
+        .checked_mul(MEBIBYTE)
+        .and_then(|bytes| bytes.checked_div(CHUNK_BYTES))
+        .ok_or("too many mebibytes")?;
+    let pages = KeyPages::lock(NonZeroUsize::MIN)?;
+    let mut key = pages.key_for_a_scan()?;
+    let chunk: Vec<u8> = (0..=u8::MAX).cycle().take(CHUNK_BYTES).collect();
     let mut sealed = SealedSlot::new();
-    let seal = key.seal_chunk(PLACE, &chunk, &mut sealed).unwrap();
+    let seal = key.seal_chunk(PLACE, &chunk, &mut sealed)?;
     let mut opened = vec![0; PAGE_BYTES];
 
     let stopwatch = Stopwatch::start();
     match work.as_str() {
         "seal" => {
             for _ in 0..chunks {
-                black_box(
-                    key.seal_chunk(PLACE, black_box(&chunk), &mut sealed)
-                        .unwrap(),
-                );
+                black_box(key.seal_chunk(PLACE, black_box(&chunk), &mut sealed)?);
             }
         }
         "open" => {
             for _ in 0..chunks {
-                for page in (0..PAGES_PER_CHUNK).map(|index| PageInChunk::new(index).unwrap()) {
-                    key.open_page(&sealed, PLACE, seal, page, &mut opened)
-                        .unwrap();
+                for index in 0..PAGES_PER_CHUNK {
+                    let page = PageInChunk::new(index).ok_or("a page beyond its chunk")?;
+                    key.open_page(&sealed, PLACE, seal, page, &mut opened)?;
                     black_box(&opened);
                 }
             }
@@ -65,15 +61,13 @@ fn main() {
                 }
             }
         }
-        _ => {
-            eprintln!("work is seal, open or copy");
-            std::process::exit(2);
-        }
+        _ => return Err(USAGE.into()),
     }
     let seconds = stopwatch.elapsed().as_secs_f64();
     println!(
         "{work} {mebibytes} MiB: {:.1} ms, {:.0} MiB/s",
-        seconds * 1e3,
-        (chunks * CHUNK_BYTES) as f64 / MEBIBYTE as f64 / seconds
+        seconds * MILLISECONDS_PER_SECOND,
+        f64::from(mebibytes) / seconds
     );
+    Ok(())
 }

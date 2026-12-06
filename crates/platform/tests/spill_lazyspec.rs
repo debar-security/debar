@@ -89,8 +89,7 @@ fn flip_byte(file: &File, offset: u64) {
     file.write_all_at(&[byte[0] ^ 0x01], offset).unwrap();
 }
 
-#[allow(clippy::needless_pass_by_value)]
-fn does_not_open(outcome: Result<(), SpillReadError>) -> bool {
+fn does_not_open(outcome: &Result<(), SpillReadError>) -> bool {
     matches!(
         outcome,
         Err(SpillReadError::NotOpened(OpeningError::DoesNotOpen { .. }))
@@ -224,7 +223,7 @@ fn a_spilled_page_changed_on_disk_or_read_for_another_place_never_opens() {
         ),
     ] {
         let outcome = opens_page(&mut file, 1, place, seal, index, PAGE_BYTES).map(drop);
-        assert!(does_not_open(outcome), "{requirement}: {place:?}");
+        assert!(does_not_open(&outcome), "{requirement}: {place:?}");
     }
     assert!(opens_page(&mut file, 1, STACK_CHUNK_SEVEN, seal, 0, PAGE_BYTES).is_ok());
     let page_zero = raw_slot(&disk, 1);
@@ -241,12 +240,12 @@ fn a_spilled_page_changed_on_disk_or_read_for_another_place_never_opens() {
     let as_another_page =
         opens_page(&mut file, 1, STACK_CHUNK_SEVEN, seal, 0, PAGE_BYTES).map(drop);
     assert!(
-        does_not_open(as_another_page),
+        does_not_open(&as_another_page),
         "{requirement}: another page"
     );
     disk.write_all_at(&page_zero, slot_start).unwrap();
     let shorter = opens_page(&mut file, 1, STACK_CHUNK_SEVEN, seal, 1, PAGE_BYTES - 1).map(drop);
-    assert!(does_not_open(shorter), "{requirement}: another length");
+    assert!(does_not_open(&shorter), "{requirement}: another length");
 
     let ciphertext_byte = slot_start + 5;
     let tag_byte = slot_start + CHUNK_BYTES as u64 + 3 * 16 + 2;
@@ -261,7 +260,7 @@ fn a_spilled_page_changed_on_disk_or_read_for_another_place_never_opens() {
             &mut opened,
         );
         assert!(
-            does_not_open(outcome),
+            does_not_open(&outcome),
             "{requirement}: byte {changed} changed"
         );
         assert!(
@@ -271,7 +270,7 @@ fn a_spilled_page_changed_on_disk_or_read_for_another_place_never_opens() {
         let mut whole = vec![0; CHUNK_BYTES];
         let outcome = file.open_chunk(Slot(1), STACK_CHUNK_SEVEN, seal, &mut whole);
         assert!(
-            does_not_open(outcome),
+            does_not_open(&outcome),
             "{requirement}: the chunk around byte {changed}"
         );
         flip_byte(&disk, changed);
@@ -311,14 +310,14 @@ fn a_spilled_page_opens_only_with_its_chunks_last_seal() {
     assert_ne!(older, last, "{requirement}: sealing again gives a new seal");
     assert!(opens_page(&mut file, 0, STACK_CHUNK_SEVEN, last, 0, PAGE_BYTES).is_ok());
     let outdated = opens_page(&mut file, 0, STACK_CHUNK_SEVEN, older, 0, PAGE_BYTES).map(drop);
-    assert!(does_not_open(outdated), "{requirement}: an older seal");
+    assert!(does_not_open(&outdated), "{requirement}: an older seal");
 
     disk.write_all_at(&older_ciphertext, 0).unwrap();
     for index in [0, 31] {
         let replayed =
             opens_page(&mut file, 0, STACK_CHUNK_SEVEN, last, index, PAGE_BYTES).map(drop);
         assert!(
-            does_not_open(replayed),
+            does_not_open(&replayed),
             "{requirement}: older ciphertext, page {index}"
         );
     }
@@ -339,7 +338,7 @@ fn a_spilled_page_opens_only_with_its_chunks_last_seal() {
     )
     .map(drop);
     assert!(
-        does_not_open(moved),
+        does_not_open(&moved),
         "{requirement}: another slot's ciphertext"
     );
 }
@@ -500,8 +499,8 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
         0o700,
         false,
     );
-    let _ = std::os::unix::fs::chown(&another_users, Some(ANOTHER_USER), None);
-    let owned_by_another_user = std::fs::metadata(&another_users).unwrap().uid() == ANOTHER_USER;
+    std::os::unix::fs::chown(&another_users, Some(ANOTHER_USER), None)
+        .expect("the toolchain runs as root, which may give a directory to another user");
 
     let left_half_made = left_directory(
         &spill_directory,
@@ -517,11 +516,10 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
     let sweeping = set_up_in(&spill_directory, 1);
 
     assert!(!half_made.exists(), "{requirement}: left half made");
-    let removed_when_ours = if owned_by_another_user { 3 } else { 4 };
     assert_eq!(
         sweeping.sweep(),
         Some(SweepOutcome {
-            removed: removed_when_ours,
+            removed: 3,
             not_checked: 3,
             not_removed: Vec::new(),
         }),
@@ -554,9 +552,7 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
             kept.display()
         );
     }
-    if owned_by_another_user {
-        assert!(another_users.exists(), "{requirement}: another user's");
-    }
+    assert!(another_users.exists(), "{requirement}: another user's");
 }
 
 fn left_where_no_sweep_may_remove_them(spill_directory: &Path) -> (Vec<PathBuf>, File) {
