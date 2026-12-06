@@ -2,7 +2,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use debar_image::{EngineFeature, ObjectKind};
-use debar_matching::ExecutableSection;
+use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
@@ -81,6 +81,8 @@ pub enum ModuleOutput<'o> {
     Entry(ContainerEntry),
     Fact(Fact),
     ExecutableSections(Vec<ExecutableSection>),
+    EmbeddedCertificate(EmbeddedCertificate),
+    EveryEmbeddedCertificateRead,
 }
 
 pub struct Part<'o> {

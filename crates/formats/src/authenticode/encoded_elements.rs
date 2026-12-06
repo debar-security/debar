@@ -1,0 +1,169 @@
+use debar_matching::{ByteWork, WorkMeter};
+use debar_platform::input::{InputError, ObjectBytes};
+use sha1::{Digest as _, Sha1};
+
+const LONGEST_HEADER: u64 = 6;
+const SHORTEST_HEADER: u64 = 2;
+const LONG_LENGTH: u8 = 0x80;
+const INDEFINITE_LENGTH: u8 = 0x80;
+const DIGEST_CHUNK: usize = 4096;
+pub const SHA1_LENGTH: usize = 20;
+pub const LONGEST_FIELD_READ: u64 = 513;
+
+#[derive(Debug)]
+pub enum Unread {
+    Structure,
+    Input(InputError),
+}
+
+impl From<InputError> for Unread {
+    fn from(error: InputError) -> Self {
+        Self::Input(error)
+    }
+}
+
+pub type Reading<T> = Result<T, Unread>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Element {
+    pub tag: u8,
+    pub contents: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub at: u64,
+    pub length: u64,
+}
+
+impl Span {
+    pub const fn end(self) -> u64 {
+        self.at.saturating_add(self.length)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    pub at: u64,
+    pub left: u64,
+}
+
+impl Cursor {
+    pub const fn over(span: Span) -> Self {
+        Self {
+            at: span.at,
+            left: span.length,
+        }
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.left == 0
+    }
+}
+
+pub struct Encoded<'o> {
+    object: &'o dyn ObjectBytes,
+    work: &'o WorkMeter,
+}
+
+impl<'o> Encoded<'o> {
+    pub fn new(object: &'o dyn ObjectBytes, work: &'o WorkMeter) -> Self {
+        Self { object, work }
+    }
+
+    pub fn next(&self, cursor: &mut Cursor) -> Reading<Element> {
+        if cursor.left < SHORTEST_HEADER {
+            return Err(Unread::Structure);
+        }
+        let header = self.bytes(cursor.at, cursor.left.min(LONGEST_HEADER))?;
+        let (Some(&tag), Some(&first_length)) = (header.first(), header.get(1)) else {
+            return Err(Unread::Structure);
+        };
+        let (header_length, length) = if first_length & LONG_LENGTH == 0 {
+            (SHORTEST_HEADER, u64::from(first_length))
+        } else {
+            if first_length == INDEFINITE_LENGTH {
+                return Err(Unread::Structure);
+            }
+            let length_bytes = first_length & !LONG_LENGTH;
+            let written = header
+                .get(2..usize::from(length_bytes).saturating_add(2))
+                .ok_or(Unread::Structure)?;
+            let length = written
+                .iter()
+                .fold(0u64, |length, byte| (length << 8) | u64::from(*byte));
+            (
+                SHORTEST_HEADER.saturating_add(u64::from(length_bytes)),
+                length,
+            )
+        };
+        let left_after_header = cursor.left.saturating_sub(header_length);
+        if length > left_after_header {
+            return Err(Unread::Structure);
+        }
+        let contents = Span {
+            at: cursor.at.saturating_add(header_length),
+            length,
+        };
+        *cursor = Cursor {
+            at: contents.end(),
+            left: left_after_header.saturating_sub(length),
+        };
+        Ok(Element { tag, contents })
+    }
+
+    pub fn expect(&self, cursor: &mut Cursor, tag: u8) -> Reading<Element> {
+        let element = self.next(cursor)?;
+        if element.tag == tag {
+            Ok(element)
+        } else {
+            Err(Unread::Structure)
+        }
+    }
+
+    pub fn expect_exactly(&self, cursor: &mut Cursor, tag: u8, contents: &[u8]) -> Reading<()> {
+        let element = self.expect(cursor, tag)?;
+        if usize::try_from(element.contents.length).ok() != Some(contents.len()) {
+            return Err(Unread::Structure);
+        }
+        if self.bytes(element.contents.at, element.contents.length)? == contents {
+            Ok(())
+        } else {
+            Err(Unread::Structure)
+        }
+    }
+
+    pub fn bytes(&self, at: u64, length: u64) -> Reading<Vec<u8>> {
+        if length > LONGEST_FIELD_READ {
+            return Err(Unread::Structure);
+        }
+        let end = at.checked_add(length).ok_or(Unread::Structure)?;
+        if end > self.object.length() {
+            return Err(Unread::Structure);
+        }
+        let length = usize::try_from(length).map_err(|_| Unread::Structure)?;
+        let mut bytes = vec![0u8; length];
+        self.object.read_at(at, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn sha1_of(&self, span: Span) -> Reading<[u8; SHA1_LENGTH]> {
+        if span.end() > self.object.length() {
+            return Err(Unread::Structure);
+        }
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Digested, span.length)?;
+        let mut digest = Sha1::new();
+        let mut chunk = [0u8; DIGEST_CHUNK];
+        let mut at = span.at;
+        while at < span.end() {
+            let wanted = usize::try_from(span.end().saturating_sub(at))
+                .map_or(DIGEST_CHUNK, |left| left.min(DIGEST_CHUNK));
+            let piece = chunk.get_mut(..wanted).ok_or(Unread::Structure)?;
+            self.object.read_at(at, piece)?;
+            digest.update(&*piece);
+            at = at.saturating_add(u64::try_from(wanted).unwrap_or(u64::MAX));
+        }
+        Ok(digest.finalize().into())
+    }
+}

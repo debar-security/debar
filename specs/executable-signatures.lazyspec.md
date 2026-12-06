@@ -1,0 +1,47 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Executable signatures
+
+What the certificate rules do to a Windows executable that carries an Authenticode signature: the certificates the signature embeds are read as the reference scanner reads them, and one a blocking rule names is detected.
+
+## A Windows Executable Whose Signature Embeds A Blocked Certificate Is Detected Under The Rule's Name
+
+- A certificate is blocked by a rule with its subject and public key's modulus, and with its serial unless the rule does not compare serials; the key's exponent is not compared.
+- The detection is reported under the rule's name, or `(unnamed CRB rule)` for a rule without one, and its class follows that name as for any other signature.
+- A rule whose name makes it potentially unwanted is reported as potentially unwanted whatever the potentially-unwanted settings and categories say.
+- It is detected whether or not the signature or its signer verifies, and when the executable was changed after it was signed.
+- Asked for every detection, each blocking rule that matches a certificate the signature embeds is reported once, however many embedded certificates it matches.
+- A certificate that several blocking rules match is reported under one of them only, the last rule kept; a later rule that repeats a kept one, such as one comparing serials after one that does not, is dropped at load.
+- A blocking rule for a certificate the signature does not embed detects nothing.
+- An executable inside an archive is detected as it is alone.
+
+## No Certificate Is Blocked Where The Reference Scanner Does Not Reach The Certificates
+
+- Nothing is blocked where the executable's header does not parse.
+- The security directory entry must lie within the headers.
+- The certificate table must end the file, start no earlier than the end of the security directory entry, and begin with revision 2.0 and the PKCS#7 signed-data type.
+- The signed data must have version 1, exactly one digest algorithm, Authenticode content and a certificate list.
+- A length written with more bytes than it needs is read; an indefinite length is not.
+- Bytes after the first signature in the table are ignored.
+- A certificate list damaged where a certificate should start blocks nothing, not even a certificate read before the damage, and the damage is recorded as a broken-structure fact about the executable.
+
+## A Certificate The Reference Scanner Skips Is Never Blocked
+
+- A certificate whose validity does not end after it starts is skipped, reading a four-digit year as the reference scanner does: 2051 reads as 2020.
+- A certificate whose key is not RSA of 1,024 to 4,096 bits is skipped.
+- A version 2 certificate is skipped, as is one signed with MD2 or whose two signature algorithms differ.
+- The other certificates in the same signature are still tested.
+
+## A Blocked Certificate Stays Detected When Every Match Is Asked For, Even Where The File's Digest Matches
+
+- Asked for every detection, the blocking rule's name is reported even where the digest the signature gives for the file matches the file.
+- The reference scanner can drop that detection and report the file clean; this is a deliberate detection beyond it, listed in `docs/beyond-the-reference.md`.
+
+## Reading An Executable's Signature Holds Memory That Does Not Grow With The Signature
+
+- A signature whose algorithm identifier is declared 16 MiB long adds less than 1 MiB to a scan's peak heap over the same file with a certificate table that is not read.
+- So does a signature embedding 20,000 certificates.

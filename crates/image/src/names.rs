@@ -60,7 +60,7 @@ pub fn build(sorted_distinct_names: &[(&str, Indicator)]) -> Result<Vec<u8>, Nam
     Ok(bytes)
 }
 
-const fn indicator_code(indicator: Indicator) -> u8 {
+pub(crate) const fn indicator_code(indicator: Indicator) -> u8 {
     match indicator {
         Indicator::Strong => 1,
         Indicator::PotentiallyUnwanted => 2,
@@ -68,7 +68,7 @@ const fn indicator_code(indicator: Indicator) -> u8 {
     }
 }
 
-fn indicator_from_code(code: u8) -> Option<Indicator> {
+pub(crate) fn indicator_from_code(code: u8) -> Option<Indicator> {
     [
         Indicator::Strong,
         Indicator::PotentiallyUnwanted,

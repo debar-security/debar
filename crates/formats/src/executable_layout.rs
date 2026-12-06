@@ -5,7 +5,9 @@ mod mach_o;
 mod version_information;
 mod windows_executable;
 
-pub(crate) use windows_executable::hashed_sections;
+pub(crate) use windows_executable::{
+    CertificateTableEntry, certificate_table_entry, hashed_sections,
+};
 
 use debar_image::ObjectKind;
 use debar_matching::{ExecutableLayout, VersionInformationNeed, WorkMeter};

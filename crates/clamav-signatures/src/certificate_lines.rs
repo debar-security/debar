@@ -3,6 +3,7 @@ use std::fmt;
 use debar_image::{CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust};
 
 use crate::FUNCTIONALITY_LEVEL;
+use crate::hash_lines::indicator_named;
 use crate::ignore_list::hex_value;
 
 const COMMENT_MARK: u8 = b'#';
@@ -12,6 +13,7 @@ const MOST_FIELDS: usize = 13;
 const IDENTIFIER_HEX_LENGTH: usize = 40;
 const UNCOMPARED_SERIAL_BYTE: u8 = 0xCA;
 const RULE_EXPONENT: u32 = 65_537;
+const UNNAMED_RULE: &str = "(unnamed CRB rule)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MalformedCertificateLine {
@@ -140,8 +142,14 @@ impl CertificateFile {
         if !field(9).is_empty() {
             self.not_before = leading_signed_decimal(field(9));
         }
+        let reported_name = if name.is_empty() {
+            UNNAMED_RULE.to_owned()
+        } else {
+            String::from_utf8_lossy(name).into_owned()
+        };
         Ok(ReadCertificateLine::Rule(CertificateRule {
-            name: (!name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned()),
+            indicator: indicator_named(&reported_name),
+            reported_name,
             trust,
             subject,
             serial,

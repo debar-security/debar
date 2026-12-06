@@ -1,3 +1,5 @@
+use crate::model::Indicator;
+use crate::names::{indicator_code, indicator_from_code};
 use crate::record_codec::{
     FieldReader, RecordFields, RecordMalformed, RecordTooLarge, RecordWriter, Records,
 };
@@ -13,7 +15,8 @@ pub enum CertificateTrust {
 #[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CertificateRule {
-    pub name: Option<String>,
+    pub reported_name: String,
+    pub indicator: Indicator,
     pub trust: CertificateTrust,
     pub subject: [u8; CERTIFICATE_KEY_IDENTIFIER_LENGTH],
     pub serial: [u8; CERTIFICATE_KEY_IDENTIFIER_LENGTH],
@@ -31,8 +34,8 @@ pub fn build(rules: &[CertificateRule]) -> Result<Vec<u8>, RecordTooLarge> {
     for rule in rules {
         let mut fields = RecordFields::default();
         fields
-            .flag(rule.name.is_some())
-            .bytes(rule.name.as_deref().unwrap_or_default().as_bytes())?
+            .bytes(rule.reported_name.as_bytes())?
+            .byte(indicator_code(rule.indicator))
             .flag(rule.trust == CertificateTrust::Trusted)
             .bytes(&rule.subject)?
             .bytes(&rule.serial)?
@@ -77,10 +80,9 @@ fn identifier(
 }
 
 fn rule_of(fields: &mut FieldReader<'_>) -> Result<CertificateRule, RecordMalformed> {
-    let named = fields.flag()?;
-    let name = fields.text()?;
     let rule = CertificateRule {
-        name: named.then(|| name.to_owned()),
+        reported_name: fields.text()?.to_owned(),
+        indicator: indicator_from_code(fields.byte()?).ok_or(RecordMalformed)?,
         trust: if fields.flag()? {
             CertificateTrust::Trusted
         } else {

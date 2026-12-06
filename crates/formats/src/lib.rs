@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod authenticode;
 mod bzip2;
 mod bzip2_stream;
 mod cabinet;
@@ -29,6 +30,7 @@ mod regenerated;
 mod seven_zip;
 mod tar;
 mod windows_executable_sections;
+mod windows_executable_signatures;
 mod xz;
 mod zip;
 
@@ -57,6 +59,9 @@ pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
+pub use windows_executable_signatures::{
+    WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
+};
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 
@@ -76,4 +81,5 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &PLAIN_TEXT,
     &SCRIPT_TEXT,
     &WINDOWS_EXECUTABLE_SECTIONS,
+    &WINDOWS_EXECUTABLE_SIGNATURES,
 ];
