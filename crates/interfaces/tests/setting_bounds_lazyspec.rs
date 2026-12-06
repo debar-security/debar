@@ -3818,6 +3818,7 @@ fn icon_image_naming(
         signature,
         first_group,
         LogicalOutcome::Detection,
+        None,
         unconditional_after,
     )
 }
@@ -3826,6 +3827,7 @@ fn icon_image_with(
     signature: IconSignature,
     first_group: &[u8],
     icon_outcome: LogicalOutcome,
+    rescanned_as: Option<ObjectKind>,
     unconditional_after: &[&str],
 ) -> Vec<u8> {
     let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
@@ -3860,6 +3862,23 @@ fn icon_image_with(
             },
         })
         .unwrap();
+    if let Some(kind) = rescanned_as {
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: RAW,
+                category: Category::Malware,
+                name: "Test.Rescanned",
+                indicator: Indicator::Strong,
+                expression: &leaf(0),
+                subsignatures: &[content(b"MZ")],
+                conditions: &LogicalConditions {
+                    handler_type: Some(kind),
+                    ..LogicalConditions::default()
+                },
+            })
+            .unwrap();
+    }
     for name in unconditional_after {
         builder
             .add_logical_signature(&LogicalSignature {
@@ -3931,6 +3950,7 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
     icons_are_measured_only_for_a_group_holding_an_icon_signature(&measured.icons[0], REQUIREMENT);
     a_time_out_on_icons_keeps_the_other_detections_of_the_pass(&measured.icons[0], REQUIREMENT);
     no_icon_is_measured_for_a_signature_program_trigger(&measured.icons[0], REQUIREMENT);
+    a_likeness_settled_before_the_limit_still_counts_after_it(REQUIREMENT);
 
     for refused in ["unbounded", "0"] {
         let given = EffectiveSettings::from_given(&GivenSettings {
@@ -4024,22 +4044,36 @@ fn a_time_out_on_icons_keeps_the_other_detections_of_the_pass(
     requirement: &str,
 ) {
     let program = program_of_many_colours();
-    let image = icon_image_naming(icon_signature_of(icon), b"G1", &[UNCONDITIONAL]);
-    let image = Image::open(&image).unwrap();
-    let report = scan(
-        &image,
-        &Held(&program),
-        &settings(&[("limits.scan-time", "1ms".to_owned())]),
-        &mut Unobserved,
-    );
-    let found: Vec<String> = report
-        .reported
-        .into_iter()
-        .map(|found| found.name)
-        .collect();
-    let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
-    assert_eq!(found, [UNCONDITIONAL], "{requirement}");
-    assert_eq!(limits, [Limit::ScanTime], "{requirement}");
+    for (rescanned_as, every_match) in [
+        (None, "false"),
+        (Some(ObjectKind::WindowsExecutable), "true"),
+    ] {
+        let image = icon_image_with(
+            icon_signature_of(icon),
+            b"G1",
+            LogicalOutcome::Detection,
+            rescanned_as,
+            &[UNCONDITIONAL],
+        );
+        let image = Image::open(&image).unwrap();
+        let report = scan(
+            &image,
+            &Held(&program),
+            &settings(&[
+                ("limits.scan-time", "1ms".to_owned()),
+                ("matching.every-match", every_match.to_owned()),
+            ]),
+            &mut Unobserved,
+        );
+        let found: Vec<String> = report
+            .reported
+            .into_iter()
+            .map(|found| found.name)
+            .collect();
+        let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+        assert_eq!(found, [UNCONDITIONAL], "{requirement}: {rescanned_as:?}");
+        assert_eq!(limits, [Limit::ScanTime], "{requirement}: {rescanned_as:?}");
+    }
 }
 
 fn no_icon_is_measured_for_a_signature_program_trigger(icon: &MeasuredIcon, requirement: &str) {
@@ -4048,6 +4082,7 @@ fn no_icon_is_measured_for_a_signature_program_trigger(icon: &MeasuredIcon, requ
         icon_signature_of(icon),
         b"G1",
         LogicalOutcome::RunProgram(SignatureProgramId(0)),
+        None,
         &[],
     );
     let image = Image::open(&image).unwrap();
@@ -4067,5 +4102,111 @@ fn no_icon_is_measured_for_a_signature_program_trigger(icon: &MeasuredIcon, requ
         report.work_spent < work_units_a_millisecond(),
         "{requirement}: {}",
         report.work_spent
+    );
+}
+
+const PADDING_WHOSE_TRUST_DIGEST_RUNS_PAST_THE_LIMIT: usize = 32 * 1024 * 1024;
+const FIRST_LIKE_THE_ICON: &str = "Test.LikeTheIcon.First";
+const SECOND_LIKE_THE_ICON: &str = "Test.LikeTheIcon.Second";
+
+fn image_of_two_signatures_like_one_icon(
+    icon: &MeasuredIcon,
+    trusted_size: Option<usize>,
+) -> Vec<u8> {
+    let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
+    builder.describe_object_kind(
+        ObjectKind::WindowsExecutable,
+        KindDescription {
+            executable: true,
+            ..matched_kind(ObjectKind::WindowsExecutable)
+        },
+    );
+    builder.set_engine_features(&[EngineFeature::ExecutableIcons]);
+    builder.set_icon_groups(IconGroups {
+        first: vec![b"G1".to_vec()],
+        second: vec![b"G2".to_vec()],
+        signatures: vec![icon_signature_of(icon)],
+    });
+    for name in [FIRST_LIKE_THE_ICON, SECOND_LIKE_THE_ICON] {
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: RAW,
+                category: Category::Malware,
+                name,
+                indicator: Indicator::Strong,
+                expression: &leaf(0),
+                subsignatures: &[content(b"MZ")],
+                conditions: &LogicalConditions {
+                    icon_groups: IconGroupNames {
+                        first: Some(IconGroup::Named(b"G1".to_vec())),
+                        second: None,
+                    },
+                    ..LogicalConditions::default()
+                },
+            })
+            .unwrap();
+    }
+    if let Some(size) = trusted_size {
+        builder
+            .add_hash_signature(&HashSignature {
+                purpose: HashPurpose::WholeObjectTrust,
+                category: Category::Malware,
+                size: HashedSize::Exactly(u32::try_from(size).unwrap()),
+                digest: Digest::Md5([0; 16]),
+                name: "Test.TrustedNothing",
+                indicator: Indicator::Strong,
+            })
+            .unwrap();
+    }
+    builder.finish().unwrap()
+}
+
+fn a_likeness_settled_before_the_limit_still_counts_after_it(requirement: &str) {
+    let icon_bytes = icon_bitmap([0, 0, 0xff]);
+    let mut program = program_with_one_icon_group(&[Some(icon_bytes)]);
+    let icon = executable_icons(&program.as_slice(), &WorkMeter::unlimited(), 1)
+        .unwrap()
+        .icons[0];
+    program.resize(
+        program.len() + PADDING_WHOSE_TRUST_DIGEST_RUNS_PAST_THE_LIMIT,
+        0,
+    );
+    let scanned = |trusted_size: Option<usize>, scan_time: &str| {
+        let image = image_of_two_signatures_like_one_icon(&icon, trusted_size);
+        let image = Image::open(&image).unwrap();
+        scan(
+            &image,
+            &Held(&program),
+            &settings(&[
+                ("limits.scan-time", scan_time.to_owned()),
+                ("matching.every-match", "true".to_owned()),
+            ]),
+            &mut Unobserved,
+        )
+    };
+    let without_trust = scanned(None, "unbounded").work_spent;
+    let with_trust = scanned(Some(program.len()), "unbounded").work_spent;
+    let scan_time_milliseconds = without_trust / work_units_a_millisecond() + 1;
+    assert!(
+        scan_time_milliseconds * work_units_a_millisecond() < with_trust,
+        "{requirement}: {without_trust} {with_trust}"
+    );
+    let report = scanned(Some(program.len()), &format!("{scan_time_milliseconds}ms"));
+    assert!(
+        report.work_spent > scan_time_milliseconds * work_units_a_millisecond(),
+        "{requirement}: the trust digest ran past the limit, {}",
+        report.work_spent
+    );
+    let mut found: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [FIRST_LIKE_THE_ICON, SECOND_LIKE_THE_ICON],
+        "{requirement}"
     );
 }

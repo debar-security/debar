@@ -1,5 +1,6 @@
 use debar_image::{
     ICON_METRIC_POINTS, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint,
+    IconSignature,
 };
 use debar_platform::input::InputError;
 
@@ -93,6 +94,18 @@ impl IconLikeness {
         let Some((first, second)) = self.choices(named) else {
             return Ok(false);
         };
+        let admitted = |signature: &IconSignature| {
+            first.admits(signature.first_group) && second.admits(signature.second_group)
+        };
+        if self
+            .signatures
+            .signatures
+            .iter()
+            .zip(&self.alike)
+            .any(|(signature, alike)| *alike == Some(true) && admitted(signature))
+        {
+            return Ok(true);
+        }
         let icons = self.icons.as_deref().unwrap_or_default();
         for (signature, alike) in self.signatures.signatures.iter().zip(&mut self.alike) {
             if !(first.admits(signature.first_group) && second.admits(signature.second_group)) {

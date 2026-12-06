@@ -479,3 +479,22 @@ fn an_allowance_of_one_comparison_stops_after_a_first_icon_unlike_and_caches_not
     assert!(compared.any_alike(EVERY_GROUP, &WorkMeter::unlimited())?);
     Ok(())
 }
+
+#[test]
+fn a_signature_already_found_alike_is_used_whatever_the_budget_left() -> Outcome {
+    let (other, signature, _) = MODEL_CASES[UNLIKE_ITS_SIGNATURE];
+    let groups = groups_of(vec![
+        icon_signature("Unsettled", 1, 0, other)?,
+        icon_signature("Alike", 0, 0, signature)?,
+    ]);
+    let mut compared = likeness(&groups, &[measured_icon(signature)?]);
+    let only_the_first_group = IconGroupNames {
+        first: Some(IconGroup::Named(b"G1".as_slice())),
+        second: None,
+    };
+    assert!(compared.any_alike(only_the_first_group, &WorkMeter::unlimited())?);
+    let spent = WorkMeter::allowing(0);
+    assert!(compared.any_alike(EVERY_GROUP, &spent)?);
+    assert_eq!(spent.spent(), 0);
+    Ok(())
+}

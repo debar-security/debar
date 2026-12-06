@@ -888,11 +888,31 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 return Ok(PassEnd::Aborted);
             }
         }
+        self.settled_events(
+            outcomes.logical.events,
+            &bytes,
+            matched_groups,
+            outcomes.types_found,
+        )
+    }
+
+    fn settled_events(
+        &mut self,
+        events: Vec<LogicalEvent>,
+        bytes: &Object<'o>,
+        matched_groups: MatchedGroups,
+        types_found: Vec<TypeFound>,
+    ) -> Result<PassEnd, ScanFailure> {
         let mut icons = None;
-        for event in outcomes.logical.events {
-            let event = match self.with_its_icons_compared(event, &mut icons, &bytes)? {
+        let mut icons_ran_out_of_time = false;
+        for event in events {
+            let event = match self.with_its_icons_compared(event, &mut icons, bytes)? {
                 IconsSettled::Event(event) => event,
                 IconsSettled::NotAlike => continue,
+                IconsSettled::RanOutOfTime => {
+                    icons_ran_out_of_time = true;
+                    continue;
+                }
                 IconsSettled::Aborted => return Ok(PassEnd::Aborted),
             };
             let child = match event {
@@ -902,6 +922,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                         Flow::Abort => Child::Aborted,
                     }
                 }
+                LogicalEvent::Rescan(_) if icons_ran_out_of_time => Child::Scanned,
                 LogicalEvent::Rescan(kind) => {
                     self.scan_child(Arrival::Retyped, Some(kind), bytes.clone())?
                 }
@@ -921,7 +942,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             }
         }
         Ok(PassEnd::Finished {
-            types_found: outcomes.types_found,
+            types_found,
             matched_groups,
         })
     }
@@ -944,25 +965,29 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             return Ok(IconsSettled::NotAlike);
         }
         if !compared.has_icons() {
-            compared.set_icons(self.measured_icons(bytes)?);
+            if self.ledger.scan_time_spent() {
+                return self.icons_out_of_time();
+            }
+            let measured = self.measured_icons(bytes)?;
+            if self.ledger.scan_time_spent() {
+                return self.icons_out_of_time();
+            }
+            compared.set_icons(measured);
         }
-        let alike = if self.ledger.scan_time_spent() {
-            Err(InputError::WorkSpent)
-        } else {
-            compared.any_alike(named, &self.ledger.shared_work())
-        };
-        match alike {
+        match compared.any_alike(named, &self.ledger.shared_work()) {
             Ok(true) => Ok(IconsSettled::Event(LogicalEvent::Detection(then))),
             Ok(false) => Ok(IconsSettled::NotAlike),
-            Err(InputError::WorkSpent) => {
-                self.record_the_limit(Limit::ScanTime);
-                Ok(match self.alert_the_limit(Limit::ScanTime)? {
-                    Flow::Continue => IconsSettled::NotAlike,
-                    Flow::Abort => IconsSettled::Aborted,
-                })
-            }
+            Err(InputError::WorkSpent) => self.icons_out_of_time(),
             Err(failure) => Err(failure.into()),
         }
+    }
+
+    fn icons_out_of_time(&mut self) -> Result<IconsSettled, ScanFailure> {
+        self.record_the_limit(Limit::ScanTime);
+        Ok(match self.alert_the_limit(Limit::ScanTime)? {
+            Flow::Continue => IconsSettled::RanOutOfTime,
+            Flow::Abort => IconsSettled::Aborted,
+        })
     }
 
     fn icon_signatures(&self) -> Result<IconGroups, ScanFailure> {
@@ -1390,5 +1415,6 @@ const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
 enum IconsSettled {
     Event(LogicalEvent),
     NotAlike,
+    RanOutOfTime,
     Aborted,
 }
