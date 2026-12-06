@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use xtask::borrowed_pieces::release_blockers;
+use xtask::bound_ledger::LEDGER;
+use xtask::bounds::{bound_findings, is_checked_source};
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_roots::{WorkspaceMember, fuzz_roots, pinned_channel};
@@ -53,6 +55,7 @@ enum Check {
     Dependencies,
     LintTables,
     Layers,
+    Bounds,
     ReferenceMentions,
     Requirements,
     UnsafeCode,
@@ -60,13 +63,14 @@ enum Check {
     FuzzTargets,
 }
 
-const EVERY_CHANGE: [Check; 11] = [
+const EVERY_CHANGE: [Check; 12] = [
     Check::Format,
     Check::Lints,
     Check::Tests,
     Check::Dependencies,
     Check::LintTables,
     Check::Layers,
+    Check::Bounds,
     Check::ReferenceMentions,
     Check::Requirements,
     Check::UnsafeCode,
@@ -83,6 +87,7 @@ impl Check {
             Self::Dependencies => "dependencies",
             Self::LintTables => "lint-tables",
             Self::Layers => "layers",
+            Self::Bounds => "bounds",
             Self::ReferenceMentions => "reference-mentions",
             Self::Requirements => "requirements",
             Self::UnsafeCode => "unsafe-code",
@@ -140,6 +145,7 @@ impl Check {
             Self::Dependencies => check_dependencies(root),
             Self::LintTables => check_lint_tables(root),
             Self::Layers => check_layers(root),
+            Self::Bounds => check_bounds(root),
             Self::ReferenceMentions => check_reference_mentions(root),
             Self::Requirements => check_requirements(root),
             Self::UnsafeCode => check_unsafe_code(root),
@@ -502,6 +508,20 @@ fn check_layers(root: &Path) -> Result<(), Failure> {
         &workspace_members(root)?,
     )?);
     report_findings(&findings)
+}
+
+fn check_bounds(root: &Path) -> Result<(), Failure> {
+    let sources = tracked_paths(root)?
+        .into_iter()
+        .filter(|path| is_checked_source(path))
+        .map(|path| {
+            Ok(TextFile {
+                text: read_text(root, &path)?,
+                path,
+            })
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    report_findings(&bound_findings(&sources, &LEDGER))
 }
 
 fn workspace_members(root: &Path) -> Result<Vec<WorkspaceMember>, Failure> {

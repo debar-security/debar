@@ -158,6 +158,12 @@ impl ModuleContext {
         admitted
     }
 
+    pub fn charge_noting_any_refusal(&mut self, needed: u64) {
+        match self.admit(needed) {
+            Ok(()) | Err(_) => {}
+        }
+    }
+
     #[must_use]
     pub fn room_to_decode(&self) -> Option<u64> {
         self.room.largest_admitted()
