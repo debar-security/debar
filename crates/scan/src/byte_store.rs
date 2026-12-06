@@ -1,8 +1,8 @@
 mod open_pages;
 mod slots;
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use debar_formats::{
@@ -28,7 +28,13 @@ pub struct KeptBytesSettings {
 }
 
 pub struct KeptBytes {
-    stack: Rc<RefCell<Stack>>,
+    stack: Rc<SharedStack>,
+}
+
+struct SharedStack {
+    itself: Weak<SharedStack>,
+    stack: RefCell<Stack>,
+    faulted: Cell<bool>,
 }
 
 impl KeptBytes {
@@ -38,36 +44,40 @@ impl KeptBytes {
         held: &ProducedBytesHeld,
     ) -> Self {
         Self {
-            stack: Rc::new(RefCell::new(Stack {
-                spill,
-                file: None,
-                chunks: Vec::new(),
-                extent: 0,
-                units: Vec::new(),
-                producing: false,
-                held: held.clone(),
-                settings,
-                slots: Slots::default(),
-                open_pages: OpenPages::default(),
-                fault: None,
-                chunks_held: 0,
-            })),
+            stack: Rc::new_cyclic(|itself| SharedStack {
+                itself: itself.clone(),
+                faulted: Cell::new(false),
+                stack: RefCell::new(Stack {
+                    spill,
+                    spilled: None,
+                    chunks: Vec::new(),
+                    extent: 0,
+                    units: Vec::new(),
+                    producing: false,
+                    held: held.clone(),
+                    settings,
+                    fault: None,
+                    chunks_held: 0,
+                }),
+            }),
         }
     }
 
     pub fn take_fault(&self) -> Option<StoreFault> {
-        self.stack.borrow_mut().fault.take()
+        if !self.stack.faulted.replace(false) {
+            return None;
+        }
+        self.stack.stack.borrow_mut().fault.take()
     }
 
     pub fn store(&self) -> Rc<dyn ByteStore> {
-        Rc::new(Self {
-            stack: Rc::clone(&self.stack),
-        })
+        Rc::<SharedStack>::clone(&self.stack)
     }
 
     #[cfg(test)]
     fn chunks_spilled(&self) -> usize {
         self.stack
+            .stack
             .borrow()
             .chunks
             .iter()
@@ -77,15 +87,18 @@ impl KeptBytes {
 
     #[cfg(test)]
     fn extent(&self) -> u64 {
-        self.stack.borrow().extent
+        self.stack.stack.borrow().extent
     }
 }
 
-impl ByteStore for KeptBytes {
+impl ByteStore for SharedStack {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        let Some(stack) = self.itself.upgrade() else {
+            return Err(StoreError::Fault(StoreFault::ProducedWhileProducing));
+        };
         let unit = self.stack.borrow_mut().begin_a_unit()?;
         Ok(Box::new(UnitBeingProduced {
-            stack: Rc::clone(&self.stack),
+            stack,
             unit,
             finished: false,
         }))
@@ -99,23 +112,28 @@ impl ByteStore for KeptBytes {
         let mut stack = self.stack.borrow_mut();
         if let Err(fault) = stack.give_back_memory(bytes) {
             stack.fault.get_or_insert(fault);
+            self.faulted.set(true);
         }
     }
 }
 
 struct Stack {
     spill: Option<Arc<Spill>>,
-    file: Option<SpillFile>,
+    spilled: Option<Box<Spilled>>,
     chunks: Vec<Chunk>,
     extent: u64,
     units: Vec<UnitPlace>,
     producing: bool,
     held: ProducedBytesHeld,
     settings: KeptBytesSettings,
-    slots: Slots,
-    open_pages: OpenPages,
     fault: Option<StoreFault>,
     chunks_held: u64,
+}
+
+struct Spilled {
+    file: SpillFile,
+    slots: Slots,
+    open_pages: OpenPages,
 }
 
 enum Chunk {
@@ -214,14 +232,15 @@ impl Stack {
 
     fn spill_chunk(&mut self, index: usize) -> Result<(), StoreError> {
         self.open_the_spill_file()?;
-        let slot = self.slots.take();
-        let (Some(file), Some(Chunk::InMemory { bytes, held })) =
-            (self.file.as_mut(), self.chunks.get(index))
+        let (Some(spilled), Some(Chunk::InMemory { bytes, held })) =
+            (self.spilled.as_deref_mut(), self.chunks.get(index))
         else {
             return Ok(());
         };
+        let slot = spilled.slots.take();
         let was_held = held.is_some();
-        let seal = file
+        let seal = spilled
+            .file
             .seal_chunk(slot, place_of(index), bytes)
             .map_err(|error| StoreError::Fault(StoreFault::SpillNotWritten(error)))?;
         if let Some(chunk) = self.chunks.get_mut(index) {
@@ -275,7 +294,7 @@ impl Stack {
     }
 
     fn open_the_spill_file(&mut self) -> Result<(), StoreError> {
-        if self.file.is_some() {
+        if self.spilled.is_some() {
             return Ok(());
         }
         let Some(spill) = &self.spill else {
@@ -284,7 +303,11 @@ impl Stack {
         let file = spill
             .file_for_a_scan()
             .map_err(|error| StoreError::Fault(StoreFault::SpillNotSetUp(error)))?;
-        self.file = Some(file);
+        self.spilled = Some(Box::new(Spilled {
+            file,
+            slots: Slots::default(),
+            open_pages: OpenPages::default(),
+        }));
         Ok(())
     }
 
@@ -299,11 +322,13 @@ impl Stack {
             }
             Some(&Chunk::Spilled { slot, seal }) => {
                 let mut bytes = vec![0; CHUNK_BYTES].into_boxed_slice();
-                if let Some(file) = self.file.as_mut() {
-                    file.open_chunk(slot, place_of(index), seal, &mut bytes)
+                if let Some(spilled) = self.spilled.as_deref_mut() {
+                    spilled
+                        .file
+                        .open_chunk(slot, place_of(index), seal, &mut bytes)
                         .map_err(|error| StoreError::Fault(StoreFault::SpillUnreadable(error)))?;
+                    spilled.slots.give_back(slot);
                 }
-                self.slots.give_back(slot);
                 if let Some(chunk) = self.chunks.get_mut(index) {
                     *chunk = Chunk::InMemory { bytes, held: None };
                 }
@@ -329,7 +354,11 @@ impl Stack {
         let chunks_used = usize::try_from(chunks_used).unwrap_or(usize::MAX);
         for dropped in self.chunks.drain(chunks_used.min(self.chunks.len())..) {
             match dropped {
-                Chunk::Spilled { slot, .. } => self.slots.give_back(slot),
+                Chunk::Spilled { slot, .. } => {
+                    if let Some(spilled) = self.spilled.as_deref_mut() {
+                        spilled.slots.give_back(slot);
+                    }
+                }
                 Chunk::InMemory { held: Some(_), .. } => {
                     self.chunks_held = self.chunks_held.saturating_sub(1);
                 }
@@ -385,13 +414,15 @@ impl Stack {
         let Some(page) = PageInChunk::new(page_index) else {
             return Ok(0);
         };
-        let file = &mut self.file;
-        let opened = self
-            .open_pages
-            .page(seal, page, |bytes| match file.as_mut() {
-                Some(file) => file.open_page(slot, place_of(index), seal, page, bytes),
-                None => Ok(()),
-            });
+        let Some(Spilled {
+            file, open_pages, ..
+        }) = self.spilled.as_deref_mut()
+        else {
+            return Ok(0);
+        };
+        let opened = open_pages.page(seal, page, |bytes| {
+            file.open_page(slot, place_of(index), seal, page, bytes)
+        });
         let page_bytes = opened.map_err(InputError::SpillUnreadable)?;
         let available = page_bytes.get(within_the_page..).unwrap_or_default();
         let copied = available.len().min(into.len());
@@ -419,18 +450,19 @@ fn place_of(index: usize) -> ChunkPlace {
 }
 
 struct UnitBeingProduced {
-    stack: Rc<RefCell<Stack>>,
+    stack: Rc<SharedStack>,
     unit: UnitIndex,
     finished: bool,
 }
 
 impl Production for UnitBeingProduced {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
-        self.stack.borrow_mut().write(self.unit, bytes)
+        self.stack.stack.borrow_mut().write(self.unit, bytes)
     }
 
     fn length(&self) -> u64 {
         self.stack
+            .stack
             .borrow()
             .units
             .get(self.unit.0)
@@ -439,7 +471,7 @@ impl Production for UnitBeingProduced {
 
     fn finished(mut self: Box<Self>) -> Rc<dyn ObjectBytes> {
         self.finished = true;
-        let mut stack = self.stack.borrow_mut();
+        let mut stack = self.stack.stack.borrow_mut();
         stack.finish();
         let place = stack.units.get(self.unit.0).copied().unwrap_or(UnitPlace {
             start: 0,
@@ -459,7 +491,7 @@ impl Production for UnitBeingProduced {
 impl Drop for UnitBeingProduced {
     fn drop(&mut self) {
         if !self.finished {
-            let mut stack = self.stack.borrow_mut();
+            let mut stack = self.stack.stack.borrow_mut();
             stack.finish();
             stack.free(self.unit);
         }
@@ -467,7 +499,7 @@ impl Drop for UnitBeingProduced {
 }
 
 struct KeptUnit {
-    stack: Rc<RefCell<Stack>>,
+    stack: Rc<SharedStack>,
     unit: UnitIndex,
     start: u64,
     length: u64,
@@ -491,6 +523,7 @@ impl ObjectBytes for KeptUnit {
             });
         }
         self.stack
+            .stack
             .borrow_mut()
             .read(self.start.saturating_add(offset), into)
     }
@@ -498,7 +531,7 @@ impl ObjectBytes for KeptUnit {
 
 impl Drop for KeptUnit {
     fn drop(&mut self) {
-        self.stack.borrow_mut().free(self.unit);
+        self.stack.stack.borrow_mut().free(self.unit);
     }
 }
 
