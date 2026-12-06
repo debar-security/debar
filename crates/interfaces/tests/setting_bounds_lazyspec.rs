@@ -3951,6 +3951,10 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
     a_time_out_on_icons_keeps_the_other_detections_of_the_pass(&measured.icons[0], REQUIREMENT);
     no_icon_is_measured_for_a_signature_program_trigger(&measured.icons[0], REQUIREMENT);
     a_likeness_settled_before_the_limit_still_counts_after_it(REQUIREMENT);
+    a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
+        &measured.icons[0],
+        REQUIREMENT,
+    );
 
     for refused in ["unbounded", "0"] {
         let given = EffectiveSettings::from_given(&GivenSettings {
@@ -4112,6 +4116,7 @@ const SECOND_LIKE_THE_ICON: &str = "Test.LikeTheIcon.Second";
 fn image_of_two_signatures_like_one_icon(
     icon: &MeasuredIcon,
     trusted_size: Option<usize>,
+    rescan_between: bool,
 ) -> Vec<u8> {
     let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
     builder.describe_object_kind(
@@ -4127,7 +4132,23 @@ fn image_of_two_signatures_like_one_icon(
         second: vec![b"G2".to_vec()],
         signatures: vec![icon_signature_of(icon)],
     });
-    for name in [FIRST_LIKE_THE_ICON, SECOND_LIKE_THE_ICON] {
+    let icon_conditions = LogicalConditions {
+        icon_groups: IconGroupNames {
+            first: Some(IconGroup::Named(b"G1".to_vec())),
+            second: None,
+        },
+        ..LogicalConditions::default()
+    };
+    let rescan_conditions = LogicalConditions {
+        handler_type: Some(ObjectKind::WindowsExecutable),
+        ..LogicalConditions::default()
+    };
+    let mut signatures = vec![(FIRST_LIKE_THE_ICON, &icon_conditions)];
+    if rescan_between {
+        signatures.push(("Test.Rescanned", &rescan_conditions));
+    }
+    signatures.push((SECOND_LIKE_THE_ICON, &icon_conditions));
+    for (name, conditions) in signatures {
         builder
             .add_logical_signature(&LogicalSignature {
                 outcome: LogicalOutcome::Detection,
@@ -4137,13 +4158,7 @@ fn image_of_two_signatures_like_one_icon(
                 indicator: Indicator::Strong,
                 expression: &leaf(0),
                 subsignatures: &[content(b"MZ")],
-                conditions: &LogicalConditions {
-                    icon_groups: IconGroupNames {
-                        first: Some(IconGroup::Named(b"G1".to_vec())),
-                        second: None,
-                    },
-                    ..LogicalConditions::default()
-                },
+                conditions,
             })
             .unwrap();
     }
@@ -4172,8 +4187,8 @@ fn a_likeness_settled_before_the_limit_still_counts_after_it(requirement: &str) 
         program.len() + PADDING_WHOSE_TRUST_DIGEST_RUNS_PAST_THE_LIMIT,
         0,
     );
-    let scanned = |trusted_size: Option<usize>, scan_time: &str| {
-        let image = image_of_two_signatures_like_one_icon(&icon, trusted_size);
+    let scanned = |trusted_size: Option<usize>, rescan_between: bool, scan_time: &str| {
+        let image = image_of_two_signatures_like_one_icon(&icon, trusted_size, rescan_between);
         let image = Image::open(&image).unwrap();
         scan(
             &image,
@@ -4185,18 +4200,58 @@ fn a_likeness_settled_before_the_limit_still_counts_after_it(requirement: &str) 
             &mut Unobserved,
         )
     };
-    let without_trust = scanned(None, "unbounded").work_spent;
-    let with_trust = scanned(Some(program.len()), "unbounded").work_spent;
-    let scan_time_milliseconds = without_trust / work_units_a_millisecond() + 1;
-    assert!(
-        scan_time_milliseconds * work_units_a_millisecond() < with_trust,
-        "{requirement}: {without_trust} {with_trust}"
+    let up_to_the_first_detection = scanned(None, false, "unbounded").work_spent;
+    let scan_time_milliseconds = up_to_the_first_detection / work_units_a_millisecond() + 1;
+    for rescan_between in [false, true] {
+        let report = scanned(
+            Some(program.len()),
+            rescan_between,
+            &format!("{scan_time_milliseconds}ms"),
+        );
+        assert!(
+            report.work_spent > scan_time_milliseconds * work_units_a_millisecond(),
+            "{requirement}: the trust digest ran past the limit, {}",
+            report.work_spent
+        );
+        let mut found: Vec<String> = report
+            .reported
+            .into_iter()
+            .map(|found| found.name)
+            .collect();
+        found.sort();
+        let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+        assert_eq!(
+            found,
+            [FIRST_LIKE_THE_ICON, SECOND_LIKE_THE_ICON],
+            "{requirement}: a rescan between {rescan_between}"
+        );
+        if rescan_between {
+            assert_eq!(limits, [Limit::ScanTime], "{requirement}");
+        }
+    }
+}
+
+fn a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
+    icon: &MeasuredIcon,
+    requirement: &str,
+) {
+    let program = program_with_one_icon_group(&[Some(icon_bitmap([0, 0, 0xff]))]);
+    let image = icon_image_with(
+        icon_signature_of(icon),
+        b"G1",
+        LogicalOutcome::Detection,
+        Some(ObjectKind::WindowsExecutable),
+        &[UNCONDITIONAL],
     );
-    let report = scanned(Some(program.len()), &format!("{scan_time_milliseconds}ms"));
-    assert!(
-        report.work_spent > scan_time_milliseconds * work_units_a_millisecond(),
-        "{requirement}: the trust digest ran past the limit, {}",
-        report.work_spent
+    let image = Image::open(&image).unwrap();
+    let report = scan(
+        &image,
+        &Held(&program),
+        &settings(&[
+            ("limits.depth", "0".to_owned()),
+            ("matching.every-match", "true".to_owned()),
+        ]),
+        &mut Unobserved,
     );
     let mut found: Vec<String> = report
         .reported
@@ -4204,9 +4259,7 @@ fn a_likeness_settled_before_the_limit_still_counts_after_it(requirement: &str) 
         .map(|found| found.name)
         .collect();
     found.sort();
-    assert_eq!(
-        found,
-        [FIRST_LIKE_THE_ICON, SECOND_LIKE_THE_ICON],
-        "{requirement}"
-    );
+    let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+    assert_eq!(found, [LIKE_THE_LAST_ICON, UNCONDITIONAL], "{requirement}");
+    assert_eq!(limits, [Limit::DeepestLevel], "{requirement}");
 }
