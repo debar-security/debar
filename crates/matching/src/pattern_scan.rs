@@ -17,7 +17,7 @@ use crate::backtracking_search::BacktrackingBound;
 use crate::executable_layout::{
     ExecutableLayout, LayoutState, VersionInformationNeed, placed_starts,
 };
-use crate::far_reaching::FarReaching;
+use crate::far_reaching::{FarReaching, Place};
 use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, UnwantedCategories,
 };
@@ -30,7 +30,7 @@ use crate::whole_object::{ChargedObjectBytes, WholeObject};
 use crate::work_meter::{ByteWork, WorkMeter};
 
 const POSITIONS_PER_PASS: u64 = 4096;
-const FARTHEST_QUEUED_REACH: u64 = POSITIONS_PER_PASS;
+pub(crate) const DEFAULT_QUEUED_REACH: u64 = POSITIONS_PER_PASS;
 const CHUNK_LENGTH: usize = 128 * 1024;
 const ARMED_FILTER_WORDS: usize = 1 << 10;
 const LONGEST_DEFERRED_REACH: u64 = 1 << 16;
@@ -351,9 +351,21 @@ impl Candidate {
     }
 
     #[inline]
-    fn reaches_far(&self) -> bool {
-        self.ready_at.saturating_sub(self.anchor) > FARTHEST_QUEUED_REACH
+    fn reaches_beyond(&self, queued_reach: Option<u64>) -> bool {
+        queued_reach.is_some_and(|reach| self.ready_at.saturating_sub(self.anchor) > reach)
     }
+}
+
+enum QueuedRun {
+    Paused,
+    Drained,
+    FarArrived,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SignatureKey {
+    group: usize,
+    signature: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -917,6 +929,18 @@ impl IndexBits {
         }
     }
 
+    fn remove(&mut self, index: u32) {
+        let (block, word, bit) = index_bit(index);
+        if let Some(word) = self
+            .blocks
+            .get_mut(block)
+            .and_then(Option::as_deref_mut)
+            .and_then(|words| words.get_mut(word))
+        {
+            *word &= !bit;
+        }
+    }
+
     fn clear(&mut self) {
         self.blocks.clear();
     }
@@ -952,6 +976,7 @@ struct SelectedGroup<'m> {
     deferred: BTreeMap<u32, VecDeque<DeferredPart>>,
     detected: IndexBits,
     programs_with_candidates: IndexBits,
+    programs_waiting_far: IndexBits,
 }
 
 impl SelectedGroup<'_> {
@@ -999,7 +1024,8 @@ pub struct PatternScan<'i, 'm, 'r> {
     positional: VecDeque<Candidate>,
     beyond_probed: VecDeque<Candidate>,
     queue: VecDeque<Candidate>,
-    far_reaching: FarReaching<Candidate>,
+    arriving_far: Vec<Candidate>,
+    far_reaching: FarReaching<SignatureKey, Candidate>,
     hits: ProbedHits,
     armed: ArmedParts,
     second_pass_search: Option<SecondPassSearch>,
@@ -1122,6 +1148,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 deferred: BTreeMap::new(),
                 detected: IndexBits::sized_for(view.signature_count()),
                 programs_with_candidates: IndexBits::sized_for(view.program_count()),
+                programs_waiting_far: IndexBits::sized_for(view.program_count()),
             });
         }
         let matched_ids: Vec<SignatureGroup> = groups.iter().map(|group| group.id).collect();
@@ -1156,6 +1183,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             positional_placed: false,
             positional: VecDeque::new(),
             beyond_probed: VecDeque::new(),
+            arriving_far: Vec::new(),
             far_reaching: FarReaching::default(),
             queue: VecDeque::new(),
             hits: ProbedHits::default(),
@@ -1423,6 +1451,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             group.chains.clear();
             group.deferred.clear();
             group.programs_with_candidates.clear();
+            group.programs_waiting_far.clear();
         }
         self.retained.clear();
         self.first_retained = 0;
@@ -1431,6 +1460,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.positional.clear();
         self.beyond_probed.clear();
         self.queue.clear();
+        self.arriving_far.clear();
         self.far_reaching.clear();
         self.armed.clear();
         Ok(())
@@ -1673,7 +1703,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         hits.sort_by_key(|(position, group, _)| (*position, *group));
         self.probed_to = pass_end;
         for &(position, group_index, hit) in &hits {
-            self.admit_positional_up_to(position);
+            if self.positional_due_by(position) {
+                self.admit_positional_up_to(position);
+            }
             if let Some(candidate) =
                 self.candidate_from_hit(position, group_index, hit, FoundAs::OnItsOwn)?
             {
@@ -1883,10 +1915,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn insert_in_order(&mut self, candidate: Candidate) {
-        if candidate.reaches_far() {
-            self.wait_far(candidate);
-            return;
+        if candidate.reaches_beyond(self.settings.bounds.queued_reach) {
+            self.arriving_far.push(candidate);
+        } else {
+            self.insert_in_queue(candidate);
         }
+    }
+
+    fn insert_in_queue(&mut self, candidate: Candidate) {
         let at = self
             .queue
             .partition_point(|queued| queued.verified_before_or_with(&candidate));
@@ -1895,8 +1931,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     #[inline]
     fn queue_or_wait_far(&mut self, candidate: Candidate) {
-        if candidate.reaches_far() {
-            self.wait_far(candidate);
+        if candidate.reaches_beyond(self.settings.bounds.queued_reach) {
+            self.arriving_far.push(candidate);
         } else {
             self.queue.push_back(candidate);
         }
@@ -1965,12 +2001,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     #[inline]
-    fn admit_positional_up_to(&mut self, position: u64) {
-        while self
-            .positional
+    fn positional_due_by(&self, position: u64) -> bool {
+        self.positional
             .front()
             .is_some_and(|candidate| candidate.first_start <= position)
-        {
+    }
+
+    fn admit_positional_up_to(&mut self, position: u64) {
+        while self.positional_due_by(position) {
             if let Some(candidate) = self.positional.pop_front() {
                 self.queue_or_wait_far(candidate);
             }
@@ -1979,80 +2017,226 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     #[inline(never)]
     fn verify_ready(&mut self) -> Result<(), PatternScanError> {
-        let available = self.fed;
         let complete = self.fed == self.object_length;
+        loop {
+            if self.arriving_far.is_empty() && !self.far_reaching.any_waiting() {
+                match self.verify_queued(complete)? {
+                    QueuedRun::Paused | QueuedRun::Drained => return Ok(()),
+                    QueuedRun::FarArrived => {}
+                }
+            }
+            if !self.verify_next_beside_far(complete)? {
+                return Ok(());
+            }
+        }
+    }
+
+    fn verify_queued(&mut self, complete: bool) -> Result<QueuedRun, PatternScanError> {
         while let Some(candidate) = self.queue.front() {
             if self.stopped {
                 self.queue.clear();
-                self.far_reaching.clear();
-                return Ok(());
-            }
-            if self.far_reaching.first_ready_position() < candidate.anchor {
-                self.verify_first_far_reaching()?;
-                continue;
+                return Ok(QueuedRun::Paused);
             }
             if self
                 .stop_once_past
                 .is_some_and(|window_end| candidate.anchor >= window_end)
             {
-                if self.far_reaching_waits_before_the_stop() {
-                    self.queue.pop_front();
-                } else {
-                    self.stopped = true;
-                }
+                self.stopped = true;
                 continue;
             }
-            if !complete && candidate.ready_at > available {
-                return Ok(());
+            if !complete && candidate.ready_at > self.fed {
+                return Ok(QueuedRun::Paused);
             }
             if let Some(candidate) = self.queue.pop_front() {
                 self.verify(&candidate)?;
             }
+            if !self.arriving_far.is_empty() {
+                return Ok(QueuedRun::FarArrived);
+            }
         }
-        while !self.stopped && self.far_reaching_probed_past() {
+        Ok(QueuedRun::Drained)
+    }
+
+    fn verify_next_beside_far(&mut self, complete: bool) -> Result<bool, PatternScanError> {
+        if self.stopped {
+            self.queue.clear();
+            self.arriving_far.clear();
+            self.far_reaching.clear();
+            return Ok(false);
+        }
+        if !self.arriving_far.is_empty() {
+            self.wait_arrivals()?;
+        }
+        if self.far_reaching_comes_next() {
             self.verify_first_far_reaching()?;
+            return Ok(true);
         }
-        Ok(())
+        let Some(candidate) = self.queue.front() else {
+            return Ok(false);
+        };
+        if let Some(window_end) = self
+            .stop_once_past
+            .filter(|window_end| candidate.anchor >= *window_end)
+        {
+            if self.waits_before_the_stop(window_end) {
+                self.queue.pop_front();
+            } else {
+                self.stopped = true;
+            }
+            return Ok(true);
+        }
+        if !complete && candidate.ready_at > self.fed {
+            return Ok(false);
+        }
+        let Some(candidate) = self.queue.pop_front() else {
+            return Ok(false);
+        };
+        if let Some(signature) = self.held_behind_its_own_waiting(&candidate)? {
+            self.far_reaching.hold(
+                signature,
+                candidate.anchor,
+                candidate.first_start,
+                candidate,
+            );
+            return Ok(true);
+        }
+        self.verify(&candidate)?;
+        Ok(true)
+    }
+
+    fn far_reaching_comes_next(&self) -> bool {
+        let Some(ready_at) = self.far_reaching.first_ready_position() else {
+            return false;
+        };
+        match self.queue.front() {
+            Some(queued) => ready_at < queued.anchor,
+            None => ready_at < self.probed_to || self.probed_to == self.object_length,
+        }
     }
 
     #[inline(never)]
-    fn wait_far(&mut self, candidate: Candidate) {
-        self.far_reaching.wait(
-            candidate.ready_at,
-            candidate.anchor,
-            candidate.first_start,
-            candidate,
-        );
-    }
-
-    fn far_reaching_probed_past(&self) -> bool {
-        let first_ready = self.far_reaching.first_ready_position();
-        first_ready < self.probed_to
-            || (first_ready != u64::MAX && self.probed_to == self.object_length)
-    }
-
-    fn verify_first_far_reaching(&mut self) -> Result<(), PatternScanError> {
-        let Some(candidate) = self.far_reaching.take_first() else {
-            return Ok(());
-        };
-        let Some(window_end) = self
-            .stop_once_past
-            .filter(|window_end| candidate.anchor >= *window_end)
-        else {
-            return self.verify(&candidate);
-        };
-        self.stopped = self
-            .queue
-            .front()
-            .is_none_or(|queued| queued.anchor >= window_end)
-            && !self.far_reaching_waits_before_the_stop();
+    fn wait_arrivals(&mut self) -> Result<(), PatternScanError> {
+        for candidate in std::mem::take(&mut self.arriving_far) {
+            if let Some(queued) = self.wait_far(candidate)? {
+                self.insert_in_queue(queued);
+            }
+        }
         Ok(())
     }
 
-    fn far_reaching_waits_before_the_stop(&self) -> bool {
-        self.stop_once_past
-            .zip(self.far_reaching.earliest_anchor())
-            .is_some_and(|(window_end, anchor)| anchor < window_end)
+    fn wait_far(&mut self, candidate: Candidate) -> Result<Option<Candidate>, PatternScanError> {
+        let signature = self.signature_of(&candidate)?;
+        let record = self
+            .groups
+            .get(candidate.group)
+            .ok_or(GroupMalformed::UnknownProgram(candidate.program))?
+            .view
+            .signature(PatternSignatureId(signature.signature))?;
+        if matches!(record.outcome, RecordedOutcome::TypeFound(_)) {
+            return Ok(Some(candidate));
+        }
+        if let Some(group) = self.groups.get_mut(candidate.group) {
+            let first = record.first_program.0;
+            for program in first..first.saturating_add(record.segment_count) {
+                group.programs_waiting_far.insert(program);
+            }
+        }
+        let place = Place {
+            ready_at: candidate.ready_at,
+            anchor: candidate.anchor,
+            first_start: candidate.first_start,
+        };
+        self.far_reaching.wait(place, signature, candidate);
+        Ok(None)
+    }
+
+    fn forget_programs_waiting_far(
+        &mut self,
+        signature: SignatureKey,
+    ) -> Result<(), PatternScanError> {
+        let Some(group) = self.groups.get_mut(signature.group) else {
+            return Ok(());
+        };
+        let record = group
+            .view
+            .signature(PatternSignatureId(signature.signature))?;
+        let first = record.first_program.0;
+        for program in first..first.saturating_add(record.segment_count) {
+            group.programs_waiting_far.remove(program);
+        }
+        Ok(())
+    }
+
+    fn signature_of(&self, candidate: &Candidate) -> Result<SignatureKey, PatternScanError> {
+        let header = self
+            .groups
+            .get(candidate.group)
+            .ok_or(GroupMalformed::UnknownProgram(candidate.program))?
+            .view
+            .program_header(candidate.program)?;
+        Ok(SignatureKey {
+            group: candidate.group,
+            signature: header.signature.get(),
+        })
+    }
+
+    fn held_behind_its_own_waiting(
+        &self,
+        candidate: &Candidate,
+    ) -> Result<Option<SignatureKey>, PatternScanError> {
+        if !self
+            .groups
+            .get(candidate.group)
+            .is_some_and(|group| group.programs_waiting_far.contains(candidate.program.0))
+        {
+            return Ok(None);
+        }
+        let signature = self.signature_of(candidate)?;
+        Ok(self
+            .far_reaching
+            .waits_before(signature, candidate.anchor)
+            .then_some(signature))
+    }
+
+    fn verify_first_far_reaching(&mut self) -> Result<(), PatternScanError> {
+        let Some((signature, place, candidate)) = self.far_reaching.take_first() else {
+            return Ok(());
+        };
+        if !self.far_reaching.waits_for(signature) {
+            self.forget_programs_waiting_far(signature)?;
+        }
+        if let Some(window_end) = self
+            .stop_once_past
+            .filter(|window_end| place.anchor >= *window_end)
+        {
+            self.stopped = !self.waits_before_the_stop(window_end);
+            self.release_held(signature);
+            return Ok(());
+        }
+        if self.far_reaching.waits_before(signature, place.anchor) {
+            self.far_reaching
+                .hold(signature, place.anchor, place.first_start, candidate);
+            return Ok(());
+        }
+        self.verify(&candidate)?;
+        self.release_held(signature);
+        Ok(())
+    }
+
+    fn release_held(&mut self, signature: SignatureKey) {
+        for candidate in self.far_reaching.release(signature) {
+            self.insert_in_order(candidate);
+        }
+    }
+
+    fn waits_before_the_stop(&self, window_end: u64) -> bool {
+        self.queue
+            .front()
+            .is_some_and(|queued| queued.anchor < window_end)
+            || self
+                .far_reaching
+                .earliest_anchor()
+                .is_some_and(|anchor| anchor < window_end)
     }
 
     fn verify(&mut self, candidate: &Candidate) -> Result<(), PatternScanError> {
@@ -2360,22 +2544,24 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn release_unneeded(&mut self) {
+        let far_reaching = (!self.far_reaching.is_empty()).then_some(&self.far_reaching);
+        let far_reaching_first_start = far_reaching.and_then(FarReaching::earliest_first_start);
         let next_verified = self
             .queue
             .front()
-            .map_or(self.probed_to, |candidate| {
-                candidate.anchor.min(self.probed_to)
-            })
-            .min(self.far_reaching.earliest_anchor().unwrap_or(u64::MAX));
+            .map(|candidate| candidate.anchor)
+            .into_iter()
+            .chain(far_reaching.and_then(FarReaching::earliest_anchor))
+            .fold(self.probed_to, u64::min);
         let oldest_deferred = self.drop_deferred_parts_no_successor_can_use(next_verified);
         let oldest_needed = self
             .queue
             .front()
-            .map_or(self.probed_to, |candidate| {
-                candidate.first_start.min(self.probed_to)
-            })
+            .map(|candidate| candidate.first_start)
+            .into_iter()
+            .chain(far_reaching_first_start)
+            .fold(self.probed_to, u64::min)
             .min(oldest_deferred)
-            .min(self.far_reaching.earliest_first_start().unwrap_or(u64::MAX))
             .saturating_sub(u64::from(self.lookback));
         let releasable = usize::try_from(oldest_needed.saturating_sub(self.first_retained))
             .unwrap_or(usize::MAX)
