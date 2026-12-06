@@ -17,6 +17,7 @@ const ENTRY_POINT_AT: usize = 16;
 const SECTION_ALIGNMENT_AT: usize = 32;
 const FILE_ALIGNMENT_AT: usize = 36;
 const HEADERS_BYTES_AT: usize = 60;
+const CHECKSUM_OFFSET: u64 = 64;
 const DATA_DIRECTORY_BYTES: u64 = 8;
 const RESOURCE_DIRECTORY_INDEX: u32 = 2;
 const CERTIFICATE_TABLE_INDEX: u32 = 4;
@@ -54,6 +55,7 @@ struct Headers {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CertificateTableEntry {
+    pub checksum_at: u64,
     pub entry_end: u64,
     pub aligned_header_bytes: u32,
     pub offset: u32,
@@ -265,6 +267,7 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
         (0, 0)
     };
     let certificate_table = CertificateTableEntry {
+        checksum_at: optional_header_at.saturating_add(CHECKSUM_OFFSET),
         entry_end: certificate_table_entry_at.saturating_add(DATA_DIRECTORY_BYTES),
         aligned_header_bytes: aligned_up(optional.header_bytes, optional.section_alignment),
         offset,

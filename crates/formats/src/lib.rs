@@ -34,7 +34,7 @@ mod windows_executable_signatures;
 mod xz;
 mod zip;
 
-pub use context::{ContextOfTheObject, ModuleContext, PartOutcome};
+pub use context::{ContextOfTheObject, ModuleContext, PartOutcome, SignatureTrust};
 pub use executable_layout::executable_layout;
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,

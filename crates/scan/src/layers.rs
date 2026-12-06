@@ -25,6 +25,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) bytes: Object<'o>,
     pub(crate) evidence: Evidence,
     pub(crate) trusted: bool,
+    pub(crate) trusted_by_its_signature: bool,
     pub(crate) do_not_cache: bool,
     pub(crate) digests: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
@@ -41,6 +42,7 @@ impl<'o> Layer<'o> {
             bytes,
             evidence: Evidence::default(),
             trusted: false,
+            trusted_by_its_signature: false,
             do_not_cache: false,
             digests: ObjectDigests::default(),
             section_bytes_hashed: 0,
@@ -161,6 +163,12 @@ impl<'o> Layers<'o> {
             .iter_mut()
             .rev()
             .chain(std::iter::once(&mut self.top_level))
+    }
+
+    pub(crate) fn trust_the_current_by_its_signature(&mut self) {
+        let current = self.current_mut();
+        current.trust();
+        current.trusted_by_its_signature = true;
     }
 
     pub(crate) fn trust_each_from_the_current_up_to(&mut self, highest: LayerId) {

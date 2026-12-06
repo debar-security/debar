@@ -2,6 +2,7 @@ use regex_syntax::hir::Hir;
 
 use crate::expression_tree::ExpressionTree;
 use crate::object_kind::ObjectKind;
+use crate::seconds_since_the_epoch::SecondsSinceTheEpoch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DigestAlgorithm {
@@ -121,6 +122,7 @@ pub struct DatabaseRecord {
     pub declared_signature_count: u32,
     pub functionality_level: u32,
     pub provenance: Provenance,
+    pub built: Option<SecondsSinceTheEpoch>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

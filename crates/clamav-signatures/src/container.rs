@@ -136,7 +136,7 @@ pub struct ContainerHeader {
     pub version: u32,
     pub signature_count: u32,
     pub functionality_level: u32,
-    pub build_seconds: u64,
+    pub build_seconds: i64,
 }
 
 pub struct Member {
@@ -295,7 +295,11 @@ fn read_header(bytes: &[u8]) -> Result<(ContainerHeader, SignatureFields), Conta
         version: small(2, "version")?,
         signature_count: small(3, "signature count")?,
         functionality_level: small(4, "functionality level")?,
-        build_seconds: number(8, "build time")?,
+        build_seconds: i64::try_from(number(8, "build time")?).map_err(|_| {
+            ContainerError::HeaderField {
+                field: "build time",
+            }
+        })?,
     };
     let field = |index: usize| {
         fields
@@ -400,7 +404,7 @@ fn read_index(
     let agrees = field(2) == Some(i64::from(header.version))
         && field(3) == Some(i64::from(header.signature_count))
         && field(4) == Some(i64::from(header.functionality_level))
-        && field(8).is_none_or(|seconds| i64::try_from(header.build_seconds).ok() == Some(seconds));
+        && field(8).is_none_or(|seconds| header.build_seconds == seconds);
     if !agrees {
         return Err(ContainerError::IndexHeaderDisagrees);
     }

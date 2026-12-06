@@ -1,5 +1,8 @@
 use sha2::{Digest as _, Sha256};
 
+use crate::authenticode_signing::{
+    Signing, TestKey, basic_constraints, indirect_data_contents, tbs_signature,
+};
 use crate::windows_executable::{WindowsExecutable, WindowsSection};
 
 pub const SEQUENCE: u8 = 0x30;
@@ -25,7 +28,6 @@ pub const SHA1_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0
 pub const SHA256_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
 pub const EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
-const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
 
 const NEW_HEADER_AT: usize = 0x80;
 const SECURITY_DIRECTORY_AT: usize = NEW_HEADER_AT + 4 + 20 + 96 + 4 * 8;
@@ -108,6 +110,8 @@ pub struct Certificate {
     pub exponent: Vec<u8>,
     pub inner_algorithm: &'static [u8],
     pub outer_algorithm: &'static [u8],
+    pub extensions: Option<Vec<Vec<u8>>>,
+    pub signed_with: Option<TestKey>,
 }
 
 impl Certificate {
@@ -130,6 +134,8 @@ impl Certificate {
             exponent: vec![0x01, 0x00, 0x01],
             inner_algorithm: SHA256_WITH_RSA,
             outer_algorithm: SHA256_WITH_RSA,
+            extensions: None,
+            signed_with: None,
         }
     }
 
@@ -172,22 +178,27 @@ impl Certificate {
             ]),
         ));
         if self.version == Some(2) {
-            let constraints = element(SEQUENCE, &element(0x01, &[0xff]));
-            let extension = element(
-                SEQUENCE,
-                &joined(&[
-                    element(OBJECT_ID, BASIC_CONSTRAINTS),
-                    element(OCTET_STRING, &constraints),
-                ]),
-            );
-            fields.push(element(THIRD_CONTEXT, &element(SEQUENCE, &extension)));
+            let extensions = self
+                .extensions
+                .clone()
+                .unwrap_or_else(|| vec![basic_constraints(true)]);
+            if !extensions.is_empty() {
+                fields.push(element(
+                    THIRD_CONTEXT,
+                    &element(SEQUENCE, &extensions.concat()),
+                ));
+            }
         }
+        let to_be_signed = element(SEQUENCE, &fields.concat());
         let mut signature = vec![0u8];
-        signature.extend(std::iter::repeat_n(0x5a, 128));
+        match self.signed_with {
+            Some(key) => signature.extend(tbs_signature(key, self.outer_algorithm, &to_be_signed)),
+            None => signature.extend(std::iter::repeat_n(0x5a, 128)),
+        }
         element(
             SEQUENCE,
             &joined(&[
-                element(SEQUENCE, &fields.concat()),
+                to_be_signed,
                 algorithm(self.outer_algorithm),
                 element(BIT_STRING, &signature),
             ]),
@@ -203,6 +214,7 @@ pub struct SignedData {
     pub certificates_tag: u8,
     pub certificates: Vec<Vec<u8>>,
     pub file_digest: [u8; 32],
+    pub signer_info: Option<Vec<u8>>,
 }
 
 impl SignedData {
@@ -218,28 +230,19 @@ impl SignedData {
                 .map(|certificate| certificate.bytes())
                 .collect(),
             file_digest: [0; 32],
+            signer_info: None,
         }
     }
 
     #[must_use]
     pub fn content_info(&self) -> Vec<u8> {
-        let indirect_data = element(
-            SEQUENCE,
-            &joined(&[
-                element(
-                    SEQUENCE,
-                    &joined(&[element(OBJECT_ID, PE_IMAGE_DATA), element(SEQUENCE, &[])]),
-                ),
-                element(
-                    SEQUENCE,
-                    &joined(&[algorithm(SHA256), element(OCTET_STRING, &self.file_digest)]),
-                ),
-            ]),
-        );
-        let signer = element(
-            SEQUENCE,
-            &joined(&[element(INTEGER, &[1]), element(SEQUENCE, &[])]),
-        );
+        let indirect_data = element(SEQUENCE, &indirect_data_contents(&self.file_digest));
+        let signer = self.signer_info.clone().unwrap_or_else(|| {
+            element(
+                SEQUENCE,
+                &joined(&[element(INTEGER, &[1]), element(SEQUENCE, &[])]),
+            )
+        });
         let signed_data = element(
             SEQUENCE,
             &joined(&[
@@ -364,5 +367,23 @@ pub fn signed_executable_whose_digest_matches(signed_data: &SignedData) -> Vec<u
     with_certificate_table(
         executable,
         &certificate_table(CertificateTableHeader::default(), &matching.content_info()),
+    )
+}
+
+#[must_use]
+pub fn executable_signed_by(
+    mut signed_data: SignedData,
+    signing: &Signing<'_>,
+    executable: Vec<u8>,
+) -> Vec<u8> {
+    signed_data.file_digest = authenticode_sha256(&executable);
+    signed_data.signer_info =
+        Some(signing.signer_info(&indirect_data_contents(&signed_data.file_digest)));
+    with_certificate_table(
+        executable,
+        &certificate_table(
+            CertificateTableHeader::default(),
+            &signed_data.content_info(),
+        ),
     )
 }

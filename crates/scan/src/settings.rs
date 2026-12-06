@@ -1,3 +1,4 @@
+use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
 
 use crate::scan_time::{DEFAULT_LONGEST_SCAN, ScanTime};
@@ -115,6 +116,7 @@ pub struct ScanSettings<'s> {
     pub alert_on_limits: bool,
     pub facts: Facts,
     pub object_steps: ObjectSteps,
+    pub certificate_validity_time: Option<SecondsSinceTheEpoch>,
 }
 
 impl<'s> ScanSettings<'s> {
