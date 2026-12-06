@@ -438,3 +438,44 @@ fn group_names_are_compared_byte_for_byte() -> Outcome {
     assert!(!likeness(&groups, &icons).names_a_signature(named("\u{FFFD}".as_bytes())));
     Ok(())
 }
+
+#[test]
+fn icons_set_again_are_compared_afresh() -> Outcome {
+    let (other, signature, _) = MODEL_CASES[UNLIKE_ITS_SIGNATURE];
+    let groups = groups_of(vec![icon_signature("Self", 0, 0, signature)?]);
+    let work = WorkMeter::unlimited();
+    let mut compared = IconLikeness::of(groups);
+    assert!(!compared.any_alike(EVERY_GROUP, &work)?);
+    compared.set_icons(vec![measured_icon(signature)?]);
+    assert!(compared.any_alike(EVERY_GROUP, &work)?);
+    compared.set_icons(vec![measured_icon(other)?]);
+    assert!(!compared.any_alike(EVERY_GROUP, &work)?);
+    Ok(())
+}
+
+const ONE_COMPARISON_UNITS: u64 = 16;
+
+#[test]
+fn an_allowance_of_one_comparison_finds_a_first_icon_alike() -> Outcome {
+    let (other, signature, _) = MODEL_CASES[UNLIKE_ITS_SIGNATURE];
+    let groups = groups_of(vec![icon_signature("Self", 0, 0, signature)?]);
+    let icons = [measured_icon(signature)?, measured_icon(other)?];
+    let one_comparison = WorkMeter::allowing(ONE_COMPARISON_UNITS);
+    assert!(likeness(&groups, &icons).any_alike(EVERY_GROUP, &one_comparison)?);
+    Ok(())
+}
+
+#[test]
+fn an_allowance_of_one_comparison_stops_after_a_first_icon_unlike_and_caches_nothing() -> Outcome {
+    let (other, signature, _) = MODEL_CASES[UNLIKE_ITS_SIGNATURE];
+    let groups = groups_of(vec![icon_signature("Self", 0, 0, signature)?]);
+    let icons = [measured_icon(other)?, measured_icon(signature)?];
+    let mut compared = likeness(&groups, &icons);
+    let one_comparison = WorkMeter::allowing(ONE_COMPARISON_UNITS);
+    assert!(matches!(
+        compared.any_alike(EVERY_GROUP, &one_comparison),
+        Err(InputError::WorkSpent)
+    ));
+    assert!(compared.any_alike(EVERY_GROUP, &WorkMeter::unlimited())?);
+    Ok(())
+}

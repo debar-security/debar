@@ -16,7 +16,8 @@ use sha2::{Digest as _, Sha256};
 
 use acceptance::windows_executable::{
     IconBitmap, VERSION_LANGUAGES_AT, VERSION_NAMES_AT, VersionResource, WindowsExecutable,
-    WindowsSection, icon_group, icon_resources, utf16, version_resources,
+    WindowsSection, icon_group, icon_resources, icon_resources_after_a_named_group_and_id_entries,
+    program_resources_address, program_with_resources, utf16, version_resources,
     version_string_from_its_key, with_resource_directory,
 };
 use acceptance::{
@@ -1178,9 +1179,49 @@ Icon.TwoColours;Engine:51-255,Target:1,IconGroup1:H1;0;4d5a
 Icon.TwoColoursOverGray;Engine:51-255,Target:1,IconGroup1:J1;0;4d5a
 ";
 const ICON_MATCHING_OFF: &[u8] = b"PE:0xBFF7F\n";
-const ICON_RESOURCES_AT: usize = 0x600;
+const LARGE_DIRECTORY_SHA256: &str =
+    "f7b6ecec7071f9a2880e25a8ed1d2b84b9743da060b9760ec1f317d3d6982dcf";
 const DLL_FLAG: u16 = 0x2000;
 const FILE_CHARACTERISTICS_AT: usize = 0x96;
+
+fn detected_with_group_names(test: &str, icon_group: &[u8], logical_group: &[u8]) -> Vec<String> {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let icons = [
+        b"Red.Square:".as_slice(),
+        icon_group,
+        b":G2:",
+        RED_SQUARE.as_bytes(),
+        b"\n",
+    ]
+    .concat();
+    let logical = [
+        b"Icon.Raw;Engine:51-255,Target:1,IconGroup1:".as_slice(),
+        logical_group,
+        b";0;4d5a\n",
+    ]
+    .concat();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.idb"), &icons).unwrap();
+    write_file(&databases.join("local.ldb"), &logical).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    detected(&directory, &compiled.image, &one_group(vec![red_square()]))
+}
+
+fn icon_group_names_are_compared_byte_for_byte(requirement: &str) {
+    let replacement_character = "\u{FFFD}".as_bytes();
+    assert!(
+        detected_with_group_names("icon-group-bytes-differ", replacement_character, &[0xFF])
+            .is_empty(),
+        "{requirement}: a group of byte FF is not a group of U+FFFD"
+    );
+    assert_eq!(
+        detected_with_group_names("icon-group-bytes-equal", &[0xFF], &[0xFF]),
+        unofficial(&["Icon.Raw"]),
+        "{requirement}: a group of byte FF is itself"
+    );
+}
 
 fn icon_databases(test: &str, switch_lines: Option<&[u8]>) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
@@ -1307,37 +1348,21 @@ fn png_icon() -> Vec<u8> {
 }
 
 fn with_icons(groups: &[(u32, Vec<Vec<u8>>)], icons: &[(u16, Vec<u8>)]) -> Vec<u8> {
-    let tree = icon_resources(RESOURCES_ADDRESS, groups, icons);
-    let raw_size = u32::try_from(tree.len().next_multiple_of(0x200)).unwrap();
-    let executable = WindowsExecutable {
-        entry_point_address: 0x1010,
-        section_alignment: 0x1000,
-        file_alignment: 0x200,
-        headers_size: 0x400,
-        sections: vec![
-            WindowsSection {
-                virtual_address: 0x1000,
-                virtual_size: 0x200,
-                raw_pointer: 0x400,
-                raw_size: 0x200,
-            },
-            WindowsSection {
-                virtual_address: RESOURCES_ADDRESS,
-                virtual_size: raw_size,
-                raw_pointer: 0x600,
-                raw_size,
-            },
-        ],
-        length: ICON_RESOURCES_AT + usize::try_from(raw_size).unwrap(),
-    };
-    let mut bytes = executable.bytes();
-    bytes[ICON_RESOURCES_AT..ICON_RESOURCES_AT + tree.len()].copy_from_slice(&tree);
-    with_resource_directory(
-        &mut bytes,
+    with_resource_tree(&icon_resources(RESOURCES_ADDRESS, groups, icons))
+}
+
+fn red_square_after_a_named_group_and_every_id_entry() -> Vec<u8> {
+    with_resource_tree(&icon_resources_after_a_named_group_and_id_entries(
         RESOURCES_ADDRESS,
-        u32::try_from(tree.len()).unwrap(),
-    );
-    bytes
+        u16::MAX,
+        &icon_group(&[1]),
+        (1, &red_square()),
+    ))
+}
+
+fn with_resource_tree(tree: &[u8]) -> Vec<u8> {
+    assert_eq!(program_resources_address(), RESOURCES_ADDRESS);
+    program_with_resources(tree)
 }
 
 fn one_group(icons: Vec<Vec<u8>>) -> Vec<u8> {
@@ -1436,6 +1461,45 @@ fn only_the_first_name_holding_a_group_is_compared(
     );
 }
 
+fn icons_square_enough_and_under_a_large_directory_are_compared(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let red_square_detections =
+        unofficial(&["Icon.First", "Icon.Second", "Icon.Both", "Icon.AnyFirst"]);
+    assert_eq!(
+        detected(
+            directory,
+            image,
+            &one_group(vec![red_rectangle_32_wide(24)])
+        ),
+        red_square_detections.clone(),
+        "{requirement}: 32 by 24 is square enough"
+    );
+    assert!(
+        detected(
+            directory,
+            image,
+            &one_group(vec![red_rectangle_32_wide(23)])
+        )
+        .is_empty(),
+        "{requirement}: 32 by 23 is far from square"
+    );
+
+    let large_directory = red_square_after_a_named_group_and_every_id_entry();
+    assert_eq!(
+        lowercase_hex(&Sha256::digest(&large_directory)),
+        LARGE_DIRECTORY_SHA256,
+        "{requirement}: the file the reference proof extracted its icon from"
+    );
+    assert_eq!(
+        detected(directory, image, &large_directory),
+        red_square_detections.clone(),
+        "{requirement}: a group under more than 65,535 named and ID entries"
+    );
+}
+
 #[test]
 fn a_windows_executable_whose_icon_is_like_an_icon_signature_in_the_named_groups_is_detected() {
     const REQUIREMENT: &str =
@@ -1471,6 +1535,7 @@ fn a_windows_executable_whose_icon_is_like_an_icon_signature_in_the_named_groups
     );
 
     only_the_first_name_holding_a_group_is_compared(&directory, image, REQUIREMENT);
+    icon_group_names_are_compared_byte_for_byte(REQUIREMENT);
     for (side, height_field) in [(8u32, 16u32), (512, 1024), (32, 40)] {
         let mut out_of_shape = red_square();
         out_of_shape[4..8].copy_from_slice(&side.to_le_bytes());
@@ -1481,24 +1546,7 @@ fn a_windows_executable_whose_icon_is_like_an_icon_signature_in_the_named_groups
         );
     }
 
-    assert_eq!(
-        detected(
-            &directory,
-            image,
-            &one_group(vec![red_rectangle_32_wide(24)])
-        ),
-        red_square_detections,
-        "{REQUIREMENT}: 32 by 24 is square enough"
-    );
-    assert!(
-        detected(
-            &directory,
-            image,
-            &one_group(vec![red_rectangle_32_wide(23)])
-        )
-        .is_empty(),
-        "{REQUIREMENT}: 32 by 23 is far from square"
-    );
+    icons_square_enough_and_under_a_large_directory_are_compared(&directory, image, REQUIREMENT);
 
     let unreadable_first = one_group(vec![png_icon(), red_square()]);
     assert_eq!(

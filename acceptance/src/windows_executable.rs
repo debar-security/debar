@@ -384,6 +384,127 @@ pub fn icon_resources(
     bytes
 }
 
+const PROGRAM_RESOURCES_ADDRESS: u32 = 0x2000;
+const PROGRAM_RESOURCES_AT: usize = 0x600;
+
+#[must_use]
+pub const fn program_resources_address() -> u32 {
+    PROGRAM_RESOURCES_ADDRESS
+}
+
+#[must_use]
+pub fn program_with_resources(tree: &[u8]) -> Vec<u8> {
+    let raw_size = u32::try_from(tree.len().next_multiple_of(0x200)).unwrap_or(u32::MAX);
+    let executable = WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: 0x400,
+        sections: vec![
+            WindowsSection {
+                virtual_address: 0x1000,
+                virtual_size: 0x200,
+                raw_pointer: 0x400,
+                raw_size: 0x200,
+            },
+            WindowsSection {
+                virtual_address: PROGRAM_RESOURCES_ADDRESS,
+                virtual_size: raw_size,
+                raw_pointer: 0x600,
+                raw_size,
+            },
+        ],
+        length: PROGRAM_RESOURCES_AT.saturating_add(usize::try_from(raw_size).unwrap_or(0)),
+    };
+    let mut bytes = executable.bytes();
+    put_at(&mut bytes, PROGRAM_RESOURCES_AT, tree);
+    with_resource_directory(
+        &mut bytes,
+        PROGRAM_RESOURCES_ADDRESS,
+        u32::try_from(tree.len()).unwrap_or(u32::MAX),
+    );
+    bytes
+}
+
+#[must_use]
+pub fn icon_resources_after_a_named_group_and_id_entries(
+    address: u32,
+    id_entries: u16,
+    group: &[u8],
+    icon: (u16, &[u8]),
+) -> Vec<u8> {
+    let mut bytes = vec![0u8; DIRECTORY_BYTES];
+    put_at(&mut bytes, 14, &2u16.to_le_bytes());
+    bytes.resize(DIRECTORY_BYTES.saturating_add(2 * DIRECTORY_ENTRY_BYTES), 0);
+    let icon_names = directory(&mut bytes, 1);
+    let icon_languages = directory(&mut bytes, 1);
+    let icon_data = data(&mut bytes, address, icon.1);
+    let first_entry = |directory: usize| directory.saturating_add(DIRECTORY_BYTES);
+    put_entry(
+        &mut bytes,
+        DIRECTORY_BYTES,
+        ICON_TYPE,
+        SUBDIRECTORY | offset(icon_names),
+    );
+    put_entry(
+        &mut bytes,
+        first_entry(icon_names),
+        u32::from(icon.0),
+        SUBDIRECTORY | offset(icon_languages),
+    );
+    put_entry(
+        &mut bytes,
+        first_entry(icon_languages),
+        ENGLISH,
+        offset(icon_data),
+    );
+    let group_names = directory(&mut bytes, usize::from(id_entries).saturating_add(1));
+    put_at(
+        &mut bytes,
+        group_names.saturating_add(12),
+        &1u16.to_le_bytes(),
+    );
+    put_at(
+        &mut bytes,
+        group_names.saturating_add(14),
+        &id_entries.to_le_bytes(),
+    );
+    for (position, id) in (1usize..).zip(0..u32::from(id_entries)) {
+        let entry =
+            first_entry(group_names).saturating_add(position.saturating_mul(DIRECTORY_ENTRY_BYTES));
+        put_at(&mut bytes, entry, &id.to_le_bytes());
+    }
+    let group_name_text = bytes.len();
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(u16::from(b'G').to_le_bytes());
+    let group_languages = directory(&mut bytes, 1);
+    let group_data = data(&mut bytes, address, group);
+    put_entry(
+        &mut bytes,
+        DIRECTORY_BYTES.saturating_add(DIRECTORY_ENTRY_BYTES),
+        ICON_GROUP_TYPE,
+        SUBDIRECTORY | offset(group_names),
+    );
+    put_entry(
+        &mut bytes,
+        first_entry(group_names),
+        SUBDIRECTORY | offset(group_name_text),
+        SUBDIRECTORY | offset(group_languages),
+    );
+    put_entry(
+        &mut bytes,
+        first_entry(group_languages),
+        ENGLISH,
+        offset(group_data),
+    );
+    bytes
+}
+
+fn put_entry(bytes: &mut [u8], at: usize, name: u32, offset: u32) {
+    put_at(bytes, at, &name.to_le_bytes());
+    put_at(bytes, at.saturating_add(4), &offset.to_le_bytes());
+}
+
 fn directory(bytes: &mut Vec<u8>, ids: usize) -> usize {
     let at = bytes.len();
     bytes.resize(

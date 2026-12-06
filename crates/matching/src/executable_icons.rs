@@ -82,6 +82,7 @@ impl IconLikeness {
 
     pub fn set_icons(&mut self, icons: Vec<MeasuredIcon>) {
         self.icons = Some(icons);
+        self.alike.fill(None);
     }
 
     pub fn any_alike(

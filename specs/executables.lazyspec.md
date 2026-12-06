@@ -75,7 +75,9 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - A logical signature naming `IconGroup1`, `IconGroup2` or both is detected only when an icon of the executable is like an icon signature whose groups it names, as the reference scanner judges likeness on amd64 or on arm64.
 - An icon is judged the same way on every platform Debar runs on.
 - An omitted `IconGroup1` or `IconGroup2`, or one naming `*`, names every group of its field; a group no icon signature names selects none.
+- A group is named by the exact bytes of its name, whatever they are.
 - Only the icons of the first name under the executable's icon groups that holds a group are compared, in every language.
+- A directory of the icon resources that lists more than 65,535 named and ID entries together is walked in full, and the icons it leads to are compared.
 - An icon that is a PNG image, smaller than 16 or larger than 256 pixels a side, or far from square is never like an icon signature.
 - A library (a DLL) is never detected by its icons.
 - Icons are compared from at most `limits.icon-group-entries` icon group entries, 100 by default; `--max-iconspe` sets it, 0 meaning 1.
