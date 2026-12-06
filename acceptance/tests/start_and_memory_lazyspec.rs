@@ -139,6 +139,64 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
         held_for_the_retry <= SCAN_MEMORY_BUDGET_BYTES,
         "{REQUIREMENT}: {held_for_the_retry} bytes for a PDF stream retried near its start"
     );
+
+    let waiting = directory.join("waiting");
+    std::fs::create_dir_all(&waiting).unwrap();
+    let waiting_databases = part_waiting_for_the_end_databases(&waiting);
+    let waits = file_whose_part_waits_for_the_end(&waiting);
+    let scanned =
+        scan_holding_produced_bytes(&waiting_databases.image, "16MiB", &waits, &waiting).unwrap();
+    let nothing_scanned =
+        scan_holding_produced_bytes(&waiting_databases.image, "16MiB", &unscanned, &waiting)
+            .unwrap();
+    let held_while_waiting = scanned
+        .peak_heap_bytes
+        .saturating_sub(nothing_scanned.peak_heap_bytes);
+    println!(
+        "peak heap bytes held for a signature waiting {WAITING_FILE_BYTES} bytes for the end: {held_while_waiting}"
+    );
+    let report = scanned
+        .seen
+        .iter()
+        .find(|line| line.get("verdict").is_some())
+        .unwrap();
+    assert!(
+        report["reported"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| *name == format!("{WAITS_FOR_THE_END}.UNOFFICIAL")),
+        "{REQUIREMENT}: the signature waiting for the end is not detected: {report}"
+    );
+    assert!(
+        held_while_waiting <= SCAN_MEMORY_BUDGET_BYTES,
+        "{REQUIREMENT}: {held_while_waiting} bytes while a signature waits for the end"
+    );
+}
+
+const WAITING_FILE_BYTES: usize = 4 * MEBIBYTE;
+const WAITS_FOR_THE_END: &str = "Waits.For.The.End";
+const ANCHOR_AT_EVERY_BYTE: u8 = b'A';
+const DETECTED_AT_THE_END: &[u8] = b"AxB";
+
+fn part_waiting_for_the_end_databases(directory: &Path) -> CompiledImage {
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    let signatures = format!(
+        "{WAITS_FOR_THE_END}:0:0,{WAITING_FILE_BYTES}:{}\nAnchor.At.Every.Byte:0:*:41414141??ff\n",
+        lowercase_hex(DETECTED_AT_THE_END)
+    );
+    write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
+    compile(&databases, directory, "waiting").unwrap()
+}
+
+fn file_whose_part_waits_for_the_end(directory: &Path) -> PathBuf {
+    let mut contents =
+        vec![ANCHOR_AT_EVERY_BYTE; WAITING_FILE_BYTES.saturating_sub(DETECTED_AT_THE_END.len())];
+    contents.extend_from_slice(DETECTED_AT_THE_END);
+    let path = directory.join("waits-for-the-end");
+    write_file(&path, &contents).unwrap();
+    path
 }
 
 const RETRIED_AFTER_BYTES: usize = 15 * MEBIBYTE;

@@ -17,6 +17,7 @@ use crate::backtracking_search::BacktrackingBound;
 use crate::executable_layout::{
     ExecutableLayout, LayoutState, VersionInformationNeed, placed_starts,
 };
+use crate::far_reaching::FarReaching;
 use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, UnwantedCategories,
 };
@@ -29,6 +30,7 @@ use crate::whole_object::{ChargedObjectBytes, WholeObject};
 use crate::work_meter::{ByteWork, WorkMeter};
 
 const POSITIONS_PER_PASS: u64 = 4096;
+const FARTHEST_QUEUED_REACH: u64 = POSITIONS_PER_PASS;
 const CHUNK_LENGTH: usize = 128 * 1024;
 const ARMED_FILTER_WORDS: usize = 1 << 10;
 const LONGEST_DEFERRED_REACH: u64 = 1 << 16;
@@ -322,6 +324,13 @@ struct Candidate {
     first_start: u64,
     last_start: u64,
     ready_at: u64,
+}
+
+impl Candidate {
+    #[inline]
+    fn reaches_far(&self) -> bool {
+        self.ready_at.saturating_sub(self.anchor) > FARTHEST_QUEUED_REACH
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -927,6 +936,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     positional: VecDeque<Candidate>,
     beyond_probed: VecDeque<Candidate>,
     queue: VecDeque<Candidate>,
+    far_reaching: FarReaching<Candidate>,
     hits: Vec<(u64, usize, AnchoredProgram)>,
     armed: ArmedParts,
     second_pass_search: Option<SecondPassSearch>,
@@ -947,6 +957,19 @@ pub struct PatternScan<'i, 'm, 'r> {
 enum TypeWeighing {
     NotWeighed,
     Weighed { winning_priority: Option<u32> },
+}
+
+impl TypeWeighing {
+    fn for_selection(selection: GroupSelection) -> Self {
+        match selection {
+            GroupSelection::TypeRecognitionAtEveryOffset(_) => Self::Weighed {
+                winning_priority: None,
+            },
+            GroupSelection::ForKind(_)
+            | GroupSelection::ForKindRecognisingTypes(_)
+            | GroupSelection::TypeRecognitionOnly(_) => Self::NotWeighed,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1070,6 +1093,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             positional_placed: false,
             positional: VecDeque::new(),
             beyond_probed: VecDeque::new(),
+            far_reaching: FarReaching::default(),
             queue: VecDeque::new(),
             hits: Vec::new(),
             armed: ArmedParts::default(),
@@ -1084,16 +1108,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 GroupSelection::ForKindRecognisingTypes(_)
                     | GroupSelection::TypeRecognitionAtEveryOffset(_)
             ),
-            type_weighing: if matches!(
-                request.selection,
-                GroupSelection::TypeRecognitionAtEveryOffset(_)
-            ) {
-                TypeWeighing::Weighed {
-                    winning_priority: None,
-                }
-            } else {
-                TypeWeighing::NotWeighed
-            },
+            type_weighing: TypeWeighing::for_selection(request.selection),
             stop_once_past: None,
             stopped: false,
             regular_expressions: RegularExpressions::default(),
@@ -1353,6 +1368,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.positional.clear();
         self.beyond_probed.clear();
         self.queue.clear();
+        self.far_reaching.clear();
         self.armed.clear();
         Ok(())
     }
@@ -1573,7 +1589,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
         if complete {
             while let Some(candidate) = self.positional.pop_front() {
-                self.queue.push_back(candidate);
+                self.queue_or_wait_far(candidate);
             }
         }
         self.verify_ready()?;
@@ -1783,10 +1799,23 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn insert_in_order(&mut self, candidate: Candidate) {
+        if candidate.reaches_far() {
+            self.wait_far(candidate);
+            return;
+        }
         let at = self
             .queue
             .partition_point(|queued| queued.anchor <= candidate.anchor);
         self.queue.insert(at, candidate);
+    }
+
+    #[inline]
+    fn queue_or_wait_far(&mut self, candidate: Candidate) {
+        if candidate.reaches_far() {
+            self.wait_far(candidate);
+        } else {
+            self.queue.push_back(candidate);
+        }
     }
 
     #[inline(never)]
@@ -1846,6 +1875,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.retained.get(start..end)
     }
 
+    #[inline]
     fn admit_positional_up_to(&mut self, position: u64) {
         while self
             .positional
@@ -1853,7 +1883,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .is_some_and(|candidate| candidate.first_start <= position)
         {
             if let Some(candidate) = self.positional.pop_front() {
-                self.queue.push_back(candidate);
+                self.queue_or_wait_far(candidate);
             }
         }
     }
@@ -1865,13 +1895,22 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         while let Some(candidate) = self.queue.front() {
             if self.stopped {
                 self.queue.clear();
+                self.far_reaching.clear();
                 return Ok(());
+            }
+            if self.far_reaching.first_ready_position() < candidate.anchor {
+                self.verify_first_far_reaching()?;
+                continue;
             }
             if self
                 .stop_once_past
                 .is_some_and(|window_end| candidate.anchor >= window_end)
             {
-                self.stopped = true;
+                if self.far_reaching_waits_before_the_stop() {
+                    self.queue.pop_front();
+                } else {
+                    self.stopped = true;
+                }
                 continue;
             }
             if !complete && candidate.ready_at > available {
@@ -1881,7 +1920,50 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 self.verify(&candidate)?;
             }
         }
+        while !self.stopped && self.far_reaching_probed_past() {
+            self.verify_first_far_reaching()?;
+        }
         Ok(())
+    }
+
+    #[inline(never)]
+    fn wait_far(&mut self, candidate: Candidate) {
+        self.far_reaching.wait(
+            candidate.ready_at,
+            candidate.anchor,
+            candidate.first_start,
+            candidate,
+        );
+    }
+
+    fn far_reaching_probed_past(&self) -> bool {
+        let first_ready = self.far_reaching.first_ready_position();
+        first_ready < self.probed_to
+            || (first_ready != u64::MAX && self.probed_to == self.object_length)
+    }
+
+    fn verify_first_far_reaching(&mut self) -> Result<(), PatternScanError> {
+        let Some(candidate) = self.far_reaching.take_first() else {
+            return Ok(());
+        };
+        let Some(window_end) = self
+            .stop_once_past
+            .filter(|window_end| candidate.anchor >= *window_end)
+        else {
+            return self.verify(&candidate);
+        };
+        self.stopped = self
+            .queue
+            .front()
+            .is_none_or(|queued| queued.anchor >= window_end)
+            && !self.far_reaching_waits_before_the_stop();
+        Ok(())
+    }
+
+    fn far_reaching_waits_before_the_stop(&self) -> bool {
+        self.stop_once_past
+            .zip(self.far_reaching.earliest_anchor())
+            .is_some_and(|(window_end, anchor)| anchor < window_end)
     }
 
     fn verify(&mut self, candidate: &Candidate) -> Result<(), PatternScanError> {
@@ -2189,9 +2271,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn release_unneeded(&mut self) {
-        let next_verified = self.queue.front().map_or(self.probed_to, |candidate| {
-            candidate.anchor.min(self.probed_to)
-        });
+        let next_verified = self
+            .queue
+            .front()
+            .map_or(self.probed_to, |candidate| {
+                candidate.anchor.min(self.probed_to)
+            })
+            .min(self.far_reaching.earliest_anchor().unwrap_or(u64::MAX));
         let oldest_deferred = self.drop_deferred_parts_no_successor_can_use(next_verified);
         let oldest_needed = self
             .queue
@@ -2200,6 +2286,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 candidate.first_start.min(self.probed_to)
             })
             .min(oldest_deferred)
+            .min(self.far_reaching.earliest_first_start().unwrap_or(u64::MAX))
             .saturating_sub(u64::from(self.lookback));
         let releasable = usize::try_from(oldest_needed.saturating_sub(self.first_retained))
             .unwrap_or(usize::MAX)
