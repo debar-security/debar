@@ -55,12 +55,12 @@ pub enum LogicalEvent {
     ProgramTrigger(LogicalOutcome),
     IfIconsMatch {
         icon_groups: IconGroupNames<Vec<u8>>,
-        then: SignatureOutcome,
+        then: PatternDetection,
     },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SignatureOutcome {
+enum SignatureOutcome {
     Detection(PatternDetection),
     ProgramTrigger(LogicalOutcome),
 }
@@ -73,8 +73,7 @@ impl SignatureOutcome {
         }
     }
 
-    #[must_use]
-    pub fn into_event(self) -> LogicalEvent {
+    fn into_event(self) -> LogicalEvent {
         match self {
             Self::Detection(detection) => LogicalEvent::Detection(detection),
             Self::ProgramTrigger(outcome) => LogicalEvent::ProgramTrigger(outcome),
@@ -479,10 +478,12 @@ impl<'m> LogicalState<'m> {
                 .map(|conditions| conditions.icon_groups)
                 .filter(IconGroupNames::names_any)
             {
-                if let LayoutState::Known(_) = layout {
+                if let (LayoutState::Known(_), SignatureOutcome::Detection(detection)) =
+                    (layout, outcome)
+                {
                     findings.events.push(LogicalEvent::IfIconsMatch {
                         icon_groups: icon_groups.map(<[u8]>::to_vec),
-                        then: outcome,
+                        then: detection,
                     });
                 }
                 continue;

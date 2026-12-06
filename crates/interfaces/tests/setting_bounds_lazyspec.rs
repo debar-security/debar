@@ -21,8 +21,8 @@ use debar_image::{
     IconSignature, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
     LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, ObjectKind, OwnBytes,
     Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    RegularExpressionSubsignature, SignatureGroup, Subsignature, TextNormalisation, TreeRepetition,
-    TypingRules, ValueComparison, compile_backtracking,
+    RegularExpressionSubsignature, SignatureGroup, SignatureProgramId, Subsignature,
+    TextNormalisation, TreeRepetition, TypingRules, ValueComparison, compile_backtracking,
 };
 use debar_interfaces::{EffectiveSettings, GivenSettings};
 use debar_matching::{
@@ -3814,6 +3814,20 @@ fn icon_image_naming(
     first_group: &[u8],
     unconditional_after: &[&str],
 ) -> Vec<u8> {
+    icon_image_with(
+        signature,
+        first_group,
+        LogicalOutcome::Detection,
+        unconditional_after,
+    )
+}
+
+fn icon_image_with(
+    signature: IconSignature,
+    first_group: &[u8],
+    icon_outcome: LogicalOutcome,
+    unconditional_after: &[&str],
+) -> Vec<u8> {
     let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
     builder.describe_object_kind(
         ObjectKind::WindowsExecutable,
@@ -3830,7 +3844,7 @@ fn icon_image_naming(
     });
     builder
         .add_logical_signature(&LogicalSignature {
-            outcome: LogicalOutcome::Detection,
+            outcome: icon_outcome,
             group: RAW,
             category: Category::Malware,
             name: LIKE_THE_LAST_ICON,
@@ -3916,6 +3930,7 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
     measuring_icons_is_charged_to_the_scan_time(&image, REQUIREMENT);
     icons_are_measured_only_for_a_group_holding_an_icon_signature(&measured.icons[0], REQUIREMENT);
     a_time_out_on_icons_keeps_the_other_detections_of_the_pass(&measured.icons[0], REQUIREMENT);
+    no_icon_is_measured_for_a_signature_program_trigger(&measured.icons[0], REQUIREMENT);
 
     for refused in ["unbounded", "0"] {
         let given = EffectiveSettings::from_given(&GivenSettings {
@@ -4025,4 +4040,32 @@ fn a_time_out_on_icons_keeps_the_other_detections_of_the_pass(
     let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
     assert_eq!(found, [UNCONDITIONAL], "{requirement}");
     assert_eq!(limits, [Limit::ScanTime], "{requirement}");
+}
+
+fn no_icon_is_measured_for_a_signature_program_trigger(icon: &MeasuredIcon, requirement: &str) {
+    let program = program_of_many_colours();
+    let image = icon_image_with(
+        icon_signature_of(icon),
+        b"G1",
+        LogicalOutcome::RunProgram(SignatureProgramId(0)),
+        &[],
+    );
+    let image = Image::open(&image).unwrap();
+    let report = scan(
+        &image,
+        &Held(&program),
+        &settings(&[("limits.scan-time", "1ms".to_owned())]),
+        &mut Unobserved,
+    );
+    assert_eq!(report.limits, [], "{requirement}");
+    assert!(
+        matches!(report.completion, Completion::Complete),
+        "{requirement}: {:?}",
+        report.completion
+    );
+    assert!(
+        report.work_spent < work_units_a_millisecond(),
+        "{requirement}: {}",
+        report.work_spent
+    );
 }

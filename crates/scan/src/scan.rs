@@ -11,9 +11,8 @@ use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
     PatternRequest, PatternSettings, Trust, TypeFound, container_entry_detections,
-    executable_section_detections,
-    executable_section_digest_need, whole_object_detections, whole_object_digest_need,
-    whole_object_trust, whole_object_trust_digest_need,
+    executable_section_detections, executable_section_digest_need, whole_object_detections,
+    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
 };
 
 use debar_platform::input::InputError;
@@ -953,7 +952,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             compared.any_alike(named, &self.ledger.shared_work())
         };
         match alike {
-            Ok(true) => Ok(IconsSettled::Event(then.into_event())),
+            Ok(true) => Ok(IconsSettled::Event(LogicalEvent::Detection(then))),
             Ok(false) => Ok(IconsSettled::NotAlike),
             Err(InputError::WorkSpent) => {
                 self.record_the_limit(Limit::ScanTime);

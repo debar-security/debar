@@ -77,7 +77,7 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - An omitted `IconGroup1` or `IconGroup2`, or one naming `*`, names every group of its field; a group no icon signature names selects none.
 - A group is named by the exact bytes of its name, whatever they are.
 - Only the icons of the first name under the executable's icon groups that holds a group are compared, in every language.
-- A directory of the icon resources that lists more than 65,535 named and ID entries together is walked in full, and the icons it leads to are compared.
+- A directory of the icon resources that lists more than 65,535 named and ID entries together is walked in full to find the first name that holds a group, and only that name's icons are compared.
 - An icon that is a PNG image, smaller than 16 or larger than 256 pixels a side, or far from square is never like an icon signature.
 - A library (a DLL) is never detected by its icons.
 - Icons are compared from at most `limits.icon-group-entries` icon group entries, 100 by default; `--max-iconspe` sets it, 0 meaning 1.

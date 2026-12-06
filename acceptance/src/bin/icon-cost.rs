@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
@@ -54,7 +55,7 @@ fn measure() -> Outcome<()> {
         std::env::consts::ARCH
     );
     println!(
-        "| entries | instructions, icons on | instructions, icons off | icons' instructions an entry | seconds on / off | peak KiB on / off |"
+        "| entries | instructions, icons on | instructions, icons off | icons' instructions an entry | seconds on / off | peak KiB on / off, sampled every 5 ms (a lower bound) |"
     );
     println!("| --- | --- | --- | --- | --- | --- |");
     for entries in ENTRY_COUNTS {
@@ -170,23 +171,93 @@ fn scan_arguments(image: &Path, program: &Path, entries: u16) -> Outcome<Vec<Pat
     ])
 }
 
+enum ScanEnd {
+    Succeeded,
+    Failed { status: String, stderr: String },
+}
+
 fn peak_memory_of(command: &mut Command) -> Outcome<u64> {
     let mut child = command
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
     let status_file = PathBuf::from(format!("/proc/{}/status", child.id()));
-    let mut peak = 0;
-    while child.try_wait()?.is_none() {
-        if let Ok(status) = fs::read_to_string(&status_file) {
-            let high_water_mark = status
-                .lines()
-                .find_map(|line| line.strip_prefix("VmHWM:"))
-                .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
-                .unwrap_or(0);
-            peak = peak.max(high_water_mark);
+    let mut peak = None;
+    let status = loop {
+        if let Some(sampled) = sampled_high_water_mark(&status_file) {
+            peak = Some(peak.map_or(sampled, |known: u64| known.max(sampled)));
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
         }
         thread::sleep(PEAK_MEMORY_POLL);
+    };
+    let ended = if status.success() {
+        ScanEnd::Succeeded
+    } else {
+        let mut stderr = String::new();
+        if let Some(mut pipe) = child.stderr.take() {
+            pipe.read_to_string(&mut stderr)?;
+        }
+        ScanEnd::Failed {
+            status: status.to_string(),
+            stderr,
+        }
+    };
+    peak_of_the_scan(ended, peak)
+}
+
+fn peak_of_the_scan(ended: ScanEnd, sampled_peak: Option<u64>) -> Outcome<u64> {
+    match (ended, sampled_peak) {
+        (ScanEnd::Failed { status, stderr }, _) => {
+            Err(Failure(format!("the scan ended with {status}: {stderr}")))
+        }
+        (ScanEnd::Succeeded, None) => Err(Failure(
+            "the scan ended before its memory could be sampled".to_owned(),
+        )),
+        (ScanEnd::Succeeded, Some(peak)) => Ok(peak),
     }
-    Ok(peak)
+}
+
+fn sampled_high_water_mark(status_file: &Path) -> Option<u64> {
+    fs::read_to_string(status_file).ok().and_then(|status| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScanEnd, peak_of_the_scan};
+
+    #[test]
+    fn a_scan_that_failed_is_a_failure_naming_how_it_ended() {
+        let failed = ScanEnd::Failed {
+            status: "signal: 9 (SIGKILL)".to_owned(),
+            stderr: "killed".to_owned(),
+        };
+        let Err(failure) = peak_of_the_scan(failed, Some(4096)) else {
+            panic!("a failed scan gave a measured row");
+        };
+        assert!(
+            failure.0.contains("signal: 9") && failure.0.contains("killed"),
+            "{}",
+            failure.0
+        );
+    }
+
+    #[test]
+    fn a_scan_with_no_memory_sample_is_a_failure_never_a_zero() {
+        assert!(peak_of_the_scan(ScanEnd::Succeeded, None).is_err());
+        assert!(matches!(
+            peak_of_the_scan(ScanEnd::Succeeded, Some(0)),
+            Ok(0)
+        ));
+        assert!(matches!(
+            peak_of_the_scan(ScanEnd::Succeeded, Some(4096)),
+            Ok(4096)
+        ));
+    }
 }
