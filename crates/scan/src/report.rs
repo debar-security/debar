@@ -1,6 +1,6 @@
 use std::fmt;
 
-use debar_formats::{Fact, Limit};
+use debar_formats::{Fact, Limit, StoreFault};
 use debar_image::{ImageError, ObjectKind};
 use debar_matching::{ContainerEntryError, PatternScanError};
 use debar_platform::input::InputError;
@@ -58,6 +58,7 @@ pub enum ScanFailure {
     ModuleOutputsBeyondBound {
         most: u64,
     },
+    Store(StoreFault),
 }
 
 impl fmt::Display for ScanFailure {
@@ -89,6 +90,7 @@ impl fmt::Display for ScanFailure {
                 formatter,
                 "format modules gave more than {most} views, entries and facts in one scan"
             ),
+            Self::Store(fault) => write!(formatter, "{fault}"),
         }
     }
 }

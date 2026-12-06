@@ -110,6 +110,7 @@ impl Unwanted {
             largest_object_for_regular_expressions,
             limits: scan_limits.limits,
             alert_on_limits: scan_limits.alert_on_limits,
+            spill: None,
             facts: Facts::NotGathered,
             object_steps: scan_limits.object_steps,
         }

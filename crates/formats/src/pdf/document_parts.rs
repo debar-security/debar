@@ -317,6 +317,11 @@ mod tests {
                     bytes.read_at(0, &mut all).unwrap();
                     all
                 }
+                PartBytes::Kept(bytes) => {
+                    let mut all = vec![0u8; usize::try_from(bytes.length()).unwrap()];
+                    bytes.read_at(0, &mut all).unwrap();
+                    all
+                }
                 PartBytes::Window { .. } | PartBytes::HeldElsewhere { .. } => Vec::new(),
             };
             let produced = match &part.bytes {

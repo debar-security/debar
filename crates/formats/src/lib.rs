@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod authenticode;
+mod byte_store;
+mod byte_stream;
 mod bzip2;
 mod bzip2_stream;
 mod cabinet;
@@ -26,7 +28,6 @@ mod pdf;
 mod plain_text;
 mod prefix_codes;
 mod pulled;
-mod regenerated;
 mod seven_zip;
 mod tar;
 mod windows_executable_sections;
@@ -34,12 +35,14 @@ mod windows_executable_signatures;
 mod xz;
 mod zip;
 
+pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{ContextOfTheObject, ModuleContext, PartOutcome};
+pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use executable_layout::{ExecutableIcons, executable_icons, executable_layout};
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
-pub use held_bytes::{HeldBytes, ProducedBytesHeld};
+pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
 pub use limits::{Limit, Reached, Room};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use module::{

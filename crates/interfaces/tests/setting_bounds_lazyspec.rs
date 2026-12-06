@@ -7,7 +7,9 @@
 
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use debar_formats::{
     Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
@@ -31,9 +33,10 @@ use debar_matching::{
 };
 use debar_platform::filesystem::write_file_atomically;
 use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::spill::Spill;
 use debar_scan::{
     Completion, FormatModules, Limit, ObjectBytes, ScanFailure, ScanReport, ScanSettings, ScanTime,
-    Unobserved, Verdict, scan, scan_with_modules,
+    SpillOfTheProcess, Unobserved, Verdict, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -158,6 +161,11 @@ fn outputs_image() -> Vec<u8> {
     builder.finish().unwrap()
 }
 
+fn spill_of_the_process() -> &'static Arc<Spill> {
+    static SPILL: OnceLock<Arc<Spill>> = OnceLock::new();
+    SPILL.get_or_init(|| Arc::new(Spill::in_directory(Path::new("/tmp"), NonZeroUsize::MIN)))
+}
+
 fn settings(given: &[(&str, String)]) -> ScanSettings<'static> {
     let mut command_line = vec![("matching.every-match".to_owned(), "true".to_owned())];
     command_line.extend(
@@ -165,13 +173,17 @@ fn settings(given: &[(&str, String)]) -> ScanSettings<'static> {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), value.clone())),
     );
-    EffectiveSettings::from_given(&GivenSettings {
+    let settings = EffectiveSettings::from_given(&GivenSettings {
         settings_file: None,
         environment: Vec::new(),
         command_line,
     })
     .unwrap()
-    .scan_settings()
+    .scan_settings();
+    ScanSettings {
+        spill: Some(SpillOfTheProcess(spill_of_the_process())),
+        ..settings
+    }
 }
 
 struct Held<'b>(&'b [u8]);
@@ -700,11 +712,160 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_decompressed_gzip_or_z
             produced_again.verdict, held.verdict,
             "{REQUIREMENT}: {test}"
         );
+        if test == "produced-bytes-gzip" {
+            assert!(
+                produced_again.bytes_read <= held.bytes_read,
+                "{REQUIREMENT}: {test} read {} bytes of the file at 0B and {} at the default",
+                produced_again.bytes_read,
+                held.bytes_read
+            );
+        } else {
+            assert!(
+                produced_again.bytes_read > held.bytes_read,
+                "{REQUIREMENT}: {test} read {} bytes of the file at 0B and {} at the default",
+                produced_again.bytes_read,
+                held.bytes_read
+            );
+        }
+    }
+}
+
+const CABINET_MAGIC: &[u8] = b"MSCF";
+const CABINET_HEADER_BYTES: usize = 36;
+const CABINET_FOLDER_BYTES: usize = 8;
+const CABINET_FILE_ENTRY_BYTES: usize = 18;
+const CABINET_FILE_NAME: &[u8] = b"f\0";
+const CABINET_BLOCK_HEADER_BYTES: usize = 8;
+const CABINET_BLOCK_DATA_BYTES: usize = 32 * 1024;
+const CABINET_MSZIP: u16 = 1;
+const MSZIP_MARK: &[u8] = b"CK";
+const DECODED_PAST_A_MEBIBYTE: usize = 2 * 1024 * 1024;
+
+fn mszip_cabinet_with_one_file(contents: &[u8]) -> Vec<u8> {
+    let blocks: Vec<(Vec<u8>, usize)> = contents
+        .chunks(CABINET_BLOCK_DATA_BYTES)
+        .map(|block| {
+            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(block).unwrap();
+            (
+                [MSZIP_MARK, &encoder.finish().unwrap()].concat(),
+                block.len(),
+            )
+        })
+        .collect();
+    let files_at = CABINET_HEADER_BYTES + CABINET_FOLDER_BYTES;
+    let data_at = files_at + CABINET_FILE_ENTRY_BYTES;
+    let length = data_at
+        + blocks
+            .iter()
+            .map(|(payload, _)| CABINET_BLOCK_HEADER_BYTES + payload.len())
+            .sum::<usize>();
+    let mut cabinet = Vec::with_capacity(length);
+    cabinet.extend_from_slice(CABINET_MAGIC);
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&u32::try_from(length).unwrap().to_le_bytes());
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&u32::try_from(files_at).unwrap().to_le_bytes());
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&[3, 1]);
+    cabinet.extend_from_slice(&1u16.to_le_bytes());
+    cabinet.extend_from_slice(&1u16.to_le_bytes());
+    cabinet.extend_from_slice(&[0; 6]);
+    cabinet.extend_from_slice(&u32::try_from(data_at).unwrap().to_le_bytes());
+    cabinet.extend_from_slice(&u16::try_from(blocks.len()).unwrap().to_le_bytes());
+    cabinet.extend_from_slice(&CABINET_MSZIP.to_le_bytes());
+    cabinet.extend_from_slice(&u32::try_from(contents.len()).unwrap().to_le_bytes());
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&[0; 8]);
+    cabinet.extend_from_slice(CABINET_FILE_NAME);
+    for (payload, decoded_length) in &blocks {
+        cabinet.extend_from_slice(&0u32.to_le_bytes());
+        cabinet.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_le_bytes());
+        cabinet.extend_from_slice(&u16::try_from(*decoded_length).unwrap().to_le_bytes());
+        cabinet.extend_from_slice(payload);
+    }
+    cabinet
+}
+
+fn archives_image() -> Vec<u8> {
+    let mut builder = builder_typing(XZ_MAGIC, ObjectKind::Xz);
+    builder.add_type_magic(MagicTable::Files, 0, SEVEN_ZIP_MAGIC, ObjectKind::SevenZip);
+    builder.add_type_magic(
+        MagicTable::Files,
+        0,
+        CABINET_MAGIC,
+        ObjectKind::MicrosoftCabinet,
+    );
+    for kind in [
+        ObjectKind::Xz,
+        ObjectKind::SevenZip,
+        ObjectKind::MicrosoftCabinet,
+        ObjectKind::BinaryData,
+        ObjectKind::Text,
+    ] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: format!("{kind:?}"),
+                groups: vec![RAW],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: false,
+            },
+        );
+    }
+    add_body(&mut builder, RAW, IN_A_MEMBER, b"MEMBER-END-MARK");
+    builder.finish().unwrap()
+}
+
+fn decoded_past_a_mebibyte() -> Vec<u8> {
+    let mut contents = Vec::with_capacity(DECODED_PAST_A_MEBIBYTE + 64);
+    let mut line = 0u32;
+    while contents.len() < DECODED_PAST_A_MEBIBYTE {
+        contents.extend_from_slice(format!("line {line} of a decoded member\n").as_bytes());
+        line += 1;
+    }
+    contents.extend_from_slice(b"MEMBER-END-MARK\n");
+    contents
+}
+
+#[test]
+fn memory_produced_bytes_leaves_an_xz_file_a_7z_member_and_a_cab_file_decoded_once() {
+    const REQUIREMENT: &str =
+        "memory.produced-bytes Leaves An Xz File, A 7z Member And A CAB File Decoded Once";
+    let image = archives_image();
+    let image = Image::open(&image).unwrap();
+    let contents = decoded_past_a_mebibyte();
+    for (test, file) in [
+        (
+            "decoded-once-xz",
+            xz_with_a_large_dictionary(&contents, false),
+        ),
+        ("decoded-once-7z", seven_zip_with_one_file(&contents, 1)),
+        ("decoded-once-cab", mszip_cabinet_with_one_file(&contents)),
+    ] {
+        let held = scanned_from_the_file(&image, test, &file, None);
+        let spilled = scanned_from_the_file(&image, test, &file, Some("0B"));
+        assert_eq!(held.detections, [IN_A_MEMBER], "{REQUIREMENT}: {test}");
+        assert_eq!(spilled.detections, held.detections, "{REQUIREMENT}: {test}");
+        assert_eq!(spilled.verdict, held.verdict, "{REQUIREMENT}: {test}");
         assert!(
-            produced_again.bytes_read > held.bytes_read,
+            spilled.bytes_read <= held.bytes_read,
             "{REQUIREMENT}: {test} read {} bytes of the file at 0B and {} at the default",
-            produced_again.bytes_read,
+            spilled.bytes_read,
             held.bytes_read
+        );
+        assert!(
+            spilled.work_spent <= held.work_spent,
+            "{REQUIREMENT}: {test} spent {} of its time limit at 0B and {} at the default",
+            spilled.work_spent,
+            held.work_spent
         );
     }
 }
@@ -726,8 +887,14 @@ fn work_to_decode(bytes: usize) -> u64 {
 fn pdf_image() -> Vec<u8> {
     let mut builder = builder_typing(PDF_MAGIC, ObjectKind::Pdf);
     builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
+    builder.add_type_magic(MagicTable::Files, 0, ZIP_MAGIC, ObjectKind::Zip);
     describe(&mut builder, ObjectKind::Pdf, vec![RAW]);
-    for kind in [ObjectKind::Gzip, ObjectKind::Text, ObjectKind::BinaryData] {
+    for kind in [
+        ObjectKind::Gzip,
+        ObjectKind::Zip,
+        ObjectKind::Text,
+        ObjectKind::BinaryData,
+    ] {
         builder.describe_object_kind(
             kind,
             KindDescription {
@@ -1045,8 +1212,10 @@ impl Layout {
     fn image(self, program: &[u8], listed: u32) -> Vec<u8> {
         let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
         builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
+        builder.add_type_magic(MagicTable::Files, 0, ZIP_MAGIC, ObjectKind::Zip);
         describe(&mut builder, ObjectKind::WindowsExecutable, vec![RAW]);
         describe(&mut builder, ObjectKind::Gzip, vec![RAW]);
+        describe(&mut builder, ObjectKind::Zip, vec![RAW]);
         builder.set_engine_features(&[EngineFeature::ExecutableSectionHashes]);
         let md5 = DigestNeed {
             md5: true,
@@ -1300,9 +1469,9 @@ fn a_section_over_one_gibibyte_is_still_skipped_and_named(image: &Image<'_>, req
 }
 
 #[test]
-fn section_hashing_of_a_program_produced_again_from_a_gzip_member_counts_its_decode() {
+fn section_hashing_of_a_program_produced_again_from_a_zip_member_counts_its_decode() {
     let program = SPREAD.program();
-    let gzip = gzip_file(&program);
+    let member = zip_file_with_a_member_sized_only_in_its_central_directory("program", &program);
     let settings = settings(&[("memory.produced-bytes", "0B".to_owned())]);
     let work_with = |scanned: &[u8], listed: u32| {
         let image = SPREAD.image(&program, listed);
@@ -1313,7 +1482,7 @@ fn section_hashing_of_a_program_produced_again_from_a_gzip_member_counts_its_dec
     let hashing_work = |scanned: &[u8]| work_with(scanned, SPREAD.sections) - work_with(scanned, 0);
 
     let hashing_the_program_itself = hashing_work(&program);
-    let hashing_it_produced_again = hashing_work(&gzip);
+    let hashing_it_produced_again = hashing_work(&member);
 
     let decoded_window = 64 * 1024;
     let one_decode_past_its_first_window =
@@ -1388,10 +1557,12 @@ fn logical_image_and_bodies(
     let mut builder = builder_typing(MARK, ObjectKind::BinaryData);
     builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
     builder.add_type_magic(MagicTable::Files, 0, XZ_MAGIC, ObjectKind::Xz);
+    builder.add_type_magic(MagicTable::Files, 0, ZIP_MAGIC, ObjectKind::Zip);
     for kind in [
         ObjectKind::BinaryData,
         ObjectKind::Gzip,
         ObjectKind::Xz,
+        ObjectKind::Zip,
         ObjectKind::Text,
     ] {
         builder.describe_object_kind(kind, matched_kind(kind));
@@ -2116,7 +2287,7 @@ fn pdf_of_scripts_after_a_decoy() -> Vec<u8> {
         document.extend_from_slice(b"\nendstream\nendobj\n");
     }
     document.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
-    gzip_file(&document)
+    zip_file_with_a_member_sized_only_in_its_central_directory("scripts.pdf", &document)
 }
 
 struct ReportFromTheFile {
@@ -2436,14 +2607,12 @@ fn bytes_in_memory_are_matched_where_they_are(requirement: &str) {
     let image = backreference_across_pages_image();
     let image = Image::open(&image).unwrap();
     let contents = backreference_across_pages_contents();
-    for (test, member) in [
-        ("whole-object-bytes-held-gzip-member", gzip_file(&contents)),
-        (
-            "whole-object-bytes-held-xz-member",
-            xz_declaring_a_large_dictionary(&contents),
-        ),
-    ] {
-        let member = file_holding(test, &member);
+    {
+        let test = "whole-object-bytes-held-zip-member";
+        let member = file_holding(
+            test,
+            &zip_file_with_a_member_sized_only_in_its_central_directory("held", &contents),
+        );
         let held = scanned_whole(&image, &member, &[]);
         let at_0b = scanned_whole(&image, &member, &whole_object_bytes(Some("0B")));
         assert_eq!(
@@ -2557,16 +2726,9 @@ fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &
 fn a_decoded_object_paged_reaches_the_scan_time_sooner(image: &Image<'_>, requirement: &str) {
     let filler = vec![b'.'; 8 * 1024 * 1024];
     let contents = marked(&[&filler, b" x123y var abc=abc; CMP:\x02\x01 ", TAIL]);
-    for (test, member) in [
-        ("whole-object-bytes-decoded-gzip", gzip_file(&contents)),
-        (
-            "whole-object-bytes-decoded-xz",
-            xz_declaring_a_large_dictionary(&contents),
-        ),
-    ] {
-        let decoded = file_holding(test, &member);
-        produced_again_reaches_the_scan_time_sooner(image, &decoded, requirement);
-    }
+    let member = zip_file_with_a_member_sized_only_in_its_central_directory("decoded", &contents);
+    let decoded = file_holding("whole-object-bytes-decoded-zip", &member);
+    produced_again_reaches_the_scan_time_sooner(image, &decoded, requirement);
 }
 
 fn produced_again_reaches_the_scan_time_sooner(
@@ -2711,7 +2873,7 @@ fn detected(report: &ScanReport) -> Vec<String> {
 
 fn a_pdf_in_a_member_produced_again_stops_on_scan_time_named(image: &Image<'_>, requirement: &str) {
     let file = pdf_of_scripts_after_a_decoy();
-    let test = "object-streams-in-a-gzip-member-scan-time";
+    let test = "object-streams-in-a-zip-member-scan-time";
     let held_nowhere = || ("memory.produced-bytes", "0B".to_owned());
     let unbounded = report_from_the_file(
         image,
@@ -2760,7 +2922,7 @@ fn a_pdf_in_a_member_produced_again_sees_alike_or_stops_on_the_read_allowance_na
     requirement: &str,
 ) {
     let file = pdf_of_scripts_after_a_decoy();
-    let test = "object-streams-in-a-gzip-member-reads";
+    let test = "object-streams-in-a-zip-member-reads";
     let scan_size = || ("limits.scan-size", "4MiB".to_owned());
     let held = report_from_the_file(image, test, &file, &[scan_size()]);
     assert!(

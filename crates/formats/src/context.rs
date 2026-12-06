@@ -1,11 +1,15 @@
+use std::fmt;
+use std::rc::Rc;
+
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 use debar_platform::input::ObjectBytes;
 
+use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
 use crate::limits::{Limit, Reached, Room};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct ModuleContext {
     room: Room,
     room_to_produce: u64,
@@ -25,6 +29,19 @@ pub struct ModuleContext {
     work: WorkMeter,
     refusals: Vec<Reached>,
     produced_bytes_held: ProducedBytesHeld,
+    store: Option<Rc<dyn ByteStore>>,
+}
+
+impl fmt::Debug for ModuleContext {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ModuleContext")
+            .field("room", &self.room)
+            .field("current_kind", &self.current_kind)
+            .field("refusals", &self.refusals)
+            .field("keeps_produced_bytes", &self.store.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +96,20 @@ impl ModuleContext {
             work,
             refusals: Vec::new(),
             produced_bytes_held: produced_bytes_held.clone(),
+            store: None,
+        }
+    }
+
+    #[must_use]
+    pub fn keeping_produced_bytes_in(mut self, store: Rc<dyn ByteStore>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    pub fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        match &self.store {
+            Some(store) => store.produce(),
+            None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
         }
     }
 
@@ -165,8 +196,26 @@ impl ModuleContext {
 
     #[must_use]
     pub fn room_to_produce(&self) -> u64 {
+        self.room_free_now().saturating_add(
+            self.store
+                .as_ref()
+                .map_or(0, |store| store.memory_it_can_give_back()),
+        )
+    }
+
+    fn room_free_now(&self) -> u64 {
         self.room_to_produce
             .saturating_sub(self.produced_bytes_held.bytes())
+    }
+
+    fn room_made_for(&self, bytes: u64) -> bool {
+        let free = self.room_free_now();
+        if bytes > free
+            && let Some(store) = &self.store
+        {
+            store.give_back_memory(bytes.saturating_sub(free));
+        }
+        bytes <= self.room_free_now()
     }
 
     #[must_use]
@@ -176,12 +225,12 @@ impl ModuleContext {
     }
 
     pub(crate) fn charge(&self, bytes: u64) -> Option<ChargedRoom> {
-        (bytes <= self.room_to_produce())
+        self.room_made_for(bytes)
             .then(|| ChargedRoom::charged_to(&self.produced_bytes_held, bytes))
     }
 
     pub fn hold(&self, bytes: Vec<u8>) -> Result<HeldBytes, Vec<u8>> {
-        if ObjectBytes::length(bytes.as_slice()) > self.room_to_produce() {
+        if !self.room_made_for(ObjectBytes::length(bytes.as_slice())) {
             return Err(bytes);
         }
         Ok(HeldBytes::charged_to(&self.produced_bytes_held, bytes))

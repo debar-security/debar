@@ -75,14 +75,6 @@ impl Coder<'_> {
 }
 
 impl CoderSource {
-    pub fn decoder_memory(self) -> u64 {
-        match self.main {
-            Some(MainCoder::Lzma { .. } | MainCoder::Lzma2) => self.history_window(),
-            Some(coder) => coder.model_memory(),
-            None => 0,
-        }
-    }
-
     fn history_window(self) -> u64 {
         self.length.min(self.largest_history).max(SMALLEST_HISTORY)
     }

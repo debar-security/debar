@@ -101,20 +101,12 @@ fn limits_named(report: &ScanReport) -> Vec<Limit> {
     report.limits.iter().map(|event| event.limit).collect()
 }
 
-struct Spent {
-    held: u64,
-    regenerated: u64,
-}
-
-fn spent_without_a_scan_time() -> Spent {
+fn spent_without_a_scan_time(most_produced_bytes_held: Option<u64>) -> u64 {
     let unlimited = Limits {
         longest_scan: None,
         ..Limits::default()
     };
-    Spent {
-        held: scanned_holding(None, &unlimited).work_spent,
-        regenerated: scanned_holding(Some(0), &unlimited).work_spent,
-    }
+    scanned_holding(most_produced_bytes_held, &unlimited).work_spent
 }
 
 fn the_shortest_scan_time_allowing(work: u64) -> ScanTime {
@@ -122,56 +114,27 @@ fn the_shortest_scan_time_allowing(work: u64) -> ScanTime {
     ScanTime::from_milliseconds(work.div_ceil(work_per_millisecond))
 }
 
-fn scanned_within(longest_scan: ScanTime) -> (ScanReport, ScanReport) {
+#[test]
+fn a_decoded_object_is_charged_one_decoding_however_few_of_its_bytes_are_held() {
+    let held = spent_without_a_scan_time(None);
+    let none_held = spent_without_a_scan_time(Some(0));
+
+    assert_eq!(none_held, held);
+}
+
+#[test]
+fn the_shortest_scan_time_that_completes_held_completes_holding_none() {
+    let longest_scan = the_shortest_scan_time_allowing(spent_without_a_scan_time(None));
     let limits = Limits {
         longest_scan: Some(longest_scan),
         ..Limits::default()
     };
-    (
-        scanned_holding(None, &limits),
-        scanned_holding(Some(0), &limits),
-    )
-}
 
-#[test]
-fn decoding_an_object_again_because_its_bytes_are_not_held_is_charged_to_the_scan_time() {
-    let spent = spent_without_a_scan_time();
-
-    assert!(
-        spent.regenerated > spent.held,
-        "regenerated {} against held {}",
-        spent.regenerated,
-        spent.held
-    );
-}
-
-#[test]
-fn a_scan_time_limit_with_room_to_decode_again_is_reached_neither_held_nor_regenerated() {
-    let spent = spent_without_a_scan_time();
-    let (held, regenerated) = scanned_within(the_shortest_scan_time_allowing(spent.regenerated));
+    let held = scanned_holding(None, &limits);
+    let none_held = scanned_holding(Some(0), &limits);
 
     assert_eq!(
-        (limits_named(&held), limits_named(&regenerated)),
+        (limits_named(&held), limits_named(&none_held)),
         (Vec::new(), Vec::new())
-    );
-}
-
-#[test]
-fn holding_fewer_produced_bytes_can_make_the_scan_time_limit_arrive_sooner() {
-    let spent = spent_without_a_scan_time();
-    let longest_scan = the_shortest_scan_time_allowing(spent.held);
-    let allowed = longest_scan.work_allowed();
-    assert!(
-        spent.held <= allowed && spent.regenerated > allowed,
-        "held {} and regenerated {} against {allowed} allowed",
-        spent.held,
-        spent.regenerated
-    );
-
-    let (held, regenerated) = scanned_within(longest_scan);
-
-    assert_eq!(
-        (limits_named(&held), limits_named(&regenerated)),
-        (Vec::new(), vec![Limit::ScanTime])
     );
 }
