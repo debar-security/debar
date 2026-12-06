@@ -119,8 +119,37 @@ impl DirectoryDescriptor {
 }
 
 fn c_name(name: &OsStr) -> io::Result<CString> {
-    if name.as_bytes().contains(&b'/') {
+    let reaches_elsewhere = matches!(name.as_bytes(), b"" | b"." | b"..");
+    if reaches_elsewhere || name.as_bytes().contains(&b'/') {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
     CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_name_inside_the_directory_is_reached() {
+        let directory = DirectoryDescriptor::open(Path::new("/")).unwrap();
+        for elsewhere in ["", ".", "..", "a/b", "/etc", "../a"] {
+            let name = OsStr::new(elsewhere);
+            for outcome in [
+                directory.open_child_directory(name).map(drop),
+                directory
+                    .open_child_file(name, ChildFile::Existing)
+                    .map(drop),
+                directory.remove_child(name, true),
+                directory.rename_child_without_replacing(name, OsStr::new("x")),
+                directory.rename_child_without_replacing(OsStr::new("x"), name),
+            ] {
+                assert_eq!(
+                    outcome.map_err(|error| error.kind()),
+                    Err(io::ErrorKind::InvalidInput),
+                    "{elsewhere:?}"
+                );
+            }
+        }
+    }
 }

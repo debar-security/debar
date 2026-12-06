@@ -129,16 +129,36 @@ fn probe(private_directory: &Path, keys: &Arc<KeyPages>) -> Result<(), SpillSetu
 
 #[derive(Debug)]
 pub enum SpillSetupError {
-    MakeDirectory { path: PathBuf, reason: io::Error },
-    NoUnusedName { spill_directory: PathBuf },
-    Lock { path: PathBuf, reason: io::Error },
-    Sweep { path: PathBuf, reason: io::Error },
-    SpillFile { path: PathBuf, reason: io::Error },
+    MakeDirectory {
+        path: PathBuf,
+        reason: io::Error,
+    },
+    NoUnusedName {
+        spill_directory: PathBuf,
+    },
+    Lock {
+        path: PathBuf,
+        reason: io::Error,
+    },
+    Sweep {
+        path: PathBuf,
+        reason: io::Error,
+    },
+    SpillFile {
+        path: PathBuf,
+        reason: io::Error,
+    },
     KeyPages(KeyPagesError),
     Randomness(RandomnessUnavailable),
     ProbeWrite(SpillWriteError),
     ProbeRead(SpillReadError),
-    PrivateDirectoryKeptVanishing { spill_directory: PathBuf },
+    PrivateDirectoryKeptVanishing {
+        spill_directory: PathBuf,
+    },
+    NoRenamingWithoutReplacing {
+        spill_directory: PathBuf,
+        reason: io::Error,
+    },
 }
 
 impl SpillSetupError {
@@ -163,7 +183,8 @@ impl SpillSetupError {
             | Self::KeyPages(_)
             | Self::Randomness(_)
             | Self::ProbeRead(_)
-            | Self::PrivateDirectoryKeptVanishing { .. } => false,
+            | Self::PrivateDirectoryKeptVanishing { .. }
+            | Self::NoRenamingWithoutReplacing { .. } => false,
         }
     }
 }
@@ -207,6 +228,14 @@ impl fmt::Display for SpillSetupError {
             Self::ProbeRead(error) => write!(
                 formatter,
                 "the spill's probe could not read back the chunk it wrote: {error}"
+            ),
+            Self::NoRenamingWithoutReplacing {
+                spill_directory,
+                reason,
+            } => write!(
+                formatter,
+                "the filesystem holding {} does not support renaming without replacing (RENAME_NOREPLACE), which the private spill directory is made with: {reason}; choose a spill.directory on another filesystem",
+                spill_directory.display()
             ),
             Self::PrivateDirectoryKeptVanishing { spill_directory } => write!(
                 formatter,

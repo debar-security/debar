@@ -68,6 +68,17 @@ impl PrivateDirectory {
                     })?;
                     continue;
                 }
+                Err(unsupported)
+                    if matches!(
+                        unsupported.raw_os_error(),
+                        Some(libc::EINVAL | libc::ENOSYS)
+                    ) =>
+                {
+                    return Err(SpillSetupError::NoRenamingWithoutReplacing {
+                        spill_directory: spill_directory.to_path_buf(),
+                        reason: unsupported,
+                    });
+                }
                 Err(reason) => return Err(SpillSetupError::MakeDirectory { path, reason }),
             }
             if is_still_in_place(&path, &lock).map_err(|reason| SpillSetupError::Lock {
