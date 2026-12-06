@@ -19,10 +19,23 @@ const PERMISSION_BITS: u32 = 0o7777;
 const MOST_NAMES_DRAWN: usize = 64;
 const DEEPEST_LEVEL_SWEPT: usize = 16;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SweepOutcome {
     pub removed: usize,
     pub not_checked: usize,
+    pub not_removed: Vec<NotRemoved>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotRemoved {
+    pub path: PathBuf,
+    pub because: KeptBecause,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeptBecause {
+    RefilledWhileRemoved,
+    RemovalFailed(io::ErrorKind),
 }
 
 pub(super) struct PrivateDirectory {
@@ -112,18 +125,25 @@ impl PrivateDirectory {
             if name == own_name || !is_a_spill_directory_name(&name) {
                 continue;
             }
-            let path = spill_directory.join(&name);
             match left_by_an_ended_process(&spill, &name) {
                 Checked::NotOurs | Checked::InUse => {}
                 Checked::CouldNotCheck => {
                     outcome.not_checked = outcome.not_checked.saturating_add(1);
                 }
-                Checked::Failed(reason) => return Err(SpillSetupError::Sweep { path, reason }),
                 Checked::Left { directory, _lock } => {
-                    remove_everything_in(&directory, 0)
-                        .and_then(|()| remove_the_emptied(&spill, &name))
-                        .map_err(|reason| SpillSetupError::Sweep { path, reason })?;
-                    outcome.removed = outcome.removed.saturating_add(1);
+                    let because = match remove_the_left(&spill, &name, &directory) {
+                        Removal::Removed => {
+                            outcome.removed = outcome.removed.saturating_add(1);
+                            continue;
+                        }
+                        Removal::Gone => continue,
+                        Removal::Refilled => KeptBecause::RefilledWhileRemoved,
+                        Removal::Failed(reason) => KeptBecause::RemovalFailed(reason.kind()),
+                    };
+                    outcome.not_removed.push(NotRemoved {
+                        path: spill_directory.join(&name),
+                        because,
+                    });
                 }
             }
         }
@@ -214,17 +234,27 @@ enum Checked {
     NotOurs,
     InUse,
     CouldNotCheck,
-    Failed(io::Error),
     Left {
         directory: DirectoryDescriptor,
         _lock: File,
     },
 }
 
+enum Removal {
+    Removed,
+    Gone,
+    Refilled,
+    Failed(io::Error),
+}
+
 fn left_by_an_ended_process(spill: &DirectoryDescriptor, name: &OsStr) -> Checked {
-    let Ok(directory) = spill.open_child_directory(name) else {
-        return Checked::CouldNotCheck;
-    };
+    match spill.open_child_directory(name) {
+        Ok(directory) => check_the_candidate(directory),
+        Err(_) => Checked::CouldNotCheck,
+    }
+}
+
+fn check_the_candidate(directory: DirectoryDescriptor) -> Checked {
     let Ok(found) = directory.metadata() else {
         return Checked::CouldNotCheck;
     };
@@ -237,7 +267,7 @@ fn left_by_an_ended_process(spill: &DirectoryDescriptor, name: &OsStr) -> Checke
     match open_or_claim_the_lock(&directory) {
         Ok(Some(lock)) => lock_it_if_still_the_directorys(directory, lock),
         Ok(None) => Checked::InUse,
-        Err(reason) => Checked::Failed(reason),
+        Err(_) => Checked::CouldNotCheck,
     }
 }
 
@@ -267,11 +297,10 @@ fn lock_it_if_still_the_directorys(directory: DirectoryDescriptor, lock: File) -
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Checked::InUse,
-        Err(TryLockError::Error(reason)) => return Checked::Failed(reason),
+        Err(TryLockError::Error(_)) => return Checked::CouldNotCheck,
     }
-    let locked = match lock.metadata() {
-        Ok(locked) => locked,
-        Err(reason) => return Checked::Failed(reason),
+    let Ok(locked) = lock.metadata() else {
+        return Checked::CouldNotCheck;
     };
     match directory.child_identity(OsStr::new(LOCK_FILE)) {
         Ok(named) if named.dev() == locked.dev() && named.ino() == locked.ino() => Checked::Left {
@@ -280,7 +309,27 @@ fn lock_it_if_still_the_directorys(directory: DirectoryDescriptor, lock: File) -
         },
         Ok(_) => Checked::InUse,
         Err(gone) if gone.kind() == io::ErrorKind::NotFound => Checked::InUse,
-        Err(reason) => Checked::Failed(reason),
+        Err(_) => Checked::CouldNotCheck,
+    }
+}
+
+fn remove_the_left(
+    spill: &DirectoryDescriptor,
+    name: &OsStr,
+    directory: &DirectoryDescriptor,
+) -> Removal {
+    match remove_everything_in(directory, 0) {
+        Ok(()) => finish_removing(spill, name),
+        Err(reason) => Removal::Failed(reason),
+    }
+}
+
+fn finish_removing(spill: &DirectoryDescriptor, name: &OsStr) -> Removal {
+    match spill.remove_child(name, true) {
+        Ok(()) => Removal::Removed,
+        Err(gone) if gone.kind() == io::ErrorKind::NotFound => Removal::Gone,
+        Err(refilled) if refilled.kind() == io::ErrorKind::DirectoryNotEmpty => Removal::Refilled,
+        Err(reason) => Removal::Failed(reason),
     }
 }
 
@@ -344,6 +393,57 @@ mod tests {
         std::fs::write(left.join(LOCK_FILE), b"").unwrap();
         let opened = DirectoryDescriptor::open(&left).unwrap();
         (left, opened)
+    }
+
+    fn spill_of(left: &Path) -> (DirectoryDescriptor, OsString) {
+        let spill = DirectoryDescriptor::open(left.parent().unwrap()).unwrap();
+        (spill, left.file_name().unwrap().to_os_string())
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    fn a_candidate_removed_before_its_lock_is_looked_up_is_not_checked_and_fails_nothing() {
+        let (left, _) = a_left_directory("vanished");
+        let (spill, name) = spill_of(&left);
+        let candidate = spill.open_child_directory(&name).unwrap();
+        std::fs::remove_dir_all(&left).unwrap();
+
+        assert!(matches!(
+            check_the_candidate(candidate),
+            Checked::CouldNotCheck
+        ));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    fn a_left_directory_a_maker_refills_while_it_is_removed_is_kept() {
+        let (left, _) = a_left_directory("refilled");
+        let (spill, name) = spill_of(&left);
+        let Checked::Left { directory, _lock } = left_by_an_ended_process(&spill, &name) else {
+            panic!("the directory is not taken for left");
+        };
+        remove_everything_in(&directory, 0).unwrap();
+        let makers_lock = File::create_new(left.join(LOCK_FILE)).unwrap();
+        makers_lock.lock().unwrap();
+
+        assert!(matches!(finish_removing(&spill, &name), Removal::Refilled));
+        assert!(left.join(LOCK_FILE).exists());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot call openat")]
+    fn a_left_directory_renamed_away_while_it_is_removed_is_gone() {
+        let (left, _) = a_left_directory("renamed-away");
+        let (spill, name) = spill_of(&left);
+        let Checked::Left { directory, _lock } = left_by_an_ended_process(&spill, &name) else {
+            panic!("the directory is not taken for left");
+        };
+        remove_everything_in(&directory, 0).unwrap();
+        let elsewhere = left.with_file_name("renamed-by-a-maker");
+        std::fs::rename(&left, &elsewhere).unwrap();
+
+        assert!(matches!(finish_removing(&spill, &name), Removal::Gone));
+        assert!(elsewhere.exists());
     }
 
     #[test]

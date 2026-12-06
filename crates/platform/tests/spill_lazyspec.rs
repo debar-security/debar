@@ -436,25 +436,6 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
         0o700,
         false,
     );
-    let open_to_others = left_directory(
-        &spill_directory,
-        "00000000000000000000000000000000",
-        0o755,
-        true,
-    );
-    let not_a_spill_name = left_directory(
-        &spill_directory,
-        "not-hexadecimal-at-all-not-hex00",
-        0o700,
-        false,
-    );
-    let elsewhere = scratch_directory("sweep-elsewhere");
-    let reached_through_a_link =
-        left_directory(&elsewhere, "11111111111111111111111111111111", 0o700, false);
-    let link = spill_directory.join("debar-spill-22222222222222222222222222222222");
-    std::os::unix::fs::symlink(&reached_through_a_link, &link).unwrap();
-    let a_file_named_as_one = spill_directory.join("debar-spill-44444444444444444444444444444444");
-    std::fs::write(&a_file_named_as_one, b"not a directory").unwrap();
     let another_users = left_directory(
         &spill_directory,
         "33333333333333333333333333333333",
@@ -464,12 +445,6 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
     let owned_by_another_user =
         std::os::unix::fs::chown(&another_users, Some(ANOTHER_USER), None).is_ok();
 
-    let still_being_made =
-        spill_directory.join("debar-spill-making-55555555555555555555555555555555");
-    std::fs::create_dir(&still_being_made).unwrap();
-    std::fs::set_permissions(&still_being_made, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let makers_lock = File::create(still_being_made.join("lock")).unwrap();
-    makers_lock.lock().unwrap();
     let left_half_made = left_directory(
         &spill_directory,
         "66666666666666666666666666666666",
@@ -479,16 +454,26 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
     let half_made = spill_directory.join("debar-spill-making-66666666666666666666666666666666");
     std::fs::rename(&left_half_made, &half_made).unwrap();
 
+    let (kept_whoever_sweeps, _makers_lock) = left_where_no_sweep_may_remove_them(&spill_directory);
+
     let sweeping = set_up_in(&spill_directory, 1);
 
     assert!(!half_made.exists(), "{requirement}: left half made");
+    let removed_when_ours = if owned_by_another_user { 3 } else { 4 };
     assert_eq!(
         sweeping.sweep(),
         Some(SweepOutcome {
-            removed: 3,
-            not_checked: 2,
+            removed: removed_when_ours,
+            not_checked: 3,
+            not_removed: Vec::new(),
         }),
-        "{requirement}: the link and the file could not be checked"
+        "{requirement}: the link, the file and the malformed lock could not be checked"
+    );
+    let later = set_up_in(&spill_directory, 1);
+    assert_eq!(
+        later.sweep().map(|swept| swept.not_checked),
+        Some(3),
+        "{requirement}: a malformed leftover never stops a later setup"
     );
     assert!(
         !left_with_its_lock.exists(),
@@ -501,13 +486,10 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
     for kept in [
         live.private_directory().unwrap(),
         sweeping.private_directory().unwrap(),
-        open_to_others,
-        not_a_spill_name,
-        reached_through_a_link,
-        link,
-        a_file_named_as_one,
-        still_being_made,
-    ] {
+    ]
+    .into_iter()
+    .chain(kept_whoever_sweeps)
+    {
         assert!(
             kept.symlink_metadata().is_ok(),
             "{requirement}: {} was removed",
@@ -517,6 +499,54 @@ fn setting_up_the_spill_removes_spill_directories_left_by_ended_processes_and_no
     if owned_by_another_user {
         assert!(another_users.exists(), "{requirement}: another user's");
     }
+}
+
+fn left_where_no_sweep_may_remove_them(spill_directory: &Path) -> (Vec<PathBuf>, File) {
+    let open_to_others = left_directory(
+        spill_directory,
+        "00000000000000000000000000000000",
+        0o755,
+        true,
+    );
+    let not_a_spill_name = left_directory(
+        spill_directory,
+        "not-hexadecimal-at-all-not-hex00",
+        0o700,
+        false,
+    );
+    let elsewhere = scratch_directory("sweep-elsewhere");
+    let reached_through_a_link =
+        left_directory(&elsewhere, "11111111111111111111111111111111", 0o700, false);
+    let link = spill_directory.join("debar-spill-22222222222222222222222222222222");
+    std::os::unix::fs::symlink(&reached_through_a_link, &link).unwrap();
+    let a_file_named_as_one = spill_directory.join("debar-spill-44444444444444444444444444444444");
+    std::fs::write(&a_file_named_as_one, b"not a directory").unwrap();
+    let still_being_made =
+        spill_directory.join("debar-spill-making-55555555555555555555555555555555");
+    std::fs::create_dir(&still_being_made).unwrap();
+    std::fs::set_permissions(&still_being_made, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let makers_lock = File::create(still_being_made.join("lock")).unwrap();
+    makers_lock.lock().unwrap();
+    let with_a_malformed_lock = left_directory(
+        spill_directory,
+        "77777777777777777777777777777777",
+        0o700,
+        false,
+    );
+    std::fs::create_dir(with_a_malformed_lock.join("lock")).unwrap();
+
+    (
+        vec![
+            open_to_others,
+            not_a_spill_name,
+            reached_through_a_link,
+            link,
+            a_file_named_as_one,
+            still_being_made,
+            with_a_malformed_lock,
+        ],
+        makers_lock,
+    )
 }
 
 fn left_directory(parent: &Path, random: &str, mode: u32, with_lock: bool) -> PathBuf {

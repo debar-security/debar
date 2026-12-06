@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
+use debar_fuzz::spilled_chunk_length;
 use debar_platform::spill::{
     CHUNK_BYTES, ChunkPlace, KeyPages, OpeningError, PAGE_BYTES, PageInChunk, SLOT_BYTES, ScanKey,
     Seal, SealedSlot, SpilledContent,
@@ -84,15 +85,7 @@ fn fuzzed(data: &[u8]) {
     else {
         return;
     };
-    let Some(chunk_length) = usize::try_from(u32::from_be_bytes([
-        0,
-        length_high,
-        length_middle,
-        length_low,
-    ]))
-    .ok()
-    .and_then(|length| length.checked_rem(CHUNK_BYTES))
-    .and_then(|length| length.checked_add(1)) else {
+    let Some(chunk_length) = spilled_chunk_length([length_high, length_middle, length_low]) else {
         return;
     };
     let mut key = a_key_for_this_input();

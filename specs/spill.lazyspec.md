@@ -40,6 +40,7 @@ What Debar writes to disk when a scan's produced bytes do not fit in memory, and
 - A spill directory whose lock a live process holds is kept, whether it is still being made or in use.
 - Anything not named as a spill directory, not owned by this user, not of mode 0700, or reached through a symbolic link is kept.
 - An entry it cannot check is kept and counted, and does not stop the spill being set up.
+- A directory it cannot remove, or that is filled again while it is removed, is kept and named with why, and does not stop the spill being set up.
 
 ## A Spill File Leaves No Name In The Spill Directory
 

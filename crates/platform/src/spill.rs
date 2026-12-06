@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub use key_pages::{KeyPages, KeyPagesError};
-pub use private_directory::SweepOutcome;
+pub use private_directory::{KeptBecause, NotRemoved, SweepOutcome};
 pub use sealing::{
     CHUNK_BYTES, ChunkPlace, OpeningError, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, SLOT_BYTES,
     ScanKey, Seal, SealedSlot, SealingError, SpilledContent,
@@ -107,7 +107,10 @@ impl Spill {
 
     #[must_use]
     pub fn sweep(&self) -> Option<SweepOutcome> {
-        self.state().set_up.as_ref().map(|set_up| set_up.swept)
+        self.state()
+            .set_up
+            .as_ref()
+            .map(|set_up| set_up.swept.clone())
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
