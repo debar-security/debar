@@ -7,6 +7,7 @@ mod container_entries;
 mod digests;
 mod executable_icons;
 mod executable_layout;
+mod far_reaching;
 mod hash_lookup;
 mod logical_state;
 mod matching_bounds;
