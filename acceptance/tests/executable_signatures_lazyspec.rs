@@ -168,7 +168,7 @@ fn overlapping_rules(requirement: &str, leaf: &Certificate) {
         assert_eq!(
             detected(&directory, &compiled.image, &embedded_twice),
             ["Test.Block.AnySerial"],
-            "{requirement}: {test}: one name, the rule loaded last"
+            "{requirement}: {test}: one name, the last rule kept; a later rule repeating a kept one is dropped at load"
         );
     }
 }

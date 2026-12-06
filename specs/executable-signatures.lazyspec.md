@@ -15,7 +15,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - A rule whose name makes it potentially unwanted is reported as potentially unwanted whatever the potentially-unwanted settings and categories say.
 - It is detected whether or not the signature or its signer verifies, and when the executable was changed after it was signed.
 - Asked for every detection, each blocking rule that matches a certificate the signature embeds is reported once, however many embedded certificates it matches.
-- A certificate that several blocking rules match is reported under one of them only, the rule loaded last, whichever of them compare serials.
+- A certificate that several blocking rules match is reported under one of them only, the last rule kept; a later rule that repeats a kept one, such as one comparing serials after one that does not, is dropped at load.
 - A blocking rule for a certificate the signature does not embed detects nothing.
 - An executable inside an archive is detected as it is alone.
 
