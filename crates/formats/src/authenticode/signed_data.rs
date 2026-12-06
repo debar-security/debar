@@ -16,10 +16,11 @@ pub struct SignedData {
     pub indirect_data: Span,
     pub certificates: Span,
     pub after_certificates: Cursor,
+    pub after_the_signature: Span,
 }
 
 pub fn signed_data(encoded: &Encoded<'_>, signature: Span) -> Reading<SignedData> {
-    let mut signed_data = signed_data_fields(encoded, signature)?;
+    let (mut signed_data, after_the_signature) = signed_data_fields(encoded, signature)?;
     encoded.expect_exactly(&mut signed_data, INTEGER, &VERSION_ONE)?;
     let digest_algorithms = encoded.expect(&mut signed_data, SET)?;
     let mut digest_algorithms = Cursor::over(digest_algorithms.contents);
@@ -34,10 +35,11 @@ pub fn signed_data(encoded: &Encoded<'_>, signature: Span) -> Reading<SignedData
         indirect_data,
         certificates: certificates.contents,
         after_certificates: signed_data,
+        after_the_signature,
     })
 }
 
-fn signed_data_fields(encoded: &Encoded<'_>, signature: Span) -> Reading<Cursor> {
+fn signed_data_fields(encoded: &Encoded<'_>, signature: Span) -> Reading<(Cursor, Span)> {
     encoded.bytes(signature.at, 1)?;
     let mut table = Cursor::over(signature);
     let content_info = encoded.expect(&mut table, SEQUENCE)?;
@@ -52,7 +54,13 @@ fn signed_data_fields(encoded: &Encoded<'_>, signature: Span) -> Reading<Cursor>
     if !content.is_empty() {
         return Err(Unread::Structure);
     }
-    Ok(Cursor::over(signed_data.contents))
+    Ok((
+        Cursor::over(signed_data.contents),
+        Span {
+            at: table.at,
+            length: table.left,
+        },
+    ))
 }
 
 fn authenticode_content(encoded: &Encoded<'_>, signed_data: &mut Cursor) -> Reading<Span> {

@@ -53,9 +53,16 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - An embedded certificate is trusted directly by a trusting rule with its subject and modulus, its serial unless the rule does not compare serials, a validity starting no earlier than the rule's, and uses within the rule's.
 - An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
 - Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512.
+- No signature verifies whose value is not below the key's modulus.
 - A trusted executable reports no detection and its verdict is trusted: none of its signatures or hashes are matched and nothing inside it is scanned. An archive holding it is scanned as usual.
 - An executable that embeds a blocked certificate is never trusted by its signature.
 - An executable changed after it was signed, or whose chain or signatures do not verify, is scanned as any other.
+
+## An Executable Is Trusted Only When Its Certificate Table Holds Nothing But Its Signature
+
+- The length the certificate table declares must equal the size the security directory entry gives it.
+- After the signature, the table may hold at most 7 bytes, each of them zero.
+- Otherwise the executable is scanned as any other; the certificates its signature embeds are still read and blocked.
 
 ## An Executable's Signer Must Be Valid At The Databases' Build Time Or At The Moment Set
 

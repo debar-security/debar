@@ -45,6 +45,10 @@ pub fn signature_verifies(
         return Ok(false);
     }
     let exponent = without_leading_zeros(key.exponent);
+    if signature.len() > modulus.len() || (signature.len() == modulus.len() && signature >= modulus)
+    {
+        return Ok(false);
+    }
     work.charge_bytes_within_the_budget(
         ByteWork::Digested,
         exponentiation_cost(modulus.len(), exponent.len()),

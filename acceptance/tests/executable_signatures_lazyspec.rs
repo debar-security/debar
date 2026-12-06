@@ -8,21 +8,24 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use num_bigint::BigUint;
 use serde_json::Value;
 use sha1::{Digest as _, Sha1};
 
 use acceptance::authenticode_signing::{
     CODE_SIGNING, Countersigning, DIGITAL_SIGNATURE, INTERMEDIATE_KEY, KEY_CERTIFICATE_SIGNING,
-    LEAF_KEY, ROOT_KEY, STAMPING_KEY, Signing, TIME_STAMPING, TIMESTAMP_TOKEN_ATTRIBUTE, attribute,
-    basic_constraints, extended_key_usage, key_usage, signed_certificate,
+    LEAF_KEY, ROOT_KEY, STAMPING_KEY, Signing, TIME_STAMPING, TIMESTAMP_TOKEN_ATTRIBUTE, TestKey,
+    attribute, basic_constraints, extended_key_usage, indirect_data_contents, key_usage,
+    signed_certificate,
 };
 use acceptance::database_container::unsigned_container;
 use acceptance::signed_executable::{
     Certificate, CertificateTableHeader, EC_PUBLIC_KEY, FIRST_CONTEXT, GENERALIZED_TIME,
-    INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, SEQUENCE, SET, SHA1_WITH_RSA, SIGNED_DATA,
-    SignedData, UTC_TIME, algorithm, certificate_table, element, element_with_four_length_bytes,
-    executable_signed_by, name_contents, set_security_directory, signed_executable,
-    signed_executable_whose_digest_matches, unsigned_executable, with_certificate_table,
+    INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, OCTET_STRING, SEQUENCE, SET, SHA1_WITH_RSA,
+    SIGNED_DATA, SignedData, UTC_TIME, algorithm, authenticode_sha256, certificate_table, element,
+    element_with_four_length_bytes, executable_signed_by, name_contents, set_security_directory,
+    signed_executable, signed_executable_whose_digest_matches, unsigned_executable,
+    with_certificate_table,
 };
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::zip_archive::{Member, zip_archive};
@@ -1031,6 +1034,39 @@ fn untrusted_when_broken(requirement: &str, directory: &Path, image: &Path, chai
         !trusted(directory, image, &other_content),
         "{requirement}: signed content whose digest the signed attributes do not give"
     );
+    let executable = unsigned_executable();
+    let mut signed_data = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+    signed_data.file_digest = authenticode_sha256(&executable);
+    let signer_info =
+        by_the_leaf(chain).signer_info(&indirect_data_contents(&signed_data.file_digest));
+    signed_data.signer_info = Some(with_the_modulus_added(&signer_info, LEAF_KEY));
+    let beyond_the_modulus = with_certificate_table(
+        executable,
+        &certificate_table(
+            CertificateTableHeader::default(),
+            &signed_data.content_info(),
+        ),
+    );
+    assert!(
+        !trusted(directory, image, &beyond_the_modulus),
+        "{requirement}: a signature whose value is not below the modulus"
+    );
+}
+
+fn with_the_modulus_added(signer_info: &[u8], key: TestKey) -> Vec<u8> {
+    let contents = &signer_info[signer_info.len() - content_length(signer_info)..];
+    let modulus_length = key.modulus.len() / 2;
+    let (fields, signature) = contents.split_at(contents.len() - modulus_length);
+    let fields = &fields[..fields.len() - 3];
+    let beyond = BigUint::from_bytes_be(signature) + BigUint::from_bytes_be(&key.modulus_integer());
+    let mut beyond = beyond.to_bytes_be();
+    while beyond.len() <= modulus_length {
+        beyond.insert(0, 0);
+    }
+    element(
+        SEQUENCE,
+        &[fields.to_vec(), element(OCTET_STRING, &beyond)].concat(),
+    )
 }
 
 fn rules_that_do_not_trust_the_signer(requirement: &str, chain: &Chain) {
@@ -1243,5 +1279,113 @@ fn a_certificate_embedded_again_counts_only_as_its_earlier_copy() {
     assert!(
         !trusted(&directory, &compiled.image, &forged_first),
         "{REQUIREMENT}: an earlier copy that does not verify"
+    );
+}
+
+fn with_table(executable: Vec<u8>, mut table: Vec<u8>, declared_length: Option<u32>) -> Vec<u8> {
+    if let Some(declared_length) = declared_length {
+        table[..4].copy_from_slice(&declared_length.to_le_bytes());
+    }
+    with_certificate_table(executable, &table)
+}
+
+#[test]
+fn an_executable_is_trusted_only_when_its_certificate_table_holds_nothing_but_its_signature() {
+    const REQUIREMENT: &str =
+        "An Executable Is Trusted Only When Its Certificate Table Holds Nothing But Its Signature";
+    let chain = chain();
+    let block = Rule {
+        name: "Test.Block.Intermediate",
+        certificate: &chain.intermediate,
+        serial: Serial::Compared,
+    };
+    let rules = format!(
+        "{}{}",
+        trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+        blocking_line(&block)
+    );
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-table-holds",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let (blocking_directory, blocking) = trust_databases(
+        "executable-signatures-table-holds-blocked",
+        &rules,
+        Some(BUILT_WHILE_VALID),
+    );
+    let executable = unsigned_executable();
+    let mut signed_data = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+    signed_data.file_digest = authenticode_sha256(&executable);
+    signed_data.signer_info =
+        Some(by_the_leaf(&chain).signer_info(&indirect_data_contents(&signed_data.file_digest)));
+    let signature = signed_data.content_info();
+    let table_holding = |after: &[u8]| {
+        certificate_table(
+            CertificateTableHeader::default(),
+            &[signature.clone(), after.to_vec()].concat(),
+        )
+    };
+
+    assert!(
+        trusted(
+            &directory,
+            &compiled.image,
+            &with_table(executable.clone(), table_holding(&[]), None)
+        ),
+        "{REQUIREMENT}: a table holding the signature and its alignment"
+    );
+    let mut seven_zeros = table_holding(&[]);
+    let alignment = seven_zeros.len() - signature.len() - 8;
+    seven_zeros.extend(std::iter::repeat_n(0, 7 - alignment));
+    let seven_zeros_length = u32::try_from(seven_zeros.len()).unwrap();
+    assert!(
+        trusted(
+            &directory,
+            &compiled.image,
+            &with_table(executable.clone(), seven_zeros, Some(seven_zeros_length))
+        ),
+        "{REQUIREMENT}: 7 zero bytes after the signature"
+    );
+    for (after, case) in [
+        (
+            &b"PE\0\0 after the signature"[..],
+            "bytes after the signature",
+        ),
+        (&[0u8; 8][..], "8 zero bytes after the signature"),
+        (&[1u8][..], "a byte that is not zero after the signature"),
+    ] {
+        let table = table_holding(after);
+        assert!(
+            !trusted(
+                &directory,
+                &compiled.image,
+                &with_table(executable.clone(), table, None)
+            ),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    let table = table_holding(&[]);
+    let longer = u32::try_from(table.len() + 8).unwrap();
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &with_table(executable.clone(), table, Some(longer))
+        ),
+        "{REQUIREMENT}: a declared length that is not the directory's size"
+    );
+
+    let appended = with_table(
+        executable,
+        table_holding(b"PE\0\0 after the signature"),
+        None,
+    );
+    let (verdict, names) = verdict_and_detections(&blocking_directory, &blocking.image, &appended);
+    assert_eq!(verdict, "strong_indicator", "{REQUIREMENT}: still blocked");
+    assert_eq!(
+        names,
+        sorted(&["Test.Block.Intermediate", MARKER]),
+        "{REQUIREMENT}: the certificates are still read and blocked"
     );
 }

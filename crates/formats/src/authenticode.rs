@@ -31,6 +31,7 @@ const DATA_DIRECTORY_BYTES: u64 = 8;
 const SEQUENCE: u8 = 0x30;
 const OCTET_STRING: u8 = 0x04;
 const OBJECT_ID: u8 = 0x06;
+const LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE: u64 = 7;
 const PE_IMAGE_DATA: [u8; 10] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x0f];
 
 pub struct CertificateList {
@@ -42,6 +43,13 @@ pub struct CertificateList {
 struct Signature {
     signed: SignedData,
     digested_regions: [Span; 3],
+    declared_length_agrees: bool,
+}
+
+struct SignatureInTheTable {
+    signature: Span,
+    digested_regions: [Span; 3],
+    declared_length_agrees: bool,
 }
 
 pub enum ListedCertificate {
@@ -63,15 +71,16 @@ pub enum Judgement {
 
 impl CertificateList {
     pub fn of(object: &dyn ObjectBytes, work: &WorkMeter) -> Result<Option<Self>, InputError> {
-        let Some((table, digested_regions)) = signature_in_the_table(object)? else {
+        let Some(in_the_table) = signature_in_the_table(object)? else {
             return Ok(None);
         };
-        match signed_data(&Encoded::new(object, work), table) {
+        match signed_data(&Encoded::new(object, work), in_the_table.signature) {
             Ok(signed) => Ok(Some(Self {
                 left: Cursor::over(signed.certificates),
                 signature: Signature {
                     signed,
-                    digested_regions,
+                    digested_regions: in_the_table.digested_regions,
+                    declared_length_agrees: in_the_table.declared_length_agrees,
                 },
             })),
             Err(Unread::Structure) => Ok(None),
@@ -124,11 +133,23 @@ impl Signature {
         rules: &TrustingRules,
         moment: Option<SecondsSinceTheEpoch>,
     ) -> Reading<Judgement> {
+        if !self.table_holds_only_the_signature(encoded)? {
+            return Ok(Judgement::NotTrusted);
+        }
         let store = TrustStore::built(rules, held, encoded, self.signed.certificates)?;
         if signer_verifies(encoded, &self.signed, &store, moment)? == SignerJudgement::NotVerified {
             return Ok(Judgement::NotTrusted);
         }
         self.file_digest_matches(encoded)
+    }
+
+    fn table_holds_only_the_signature(&self, encoded: &Encoded<'_>) -> Reading<bool> {
+        let after = self.signed.after_the_signature;
+        if !self.declared_length_agrees || after.length > LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE {
+            return Ok(false);
+        }
+        let alignment = encoded.bytes(after.at, after.length)?;
+        Ok(alignment.iter().all(|byte| *byte == 0))
     }
 
     fn file_digest_matches(&self, encoded: &Encoded<'_>) -> Reading<Judgement> {
@@ -154,7 +175,7 @@ impl Signature {
 
 fn signature_in_the_table(
     object: &dyn ObjectBytes,
-) -> Result<Option<(Span, [Span; 3])>, InputError> {
+) -> Result<Option<SignatureInTheTable>, InputError> {
     let Some(entry) = certificate_table_entry(object)? else {
         return Ok(None);
     };
@@ -169,13 +190,14 @@ fn signature_in_the_table(
     if fields.u16_at(4) != SIGNATURE_REVISION || fields.u16_at(6) != SIGNED_DATA_TYPE {
         return Ok(None);
     }
-    Ok(Some((
-        Span {
+    Ok(Some(SignatureInTheTable {
+        signature: Span {
             at: offset.saturating_add(TABLE_HEADER_BYTES),
             length: u64::from(entry.size).saturating_sub(TABLE_HEADER_BYTES),
         },
-        digested_regions(&entry),
-    )))
+        digested_regions: digested_regions(&entry),
+        declared_length_agrees: fields.u32_at(0) == entry.size,
+    }))
 }
 
 fn digested_regions(entry: &CertificateTableEntry) -> [Span; 3] {
