@@ -128,7 +128,7 @@ impl<'o> Extraction<'_, 'o> {
                         context.work(),
                     )?;
                 }
-                if context.admit(length).is_err() {
+                if context.admit_a_part(length).is_err() {
                     return Ok(Extracted::Nothing);
                 }
                 Extracted::Part {
@@ -160,7 +160,7 @@ impl<'o> Extraction<'_, 'o> {
                         context.work(),
                     )?;
                 }
-                if context.admit(length).is_err() {
+                if context.admit_a_part(length).is_err() {
                     return Ok(Extracted::Nothing);
                 }
                 if kept.is_none() && held.is_none() && length <= context.room_to_produce_a_part() {

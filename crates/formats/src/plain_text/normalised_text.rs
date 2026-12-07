@@ -156,7 +156,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::byte_store::ProducedInMemory;
+    use crate::byte_store::{ProducedInMemory, Production};
 
     const PIECE_OF_THE_PINNED_DATABASES: u64 = 132_132;
 
@@ -175,6 +175,23 @@ mod tests {
             normalised(raw, PIECE_OF_THE_PINNED_DATABASES),
             b" helloworld end "
         );
+    }
+
+    #[test]
+    fn text_past_the_room_is_measured_whole_and_written_only_up_to_it() {
+        const ROOM: u64 = 1000;
+        let raw = b"word ".repeat(1000);
+        let object = Object::held(raw.clone(), debar_matching::WorkMeter::unlimited());
+        let piece = PieceLength::of_raw_bytes(PIECE_OF_THE_PINNED_DATABASES).unwrap();
+        let mut production = ProducedInMemory::default();
+
+        let length = normalise(&object, piece, &mut production, ROOM).unwrap();
+
+        assert_eq!(
+            length,
+            u64::try_from(normalised(&raw, PIECE_OF_THE_PINNED_DATABASES).len()).unwrap()
+        );
+        assert_eq!(production.length(), ROOM);
     }
 
     #[test]

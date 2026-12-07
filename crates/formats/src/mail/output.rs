@@ -337,3 +337,36 @@ fn finish(rule: LineRule, carry: &mut Base64Carry, piece: &mut Vec<u8>) {
         LineRule::Exported(_) | LineRule::AsText(_) => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::byte_store::ProducedInMemory;
+
+    const ROOM: u64 = 1000;
+    const UUENCODED_45_BYTES: &[u8] =
+        b"M86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A\n";
+    const LINES: usize = 100;
+
+    #[test]
+    fn a_part_past_the_room_is_measured_whole_and_written_only_up_to_it() {
+        let object = Object::held(
+            UUENCODED_45_BYTES.repeat(LINES),
+            debar_matching::WorkMeter::unlimited(),
+        );
+        let mut production = ProducedInMemory::default();
+
+        let length = produce(
+            &object,
+            &Output::Uudecoded { from: 0 },
+            &mut production,
+            ROOM,
+        )
+        .unwrap();
+
+        assert_eq!(length, u64::try_from(45 * LINES).unwrap());
+        assert_eq!(production.length(), ROOM);
+    }
+}

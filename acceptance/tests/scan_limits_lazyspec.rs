@@ -11,7 +11,10 @@ use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document, ole2_document_with_layout,
 };
 use acceptance::tar_archive::{Entry, tar_archive};
-use acceptance::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
+use acceptance::vba_project::{
+    CHUNK_BYTES, Module, compressed, compressed_of_repeated_chunks, dir_stream,
+    minimal_vba_project_stream,
+};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report, comparison_report_objects, comparison_report_with, compile,
@@ -670,12 +673,15 @@ const DECLARED_BEYOND_EVERY_LIMIT: u32 = 0x7fff_ffff;
 const COMPRESSED_STREAM_HEADER: &[u8] = b"\x00\x00\x00\x00";
 const BEYOND_THE_HELD_PRODUCED_BYTES: usize = 17 * 1024 * 1024;
 const SCAN_SIZE_UNDER_THE_DECODED: &str = "250000";
-const VBA_CHUNK_BYTES: usize = 4096;
 const VBA_LINES_IN_A_CHUNK: usize = 64;
 const VBA_LINE: &[u8; 64] = b"MsgBox \"Hello World\" ' a line of a module, sixty-four bytes...\r\n";
 const LARGE_MODULE_BYTES: usize = 64 * 1024 * 1024;
 const MAIL_PART_PAST_THE_SCAN_SIZE: usize = 3 * 1024 * 1024;
 const SCAN_SIZE_UNDER_THE_MAIL_PART: &str = "5242880";
+const TINY_PART: &[u8] = b"x";
+const PART_PAST_THE_TINY: &[u8] = b"xxxxxx";
+const TINY_PART_IN_BASE64: &str = "eA==";
+const PART_PAST_THE_TINY_IN_BASE64: &str = "eHh4eHh4";
 const ZEROS_PAST_THE_SCAN_SIZE: usize = 64 * 1024 * 1024;
 const SCAN_SIZE_UNDER_THE_ZEROS: &str = "8388608";
 const SCAN_SIZE_LEFT_INSIDE_THE_DROPPED_CHUNK: usize = 202_000;
@@ -728,12 +734,11 @@ fn incompressible(length: usize) -> Vec<u8> {
 }
 
 fn project_whose_text_is_64_mib() -> Vec<u8> {
-    let one_chunk = compressed(&VBA_LINE.repeat(VBA_LINES_IN_A_CHUNK));
-    let mut module = vec![one_chunk[0]];
-    for _ in 0..LARGE_MODULE_BYTES / VBA_CHUNK_BYTES {
-        module.extend_from_slice(&one_chunk[1..]);
-    }
-    module.extend_from_slice(&compressed(VBA_LINE)[1..]);
+    let module = compressed_of_repeated_chunks(
+        &VBA_LINE.repeat(VBA_LINES_IN_A_CHUNK),
+        LARGE_MODULE_BYTES / CHUNK_BYTES,
+        VBA_LINE,
+    );
     let module_named = Module {
         name: "Module1".to_owned(),
         source: Vec::new(),
@@ -924,6 +929,41 @@ fn content_produced_past_a_limit_names_the_limit_it_passes(
     );
 }
 
+fn a_part_of_at_most_five_bytes_reaches_no_size_limit(requirement: &str, scanned: &Scanned<'_>) {
+    let limits_at_the_files_own_size = |contents: &[u8]| {
+        let its_length = contents.len().to_string();
+        scanned(contents, &["--max-scan-size", &its_length]).1
+    };
+    for (bytes, encoded, limits) in [
+        (TINY_PART, TINY_PART_IN_BASE64, serde_json::json!([])),
+        (
+            PART_PAST_THE_TINY,
+            PART_PAST_THE_TINY_IN_BASE64,
+            serde_json::json!(["scan-size"]),
+        ),
+    ] {
+        assert_eq!(
+            limits_at_the_files_own_size(&zip_archive(&[Member::deflated("member", bytes)])),
+            limits,
+            "{requirement}: a ZIP member of {} bytes, with the scan size the archive's own",
+            bytes.len()
+        );
+        assert_eq!(
+            limits_at_the_files_own_size(&mail_with_a_base64_part_holding(encoded)),
+            limits,
+            "{requirement}: a mail part of {} bytes, with the scan size the message's own",
+            bytes.len()
+        );
+    }
+}
+
+fn mail_with_a_base64_part_holding(encoded: &str) -> Vec<u8> {
+    format!(
+        "{MAIL_HEAD}Content-Type: application/octet-stream\nContent-Transfer-Encoding: base64\n\n{encoded}\n"
+    )
+    .into_bytes()
+}
+
 fn the_mail_limits_are_named_without_an_alert(requirement: &str, scanned: &Scanned<'_>) {
     for (mail, name) in [
         (mail_ending_in_blank_led_lines(), "email-line-folds"),
@@ -976,6 +1016,7 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
         "{REQUIREMENT}: an OLE2 stream declaring more than every limit"
     );
     content_produced_past_a_limit_names_the_limit_it_passes(REQUIREMENT, &scanned);
+    a_part_of_at_most_five_bytes_reaches_no_size_limit(REQUIREMENT, &scanned);
     let plain_document = ole2_document(&[Node::stream("Plain", b"a plain stream")]);
     let its_length = plain_document.len().to_string();
     assert_eq!(

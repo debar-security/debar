@@ -5,12 +5,15 @@ use std::rc::Rc;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::held_bytes::HeldBytes;
 use crate::ole2::codepages::{Codepage, ConversionCheck, Converter};
 use crate::ole2::compressed_container::{Decompressed, Decompression, StreamedContainer};
 use crate::ole2::normalised_source::SourceNormaliser;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::pulled::{Pull, Reading};
+
+const HELD_PIECE_BYTES: usize = 64 * 1024;
 
 const UNDECODABLE_SOURCE: &[u8] = b"\n<Error decoding module data>\n";
 
@@ -26,7 +29,7 @@ pub enum LocatedSegment {
 
 pub enum TextSegment {
     Text(Vec<u8>),
-    Held(Rc<[u8]>),
+    Held(Rc<[HeldBytes]>),
     Source(ConvertedModule),
 }
 
@@ -50,8 +53,10 @@ pub fn checked_text(
     largest_module: Option<u64>,
     room_to_hold: u64,
     work: &WorkMeter,
+    hold: &dyn Fn(Vec<u8>) -> Result<HeldBytes, Vec<u8>>,
 ) -> Result<CheckedText, InputError> {
     let mut modules = Modules {
+        hold,
         work: work.clone(),
         streams: BTreeMap::new(),
         indices: BTreeMap::new(),
@@ -104,11 +109,12 @@ enum ModuleText {
     Converts {
         module: ConvertedModule,
         length: u64,
-        held: Option<Rc<[u8]>>,
+        held: Option<Rc<[HeldBytes]>>,
     },
 }
 
-struct Modules<'o> {
+struct Modules<'o, 'h> {
+    hold: &'h dyn Fn(Vec<u8>) -> Result<HeldBytes, Vec<u8>>,
     work: WorkMeter,
     streams: BTreeMap<StreamChain, ChainedStream<'o>>,
     indices: BTreeMap<ModuleKey, usize>,
@@ -120,7 +126,7 @@ struct Modules<'o> {
     cut_by_the_module_size: bool,
 }
 
-impl<'o> Modules<'o> {
+impl<'o> Modules<'o, '_> {
     fn index_of(
         &mut self,
         sectors: &Rc<Sectors<'o>>,
@@ -147,7 +153,7 @@ impl<'o> Modules<'o> {
         key: &ModuleKey,
         chains: &[StreamChain],
         codepage: Codepage,
-    ) -> Result<(ModuleText, Option<Vec<u8>>), InputError> {
+    ) -> Result<(ModuleText, Option<Vec<HeldBytes>>), InputError> {
         for chain in chains {
             let stream = measured(&mut self.streams, sectors, *chain)?;
             let mut container = StreamedContainer::new(stream, Reading::First);
@@ -206,23 +212,48 @@ impl<'o> Modules<'o> {
             Decompression::from(u64::from(module.offset), self.work.clone()),
         )?;
         let mut piece = Vec::new();
+        let mut filling = Vec::new();
         while reading.pull(&mut piece)? {
             normalised.length = normalised.length.saturating_add(piece.length());
-            normalised.bytes = normalised
-                .bytes
-                .take()
-                .filter(|_| normalised.length <= self.most_held)
-                .map(|mut bytes| {
-                    bytes.append(&mut piece);
-                    bytes
-                });
+            if normalised.length > self.most_held {
+                normalised.bytes = None;
+            }
+            if let Some(held) = &mut normalised.bytes {
+                for byte_run in piece.chunks(HELD_PIECE_BYTES) {
+                    let room = HELD_PIECE_BYTES.saturating_sub(filling.len());
+                    let (into_this, rest) = byte_run.split_at(room.min(byte_run.len()));
+                    filling.extend_from_slice(into_this);
+                    if filling.len() == HELD_PIECE_BYTES {
+                        let full =
+                            std::mem::replace(&mut filling, Vec::with_capacity(HELD_PIECE_BYTES));
+                        let Ok(charged) = (self.hold)(full) else {
+                            normalised.bytes = None;
+                            break;
+                        };
+                        held.push(charged);
+                        filling.extend_from_slice(rest);
+                    }
+                }
+            }
+            if normalised.bytes.is_none() {
+                filling = Vec::new();
+            }
             piece.clear();
+        }
+        if !filling.is_empty() {
+            let last = normalised
+                .bytes
+                .as_mut()
+                .map(|held| (self.hold)(filling).map(|charged| held.push(charged)));
+            if matches!(last, Some(Err(_))) {
+                normalised.bytes = None;
+            }
         }
         Ok(normalised)
     }
 
-    fn offer_to_hold(&mut self, index: usize, normalised: Vec<u8>) {
-        let length = normalised.length();
+    fn offer_to_hold(&mut self, index: usize, normalised: Vec<HeldBytes>) {
+        let length = held_length(&normalised);
         while self.held_bytes.saturating_add(length) > self.most_held {
             match self.held.peek() {
                 Some(&(largest, _)) if largest > length => {}
@@ -272,7 +303,9 @@ impl<'o> Modules<'o> {
             };
             match &segment {
                 Some(TextSegment::Text(text)) => length = length.saturating_add(text.length()),
-                Some(TextSegment::Held(held)) => length = length.saturating_add(held.length()),
+                Some(TextSegment::Held(held)) => {
+                    length = length.saturating_add(held_length(held));
+                }
                 Some(TextSegment::Source(_)) | None => {}
             }
             segments.extend(segment);
@@ -300,7 +333,7 @@ fn measured<'s, 'o>(
 
 struct Normalised {
     length: u64,
-    bytes: Option<Vec<u8>>,
+    bytes: Option<Vec<HeldBytes>>,
 }
 
 struct Check {
@@ -392,6 +425,29 @@ pub struct ProjectTextReading<'o> {
     segments: Rc<[TextSegment]>,
     next: usize,
     module: Option<ModuleReading<'o>>,
+    held: Option<HeldReading>,
+}
+
+struct HeldReading {
+    pieces: Rc<[HeldBytes]>,
+    next: usize,
+}
+
+impl HeldReading {
+    fn pull(&mut self, into: &mut Vec<u8>) -> bool {
+        let Some(piece) = self.pieces.get(self.next) else {
+            return false;
+        };
+        self.next = self.next.saturating_add(1);
+        into.extend_from_slice(piece.as_slice());
+        true
+    }
+}
+
+fn held_length(pieces: &[HeldBytes]) -> u64 {
+    pieces.iter().fold(0, |length, piece| {
+        length.saturating_add(piece.as_slice().length())
+    })
 }
 
 impl<'o> ProjectTextReading<'o> {
@@ -406,6 +462,7 @@ impl<'o> ProjectTextReading<'o> {
             segments,
             next: 0,
             module: None,
+            held: None,
         }
     }
 }
@@ -419,6 +476,12 @@ impl Pull for ProjectTextReading<'_> {
                 }
                 self.module = None;
             }
+            if let Some(held) = &mut self.held {
+                if held.pull(into) {
+                    return Ok(true);
+                }
+                self.held = None;
+            }
             let Some(segment) = self.segments.get(self.next) else {
                 return Ok(false);
             };
@@ -429,8 +492,10 @@ impl Pull for ProjectTextReading<'_> {
                     return Ok(true);
                 }
                 TextSegment::Held(held) => {
-                    into.extend_from_slice(held);
-                    return Ok(true);
+                    self.held = Some(HeldReading {
+                        pieces: Rc::clone(held),
+                        next: 0,
+                    });
                 }
                 TextSegment::Source(module) => {
                     self.module = Some(ModuleReading::new(

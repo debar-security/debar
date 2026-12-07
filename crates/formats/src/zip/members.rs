@@ -184,7 +184,7 @@ impl<'o> Members<'o> {
         match decoded {
             Decoded::Failed => return Ok(false),
             Decoded::Kept { length } => {
-                if context.admit(length).is_ok() {
+                if context.admit_a_part(length).is_ok() {
                     self.member(PartBytes::Kept(production.finished()));
                 }
             }

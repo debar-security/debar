@@ -192,3 +192,34 @@ impl<'o> Deflate<'o> {
         Ok(Filled { written, decoding })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::io::Write;
+
+    use super::*;
+    use crate::byte_store::ProducedInMemory;
+
+    const ROOM: u64 = 1000;
+    const DECODED_BYTES: usize = 100_000;
+
+    #[test]
+    fn a_member_past_the_room_is_measured_whole_and_written_only_up_to_it() {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&vec![b'a'; DECODED_BYTES]).unwrap();
+        let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
+        let mut production = ProducedInMemory::default();
+
+        let (decoded, extent) =
+            decode(Method::Deflate, &compressed, None, &mut production, ROOM).unwrap();
+
+        assert!(
+            matches!(decoded, Decoded::Kept { length } if length == u64::try_from(DECODED_BYTES).unwrap())
+        );
+        assert_eq!(extent, Extent::Whole);
+        assert_eq!(production.length(), ROOM);
+    }
+}

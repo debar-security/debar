@@ -358,6 +358,7 @@ impl<'o> FolderPass<'o> {
             context.largest_vba_module(),
             room,
             &work,
+            &|bytes| context.hold(bytes),
         )?;
         if checked.cut_by_the_module_size {
             context.reached_silently(Limit::LargestVbaModule);
@@ -371,7 +372,7 @@ impl<'o> FolderPass<'o> {
                 work.clone(),
             ))
         });
-        if context.admit(checked.length).is_err() {
+        if context.admit_a_part(checked.length).is_err() {
             return Ok(None);
         }
         let mut production = context.produce()?;

@@ -1,4 +1,4 @@
-const CHUNK_BYTES: usize = 4096;
+pub const CHUNK_BYTES: usize = 4096;
 const CONTAINER_SIGNATURE: u8 = 0x01;
 const CHUNK_SIGNATURE_AND_FLAG: u16 = 0b1011 << 12;
 const SHORTEST_COPY: usize = 3;
@@ -21,6 +21,18 @@ pub fn compressed(source: &[u8]) -> Vec<u8> {
         container.extend_from_slice(&(CHUNK_SIGNATURE_AND_FLAG | size).to_le_bytes());
         container.extend_from_slice(&body);
     }
+    container
+}
+
+#[must_use]
+pub fn compressed_of_repeated_chunks(chunk: &[u8], chunks: usize, tail: &[u8]) -> Vec<u8> {
+    let whole = compressed(chunk);
+    let chunk_body = whole.get(1..).unwrap_or_default();
+    let mut container = vec![CONTAINER_SIGNATURE];
+    for _ in 0..chunks {
+        container.extend_from_slice(chunk_body);
+    }
+    container.extend_from_slice(compressed(tail).get(1..).unwrap_or_default());
     container
 }
 

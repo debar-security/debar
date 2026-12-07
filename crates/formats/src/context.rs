@@ -8,6 +8,8 @@ use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
 use crate::limits::{Limit, Reached, Room};
 
+pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
+
 #[derive(Clone)]
 pub struct ModuleContext<'s> {
     room: Room,
@@ -180,6 +182,13 @@ impl<'s> ModuleContext<'s> {
         self.found_inside_another
     }
 
+    pub fn admit_a_part(&mut self, length: u64) -> Result<(), Limit> {
+        if length <= LARGEST_OBJECT_LEFT_UNSCANNED {
+            return Ok(());
+        }
+        self.admit(length)
+    }
+
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
         let admitted = self.room.admit(needed);
         if let Err(limit) = admitted {
@@ -195,8 +204,7 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub(crate) fn most_written_before_admission(&self) -> u64 {
-        self.room_to_decode()
-            .map_or(u64::MAX, |room| room.saturating_add(1))
+        self.room_to_decode().unwrap_or(u64::MAX)
     }
 
     #[must_use]

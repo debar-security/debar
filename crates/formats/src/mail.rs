@@ -158,7 +158,7 @@ impl<'o> MessageParts<'o> {
             production.as_mut(),
             context.most_written_before_admission(),
         )?;
-        if length == 0 || context.admit(length).is_err() {
+        if length == 0 || context.admit_a_part(length).is_err() {
             return Ok(None);
         }
         Ok(Some(PartBytes::Kept(production.finished())))

@@ -36,7 +36,7 @@ use crate::typing::{
     TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
 };
 
-pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
+pub use debar_formats::LARGEST_OBJECT_LEFT_UNSCANNED;
 
 pub struct FinishedObject<'o> {
     pub layer: LayerId,
