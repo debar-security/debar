@@ -1,4 +1,4 @@
-use crate::authenticode::algorithms::{DigestAlgorithm, digest_algorithm, known_digest_algorithm};
+use crate::authenticode::algorithms::{DigestAlgorithm, listed_digest_algorithm_if_known};
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Span, Unread};
 
 const SEQUENCE: u8 = 0x30;
@@ -24,12 +24,7 @@ pub fn signed_data(encoded: &Encoded<'_>, signature: Span) -> Reading<SignedData
     encoded.expect_exactly(&mut signed_data, INTEGER, &VERSION_ONE)?;
     let digest_algorithms = encoded.expect(&mut signed_data, SET)?;
     let mut digest_algorithms = Cursor::over(digest_algorithms.contents);
-    let known_digest_algorithm = match known_digest_algorithm(encoded, &mut { digest_algorithms }) {
-        Ok(algorithm) => Some(algorithm),
-        Err(Unread::Structure) => None,
-        Err(Unread::Input(error)) => return Err(Unread::Input(error)),
-    };
-    digest_algorithm(encoded, &mut digest_algorithms)?;
+    let known_digest_algorithm = listed_digest_algorithm_if_known(encoded, &mut digest_algorithms)?;
     if !digest_algorithms.is_empty() {
         return Err(Unread::Structure);
     }

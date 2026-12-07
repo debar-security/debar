@@ -76,11 +76,16 @@ pub fn signature_algorithm(
     encoded: &Encoded<'_>,
     cursor: &mut Cursor,
 ) -> Reading<SignatureAlgorithm> {
-    one_of_or_the_last(encoded, cursor, &SIGNATURE_ALGORITHMS)
+    let (_, read_as) = known_or_the_last(encoded, cursor, &SIGNATURE_ALGORITHMS)?;
+    Ok(read_as)
 }
 
-pub fn digest_algorithm(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<DigestAlgorithm> {
-    one_of_or_the_last(encoded, cursor, &DIGEST_ALGORITHMS)
+pub fn listed_digest_algorithm_if_known(
+    encoded: &Encoded<'_>,
+    cursor: &mut Cursor,
+) -> Reading<Option<DigestAlgorithm>> {
+    let (known, _) = known_or_the_last(encoded, cursor, &DIGEST_ALGORITHMS)?;
+    Ok(known)
 }
 
 pub fn known_digest_algorithm(
@@ -108,11 +113,11 @@ pub fn expect_algorithm(
     nothing_but_an_optional_null(encoded, &mut parameters)
 }
 
-fn one_of_or_the_last<A: Copy>(
+fn known_or_the_last<A: Copy>(
     encoded: &Encoded<'_>,
     cursor: &mut Cursor,
     known: &[(&[u8], A)],
-) -> Reading<A> {
+) -> Reading<(Option<A>, A)> {
     let mut parameters = algorithm_identifier(encoded, cursor)?;
     let identifier = encoded.expect(&mut parameters, OBJECT_ID)?;
     if identifier.contents.length == 0 {
@@ -127,16 +132,15 @@ fn one_of_or_the_last<A: Copy>(
     } else {
         None
     };
-    let (_, algorithm) = written
-        .and_then(|written| {
-            known
-                .iter()
-                .find(|(candidate, _)| *candidate == written.as_slice())
-        })
-        .or_else(|| known.last())
-        .ok_or(Unread::Structure)?;
+    let found = written.and_then(|written| {
+        known
+            .iter()
+            .find(|(candidate, _)| *candidate == written.as_slice())
+            .map(|(_, algorithm)| *algorithm)
+    });
+    let (_, the_last) = known.last().ok_or(Unread::Structure)?;
     nothing_but_an_optional_null(encoded, &mut parameters)?;
-    Ok(*algorithm)
+    Ok((found, found.unwrap_or(*the_last)))
 }
 
 fn algorithm_identifier(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<Cursor> {

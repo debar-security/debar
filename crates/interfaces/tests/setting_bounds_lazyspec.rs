@@ -4722,6 +4722,30 @@ fn backtracking_image_trusting(object: &[u8], trusted: &[u8]) -> Vec<u8> {
             conditions: &LogicalConditions::default(),
         })
         .unwrap();
+    add_trust_digested_while_read(&mut builder, object, trusted);
+    builder.finish().unwrap()
+}
+
+fn second_pass_image_trusting(object: &[u8], trusted: &[u8]) -> Vec<u8> {
+    let mut builder = builder_typing(MARK, ObjectKind::BinaryData);
+    builder.describe_object_kind(ObjectKind::BinaryData, matched_kind(ObjectKind::BinaryData));
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::Detection,
+            group: RAW,
+            category: Category::Malware,
+            name: IN_THE_SECOND_PASS,
+            indicator: Indicator::Strong,
+            expression: &Expression::All(Box::new(leaf(0)), Box::new(leaf(1))),
+            subsignatures: &[content(b"RAREBODY"), content(b"OTHERBODY")],
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+    add_trust_digested_while_read(&mut builder, object, trusted);
+    builder.finish().unwrap()
+}
+
+fn add_trust_digested_while_read(builder: &mut ImageBuilder, object: &[u8], trusted: &[u8]) {
     let need = DigestNeed {
         md5: true,
         ..DigestNeed::default()
@@ -4763,7 +4787,6 @@ fn backtracking_image_trusting(object: &[u8], trusted: &[u8]) -> Vec<u8> {
             Indicator::Strong,
         )
         .unwrap();
-    builder.finish().unwrap()
 }
 
 #[test]
@@ -4802,5 +4825,65 @@ fn a_digest_finished_before_matching_runs_out_of_scan_time_still_trusts_away_the
     assert!(
         !alerted(&object),
         "the digest finished while reading trusts the alert away"
+    );
+}
+
+#[test]
+fn a_digest_finished_in_the_first_pass_still_trusts_away_a_limit_alert_reached_in_the_second() {
+    let filler: Vec<u8> = (0u8..=250).cycle().take(1 << 20).collect();
+    let object = marked(&[b"OTHERBODY", &filler, b"RAREBODY"]);
+    let mut different = object.clone();
+    different.push(b'!');
+    let mut without_the_rare_body = object.clone();
+    let rare_at = without_the_rare_body.len() - b"RAREBODY".len();
+    without_the_rare_body[rare_at] = b'X';
+    let scanned_object = |scanned: &[u8], trusted: &[u8], given: &[(&str, String)]| {
+        let image = second_pass_image_trusting(&object, trusted);
+        let image = Image::open(&image).unwrap();
+        let settings = ScanSettings {
+            alert_on_limits: true,
+            ..settings(given)
+        };
+        scan(&image, &Held(scanned), &settings, &mut Unobserved)
+    };
+    let scanned =
+        |trusted: &[u8], given: &[(&str, String)]| scanned_object(&object, trusted, given);
+    let first_pass = scanned_object(&without_the_rare_body, &different, &[]);
+    assert_eq!(detected(&first_pass), Vec::<String>::new());
+    let first_pass_work = first_pass.work_spent;
+    let both_passes = scanned(&different, &[]);
+    assert_eq!(detected(&both_passes), [IN_THE_SECOND_PASS]);
+    let second_pass_work = both_passes.work_spent - first_pass_work;
+    assert!(
+        second_pass_work > 4 * WORK_IN_A_MILLISECOND_OF_SCAN_TIME,
+        "the second pass reads the object again: {second_pass_work}"
+    );
+    let within_the_second_pass = with_scan_time(
+        Vec::new(),
+        (first_pass_work + second_pass_work / 2) / WORK_IN_A_MILLISECOND_OF_SCAN_TIME,
+    );
+    let alerted = |trusted: &[u8]| {
+        let report = scanned(trusted, &within_the_second_pass);
+        assert!(
+            report
+                .limits
+                .iter()
+                .any(|reached| reached.limit == Limit::ScanTime),
+            "{:?}",
+            report.limits
+        );
+        assert!(!detected(&report).contains(&IN_THE_SECOND_PASS.to_owned()));
+        report
+            .reported
+            .iter()
+            .any(|reported| reported.name == SCAN_TIME_ALERT)
+    };
+    assert!(
+        alerted(&different),
+        "a trust entry for other bytes leaves the alert"
+    );
+    assert!(
+        !alerted(&object),
+        "the digest finished in the first pass trusts the alert away"
     );
 }

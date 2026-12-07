@@ -41,7 +41,7 @@ pub const ENTRY: u8 = b'E';
 pub const FACT: u8 = b'F';
 pub const ADMIT: u8 = b'A';
 pub const QUIET_LIMIT: u8 = b'Q';
-pub const ONE_BYTE_READS: u8 = b'B';
+pub const TRUSTED_BY_ITS_SIGNATURE: u8 = b'T';
 pub const END: u8 = b'.';
 
 pub struct TestContainer {
@@ -186,6 +186,7 @@ impl<'o> PartSource<'o> for Records<'o> {
                     self.part(PartBytes::Window { offset, length }, Some(VIEWED_AS))
                 }
                 ENTRY => self.entry()?,
+                TRUSTED_BY_ITS_SIGNATURE => self.trusted_by_its_signature()?,
                 FACT => {
                     let code = self.byte()?;
                     if !context.facts_wanted() {
@@ -280,27 +281,13 @@ impl<'o> Records<'o> {
         }))
     }
 
-    fn acted_on_without_output(
-        &mut self,
-        tag: u8,
-        context: &mut ModuleContext,
-    ) -> Result<bool, ModuleError> {
-        match tag {
-            QUIET_LIMIT => context.reached_silently(Limit::LargestVbaModule),
-            ONE_BYTE_READS => self.read_one_byte_again_and_again()?,
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
-
-    fn read_one_byte_again_and_again(&mut self) -> Result<(), ModuleError> {
-        let reads = self.number()?;
-        let mut one_byte = [0u8; 1];
-        for _ in 0..reads {
-            self.object.read_at(0, &mut one_byte)?;
-            ONE_BYTE_READS_DONE.fetch_add(1, Ordering::Relaxed);
-        }
-        Ok(())
+    fn trusted_by_its_signature(&mut self) -> Result<ModuleOutput<'o>, ModuleError> {
+        Ok(ModuleOutput::ObjectTrusted {
+            certificate_table: Part {
+                bytes: PartBytes::Produced(self.counted_bytes()?),
+                role: PartRole::Child { kind: None },
+            },
+        })
     }
 
     fn counted_bytes(&mut self) -> Result<Vec<u8>, ModuleError> {
@@ -604,6 +591,13 @@ impl ContainerWriter {
     pub fn repeated(mut self, unit: &[u8], times: u32) -> Self {
         self.bytes.push(REPEATED);
         self.short(unit.len()).raw(unit).number(u64::from(times))
+    }
+
+    #[must_use]
+    pub fn trusted_by_its_signature(mut self, certificate_table: &[u8]) -> Self {
+        self.bytes.push(TRUSTED_BY_ITS_SIGNATURE);
+        self.number(certificate_table.length())
+            .raw(certificate_table)
     }
 
     #[must_use]

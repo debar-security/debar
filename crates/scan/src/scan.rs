@@ -465,11 +465,17 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             Child::Scanned => {
                 let scanned_whole = self.limits.len() == limits_before;
                 if scanned_whole && self.current().evidence.alerts_recorded() == alerts_before {
-                    self.layers.trust_the_current_by_its_signature();
+                    self.trust_the_current_by_its_signature();
                 }
                 Ok(Flow::Continue)
             }
         }
+    }
+
+    fn trust_the_current_by_its_signature(&mut self) {
+        let trusted = self.current().id;
+        self.reported.retain(|reported| reported.layer < trusted);
+        self.layers.trust_the_current_by_its_signature();
     }
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {

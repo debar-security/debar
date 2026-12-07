@@ -17,7 +17,7 @@ pub enum AllowedPath {
     Under(&'static str),
 }
 
-pub const MAY_NAME_THE_REFERENCE_SCANNER: [AllowedPath; 8] = [
+pub const MAY_NAME_THE_REFERENCE_SCANNER: [AllowedPath; 7] = [
     AllowedPath::File("PRODUCT.md"),
     AllowedPath::File("README.md"),
     AllowedPath::Under("specs/"),
@@ -25,7 +25,6 @@ pub const MAY_NAME_THE_REFERENCE_SCANNER: [AllowedPath; 8] = [
     AllowedPath::Under("crates/clamav-signatures/"),
     AllowedPath::File("xtask/src/reference_mentions.rs"),
     AllowedPath::File("crates/formats/src/mail/output.rs"),
-    AllowedPath::File("acceptance/src/database_container.rs"),
 ];
 
 pub struct AllowedBytes {
@@ -33,9 +32,12 @@ pub struct AllowedBytes {
     pub bytes: &'static [u8],
 }
 
-pub const MAY_HOLD_THE_REFERENCE_SCANNERS_OWN_BYTES: [AllowedBytes; 1] = [AllowedBytes {
+pub const MAY_HOLD_THE_REFERENCE_SCANNERS_OWN_BYTES: [AllowedBytes; 2] = [AllowedBytes {
     path: "crates/formats/src/upx_packed_executables/fixed_headers.rs",
     bytes: br"This file was created by ClamAV for internal use and should not be run.\r\nClamAV - A GPL virus scanner - http://www.clamav.net\r\n$",
+}, AllowedBytes {
+    path: "acceptance/src/database_container.rs",
+    bytes: b"ClamAV-VDB",
 }];
 
 pub const SUPPORTED_FORMAT_PART_NAMES: [&str; 3] = [

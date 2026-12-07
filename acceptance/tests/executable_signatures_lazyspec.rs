@@ -813,6 +813,7 @@ const WHILE_VALID: &str = "2026-06-01T00:00:00Z";
 const AFTER_EXPIRY: &str = "2031-01-01T00:00:00Z";
 const SIGNED_WHILE_VALID: &str = "250101000000Z";
 const SIGNED_AFTER_EXPIRY: &str = "310101000000Z";
+const STAMPER_VALID_UNTIL: (u8, &str) = (UTC_TIME, "320101000000Z");
 const LATER_THAN_THE_LEAF: &str = "1609459200";
 const PE_IMAGE_DATA_OID: &[u8] = &[
     0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x0f,
@@ -856,17 +857,20 @@ fn chain() -> Chain {
                 extended_key_usage(&[CODE_SIGNING]),
             ],
         ),
-        stamper: signed_certificate(
-            "Debar Test Stamper",
-            "Debar Test Root CA",
-            STAMPING_KEY,
-            ROOT_KEY,
-            vec![
-                basic_constraints(false),
-                key_usage(DIGITAL_SIGNATURE),
-                extended_key_usage(&[TIME_STAMPING]),
-            ],
-        ),
+        stamper: Certificate {
+            not_after: STAMPER_VALID_UNTIL,
+            ..signed_certificate(
+                "Debar Test Stamper",
+                "Debar Test Root CA",
+                STAMPING_KEY,
+                ROOT_KEY,
+                vec![
+                    basic_constraints(false),
+                    key_usage(DIGITAL_SIGNATURE),
+                    extended_key_usage(&[TIME_STAMPING]),
+                ],
+            )
+        },
     }
 }
 
@@ -1644,6 +1648,10 @@ fn an_executable_is_trusted_only_when_its_certificate_table_holds_nothing_but_it
     let alignment = seven_zeros.len() - signature.len() - 8;
     seven_zeros.extend(std::iter::repeat_n(0, 7 - alignment));
     let seven_zeros_length = u32::try_from(seven_zeros.len()).unwrap();
+    let mut eight_zeros = seven_zeros.clone();
+    eight_zeros.push(0);
+    assert_eq!(eight_zeros.len() - signature.len() - 8, 8);
+    let eight_zeros_length = u32::try_from(eight_zeros.len()).unwrap();
     assert!(
         trusted(
             &directory,
@@ -1652,12 +1660,19 @@ fn an_executable_is_trusted_only_when_its_certificate_table_holds_nothing_but_it
         ),
         "{REQUIREMENT}: 7 zero bytes after the signature"
     );
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &with_table(executable.clone(), eight_zeros, Some(eight_zeros_length))
+        ),
+        "{REQUIREMENT}: exactly 8 zero bytes after the signature"
+    );
     for (after, case) in [
         (
             &b"PE\0\0 after the signature"[..],
             "bytes after the signature",
         ),
-        (&[0u8; 8][..], "8 zero bytes after the signature"),
         (&[1u8][..], "a byte that is not zero after the signature"),
     ] {
         let table = table_holding(after);
@@ -1788,6 +1803,65 @@ fn payload_databases(test: &str, chain: &Chain) -> (PathBuf, CompiledImage) {
     (directory, compiled)
 }
 
+fn databases_beside(directory: &Path, name: &str, extra: &[(&str, String)]) -> (PathBuf, PathBuf) {
+    let compiled_directory = directory.join(name);
+    let databases = compiled_directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    for entry in std::fs::read_dir(directory.join("databases")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), databases.join(entry.file_name())).unwrap();
+    }
+    for (file, line) in extra {
+        write_file(&databases.join(file), line.as_bytes()).unwrap();
+    }
+    let image = compile(&databases, &compiled_directory, name)
+        .unwrap()
+        .image;
+    (compiled_directory, image)
+}
+
+fn table_trusted_by_a_hash(directory: &Path, signed: &[u8]) {
+    const REQUIREMENT: &str = "A Trusted Executable's Certificate Table Is Still Scanned";
+    let table_length = usize::try_from(u32::from_le_bytes(
+        signed[SECURITY_DIRECTORY_SIZE_AT..SECURITY_DIRECTORY_SIZE_AT + 4]
+            .try_into()
+            .unwrap(),
+    ))
+    .unwrap();
+    let table = &signed[signed.len() - table_length..];
+    let table_hash = format!(
+        "{}:{}",
+        lowercase_hex(&md5::Md5::digest(table)),
+        table.len()
+    );
+    let table_detection = ("table.hdb", format!("{table_hash}:Test.Table\n"));
+    let trusted_away = ("table.fp", format!("{table_hash}:Test.TableListed\n"));
+    for (name, extra, expected, case) in [
+        (
+            "table-detected",
+            vec![table_detection.clone()],
+            sorted(&[MARKER, "Test.Table.UNOFFICIAL"]),
+            "a table detected by its hash leaves the executable untrusted",
+        ),
+        (
+            "table-trusted-away",
+            vec![table_detection.clone(), trusted_away],
+            vec![MARKER.to_owned()],
+            "a table whose detection a hash trusts away is not a table scanned whole",
+        ),
+    ] {
+        let (compiled_directory, image) = databases_beside(directory, name, &extra);
+        let (verdict, _) = verdict_and_detections(&compiled_directory, &image, signed);
+        assert_eq!(verdict, "strong_indicator", "{REQUIREMENT}: {case}");
+        let mut names = detected(&compiled_directory, &image, signed);
+        names.dedup();
+        assert_eq!(
+            names, expected,
+            "{REQUIREMENT}: {case}, in every object reported"
+        );
+    }
+}
+
 #[test]
 fn a_trusted_executables_certificate_table_is_still_scanned() {
     const REQUIREMENT: &str = "A Trusted Executable's Certificate Table Is Still Scanned";
@@ -1825,23 +1899,17 @@ fn a_trusted_executables_certificate_table_is_still_scanned() {
         );
     }
 
-    let regex_directory = directory.join("regex");
-    let regex_databases = regex_directory.join("databases");
-    std::fs::create_dir_all(&regex_databases).unwrap();
-    for entry in std::fs::read_dir(directory.join("databases")).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(entry.path(), regex_databases.join(entry.file_name())).unwrap();
-    }
-    write_file(
-        &regex_databases.join("regex.ldb"),
-        format!(
-            "Test.Regex;Target:0;0&1;{};0/Debar Test Nowhere/\n",
-            lowercase_hex(b"Debar Test")
-        )
-        .as_bytes(),
-    )
-    .unwrap();
-    let with_a_regex = compile(&regex_databases, &regex_directory, "regex").unwrap();
+    let (regex_directory, with_a_regex) = databases_beside(
+        &directory,
+        "regex",
+        &[(
+            "regex.ldb",
+            format!(
+                "Test.Regex;Target:0;0&1;{};0/Debar Test Nowhere/\n",
+                lowercase_hex(b"Debar Test")
+            ),
+        )],
+    );
     for (settings, verdict, case) in [
         (Vec::new(), "clean", "a table scanned whole"),
         (
@@ -1853,43 +1921,14 @@ fn a_trusted_executables_certificate_table_is_still_scanned() {
             "a table whose scan reaches a limit",
         ),
     ] {
-        let scanned = native_scan(&with_a_regex.image, &regex_directory, &settings, &clean);
+        let scanned = native_scan(&with_a_regex, &regex_directory, &settings, &clean);
         assert_eq!(
             scanned["verdict"], verdict,
             "{REQUIREMENT}: {case}: {scanned}"
         );
     }
 
-    let table_at = clean.len()
-        - usize::try_from(u32::from_le_bytes(
-            clean[SECURITY_DIRECTORY_SIZE_AT..SECURITY_DIRECTORY_SIZE_AT + 4]
-                .try_into()
-                .unwrap(),
-        ))
-        .unwrap();
-    let table = &clean[table_at..];
-    let hashed_directory = directory.join("hashed");
-    let hashed_databases = hashed_directory.join("databases");
-    std::fs::create_dir_all(&hashed_databases).unwrap();
-    for entry in std::fs::read_dir(directory.join("databases")).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(entry.path(), hashed_databases.join(entry.file_name())).unwrap();
-    }
-    write_file(
-        &hashed_databases.join("table.fp"),
-        format!(
-            "{}:{}:Test.TableListed\n",
-            lowercase_hex(&md5::Md5::digest(table)),
-            table.len()
-        )
-        .as_bytes(),
-    )
-    .unwrap();
-    let table_hash_trusted = compile(&hashed_databases, &hashed_directory, "hashed").unwrap();
-    assert!(
-        !trusted(&hashed_directory, &table_hash_trusted.image, &clean),
-        "{REQUIREMENT}: a table trusted by a hash is not a table scanned whole"
-    );
+    table_trusted_by_a_hash(&directory, &clean);
 
     let refused = reports(
         &directory,
