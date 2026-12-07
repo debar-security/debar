@@ -457,11 +457,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         certificate_table: Part<'o>,
     ) -> Result<Flow, ScanFailure> {
         let alerts_before = self.current().evidence.alerts_recorded();
+        let limits_before = self.limits.len();
         match self.scan_part(certificate_table)? {
             Child::Aborted => Ok(Flow::Abort),
             Child::Refused(_) => Ok(Flow::Continue),
             Child::Scanned | Child::Trusted => {
-                if self.current().evidence.alerts_recorded() == alerts_before {
+                let scanned_whole = self.limits.len() == limits_before;
+                if scanned_whole && self.current().evidence.alerts_recorded() == alerts_before {
                     self.layers.trust_the_current_by_its_signature();
                 }
                 Ok(Flow::Continue)
@@ -1126,12 +1128,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         for bound in &matched.outcomes.backtracking_bounds_reached {
             self.limit_reached_silently(limit_of_the_bound(*bound));
         }
-        if self.ledger.scan_time_spent() {
-            return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
-        }
         if let Some(digests) = matched.digests_while_read {
             let layer = self.current_mut();
             layer.digests = layer.digests.joined_with(digests);
+        }
+        if self.ledger.scan_time_spent() {
+            return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
         }
         let mut outcomes = matched.outcomes;
         let matched_groups = std::mem::take(&mut outcomes.matched_groups);

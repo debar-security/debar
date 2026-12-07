@@ -74,7 +74,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 - Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, counted against the limits like any other.
 - A detection in the table, such as one in bytes the signature does not cover, is reported, and the executable is not trusted and is scanned as any other.
-- A table the limits refuse to scan leaves the executable untrusted, scanned as any other.
+- A table the limits refuse to scan, or whose scan reaches any limit, leaves the executable untrusted, scanned as any other.
 
 ## matching.certificate-trust Turned Off Trusts No Executable By Its Signature
 

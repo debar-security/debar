@@ -778,6 +778,14 @@ fn trust_beyond_the_held_room(requirement: &str) {
         ],
         &signed,
     );
+    assert!(
+        room_for_the_held_but_not_the_judging["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["setting"] == "memory.produced-bytes"),
+        "{requirement}: {room_for_the_held_but_not_the_judging}"
+    );
     assert_eq!(
         room_for_the_held_but_not_the_judging["verdict"], "detected",
         "{requirement}: room for the held certificates but not for judging them: {room_for_the_held_but_not_the_judging}"
@@ -1763,6 +1771,7 @@ fn native_detections(scanned: &Value) -> Vec<String> {
 }
 
 const PAYLOAD: &[u8] = b"an unsigned payload";
+const TABLE_LARGER_THAN: usize = 64;
 const PAYLOAD_NAME: &str = "Test.Payload.UNOFFICIAL";
 const UNKNOWN_ATTRIBUTE: &[u8] = &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x7f, 0x7f];
 
@@ -1812,6 +1821,41 @@ fn a_trusted_executables_certificate_table_is_still_scanned() {
             names,
             sorted(&[MARKER, PAYLOAD_NAME]),
             "{REQUIREMENT}: {case} is detected and the executable scanned as any other"
+        );
+    }
+
+    let regex_directory = directory.join("regex");
+    let regex_databases = regex_directory.join("databases");
+    std::fs::create_dir_all(&regex_databases).unwrap();
+    for entry in std::fs::read_dir(directory.join("databases")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), regex_databases.join(entry.file_name())).unwrap();
+    }
+    write_file(
+        &regex_databases.join("regex.ldb"),
+        format!(
+            "Test.Regex;Target:0;0&1;{};0/Debar Test Nowhere/\n",
+            lowercase_hex(b"Debar Test")
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let with_a_regex = compile(&regex_databases, &regex_directory, "regex").unwrap();
+    for (settings, verdict, case) in [
+        (Vec::new(), "clean", "a table scanned whole"),
+        (
+            vec![format!(
+                "--limits.regular-expression-object-size={}B",
+                TABLE_LARGER_THAN
+            )],
+            "detected",
+            "a table whose scan reaches a limit",
+        ),
+    ] {
+        let scanned = native_scan(&with_a_regex.image, &regex_directory, &settings, &clean);
+        assert_eq!(
+            scanned["verdict"], verdict,
+            "{REQUIREMENT}: {case}: {scanned}"
         );
     }
 

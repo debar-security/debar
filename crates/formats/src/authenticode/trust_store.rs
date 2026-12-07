@@ -143,14 +143,16 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         encoded: &'h Encoded<'e>,
         certificates: Span,
     ) -> Reading<Self> {
+        let mut back_to_front = Vec::with_capacity(rules.len().saturating_add(held.len()));
+        back_to_front.extend(rules.newest_first().map(Entry::Rule));
         let mut store = Self {
-            back_to_front: rules.newest_first().map(Entry::Rule).collect(),
+            back_to_front,
             held,
             encoded,
             certificates,
         };
         let newest_first = (0..held.len()).rev();
-        let mut remaining = Vec::new();
+        let mut remaining = Vec::with_capacity(held.len());
         for index in newest_first {
             let certificate = store.held_at(index)?;
             if certificate.trusted_by_a_rule {

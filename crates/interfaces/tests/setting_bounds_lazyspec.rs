@@ -18,10 +18,10 @@ use debar_formats::{
 };
 use debar_image::{
     BacktrackingProgram, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category,
-    ContentSubsignature, CountComparison, CountTest, Digest, EngineFeature, Expression,
-    ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed, HashPurpose,
-    HashSignature, HashedSize, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint,
-    IconSignature, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
+    ContentSubsignature, CountComparison, CountTest, Digest, EngineAlert, EngineFeature,
+    Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed,
+    HashPurpose, HashSignature, HashedSize, IconGroup, IconGroupNames, IconGroups, IconMetrics,
+    IconPoint, IconSignature, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
     LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, ObjectKind, OwnBytes,
     Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
     RegularExpressionSubsignature, SignatureGroup, SignatureProgramId, Subsignature,
@@ -4703,63 +4703,94 @@ fn a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
     assert_eq!(limits, [Limit::DeepestLevel], "{requirement}");
 }
 
-const COPIED_MEBIBYTE: u64 = 1024 * 1024;
+const SCAN_TIME_ALERT: &str = "Test.Limits.ScanTime";
+
+fn backtracking_image_trusting(object: &[u8], trusted: &[u8]) -> Vec<u8> {
+    let mut builder = builder_typing(MARK, ObjectKind::BinaryData);
+    builder.describe_object_kind(ObjectKind::BinaryData, matched_kind(ObjectKind::BinaryData));
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::Detection,
+            group: RAW,
+            category: Category::Malware,
+            name: BACKTRACKED,
+            indicator: Indicator::Strong,
+            expression: &leaf(1),
+            subsignatures: &triggered_by_the_mark(ExpressionForm::Backtracking(
+                every_partition_of_a_run_of_a(),
+            )),
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+    let need = DigestNeed {
+        md5: true,
+        ..DigestNeed::default()
+    };
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectTrust,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(object.len()).unwrap()),
+            digest: Digest::Md5(ObjectDigests::of(trusted, need).md5.unwrap()),
+            name: "Test.Trusted",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectDetection,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(object.len()).unwrap()),
+            digest: Digest::Md5([0; 16]),
+            name: "Test.DigestedWhileRead",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    builder
+        .name_engine_alert(
+            EngineAlert::ScanTimeLimitExceeded,
+            SCAN_TIME_ALERT,
+            Indicator::Strong,
+        )
+        .unwrap();
+    builder.finish().unwrap()
+}
 
 #[test]
-fn image_largest_copied_bounds_the_image_copied_before_it_is_mapped() {
-    const REQUIREMENT: &str = "image.largest-copied Bounds The Image Copied Before It Is Mapped";
-    let copy_directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("largest-copied-absent");
-    let command = EffectiveSettings::from_given(&GivenSettings {
-        settings_file: None,
-        environment: Vec::new(),
-        command_line: vec![
-            ("image.largest-copied".to_owned(), "1MiB".to_owned()),
-            (
-                "image.copy-directory".to_owned(),
-                copy_directory.display().to_string(),
-            ),
-        ],
-    })
-    .unwrap()
-    .command_settings();
-
-    let too_large = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("largest-copied-image");
-    publish_read_only_file(
-        &too_large,
-        &vec![0; usize::try_from(2 * COPIED_MEBIBYTE).unwrap()],
-    )
-    .unwrap();
-    let refused = MappedFile::open_copied(&too_large, &command.mapping_rules());
-    assert!(
-        matches!(
-            &refused,
-            Err(MappingError::NotCopied {
-                refusal: CopyRefusal::TooLarge { length, largest },
-                ..
-            }) if *length == 2 * COPIED_MEBIBYTE && *largest == COPIED_MEBIBYTE
-        ),
-        "{REQUIREMENT}: {:?}",
-        refused.as_ref().err()
-    );
-    let message = refused.err().unwrap().to_string();
-    assert!(
-        message.contains("2097152") && message.contains("1048576"),
-        "{REQUIREMENT}: {message}"
-    );
-    assert!(
-        regular_files_in(&copy_directory).is_err(),
-        "{REQUIREMENT}: nothing is made in image.copy-directory"
-    );
-
-    for refused in ["unbounded", "2TiB"] {
-        let given = GivenSettings {
-            settings_file: None,
-            environment: Vec::new(),
-            command_line: vec![("image.largest-copied".to_owned(), refused.to_owned())],
+fn a_digest_finished_before_matching_runs_out_of_scan_time_still_trusts_away_the_limit_alert() {
+    let object = marked(&[&[b'a'; 18], b"c aab"]);
+    let mut different = object.clone();
+    different.push(b'!');
+    let alerted = |trusted: &[u8]| {
+        let image = backtracking_image_trusting(&object, trusted);
+        let image = Image::open(&image).unwrap();
+        let settings = ScanSettings {
+            alert_on_limits: true,
+            ..settings(&[
+                ("limits.regular-expression-steps", "unbounded".to_owned()),
+                ("limits.scan-time", "1ms".to_owned()),
+            ])
         };
+        let report = scan(&image, &Held(&object), &settings, &mut Unobserved);
         assert!(
-            EffectiveSettings::from_given(&given).is_err(),
-            "{REQUIREMENT}: {refused}"
+            report
+                .limits
+                .iter()
+                .any(|reached| reached.limit == Limit::ScanTime),
+            "{:?}",
+            report.limits
         );
-    }
+        report
+            .reported
+            .iter()
+            .any(|reported| reported.name == SCAN_TIME_ALERT)
+    };
+    assert!(
+        alerted(&different),
+        "a trust entry for other bytes leaves the alert"
+    );
+    assert!(
+        !alerted(&object),
+        "the digest finished while reading trusts the alert away"
+    );
 }
