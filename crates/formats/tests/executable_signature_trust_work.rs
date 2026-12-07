@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use debar_formats::{
-    ContextOfTheObject, FormatModule, ModuleContext, Object, ProducedBytesHeld, Room,
+    ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
     SignatureTrust, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
@@ -24,6 +24,37 @@ const SEQUENCE: u8 = 0x30;
 const FIRST_CONTEXT: u8 = 0xa0;
 const ROOM_TO_HOLD_CERTIFICATES: u64 = 1024 * 1024;
 const JUDGED_AT: SecondsSinceTheEpoch = SecondsSinceTheEpoch(1_780_272_000);
+const TRUSTED_ROOT_SUBJECT: [u8; 20] = [
+    0xe0, 0x47, 0xc2, 0xa6, 0xa6, 0xb6, 0xc8, 0xb4, 0x50, 0xdf, 0x79, 0xca, 0xb9, 0xa7, 0xed, 0x44,
+    0x8d, 0xa2, 0x96, 0x1d,
+];
+const TRUSTED_ROOT_MODULUS: [u8; 128] = [
+    0xca, 0xbb, 0xcb, 0xf9, 0x4c, 0xec, 0x32, 0x32, 0x8d, 0x56, 0xce, 0xd8, 0x36, 0xb9, 0xb1, 0xac,
+    0x69, 0x20, 0xa7, 0x19, 0x92, 0xa3, 0x46, 0xd0, 0xb1, 0x32, 0x9b, 0x78, 0x44, 0x82, 0xd4, 0x72,
+    0xc1, 0xa4, 0xde, 0xf8, 0x29, 0xf8, 0xdd, 0x79, 0x03, 0x46, 0x77, 0xd8, 0xb8, 0x3b, 0x5a, 0xad,
+    0xf0, 0xe8, 0x6a, 0x00, 0x9e, 0x56, 0x0d, 0x3d, 0x38, 0x3c, 0x00, 0x32, 0xdc, 0xf4, 0xab, 0x31,
+    0xbd, 0x32, 0xd3, 0xea, 0x13, 0xd6, 0x45, 0x11, 0xa2, 0x39, 0x19, 0xd2, 0xbe, 0x7a, 0x49, 0xcf,
+    0x17, 0x07, 0x29, 0xf1, 0xef, 0xca, 0xcf, 0xd9, 0x5d, 0xa4, 0x5d, 0xf1, 0x78, 0x87, 0xe8, 0xda,
+    0x7e, 0xb3, 0xc6, 0x5d, 0x7b, 0xcc, 0x25, 0xc9, 0x9a, 0x2b, 0xe9, 0x5e, 0x68, 0xbb, 0xc8, 0x21,
+    0x64, 0x23, 0xa3, 0xe8, 0x9a, 0xb0, 0xac, 0xc8, 0x6c, 0x91, 0x52, 0x85, 0x77, 0x53, 0x63, 0xff,
+];
+const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
+const LONG_AFTER_EVERY_EXPIRY: SecondsSinceTheEpoch = SecondsSinceTheEpoch(253_402_300_799);
+
+fn the_trusting_root() -> TrustingRules {
+    TrustingRules::listed_newest_first(vec![TrustingRule {
+        subject: TRUSTED_ROOT_SUBJECT,
+        serial: None,
+        modulus: TRUSTED_ROOT_MODULUS.to_vec(),
+        exponent: 65537,
+        uses: CertificateUses {
+            code_signing: true,
+            time_stamping: true,
+            certificate_signing: true,
+        },
+        not_before: SecondsSinceTheEpoch(0),
+    }])
+}
 
 fn signed_executable() -> Vec<u8> {
     SIGNED_WITH_TRUST[SEED_SETTINGS..].to_vec()
@@ -48,7 +79,10 @@ fn rules(count: u8) -> TrustingRules {
     )
 }
 
-fn context(rules: TrustingRules) -> ModuleContext<'static> {
+fn context(
+    rules: Option<TrustingRules>,
+    moment: Option<SecondsSinceTheEpoch>,
+) -> ModuleContext<'static> {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -75,21 +109,57 @@ fn context(rules: TrustingRules) -> ModuleContext<'static> {
         WorkMeter::unlimited(),
         &ProducedBytesHeld::default(),
     )
-    .with_signature_trust(Some(SignatureTrust {
+    .with_signature_trust(rules.map(|rules| SignatureTrust {
         rules: Rc::new(rules),
-        moment: Some(JUDGED_AT),
+        moment,
     }))
 }
 
 fn work_judging(executable: Vec<u8>, rule_count: u8) -> u64 {
+    work_walking(executable.clone(), Some(rules(rule_count)), Some(JUDGED_AT))
+        - work_walking(executable, None, Some(JUDGED_AT))
+}
+
+fn work_walking(
+    executable: Vec<u8>,
+    rules: Option<TrustingRules>,
+    moment: Option<SecondsSinceTheEpoch>,
+) -> u64 {
     let work = WorkMeter::unlimited();
-    let mut context = context(rules(rule_count));
+    let mut context = context(rules, moment);
     let object = Object::held(executable, work.clone());
     let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
         .open(object, &mut context)
         .unwrap();
     while certificates.next(&mut context).unwrap().is_some() {}
     work.spent()
+}
+
+struct Judged {
+    work_after_listing: u64,
+    trusted: bool,
+}
+
+fn judged_at(executable: Vec<u8>, moment: Option<SecondsSinceTheEpoch>) -> Judged {
+    let work = WorkMeter::unlimited();
+    let mut context = context(Some(the_trusting_root()), moment);
+    let object = Object::held(executable, work.clone());
+    let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
+        .open(object, &mut context)
+        .unwrap();
+    let mut listed_at = None;
+    let mut trusted = false;
+    while let Some(output) = certificates.next(&mut context).unwrap() {
+        match output {
+            ModuleOutput::EveryEmbeddedCertificateRead => listed_at = Some(work.spent()),
+            ModuleOutput::ObjectTrusted { .. } => trusted = true,
+            _ => {}
+        }
+    }
+    Judged {
+        work_after_listing: work.spent() - listed_at.unwrap(),
+        trusted,
+    }
 }
 
 struct Element {
@@ -211,5 +281,34 @@ fn the_work_charged_for_trust_grows_with_a_repeated_certificate() {
     let executable = signed_executable();
     let once = work_judging(executable.clone(), 10);
     let repeated = work_judging(with_a_certificate_repeated(&executable, 20), 10);
-    assert!(once < repeated, "{once} {repeated}");
+    assert!(once > 0, "judging is charged: {once}");
+    assert!(
+        repeated >= once + 20,
+        "judging charges each repeated copy: once {once}, repeated {repeated}"
+    );
+}
+
+#[test]
+fn a_signer_out_of_date_is_judged_without_digesting_the_file_or_verifying_a_key() {
+    let executable = signed_executable();
+    let file_digest_work = u64::try_from(executable.len()).unwrap() / BYTES_DIGESTED_FOR_A_UNIT;
+    let in_date = judged_at(executable.clone(), Some(JUDGED_AT));
+    assert!(in_date.trusted);
+    assert!(
+        in_date.work_after_listing >= file_digest_work,
+        "an in-date signer digests the file: {} against {file_digest_work}",
+        in_date.work_after_listing
+    );
+    for (moment, case) in [
+        (Some(LONG_AFTER_EVERY_EXPIRY), "expired"),
+        (None, "with no moment"),
+    ] {
+        let out_of_date = judged_at(executable.clone(), moment);
+        assert!(!out_of_date.trusted, "{case}");
+        assert!(
+            out_of_date.work_after_listing < file_digest_work,
+            "{case}: judging spends {} units, less than digesting the file once ({file_digest_work})",
+            out_of_date.work_after_listing
+        );
+    }
 }

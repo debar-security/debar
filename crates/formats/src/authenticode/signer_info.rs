@@ -8,7 +8,7 @@ use crate::authenticode::encoded_elements::{
     Cursor, Element, Encoded, LONGEST_FIELD_READ, Reading, SHA1_LENGTH, Span, Unread,
 };
 use crate::authenticode::signed_data::{INDIRECT_DATA, SignedData};
-use crate::authenticode::trust_store::{Purpose, Signer, TrustStore};
+use crate::authenticode::trust_store::{HeldCertificate, Purpose, Signer, TrustStore};
 use crate::authenticode::validity_times::validity_time;
 
 const SEQUENCE: u8 = 0x30;
@@ -112,6 +112,49 @@ pub fn signer_verifies(
     } else {
         SignerJudgement::NotVerified
     })
+}
+
+const FIELDS_BEFORE_THE_UNAUTHENTICATED_ATTRIBUTES: usize = 4;
+
+pub fn a_signer_could_be_in_date(
+    encoded: &Encoded<'_>,
+    signed_data: &SignedData,
+    held: &[HeldCertificate],
+    moment: Option<SecondsSinceTheEpoch>,
+) -> Reading<bool> {
+    let mut signer_info = signer_info_fields(encoded, signed_data.after_certificates)?;
+    encoded.expect_exactly(&mut signer_info, INTEGER, &VERSION_ONE)?;
+    let (issuer, serial) = issuer_and_serial_number(encoded, &mut signer_info)?;
+    for _ in 0..FIELDS_BEFORE_THE_UNAUTHENTICATED_ATTRIBUTES {
+        encoded.next(&mut signer_info)?;
+    }
+    let may_be_countersigned = if signer_info.is_empty() {
+        false
+    } else {
+        let unauthenticated = encoded.expect(&mut signer_info, UNAUTHENTICATED_ATTRIBUTES)?;
+        holds_a_countersignature(encoded, unauthenticated.contents)?
+    };
+    Ok(may_be_countersigned
+        || moment.is_some_and(|moment| {
+            held.iter()
+                .any(|certificate| certificate.could_sign_valid_at(issuer, serial, moment))
+        }))
+}
+
+fn holds_a_countersignature(encoded: &Encoded<'_>, attributes: Span) -> Reading<bool> {
+    let mut attributes = Cursor::over(attributes);
+    while !attributes.is_empty() {
+        let attribute = encoded.expect(&mut attributes, SEQUENCE)?;
+        let mut attribute = Cursor::over(attribute.contents);
+        let identifier = encoded.expect(&mut attribute, OBJECT_ID)?;
+        if identifier.contents.length == ATTRIBUTE_IDENTIFIER_LENGTH
+            && encoded.bytes(identifier.contents.at, identifier.contents.length)?
+                == COUNTERSIGNATURE
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn signer_info_fields(encoded: &Encoded<'_>, mut after_certificates: Cursor) -> Reading<Cursor> {

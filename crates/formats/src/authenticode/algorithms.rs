@@ -76,31 +76,22 @@ pub fn signature_algorithm(
     encoded: &Encoded<'_>,
     cursor: &mut Cursor,
 ) -> Reading<SignatureAlgorithm> {
-    let (_, read_as) = known_or_the_last(encoded, cursor, &SIGNATURE_ALGORITHMS)?;
-    Ok(read_as)
+    let (_, the_last) = SIGNATURE_ALGORITHMS.last().ok_or(Unread::Structure)?;
+    Ok(known_in(encoded, cursor, &SIGNATURE_ALGORITHMS)?.unwrap_or(*the_last))
 }
 
 pub fn listed_digest_algorithm_if_known(
     encoded: &Encoded<'_>,
     cursor: &mut Cursor,
 ) -> Reading<Option<DigestAlgorithm>> {
-    let (known, _) = known_or_the_last(encoded, cursor, &DIGEST_ALGORITHMS)?;
-    Ok(known)
+    known_in(encoded, cursor, &DIGEST_ALGORITHMS)
 }
 
 pub fn known_digest_algorithm(
     encoded: &Encoded<'_>,
     cursor: &mut Cursor,
 ) -> Reading<DigestAlgorithm> {
-    let mut parameters = algorithm_identifier(encoded, cursor)?;
-    let identifier = encoded.expect(&mut parameters, OBJECT_ID)?;
-    let written = encoded.bytes(identifier.contents.at, identifier.contents.length)?;
-    let (_, algorithm) = DIGEST_ALGORITHMS
-        .iter()
-        .find(|(candidate, _)| *candidate == written.as_slice())
-        .ok_or(Unread::Structure)?;
-    nothing_but_an_optional_null(encoded, &mut parameters)?;
-    Ok(*algorithm)
+    known_in(encoded, cursor, &DIGEST_ALGORITHMS)?.ok_or(Unread::Structure)
 }
 
 pub fn expect_algorithm(
@@ -113,17 +104,17 @@ pub fn expect_algorithm(
     nothing_but_an_optional_null(encoded, &mut parameters)
 }
 
-fn known_or_the_last<A: Copy>(
+fn known_in<A: Copy>(
     encoded: &Encoded<'_>,
     cursor: &mut Cursor,
     known: &[(&[u8], A)],
-) -> Reading<(Option<A>, A)> {
+) -> Reading<Option<A>> {
     let mut parameters = algorithm_identifier(encoded, cursor)?;
     let identifier = encoded.expect(&mut parameters, OBJECT_ID)?;
-    if identifier.contents.length == 0 {
+    let length = identifier.contents.length;
+    if length == 0 {
         return Err(Unread::Structure);
     }
-    let length = identifier.contents.length;
     let written = if known
         .iter()
         .any(|(candidate, _)| u64::try_from(candidate.len()).ok() == Some(length))
@@ -138,9 +129,8 @@ fn known_or_the_last<A: Copy>(
             .find(|(candidate, _)| *candidate == written.as_slice())
             .map(|(_, algorithm)| *algorithm)
     });
-    let (_, the_last) = known.last().ok_or(Unread::Structure)?;
     nothing_but_an_optional_null(encoded, &mut parameters)?;
-    Ok((found, found.unwrap_or(*the_last)))
+    Ok(found)
 }
 
 fn algorithm_identifier(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<Cursor> {

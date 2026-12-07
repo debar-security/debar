@@ -120,6 +120,14 @@ fn signed_with(signature: &[u8]) -> Vec<u8> {
 }
 
 #[expect(clippy::unwrap_used)]
+fn table_written_for(signature: &[u8]) -> (u64, u64) {
+    (
+        u64::try_from(HEADERS_END + 0x200).unwrap(),
+        ObjectBytes::length(signature).saturating_add(8),
+    )
+}
+
+#[expect(clippy::unwrap_used)]
 fn set_memory_limit(bytes: usize) {
     ALLOCATOR.set_limit(bytes).unwrap();
 }
@@ -174,7 +182,12 @@ fn fresh_context(trusting: bool) -> ModuleContext<'static> {
 }
 
 #[expect(clippy::panic)]
-fn certificate_moduli(object: &CountedReads<'_>, work: WorkMeter, trusting: bool) -> Vec<usize> {
+fn certificate_moduli(
+    object: &CountedReads<'_>,
+    work: WorkMeter,
+    trusting: bool,
+    table_written: Option<(u64, u64)>,
+) -> Vec<usize> {
     let mut context = fresh_context(trusting);
     let mut moduli = Vec::new();
     let mut certificates =
@@ -200,6 +213,7 @@ fn certificate_moduli(object: &CountedReads<'_>, work: WorkMeter, trusting: bool
                     certificate_table.bytes,
                     PartBytes::Window { offset, length }
                         if offset.checked_add(length) == Some(ObjectBytes::length(object))
+                            && table_written.is_none_or(|written| written == (offset, length))
                 ));
             }
             Ok(None) | Err(ModuleError::Input(InputError::WorkSpent)) => return moduli,
@@ -242,11 +256,11 @@ fn fuzzed(input: &[u8]) {
     };
     let trusting = chosen & 2 != 0 && budget != UNLIMITED_WORK;
     let built;
-    let object = if chosen & 1 == 0 {
+    let (object, table_written) = if chosen & 1 == 0 {
         built = signed_with(rest);
-        built.as_slice()
+        (built.as_slice(), Some(table_written_for(rest)))
     } else {
-        rest
+        (rest, None)
     };
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let length = ObjectBytes::length(object);
@@ -257,14 +271,14 @@ fn fuzzed(input: &[u8]) {
         bytes: object,
         read: Cell::new(0),
     };
-    let moduli = certificate_moduli(&listed, work_allowed(budget), false);
+    let moduli = certificate_moduli(&listed, work_allowed(budget), false, table_written);
     assert!(listed.read.get() <= reads_while_listing);
     if trusting {
         let judged = CountedReads {
             bytes: object,
             read: Cell::new(0),
         };
-        certificate_moduli(&judged, work_allowed(budget), true);
+        certificate_moduli(&judged, work_allowed(budget), true, table_written);
         assert!(judged.read.get() <= reads_while_judging(reads_while_listing, budget));
     }
     set_memory_limit(usize::MAX);

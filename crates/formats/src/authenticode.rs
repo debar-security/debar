@@ -17,7 +17,9 @@ pub use crate::authenticode::certificates::ReadCertificate;
 use crate::authenticode::certificates::{CertificateOutcome, certificate};
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Span, Unread};
 use crate::authenticode::signed_data::{SignedData, signed_data};
-use crate::authenticode::signer_info::{SignerJudgement, signer_verifies};
+use crate::authenticode::signer_info::{
+    SignerJudgement, a_signer_could_be_in_date, signer_verifies,
+};
 pub use crate::authenticode::trust_store::{HELD_CERTIFICATE_BYTES, HeldCertificate, TrustStore};
 use crate::executable_layout::{CertificateTableEntry, certificate_table_entry};
 use crate::little_endian::{Fields, read_within};
@@ -146,7 +148,9 @@ impl Signature {
         rules: &TrustingRules,
         moment: Option<SecondsSinceTheEpoch>,
     ) -> Reading<Judgement> {
-        if !self.table_holds_only_the_signature(encoded)? {
+        if !self.table_holds_only_the_signature(encoded)?
+            || !a_signer_could_be_in_date(encoded, &self.signed, held, moment)?
+        {
             return Ok(Judgement::NotTrusted);
         }
         let store = TrustStore::built(rules, held, encoded, self.signed.certificates)?;

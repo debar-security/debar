@@ -119,7 +119,7 @@ pub fn scan_with_modules(
         uncounted_outputs_allowed: settings.limits.most_uncounted_module_outputs,
         observer,
         blocking_rules: None,
-        signature_trust: None,
+        signature_trust: TrustingRulesLoaded::NotYet,
     };
     let completion = match scan.scan_top_level() {
         Ok(Flow::Continue | Flow::Abort) if scan.limits.is_empty() => Completion::Complete,
@@ -127,6 +127,29 @@ pub fn scan_with_modules(
         Err(failure) => Completion::Incomplete(failure),
     };
     scan.report(completion)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TrustingRulesLoaded {
+    NotYet,
+    Loaded(Option<SignatureTrust>),
+}
+
+impl TrustingRulesLoaded {
+    fn loaded(&self) -> Option<&SignatureTrust> {
+        match self {
+            Self::NotYet | Self::Loaded(None) => None,
+            Self::Loaded(Some(trust)) => Some(trust),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CertificatesListed {
+    NeverByThisModule,
+    NotYet,
+    NoneBlocked,
+    SomeBlocked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +208,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     uncounted_outputs_allowed: u64,
     observer: &'b mut dyn ObjectObserver,
     blocking_rules: Option<BlockingRules>,
-    signature_trust: Option<SignatureTrust>,
+    signature_trust: TrustingRulesLoaded,
 }
 
 impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
@@ -402,7 +425,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         };
         let mut last_part = None;
         let mut blocked = BlockedCertificates::default();
-        let mut any_certificate_blocked = false;
+        let mut certificates =
+            if module.engine_feature_needed() == Some(EngineFeature::ExecutableCertificates) {
+                CertificatesListed::NotYet
+            } else {
+                CertificatesListed::NeverByThisModule
+            };
         loop {
             let mut context = self.module_context(last_part)?;
             let output = parts.next(&mut context);
@@ -436,16 +464,27 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     Flow::Continue
                 }
                 Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead)) => {
-                    any_certificate_blocked = !blocked.is_empty();
-                    self.certificates_blocked(std::mem::take(&mut blocked))?
+                    if certificates == CertificatesListed::NotYet {
+                        certificates = if blocked.is_empty() {
+                            CertificatesListed::NoneBlocked
+                        } else {
+                            CertificatesListed::SomeBlocked
+                        };
+                    }
+                    let flow = self.certificates_blocked(std::mem::take(&mut blocked))?;
+                    if certificates == CertificatesListed::SomeBlocked {
+                        return Ok(flow);
+                    }
+                    flow
                 }
-                Ok(Some(ModuleOutput::ObjectTrusted { certificate_table })) => {
-                    if any_certificate_blocked {
-                        Flow::Continue
-                    } else {
+                Ok(Some(ModuleOutput::ObjectTrusted { certificate_table })) => match certificates {
+                    CertificatesListed::NoneBlocked => {
                         return self.trusted_if_its_certificate_table_is_clean(certificate_table);
                     }
-                }
+                    CertificatesListed::NotYet
+                    | CertificatesListed::SomeBlocked
+                    | CertificatesListed::NeverByThisModule => Flow::Continue,
+                },
             };
             if flow == Flow::Abort {
                 return Ok(Flow::Abort);
@@ -526,7 +565,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             self.ledger.shared_work(),
             &self.held_by_modules,
         )
-        .with_signature_trust(self.signature_trust.clone())
+        .with_signature_trust(self.signature_trust.loaded().cloned())
         .keeping_produced_bytes_in(self.kept))
     }
 
@@ -781,22 +820,28 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn signature_trust(&mut self) -> Result<Option<&SignatureTrust>, ScanFailure> {
-        if self.signature_trust.is_none()
-            && self.settings.certificate_trust == CertificateTrust::ByTrustingRules
-        {
-            let rules = TrustingRules::of(self.image)?;
-            if !rules.is_empty() {
-                let moment = match self.settings.certificate_validity_time {
-                    Some(moment) => Some(moment),
-                    None => self.image.newest_database_build_time()?,
-                };
-                self.signature_trust = Some(SignatureTrust {
-                    rules: Rc::new(rules),
-                    moment,
-                });
-            }
+        if self.signature_trust == TrustingRulesLoaded::NotYet {
+            self.signature_trust = TrustingRulesLoaded::Loaded(self.signature_trust_to_load()?);
         }
-        Ok(self.signature_trust.as_ref())
+        Ok(self.signature_trust.loaded())
+    }
+
+    fn signature_trust_to_load(&self) -> Result<Option<SignatureTrust>, ScanFailure> {
+        if self.settings.certificate_trust == CertificateTrust::Never {
+            return Ok(None);
+        }
+        let rules = TrustingRules::of(self.image)?;
+        if rules.is_empty() {
+            return Ok(None);
+        }
+        let moment = match self.settings.certificate_validity_time {
+            Some(moment) => Some(moment),
+            None => self.image.newest_database_build_time()?,
+        };
+        Ok(Some(SignatureTrust {
+            rules: Rc::new(rules),
+            moment,
+        }))
     }
 
     fn certificates_blocked(&mut self, blocked: BlockedCertificates) -> Result<Flow, ScanFailure> {

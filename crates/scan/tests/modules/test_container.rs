@@ -4,7 +4,8 @@ use debar_formats::{
     PartRole, PartSource, Stage,
 };
 use debar_image::{
-    BuildError, ByteSet, Category, EmbeddedObject, EngineAlert, FoundAtAnOffset, Hosts,
+    BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH, Category, CertificateRule,
+    CertificateTrust, EmbeddedObject, EngineAlert, EngineFeature, FoundAtAnOffset, Hosts,
     ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OwnBytes,
     Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
     SignatureGroup, TypeFinding, TypingRules,
@@ -46,14 +47,22 @@ pub const END: u8 = b'.';
 
 pub struct TestContainer {
     stage: Stage,
+    lists_certificates: bool,
 }
 
 pub static TEST_CONTAINER_MODULE: TestContainer = TestContainer {
     stage: Stage::BeforeOwnBytes,
+    lists_certificates: false,
 };
 
 pub static OWN_BYTES_FIRST_TEST_CONTAINER_MODULE: TestContainer = TestContainer {
     stage: Stage::AfterOwnBytes,
+    lists_certificates: false,
+};
+
+pub static SIGNED_TEST_CONTAINER_MODULE: TestContainer = TestContainer {
+    stage: Stage::BeforeOwnBytes,
+    lists_certificates: true,
 };
 
 impl FormatModule for TestContainer {
@@ -65,6 +74,11 @@ impl FormatModule for TestContainer {
         self.stage
     }
 
+    fn engine_feature_needed(&self) -> Option<EngineFeature> {
+        self.lists_certificates
+            .then_some(EngineFeature::ExecutableCertificates)
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
@@ -74,6 +88,8 @@ impl FormatModule for TestContainer {
             object,
             at: HEADER_LENGTH,
             entries: 0,
+            lists_certificates: self.lists_certificates,
+            trusted_next: None,
         }))
     }
 
@@ -100,10 +116,24 @@ struct Records<'o> {
     object: Object<'o>,
     at: u64,
     entries: u64,
+    lists_certificates: bool,
+    trusted_next: Option<ModuleOutput<'o>>,
 }
 
 impl<'o> PartSource<'o> for Records<'o> {
     fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        match self.trusted_next.take() {
+            Some(trusted) => Ok(Some(trusted)),
+            None => self.next_record(context),
+        }
+    }
+}
+
+impl<'o> Records<'o> {
+    fn next_record(
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
@@ -186,7 +216,7 @@ impl<'o> PartSource<'o> for Records<'o> {
                     self.part(PartBytes::Window { offset, length }, Some(VIEWED_AS))
                 }
                 ENTRY => self.entry()?,
-                TRUSTED_BY_ITS_SIGNATURE => self.trusted_by_its_signature()?,
+                TRUSTED_BY_ITS_SIGNATURE => self.trusted_by_its_signature(context)?,
                 FACT => {
                     let code = self.byte()?;
                     if !context.facts_wanted() {
@@ -281,13 +311,21 @@ impl<'o> Records<'o> {
         }))
     }
 
-    fn trusted_by_its_signature(&mut self) -> Result<ModuleOutput<'o>, ModuleError> {
-        Ok(ModuleOutput::ObjectTrusted {
+    fn trusted_by_its_signature(
+        &mut self,
+        context: &ModuleContext,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        let trusted = ModuleOutput::ObjectTrusted {
             certificate_table: Part {
-                bytes: PartBytes::Produced(self.counted_bytes()?),
+                bytes: within_the_room(self.counted_bytes()?, context),
                 role: PartRole::Child { kind: None },
             },
-        })
+        };
+        if !self.lists_certificates {
+            return Ok(trusted);
+        }
+        self.trusted_next = Some(trusted);
+        Ok(ModuleOutput::EveryEmbeddedCertificateRead)
     }
 
     fn counted_bytes(&mut self) -> Result<Vec<u8>, ModuleError> {
@@ -483,6 +521,26 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<FoundAtA
             executable: false,
         },
     );
+}
+
+pub fn signed_test_container_image_builder() -> Result<ImageBuilder, BuildError> {
+    let mut builder = test_container_image_builder()?;
+    builder.set_engine_features(&[EngineFeature::ExecutableCertificates]);
+    builder.add_certificate_rule(CertificateRule {
+        reported_name: "Test.Trust".to_owned(),
+        indicator: Indicator::Strong,
+        trust: CertificateTrust::Trusted,
+        subject: [1; CERTIFICATE_KEY_IDENTIFIER_LENGTH],
+        serial: [1; CERTIFICATE_KEY_IDENTIFIER_LENGTH],
+        compares_serial: false,
+        modulus: vec![0xc5; 128],
+        exponent: 65537,
+        code_signing: true,
+        time_stamping: true,
+        certificate_signing: true,
+        not_before: 0,
+    });
+    Ok(builder)
 }
 
 pub fn test_container_image_builder() -> Result<ImageBuilder, BuildError> {

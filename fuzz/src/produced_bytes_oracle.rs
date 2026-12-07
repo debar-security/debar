@@ -2327,3 +2327,47 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod a_container_trusted_by_its_signature {
+    use debar_formats::FormatModule;
+    use debar_image::Image;
+    use debar_scan::{FormatModules, ScanSettings, scan_with_modules};
+
+    use crate::seen_alike_however_many_produced_bytes_are_held;
+    use crate::test_container::{
+        ContainerWriter, SIGNED_TEST_CONTAINER_MODULE, add_body,
+        signed_test_container_image_builder,
+    };
+
+    const MODULES: &[&dyn FormatModule] = &[&SIGNED_TEST_CONTAINER_MODULE];
+
+    type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_one_byte_certificate_table_is_seen_alike_however_many_produced_bytes_are_held() -> Outcome
+    {
+        let mut builder = signed_test_container_image_builder()?;
+        add_body(&mut builder, "Test.Body", b"BODY")?;
+        let image = builder.finish()?;
+        let image = Image::open(&image)?;
+        let container = ContainerWriter::new()
+            .trusted_by_its_signature(&[0])
+            .end()
+            .finish();
+
+        seen_alike_however_many_produced_bytes_are_held(
+            &ScanSettings::default(),
+            |settings, observer| {
+                scan_with_modules(
+                    &image,
+                    &container.as_slice(),
+                    settings,
+                    FormatModules::new(MODULES),
+                    observer,
+                )
+            },
+        );
+        Ok(())
+    }
+}

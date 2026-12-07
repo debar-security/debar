@@ -45,6 +45,15 @@ impl HeldCertificate {
         }
     }
 
+    pub fn could_sign_valid_at(
+        &self,
+        issuer: [u8; SHA1_LENGTH],
+        serial: [u8; SHA1_LENGTH],
+        moment: SecondsSinceTheEpoch,
+    ) -> bool {
+        self.issuer == issuer && self.serial == serial && self.validity.holds_at(moment)
+    }
+
     pub fn repeats(&self, earlier: &Self) -> bool {
         self.same_certificate_within(earlier, earlier.uses)
     }

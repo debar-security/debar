@@ -1304,10 +1304,16 @@ fn an_executables_signer_must_be_valid_at_the_databases_build_time_or_at_the_mom
         "{REQUIREMENT}: with no moment"
     );
 
+    let (valid_directory, built_while_valid) = root_trusted(
+        "executable-signatures-moment-valid",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
     for (moment, verdict) in [(WHILE_VALID, "clean"), (AFTER_EXPIRY, "detected")] {
         for (image, directory) in [
             (&loose.image, &loose_directory),
             (&built_after_expiry.image, &expired_directory),
+            (&built_while_valid.image, &valid_directory),
         ] {
             let scanned = native_scan(image, directory, &[validity_time_setting(moment)], &signed);
             assert_eq!(
