@@ -360,9 +360,9 @@ fn failed_in_the_store(
         StoreFault::SpillNotWritten(SpillWriteError::DiskFull { .. }) => {
             FileErrorKind::SpillDiskFull
         }
-        StoreFault::SpillNotSetUp(_) | StoreFault::SpillNotWritten(_) => {
-            FileErrorKind::SpillWriteFailed
-        }
+        StoreFault::SpillNotSetUp(_)
+        | StoreFault::SpillNotWritten(_)
+        | StoreFault::SpillHeldByAnOuterScan => FileErrorKind::SpillWriteFailed,
         StoreFault::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
         StoreFault::BoundExceeded { .. } => FileErrorKind::StoreBoundExceeded,
         StoreFault::ProducedWhileProducing => FileErrorKind::ScanFailed,

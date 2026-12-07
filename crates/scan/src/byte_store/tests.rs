@@ -229,3 +229,26 @@ fn scans_on_several_threads_sharing_one_spill_take_turns_and_each_spills() {
 
     assert_eq!(spilled, [true; 4]);
 }
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
+fn a_scan_on_the_thread_holding_the_spill_fails_to_spill_at_once_instead_of_waiting() {
+    let spill = a_spill();
+    let (outer, _outer_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+    let mut production = outer.produce().unwrap();
+    production.write(&counting(4 * 128 * 1024)).unwrap();
+    let _outer_unit = production.finished();
+    let (inner, _inner_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+
+    let mut production = inner.produce().unwrap();
+    let spilled = production.write(&counting(4 * 128 * 1024));
+
+    assert!(outer.chunks_spilled() > 0);
+    assert!(matches!(
+        spilled,
+        Err(StoreError::Fault(StoreFault::SpillHeldByAnOuterScan))
+    ));
+}

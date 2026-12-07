@@ -339,10 +339,7 @@ impl Stack {
         if self.spilled.is_some() {
             return Ok(());
         }
-        let turn = self
-            .spill
-            .turn_to_spill()
-            .map_err(|error| StoreError::Fault(StoreFault::SpillNotSetUp(error)))?;
+        let turn = self.spill.turn_to_spill().map_err(StoreError::Fault)?;
         self.spilled = Some(Box::new(Spilled {
             turn,
             slots: Slots::default(),

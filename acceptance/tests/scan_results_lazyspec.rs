@@ -901,5 +901,18 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
         "{REQUIREMENT}: {unspilled}"
     );
     assert_eq!(unspilled_exit, Some(3), "{REQUIREMENT}");
+    let mut unwritten = debar_scan(&compiled.image)?
+        .arg("--memory.produced-bytes=0B")
+        .arg(format!("--spill.directory={}", missing.display()))
+        .arg(&packed)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    drop(unwritten.stdout.take());
+    assert_eq!(
+        ended_within(unwritten)?.code(),
+        Some(5),
+        "{REQUIREMENT}: its record written to a pipe its reader closed"
+    );
     Ok(())
 }

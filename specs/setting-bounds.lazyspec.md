@@ -58,13 +58,13 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member
 
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.
-- At `0B` the gzip member is decoded once and kept in the scan's spill, so the scan reads no more of the file than at the default.
+- At `0B` the gzip member is decoded once, so the scan reads no more of the file than at the default.
 - At `0B` the ZIP member is decoded again from the file when read, so the scan reads more of the file than at the default.
 
 ## memory.produced-bytes Leaves An Xz File, A 7z Member And A CAB File Decoded Once
 
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default.
-- At `0B` each is decoded once and kept in the scan's spill: the scan reads no more of the file, and spends no more of its time limit, than at the default.
+- At `0B` each is decoded once: the scan reads no more of the file, and spends no more of its time limit, than at the default.
 
 ## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
 

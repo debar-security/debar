@@ -25,16 +25,19 @@ use debar_image::{
     RegularExpressionSubsignature, SignatureGroup, SignatureProgramId, Subsignature,
     TextNormalisation, TreeRepetition, TypingRules, ValueComparison, compile_backtracking,
 };
-use debar_interfaces::{EffectiveSettings, GivenSettings};
+use debar_interfaces::{
+    ComparisonReportError, EffectiveSettings, GivenSettings, write_comparison_report,
+};
 use debar_matching::{
     DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint, ObjectContext, ObjectDigests,
     PatternRequest, PatternSettings, SecondPassRoute, UnwantedCategories, WorkMeter, scan_object,
 };
-use debar_platform::filesystem::write_file_atomically;
+use debar_platform::filesystem::{publish_read_only_file, write_file_atomically};
 use debar_platform::input::{InputError, ScannedFile};
 use debar_scan::{
-    Completion, FormatModules, Limit, ObjectBytes, ProcessSpill, ScanFailure, ScanReport,
-    ScanSettings, ScanTime, SpillOfTheProcess, Unobserved, Verdict, scan, scan_with_modules,
+    Completion, FinishedObject, FormatModules, Limit, ObjectBytes, ObjectObserver, ProcessSpill,
+    ScanFailure, ScanReport, ScanSettings, ScanTime, SpillOfTheProcess, StoreFault, Unobserved,
+    Verdict, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -786,6 +789,16 @@ fn mszip_cabinet_with_one_file(contents: &[u8]) -> Vec<u8> {
 }
 
 fn archives_image() -> Vec<u8> {
+    archives_image_matching(&[
+        ObjectKind::Xz,
+        ObjectKind::SevenZip,
+        ObjectKind::MicrosoftCabinet,
+        ObjectKind::BinaryData,
+        ObjectKind::Text,
+    ])
+}
+
+fn archives_image_matching(matched: &[ObjectKind]) -> Vec<u8> {
     let mut builder = builder_typing(XZ_MAGIC, ObjectKind::Xz);
     builder.add_type_magic(MagicTable::Files, 0, SEVEN_ZIP_MAGIC, ObjectKind::SevenZip);
     builder.add_type_magic(
@@ -805,7 +818,11 @@ fn archives_image() -> Vec<u8> {
             kind,
             KindDescription {
                 format_name: format!("{kind:?}"),
-                groups: vec![RAW],
+                groups: if matched.contains(&kind) {
+                    vec![RAW]
+                } else {
+                    Vec::new()
+                },
                 recognition: RecognitionRank::default(),
                 own_bytes: OwnBytes::Matched {
                     as_kind: None,
@@ -871,7 +888,7 @@ fn memory_produced_bytes_leaves_an_xz_file_a_7z_member_and_a_cab_file_decoded_on
 #[test]
 fn a_library_scan_with_the_default_settings_spills_a_large_7z_member_and_reaches_the_file_after_it()
 {
-    let image = archives_image();
+    let image = archives_image_matching(&[ObjectKind::BinaryData, ObjectKind::Text]);
     let image = Image::open(&image).unwrap();
     let mut large = Vec::with_capacity(20 * 1024 * 1024 + 64);
     let mut line = 0u32;
@@ -902,6 +919,92 @@ fn a_library_scan_with_the_default_settings_spills_a_large_7z_member_and_reaches
             .iter()
             .any(|reported| reported.name == IN_A_MEMBER),
         "{report:?}"
+    );
+}
+
+struct ScanningAgainFromAnObserver<'i> {
+    image: &'i Image<'i>,
+    file: &'i [u8],
+    settings: ScanSettings<'static>,
+    nested: Option<ScanReport>,
+}
+
+impl ObjectObserver for ScanningAgainFromAnObserver<'_> {
+    fn object_finished(&mut self, _object: &FinishedObject<'_>) {
+        if self.nested.is_none() {
+            self.nested = Some(scan(
+                self.image,
+                &self.file,
+                &self.settings,
+                &mut Unobserved,
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_scan_started_from_an_observer_while_the_outer_scan_holds_the_spill_fails_at_once_and_the_outer_scan_completes()
+ {
+    let image = archives_image();
+    let image = Image::open(&image).unwrap();
+    let file = xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), false);
+    let mut observer = ScanningAgainFromAnObserver {
+        image: &image,
+        file: &file,
+        settings: settings(&[("memory.produced-bytes", "0B".to_owned())]),
+        nested: None,
+    };
+
+    let settings = observer.settings;
+    let outer = scan(&image, &file.as_slice(), &settings, &mut observer);
+
+    let nested = observer.nested.unwrap();
+    assert!(
+        matches!(
+            nested.completion,
+            Completion::Incomplete(ScanFailure::Store(StoreFault::SpillHeldByAnOuterScan))
+        ),
+        "{nested:?}"
+    );
+    assert_eq!(complete(outer), [IN_A_MEMBER]);
+}
+
+#[test]
+fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
+    let image = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("comparison-report-spill-image");
+    publish_read_only_file(&image, &archives_image()).unwrap();
+    let input = file_holding(
+        "comparison-report-spill-input",
+        &xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), false),
+    );
+    let report = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("comparison-report-spill");
+    let report_with = |spill: &Arc<ProcessSpill>| {
+        let settings = ScanSettings {
+            spill: SpillOfTheProcess(spill),
+            ..settings(&[("memory.produced-bytes", "0B".to_owned())])
+        };
+        write_comparison_report(&image, &input, &report, None, &settings)
+    };
+
+    let into_a_directory_that_exists = report_with(&ProcessSpill::in_directory(Path::new(env!(
+        "CARGO_TARGET_TMPDIR"
+    ))));
+    let into_one_that_does_not = report_with(&ProcessSpill::in_directory(
+        &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("no-such-spill-directory"),
+    ));
+
+    assert!(
+        into_a_directory_that_exists.is_ok(),
+        "{into_a_directory_that_exists:?}"
+    );
+    assert!(
+        matches!(
+            into_one_that_does_not,
+            Err(ComparisonReportError::Scan(ScanFailure::Store(
+                StoreFault::SpillNotSetUp(_)
+            )))
+        ),
+        "{into_one_that_does_not:?}"
     );
 }
 
