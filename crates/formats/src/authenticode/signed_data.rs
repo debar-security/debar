@@ -1,4 +1,4 @@
-use crate::authenticode::algorithms::{DigestAlgorithm, digest_algorithm};
+use crate::authenticode::algorithms::{DigestAlgorithm, digest_algorithm, known_digest_algorithm};
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Span, Unread};
 
 const SEQUENCE: u8 = 0x30;
@@ -12,7 +12,7 @@ const VERSION_ONE: [u8; 1] = [1];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignedData {
-    pub digest_algorithm: DigestAlgorithm,
+    pub known_digest_algorithm: Option<DigestAlgorithm>,
     pub indirect_data: Span,
     pub certificates: Span,
     pub after_certificates: Cursor,
@@ -24,14 +24,19 @@ pub fn signed_data(encoded: &Encoded<'_>, signature: Span) -> Reading<SignedData
     encoded.expect_exactly(&mut signed_data, INTEGER, &VERSION_ONE)?;
     let digest_algorithms = encoded.expect(&mut signed_data, SET)?;
     let mut digest_algorithms = Cursor::over(digest_algorithms.contents);
-    let digest_algorithm = digest_algorithm(encoded, &mut digest_algorithms)?;
+    let known_digest_algorithm = match known_digest_algorithm(encoded, &mut { digest_algorithms }) {
+        Ok(algorithm) => Some(algorithm),
+        Err(Unread::Structure) => None,
+        Err(Unread::Input(error)) => return Err(Unread::Input(error)),
+    };
+    digest_algorithm(encoded, &mut digest_algorithms)?;
     if !digest_algorithms.is_empty() {
         return Err(Unread::Structure);
     }
     let indirect_data = authenticode_content(encoded, &mut signed_data)?;
     let certificates = encoded.expect(&mut signed_data, FIRST_CONTEXT_FIELD)?;
     Ok(SignedData {
-        digest_algorithm,
+        known_digest_algorithm,
         indirect_data,
         certificates: certificates.contents,
         after_certificates: signed_data,

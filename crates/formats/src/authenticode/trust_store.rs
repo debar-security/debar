@@ -129,6 +129,14 @@ pub struct TrustStore<'r, 'h, 'e> {
 }
 
 impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
+    pub fn bookkeeping_bytes(rules: usize, held: usize) -> u64 {
+        let entries = rules
+            .saturating_add(held)
+            .saturating_mul(size_of::<Entry<'_>>());
+        let remaining = held.saturating_mul(size_of::<usize>());
+        u64::try_from(entries.saturating_add(remaining)).unwrap_or(u64::MAX)
+    }
+
     pub fn built(
         rules: &'r TrustingRules,
         held: &'h [HeldCertificate],

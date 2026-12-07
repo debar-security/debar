@@ -667,6 +667,7 @@ fn a_scan_that_would_exceed_its_time_limit_stops_keeps_what_it_found_and_alerts_
 
 const SIGNED_EXECUTABLE_LENGTH: u32 = 64 * 1024 * 1024;
 const SCAN_TIME_BEFORE_A_WHOLE_DIGEST: &str = "2";
+const FILE_SIZE_UNDER_THE_SIGNED_EXECUTABLE: &str = "33554432";
 
 fn trust_checks_stop_at_the_limit(requirement: &str) {
     let blocked = Certificate::named("Debar Test Blocked", 9);
@@ -738,6 +739,19 @@ fn trust_checks_stop_at_the_limit(requirement: &str) {
         detections(&alerted),
         ["Heuristics.Limits.Exceeded.MaxScanTime"],
         "{requirement}: the limit's own alert"
+    );
+    let file_size_first = scanned(&[
+        "--every-match",
+        "--max-scan-time",
+        SCAN_TIME_BEFORE_A_WHOLE_DIGEST,
+        "--max-file-size",
+        FILE_SIZE_UNDER_THE_SIGNED_EXECUTABLE,
+        "--alert-exceeds-max",
+    ]);
+    assert_eq!(
+        detections(&file_size_first),
+        ["Heuristics.Limits.Exceeded.MaxScanTime"],
+        "{requirement}: an earlier limit's alert whose trust check the limit stops leaves the alert to the scan time limit: {file_size_first}"
     );
     let switched_off = scanned(&["--every-match", "--max-scan-time", "0"]);
     assert_eq!(detections(&switched_off), ["Test.Block"], "{requirement}");

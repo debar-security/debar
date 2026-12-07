@@ -3,7 +3,7 @@ use debar_matching::ByteWork;
 
 use crate::authenticode::{
     CertificateList, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement, ListedCertificate,
-    ReadCertificate,
+    ReadCertificate, TrustStore,
 };
 use crate::context::{ModuleContext, SignatureTrust};
 use crate::held_bytes::ChargedRoom;
@@ -109,6 +109,12 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
                 }
             }
             Step::Judging { list, held } => {
+                let bookkeeping =
+                    TrustStore::bookkeeping_bytes(held.trust.rules.len(), held.held.len());
+                let Some(_bookkeeping_room) = context.charge(bookkeeping) else {
+                    context.reached_silently(Limit::MostProducedBytesHeld);
+                    return Ok(None);
+                };
                 let judgement = list.judge(
                     &self.object,
                     &self.object.work(),
@@ -145,12 +151,16 @@ impl HeldCertificates {
         object: &Object<'_>,
         context: &mut ModuleContext,
     ) -> Result<Option<Self>, ModuleError> {
-        let candidate = HeldCertificate::of(certificate, at, &self.trust.rules);
-        let compared = self.held.len().saturating_mul(HELD_CERTIFICATE_BYTES);
+        let compared = self
+            .held
+            .len()
+            .saturating_add(self.trust.rules.len())
+            .saturating_mul(HELD_CERTIFICATE_BYTES);
         object.work().charge_bytes_within_the_budget(
             ByteWork::Read,
             u64::try_from(compared).unwrap_or(u64::MAX),
         )?;
+        let candidate = HeldCertificate::of(certificate, at, &self.trust.rules);
         if self.held.iter().any(|earlier| candidate.repeats(earlier)) {
             return Ok(Some(self));
         }

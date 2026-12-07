@@ -443,6 +443,8 @@ fn with_largest_whole_unit(amount: u64, units: &[(&str, u64)]) -> String {
         .unwrap_or_else(|| amount.to_string())
 }
 
+const LATEST_FOUR_DIGIT_YEAR: i64 = 9999;
+
 fn moment(text: &str) -> Option<SecondsSinceTheEpoch> {
     if let Ok(seconds) = text.parse::<i64>() {
         return Some(SecondsSinceTheEpoch(seconds));
@@ -527,6 +529,9 @@ const fn days_in_the_month(year: i64, month: i64) -> i64 {
 
 fn rfc_3339(moment: SecondsSinceTheEpoch) -> String {
     let time = moment.civil_time();
+    if !(0..=LATEST_FOUR_DIGIT_YEAR).contains(&time.year) {
+        return moment.0.to_string();
+    }
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
         time.year, time.month, time.day, time.hour, time.minute, time.second
@@ -718,6 +723,9 @@ mod tests {
             ("1796515200", "\"2026-12-06T00:00:00Z\""),
             ("2026-12-06T02:00:00+02:00", "\"2026-12-06T00:00:00Z\""),
             ("databases", "\"databases\""),
+            ("253402300800", "\"253402300800\""),
+            ("-62167219201", "\"-62167219201\""),
+            ("253402300799", "\"9999-12-31T23:59:59Z\""),
         ] {
             let value = MOMENT.parse(text).unwrap();
             let shown = MOMENT.written(value.clone()).to_string();

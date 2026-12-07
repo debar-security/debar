@@ -260,8 +260,7 @@ impl SignedData {
                 element(self.certificates_tag, &self.certificates.concat()),
                 self.revocation_lists
                     .as_ref()
-                    .map(|lists| element(SECOND_CONTEXT, lists))
-                    .unwrap_or_default(),
+                    .map_or_else(Vec::new, |lists| element(SECOND_CONTEXT, lists)),
                 element(SET, &signer),
             ]),
         );

@@ -12,14 +12,13 @@ use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::authenticode::algorithms::digest_algorithm;
+use crate::authenticode::algorithms::known_digest_algorithm;
 pub use crate::authenticode::certificates::ReadCertificate;
 use crate::authenticode::certificates::{CertificateOutcome, certificate};
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Span, Unread};
 use crate::authenticode::signed_data::{SignedData, signed_data};
 use crate::authenticode::signer_info::{SignerJudgement, signer_verifies};
-use crate::authenticode::trust_store::TrustStore;
-pub use crate::authenticode::trust_store::{HELD_CERTIFICATE_BYTES, HeldCertificate};
+pub use crate::authenticode::trust_store::{HELD_CERTIFICATE_BYTES, HeldCertificate, TrustStore};
 use crate::executable_layout::{CertificateTableEntry, certificate_table_entry};
 use crate::little_endian::{Fields, read_within};
 
@@ -32,6 +31,7 @@ const SEQUENCE: u8 = 0x30;
 const OCTET_STRING: u8 = 0x04;
 const OBJECT_ID: u8 = 0x06;
 const LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE: u64 = 7;
+const TABLE_ALIGNMENT: u64 = 8;
 const PE_IMAGE_DATA: [u8; 10] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x0f];
 
 pub struct CertificateList {
@@ -49,7 +49,7 @@ pub struct CertificateTable {
 struct Signature {
     signed: SignedData,
     digested_regions: [Span; 3],
-    declared_length_agrees: bool,
+    declared_length: u64,
     table: CertificateTable,
 }
 
@@ -57,7 +57,7 @@ struct SignatureInTheTable {
     table: CertificateTable,
     signature: Span,
     digested_regions: [Span; 3],
-    declared_length_agrees: bool,
+    declared_length: u64,
 }
 
 pub enum ListedCertificate {
@@ -88,7 +88,7 @@ impl CertificateList {
                 signature: Signature {
                     signed,
                     digested_regions: in_the_table.digested_regions,
-                    declared_length_agrees: in_the_table.declared_length_agrees,
+                    declared_length: in_the_table.declared_length,
                     table: in_the_table.table,
                 },
             })),
@@ -156,9 +156,20 @@ impl Signature {
         self.file_digest_matches(encoded)
     }
 
+    fn declared_length_agrees(&self) -> bool {
+        let declared = self.declared_length;
+        let aligned = declared.checked_next_multiple_of(TABLE_ALIGNMENT);
+        let signature_within = self
+            .table
+            .offset
+            .checked_add(declared)
+            .is_some_and(|declared_end| self.signed.after_the_signature.at <= declared_end);
+        signature_within && (declared == self.table.length || aligned == Some(self.table.length))
+    }
+
     fn table_holds_only_the_signature(&self, encoded: &Encoded<'_>) -> Reading<bool> {
         let after = self.signed.after_the_signature;
-        if !self.declared_length_agrees || after.length > LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE {
+        if !self.declared_length_agrees() || after.length > LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE {
             return Ok(false);
         }
         let alignment = encoded.bytes(after.at, after.length)?;
@@ -175,7 +186,7 @@ impl Signature {
             return Err(Unread::Structure);
         }
         let mut digest_info = Cursor::over(digest_info.contents);
-        let algorithm = digest_algorithm(encoded, &mut digest_info)?;
+        let algorithm = known_digest_algorithm(encoded, &mut digest_info)?;
         let computed = encoded.digest_of(algorithm, &[], &self.digested_regions)?;
         encoded.expect_exactly(&mut digest_info, OCTET_STRING, computed.as_slice())?;
         Ok(if digest_info.is_empty() {
@@ -213,7 +224,7 @@ fn signature_in_the_table(
             length: u64::from(entry.size).saturating_sub(TABLE_HEADER_BYTES),
         },
         digested_regions: digested_regions(&entry),
-        declared_length_agrees: fields.u32_at(0) == entry.size,
+        declared_length: u64::from(fields.u32_at(0)),
     }))
 }
 

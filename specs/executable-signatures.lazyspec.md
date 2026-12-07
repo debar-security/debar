@@ -45,14 +45,15 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 - A signature whose algorithm identifier is declared 16 MiB long adds less than 1 MiB to a scan's peak heap over the same file with a certificate table that is not read.
 - So does a signature embedding 20,000 copies of one certificate.
-- What the trust check keeps for each distinct embedded certificate counts against `memory.produced-bytes`; a signature whose certificates do not fit there does not trust the executable, which is scanned as any other, and `memory.produced-bytes` is named among the limits reached.
+- What the trust check keeps for each distinct embedded certificate, and its bookkeeping while judging them, counts against `memory.produced-bytes`; a signature whose certificates do not fit there does not trust the executable, which is scanned as any other, and `memory.produced-bytes` is named among the limits reached.
 
 ## A Windows Executable Whose Signature Verifies Through A Trusting Rule Is Trusted And Not Scanned
 
 - With `matching.certificate-trust` on, the signature trusts the executable when its signer's certificate is embedded and trusted for signing code, the signer's signature over the signed attributes verifies, those attributes give the digest of the signed content, and the signed content gives the executable's Authenticode digest.
 - An embedded certificate is trusted directly by a trusting rule with its subject and the rule's public key, its serial unless the rule does not compare serials, a validity starting no earlier than the rule's, and uses within the rule's.
 - An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
-- Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512.
+- Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512; a signature naming any other digest algorithm does not trust the executable.
+- A signature written with leading zero bytes verifies when, without them, it is at most one byte shorter than the key's modulus.
 - No signature verifies whose value is not below the key's modulus.
 - A trusted executable reports no detection and its verdict is trusted: none of its signatures or hashes are matched and nothing inside it but its certificate table is scanned. An archive holding it is scanned as usual.
 - An executable that embeds a blocked certificate is never trusted by its signature.
@@ -65,7 +66,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 ## An Executable Is Trusted Only When Its Certificate Table Holds Nothing But Its Signature
 
-- The length the certificate table declares must equal the size the security directory entry gives it.
+- The length the certificate table declares must equal the size the security directory entry gives it, or round up to it at a multiple of 8, and the signature must end within the declared length.
 - After the signature, the table may hold at most 7 bytes, each of them zero.
 - Otherwise the executable is scanned as any other; the certificates its signature embeds are still read and blocked.
 

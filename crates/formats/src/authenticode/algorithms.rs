@@ -83,6 +83,21 @@ pub fn digest_algorithm(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<D
     one_of_or_the_last(encoded, cursor, &DIGEST_ALGORITHMS)
 }
 
+pub fn known_digest_algorithm(
+    encoded: &Encoded<'_>,
+    cursor: &mut Cursor,
+) -> Reading<DigestAlgorithm> {
+    let mut parameters = algorithm_identifier(encoded, cursor)?;
+    let identifier = encoded.expect(&mut parameters, OBJECT_ID)?;
+    let written = encoded.bytes(identifier.contents.at, identifier.contents.length)?;
+    let (_, algorithm) = DIGEST_ALGORITHMS
+        .iter()
+        .find(|(candidate, _)| *candidate == written.as_slice())
+        .ok_or(Unread::Structure)?;
+    nothing_but_an_optional_null(encoded, &mut parameters)?;
+    Ok(*algorithm)
+}
+
 pub fn expect_algorithm(
     encoded: &Encoded<'_>,
     cursor: &mut Cursor,

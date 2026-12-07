@@ -14,9 +14,9 @@ use sha1::{Digest as _, Sha1};
 
 use acceptance::authenticode_signing::{
     CODE_SIGNING, Countersigning, DIGITAL_SIGNATURE, INTERMEDIATE_KEY, KEY_CERTIFICATE_SIGNING,
-    LEAF_KEY, ROOT_KEY, STAMPING_KEY, Signing, TIME_STAMPING, TIMESTAMP_TOKEN_ATTRIBUTE, TestKey,
-    attribute, basic_constraints, extended_key_usage, indirect_data_contents, key_usage,
-    signed_certificate,
+    LEAF_KEY, ROOT_KEY, SHA512, STAMPING_KEY, SignerDigest, Signing, TIME_STAMPING,
+    TIMESTAMP_TOKEN_ATTRIBUTE, TestKey, attribute, basic_constraints, extended_key_usage,
+    indirect_data_contents, key_usage, signed_certificate,
 };
 use acceptance::database_container::unsigned_container;
 use acceptance::signed_executable::{
@@ -766,6 +766,22 @@ fn trust_beyond_the_held_room(requirement: &str) {
         &signed,
     );
     assert_eq!(cramped["verdict"], "detected", "{requirement}: {cramped}");
+    let room_for_the_held_but_not_the_judging = native_scan(
+        &compiled.image,
+        &directory,
+        &[
+            validity_time_setting(WHILE_VALID),
+            format!(
+                "--memory.produced-bytes={}B",
+                ROOM_FOR_FOUR_HELD_CERTIFICATES + 1
+            ),
+        ],
+        &signed,
+    );
+    assert_eq!(
+        room_for_the_held_but_not_the_judging["verdict"], "detected",
+        "{requirement}: room for the held certificates but not for judging them: {room_for_the_held_but_not_the_judging}"
+    );
     assert_eq!(
         cramped["detections"][0]["name"], MARKER,
         "{requirement}: {cramped}"
@@ -780,6 +796,7 @@ fn trust_beyond_the_held_room(requirement: &str) {
     );
 }
 
+const ROOM_FOR_FOUR_HELD_CERTIFICATES: usize = 4 * 128;
 const MARKER_SIGNATURE: &str = "Test.Marker:0:*:50450000\n";
 const MARKER: &str = "Test.Marker.UNOFFICIAL";
 const BUILT_WHILE_VALID: u64 = 1_780_272_000;
@@ -1051,6 +1068,51 @@ fn untrusted_when_broken(requirement: &str, directory: &Path, image: &Path, chai
         !trusted(directory, image, &beyond_the_modulus),
         "{requirement}: a signature whose value is not below the modulus"
     );
+    let leading_zero =
+        signed_by_the_leaf_where(chain, |signature| signature[0] == 0, <[u8]>::to_vec);
+    assert!(
+        trusted(directory, image, &leading_zero),
+        "{requirement}: a signature written with a leading zero byte"
+    );
+    let at_the_modulus_width = signed_by_the_leaf_where(
+        chain,
+        |signature| {
+            BigUint::from_bytes_be(signature) + BigUint::from_bytes_be(&LEAF_KEY.modulus_integer())
+                < BigUint::from(1u8) << (8 * LEAF_MODULUS_BYTES)
+        },
+        |signer_info| {
+            let (fields, signature) = signer_info.split_at(signer_info.len() - LEAF_MODULUS_BYTES);
+            let beyond = (BigUint::from_bytes_be(signature)
+                + BigUint::from_bytes_be(&LEAF_KEY.modulus_integer()))
+            .to_bytes_be();
+            [fields, &beyond].concat()
+        },
+    );
+    assert!(
+        !trusted(directory, image, &at_the_modulus_width),
+        "{requirement}: a signature whose value is not below the modulus, written at the modulus's width"
+    );
+    for (written_as, trusts, case) in [
+        (SHA512, true, "a signature over SHA-512"),
+        (
+            UNKNOWN_DIGEST,
+            false,
+            "a signature naming an unknown digest algorithm",
+        ),
+    ] {
+        let mut signed_data = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+        signed_data.digest_algorithms = vec![algorithm(written_as)];
+        let signing = Signing {
+            digest: SignerDigest::Sha512 { written_as },
+            ..by_the_leaf(chain)
+        };
+        let signed = executable_signed_by(signed_data, &signing, unsigned_executable());
+        assert_eq!(
+            trusted(directory, image, &signed),
+            trusts,
+            "{requirement}: {case}"
+        );
+    }
 }
 
 fn with_the_modulus_added(signer_info: &[u8], key: TestKey) -> Vec<u8> {
@@ -1067,6 +1129,38 @@ fn with_the_modulus_added(signer_info: &[u8], key: TestKey) -> Vec<u8> {
         SEQUENCE,
         &[fields.to_vec(), element(OCTET_STRING, &beyond)].concat(),
     )
+}
+
+const LEAF_MODULUS_BYTES: usize = 128;
+const VARIED_AT: usize = 0x500;
+const UNKNOWN_DIGEST: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x7f];
+
+fn signed_by_the_leaf_where(
+    chain: &Chain,
+    wanted: impl Fn(&[u8]) -> bool,
+    rewritten: impl Fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
+    (0u16..4096)
+        .find_map(|variant| {
+            let mut executable = unsigned_executable();
+            executable[VARIED_AT..VARIED_AT + 2].copy_from_slice(&variant.to_le_bytes());
+            let mut signed_data = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+            signed_data.file_digest = authenticode_sha256(&executable);
+            let signer_info =
+                by_the_leaf(chain).signer_info(&indirect_data_contents(&signed_data.file_digest));
+            let signature = &signer_info[signer_info.len() - LEAF_MODULUS_BYTES..];
+            wanted(signature).then(|| {
+                signed_data.signer_info = Some(rewritten(&signer_info));
+                with_certificate_table(
+                    executable,
+                    &certificate_table(
+                        CertificateTableHeader::default(),
+                        &signed_data.content_info(),
+                    ),
+                )
+            })
+        })
+        .unwrap()
 }
 
 fn rules_that_do_not_trust_the_signer(requirement: &str, chain: &Chain) {
@@ -1172,6 +1266,26 @@ fn an_executables_signer_must_be_valid_at_the_databases_build_time_or_at_the_mom
         !trusted(&expired_directory, &built_after_expiry.image, &signed),
         "{REQUIREMENT}: a signer expired at the databases' build time"
     );
+    let (both_directory, _) = root_trusted(
+        "executable-signatures-moment-newest",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let both_databases = both_directory.join("databases");
+    write_file(
+        &both_databases.join("main.cud"),
+        &unsigned_container(
+            "main",
+            &[("main.ndb", UNRELATED_SIGNATURE.as_bytes())],
+            BUILT_AFTER_EXPIRY,
+        ),
+    )
+    .unwrap();
+    let built_twice = compile(&both_databases, &both_directory, "newest").unwrap();
+    assert!(
+        !trusted(&both_directory, &built_twice.image, &signed),
+        "{REQUIREMENT}: the newest of the databases' build times, not an older one"
+    );
     let (loose_directory, loose) = root_trusted("executable-signatures-moment-none", &chain, None);
     assert!(
         !trusted(&loose_directory, &loose.image, &signed),
@@ -1219,6 +1333,17 @@ fn countersigned(requirement: &str, chain: &Chain) {
     let certificates = [&chain.leaf, &chain.intermediate, &chain.stamper];
     let stamped = signed_with(&certificates, &stamped_at(SIGNED_WHILE_VALID));
     let stamped_late = signed_with(&certificates, &stamped_at(SIGNED_AFTER_EXPIRY));
+    let stamped_unverified = signed_with(
+        &certificates,
+        &Signing {
+            countersigning: Some(Countersigning {
+                stamper: &chain.stamper,
+                key: LEAF_KEY,
+                signed_at: SIGNED_WHILE_VALID,
+            }),
+            ..by_the_leaf(chain)
+        },
+    );
     let mut timestamp_token = by_the_leaf(chain);
     timestamp_token.unauthenticated = vec![attribute(
         TIMESTAMP_TOKEN_ATTRIBUTE,
@@ -1244,6 +1369,10 @@ fn countersigned(requirement: &str, chain: &Chain) {
         assert!(
             !trusted(&directory, &compiled.image, &stamped_late),
             "{requirement}: countersigned outside the signer's validity, built at {built:?}"
+        );
+        assert!(
+            !trusted(&directory, &compiled.image, &stamped_unverified),
+            "{requirement}: a countersignature that does not verify, built at {built:?}"
         );
         assert_eq!(
             trusted(&directory, &compiled.image, &with_a_token),
@@ -1409,6 +1538,54 @@ fn with_table(executable: Vec<u8>, mut table: Vec<u8>, declared_length: Option<u
     with_certificate_table(executable, &table)
 }
 
+fn declared_lengths_that_round_up(
+    directory: &Path,
+    image: &Path,
+    executable: &[u8],
+    signature: &[u8],
+) {
+    const REQUIREMENT: &str =
+        "An Executable Is Trusted Only When Its Certificate Table Holds Nothing But Its Signature";
+    let executable = executable.to_vec();
+    let table = certificate_table(CertificateTableHeader::default(), signature);
+    let unrounded = u32::try_from(signature.len() + 8).unwrap();
+    assert!(
+        trusted(
+            directory,
+            image,
+            &with_table(executable.clone(), table.clone(), Some(unrounded))
+        ),
+        "{REQUIREMENT}: a declared length that rounds up to the directory's size"
+    );
+    assert!(
+        !trusted(
+            directory,
+            image,
+            &with_table(executable.clone(), table.clone(), Some(unrounded - 1))
+        ),
+        "{REQUIREMENT}: a declared length the signature runs past"
+    );
+    let table = certificate_table(CertificateTableHeader::default(), signature);
+    let shorter = u32::try_from(table.len() - 8).unwrap();
+    assert!(
+        !trusted(
+            directory,
+            image,
+            &with_table(executable.clone(), table.clone(), Some(shorter))
+        ),
+        "{REQUIREMENT}: a declared length shorter than the directory's size"
+    );
+    let longer = u32::try_from(table.len() + 8).unwrap();
+    assert!(
+        !trusted(
+            directory,
+            image,
+            &with_table(executable.clone(), table, Some(longer))
+        ),
+        "{REQUIREMENT}: a declared length that is not the directory's size"
+    );
+}
+
 #[test]
 fn an_executable_is_trusted_only_when_its_certificate_table_holds_nothing_but_its_signature() {
     const REQUIREMENT: &str =
@@ -1485,25 +1662,7 @@ fn an_executable_is_trusted_only_when_its_certificate_table_holds_nothing_but_it
             "{REQUIREMENT}: {case}"
         );
     }
-    let table = table_holding(&[]);
-    let shorter = u32::try_from(table.len() - 8).unwrap();
-    assert!(
-        !trusted(
-            &directory,
-            &compiled.image,
-            &with_table(executable.clone(), table.clone(), Some(shorter))
-        ),
-        "{REQUIREMENT}: a declared length shorter than the directory's size"
-    );
-    let longer = u32::try_from(table.len() + 8).unwrap();
-    assert!(
-        !trusted(
-            &directory,
-            &compiled.image,
-            &with_table(executable.clone(), table, Some(longer))
-        ),
-        "{REQUIREMENT}: a declared length that is not the directory's size"
-    );
+    declared_lengths_that_round_up(&directory, &compiled.image, &executable, &signature);
 
     let appended = with_table(
         executable,
@@ -1608,7 +1767,7 @@ const PAYLOAD_NAME: &str = "Test.Payload.UNOFFICIAL";
 const UNKNOWN_ATTRIBUTE: &[u8] = &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x7f, 0x7f];
 
 fn payload_databases(test: &str, chain: &Chain) -> (PathBuf, CompiledImage) {
-    let (directory, compiled) = root_trusted(test, chain, Some(BUILT_WHILE_VALID));
+    let (directory, _) = root_trusted(test, chain, Some(BUILT_WHILE_VALID));
     let databases = directory.join("databases");
     write_file(
         &databases.join("payload.ndb"),

@@ -572,7 +572,7 @@ pub fn settings_table() -> [Setting; 33] {
             scope: Scope::Matching,
             setting: "certificate-validity-time",
             kind: Kind::Moment,
-            does: "The moment at which a Windows executable's signer certificate must be valid for its Authenticode signature to trust the file, when the signature has no countersignature that verifies; `databases`, the default, is the newest build time the loaded databases record. Trust by an in-date certificate therefore needs signed databases or this setting: with neither, such a signature never trusts the file, and the file is scanned as any other. No clock is read, so the same file, databases and settings give the same verdict on every run.",
+            does: "The moment at which a Windows executable's signer certificate must be valid for its Authenticode signature to trust the file, when the signature carries no legacy countersignature (one that is present but does not verify keeps the signature from trusting the file at any moment, and one that verifies trusts it at any moment); `databases`, the default, is the newest build time the loaded databases record. Trust by an in-date certificate therefore needs signed databases or this setting: with neither, such a signature never trusts the file, and the file is scanned as any other. No clock is read, so the same file, databases and settings give the same verdict on every run.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

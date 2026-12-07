@@ -1473,8 +1473,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if !self.settings.alert_on_limits || self.limit_alerted {
             return Ok(Flow::Continue);
         }
-        self.limit_alerted = true;
         let Some(name) = self.image.engine_alert_name(alert)? else {
+            self.limit_alerted = true;
             return Ok(Flow::Continue);
         };
         let digests = if limit == Limit::ScanTime {
@@ -1482,7 +1482,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         } else {
             TrustDigests::ComputedWithinTheBudget
         };
-        self.alert_checked_with(name.text, name.indicator, digests)
+        let flow = self.alert_checked_with(name.text, name.indicator, digests)?;
+        self.limit_alerted = true;
+        Ok(flow)
     }
 
     fn typing_rules(&self) -> Result<TypingRules, ScanFailure> {

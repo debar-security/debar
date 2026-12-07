@@ -28,6 +28,9 @@ const SHORTEST_MODULUS: usize = 128;
 const LONGEST_MODULUS: usize = 513;
 const UNLIMITED_WORK: u8 = 0xff;
 const WORK_UNITS_PER_BUDGET_STEP: u64 = 4;
+const READ_BYTES_FOR_A_UNIT: u64 = 1024;
+const DIGESTED_BYTES_FOR_A_UNIT: u64 = 256;
+const BYTES_CHARGED_FOR_A_COMPARISON: u64 = 128;
 const ROOM_TO_HOLD_CERTIFICATES: u64 = 1024 * 1024;
 const JUDGED_AT: SecondsSinceTheEpoch = SecondsSinceTheEpoch(1_780_272_000);
 const TRUSTED_ROOT_SUBJECT: [u8; 20] = [
@@ -213,6 +216,23 @@ fn certificate_moduli(object: &CountedReads<'_>, work: WorkMeter, trusting: bool
     }
 }
 
+fn work_allowed(budget: u8) -> WorkMeter {
+    if budget == UNLIMITED_WORK {
+        WorkMeter::unlimited()
+    } else {
+        WorkMeter::allowing(u64::from(budget).saturating_mul(WORK_UNITS_PER_BUDGET_STEP))
+    }
+}
+
+fn reads_while_judging(reads_while_listing: u64, budget: u8) -> u64 {
+    let units = u64::from(budget).saturating_mul(WORK_UNITS_PER_BUDGET_STEP);
+    let charged_comparisons =
+        units.saturating_mul(READ_BYTES_FOR_A_UNIT) / BYTES_CHARGED_FOR_A_COMPARISON;
+    reads_while_listing
+        .saturating_mul(charged_comparisons.saturating_add(1))
+        .saturating_add(units.saturating_mul(DIGESTED_BYTES_FOR_A_UNIT))
+}
+
 fn fuzzed(input: &[u8]) {
     let Some((&chosen, rest)) = input.split_first() else {
         return;
@@ -221,11 +241,6 @@ fn fuzzed(input: &[u8]) {
         return;
     };
     let trusting = chosen & 2 != 0 && budget != UNLIMITED_WORK;
-    let work = if budget == UNLIMITED_WORK {
-        WorkMeter::unlimited()
-    } else {
-        WorkMeter::allowing(u64::from(budget).saturating_mul(WORK_UNITS_PER_BUDGET_STEP))
-    };
     let built;
     let object = if chosen & 1 == 0 {
         built = signed_with(rest);
@@ -234,19 +249,24 @@ fn fuzzed(input: &[u8]) {
         rest
     };
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
-    let counted = CountedReads {
+    let length = ObjectBytes::length(object);
+    let reads_while_listing = length
+        .saturating_mul(READS_PER_SIGNATURE_BYTE)
+        .saturating_add(HEADER_READ_ALLOWANCE);
+    let listed = CountedReads {
         bytes: object,
         read: Cell::new(0),
     };
-    let moduli = certificate_moduli(&counted, work, trusting);
-    let length = ObjectBytes::length(object);
-    assert!(
-        trusting
-            || counted.read.get()
-                <= length
-                    .saturating_mul(READS_PER_SIGNATURE_BYTE)
-                    .saturating_add(HEADER_READ_ALLOWANCE)
-    );
+    let moduli = certificate_moduli(&listed, work_allowed(budget), false);
+    assert!(listed.read.get() <= reads_while_listing);
+    if trusting {
+        let judged = CountedReads {
+            bytes: object,
+            read: Cell::new(0),
+        };
+        certificate_moduli(&judged, work_allowed(budget), true);
+        assert!(judged.read.get() <= reads_while_judging(reads_while_listing, budget));
+    }
     set_memory_limit(usize::MAX);
     for modulus in moduli {
         assert!((SHORTEST_MODULUS..=LONGEST_MODULUS).contains(&modulus));

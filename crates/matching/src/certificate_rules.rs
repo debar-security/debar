@@ -133,6 +133,11 @@ impl TrustingRules {
         self.newest_first.is_empty()
     }
 
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.newest_first.len()
+    }
+
     pub fn newest_first(&self) -> impl Iterator<Item = &TrustingRule> {
         self.newest_first.iter()
     }

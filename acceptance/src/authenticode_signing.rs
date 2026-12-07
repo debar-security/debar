@@ -1,6 +1,6 @@
 use num_bigint::BigUint;
 use sha1::Sha1;
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha256, Sha512};
 
 use crate::signed_executable::{
     Certificate, FIRST_CONTEXT, INTEGER, OBJECT_ID, OCTET_STRING, PE_IMAGE_DATA, RSA_ENCRYPTION,
@@ -8,6 +8,11 @@ use crate::signed_executable::{
 };
 
 pub const SECOND_CONTEXT: u8 = 0xa1;
+pub const SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
+const SHA512_DIGEST_INFO_PREFIX: &[u8] = &[
+    0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05,
+    0x00, 0x04, 0x40,
+];
 pub const BOOLEAN: u8 = 0x01;
 pub const SHA1: &[u8] = &[0x2b, 0x0e, 0x03, 0x02, 0x1a];
 pub const CONTENT_TYPE: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x03];
@@ -137,6 +142,13 @@ impl TestKey {
     }
 
     #[must_use]
+    pub fn signs_sha512_of(&self, message: &[u8]) -> Vec<u8> {
+        let mut digest_info = SHA512_DIGEST_INFO_PREFIX.to_vec();
+        digest_info.extend(Sha512::digest(message));
+        self.signs(&digest_info)
+    }
+
+    #[must_use]
     pub fn signs_sha1_of(&self, message: &[u8]) -> Vec<u8> {
         let mut digest_info = SHA1_DIGEST_INFO_PREFIX.to_vec();
         digest_info.extend(Sha1::digest(message));
@@ -225,10 +237,17 @@ pub struct Countersigning<'c> {
     pub signed_at: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignerDigest {
+    Sha256,
+    Sha512 { written_as: &'static [u8] },
+}
+
 #[derive(Debug, Clone)]
 pub struct Signing<'c> {
     pub signer: &'c Certificate,
     pub key: TestKey,
+    pub digest: SignerDigest,
     pub countersigning: Option<Countersigning<'c>>,
     pub unauthenticated: Vec<Vec<u8>>,
 }
@@ -239,6 +258,7 @@ impl<'c> Signing<'c> {
         Self {
             signer,
             key,
+            digest: SignerDigest::Sha256,
             countersigning: None,
             unauthenticated: Vec::new(),
         }
@@ -255,11 +275,18 @@ impl<'c> Signing<'c> {
                 ),
                 attribute(
                     MESSAGE_DIGEST,
-                    &element(OCTET_STRING, &Sha256::digest(indirect_data_contents)),
+                    &element(OCTET_STRING, &self.digest_of(indirect_data_contents)),
                 ),
             ]),
         );
-        let encrypted_digest = self.key.signs_sha256_of(&as_set_of(&attributes));
+        let encrypted_digest = match self.digest {
+            SignerDigest::Sha256 => self.key.signs_sha256_of(&as_set_of(&attributes)),
+            SignerDigest::Sha512 { .. } => self.key.signs_sha512_of(&as_set_of(&attributes)),
+        };
+        let digest_identifier = match self.digest {
+            SignerDigest::Sha256 => SHA256,
+            SignerDigest::Sha512 { written_as } => written_as,
+        };
         let mut unauthenticated = self.unauthenticated.clone();
         if let Some(countersigning) = &self.countersigning {
             unauthenticated.push(attribute(
@@ -270,7 +297,7 @@ impl<'c> Signing<'c> {
         let mut fields = vec![
             element(INTEGER, &[1]),
             issuer_and_serial_number(self.signer),
-            algorithm(SHA256),
+            algorithm(digest_identifier),
             attributes,
             algorithm(RSA_ENCRYPTION),
             element(OCTET_STRING, &encrypted_digest),
@@ -279,6 +306,15 @@ impl<'c> Signing<'c> {
             fields.push(element(SECOND_CONTEXT, &unauthenticated.concat()));
         }
         element(SEQUENCE, &fields.concat())
+    }
+}
+
+impl Signing<'_> {
+    fn digest_of(&self, message: &[u8]) -> Vec<u8> {
+        match self.digest {
+            SignerDigest::Sha256 => Sha256::digest(message).to_vec(),
+            SignerDigest::Sha512 { .. } => Sha512::digest(message).to_vec(),
+        }
     }
 }
 

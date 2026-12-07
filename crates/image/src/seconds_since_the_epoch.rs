@@ -20,14 +20,14 @@ pub struct CivilTime {
 impl SecondsSinceTheEpoch {
     #[must_use]
     pub fn of_civil_time(time: CivilTime) -> Self {
-        let days =
-            days_since_the_epoch(time.year, time.month).saturating_add(time.day.saturating_sub(1));
-        Self(
-            days.saturating_mul(SECONDS_IN_A_DAY)
-                .saturating_add(time.hour.saturating_mul(SECONDS_IN_AN_HOUR))
-                .saturating_add(time.minute.saturating_mul(SECONDS_IN_A_MINUTE))
-                .saturating_add(time.second),
-        )
+        let days = i128::from(days_since_the_epoch(time.year, time.month))
+            .saturating_add(i128::from(time.day).saturating_sub(1));
+        let seconds = days
+            .saturating_mul(i128::from(SECONDS_IN_A_DAY))
+            .saturating_add(i128::from(time.hour).saturating_mul(i128::from(SECONDS_IN_AN_HOUR)))
+            .saturating_add(i128::from(time.minute).saturating_mul(i128::from(SECONDS_IN_A_MINUTE)))
+            .saturating_add(i128::from(time.second));
+        Self(i64::try_from(seconds).unwrap_or(if seconds < 0 { i64::MIN } else { i64::MAX }))
     }
 
     #[must_use]
@@ -117,7 +117,20 @@ mod tests {
             ((1969, 12, 31, 23, 59, 59), -1),
             ((2100, 3, 1, 0, 0, 0), 4_107_542_400),
         ] {
-            let (year, month, day, hour, minute, second) = time;
+            assert_round_trip(time, seconds);
+        }
+        for endpoint in [i64::MIN, i64::MAX] {
+            let civil = SecondsSinceTheEpoch(endpoint).civil_time();
+            assert_eq!(
+                SecondsSinceTheEpoch::of_civil_time(civil),
+                SecondsSinceTheEpoch(endpoint)
+            );
+        }
+    }
+
+    fn assert_round_trip(time: (i64, i64, i64, i64, i64, i64), seconds: i64) {
+        let (year, month, day, hour, minute, second) = time;
+        {
             let civil = CivilTime {
                 year,
                 month,

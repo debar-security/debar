@@ -1,7 +1,7 @@
 use debar_image::SecondsSinceTheEpoch;
 
 use crate::authenticode::algorithms::{
-    DigestAlgorithm, RSA_ENCRYPTION, SignatureAlgorithm, digest_algorithm, expect_algorithm,
+    DigestAlgorithm, RSA_ENCRYPTION, SignatureAlgorithm, expect_algorithm, known_digest_algorithm,
     signature_algorithm,
 };
 use crate::authenticode::encoded_elements::{
@@ -50,10 +50,12 @@ pub fn signer_verifies(
     let mut signer_info = signer_info_fields(encoded, signed_data.after_certificates)?;
     encoded.expect_exactly(&mut signer_info, INTEGER, &VERSION_ONE)?;
     let (issuer, serial) = issuer_and_serial_number(encoded, &mut signer_info)?;
-    if digest_algorithm(encoded, &mut signer_info)? != signed_data.digest_algorithm {
+    let algorithm = signed_data
+        .known_digest_algorithm
+        .ok_or(Unread::Structure)?;
+    if known_digest_algorithm(encoded, &mut signer_info)? != algorithm {
         return Err(Unread::Structure);
     }
-    let algorithm = signed_data.digest_algorithm;
     let attributes_at = signer_info.at;
     let attributes = encoded.expect(&mut signer_info, AUTHENTICATED_ATTRIBUTES)?;
     if signer_info.is_empty() {
@@ -279,7 +281,7 @@ fn countersignature(
         return Err(Unread::Structure);
     }
     let (issuer, serial) = issuer_and_serial_number(encoded, &mut fields)?;
-    let algorithm = digest_algorithm(encoded, &mut fields)?;
+    let algorithm = known_digest_algorithm(encoded, &mut fields)?;
     let message_digest = encoded.digest_of(algorithm, &[], &[signed_message])?;
     let attributes_at = fields.at;
     let attributes = encoded.expect(&mut fields, AUTHENTICATED_ATTRIBUTES)?;
@@ -353,13 +355,12 @@ fn countersigned_attributes(
         let mut values = only_value_set(encoded, &mut values)?;
         if identifier == CONTENT_TYPE {
             let mut as_data = values;
-            if encoded
-                .expect_exactly(&mut as_data, OBJECT_ID, &PKCS7_DATA)
-                .is_ok()
-            {
-                values = as_data;
-            } else {
-                encoded.expect_exactly(&mut values, OBJECT_ID, &TIMESTAMP_TOKEN_CONTENT)?;
+            match encoded.expect_exactly(&mut as_data, OBJECT_ID, &PKCS7_DATA) {
+                Ok(()) => values = as_data,
+                Err(Unread::Structure) => {
+                    encoded.expect_exactly(&mut values, OBJECT_ID, &TIMESTAMP_TOKEN_CONTENT)?;
+                }
+                Err(Unread::Input(error)) => return Err(Unread::Input(error)),
             }
         } else if identifier == MESSAGE_DIGEST {
             let digest = encoded.expect(&mut values, OCTET_STRING)?;
