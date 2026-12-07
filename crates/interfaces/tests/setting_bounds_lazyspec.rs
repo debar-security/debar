@@ -989,9 +989,8 @@ fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
     let into_a_directory_that_exists = report_with(&ProcessSpill::in_directory(Path::new(env!(
         "CARGO_TARGET_TMPDIR"
     ))));
-    let into_one_that_does_not = report_with(&ProcessSpill::in_directory(
-        &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("no-such-spill-directory"),
-    ));
+    let into_one_that_cannot_exist =
+        report_with(&ProcessSpill::in_directory(&input.join("under-a-file")));
 
     assert!(
         into_a_directory_that_exists.is_ok(),
@@ -999,12 +998,12 @@ fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
     );
     assert!(
         matches!(
-            into_one_that_does_not,
+            into_one_that_cannot_exist,
             Err(ComparisonReportError::Scan(ScanFailure::Store(
                 StoreFault::SpillNotSetUp(_)
             )))
         ),
-        "{into_one_that_does_not:?}"
+        "{into_one_that_cannot_exist:?}"
     );
 }
 

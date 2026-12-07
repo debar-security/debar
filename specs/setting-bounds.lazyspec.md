@@ -63,8 +63,10 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## memory.produced-bytes Leaves An Xz File, A 7z Member And A CAB File Decoded Once
 
-- An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default.
-- At `0B` each is decoded once: the scan reads no more of the file, and spends no more of its time limit, than at the default.
+- An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
+- At `0B` each is decoded once: the scan reads no more of the file, and spends no more of its time limit decoding it, than at the default.
+- An xz block that refers back beyond `memory.decoder` is decoded again from the block's start up to that point, at any value.
+- Content inside it that is produced again, such as a deflated ZIP member that is not held, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
 
 ## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
 
