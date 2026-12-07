@@ -8,6 +8,7 @@ mod bzip2_stream;
 mod cabinet;
 mod compressed_bits;
 mod context;
+mod cpio;
 mod decoded_child;
 mod decoding;
 mod executable_layout;
@@ -53,6 +54,7 @@ pub use object::Object;
 
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
+pub use cpio::{CPIO_ARCHIVES, CpioArchives};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
@@ -76,6 +78,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &SEVEN_ZIP_ARCHIVES,
     &CABINET_ARCHIVES,
     &TAR_ARCHIVES,
+    &CPIO_ARCHIVES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

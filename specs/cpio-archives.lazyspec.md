@@ -1,0 +1,44 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# CPIO archives
+
+What a scan finds inside a CPIO archive (old binary in either byte order, `odc`, `newc` and `crc`), and how each entry is tested, as a user of the supported signature format observes it.
+
+## A CPIO's Entries Are Scanned As Objects Of Their Own
+
+- Each entry whose header declares a size above zero is an object one level below the archive, holding the bytes its header declares.
+- An old binary archive scans only its regular files; the other three kinds scan every such entry whatever its mode.
+- An entry declaring size zero, such as a directory or the trailer, is not an object.
+- An old binary header is read in the byte order of its own magic, so one archive may mix both.
+- A detection in an entry is reported on the entry.
+
+## Each CPIO Entry Is Tested Against Container Signatures By Its Name, Size And Position
+
+- The name tested is the entry's name cleaned to ASCII, at most 512 bytes; an entry with no name takes the name before it.
+- Both sizes tested are the size the header declares.
+- The position counts every header from 1, those declaring size zero and the trailer included.
+- The container tested is the archive, of its own kind.
+- An entry is tested even when it is not scanned.
+
+## A CPIO Is Read Past Its Trailer Until A Header Of Zeros
+
+- The entries after the trailer are scanned too.
+- A header of zeros after the trailer ends the archive.
+
+## A CPIO Ends At A Header It Cannot Read
+
+- The entries before that header are still scanned, and the verdict is not changed.
+- A header whose magic is wrong, whose numbers cannot be read, or whose name runs past the end of the archive cannot be read.
+
+## A CPIO Entry Cut Short By The End Of The Archive Is Scanned As Far As It Goes
+
+- The entry holds the bytes the archive still has, and is tested by the size its header declares.
+
+## A CPIO Ends At The First Entry A Scan Limit Refuses
+
+- The entries after it are neither tested nor scanned.
+- The limit is reported when limit alerts are asked for.
