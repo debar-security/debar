@@ -5,6 +5,7 @@ mod byte_values;
 mod certificate_rules;
 mod container_entries;
 mod digests;
+mod executable_icons;
 mod executable_layout;
 mod hash_lookup;
 mod logical_state;
@@ -29,6 +30,7 @@ pub use certificate_rules::{
 pub use container_entries::{ContainerEntry, ContainerEntryError, container_entry_detections};
 pub use debar_platform::input::ObjectBytes;
 pub use digests::{DigestNeed, DigestsInProgress, ObjectDigests};
+pub use executable_icons::{IconLikeness, IconSpread, MeasuredIcon, MeasuredPoint};
 pub use executable_layout::{ExecutableLayout, ExecutableSection, VersionInformationNeed};
 pub use hash_lookup::{
     HashDetection, HashSettings, Trust, executable_section_detections,

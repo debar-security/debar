@@ -14,6 +14,7 @@ pub enum Limit {
     DamagedStructure,
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
+    IconGroupEntries,
     EmailLineFolds,
     EmailHeaderBytes,
     EmailHeaders,

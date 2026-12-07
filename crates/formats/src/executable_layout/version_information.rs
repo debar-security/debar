@@ -1,4 +1,4 @@
-mod resource_pages;
+pub(crate) mod resource_pages;
 mod resource_tree;
 mod version_blocks;
 

@@ -69,6 +69,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ModuleOutputs
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
+            | SettingId::IconGroupEntries
             | SettingId::RegularExpressionSteps
             | SettingId::RegularExpressionChoices
             | SettingId::RegularExpressionStack
@@ -445,6 +446,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::SectionHashBytesPerObjectByte, Value::Count(count)) => {
             limits.section_hash_bytes_per_object_byte = count;
         }
+        (SettingId::IconGroupEntries, Value::Count(count)) => {
+            limits.most_icon_group_entries = count;
+        }
         (SettingId::RegularExpressionSteps, Value::Amount(amount)) => {
             limits.matching.backtracking.steps_per_start = amount.limit();
         }
@@ -502,6 +506,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ModuleOutputs
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
+            | SettingId::IconGroupEntries
             | SettingId::RegularExpressionSteps
             | SettingId::RegularExpressionChoices
             | SettingId::RegularExpressionStack

@@ -43,6 +43,18 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Hashing a program that is the scanned file reads it outside `limits.reads-per-scanned-byte`.
 - A program produced again from a compressed member is decoded at most once more for hashing, its compressed bytes read like any other decode.
 
+## limits.icon-group-entries Bounds The Icon Group Entries Whose Icons Are Compared
+
+- The icons of a Windows program's first icon group name that holds a group are compared from at most this many of its entries; an icon named only by a later entry is not compared, and `icon-group-entries` is named among the limits reached with no limit alert.
+- An entry naming no icon still counts.
+- Measuring an entry's icons, in every language, is charged to `limits.scan-time` before it is done; a scan that reaches the limit while measuring names `scan-time` among the limits reached and spends at most one colour's measuring past it.
+- A logical signature whose named icon groups hold no icon signature has no icons measured for it and spends nothing of `limits.scan-time` on icons.
+- A logical signature that triggers a signature program has no icons measured for it.
+- A logical signature whose icons cannot be compared within `limits.scan-time` is not detected, and the other detections of the same pass are still reported.
+- A rescan a logical signature asks for that a limit refuses names that limit, and the other detections of the same pass are still reported.
+- A likeness of icons found before `limits.scan-time` is reached still counts after it; only measuring or comparing anew is refused.
+- It takes no `unbounded` and no 0.
+
 ## memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member
 
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.

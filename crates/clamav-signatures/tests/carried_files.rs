@@ -265,8 +265,8 @@ fn icon_signatures_load_into_two_group_namespaces() {
         .icon_groups()
         .unwrap()
         .unwrap();
-    assert_eq!(groups.first, ["MS", "DOCUMENT"]);
-    assert_eq!(groups.second, ["IE", "MS"]);
+    assert_eq!(groups.first, [b"MS".to_vec(), b"DOCUMENT".to_vec()]);
+    assert_eq!(groups.second, [b"IE".to_vec(), b"MS".to_vec()]);
     let placed: Vec<(u16, u16)> = groups
         .signatures
         .iter()

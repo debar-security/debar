@@ -58,7 +58,9 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   clock), --max-files COUNT, --max-scan-size BYTES, --max-file-size BYTES,\n\
   --max-decoded-script-size BYTES (the bytes decoding may add to one script of a web page,\n\
   default 16777216) (0 switches each off),\n\
-  --max-recursion LEVELS (0 is the default of 17, at most 100), or --alert-exceeds-max, which\n\
+  --max-recursion LEVELS (0 is the default of 17, at most 100), --max-iconspe COUNT (the icon\n\
+  group entries measured for icon signatures, default 100, 0 measures the first), or\n\
+  --alert-exceeds-max, which\n\
   reports the first limit reached as a potentially unwanted detection.\n\
        debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
@@ -611,6 +613,7 @@ fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString]
                     "--max-file-size" => limits.largest_file = limit,
                     "--max-decoded-script-size" => limits.most_decoded_script_bytes = limit,
                     "--max-vba-module-size" => limits.largest_vba_module = limit,
+                    "--max-iconspe" => limits.most_icon_group_entries = number.max(1),
                     "--max-recursion" => {
                         let levels = match u32::try_from(number).ok()? {
                             0 => DEFAULT_RECURSION_LEVELS,

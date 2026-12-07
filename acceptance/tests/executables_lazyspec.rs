@@ -15,8 +15,10 @@ use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
 use acceptance::windows_executable::{
-    VERSION_LANGUAGES_AT, VERSION_NAMES_AT, VersionResource, WindowsExecutable, WindowsSection,
-    utf16, version_resources, version_string_from_its_key, with_resource_directory,
+    IconBitmap, VERSION_LANGUAGES_AT, VERSION_NAMES_AT, VersionResource, WindowsExecutable,
+    WindowsSection, icon_group, icon_resources, icon_resources_after_a_named_group_and_id_entries,
+    program_resources_address, program_with_resources, utf16, version_resources,
+    version_string_from_its_key, with_resource_directory,
 };
 use acceptance::{
     CompiledImage, comparison_report_objects, comparison_report_with, compile, detections,
@@ -1153,4 +1155,438 @@ fn damaged_directories(executable: &[u8]) -> Vec<Vec<u8>> {
             damaged
         })
         .collect()
+}
+
+const RED_SQUARE: &str = "10fe80404fe80804fe80408000000000004000000800ff0000ff0400ff0800ff0000ff0400ff08008c03098c09098c030303060608000013000b64000019";
+const BETWEEN_TWO_ARITHMETICS: &str = "20f110c03d170c02a92101000000170000d130e6131af813174d1708e71a044b0317150017aa0003430f162b07163c0a03000000090d001900080124413e";
+const ROUNDED_EACH_OPERATION: &str = "20bf50e03b2a0a049161010000001704f0d1316a1018dc00005c0800dc00010002171b08132e0c17880f12330a04080711000005000c001900082c0e283f";
+const RED_RECTANGLE: &str = "18fe80606fe80c06fe8060c000000000006000000c00ff0000ff0600ff0c00ff0000ff0600ff0c006d050d6d0d0d6d050500080a03000008001164000019";
+const ICON_SIGNATURES: &str = "\
+# icon signatures
+Red.Square:G1:G2:{RED}
+Red.Rectangle:G1:G2:{RECTANGLE}
+Two.Colours:H1:H2:{TWO}
+Two.Colours.Over.Gray:J1:J2:{EACH}
+";
+const ICON_GROUP_SIGNATURES: &str = "\
+Icon.First;Engine:51-255,Target:1,IconGroup1:G1;0;4d5a
+Icon.Second;Engine:51-255,Target:1,IconGroup2:G2;0;4d5a
+Icon.Both;Engine:51-255,Target:1,IconGroup1:G1,IconGroup2:G2;0;4d5a
+Icon.AnyFirst;Engine:51-255,Target:1,IconGroup1:*,IconGroup2:G2;0;4d5a
+Icon.FieldMismatch;Engine:51-255,Target:1,IconGroup1:G2;0;4d5a
+Icon.Unknown;Engine:51-255,Target:1,IconGroup1:NOSUCH;0;4d5a
+Icon.TwoColours;Engine:51-255,Target:1,IconGroup1:H1;0;4d5a
+Icon.TwoColoursOverGray;Engine:51-255,Target:1,IconGroup1:J1;0;4d5a
+";
+const ICON_MATCHING_OFF: &[u8] = b"PE:0xBFF7F\n";
+const LARGE_DIRECTORY_SHA256: &str =
+    "f7b6ecec7071f9a2880e25a8ed1d2b84b9743da060b9760ec1f317d3d6982dcf";
+const DLL_FLAG: u16 = 0x2000;
+const FILE_CHARACTERISTICS_AT: usize = 0x96;
+
+fn detected_with_group_names(test: &str, icon_group: &[u8], logical_group: &[u8]) -> Vec<String> {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let icons = [
+        b"Red.Square:".as_slice(),
+        icon_group,
+        b":G2:",
+        RED_SQUARE.as_bytes(),
+        b"\n",
+    ]
+    .concat();
+    let logical = [
+        b"Icon.Raw;Engine:51-255,Target:1,IconGroup1:".as_slice(),
+        logical_group,
+        b";0;4d5a\n",
+    ]
+    .concat();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.idb"), &icons).unwrap();
+    write_file(&databases.join("local.ldb"), &logical).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    detected(&directory, &compiled.image, &one_group(vec![red_square()]))
+}
+
+fn icon_group_names_are_compared_byte_for_byte(requirement: &str) {
+    let replacement_character = "\u{FFFD}".as_bytes();
+    assert!(
+        detected_with_group_names("icon-group-bytes-differ", replacement_character, &[0xFF])
+            .is_empty(),
+        "{requirement}: a group of byte FF is not a group of U+FFFD"
+    );
+    assert_eq!(
+        detected_with_group_names("icon-group-bytes-equal", &[0xFF], &[0xFF]),
+        unofficial(&["Icon.Raw"]),
+        "{requirement}: a group of byte FF is itself"
+    );
+}
+
+fn icon_databases(test: &str, switch_lines: Option<&[u8]>) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let icons = ICON_SIGNATURES
+        .replace("{RED}", RED_SQUARE)
+        .replace("{RECTANGLE}", RED_RECTANGLE)
+        .replace("{TWO}", BETWEEN_TWO_ARITHMETICS)
+        .replace("{EACH}", ROUNDED_EACH_OPERATION);
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.idb"), icons.as_bytes()).unwrap();
+    write_file(
+        &databases.join("local.ldb"),
+        ICON_GROUP_SIGNATURES.as_bytes(),
+    )
+    .unwrap();
+    if let Some(switch_lines) = switch_lines {
+        write_file(&databases.join("daily.cfg"), switch_lines).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn red_square() -> Vec<u8> {
+    let rows: Vec<Vec<u8>> = (0..16)
+        .map(|y| {
+            (0..16)
+                .flat_map(|x| {
+                    if (4..12).contains(&x) && (4..12).contains(&y) {
+                        [0, 0, 0xff]
+                    } else {
+                        [0xff, 0xff, 0xff]
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    IconBitmap {
+        side: 16,
+        depth: 24,
+        palette: &[],
+        rows_from_the_top: &rows,
+    }
+    .bytes()
+}
+
+fn black_ring() -> Vec<u8> {
+    let white = |x: u32, y: u32| {
+        !((4..28).contains(&x) && (4..28).contains(&y))
+            || ((10..22).contains(&x) && (10..22).contains(&y))
+    };
+    let rows: Vec<Vec<u8>> = (0..32)
+        .map(|y| {
+            (0..16)
+                .map(|pair| (u8::from(white(pair * 2, y)) << 4) | u8::from(white(pair * 2 + 1, y)))
+                .collect()
+        })
+        .collect();
+    IconBitmap {
+        side: 32,
+        depth: 4,
+        palette: &[0x0000_0000, 0x00ff_ffff],
+        rows_from_the_top: &rows,
+    }
+    .bytes()
+}
+
+fn two_colours_over_black_and_white() -> Vec<u8> {
+    two_colours_over_two_grays([[0x16, 0xaa, 0x4d], [0x0e, 0xcd, 0xbe]], [0, 0xff])
+}
+
+fn two_colours_over_black_and_dark_gray() -> Vec<u8> {
+    two_colours_over_two_grays([[0xc8, 0xdc, 0x52], [0x97, 0x0b, 0x28]], [0, 0x20])
+}
+
+fn two_colours_over_two_grays(colours: [[u8; 3]; 2], grays: [u8; 2]) -> Vec<u8> {
+    let pixel = |x: u32, y: u32| -> [u8; 3] {
+        match (y < 24, x < 16) {
+            (true, true) => colours[0],
+            (true, false) => colours[1],
+            (false, true) => [grays[0]; 3],
+            (false, false) => [grays[1]; 3],
+        }
+    };
+    let rows: Vec<Vec<u8>> = (0..32)
+        .map(|y| (0..32).flat_map(|x| pixel(x, y)).collect())
+        .collect();
+    IconBitmap {
+        side: 32,
+        depth: 24,
+        palette: &[],
+        rows_from_the_top: &rows,
+    }
+    .bytes()
+}
+
+fn red_rectangle_32_wide(height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend(40u32.to_le_bytes());
+    bytes.extend(32u32.to_le_bytes());
+    bytes.extend((height * 2).to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(24u16.to_le_bytes());
+    bytes.resize(40, 0);
+    for y in (0..height).rev() {
+        for x in 0..32 {
+            let inside = (8..24).contains(&x) && (height / 4..height * 3 / 4).contains(&y);
+            bytes.extend(if inside {
+                [0, 0, 0xff]
+            } else {
+                [0xff, 0xff, 0xff]
+            });
+        }
+    }
+    bytes.resize(bytes.len() + 4 * usize::try_from(height).unwrap(), 0);
+    bytes
+}
+
+fn png_icon() -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(64, 0);
+    png
+}
+
+fn with_icons(groups: &[(u32, Vec<Vec<u8>>)], icons: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    with_resource_tree(&icon_resources(RESOURCES_ADDRESS, groups, icons))
+}
+
+fn red_square_after_a_named_group_and_every_id_entry() -> Vec<u8> {
+    with_resource_tree(&icon_resources_after_a_named_group_and_id_entries(
+        RESOURCES_ADDRESS,
+        u16::MAX,
+        &icon_group(&[1]),
+        (1, &red_square()),
+    ))
+}
+
+fn with_resource_tree(tree: &[u8]) -> Vec<u8> {
+    assert_eq!(program_resources_address(), RESOURCES_ADDRESS);
+    program_with_resources(tree)
+}
+
+fn one_group(icons: Vec<Vec<u8>>) -> Vec<u8> {
+    let ids: Vec<u16> = (1..=u16::try_from(icons.len()).unwrap()).collect();
+    let icons: Vec<(u16, Vec<u8>)> = ids.iter().copied().zip(icons).collect();
+    with_icons(&[(1, vec![icon_group(&ids)])], &icons)
+}
+
+fn icons_are_compared_up_to_the_entry_limit(directory: &Path, image: &Path, requirement: &str) {
+    let red_square_detections =
+        unofficial(&["Icon.First", "Icon.Second", "Icon.Both", "Icon.AnyFirst"]);
+    let red_second = one_group(vec![black_ring(), red_square()]);
+    let every = ["--every-match"];
+    assert_eq!(
+        detected_with(directory, image, &red_second, &every),
+        red_square_detections,
+        "{requirement}"
+    );
+    assert!(
+        detected_with(
+            directory,
+            image,
+            &red_second,
+            &["--every-match", "--max-iconspe", "1"]
+        )
+        .is_empty(),
+        "{requirement}"
+    );
+    assert!(
+        detected_with(
+            directory,
+            image,
+            &red_second,
+            &["--every-match", "--max-iconspe", "0"]
+        )
+        .is_empty(),
+        "{requirement}"
+    );
+    assert_eq!(
+        detected_with(
+            directory,
+            image,
+            &red_second,
+            &["--every-match", "--max-iconspe", "2"]
+        ),
+        red_square_detections,
+        "{requirement}"
+    );
+    let red_first = one_group(vec![red_square(), black_ring()]);
+    assert_eq!(
+        detected_with(
+            directory,
+            image,
+            &red_first,
+            &["--every-match", "--max-iconspe", "0"]
+        ),
+        red_square_detections,
+        "{requirement}: 0 means 1"
+    );
+}
+
+fn only_the_first_name_holding_a_group_is_compared(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let red_square_detections =
+        unofficial(&["Icon.First", "Icon.Second", "Icon.Both", "Icon.AnyFirst"]);
+    let second_name = with_icons(
+        &[(1, vec![icon_group(&[1])]), (2, vec![icon_group(&[2])])],
+        &[(1, black_ring()), (2, red_square())],
+    );
+    assert!(
+        detected(directory, image, &second_name).is_empty(),
+        "{requirement}"
+    );
+
+    let first_name_holding_no_group = with_icons(
+        &[(1, Vec::new()), (2, vec![icon_group(&[2])])],
+        &[(1, black_ring()), (2, red_square())],
+    );
+    assert_eq!(
+        detected(directory, image, &first_name_holding_no_group),
+        red_square_detections.clone(),
+        "{requirement}: the first name that holds a group"
+    );
+
+    let second_language = with_icons(
+        &[(1, vec![icon_group(&[1]), icon_group(&[2])])],
+        &[(1, black_ring()), (2, red_square())],
+    );
+    assert_eq!(
+        detected(directory, image, &second_language),
+        red_square_detections.clone(),
+        "{requirement}: every language of the first name"
+    );
+}
+
+fn icons_square_enough_and_under_a_large_directory_are_compared(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let red_square_detections =
+        unofficial(&["Icon.First", "Icon.Second", "Icon.Both", "Icon.AnyFirst"]);
+    assert_eq!(
+        detected(
+            directory,
+            image,
+            &one_group(vec![red_rectangle_32_wide(24)])
+        ),
+        red_square_detections.clone(),
+        "{requirement}: 32 by 24 is square enough"
+    );
+    assert!(
+        detected(
+            directory,
+            image,
+            &one_group(vec![red_rectangle_32_wide(23)])
+        )
+        .is_empty(),
+        "{requirement}: 32 by 23 is far from square"
+    );
+
+    let large_directory = red_square_after_a_named_group_and_every_id_entry();
+    assert_eq!(
+        lowercase_hex(&Sha256::digest(&large_directory)),
+        LARGE_DIRECTORY_SHA256,
+        "{requirement}: the file the reference proof extracted its icon from"
+    );
+    assert_eq!(
+        detected(directory, image, &large_directory),
+        red_square_detections.clone(),
+        "{requirement}: a group under more than 65,535 named and ID entries"
+    );
+}
+
+#[test]
+fn a_windows_executable_whose_icon_is_like_an_icon_signature_in_the_named_groups_is_detected() {
+    const REQUIREMENT: &str =
+        "A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected";
+    let (directory, compiled) = icon_databases("executable-icons", None);
+    let image = &compiled.image;
+    let red_square_detections =
+        unofficial(&["Icon.First", "Icon.Second", "Icon.Both", "Icon.AnyFirst"]);
+
+    let red = one_group(vec![red_square()]);
+    assert_eq!(
+        detected(&directory, image, &red),
+        red_square_detections,
+        "{REQUIREMENT}"
+    );
+    let ring = one_group(vec![black_ring()]);
+    assert!(
+        detected(&directory, image, &ring).is_empty(),
+        "{REQUIREMENT}"
+    );
+
+    let both_forms = one_group(vec![two_colours_over_black_and_white()]);
+    assert_eq!(
+        detected(&directory, image, &both_forms),
+        unofficial(&["Icon.TwoColours"]),
+        "{REQUIREMENT}: an icon only fused multiply-adds judge alike is detected"
+    );
+    let each_operation = one_group(vec![two_colours_over_black_and_dark_gray()]);
+    assert_eq!(
+        detected(&directory, image, &each_operation),
+        unofficial(&["Icon.TwoColoursOverGray"]),
+        "{REQUIREMENT}: an icon only rounding each operation judges alike is detected"
+    );
+
+    only_the_first_name_holding_a_group_is_compared(&directory, image, REQUIREMENT);
+    icon_group_names_are_compared_byte_for_byte(REQUIREMENT);
+    for (side, height_field) in [(8u32, 16u32), (512, 1024), (32, 40)] {
+        let mut out_of_shape = red_square();
+        out_of_shape[4..8].copy_from_slice(&side.to_le_bytes());
+        out_of_shape[8..12].copy_from_slice(&height_field.to_le_bytes());
+        assert!(
+            detected(&directory, image, &one_group(vec![out_of_shape])).is_empty(),
+            "{REQUIREMENT}: {side} by {height_field}"
+        );
+    }
+
+    icons_square_enough_and_under_a_large_directory_are_compared(&directory, image, REQUIREMENT);
+
+    let unreadable_first = one_group(vec![png_icon(), red_square()]);
+    assert_eq!(
+        detected(&directory, image, &unreadable_first),
+        red_square_detections,
+        "{REQUIREMENT}"
+    );
+    let mut too_small_header = red_square();
+    too_small_header[..4].copy_from_slice(&12u32.to_le_bytes());
+    assert_eq!(
+        detected(
+            &directory,
+            image,
+            &one_group(vec![too_small_header, red_square()])
+        ),
+        red_square_detections,
+        "{REQUIREMENT}"
+    );
+    assert!(
+        detected(&directory, image, &one_group(vec![png_icon()])).is_empty(),
+        "{REQUIREMENT}"
+    );
+
+    let mut library = red.clone();
+    let characteristics = u16::from_le_bytes([
+        library[FILE_CHARACTERISTICS_AT],
+        library[FILE_CHARACTERISTICS_AT + 1],
+    ]) | DLL_FLAG;
+    library[FILE_CHARACTERISTICS_AT..FILE_CHARACTERISTICS_AT + 2]
+        .copy_from_slice(&characteristics.to_le_bytes());
+    assert!(
+        detected(&directory, image, &library).is_empty(),
+        "{REQUIREMENT}"
+    );
+
+    icons_are_compared_up_to_the_entry_limit(&directory, image, REQUIREMENT);
+
+    let (directory, compiled) = icon_databases("executable-icons-off", Some(ICON_MATCHING_OFF));
+    assert!(
+        detected(&directory, &compiled.image, &red).is_empty(),
+        "{REQUIREMENT}"
+    );
 }

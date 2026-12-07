@@ -76,6 +76,22 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/executable-signatures.lazyspec.md`, "A Blocked Certificate Stays Detected When Every Match Is Asked For, Even Where The File's Digest Matches".
 - **Never a false positive because**: the reference scanner reports the same rule's name for the same file, both without `--allmatch` and on its own result line with it, before it reports the file clean.
 
+## An icon the reference scanner judges alike on only one of its builds is detected
+
+- **Debar reports**: a logical signature naming `IconGroup1` or `IconGroup2` detected when a Windows executable's icon is like an icon signature in the named groups as the reference scanner judges it on amd64 or on arm64, whichever platform Debar runs on.
+- **The reference scanner reports**: the detection on one of its builds and `OK` on the other, for an icon whose likeness to an icon signature lies within rounding of the threshold. Run on the same file, databases and settings, its amd64 and arm64 builds disagree on a few such icons.
+- **Settings that matter**: none; any `.ldb` signature with `IconGroup1` or `IconGroup2`, and `MaxIconsPE` (`--max-iconspe`, `limits.icon-group-entries`) at a value that reaches the icon.
+- **Proved by**: `specs/executables.lazyspec.md`, "A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected".
+- **Never a false positive because**: the detection is one the reference scanner itself makes on the same file, databases and settings, on its other build, under the same signature name and class.
+
+## An icon under a resource directory of more than 65,535 entries is compared
+
+- **Debar reports**: the detection of a logical signature naming `IconGroup1` or `IconGroup2` when the icon that matches is listed under a resource directory whose named and ID entries together number more than 65,535.
+- **The reference scanner reports**: `OK` for such an executable, where it detects the same icon listed under a directory of fewer entries.
+- **Settings that matter**: none beyond those of the case above.
+- **Proved by**: `specs/executables.lazyspec.md`, "A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected".
+- **Never a false positive because**: the icon Debar detects is in the file, as an extraction independent of Debar shows, and the reference scanner detects that same icon under the same signature names and class when an ordinary executable holds it. The proof, run on both of the reference scanner's builds, is recorded in the study folder. Admitted by the owner's decision on pull request #209.
+
 # Gaps
 
 Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/debar-security/debar/issues/155) lists what each needs.

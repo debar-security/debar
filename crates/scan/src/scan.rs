@@ -1,18 +1,18 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, ContextOfTheObject, Fact, FormatModule, HeaderCheck, Limit,
     ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
-    ProducedBytesHeld, Reached, Stage,
+    ProducedBytesHeld, Reached, Stage, executable_icons,
 };
 use debar_image::{
-    EngineAlert, EngineFeature, Image, Indicator, KindView, ObjectKind, OffsetAction, OwnBytes,
-    TypingRules,
+    EngineAlert, EngineFeature, IconGroups, Image, Indicator, KindView, ObjectKind, OffsetAction,
+    OwnBytes, TypingRules,
 };
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
-    LogicalEvent, MatchedGroups, ObjectContext, PatternDetection, PatternRequest, PatternSettings,
-    Trust, TypeFound, container_entry_detections, executable_section_detections,
-    executable_section_digest_need, whole_object_detections, whole_object_digest_need,
-    whole_object_trust, whole_object_trust_digest_need,
+    IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
+    PatternRequest, PatternSettings, Trust, TypeFound, container_entry_detections,
+    executable_section_detections, executable_section_digest_need, whole_object_detections,
+    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
 };
 
 use debar_platform::input::InputError;
@@ -196,6 +196,34 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         if let Some(refused) = self.refused_at_the_push(bytes.length())? {
             return Ok(refused);
         }
+        self.scanned_once_admitted(arrival, given_kind, bytes)
+    }
+
+    fn rescanned(&mut self, kind: ObjectKind, bytes: Object<'o>) -> Result<Child, ScanFailure> {
+        if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
+            return Ok(Child::Scanned);
+        }
+        let admitted = if self.ledger.scan_time_spent() {
+            Err(Limit::ScanTime)
+        } else {
+            self.admission(bytes.length())
+        };
+        if let Err(limit) = admitted {
+            self.record_the_limit(limit);
+            return Ok(match self.alert_the_limit(limit)? {
+                Flow::Continue => Child::Refused(limit),
+                Flow::Abort => Child::Aborted,
+            });
+        }
+        self.scanned_once_admitted(Arrival::Retyped, Some(kind), bytes)
+    }
+
+    fn scanned_once_admitted(
+        &mut self,
+        arrival: Arrival,
+        given_kind: Option<ObjectKind>,
+        bytes: Object<'o>,
+    ) -> Result<Child, ScanFailure> {
         self.layers.push(arrival, bytes);
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
@@ -230,12 +258,14 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         self.popped_after(flow)
     }
 
-    fn refused_at_the_push(&mut self, length: u64) -> Result<Option<Child>, ScanFailure> {
-        let admitted = self
-            .ledger
+    fn admission(&mut self, length: u64) -> Result<(), Limit> {
+        self.ledger
             .admit(length)
-            .and_then(|()| self.ledger.admits_a_level_below(self.current().depth));
-        let Err(limit) = admitted else {
+            .and_then(|()| self.ledger.admits_a_level_below(self.current().depth))
+    }
+
+    fn refused_at_the_push(&mut self, length: u64) -> Result<Option<Child>, ScanFailure> {
+        let Err(limit) = self.admission(length) else {
             return Ok(None);
         };
         Ok(Some(match self.limit_reached(limit)? {
@@ -888,7 +918,29 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 return Ok(PassEnd::Aborted);
             }
         }
-        for event in outcomes.logical.events {
+        self.settled_events(
+            outcomes.logical.events,
+            &bytes,
+            matched_groups,
+            outcomes.types_found,
+        )
+    }
+
+    fn settled_events(
+        &mut self,
+        events: Vec<LogicalEvent>,
+        bytes: &Object<'o>,
+        matched_groups: MatchedGroups,
+        types_found: Vec<TypeFound>,
+    ) -> Result<PassEnd, ScanFailure> {
+        let mut icons = None;
+        let mut a_rescan_was_refused = false;
+        for event in events {
+            let event = match self.with_its_icons_compared(event, &mut icons, bytes)? {
+                IconsSettled::Event(event) => event,
+                IconsSettled::NotAlike => continue,
+                IconsSettled::Aborted => return Ok(PassEnd::Aborted),
+            };
             let child = match event {
                 LogicalEvent::Detection(detection) => {
                     match self.alert(detection.name, detection.indicator)? {
@@ -896,26 +948,92 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                         Flow::Abort => Child::Aborted,
                     }
                 }
-                LogicalEvent::Rescan(kind) => {
-                    self.scan_child(Arrival::Retyped, Some(kind), bytes.clone())?
+                LogicalEvent::Rescan(kind) => self.rescanned(kind, bytes.clone())?,
+                LogicalEvent::ProgramTrigger(_) | LogicalEvent::IfIconsMatch { .. } => {
+                    Child::Scanned
                 }
-                LogicalEvent::ProgramTrigger(_) => Child::Scanned,
             };
             match child {
                 Child::Scanned | Child::Trusted => {}
                 Child::Aborted => return Ok(PassEnd::Aborted),
-                Child::Refused(_) => {
-                    return Ok(PassEnd::Finished {
-                        types_found: Vec::new(),
-                        matched_groups,
-                    });
-                }
+                Child::Refused(_) => a_rescan_was_refused = true,
             }
         }
         Ok(PassEnd::Finished {
-            types_found: outcomes.types_found,
+            types_found: if a_rescan_was_refused {
+                Vec::new()
+            } else {
+                types_found
+            },
             matched_groups,
         })
+    }
+
+    fn with_its_icons_compared(
+        &mut self,
+        event: LogicalEvent,
+        icons: &mut Option<IconLikeness>,
+        bytes: &dyn ObjectBytes,
+    ) -> Result<IconsSettled, ScanFailure> {
+        let LogicalEvent::IfIconsMatch { icon_groups, then } = event else {
+            return Ok(IconsSettled::Event(event));
+        };
+        let compared = match icons {
+            Some(compared) => compared,
+            None => icons.insert(IconLikeness::of(self.icon_signatures()?)),
+        };
+        let named = icon_groups.as_names().map(Vec::as_slice);
+        if !compared.names_a_signature(named) {
+            return Ok(IconsSettled::NotAlike);
+        }
+        if !compared.has_icons() {
+            if self.ledger.scan_time_spent() {
+                return self.icons_out_of_time();
+            }
+            let measured = self.measured_icons(bytes)?;
+            if self.ledger.scan_time_spent() {
+                return self.icons_out_of_time();
+            }
+            compared.set_icons(measured);
+        }
+        match compared.any_alike(named, &self.ledger.shared_work()) {
+            Ok(true) => Ok(IconsSettled::Event(LogicalEvent::Detection(then))),
+            Ok(false) => Ok(IconsSettled::NotAlike),
+            Err(InputError::WorkSpent) => self.icons_out_of_time(),
+            Err(failure) => Err(failure.into()),
+        }
+    }
+
+    fn icons_out_of_time(&mut self) -> Result<IconsSettled, ScanFailure> {
+        self.record_the_limit(Limit::ScanTime);
+        Ok(match self.alert_the_limit(Limit::ScanTime)? {
+            Flow::Continue => IconsSettled::NotAlike,
+            Flow::Abort => IconsSettled::Aborted,
+        })
+    }
+
+    fn icon_signatures(&self) -> Result<IconGroups, ScanFailure> {
+        let switched_on = self
+            .image
+            .engine_features()?
+            .is_some_and(|features| features.contains(EngineFeature::ExecutableIcons));
+        Ok(match self.image.icon_groups()? {
+            Some(signatures) if switched_on => signatures,
+            Some(_) | None => IconGroups::default(),
+        })
+    }
+
+    fn measured_icons(
+        &mut self,
+        bytes: &dyn ObjectBytes,
+    ) -> Result<Vec<MeasuredIcon>, ScanFailure> {
+        let work = self.ledger.shared_work();
+        let measured =
+            executable_icons(bytes, &work, self.settings.limits.most_icon_group_entries)?;
+        if measured.icon_entry_limit_reached {
+            self.limit_reached_silently(Limit::IconGroupEntries);
+        }
+        Ok(measured.icons)
     }
 
     fn stopped_by_the_scan_time_limit(
@@ -1073,6 +1191,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             | Limit::DamagedStructure
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
+            | Limit::IconGroupEntries
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders
@@ -1292,6 +1411,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::DamagedStructure
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
+        | Limit::IconGroupEntries
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
         | Limit::EmailHeaders
@@ -1312,4 +1432,10 @@ const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
         BacktrackingBound::Stack => Limit::RegularExpressionStack,
         BacktrackingBound::InstructionsPerStep => Limit::RegularExpressionInstructionsPerStep,
     }
+}
+
+enum IconsSettled {
+    Event(LogicalEvent),
+    NotAlike,
+    Aborted,
 }
