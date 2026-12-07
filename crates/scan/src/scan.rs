@@ -1,7 +1,8 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, Fact, FormatModule,
     HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
-    PartOutcome, PartRole, ProducedBytesHeld, Reached, SignatureTrust, Stage, StoreError, executable_icons,
+    PartOutcome, PartRole, ProducedBytesHeld, Reached, SignatureTrust, Stage, StoreError,
+    executable_icons,
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, Indicator, KindView, ObjectKind, OffsetAction,
@@ -460,8 +461,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let limits_before = self.limits.len();
         match self.scan_part(certificate_table)? {
             Child::Aborted => Ok(Flow::Abort),
-            Child::Refused(_) => Ok(Flow::Continue),
-            Child::Scanned | Child::Trusted => {
+            Child::Refused(_) | Child::Trusted => Ok(Flow::Continue),
+            Child::Scanned => {
                 let scanned_whole = self.limits.len() == limits_before;
                 if scanned_whole && self.current().evidence.alerts_recorded() == alerts_before {
                     self.layers.trust_the_current_by_its_signature();
@@ -1392,10 +1393,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             }
             let digests = match digests {
                 TrustDigests::ComputedWithinTheBudget => layer.digests(need)?,
-                TrustDigests::AlreadyHeld if layer.digests.missing_from(need).is_empty() => {
-                    layer.digests
-                }
-                TrustDigests::AlreadyHeld => continue,
+                TrustDigests::AlreadyHeld => layer.digests,
             };
             if let Some((length, id, digests)) = read {
                 if self.observer.records_sightings() {

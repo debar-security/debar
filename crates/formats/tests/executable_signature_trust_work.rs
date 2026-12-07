@@ -48,7 +48,7 @@ fn rules(count: u8) -> TrustingRules {
     )
 }
 
-fn context(rules: TrustingRules) -> ModuleContext {
+fn context(rules: TrustingRules) -> ModuleContext<'static> {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {

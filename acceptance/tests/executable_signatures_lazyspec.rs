@@ -1772,6 +1772,7 @@ fn native_detections(scanned: &Value) -> Vec<String> {
 
 const PAYLOAD: &[u8] = b"an unsigned payload";
 const TABLE_LARGER_THAN: usize = 64;
+const SECURITY_DIRECTORY_SIZE_AT: usize = 0x80 + 24 + 96 + 4 * 8 + 4;
 const PAYLOAD_NAME: &str = "Test.Payload.UNOFFICIAL";
 const UNKNOWN_ATTRIBUTE: &[u8] = &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x7f, 0x7f];
 
@@ -1858,6 +1859,37 @@ fn a_trusted_executables_certificate_table_is_still_scanned() {
             "{REQUIREMENT}: {case}: {scanned}"
         );
     }
+
+    let table_at = clean.len()
+        - usize::try_from(u32::from_le_bytes(
+            clean[SECURITY_DIRECTORY_SIZE_AT..SECURITY_DIRECTORY_SIZE_AT + 4]
+                .try_into()
+                .unwrap(),
+        ))
+        .unwrap();
+    let table = &clean[table_at..];
+    let hashed_directory = directory.join("hashed");
+    let hashed_databases = hashed_directory.join("databases");
+    std::fs::create_dir_all(&hashed_databases).unwrap();
+    for entry in std::fs::read_dir(directory.join("databases")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), hashed_databases.join(entry.file_name())).unwrap();
+    }
+    write_file(
+        &hashed_databases.join("table.fp"),
+        format!(
+            "{}:{}:Test.TableListed\n",
+            lowercase_hex(&md5::Md5::digest(table)),
+            table.len()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let table_hash_trusted = compile(&hashed_databases, &hashed_directory, "hashed").unwrap();
+    assert!(
+        !trusted(&hashed_directory, &table_hash_trusted.image, &clean),
+        "{REQUIREMENT}: a table trusted by a hash is not a table scanned whole"
+    );
 
     let refused = reports(
         &directory,

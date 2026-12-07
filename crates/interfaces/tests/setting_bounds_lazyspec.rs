@@ -4738,6 +4738,16 @@ fn backtracking_image_trusting(object: &[u8], trusted: &[u8]) -> Vec<u8> {
         .unwrap();
     builder
         .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectTrust,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(object.len()).unwrap()),
+            digest: Digest::Sha256([0; 32]),
+            name: "Test.TrustedByAnotherDigest",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    builder
+        .add_hash_signature(&HashSignature {
             purpose: HashPurpose::WholeObjectDetection,
             category: Category::Malware,
             size: HashedSize::Exactly(u32::try_from(object.len()).unwrap()),
