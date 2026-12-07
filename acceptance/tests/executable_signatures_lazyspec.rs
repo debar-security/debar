@@ -16,7 +16,7 @@ use acceptance::authenticode_signing::{
     CODE_SIGNING, Countersigning, DIGITAL_SIGNATURE, INTERMEDIATE_KEY, KEY_CERTIFICATE_SIGNING,
     LEAF_KEY, ROOT_KEY, SHA512, STAMPING_KEY, SignerDigest, Signing, TIME_STAMPING,
     TIMESTAMP_TOKEN_ATTRIBUTE, TestKey, attribute, basic_constraints, extended_key_usage,
-    indirect_data_contents, key_usage, signed_certificate,
+    indirect_data_contents, indirect_data_with_digest_field, key_usage, signed_certificate,
 };
 use acceptance::database_container::unsigned_container;
 use acceptance::signed_executable::{
@@ -31,7 +31,7 @@ use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
-    peak_heap_bytes_to_scan, peak_heap_bytes_to_scan_with, release_binaries, run,
+    peak_heap_bytes_to_scan, peak_heap_bytes_to_scan_judged_at, release_binaries, run,
     scratch_directory, write_file,
 };
 
@@ -766,7 +766,6 @@ fn reading_an_executables_signature_holds_memory_that_does_not_grow_with_the_sig
         "{REQUIREMENT}: {many_certificates} bytes"
     );
     let many_trusted = heap_held_trusting_many_copies();
-    println!("heap held trusting through many copies: {many_trusted}");
     assert!(
         many_trusted < MOST_HEAP_FOR_A_SIGNATURE,
         "{REQUIREMENT}: trusting through {MANY_CERTIFICATES} copies, {many_trusted} bytes"
@@ -800,11 +799,16 @@ fn heap_held_trusting_many_copies() -> u64 {
         trusted(&directory, &compiled.image, &read),
         "the measured scan grants trust"
     );
-    let options = [VALIDITY_MOMENT_OPTION, AT_THE_DATABASES_BUILD_TIME];
     let peak = |contents: &[u8], what: &str| {
         let input = directory.join(what);
         write_file(&input, contents).unwrap();
-        peak_heap_bytes_to_scan_with(&compiled.image, &options, &input, &directory).unwrap()
+        peak_heap_bytes_to_scan_judged_at(
+            &compiled.image,
+            Some(AT_THE_DATABASES_BUILD_TIME),
+            &input,
+            &directory,
+        )
+        .unwrap()
     };
     peak(&read, "trusted-read").saturating_sub(peak(&unread, "trusted-unread"))
 }
@@ -828,7 +832,7 @@ fn trust_beyond_the_held_room(requirement: &str) {
         &signed,
     );
     assert_eq!(cramped["verdict"], "detected", "{requirement}: {cramped}");
-    let room_for_the_held_but_not_the_judging = native_scan(
+    let room_for_the_held_certificates_alone = native_scan(
         &compiled.image,
         &directory,
         &[
@@ -841,16 +845,16 @@ fn trust_beyond_the_held_room(requirement: &str) {
         &signed,
     );
     assert!(
-        room_for_the_held_but_not_the_judging["findings"]
+        room_for_the_held_certificates_alone["findings"]
             .as_array()
             .unwrap()
             .iter()
             .any(|finding| finding["setting"] == "memory.produced-bytes"),
-        "{requirement}: {room_for_the_held_but_not_the_judging}"
+        "{requirement}: {room_for_the_held_certificates_alone}"
     );
     assert_eq!(
-        room_for_the_held_but_not_the_judging["verdict"], "detected",
-        "{requirement}: room for the held certificates but not for judging them: {room_for_the_held_but_not_the_judging}"
+        room_for_the_held_certificates_alone["verdict"], "detected",
+        "{requirement}: room for the held certificates alone refuses the certificate budget as a whole; the report names the setting, not the stage: {room_for_the_held_certificates_alone}"
     );
     assert_eq!(
         cramped["detections"][0]["name"], MARKER,
@@ -1103,6 +1107,51 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
     uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
+    only_the_whole_digest_trusts(REQUIREMENT, &directory, &compiled.image, &chain);
+}
+
+fn only_the_whole_digest_trusts(requirement: &str, directory: &Path, image: &Path, chain: &Chain) {
+    let executable = unsigned_executable();
+    let digest = authenticode_sha256(&executable);
+    let signed_over = |digest_field: Vec<u8>| {
+        let indirect_data = indirect_data_with_digest_field(&digest_field);
+        let mut signed_data = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+        signed_data.signer_info = Some(by_the_leaf(chain).signer_info(&indirect_data));
+        signed_data.indirect_data = Some(indirect_data);
+        with_certificate_table(
+            executable.clone(),
+            &certificate_table(
+                CertificateTableHeader::default(),
+                &signed_data.content_info(),
+            ),
+        )
+    };
+    let longer = [&digest[..], &[0]].concat();
+    for (digest_field, trusts, case) in [
+        (element(OCTET_STRING, &digest), true, "the whole digest"),
+        (
+            element(OCTET_STRING, &digest[..digest.len() - 1]),
+            false,
+            "the digest without its last byte",
+        ),
+        (element(OCTET_STRING, &[]), false, "an empty digest"),
+        (
+            element(OCTET_STRING, &longer),
+            false,
+            "the digest with a byte after it",
+        ),
+        (
+            [element(OCTET_STRING, &digest), element(OCTET_STRING, &[])].concat(),
+            false,
+            "the digest followed by another field",
+        ),
+    ] {
+        assert_eq!(
+            trusted(directory, image, &signed_over(digest_field)),
+            trusts,
+            "{requirement}: signed content giving {case}"
+        );
+    }
 }
 
 fn uses_follow_the_extensions_in_order(
@@ -1443,12 +1492,20 @@ fn judged_at_the_scan_time_by_default(chain: &Chain) {
         not_after: (UTC_TIME, "100101000000Z"),
         ..chain.leaf.clone()
     };
-    for (leaf, verdict, at_the_build_time, case) in [
-        (&valid_now, "clean", "detected", "valid at the scan time"),
+    let before_and_after_2010 = ["2005-01-01T00:00:00Z", "2011-01-01T00:00:00Z"];
+    for (leaf, verdict, at_the_build_time, at_the_fixed_moments, case) in [
+        (
+            &valid_now,
+            "clean",
+            "detected",
+            ["detected", "detected"],
+            "valid at the scan time",
+        ),
         (
             &expired_now,
             "detected",
             "clean",
+            ["clean", "detected"],
             "expired at the scan time",
         ),
     ] {
@@ -1464,6 +1521,19 @@ fn judged_at_the_scan_time_by_default(chain: &Chain) {
             at_the_build_time,
             "{REQUIREMENT}: set to databases, the same signer judged in 2001"
         );
+        for (moment, at_the_moment) in before_and_after_2010.into_iter().zip(at_the_fixed_moments) {
+            let verdicts: Vec<Value> = (0..2)
+                .map(|_| {
+                    native_scan_as_set(image, &directory, &[validity_time_setting(moment)], &signed)
+                        ["verdict"]
+                        .clone()
+                })
+                .collect();
+            assert_eq!(
+                verdicts, [at_the_moment; 2],
+                "{REQUIREMENT}: set to {moment}, a signer {case} gets the verdict of that moment on every run"
+            );
+        }
         let reported = reports_at_the_moment_given(&directory, image, &["--every-match"], &signed);
         assert_eq!(
             reported[0]["verdict"],
@@ -1647,10 +1717,9 @@ fn root_key_with_exponent(exponent: u32) -> Option<TestKey> {
     let private = BigUint::parse_bytes(ROOT_KEY.private_exponent.as_bytes(), 16)?;
     let multiple_of_the_order = BigUint::from(0x0001_0001u32) * private - 1u32;
     let inverse = BigUint::from(exponent).modinv(&multiple_of_the_order)?;
-    let width = ROOT_KEY.modulus.len();
     Some(TestKey {
         modulus: ROOT_KEY.modulus,
-        private_exponent: Box::leak(format!("{inverse:0width$x}").into_boxed_str()),
+        private_exponent: Box::leak(lowercase_hex(&inverse.to_bytes_be()).into_boxed_str()),
     })
 }
 
@@ -1666,6 +1735,44 @@ fn signed_by_itself(certificate: &Certificate, key: TestKey) -> Vec<u8> {
     signed_with(&[certificate], &Signing::by(certificate, key))
 }
 
+fn another_exponent(requirement: &str, directory: &Path, image: &Path, chain: &Chain) {
+    let (exponent, key) = [3u32, 5, 7, 11, 13, 17]
+        .into_iter()
+        .find_map(|exponent| root_key_with_exponent(exponent).map(|key| (exponent, key)))
+        .unwrap();
+    let exponent_bytes = BigUint::from(exponent).to_bytes_be();
+    let mut signer_with_that_exponent = signed_certificate(
+        "Debar Test Signer",
+        "Debar Test Root CA",
+        key,
+        ROOT_KEY,
+        vec![
+            basic_constraints(false),
+            key_usage(DIGITAL_SIGNATURE),
+            extended_key_usage(&[CODE_SIGNING]),
+        ],
+    );
+    signer_with_that_exponent
+        .exponent
+        .clone_from(&exponent_bytes);
+    assert!(
+        trusted(
+            directory,
+            image,
+            &signed_with(
+                &[&signer_with_that_exponent],
+                &Signing::by(&signer_with_that_exponent, key)
+            )
+        ),
+        "{requirement}: a signature under exponent {exponent} verifies, through a certificate the rule's root issued"
+    );
+    let other_exponent = root_with_exponent(chain, &exponent_bytes, key);
+    assert!(
+        !trusted(directory, image, &signed_by_itself(&other_exponent, key)),
+        "{requirement}: a certificate whose exponent is not the rule's"
+    );
+}
+
 #[test]
 fn a_certificate_trusted_by_a_rule_must_carry_the_rules_public_key() {
     const REQUIREMENT: &str = "A Certificate Trusted By A Rule Must Carry The Rule's Public Key";
@@ -1675,19 +1782,7 @@ fn a_certificate_trusted_by_a_rule_must_carry_the_rules_public_key() {
         &chain,
         Some(BUILT_WHILE_VALID),
     );
-    let (exponent, key) = [3u32, 5, 7, 11, 13, 17]
-        .into_iter()
-        .find_map(|exponent| root_key_with_exponent(exponent).map(|key| (exponent, key)))
-        .unwrap();
-    let other_exponent = root_with_exponent(&chain, &exponent.to_be_bytes(), key);
-    assert!(
-        !trusted(
-            &directory,
-            &compiled.image,
-            &signed_by_itself(&other_exponent, key)
-        ),
-        "{REQUIREMENT}: a certificate whose exponent is not the rule's"
-    );
+    another_exponent(REQUIREMENT, &directory, &compiled.image, &chain);
     let as_the_rule = root_with_exponent(&chain, &[0x01, 0x00, 0x01], ROOT_KEY);
     assert!(
         trusted(

@@ -40,6 +40,16 @@ const TRUSTED_ROOT_MODULUS: [u8; 128] = [
 ];
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
+const SMALLEST_SEED_MODULUS_BYTES: u64 = 128;
+const RULE_EXPONENT_BITS: u64 = 24;
+const MODULAR_STEPS_PER_EXPONENT_BIT: u64 = 2;
+const MODULUS_BYTES_PER_DIGESTED_BYTE: u64 = 32;
+const LEAST_KEY_VERIFICATION_WORK: u64 = RULE_EXPONENT_BITS
+    * MODULAR_STEPS_PER_EXPONENT_BIT
+    * SMALLEST_SEED_MODULUS_BYTES
+    * SMALLEST_SEED_MODULUS_BYTES
+    / MODULUS_BYTES_PER_DIGESTED_BYTE
+    / BYTES_DIGESTED_FOR_A_UNIT;
 const CHECKSUM_BYTES: usize = 4;
 const DIRECTORY_ENTRY_BYTES: usize = 8;
 const LONG_AFTER_EVERY_EXPIRY: SecondsSinceTheEpoch = SecondsSinceTheEpoch(253_402_300_799);
@@ -311,6 +321,7 @@ fn the_work_charged_for_trust_grows_with_a_repeated_certificate() {
 fn a_signer_out_of_date_is_judged_without_digesting_the_file_or_verifying_a_key() {
     let executable = signed_executable();
     let file_digest_work = authenticode_digested_bytes(&executable) / BYTES_DIGESTED_FOR_A_UNIT;
+    let skipped_work = file_digest_work.min(LEAST_KEY_VERIFICATION_WORK);
     let in_date = judged_at(executable.clone(), Some(JUDGED_AT));
     assert!(in_date.trusted);
     assert!(
@@ -325,8 +336,8 @@ fn a_signer_out_of_date_is_judged_without_digesting_the_file_or_verifying_a_key(
         let out_of_date = judged_at(executable.clone(), moment);
         assert!(!out_of_date.trusted, "{case}");
         assert!(
-            out_of_date.work_after_listing < file_digest_work,
-            "{case}: judging spends {} units, less than digesting the file once ({file_digest_work})",
+            out_of_date.work_after_listing < skipped_work,
+            "{case}: judging spends {} units, less than one file digest ({file_digest_work}) or one key verification ({LEAST_KEY_VERIFICATION_WORK})",
             out_of_date.work_after_listing
         );
     }

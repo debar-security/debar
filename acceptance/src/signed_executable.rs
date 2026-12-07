@@ -214,6 +214,7 @@ pub struct SignedData {
     pub certificates_tag: u8,
     pub certificates: Vec<Vec<u8>>,
     pub file_digest: [u8; 32],
+    pub indirect_data: Option<Vec<u8>>,
     pub signer_info: Option<Vec<u8>>,
     pub revocation_lists: Option<Vec<u8>>,
 }
@@ -231,6 +232,7 @@ impl SignedData {
                 .map(|certificate| certificate.bytes())
                 .collect(),
             file_digest: [0; 32],
+            indirect_data: None,
             signer_info: None,
             revocation_lists: None,
         }
@@ -238,7 +240,13 @@ impl SignedData {
 
     #[must_use]
     pub fn content_info(&self) -> Vec<u8> {
-        let indirect_data = element(SEQUENCE, &indirect_data_contents(&self.file_digest));
+        let indirect_data = element(
+            SEQUENCE,
+            &self
+                .indirect_data
+                .clone()
+                .unwrap_or_else(|| indirect_data_contents(&self.file_digest)),
+        );
         let signer = self.signer_info.clone().unwrap_or_else(|| {
             element(
                 SEQUENCE,

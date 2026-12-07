@@ -211,14 +211,29 @@ pub fn signed_certificate(
 ) -> Certificate {
     let mut certificate = Certificate::named(subject, 0);
     issuer.clone_into(&mut certificate.issuer);
-    certificate.serial = Sha256::digest(subject.as_bytes())
-        .get(..8)
-        .unwrap_or_default()
-        .to_vec();
+    certificate.serial = positive_minimal_integer(
+        Sha256::digest(subject.as_bytes())
+            .get(..8)
+            .unwrap_or_default(),
+    );
     certificate.modulus = key.modulus_integer();
     certificate.extensions = Some(extensions);
     certificate.signed_with = Some(issuer_key);
     certificate
+}
+
+fn positive_minimal_integer(magnitude: &[u8]) -> Vec<u8> {
+    let significant = magnitude
+        .iter()
+        .position(|byte| *byte != 0)
+        .map_or(&[0u8][..], |first| {
+            magnitude.get(first..).unwrap_or_default()
+        });
+    if significant.first().is_some_and(|byte| *byte >= 0x80) {
+        [&[0][..], significant].concat()
+    } else {
+        significant.to_vec()
+    }
 }
 
 #[must_use]
@@ -374,6 +389,11 @@ fn issuer_and_serial_number(certificate: &Certificate) -> Vec<u8> {
 
 #[must_use]
 pub fn indirect_data_contents(file_digest: &[u8; 32]) -> Vec<u8> {
+    indirect_data_with_digest_field(&element(OCTET_STRING, file_digest))
+}
+
+#[must_use]
+pub fn indirect_data_with_digest_field(after_the_algorithm: &[u8]) -> Vec<u8> {
     joined(&[
         element(
             SEQUENCE,
@@ -381,7 +401,7 @@ pub fn indirect_data_contents(file_digest: &[u8; 32]) -> Vec<u8> {
         ),
         element(
             SEQUENCE,
-            &joined(&[algorithm(SHA256), element(OCTET_STRING, file_digest)]),
+            &joined(&[algorithm(SHA256), after_the_algorithm.to_vec()]),
         ),
     ])
 }

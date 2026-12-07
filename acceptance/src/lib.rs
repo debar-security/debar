@@ -413,24 +413,28 @@ pub fn median_seconds_to_scan_one_small_file(image: &Path, into: &Path) -> Outco
 }
 
 pub fn peak_heap_bytes_to_scan(image: &Path, input: &Path, into: &Path) -> Outcome<u64> {
-    peak_heap_bytes_to_scan_with(image, &[], input, into)
+    peak_heap_bytes_to_scan_judged_at(image, None, input, into)
 }
 
-pub fn peak_heap_bytes_to_scan_with(
+pub fn peak_heap_bytes_to_scan_judged_at(
     image: &Path,
-    options: &[&str],
+    validity_moment: Option<&str>,
     input: &Path,
     into: &Path,
 ) -> Outcome<u64> {
     let profile = into.join("massif.out");
-    run(Command::new("valgrind")
+    let mut command = Command::new("valgrind");
+    command
         .arg("--tool=massif")
         .arg(format!("--massif-out-file={}", profile.display()))
         .arg(&release_binaries()?.debar)
         .arg("comparison-report")
         .arg("--image")
-        .arg(image)
-        .args(options)
+        .arg(image);
+    if let Some(moment) = validity_moment {
+        command.arg("--certificate-validity-time").arg(moment);
+    }
+    run(command
         .arg("--every-match")
         .arg(input)
         .arg(into.join("report.jsonl")))?;

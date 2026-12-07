@@ -271,14 +271,19 @@ fn fuzzed(input: &[u8]) {
         bytes: object,
         read: Cell::new(0),
     };
-    let moduli = certificate_moduli(&listed, work_allowed(budget), false, table_written);
+    let mut moduli = certificate_moduli(&listed, work_allowed(budget), false, table_written);
     assert!(listed.read.get() <= reads_while_listing);
     if trusting {
         let judged = CountedReads {
             bytes: object,
             read: Cell::new(0),
         };
-        certificate_moduli(&judged, work_allowed(budget), true, table_written);
+        moduli.extend(certificate_moduli(
+            &judged,
+            work_allowed(budget),
+            true,
+            table_written,
+        ));
         assert!(judged.read.get() <= reads_while_judging(reads_while_listing, budget));
     }
     set_memory_limit(usize::MAX);

@@ -191,9 +191,15 @@ impl Signature {
         }
         let mut digest_info = Cursor::over(digest_info.contents);
         let algorithm = known_digest_algorithm(encoded, &mut digest_info)?;
+        let written = encoded.expect(&mut digest_info, OCTET_STRING)?;
+        if !digest_info.is_empty()
+            || usize::try_from(written.contents.length).ok() != Some(algorithm.length())
+        {
+            return Ok(Judgement::NotTrusted);
+        }
+        let written = encoded.bytes(written.contents.at, written.contents.length)?;
         let computed = encoded.digest_of(algorithm, &[], &self.digested_regions)?;
-        encoded.expect_exactly(&mut digest_info, OCTET_STRING, computed.as_slice())?;
-        Ok(if digest_info.is_empty() {
+        Ok(if computed.as_slice() == written.as_slice() {
             Judgement::Trusted
         } else {
             Judgement::NotTrusted
