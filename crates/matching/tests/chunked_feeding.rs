@@ -1,5 +1,12 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::as_conversions)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::as_conversions,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::range_plus_one
+)]
 
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MaskedByte, ObjectKind,
@@ -14,6 +21,17 @@ use debar_matching::{
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const OTHER: SignatureGroup = SignatureGroup(1);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
+const WHOLE_AND_SPLIT: [Option<&[usize]>; 7] = [
+    None,
+    Some(&[1]),
+    Some(&[2]),
+    Some(&[5]),
+    Some(&[7, 3]),
+    Some(&[13, 1]),
+    Some(&[4096]),
+];
+const ALPHABET: [u8; 5] = [0x41, 0x42, 0x43, 0x2e, 0x00];
+const ROUNDS: u32 = 1_000;
 
 fn exactly(byte: u8) -> PatternElement {
     PatternElement::Byte(MaskedByte::exactly(byte))
@@ -120,8 +138,9 @@ fn fed_in_chunks(scan: &mut PatternScan<'_, '_, '_>, object: &[u8], chunks: &[us
 }
 
 fn assert_the_same_whatever_the_chunks(image: &Image<'_>, object: &[u8], expected: &str) {
+    let whole = [object.len()];
     for every_match in [true, false] {
-        for chunks in [&[object.len()][..], &[1][..], &[7, 3][..], &[4096][..]] {
+        for chunks in WHOLE_AND_SPLIT.iter().map(|split| split.unwrap_or(&whole)) {
             assert_eq!(
                 outcomes_described(image, object, chunks, every_match, &MatchingBounds::DEFAULT),
                 expected,
@@ -272,4 +291,184 @@ fn a_later_part_armed_again_after_expiring_is_found_once_at_each_position_whatev
         &object,
         "detections []\ntypes [TypeFound { kind: Rar, offset: 66 }, TypeFound { kind: Rar, offset: 112 }, TypeFound { kind: Rar, offset: 143 }, TypeFound { kind: Rar, offset: 249 }]\nlogical []",
     );
+}
+
+#[test]
+fn two_later_parts_armed_at_one_anchor_are_verified_in_part_order_whatever_the_chunks() {
+    let mut builder = ImageBuilder::new();
+    builder.set_part_memory(RECOGNITION, PartMemory::FirstAndLatestEnds { latest: 1 });
+    let mut elements = exact_run(b"AB");
+    elements.push(PatternElement::PartBreak {
+        minimum: 3,
+        maximum: Some(16),
+    });
+    elements.extend(exact_run(b"A\0"));
+    elements.push(PatternElement::PartBreak {
+        minimum: 1,
+        maximum: Some(3),
+    });
+    elements.extend(exact_run(b"A\0C"));
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: RECOGNITION,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &pattern(elements),
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found: ObjectKind::Rar,
+                required: None,
+            }),
+        })
+        .unwrap();
+    recognising(&mut builder);
+    let bytes = builder.finish().unwrap();
+    let image = Image::open(&bytes).unwrap();
+    let object: Vec<u8> = vec![
+        0x43, 0x42, 0x42, 0x41, 0x41, 0x43, 0x43, 0x42, 0x43, 0x43, 0x43, 0x00, 0x43, 0x2e, 0x41,
+        0x41, 0x00, 0x41, 0x00, 0x00, 0x43, 0x43, 0x42, 0x42, 0x2e, 0x43, 0x43, 0x42, 0x43, 0x00,
+        0x41, 0x41, 0x2e, 0x43, 0x42, 0x42, 0x42, 0x42, 0x00, 0x2e, 0x42, 0x41, 0x00, 0x42, 0x41,
+        0x43, 0x42, 0x2e, 0x2e, 0x00, 0x00, 0x43, 0x00, 0x43, 0x43, 0x42, 0x00, 0x42, 0x42, 0x41,
+        0x00, 0x41, 0x42, 0x43, 0x41, 0x00, 0x41, 0x41, 0x41, 0x00, 0x41, 0x2e, 0x41, 0x41, 0x42,
+        0x41, 0x00, 0x43, 0x41, 0x41, 0x41, 0x00, 0x43, 0x43, 0x43, 0x43, 0x42, 0x42, 0x42, 0x00,
+        0x41, 0x41, 0x43, 0x41, 0x43, 0x42, 0x2e, 0x2e, 0x43, 0x00, 0x2e, 0x00, 0x2e, 0x41, 0x00,
+        0x2e, 0x41, 0x41, 0x00, 0x2e, 0x42, 0x00, 0x43, 0x43, 0x43, 0x2e, 0x41, 0x43, 0x43, 0x43,
+        0x42, 0x00, 0x42, 0x00, 0x41, 0x2e, 0x2e, 0x41, 0x42, 0x43, 0x41, 0x2e, 0x43, 0x42, 0x42,
+        0x43, 0x00, 0x42, 0x00, 0x00, 0x41, 0x00, 0x2e, 0x42, 0x43, 0x41, 0x00, 0x41, 0x00, 0x2e,
+        0x00, 0x43, 0x00, 0x42, 0x43, 0x41, 0x43, 0x2e, 0x2e, 0x2e, 0x42, 0x41, 0x00, 0x2e, 0x00,
+        0x00, 0x00, 0x43, 0x2e, 0x00, 0x2e, 0x00, 0x00, 0x00, 0x43, 0x2e, 0x42, 0x41, 0x00, 0x2e,
+        0x00, 0x00, 0x41, 0x41, 0x42, 0x41, 0x43, 0x41, 0x42, 0x43, 0x41, 0x42, 0x42, 0x41, 0x43,
+        0x42, 0x42, 0x41, 0x43, 0x41, 0x42, 0x2e, 0x00, 0x2e, 0x00, 0x43, 0x42, 0x00, 0x2e, 0x00,
+        0x42, 0x42, 0x00, 0x42, 0x00, 0x00, 0x00, 0x43, 0x41, 0x42, 0x42, 0x41, 0x42, 0x2e, 0x2e,
+        0x41, 0x43, 0x2e, 0x00, 0x00, 0x43, 0x42, 0x41, 0x00, 0x43, 0x41, 0x2e, 0x2e, 0x43, 0x2e,
+        0x42, 0x42, 0x41, 0x00, 0x41, 0x42, 0x2e, 0x43, 0x00, 0x00, 0x42, 0x42, 0x43, 0x00, 0x41,
+        0x00, 0x43, 0x00, 0x41, 0x42, 0x42, 0x2e, 0x43, 0x41, 0x00, 0x43, 0x43, 0x2e, 0x41, 0x43,
+        0x00, 0x41, 0x42, 0x00, 0x2e, 0x2e, 0x00, 0x00,
+    ];
+    assert_the_same_whatever_the_chunks(&image, &object, "detections []\ntypes []\nlogical []");
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % bound.max(1)
+    }
+
+    fn byte(&mut self) -> u8 {
+        ALPHABET[self.below(ALPHABET.len() as u64) as usize]
+    }
+}
+
+fn random_part(random: &mut Random) -> Vec<PatternElement> {
+    let mut elements = vec![exactly(random.byte())];
+    for _ in 0..1 + random.below(3) {
+        if random.below(4) == 0 {
+            let minimum = random.below(3) as u32;
+            elements.push(PatternElement::Gap {
+                minimum,
+                maximum: Some(minimum + random.below(4) as u32),
+            });
+        }
+        elements.push(exactly(random.byte()));
+    }
+    elements
+}
+
+fn random_signature(random: &mut Random) -> Pattern {
+    let mut elements = random_part(random);
+    for _ in 1..2 + random.below(2) {
+        let minimum = random.below(4) as u32;
+        elements.push(PatternElement::PartBreak {
+            minimum,
+            maximum: (random.below(5) != 0).then(|| minimum + random.below(20) as u32),
+        });
+        elements.extend(random_part(random));
+    }
+    pattern(elements)
+}
+
+fn random_image(random: &mut Random) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    let finds_types = random.below(2) == 0;
+    let group = if finds_types { RECOGNITION } else { GENERIC };
+    builder.set_report_windows(
+        group,
+        ReportWindows {
+            length: 10 + random.below(60) as u32,
+            overlap: 1 + random.below(8) as u32,
+        },
+    );
+    builder.set_part_memory(
+        group,
+        if random.below(3) == 0 {
+            PartMemory::EarliestEnd
+        } else {
+            PartMemory::FirstAndLatestEnds {
+                latest: 1 + random.below(4) as u32,
+            }
+        },
+    );
+    let names = ["Test.Chained-0", "Test.Chained-1", "Test.Chained-2"];
+    for name in names.iter().take(1 + random.below(3) as usize) {
+        let outcome = if finds_types {
+            PatternOutcome::TypeFound(TypeFinding {
+                found: ObjectKind::Rar,
+                required: None,
+            })
+        } else {
+            PatternOutcome::Detection {
+                name,
+                indicator: Indicator::Strong,
+            }
+        };
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &random_signature(random),
+                outcome,
+            })
+            .unwrap();
+    }
+    recognising(&mut builder);
+    builder.finish().unwrap()
+}
+
+#[test]
+fn chained_signatures_give_the_whole_object_outcome_whatever_the_chunks() {
+    let mut random = Random(0x5eed);
+    for round in 0..ROUNDS {
+        let bytes = random_image(&mut random);
+        let image = Image::open(&bytes).unwrap();
+        let object: Vec<u8> = (0..50 + random.below(400)).map(|_| random.byte()).collect();
+        for every_match in [true, false] {
+            let whole = outcomes_described(
+                &image,
+                &object,
+                &[object.len()],
+                every_match,
+                &MatchingBounds::DEFAULT,
+            );
+            for chunks in WHOLE_AND_SPLIT.iter().flatten() {
+                assert_eq!(
+                    outcomes_described(
+                        &image,
+                        &object,
+                        chunks,
+                        every_match,
+                        &MatchingBounds::DEFAULT
+                    ),
+                    whole,
+                    "round {round}, chunks {chunks:?}, every_match {every_match}, object {object:02x?}"
+                );
+            }
+        }
+    }
 }

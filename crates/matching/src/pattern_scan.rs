@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
@@ -534,11 +533,11 @@ fn probe_windows(
     hits: &mut Vec<(u64, usize, AnchoredProgram)>,
     armed_hits: &mut Vec<(u64, usize, AnchoredProgram)>,
 ) {
-    let probe = PositionProbe {
+    let mut probe = PositionProbe {
         window,
         probes,
         armed,
-        armed_hits: RefCell::new(armed_hits),
+        armed_hits,
         probes_long: !probes.is_empty(),
         probes_short: probes.iter().any(|probe| probe.short.is_some()),
         probes_folded: probes.iter().any(|probe| probe.folded.is_some()),
@@ -574,7 +573,7 @@ struct PositionProbe<'p, 'w, 'm> {
     window: &'p ProbedWindow<'w, 'm>,
     probes: &'p [GroupProbe<'p, 'm>],
     armed: Option<&'p ArmedParts>,
-    armed_hits: RefCell<&'p mut Vec<(u64, usize, AnchoredProgram)>>,
+    armed_hits: &'p mut Vec<(u64, usize, AnchoredProgram)>,
     probes_long: bool,
     probes_short: bool,
     probes_folded: bool,
@@ -593,7 +592,7 @@ impl<'p, 'm> PositionProbe<'p, '_, 'm> {
     }
 
     fn long_position(
-        &self,
+        &mut self,
         offset: usize,
         bytes: &[u8],
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
@@ -620,7 +619,7 @@ impl<'p, 'm> PositionProbe<'p, '_, 'm> {
     }
 
     fn short_position(
-        &self,
+        &mut self,
         offset: usize,
         bytes: &[u8],
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
@@ -641,7 +640,7 @@ impl<'p, 'm> PositionProbe<'p, '_, 'm> {
                 short,
                 ascii_lowercase(short),
                 self.window.position(offset),
-                &mut self.armed_hits.borrow_mut(),
+                self.armed_hits,
             );
         }
     }
@@ -2396,7 +2395,7 @@ fn with_armed_hits_after(
     table_hits: Vec<(u64, usize, AnchoredProgram)>,
     armed_hits: &mut Vec<(u64, usize, AnchoredProgram)>,
 ) -> Vec<(u64, usize, AnchoredProgram)> {
-    armed_hits.sort_by_key(|(position, group, _)| (*position, *group));
+    armed_hits.sort_by_key(|(position, group, hit)| (*position, *group, hit.program.0));
     let mut merged = Vec::with_capacity(table_hits.len().saturating_add(armed_hits.len()));
     let mut armed = armed_hits.drain(..).peekable();
     for table_hit in table_hits {
