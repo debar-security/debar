@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use debar_clamav_signatures::{
-    DatabaseError, DatabaseFile, LineOutcome, MalformedFileTypeLine, compile,
+    DatabaseError, DatabaseFile, LineOutcome, MalformedBody, MalformedFileTypeLine, compile,
 };
 use debar_image::{
     Image, ImageBuilder, MagicTable, ObjectKind, PatternSignatureId, Placement, RecordedOutcome,
@@ -203,4 +203,50 @@ fn every_group_overlaps_its_windows_by_the_longest_part_loaded_into_it() {
 
     assert_eq!(overlap(0), 20);
     assert_eq!(overlap(1), 8);
+}
+
+fn four_thousand_ninety_six_alternatives() -> String {
+    format!("({})", "(00|01)".repeat(12))
+}
+
+#[test]
+fn alternatives_that_would_expand_past_the_bound_are_refused_before_they_are_built() {
+    let body = format!(
+        "({}{})",
+        four_thousand_ninety_six_alternatives(),
+        four_thousand_ninety_six_alternatives()
+    );
+    let line = format!("1:*:{body}:Too many alternatives:CL_TYPE_ANY:CL_TYPE_SCRIPT\n");
+
+    match compile_ftm(&line) {
+        Err(DatabaseError::MalformedFileTypeLine {
+            reason: MalformedFileTypeLine::Body(MalformedBody::TooManyAlternatives { .. }),
+            line: 1,
+            ..
+        }) => {}
+        other => panic!("expected the alternatives to be refused, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_database_whose_alternatives_once_exhausted_memory_is_refused() {
+    let database =
+        include_bytes!("../../../fuzz/seeds/file_types/alternatives_expanding_past_the_bound");
+    let files = [DatabaseFile {
+        name: "fuzzed.ftm",
+        contents: database,
+    }];
+
+    let outcome = compile(&files, &mut ImageBuilder::new());
+
+    assert!(
+        matches!(
+            outcome,
+            Err(DatabaseError::MalformedFileTypeLine {
+                reason: MalformedFileTypeLine::Body(MalformedBody::TooManyAlternatives { .. }),
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
 }
