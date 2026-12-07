@@ -778,16 +778,17 @@ fn expand(branches: &[Vec<Branch>], at: usize) -> Result<Vec<Vec<MaskedByte>>, M
                         .into_iter()
                         .filter(|option| !option.is_empty())
                         .collect();
-                    let mut grown = Vec::new();
+                    let grown_count = partial.len().saturating_mul(options.len());
+                    if grown_count > MOST_EXPANDED_ALTERNATIVES {
+                        return Err(MalformedBody::TooManyAlternatives { at });
+                    }
+                    let mut grown = Vec::with_capacity(grown_count);
                     for prefix in &partial {
                         for option in &options {
                             let mut string = prefix.clone();
                             string.extend_from_slice(option);
                             grown.push(string);
                         }
-                    }
-                    if grown.len() > MOST_EXPANDED_ALTERNATIVES {
-                        return Err(MalformedBody::TooManyAlternatives { at });
                     }
                     partial = grown;
                 }
