@@ -53,3 +53,16 @@ impl FormatModule for CpioArchives {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_the_module_claims_has_a_layout() {
+        for kind in CLAIMED_KINDS {
+            assert!(Layout::of(kind).is_some(), "{kind:?}");
+        }
+        assert_eq!(Layout::of(ObjectKind::PosixTar), None);
+    }
+}

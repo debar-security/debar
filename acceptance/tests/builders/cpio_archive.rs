@@ -1,9 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
-)]
-
 const OLD_BINARY_MAGIC: u16 = 0o070_707;
 const REGULAR_FILE: u32 = 0o100_644;
 const DIRECTORY: u32 = 0o040_755;
@@ -59,6 +53,7 @@ pub struct Entry {
     pub mode: u32,
     pub data: Vec<u8>,
     pub declared_size: usize,
+    pub declared_name_size: Option<usize>,
 }
 
 impl Entry {
@@ -69,6 +64,7 @@ impl Entry {
             mode: REGULAR_FILE,
             data: contents.to_vec(),
             declared_size: contents.len(),
+            declared_name_size: None,
         }
     }
 
@@ -99,6 +95,14 @@ impl Entry {
     }
 
     #[must_use]
+    pub fn declaring_a_name_of(self, declared_name_size: usize) -> Self {
+        Self {
+            declared_name_size: Some(declared_name_size),
+            ..self
+        }
+    }
+
+    #[must_use]
     pub fn declaring(self, declared_size: usize) -> Self {
         Self {
             declared_size,
@@ -115,6 +119,11 @@ impl Entry {
             Variant::Newc => self.newc_record(b"070701"),
             Variant::Crc => self.newc_record(b"070702"),
         }
+    }
+
+    fn name_size(&self, name_with_terminator: &[u8]) -> usize {
+        self.declared_name_size
+            .unwrap_or(name_with_terminator.len())
     }
 
     fn name_with_terminator(&self) -> Vec<u8> {
@@ -140,7 +149,7 @@ impl Entry {
             0,
             0,
             0,
-            u16::try_from(name.len()).unwrap(),
+            u16::try_from(self.name_size(&name)).unwrap(),
             u16::try_from(size >> 16).unwrap(),
             u16::try_from(size & 0xffff).unwrap(),
         ];
@@ -164,7 +173,7 @@ impl Entry {
             (1, 6),
             (0, 6),
             (0, 11),
-            (wide(name.len()), 6),
+            (wide(self.name_size(&name)), 6),
             (wide(self.declared_size), 11),
         ] {
             record.extend_from_slice(format!("{value:0width$o}").as_bytes());
@@ -189,7 +198,7 @@ impl Entry {
             0,
             0,
             0,
-            wide(name.len()),
+            wide(self.name_size(&name)),
             0,
         ] {
             record.extend_from_slice(format!("{value:08x}").as_bytes());

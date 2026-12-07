@@ -5,13 +5,16 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "builders/cpio_archive.rs"]
+mod cpio_archive;
+
 use std::path::{Path, PathBuf};
 
-use acceptance::cpio_archive::{Entry, Variant, cpio_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
 };
+use cpio_archive::{Entry, Variant, cpio_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -106,6 +109,7 @@ fn a_cpios_entries_are_scanned_as_objects_of_their_own() {
             &[
                 Entry::file("first.txt", &first),
                 Entry::directory("folder"),
+                Entry::file("tiny.txt", b"12345"),
                 Entry::file("link", &linked).with_mode(SYMBOLIC_LINK),
                 Entry::file("last.txt", &last),
             ],
@@ -180,6 +184,7 @@ fn each_cpio_entry_is_tested_against_container_signatures_by_its_name_size_and_p
                 Entry::file("", &nameless).without_a_name(),
                 Entry::file("link", &linked).with_mode(SYMBOLIC_LINK),
                 Entry::file(&"n".repeat(600), b"an entry with a very long name\n"),
+                Entry::file("tiny", b"12345"),
             ],
         );
         let signatures = format!(
@@ -189,6 +194,7 @@ Test.Cleaned:{container}:*:^dirty_name$:30:30:0:4:*:
 Test.Nameless:{container}:*:^dirty_name$:{nameless_size}:{nameless_size}:0:5:*:
 Test.Link:{container}:*:^link$:{linked_size}:{linked_size}:*:6:*:
 Test.Long:{container}:*:^(n{{255}}){{2}}n{{2}}$:*:*:0:7:*:
+Test.Tiny:{container}:*:^tiny$:5:5:0:8:*:
 Test.AsZip:CL_TYPE_ZIP:*:evil:*:*:*:*:*:
 ",
             length = archive.len(),
@@ -208,7 +214,8 @@ Test.AsZip:CL_TYPE_ZIP:*:evil:*:*:*:*:*:
                 "Test.Entry.UNOFFICIAL",
                 "Test.Link.UNOFFICIAL",
                 "Test.Long.UNOFFICIAL",
-                "Test.Nameless.UNOFFICIAL"
+                "Test.Nameless.UNOFFICIAL",
+                "Test.Tiny.UNOFFICIAL"
             ],
             "{REQUIREMENT} {variant:?}"
         );
@@ -269,6 +276,16 @@ fn a_cpio_ends_at_a_header_it_cannot_read() {
             unreadable[at..at + width].fill(b'z');
             damaged.push(unreadable);
         }
+        let another = match variant {
+            Variant::Newc => Variant::Crc,
+            Variant::Crc | Variant::Odc => Variant::Newc,
+            Variant::OldBinaryLittleEndian | Variant::OldBinaryBigEndian => Variant::Odc,
+        };
+        damaged.push(Entry::file("never.txt", &never).record(another));
+        let long_name = Entry::file(&"n".repeat(519), &never)
+            .declaring_a_name_of(600)
+            .record(variant);
+        damaged.push(long_name[..variant.header_bytes() + 520].to_vec());
         for tail in damaged {
             let archive = [before.clone(), tail].concat();
 
@@ -280,7 +297,11 @@ fn a_cpio_ends_at_a_header_it_cannot_read() {
                 "{REQUIREMENT} {variant:?}"
             );
             assert_eq!(found[0]["verdict"], "nothing_found", "{REQUIREMENT}");
-            assert_eq!(found[0]["limits"], serde_json::json!([]), "{REQUIREMENT}");
+            assert_eq!(
+                found[0]["limits"],
+                serde_json::json!(["damaged-structure"]),
+                "{REQUIREMENT} {variant:?}"
+            );
         }
     }
 }
@@ -316,6 +337,27 @@ fn a_cpio_entry_cut_short_by_the_end_of_the_archive_is_scanned_as_far_as_it_goes
         );
         assert!(
             distinct(&found[0]).contains(&"Test.Declared.UNOFFICIAL".to_owned()),
+            "{REQUIREMENT} {variant:?}"
+        );
+        assert_eq!(
+            found[0]["limits"],
+            serde_json::json!(["damaged-structure"]),
+            "{REQUIREMENT} {variant:?}"
+        );
+
+        let at_the_end = Entry::file("cut.txt", b"")
+            .declaring(declared)
+            .record(variant);
+        let found = objects(&directory, &compiled.image, &at_the_end, &[]);
+
+        assert!(members(&found).is_empty(), "{REQUIREMENT} {variant:?}");
+        assert!(
+            distinct(&found[0]).contains(&"Test.Declared.UNOFFICIAL".to_owned()),
+            "{REQUIREMENT} {variant:?}"
+        );
+        assert_eq!(
+            found[0]["limits"],
+            serde_json::json!(["damaged-structure"]),
             "{REQUIREMENT} {variant:?}"
         );
     }

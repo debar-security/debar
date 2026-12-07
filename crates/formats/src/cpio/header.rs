@@ -2,11 +2,17 @@ use debar_image::ObjectKind;
 
 use crate::cpio::numbers::{hexadecimal, octal};
 
-pub const LARGEST_HEADER_BYTES: usize = 110;
+pub const LARGEST_HEADER_BYTES: usize = NEWC_HEADER_BYTES;
 
 const OLD_BINARY_HEADER_BYTES: usize = 26;
 const ODC_HEADER_BYTES: usize = 76;
 const NEWC_HEADER_BYTES: usize = 110;
+const LAYOUT_OF_KIND: [(ObjectKind, Layout); 4] = [
+    (ObjectKind::CpioOld, Layout::OldBinary),
+    (ObjectKind::CpioOdc, Layout::Odc),
+    (ObjectKind::CpioNewc, Layout::Newc),
+    (ObjectKind::CpioCrc, Layout::Crc),
+];
 const ODC_MAGIC: &[u8] = b"070707";
 const NEWC_MAGIC: &[u8] = b"070701";
 const CRC_MAGIC: &[u8] = b"070702";
@@ -24,9 +30,8 @@ const NEWC_NAME_SIZE_AT: usize = 94;
 const NEWC_NUMBER_DIGITS: usize = 8;
 const FILE_TYPE_MASK: u16 = 0o170_000;
 const REGULAR_FILE_TYPE: u16 = 0o100_000;
-const NAME_PADDING_MULTIPLE: u32 = 4;
+const NAME_PADDING_MULTIPLE: usize = 4;
 const DATA_PADDING_MULTIPLE: u32 = 4;
-const NEWC_NAME_ALIGNMENT_BASE: u32 = 110;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
@@ -53,14 +58,11 @@ pub struct Header {
 pub struct Unreadable;
 
 impl Layout {
-    pub const fn of(kind: ObjectKind) -> Option<Self> {
-        match kind {
-            ObjectKind::CpioOld => Some(Self::OldBinary),
-            ObjectKind::CpioOdc => Some(Self::Odc),
-            ObjectKind::CpioNewc => Some(Self::Newc),
-            ObjectKind::CpioCrc => Some(Self::Crc),
-            _ => None,
-        }
+    pub fn of(kind: ObjectKind) -> Option<Self> {
+        LAYOUT_OF_KIND
+            .iter()
+            .find(|(claimed, _)| *claimed == kind)
+            .map(|(_, layout)| *layout)
     }
 
     pub const fn header_bytes(self) -> usize {
@@ -96,10 +98,13 @@ impl Layout {
             Self::OldBinary => past_the_name.wrapping_add(name_size % 2),
             Self::Odc => past_the_name,
             Self::Newc | Self::Crc => {
-                let padding = NEWC_NAME_ALIGNMENT_BASE
-                    .wrapping_add(name_size)
-                    .wrapping_neg()
-                    % NAME_PADDING_MULTIPLE;
+                let name_part =
+                    usize::try_from(name_size).map_or(0, |size| size % NAME_PADDING_MULTIPLE);
+                let residue = NEWC_HEADER_BYTES.wrapping_add(name_part) % NAME_PADDING_MULTIPLE;
+                let padding = u32::try_from(
+                    NAME_PADDING_MULTIPLE.wrapping_sub(residue) % NAME_PADDING_MULTIPLE,
+                )
+                .unwrap_or(0);
                 if read < name_size {
                     name_size.wrapping_add(padding).wrapping_sub(read)
                 } else {
