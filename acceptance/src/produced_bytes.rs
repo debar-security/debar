@@ -172,11 +172,15 @@ pub fn produced_bytes_corpus(into: &Path) -> Outcome<Vec<CorpusFile>> {
 }
 
 #[must_use]
-pub fn hands_matching_a_part_whole(lines: &[Value], length: u64) -> bool {
-    let complete = lines
+pub fn ended_complete(lines: &[Value]) -> bool {
+    lines
         .last()
-        .is_some_and(|ending| ending["ending"] == "complete");
-    complete
+        .is_some_and(|ending| ending["ending"] == "complete")
+}
+
+#[must_use]
+pub fn hands_matching_a_part_whole(lines: &[Value], length: u64) -> bool {
+    ended_complete(lines)
         && lines.iter().any(|line| {
             line["sight"] == "matched"
                 && line["depth"].as_u64().is_some_and(|depth| depth > 0)
