@@ -413,6 +413,15 @@ pub fn median_seconds_to_scan_one_small_file(image: &Path, into: &Path) -> Outco
 }
 
 pub fn peak_heap_bytes_to_scan(image: &Path, input: &Path, into: &Path) -> Outcome<u64> {
+    peak_heap_bytes_to_scan_with(image, &[], input, into)
+}
+
+pub fn peak_heap_bytes_to_scan_with(
+    image: &Path,
+    options: &[&str],
+    input: &Path,
+    into: &Path,
+) -> Outcome<u64> {
     let profile = into.join("massif.out");
     run(Command::new("valgrind")
         .arg("--tool=massif")
@@ -421,6 +430,7 @@ pub fn peak_heap_bytes_to_scan(image: &Path, input: &Path, into: &Path) -> Outco
         .arg("comparison-report")
         .arg("--image")
         .arg(image)
+        .args(options)
         .arg("--every-match")
         .arg(input)
         .arg(into.join("report.jsonl")))?;

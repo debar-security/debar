@@ -6,7 +6,7 @@ use debar_formats::{
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, Indicator, KindView, ObjectKind, OffsetAction,
-    OwnBytes, TypingRules,
+    OwnBytes, SecondsSinceTheEpoch, TypingRules,
 };
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
@@ -18,6 +18,7 @@ use debar_matching::{
 
 use std::sync::Arc;
 
+use debar_platform::clock;
 use debar_platform::input::InputError;
 use std::rc::Rc;
 
@@ -36,7 +37,9 @@ use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::section_digests::{SectionWindow, WindowsToHash};
-use crate::settings::{CertificateTrust, Facts, Matching, ObjectSteps, ScanSettings};
+use crate::settings::{
+    CertificateTrust, Facts, Matching, ObjectSteps, ScanSettings, ValidityMoment,
+};
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{
     TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
@@ -834,9 +837,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if rules.is_empty() {
             return Ok(None);
         }
-        let moment = match self.settings.certificate_validity_time {
-            Some(moment) => Some(moment),
-            None => self.image.newest_database_build_time()?,
+        let moment = match self.settings.validity_moment {
+            ValidityMoment::ScanTime => {
+                Some(SecondsSinceTheEpoch(clock::seconds_since_the_epoch_now()))
+            }
+            ValidityMoment::DatabasesBuildTime => self.image.newest_database_build_time()?,
+            ValidityMoment::Fixed(moment) => Some(moment),
         };
         Ok(Some(SignatureTrust {
             rules: Rc::new(rules),

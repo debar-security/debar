@@ -69,6 +69,14 @@ pub enum CertificateTrust {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ValidityMoment {
+    #[default]
+    ScanTime,
+    DatabasesBuildTime,
+    Fixed(SecondsSinceTheEpoch),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ObjectSteps {
     #[default]
     Every,
@@ -155,7 +163,7 @@ pub struct ScanSettings<'s> {
     pub facts: Facts,
     pub not_scanned: NotScannedRecords,
     pub object_steps: ObjectSteps,
-    pub certificate_validity_time: Option<SecondsSinceTheEpoch>,
+    pub validity_moment: ValidityMoment,
     pub certificate_trust: CertificateTrust,
     pub spill: SpillOfTheProcess<'s>,
 }

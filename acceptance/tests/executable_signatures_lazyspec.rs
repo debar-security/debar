@@ -31,7 +31,8 @@ use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
-    peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
+    peak_heap_bytes_to_scan, peak_heap_bytes_to_scan_with, release_binaries, run,
+    scratch_directory, write_file,
 };
 
 const FILE_TYPES: &str = "\
@@ -91,7 +92,27 @@ fn databases(test: &str, rules: &[Rule<'_>]) -> (PathBuf, CompiledImage) {
     (directory, compiled)
 }
 
+const VALIDITY_MOMENT_OPTION: &str = "--certificate-validity-time";
+const AT_THE_DATABASES_BUILD_TIME: &str = "databases";
+
 fn reports(directory: &Path, image: &Path, options: &[&str], contents: &[u8]) -> Vec<Value> {
+    if options.contains(&VALIDITY_MOMENT_OPTION) {
+        return reports_at_the_moment_given(directory, image, options, contents);
+    }
+    let pinned = [
+        &[VALIDITY_MOMENT_OPTION, AT_THE_DATABASES_BUILD_TIME][..],
+        options,
+    ]
+    .concat();
+    reports_at_the_moment_given(directory, image, &pinned, contents)
+}
+
+fn reports_at_the_moment_given(
+    directory: &Path,
+    image: &Path,
+    options: &[&str],
+    contents: &[u8],
+) -> Vec<Value> {
     let input = directory.join("input");
     write_file(&input, contents).unwrap();
     let objects = comparison_report_objects(image, options, &input, directory).unwrap();
@@ -744,7 +765,48 @@ fn reading_an_executables_signature_holds_memory_that_does_not_grow_with_the_sig
         many_certificates < MOST_HEAP_FOR_A_SIGNATURE,
         "{REQUIREMENT}: {many_certificates} bytes"
     );
+    let many_trusted = heap_held_trusting_many_copies();
+    println!("heap held trusting through many copies: {many_trusted}");
+    assert!(
+        many_trusted < MOST_HEAP_FOR_A_SIGNATURE,
+        "{REQUIREMENT}: trusting through {MANY_CERTIFICATES} copies, {many_trusted} bytes"
+    );
     trust_beyond_the_held_room(REQUIREMENT);
+}
+
+fn heap_held_trusting_many_copies() -> u64 {
+    let chain = chain();
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-heap-trusted",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let executable = unsigned_executable();
+    let mut many: Vec<&Certificate> = std::iter::repeat_n(&chain.leaf, MANY_CERTIFICATES).collect();
+    many.push(&chain.intermediate);
+    let mut signed_data = SignedData::embedding(&many);
+    signed_data.file_digest = authenticode_sha256(&executable);
+    signed_data.signer_info =
+        Some(by_the_leaf(&chain).signer_info(&indirect_data_contents(&signed_data.file_digest)));
+    let signature = signed_data.content_info();
+    let with_header =
+        |header| with_certificate_table(executable.clone(), &certificate_table(header, &signature));
+    let read = with_header(CertificateTableHeader::default());
+    let unread = with_header(CertificateTableHeader {
+        revision: 0x0100,
+        ..CertificateTableHeader::default()
+    });
+    assert!(
+        trusted(&directory, &compiled.image, &read),
+        "the measured scan grants trust"
+    );
+    let options = [VALIDITY_MOMENT_OPTION, AT_THE_DATABASES_BUILD_TIME];
+    let peak = |contents: &[u8], what: &str| {
+        let input = directory.join(what);
+        write_file(&input, contents).unwrap();
+        peak_heap_bytes_to_scan_with(&compiled.image, &options, &input, &directory).unwrap()
+    };
+    peak(&read, "trusted-read").saturating_sub(peak(&unread, "trusted-unread"))
 }
 
 fn trust_beyond_the_held_room(requirement: &str) {
@@ -809,6 +871,7 @@ const MARKER_SIGNATURE: &str = "Test.Marker:0:*:50450000\n";
 const MARKER: &str = "Test.Marker.UNOFFICIAL";
 const BUILT_WHILE_VALID: u64 = 1_780_272_000;
 const BUILT_AFTER_EXPIRY: u64 = 1_924_992_000;
+const BUILT_IN_2001: u64 = 978_307_200;
 const WHILE_VALID: &str = "2026-06-01T00:00:00Z";
 const AFTER_EXPIRY: &str = "2031-01-01T00:00:00Z";
 const SIGNED_WHILE_VALID: &str = "250101000000Z";
@@ -945,6 +1008,23 @@ fn trusted(directory: &Path, image: &Path, contents: &[u8]) -> bool {
 }
 
 fn native_scan(image: &Path, directory: &Path, settings: &[String], contents: &[u8]) -> Value {
+    let pinned = validity_time_setting(AT_THE_DATABASES_BUILD_TIME);
+    let mut settings = settings.to_vec();
+    if !settings
+        .iter()
+        .any(|setting| setting.starts_with("--matching.certificate-validity-time="))
+    {
+        settings.insert(0, pinned);
+    }
+    native_scan_as_set(image, directory, &settings, contents)
+}
+
+fn native_scan_as_set(
+    image: &Path,
+    directory: &Path,
+    settings: &[String],
+    contents: &[u8],
+) -> Value {
     let input = directory.join("native-input");
     write_file(&input, contents).unwrap();
     let output = Command::new(&release_binaries().unwrap().debar)
@@ -1022,6 +1102,89 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     untrusted_when_broken(REQUIREMENT, &directory, &compiled.image, &chain);
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
+    uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
+}
+
+fn uses_follow_the_extensions_in_order(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    chain: &Chain,
+) {
+    let signs_certificates = key_usage(KEY_CERTIFICATE_SIGNING);
+    let signs_no_certificates = key_usage(DIGITAL_SIGNATURE);
+    for (extensions, signs, case) in [
+        (
+            vec![signs_certificates.clone(), basic_constraints(false)],
+            false,
+            "basic constraints after key usage",
+        ),
+        (
+            vec![basic_constraints(false), signs_certificates.clone()],
+            true,
+            "key usage after basic constraints",
+        ),
+        (
+            vec![signs_certificates.clone(), signs_no_certificates.clone()],
+            false,
+            "key usage repeated, the later without certificate signing",
+        ),
+        (
+            vec![signs_no_certificates, signs_certificates],
+            true,
+            "key usage repeated, the later with certificate signing",
+        ),
+    ] {
+        let intermediate = Certificate {
+            extensions: Some(extensions),
+            ..chain.intermediate.clone()
+        };
+        let signed = signed_with(&[&chain.leaf, &intermediate], &by_the_leaf(chain));
+        assert_eq!(
+            trusted(directory, image, &signed),
+            signs,
+            "{requirement}: an intermediate whose {case}"
+        );
+    }
+    for (purposes, signs_code, case) in [
+        (
+            vec![
+                extended_key_usage(&[CODE_SIGNING]),
+                extended_key_usage(&[TIME_STAMPING]),
+            ],
+            true,
+            "code signing, then time stamping",
+        ),
+        (
+            vec![
+                extended_key_usage(&[TIME_STAMPING]),
+                extended_key_usage(&[CODE_SIGNING]),
+            ],
+            true,
+            "time stamping, then code signing",
+        ),
+        (
+            vec![extended_key_usage(&[TIME_STAMPING])],
+            false,
+            "time stamping alone",
+        ),
+    ] {
+        let mut extensions = vec![basic_constraints(false), key_usage(DIGITAL_SIGNATURE)];
+        extensions.extend(purposes);
+        let leaf = Certificate {
+            extensions: Some(extensions),
+            ..chain.leaf.clone()
+        };
+        let signed = signed_with(
+            &[&leaf, &chain.intermediate],
+            &by_the_leaf_certificate(&leaf),
+        );
+        assert_eq!(
+            trusted(directory, image, &signed),
+            signs_code,
+            "{requirement}: a signer whose extended key usages list {case}"
+        );
+    }
 }
 
 fn untrusted_when_broken(requirement: &str, directory: &Path, image: &Path, chain: &Chain) {
@@ -1263,11 +1426,62 @@ fn held_and_blocked(requirement: &str, chain: &Chain) {
     );
 }
 
+fn judged_at_the_scan_time_by_default(chain: &Chain) {
+    const REQUIREMENT: &str = "An Executable's Signer Must Be Valid At The Validity Moment";
+    let (directory, built_before_either_leaf_changed) = root_trusted(
+        "executable-signatures-moment-scan-time",
+        chain,
+        Some(BUILT_IN_2001),
+    );
+    let valid_now = Certificate {
+        not_before: (UTC_TIME, "200101000000Z"),
+        not_after: (GENERALIZED_TIME, "21500101000000Z"),
+        ..chain.leaf.clone()
+    };
+    let expired_now = Certificate {
+        not_before: (UTC_TIME, "000101000000Z"),
+        not_after: (UTC_TIME, "100101000000Z"),
+        ..chain.leaf.clone()
+    };
+    for (leaf, verdict, at_the_build_time, case) in [
+        (&valid_now, "clean", "detected", "valid at the scan time"),
+        (
+            &expired_now,
+            "detected",
+            "clean",
+            "expired at the scan time",
+        ),
+    ] {
+        let signed = signed_with(&[leaf, &chain.intermediate], &by_the_leaf_certificate(leaf));
+        let image = &built_before_either_leaf_changed.image;
+        assert_eq!(
+            native_scan_as_set(image, &directory, &[], &signed)["verdict"],
+            verdict,
+            "{REQUIREMENT}: by default, a signer {case}"
+        );
+        assert_eq!(
+            native_scan(image, &directory, &[], &signed)["verdict"],
+            at_the_build_time,
+            "{REQUIREMENT}: set to databases, the same signer judged in 2001"
+        );
+        let reported = reports_at_the_moment_given(&directory, image, &["--every-match"], &signed);
+        assert_eq!(
+            reported[0]["verdict"],
+            if verdict == "clean" {
+                "trusted"
+            } else {
+                "strong_indicator"
+            },
+            "{REQUIREMENT}: the comparison report, by default, a signer {case}"
+        );
+    }
+}
+
 #[test]
-fn an_executables_signer_must_be_valid_at_the_databases_build_time_or_at_the_moment_set() {
-    const REQUIREMENT: &str =
-        "An Executable's Signer Must Be Valid At The Databases' Build Time Or At The Moment Set";
+fn an_executables_signer_must_be_valid_at_the_validity_moment() {
+    const REQUIREMENT: &str = "An Executable's Signer Must Be Valid At The Validity Moment";
     let chain = chain();
+    judged_at_the_scan_time_by_default(&chain);
     let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(&chain));
     let (expired_directory, built_after_expiry) = root_trusted(
         "executable-signatures-moment-after",

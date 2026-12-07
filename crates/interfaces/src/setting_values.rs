@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use debar_image::{CivilTime, SecondsSinceTheEpoch};
 use debar_platform::threads::ThreadCount;
-use debar_scan::DeepestLevel;
+use debar_scan::{DeepestLevel, ValidityMoment};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Amount {
@@ -47,7 +47,7 @@ pub enum Value {
     OutputFormat(OutputFormat),
     Threads(Threads),
     Directory(PathBuf),
-    Moment(Option<SecondsSinceTheEpoch>),
+    Moment(ValidityMoment),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +82,7 @@ pub const AUTO: &str = "auto";
 
 pub const UNBOUNDED: &str = "unbounded";
 pub const DATABASES: &str = "databases";
+pub const SCAN_TIME: &str = "scan-time";
 
 const SIZE_UNITS: [(&str, u64); 5] = [
     ("TiB", 1 << 40),
@@ -138,7 +139,7 @@ impl Kind {
             Self::OutputFormat { default } => Value::OutputFormat(default),
             Self::Threads => Value::Threads(Threads::Auto),
             Self::Directory { default } => Value::Directory(PathBuf::from(default)),
-            Self::Moment => Value::Moment(None),
+            Self::Moment => Value::Moment(ValidityMoment::ScanTime),
         }
     }
 
@@ -177,7 +178,7 @@ impl Kind {
             Self::Threads => "threads, or auto for the cores this process may use",
             Self::Directory { .. } => "none, an absolute path",
             Self::Moment => {
-                "a moment in RFC 3339, such as 2026-12-06T00:00:00Z, or seconds since 1970-01-01T00:00:00Z, or databases for the newest build time the loaded databases record"
+                "scan-time for the moment each scan runs, databases for the newest build time the loaded databases record, or a moment in RFC 3339, such as 2026-12-06T00:00:00Z, or seconds since 1970-01-01T00:00:00Z"
             }
         }
     }
@@ -274,14 +275,9 @@ impl Kind {
                     Number::Unreadable => Err(not_of_its_kind()),
                 }
             }
-            Self::Moment => {
-                if text == DATABASES {
-                    return Ok(Value::Moment(None));
-                }
-                moment(text)
-                    .map(|moment| Value::Moment(Some(moment)))
-                    .ok_or_else(not_of_its_kind)
-            }
+            Self::Moment => validity_moment(text)
+                .map(Value::Moment)
+                .ok_or_else(not_of_its_kind),
         }
     }
 
@@ -331,7 +327,7 @@ impl Kind {
             }
             Self::Directory { .. } => "an absolute path, starting with /".to_owned(),
             Self::Moment => format!(
-                "a moment in RFC 3339, a whole number of seconds since 1970-01-01T00:00:00Z, or {DATABASES}"
+                "{SCAN_TIME}, {DATABASES}, a moment in RFC 3339, or a whole number of seconds since 1970-01-01T00:00:00Z"
             ),
         }
     }
@@ -347,8 +343,15 @@ impl Kind {
             Value::Threads(Threads::Auto) => return WrittenValue::Text(AUTO.to_owned()),
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
             Value::Directory(path) => return WrittenValue::Text(path.display().to_string()),
-            Value::Moment(None) => return WrittenValue::Text(DATABASES.to_owned()),
-            Value::Moment(Some(moment)) => return WrittenValue::Text(rfc_3339(moment)),
+            Value::Moment(ValidityMoment::ScanTime) => {
+                return WrittenValue::Text(SCAN_TIME.to_owned());
+            }
+            Value::Moment(ValidityMoment::DatabasesBuildTime) => {
+                return WrittenValue::Text(DATABASES.to_owned());
+            }
+            Value::Moment(ValidityMoment::Fixed(moment)) => {
+                return WrittenValue::Text(rfc_3339(moment));
+            }
         };
         match self {
             Self::Size { .. } | Self::BoundedSize { .. } | Self::Duration { .. } => {
@@ -393,6 +396,14 @@ impl fmt::Display for WrittenValue {
             Self::Number(number) => write!(formatter, "\"{number}\""),
             Self::Switch(on) => write!(formatter, "{on}"),
         }
+    }
+}
+
+fn validity_moment(text: &str) -> Option<ValidityMoment> {
+    match text {
+        SCAN_TIME => Some(ValidityMoment::ScanTime),
+        DATABASES => Some(ValidityMoment::DatabasesBuildTime),
+        _ => moment(text).map(ValidityMoment::Fixed),
     }
 }
 
@@ -690,11 +701,20 @@ mod tests {
         ] {
             assert_eq!(
                 MOMENT.parse(text),
-                Ok(Value::Moment(Some(SecondsSinceTheEpoch(seconds)))),
+                Ok(Value::Moment(ValidityMoment::Fixed(SecondsSinceTheEpoch(
+                    seconds
+                )))),
                 "{text}"
             );
         }
-        assert_eq!(MOMENT.parse("databases"), Ok(Value::Moment(None)));
+        assert_eq!(
+            MOMENT.parse("databases"),
+            Ok(Value::Moment(ValidityMoment::DatabasesBuildTime))
+        );
+        assert_eq!(
+            MOMENT.parse("scan-time"),
+            Ok(Value::Moment(ValidityMoment::ScanTime))
+        );
     }
 
     #[test]
@@ -723,6 +743,7 @@ mod tests {
             ("1796515200", "\"2026-12-06T00:00:00Z\""),
             ("2026-12-06T02:00:00+02:00", "\"2026-12-06T00:00:00Z\""),
             ("databases", "\"databases\""),
+            ("scan-time", "\"scan-time\""),
             ("253402300800", "\"253402300800\""),
             ("-62167219201", "\"-62167219201\""),
             ("253402300799", "\"9999-12-31T23:59:59Z\""),

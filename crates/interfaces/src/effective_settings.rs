@@ -518,7 +518,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::PotentiallyUnwanted, Value::Switch(on)) => scan.potentially_unwanted = on,
         (SettingId::HeuristicPrecedence, Value::Switch(on)) => scan.heuristic_precedence = on,
         (SettingId::CertificateValidityTime, Value::Moment(moment)) => {
-            scan.certificate_validity_time = moment;
+            scan.validity_moment = moment;
         }
         (SettingId::CertificateTrust, Value::Switch(on)) => {
             scan.certificate_trust = if on {
@@ -590,6 +590,7 @@ mod tests {
     use super::*;
     use crate::setting_values::Amount;
     use debar_image::SecondsSinceTheEpoch;
+    use debar_scan::ValidityMoment;
 
     #[test]
     fn the_default_settings_are_the_scan_core_s_defaults() {
@@ -622,8 +623,12 @@ mod tests {
                 Value::Depth(level) => Value::Depth(
                     debar_scan::DeepestLevel::new(level.level().checked_sub(1).unwrap()).unwrap(),
                 ),
-                Value::Moment(None) => Value::Moment(Some(SecondsSinceTheEpoch(0))),
-                Value::Moment(Some(_)) => Value::Moment(None),
+                Value::Moment(ValidityMoment::ScanTime) => {
+                    Value::Moment(ValidityMoment::Fixed(SecondsSinceTheEpoch(0)))
+                }
+                Value::Moment(ValidityMoment::DatabasesBuildTime | ValidityMoment::Fixed(_)) => {
+                    Value::Moment(ValidityMoment::ScanTime)
+                }
                 Value::OutputFormat(_) | Value::Threads(_) | Value::Directory(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");

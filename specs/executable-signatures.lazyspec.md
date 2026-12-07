@@ -57,7 +57,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - No signature verifies whose value is not below the key's modulus.
 - A trusted executable reports no detection and its verdict is trusted: none of its signatures or hashes are matched and nothing inside it but its certificate table is scanned. An archive holding it is scanned as usual.
 - An executable that embeds a blocked certificate is never trusted by its signature.
-- An executable changed after it was signed, or whose chain or signatures do not verify, is scanned as any other.
+- An executable changed after it was signed in a way that breaks its Authenticode digest, or whose chain or signatures do not verify, is scanned as any other; the digest leaves out the checksum field and the certificate table, so a change to those alone does not.
 
 ## A Certificate Trusted By A Rule Must Carry The Rule's Public Key
 
@@ -82,12 +82,14 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - Turned off, an executable whose signature verifies through a trusting rule is scanned as any other, and its detections are reported.
 - Turned off, a certificate a blocking rule names is still detected.
 
-## An Executable's Signer Must Be Valid At The Databases' Build Time Or At The Moment Set
+## An Executable's Signer Must Be Valid At The Validity Moment
 
-- Without a countersignature that verifies, the signer's certificate must be valid at `matching.certificate-validity-time`, or by default at the newest build time the loaded databases record.
-- With no such moment, because no loaded database records a build time and the setting is not set, the signature does not trust the executable, which is scanned as any other.
-- A countersignature by a certificate trusted for time stamping, signed at a time within the signer's validity, trusts the executable at any moment and with none; one that does not verify keeps the signature from trusting it.
-- A timestamp in the RFC 3161 form is not verified: a signature carrying only that needs the moment.
+- Without a countersignature that verifies, the signer's certificate must be valid at the validity moment, `matching.certificate-validity-time`.
+- By default the validity moment is the time of the scan.
+- Set to `databases`, it is the newest build time the loaded databases record; with none recorded, the signature does not trust the executable, which is scanned as any other.
+- Set to a fixed moment, the same file, databases and settings give the same verdict on every run.
+- A countersignature by a certificate trusted for time stamping, signed at a time within the signer's validity, trusts the executable at any moment; one that does not verify keeps the signature from trusting it.
+- A timestamp in the RFC 3161 form is not verified: a signature carrying only that needs the validity moment.
 
 ## A Certificate Embedded Again Counts Only As Its Earlier Copy
 

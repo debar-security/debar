@@ -70,6 +70,10 @@ Use these words in code, specifications and documents, and no second word for th
 - **Layer**: a level of the architecture. Never used for nesting inside a scanned file; that is an object's depth.
 - **Part**: a signature format or a compatibility interface, plugged into the engine (Constitution §11).
 - **Compatibility mode**, **native mode**: the two interfaces described in `PRODUCT.md`.
+- **Compile**: turning the databases into the image, on install or update.
+- **Load**: mapping the image when the scanner starts or reloads.
+- **Scan time**: the moment a scan runs.
+- **Validity moment**: the moment a signature's certificates are judged at, by default the scan time.
 
 ## How work proceeds
 

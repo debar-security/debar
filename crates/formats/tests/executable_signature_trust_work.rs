@@ -8,8 +8,8 @@
 use std::rc::Rc;
 
 use debar_formats::{
-    ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
-    SignatureTrust, WINDOWS_EXECUTABLE_SIGNATURES,
+    ContextOfTheObject, FormatModule, HELD_CERTIFICATE_BYTES, ModuleContext, ModuleOutput, Object,
+    ProducedBytesHeld, Room, SignatureTrust, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -39,6 +39,9 @@ const TRUSTED_ROOT_MODULUS: [u8; 128] = [
     0x64, 0x23, 0xa3, 0xe8, 0x9a, 0xb0, 0xac, 0xc8, 0x6c, 0x91, 0x52, 0x85, 0x77, 0x53, 0x63, 0xff,
 ];
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
+const BYTES_READ_FOR_A_UNIT: u64 = 1024;
+const CHECKSUM_BYTES: usize = 4;
+const DIRECTORY_ENTRY_BYTES: usize = 8;
 const LONG_AFTER_EVERY_EXPIRY: SecondsSinceTheEpoch = SecondsSinceTheEpoch(253_402_300_799);
 
 fn the_trusting_root() -> TrustingRules {
@@ -113,6 +116,16 @@ fn context(
         rules: Rc::new(rules),
         moment,
     }))
+}
+
+fn authenticode_digested_bytes(executable: &[u8]) -> u64 {
+    let table_length = usize::try_from(u32::from_le_bytes(
+        executable[SECURITY_DIRECTORY_AT + 4..SECURITY_DIRECTORY_AT + 8]
+            .try_into()
+            .unwrap(),
+    ))
+    .unwrap();
+    u64::try_from(executable.len() - table_length - CHECKSUM_BYTES - DIRECTORY_ENTRY_BYTES).unwrap()
 }
 
 fn work_judging(executable: Vec<u8>, rule_count: u8) -> u64 {
@@ -279,19 +292,25 @@ fn the_work_charged_for_trust_grows_with_the_trusting_rules() {
 #[test]
 fn the_work_charged_for_trust_grows_with_a_repeated_certificate() {
     let executable = signed_executable();
-    let once = work_judging(executable.clone(), 10);
-    let repeated = work_judging(with_a_certificate_repeated(&executable, 20), 10);
-    assert!(once > 0, "judging is charged: {once}");
+    let rules = 10;
+    let copies = 20;
+    let once = work_judging(executable.clone(), rules);
+    let repeated = work_judging(with_a_certificate_repeated(&executable, copies), rules);
+    let fewest_compared_per_copy = 1 + u64::from(rules);
+    let comparisons = u64::try_from(copies).unwrap()
+        * fewest_compared_per_copy
+        * u64::try_from(HELD_CERTIFICATE_BYTES).unwrap()
+        / BYTES_READ_FOR_A_UNIT;
     assert!(
-        repeated >= once + 20,
-        "judging charges each repeated copy: once {once}, repeated {repeated}"
+        repeated - once >= comparisons,
+        "each repeated copy is compared with every held certificate and every rule: once {once}, repeated {repeated}, at least {comparisons} more"
     );
 }
 
 #[test]
 fn a_signer_out_of_date_is_judged_without_digesting_the_file_or_verifying_a_key() {
     let executable = signed_executable();
-    let file_digest_work = u64::try_from(executable.len()).unwrap() / BYTES_DIGESTED_FOR_A_UNIT;
+    let file_digest_work = authenticode_digested_bytes(&executable) / BYTES_DIGESTED_FOR_A_UNIT;
     let in_date = judged_at(executable.clone(), Some(JUDGED_AT));
     assert!(in_date.trusted);
     assert!(
