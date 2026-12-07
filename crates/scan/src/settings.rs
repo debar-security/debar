@@ -62,10 +62,10 @@ pub enum Facts {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum NotScannedRecords {
+pub enum CertificateTrust {
     #[default]
-    Kept,
-    Dropped,
+    ByTrustingRules,
+    Never,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -156,6 +156,7 @@ pub struct ScanSettings<'s> {
     pub not_scanned: NotScannedRecords,
     pub object_steps: ObjectSteps,
     pub certificate_validity_time: Option<SecondsSinceTheEpoch>,
+    pub certificate_trust: CertificateTrust,
     pub spill: SpillOfTheProcess<'s>,
 }
 

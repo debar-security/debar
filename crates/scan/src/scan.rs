@@ -35,7 +35,7 @@ use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::section_digests::{SectionWindow, WindowsToHash};
-use crate::settings::{Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings};
+use crate::settings::{CertificateTrust, Facts, Matching, ObjectSteps, ScanSettings};
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{
     TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
@@ -755,7 +755,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn signature_trust(&mut self) -> Result<Option<&SignatureTrust>, ScanFailure> {
-        if self.signature_trust.is_none() {
+        if self.signature_trust.is_none()
+            && self.settings.certificate_trust == CertificateTrust::ByTrustingRules
+        {
             let rules = TrustingRules::of(self.image)?;
             if !rules.is_empty() {
                 let moment = match self.settings.certificate_validity_time {

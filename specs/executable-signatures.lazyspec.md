@@ -49,7 +49,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 ## A Windows Executable Whose Signature Verifies Through A Trusting Rule Is Trusted And Not Scanned
 
-- The signature trusts the executable when its signer's certificate is embedded and trusted for signing code, the signer's signature over the signed attributes verifies, those attributes give the digest of the signed content, and the signed content gives the executable's Authenticode digest.
+- With `matching.certificate-trust` on, the signature trusts the executable when its signer's certificate is embedded and trusted for signing code, the signer's signature over the signed attributes verifies, those attributes give the digest of the signed content, and the signed content gives the executable's Authenticode digest.
 - An embedded certificate is trusted directly by a trusting rule with its subject and the rule's public key, its serial unless the rule does not compare serials, a validity starting no earlier than the rule's, and uses within the rule's.
 - An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
 - Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512.
@@ -68,6 +68,12 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - The length the certificate table declares must equal the size the security directory entry gives it.
 - After the signature, the table may hold at most 7 bytes, each of them zero.
 - Otherwise the executable is scanned as any other; the certificates its signature embeds are still read and blocked.
+
+## matching.certificate-trust Turned Off Trusts No Executable By Its Signature
+
+- `matching.certificate-trust` is on by default.
+- Turned off, an executable whose signature verifies through a trusting rule is scanned as any other, and its detections are reported.
+- Turned off, a certificate a blocking rule names is still detected.
 
 ## An Executable's Signer Must Be Valid At The Databases' Build Time Or At The Moment Set
 

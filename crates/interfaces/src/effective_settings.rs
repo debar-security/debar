@@ -7,7 +7,7 @@ use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules};
 use debar_platform::threads::{ThreadCount, cores_available};
-use debar_scan::{Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime};
+use debar_scan::{CertificateTrust, Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime};
 use sha2::{Digest as _, Sha256};
 use toml::{Table, Value as TomlValue};
 
@@ -111,7 +111,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
             | SettingId::RawOnly
-            | SettingId::CertificateValidityTime,
+            | SettingId::CertificateValidityTime
+            | SettingId::CertificateTrust,
             _,
         ) => {}
     }
@@ -519,6 +520,13 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::CertificateValidityTime, Value::Moment(moment)) => {
             scan.certificate_validity_time = moment;
         }
+        (SettingId::CertificateTrust, Value::Switch(on)) => {
+            scan.certificate_trust = if on {
+                CertificateTrust::ByTrustingRules
+            } else {
+                CertificateTrust::Never
+            };
+        }
         (SettingId::RawOnly, Value::Switch(on)) => {
             scan.object_steps = if on {
                 ObjectSteps::RawOnly
@@ -554,7 +562,8 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
             | SettingId::RawOnly
-            | SettingId::CertificateValidityTime,
+            | SettingId::CertificateValidityTime
+            | SettingId::CertificateTrust,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)

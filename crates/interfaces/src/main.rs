@@ -18,8 +18,8 @@ use debar_platform::mapped_file::MappedFile;
 use debar_platform::threads::Continue;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
-    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
-    NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SpillOfTheProcess,
+    CertificateTrust, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits,
+    Matching, ObjectSteps, ScanSettings, ScanTime, SpillOfTheProcess,
 };
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
@@ -122,6 +122,7 @@ impl Unwanted {
             not_scanned: NotScannedRecords::Dropped,
             object_steps: scan_limits.object_steps,
             certificate_validity_time,
+            certificate_trust: CertificateTrust::ByTrustingRules,
         }
     }
 }

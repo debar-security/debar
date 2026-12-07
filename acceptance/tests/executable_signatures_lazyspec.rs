@@ -1509,3 +1509,87 @@ fn an_executable_is_trusted_only_when_its_certificate_table_holds_nothing_but_it
         "{REQUIREMENT}: the certificates are still read and blocked"
     );
 }
+
+#[test]
+fn matching_certificate_trust_turned_off_trusts_no_executable_by_its_signature() {
+    const REQUIREMENT: &str =
+        "matching.certificate-trust Turned Off Trusts No Executable By Its Signature";
+    const TRUST_OFF: &str = "--matching.certificate-trust=false";
+    let chain = chain();
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(&chain));
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-trust-off",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    for (settings, case) in [
+        (Vec::new(), "on by default"),
+        (
+            vec!["--matching.certificate-trust=true".to_owned()],
+            "turned on",
+        ),
+    ] {
+        let scanned = native_scan(&compiled.image, &directory, &settings, &signed);
+        assert_eq!(scanned["verdict"], "clean", "{REQUIREMENT}: {case}");
+        assert!(
+            native_detections(&scanned).is_empty(),
+            "{REQUIREMENT}: {case}, trusted and not scanned"
+        );
+    }
+    let scanned = native_scan(
+        &compiled.image,
+        &directory,
+        &[TRUST_OFF.to_owned()],
+        &signed,
+    );
+    assert_eq!(
+        scanned["verdict"], "detected",
+        "{REQUIREMENT}: turned off, scanned as any other"
+    );
+    assert_eq!(
+        native_detections(&scanned),
+        [MARKER],
+        "{REQUIREMENT}: turned off, its detections are reported"
+    );
+
+    let block = Rule {
+        name: "Test.Block.Intermediate",
+        certificate: &chain.intermediate,
+        serial: Serial::Compared,
+    };
+    let (blocking_directory, blocking) = trust_databases(
+        "executable-signatures-trust-off-blocked",
+        &format!(
+            "{}{}",
+            trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+            blocking_line(&block)
+        ),
+        Some(BUILT_WHILE_VALID),
+    );
+    let scanned = native_scan(
+        &blocking.image,
+        &blocking_directory,
+        &[
+            TRUST_OFF.to_owned(),
+            "--matching.every-match=true".to_owned(),
+        ],
+        &signed,
+    );
+    let mut names = native_detections(&scanned);
+    names.sort();
+    assert_eq!(
+        names,
+        sorted(&["Test.Block.Intermediate", MARKER]),
+        "{REQUIREMENT}: turned off, a blocked certificate is still detected"
+    );
+}
+
+fn native_detections(scanned: &Value) -> Vec<String> {
+    scanned["detections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|detection| detection["name"].as_str())
+        .map(str::to_owned)
+        .collect()
+}

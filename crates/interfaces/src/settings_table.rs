@@ -94,6 +94,7 @@ pub enum SettingId {
     HeuristicPrecedence,
     RawOnly,
     CertificateValidityTime,
+    CertificateTrust,
     OutputFormat,
     ScansAtOnce,
     WalkDepth,
@@ -168,7 +169,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 32] {
+pub fn settings_table() -> [Setting; 33] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -572,6 +573,16 @@ pub fn settings_table() -> [Setting; 32] {
             setting: "certificate-validity-time",
             kind: Kind::Moment,
             does: "The moment at which a Windows executable's signer certificate must be valid for its Authenticode signature to trust the file, when the signature has no countersignature that verifies; `databases`, the default, is the newest build time the loaded databases record. Trust by an in-date certificate therefore needs signed databases or this setting: with neither, such a signature never trusts the file, and the file is scanned as any other. No clock is read, so the same file, databases and settings give the same verdict on every run.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::CertificateTrust,
+            scope: Scope::Matching,
+            setting: "certificate-trust",
+            kind: Kind::Switch { default: true },
+            does: "Lets a Windows executable whose Authenticode signature verifies through a trusting certificate rule be trusted, reported with no detection and not scanned. Turned off, no file is trusted by a certificate rule and every such executable is scanned as any other, while blocking certificate rules still detect: for an operator who would rather scan every file than rely on a signing key staying out of the wrong hands, or who wants each verdict to depend on the file's content alone.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
