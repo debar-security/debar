@@ -3,6 +3,7 @@ use debar_platform::input::ObjectBytes;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::cpio::header::{LARGEST_HEADER_BYTES, Layout};
 use crate::cpio::name::{LONGEST_NAME_READ, cleaned, is_the_trailer};
+use crate::facts::Fact;
 use crate::limits::Limit;
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -16,6 +17,7 @@ pub struct Entries<'o> {
     position: u64,
     name: Vec<u8>,
     trailer_seen: bool,
+    damage_at: Option<u64>,
     member: Option<PartBytes<'o>>,
     awaiting_the_member: bool,
     finished: bool,
@@ -39,6 +41,7 @@ impl<'o> Entries<'o> {
             position: 0,
             name: Vec::new(),
             trailer_seen: false,
+            damage_at: None,
             member: None,
             awaiting_the_member: false,
             finished: false,
@@ -63,6 +66,9 @@ impl<'o> PartSource<'o> for Entries<'o> {
         {
             self.finished = true;
         }
+        if let Some(found) = self.damage_found(context) {
+            return Ok(Some(found));
+        }
         while !self.finished {
             match self.step() {
                 Ok(Step::Skipped) => {}
@@ -80,18 +86,21 @@ impl<'o> PartSource<'o> for Entries<'o> {
                 }
             }
         }
-        Ok(None)
+        Ok(self.damage_found(context))
     }
 }
 
 impl<'o> Entries<'o> {
+    fn damage_found(&mut self, context: &mut ModuleContext) -> Option<ModuleOutput<'o>> {
+        let at = self.damage_at.take()?;
+        context.reached_silently(Limit::DamagedStructure);
+        Some(ModuleOutput::Fact(Fact::BrokenStructure { at }))
+    }
+
     fn step(&mut self) -> Result<Step<'o>, ModuleError> {
         let header_at = self.at;
         let header_bytes = self.layout.header_bytes();
         let length = self.object.length();
-        if header_at > length {
-            return Err(ModuleError::Damaged { at: length });
-        }
         let left = length.saturating_sub(header_at);
         if left == 0 {
             return Ok(Step::Ended);
@@ -121,6 +130,10 @@ impl<'o> Entries<'o> {
         if header.file_size == 0 {
             return Ok(Step::Skipped);
         }
+        let data_end = self.at.saturating_add(u64::from(header.file_size));
+        if data_end > length {
+            self.damage_at = Some(length);
+        }
         let member = header
             .data_is_scanned
             .then(|| self.member_bytes(header.file_size))
@@ -143,6 +156,9 @@ impl<'o> Entries<'o> {
     fn read_name(&mut self, header_at: u64, declared: u32) -> Result<(), ModuleError> {
         let read = u64::from(declared).min(LONGEST_NAME_READ);
         let left = self.object.length().saturating_sub(self.at);
+        if u64::from(declared) > left {
+            self.damage_at = Some(self.object.length());
+        }
         let length = usize::try_from(read).map_err(|_| ModuleError::Damaged { at: header_at })?;
         if read > left {
             return Err(ModuleError::Damaged { at: header_at });

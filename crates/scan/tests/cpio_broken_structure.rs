@@ -54,10 +54,14 @@ fn compiled_image() -> Vec<u8> {
         most_found_at_offsets: 10,
     });
     builder.add_type_magic(MagicTable::Files, 0, NEWC_MAGIC, ObjectKind::CpioNewc);
+    builder.add_type_magic(MagicTable::Files, 0, b"070707", ObjectKind::CpioOdc);
+    builder.add_type_magic(MagicTable::Files, 0, b"\xc7\x71", ObjectKind::CpioOld);
     for kind in [
         ObjectKind::Text,
         ObjectKind::BinaryData,
         ObjectKind::CpioNewc,
+        ObjectKind::CpioOdc,
+        ObjectKind::CpioOld,
     ] {
         describe(&mut builder, kind);
     }
@@ -213,4 +217,93 @@ fn a_complete_long_name_is_read_and_a_name_longer_than_the_bytes_left_is_a_broke
             Verdict::NotWhollyScanned
         )
     );
+}
+
+fn old_binary_entry(name: &str, data: &[u8], declared_size: u32) -> Vec<u8> {
+    let mut name_bytes = name.as_bytes().to_vec();
+    name_bytes.push(0);
+    let words = [
+        0o070_707,
+        0,
+        0,
+        0o100_644,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        u16::try_from(name_bytes.len()).unwrap(),
+        u16::try_from(declared_size >> 16).unwrap(),
+        u16::try_from(declared_size & 0xffff).unwrap(),
+    ];
+    let mut record: Vec<u8> = words
+        .iter()
+        .flat_map(|word: &u16| word.to_le_bytes())
+        .collect();
+    record.extend_from_slice(&name_bytes);
+    if record.len() % 2 == 1 {
+        record.push(0);
+    }
+    record.extend_from_slice(data);
+    record
+}
+
+fn odc_entry(name: &str, data: &[u8], declared_size: u32) -> Vec<u8> {
+    let mut name_bytes = name.as_bytes().to_vec();
+    name_bytes.push(0);
+    let mut record = format!(
+        "070707{:042}{:011}{:06o}{declared_size:011o}",
+        0,
+        0,
+        name_bytes.len()
+    )
+    .into_bytes();
+    record.extend_from_slice(&name_bytes);
+    record.extend_from_slice(data);
+    record
+}
+
+#[test]
+fn a_size_that_runs_past_the_end_is_a_broken_structure_however_its_padding_wraps() {
+    let data = b"words and words!";
+    for declared in [u32::MAX - 2, u32::MAX - 1, u32::MAX] {
+        for kept in [0, data.len()] {
+            let hostile = entry("a.txt", &data[..kept], usize::try_from(declared).unwrap());
+            let (broken, verdict) = scanned(&hostile);
+            assert!(
+                broken.contains(&u64::try_from(hostile.len()).unwrap()),
+                "newc {declared:#x} with {kept} bytes: {broken:?}"
+            );
+            assert_eq!(verdict, Verdict::NotWhollyScanned);
+        }
+        let old = old_binary_entry("a.txt", &[], declared);
+        let (broken, verdict) = scanned(&old);
+        assert!(
+            broken.contains(&u64::try_from(old.len()).unwrap()),
+            "old {declared:#x}: {broken:?}"
+        );
+        assert_eq!(verdict, Verdict::NotWhollyScanned);
+    }
+    let odc = odc_entry("a.txt", &[], 0o37_777_777_777);
+    assert_eq!(
+        scanned(&odc),
+        (
+            vec![u64::try_from(odc.len()).unwrap()],
+            Verdict::NotWhollyScanned
+        )
+    );
+}
+
+#[test]
+fn an_entry_that_ends_the_archive_exactly_is_clean_with_or_without_its_padding() {
+    let data = b"words and words";
+    let mut padded = entry("a.txt", data, 15);
+    assert_eq!(scanned(&padded), (vec![], Verdict::NothingFound));
+    padded.pop();
+    assert_eq!(scanned(&padded), (vec![], Verdict::NothingFound));
+    let whole_old = old_binary_entry("a.txt", b"words and words!", 16);
+    assert_eq!(scanned(&whole_old), (vec![], Verdict::NothingFound));
+    let whole_odc = odc_entry("a.txt", data, 15);
+    assert_eq!(scanned(&whole_odc), (vec![], Verdict::NothingFound));
 }
