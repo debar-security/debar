@@ -1,22 +1,17 @@
 use std::fmt;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use debar_platform::filesystem::{FilesystemError, regular_files_under};
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{MappedFile, MappingError};
-use debar_platform::spill::Spill;
 use debar_platform::stopwatch::Stopwatch;
 use debar_platform::threads::{ThreadCount, ThreadsError, each_in_parallel};
 use debar_scan::{
-    Completion, Limit, Matching, ScanFailure, ScanReport, ScanSettings, SpillOfTheProcess,
-    Unobserved, Verdict, scan,
+    Completion, Limit, Matching, ScanFailure, ScanReport, ScanSettings, Unobserved, Verdict, scan,
 };
 use serde_json::{Value, json};
 
 use crate::comparison_report::{ReadyImageError, ready_image, verdict_name};
-use crate::settings_table::DEFAULT_SPILL_DIRECTORY;
 
 #[derive(Debug)]
 pub enum ScanMeasurementError {
@@ -55,13 +50,8 @@ pub fn measure_scan(
     for input in inputs {
         files.extend(regular_files_under(input).map_err(ScanMeasurementError::Listing)?);
     }
-    let spill = Arc::new(Spill::in_directory(
-        Path::new(DEFAULT_SPILL_DIRECTORY),
-        NonZeroUsize::new(threads.get()).unwrap_or(NonZeroUsize::MIN),
-    ));
     let settings = ScanSettings {
         matching,
-        spill: Some(SpillOfTheProcess(&spill)),
         ..ScanSettings::default()
     };
     let stopwatch = Stopwatch::start();

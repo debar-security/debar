@@ -6,20 +6,30 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use debar_formats::{
-    ByteStore, ChargedRoom, Limit, ProducedBytesHeld, Production, StoreError, StoreFault,
+    ByteStore, ChargedRoom, ProducedBytesHeld, Production, StoreError, StoreFault,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{
-    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PageInChunk, Seal, Slot, Spill, SpillFile, SpilledContent,
+    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PageInChunk, SLOT_BYTES, Seal, Slot, SpilledContent,
 };
 
 use crate::byte_store::open_pages::{OPEN_PAGES_BYTES, OpenPages};
 use crate::byte_store::slots::Slots;
+use crate::process_spill::{ProcessSpill, SpillTurn};
 
-pub const CHUNK_LENGTH: u64 = 128 * 1024;
+pub const CHUNK_LENGTH: u64 = widened(CHUNK_BYTES);
 const CHUNKS_IN_MEMORY_AT_THE_TOP: usize = 2;
 const MEMORY_THE_STORE_WORKS_IN: u64 = 2 * CHUNK_LENGTH + OPEN_PAGES_BYTES + SEALED_SLOT_BYTES;
-const SEALED_SLOT_BYTES: u64 = 131_584;
+const SEALED_SLOT_BYTES: u64 = widened(SLOT_BYTES);
+
+#[expect(
+    clippy::as_conversions,
+    reason = "a usize is never wider than a u64, as the assertion proves"
+)]
+const fn widened(bytes: usize) -> u64 {
+    const { assert!(usize::BITS <= u64::BITS) };
+    bytes as u64
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeptBytesSettings {
@@ -29,7 +39,7 @@ pub struct KeptBytesSettings {
 
 pub struct KeptBytes {
     stack: OnceCell<Rc<SharedStack>>,
-    spill: Option<Arc<Spill>>,
+    spill: Arc<ProcessSpill>,
     settings: KeptBytesSettings,
     held: ProducedBytesHeld,
 }
@@ -42,7 +52,7 @@ struct SharedStack {
 
 impl KeptBytes {
     pub fn new(
-        spill: Option<Arc<Spill>>,
+        spill: Arc<ProcessSpill>,
         settings: KeptBytesSettings,
         held: &ProducedBytesHeld,
     ) -> Self {
@@ -68,7 +78,7 @@ impl KeptBytes {
                 itself: itself.clone(),
                 faulted: Cell::new(false),
                 stack: RefCell::new(Stack {
-                    spill: self.spill.clone(),
+                    spill: Arc::clone(&self.spill),
                     spilled: None,
                     chunks: Vec::new(),
                     extent: 0,
@@ -101,6 +111,14 @@ impl KeptBytes {
         self.stack
             .get()
             .map_or(0, |stack| stack.stack.borrow().extent)
+    }
+}
+
+impl Drop for KeptBytes {
+    fn drop(&mut self) {
+        if let Some(stack) = self.stack.get() {
+            stack.stack.borrow_mut().spilled = None;
+        }
     }
 }
 
@@ -145,7 +163,7 @@ impl SharedStack {
 }
 
 struct Stack {
-    spill: Option<Arc<Spill>>,
+    spill: Arc<ProcessSpill>,
     spilled: Option<Box<Spilled>>,
     chunks: Vec<Chunk>,
     extent: u64,
@@ -158,7 +176,7 @@ struct Stack {
 }
 
 struct Spilled {
-    file: SpillFile,
+    turn: SpillTurn,
     slots: Slots,
     open_pages: OpenPages,
 }
@@ -230,18 +248,19 @@ impl Stack {
         Ok(())
     }
 
-    fn settle_below_the_top(&mut self) -> Result<(), StoreError> {
-        let below_the_top = self
+    fn settle_the_chunk_that_left_the_top(&mut self) -> Result<(), StoreError> {
+        let Some(left_the_top) = self
             .chunks
             .len()
-            .saturating_sub(CHUNKS_IN_MEMORY_AT_THE_TOP);
-        for index in 0..below_the_top {
-            if matches!(
-                self.chunks.get(index),
-                Some(Chunk::InMemory { held: None, .. })
-            ) {
-                self.settle(index)?;
-            }
+            .checked_sub(CHUNKS_IN_MEMORY_AT_THE_TOP.saturating_add(1))
+        else {
+            return Ok(());
+        };
+        if matches!(
+            self.chunks.get(left_the_top),
+            Some(Chunk::InMemory { held: None, .. })
+        ) {
+            self.settle(left_the_top)?;
         }
         Ok(())
     }
@@ -266,8 +285,10 @@ impl Stack {
         };
         let slot = spilled.slots.take();
         let was_held = held.is_some();
-        let seal = spilled
-            .file
+        let Some(file) = spilled.turn.file() else {
+            return Ok(());
+        };
+        let seal = file
             .seal_chunk(slot, place_of(index), bytes)
             .map_err(|error| StoreError::Fault(StoreFault::SpillNotWritten(error)))?;
         if let Some(chunk) = self.chunks.get_mut(index) {
@@ -280,16 +301,10 @@ impl Stack {
     }
 
     fn memory_it_can_give_back(&self) -> u64 {
-        if self.spill.is_none() {
-            return 0;
-        }
         self.chunks_held.saturating_mul(CHUNK_LENGTH)
     }
 
     fn give_back_memory(&mut self, bytes: u64) -> Result<(), StoreFault> {
-        if self.spill.is_none() {
-            return Ok(());
-        }
         let mut given_back = 0u64;
         for index in 0..self.chunks.len() {
             if given_back >= bytes {
@@ -324,14 +339,12 @@ impl Stack {
         if self.spilled.is_some() {
             return Ok(());
         }
-        let Some(spill) = &self.spill else {
-            return Err(StoreError::Refused(Limit::MostProducedBytesHeld));
-        };
-        let file = spill
-            .file_for_a_scan()
+        let turn = self
+            .spill
+            .turn_to_spill()
             .map_err(|error| StoreError::Fault(StoreFault::SpillNotSetUp(error)))?;
         self.spilled = Some(Box::new(Spilled {
-            file,
+            turn,
             slots: Slots::default(),
             open_pages: OpenPages::default(),
         }));
@@ -345,14 +358,14 @@ impl Stack {
                     bytes: vec![0; CHUNK_BYTES].into_boxed_slice(),
                     held: None,
                 });
-                self.settle_below_the_top()
+                self.settle_the_chunk_that_left_the_top()
             }
             Some(&Chunk::Spilled { slot, seal }) => {
                 let mut bytes = vec![0; CHUNK_BYTES].into_boxed_slice();
-                if let Some(spilled) = self.spilled.as_deref_mut() {
-                    spilled
-                        .file
-                        .open_chunk(slot, place_of(index), seal, &mut bytes)
+                if let Some(spilled) = self.spilled.as_deref_mut()
+                    && let Some(file) = spilled.turn.file()
+                {
+                    file.open_chunk(slot, place_of(index), seal, &mut bytes)
                         .map_err(|error| StoreError::Fault(StoreFault::SpillUnreadable(error)))?;
                     spilled.slots.give_back(slot);
                 }
@@ -442,9 +455,12 @@ impl Stack {
             return Ok(0);
         };
         let Some(Spilled {
-            file, open_pages, ..
+            turn, open_pages, ..
         }) = self.spilled.as_deref_mut()
         else {
+            return Ok(0);
+        };
+        let Some(file) = turn.file() else {
             return Ok(0);
         };
         let opened = open_pages.page(seal, page, |bytes| {

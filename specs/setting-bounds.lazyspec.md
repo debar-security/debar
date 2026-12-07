@@ -96,7 +96,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default, in scans that reach no limit.
 - At a value below an object's size, an object larger than one 128 KiB page read whose bytes are not already in memory is not held whole while it is matched; where the default holds that object whole, the scan reads more of the file again than at the default.
-- An object whose bytes are already in memory, such as one produced and held, is matched where they are at any value.
+- An object held whole in memory, such as a ZIP member produced and held, is matched where it is at any value.
+- An object kept in the scan's byte store, such as a decompressed gzip or xz file, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
 - Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-time`, so a smaller setting can reach the scan time limit sooner.
 - A scan that reaches the scan time limit names `scan-time` among the limits reached; at no setting does it end with fewer detections without naming it.
 - A plain file, or an object held once produced, whose searches read no part of it twice reaches the scan time limit with the same detections and limits named at `0B` as at the default.

@@ -2,8 +2,10 @@ use std::collections::VecDeque;
 
 use debar_platform::spill::{PAGE_BYTES, PageInChunk, Seal, SpillReadError};
 
+use super::widened;
+
 pub const PAGES_KEPT_OPEN: usize = 32;
-pub const OPEN_PAGES_BYTES: u64 = 32 * 4096;
+pub const OPEN_PAGES_BYTES: u64 = widened(PAGES_KEPT_OPEN * PAGE_BYTES);
 
 #[derive(Default)]
 pub struct OpenPages {

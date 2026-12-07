@@ -7,6 +7,7 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use serde_json::Value;
 
+use crate::bzip2_files::bzip2_file;
 use crate::held_bytes_losses::{
     Holder, Seen, Sighted, losses_the_held_bytes_limit_explains, objects_correspond,
 };
@@ -36,6 +37,8 @@ const DECODING_AGAIN_SPENDS_THE_SCAN_TIME: &str =
     "https://github.com/debar-security/debar/issues/203";
 const SCAN_TIME_LIMIT: &str = "ScanTime";
 const DEFAULT_SCAN_TIME_MILLISECONDS: u64 = 120_000;
+const DECODED_PAST_THE_HELD_ROOM_BYTES: usize = 24 * MEBIBYTE;
+const RUN_OF_ONE_BYTE: usize = 255;
 const HELD_BYTES_LIMIT: &str = "MostProducedBytesHeld";
 const OBJECT: &str = "object";
 const PARENT: &str = "parent";
@@ -204,6 +207,49 @@ pub fn seen_by_signatures_within(
         .arg(format!("--limits.scan-time={scan_time_milliseconds}ms"))
         .arg(input))?;
     Ok(trace_of(&String::from_utf8_lossy(&output))?)
+}
+
+pub fn a_member_decoded_past_the_held_room(into: &Path) -> Outcome<PathBuf> {
+    let mut seed = 0x2545_f491_u32;
+    let mut decoded = Vec::with_capacity(DECODED_PAST_THE_HELD_ROOM_BYTES);
+    while decoded.len() < DECODED_PAST_THE_HELD_ROOM_BYTES {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let byte = seed.to_be_bytes()[0];
+        decoded.extend(std::iter::repeat_n(byte, RUN_OF_ONE_BYTE));
+    }
+    let path = into.join("decoded-past-the-held-room.bz2");
+    write_file(&path, &bzip2_file(&decoded))?;
+    Ok(path)
+}
+
+pub fn shortest_scan_time_seen_whole(image: &Path, input: &Path, held: &str) -> Outcome<u64> {
+    let mut seen_whole_within = DEFAULT_SCAN_TIME_MILLISECONDS;
+    let mut stopped_within = 0u64;
+    if reaches_the_scan_time(&seen_by_signatures_within(
+        image,
+        input,
+        held,
+        seen_whole_within,
+    )?) {
+        return Err(format!(
+            "{} is not seen whole at the default scan time",
+            input.display()
+        )
+        .into());
+    }
+    while seen_whole_within.saturating_sub(stopped_within) > 1 {
+        let between = stopped_within.saturating_add(seen_whole_within) / 2;
+        if reaches_the_scan_time(&seen_by_signatures_within(image, input, held, between)?) {
+            stopped_within = between;
+        } else {
+            seen_whole_within = between;
+        }
+    }
+    Ok(seen_whole_within)
+}
+
+fn reaches_the_scan_time(lines: &[Value]) -> bool {
+    scanned(lines).is_ok_and(|trace| names_the_scan_time(trace.report))
 }
 
 fn names_the_scan_time(report: &Value) -> bool {

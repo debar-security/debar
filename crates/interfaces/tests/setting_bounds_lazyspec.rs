@@ -7,7 +7,6 @@
 
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -33,10 +32,9 @@ use debar_matching::{
 };
 use debar_platform::filesystem::write_file_atomically;
 use debar_platform::input::{InputError, ScannedFile};
-use debar_platform::spill::Spill;
 use debar_scan::{
-    Completion, FormatModules, Limit, ObjectBytes, ScanFailure, ScanReport, ScanSettings, ScanTime,
-    SpillOfTheProcess, Unobserved, Verdict, scan, scan_with_modules,
+    Completion, FormatModules, Limit, ObjectBytes, ProcessSpill, ScanFailure, ScanReport,
+    ScanSettings, ScanTime, SpillOfTheProcess, Unobserved, Verdict, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -161,9 +159,9 @@ fn outputs_image() -> Vec<u8> {
     builder.finish().unwrap()
 }
 
-fn spill_of_the_process() -> &'static Arc<Spill> {
-    static SPILL: OnceLock<Arc<Spill>> = OnceLock::new();
-    SPILL.get_or_init(|| Arc::new(Spill::in_directory(Path::new("/tmp"), NonZeroUsize::MIN)))
+fn spill_of_the_process() -> &'static Arc<ProcessSpill> {
+    static SPILL: OnceLock<Arc<ProcessSpill>> = OnceLock::new();
+    SPILL.get_or_init(|| ProcessSpill::in_directory(Path::new("/tmp")))
 }
 
 fn settings(given: &[(&str, String)]) -> ScanSettings<'static> {
@@ -181,7 +179,7 @@ fn settings(given: &[(&str, String)]) -> ScanSettings<'static> {
     .unwrap()
     .scan_settings();
     ScanSettings {
-        spill: Some(SpillOfTheProcess(spill_of_the_process())),
+        spill: SpillOfTheProcess(spill_of_the_process()),
         ..settings
     }
 }
@@ -868,6 +866,43 @@ fn memory_produced_bytes_leaves_an_xz_file_a_7z_member_and_a_cab_file_decoded_on
             held.work_spent
         );
     }
+}
+
+#[test]
+fn a_library_scan_with_the_default_settings_spills_a_large_7z_member_and_reaches_the_file_after_it()
+{
+    let image = archives_image();
+    let image = Image::open(&image).unwrap();
+    let mut large = Vec::with_capacity(20 * 1024 * 1024 + 64);
+    let mut line = 0u32;
+    while large.len() < 20 * 1024 * 1024 {
+        large.extend_from_slice(format!("line {line} of a large member\n").as_bytes());
+        line += 1;
+    }
+    let after = b"the file after it: MEMBER-END-MARK\n".to_vec();
+    let stored = [0x01, 0x01, 0x00];
+    let archive = seven_zip_files_in_a_folder(
+        &[[large.as_slice(), after.as_slice()].concat()],
+        &stored,
+        &[large.len() + after.len()],
+        2,
+        &[large.len()],
+    );
+
+    let report = scan(
+        &image,
+        &archive.as_slice(),
+        &ScanSettings::default(),
+        &mut Unobserved,
+    );
+
+    assert!(
+        report
+            .reported
+            .iter()
+            .any(|reported| reported.name == IN_A_MEMBER),
+        "{report:?}"
+    );
 }
 
 const PDF_MAGIC: &[u8] = b"%PDF-";
@@ -2624,6 +2659,29 @@ fn bytes_in_memory_are_matched_where_they_are(requirement: &str) {
             (&at_0b.names, at_0b.work_spent),
             (&held.names, held.work_spent),
             "{requirement}: {test} held once decoded is matched where it is held"
+        );
+    }
+    for (test, member) in [
+        ("whole-object-bytes-kept-gzip-member", gzip_file(&contents)),
+        (
+            "whole-object-bytes-kept-xz-member",
+            xz_declaring_a_large_dictionary(&contents),
+        ),
+    ] {
+        let member = file_holding(test, &member);
+        let held = scanned_whole(&image, &member, &[]);
+        let at_0b = scanned_whole(&image, &member, &whole_object_bytes(Some("0B")));
+        assert_eq!(
+            held.names,
+            [BACKREFERENCED, FOUND_EARLY],
+            "{requirement}: {test}"
+        );
+        assert_eq!(at_0b.names, held.names, "{requirement}: {test}");
+        assert!(
+            at_0b.work_spent > held.work_spent,
+            "{requirement}: {test} kept in the byte store is paged at 0B and its reads again are charged: {} at 0B, {} held whole",
+            at_0b.work_spent,
+            held.work_spent
         );
     }
     let mut bytes_read = Vec::new();

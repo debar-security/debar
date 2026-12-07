@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use debar_formats::LARGEST_WRITE_PAST_A_LIMIT;
 use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
-use debar_platform::spill::Spill;
 
+use crate::process_spill::ProcessSpill;
 use crate::scan_time::{DEFAULT_LONGEST_SCAN, ScanTime};
 
 const MEBIBYTE: u64 = 1024 * 1024;
@@ -113,7 +113,13 @@ impl Default for Limits {
 }
 
 #[derive(Clone, Copy)]
-pub struct SpillOfTheProcess<'s>(pub &'s Arc<Spill>);
+pub struct SpillOfTheProcess<'s>(pub &'s Arc<ProcessSpill>);
+
+impl Default for SpillOfTheProcess<'_> {
+    fn default() -> Self {
+        Self(ProcessSpill::in_the_default_directory())
+    }
+}
 
 impl fmt::Debug for SpillOfTheProcess<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -140,7 +146,7 @@ pub struct ScanSettings<'s> {
     pub alert_on_limits: bool,
     pub facts: Facts,
     pub object_steps: ObjectSteps,
-    pub spill: Option<SpillOfTheProcess<'s>>,
+    pub spill: SpillOfTheProcess<'s>,
 }
 
 impl<'s> ScanSettings<'s> {

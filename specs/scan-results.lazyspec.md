@@ -36,17 +36,18 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 
 - A path that cannot be opened gets a record with its `path` and an `error` holding its `kind`, a `message` and whether it is `retryable`; it has no `verdict` when nothing was detected.
 - A path named that is neither a regular file nor a directory, such as a FIFO, is not read and gets an error record at once, whether or not anything writes to it.
-- A scan that fails after a detection gets the `verdict` `detected`, its detections and its `error` in one record.
+- A scan that fails after a detection gets the `verdict` `detected`, its detections and its `error` in one record, unless its error is retryable.
 - The other paths are still scanned.
 
 ## A File Whose Produced Bytes Cannot Be Spilled Gets An Error Record, And Is Never Clean
 
 - Produced bytes a scan cannot hold within `memory.produced-bytes` are sealed into its spill in `spill.directory`, and the file is scanned whole: an xz file whose signature lies past its first MiB of content is detected at `0B`.
 - When the spill cannot be made, as in a `spill.directory` that does not exist, that file gets an error record of kind `spill-write-failed`, not retryable, with no `verdict`, and `debar scan` exits 3.
+- When the spill's disk is full, that file gets an error record of kind `spill-disk-full`, retryable, with no `verdict` even after a detection, its detections so far listed and marked `partial`; it counts as an error, not a detection, in the exit code.
 
 ## debar scan Exits With The Worst Outcome Of Its Files
 
-- 1 when any file is detected, whatever the others are, a record with both a detection and an error included, and even when the results cannot all be written.
+- 1 when any file is detected, whatever the others are, a record with both a detection and an error that is not retryable included, and even when the results cannot all be written.
 - Otherwise 5 when the results cannot be written, such as to a pipe its reader has closed; the scan stops there.
 - Otherwise 3 when any file gets an error record, otherwise 2 when any is incomplete, otherwise 0.
 - A skipped record leaves the exit code as it is.

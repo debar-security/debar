@@ -89,7 +89,7 @@ pub fn scan_with_modules(
     let layers = Layers::with_top_level(object, ledger.shared_work());
     let held_by_modules = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
-        settings.spill.map(|spill| Arc::clone(spill.0)),
+        Arc::clone(settings.spill.0),
         KeptBytesSettings {
             most_held: settings.limits.most_produced_bytes_held,
             kept_bound: settings.kept_bound(),
