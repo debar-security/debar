@@ -1,9 +1,12 @@
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
 use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
 use debar_scan::{
     AlertClass, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits, MatchedContent, Matching,
-    ObjectObserver, ScanEnding, ScanReport, ScanSettings, ScanTime, Sight, Sighting, Unobserved,
-    Verdict, matched_content,
+    ObjectObserver, ProcessSpill, ScanEnding, ScanReport, ScanSettings, ScanTime, Sight, Sighting,
+    SpillOfTheProcess, Unobserved, Verdict, matched_content,
 };
 
 use crate::held_bytes_losses::{
@@ -17,6 +20,12 @@ use crate::scan_time_stop::{
 const NONE_HELD: u64 = 0;
 const SCAN_TIME: &str = "ScanTime";
 const WIDER_SCAN_TIME_FOR_THE_TOTALS: u64 = 4;
+const SPILL_DIRECTORY: &str = "/tmp";
+
+fn spill_of_the_process() -> &'static Arc<ProcessSpill> {
+    static SPILL: OnceLock<Arc<ProcessSpill>> = OnceLock::new();
+    SPILL.get_or_init(|| ProcessSpill::in_directory(Path::new(SPILL_DIRECTORY)))
+}
 
 pub fn seen_alike_however_many_produced_bytes_are_held(
     settings: &ScanSettings<'_>,
@@ -31,6 +40,7 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
                 longest_scan,
                 ..settings.limits
             },
+            spill: SpillOfTheProcess(spill_of_the_process()),
             ..*settings
         };
     let scanned_holding = |most_produced_bytes_held: Option<u64>| {

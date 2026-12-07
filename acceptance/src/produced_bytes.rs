@@ -12,7 +12,7 @@ use crate::held_bytes_losses::{
     Holder, Seen, Sighted, losses_the_held_bytes_limit_explains, objects_correspond,
 };
 use crate::ole2_document::{Node, ole2_document};
-use crate::scan_speed::{BZIP2_SLICE, BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM, benchmark_slices};
+use crate::scan_speed::benchmark_slices;
 use crate::scan_time_stop::{
     AlertKind, DerivedEnding, DerivedReport, DerivedVerdict, Noted, ScanTimeStop,
     reads_cut_short_by_the_stop, the_report_sightings_leave,
@@ -37,7 +37,7 @@ const DECODING_AGAIN_SPENDS_THE_SCAN_TIME: &str =
     "https://github.com/debar-security/debar/issues/203";
 const SCAN_TIME_LIMIT: &str = "ScanTime";
 const DEFAULT_SCAN_TIME_MILLISECONDS: u64 = 120_000;
-const DECODED_AGAIN_BYTES: usize = 24 * MEBIBYTE;
+const DECODED_PAST_THE_HELD_ROOM_BYTES: usize = 24 * MEBIBYTE;
 const RUN_OF_ONE_BYTE: usize = 255;
 const HELD_BYTES_LIMIT: &str = "MostProducedBytesHeld";
 const OBJECT: &str = "object";
@@ -120,14 +120,11 @@ pub fn produced_bytes_corpus(into: &Path) -> Outcome<Vec<CorpusFile>> {
         known_difference: None,
         part_matched_whole: None,
     }];
-    for (kind, files) in benchmark_slices(&into.join("slices"))? {
-        corpus.extend(files.into_iter().map(|path| {
-            CorpusFile {
-                known_difference: spends_the_read_allowance_producing_again(&kind, &path)
-                    .then_some(KnownDifference::ReadAllowanceSpentProducingAgain),
-                part_matched_whole: None,
-                path,
-            }
+    for (_, files) in benchmark_slices(&into.join("slices"))? {
+        corpus.extend(files.into_iter().map(|path| CorpusFile {
+            known_difference: None,
+            part_matched_whole: None,
+            path,
         }));
     }
     let built_files = [(
@@ -175,11 +172,15 @@ pub fn produced_bytes_corpus(into: &Path) -> Outcome<Vec<CorpusFile>> {
 }
 
 #[must_use]
-pub fn hands_matching_a_part_whole(lines: &[Value], length: u64) -> bool {
-    let complete = lines
+pub fn ended_complete(lines: &[Value]) -> bool {
+    lines
         .last()
-        .is_some_and(|ending| ending["ending"] == "complete");
-    complete
+        .is_some_and(|ending| ending["ending"] == "complete")
+}
+
+#[must_use]
+pub fn hands_matching_a_part_whole(lines: &[Value], length: u64) -> bool {
+    ended_complete(lines)
         && lines.iter().any(|line| {
             line["sight"] == "matched"
                 && line["depth"].as_u64().is_some_and(|depth| depth > 0)
@@ -190,16 +191,6 @@ pub fn hands_matching_a_part_whole(lines: &[Value], length: u64) -> bool {
                         .any(|run| run["offset"] == 0 && run["length"] == length)
                 })
         })
-}
-
-fn spends_the_read_allowance_producing_again(slice_kind: &str, slice: &Path) -> bool {
-    let decoded_past_the_held_room =
-        format!("{BZIP2_SLICE}-{BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM:08}-");
-    slice_kind == BZIP2_SLICE
-        && slice
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(&decoded_past_the_held_room))
 }
 
 pub fn seen_by_signatures(image: &Path, input: &Path, held: &str) -> Outcome<Vec<Value>> {
@@ -222,15 +213,15 @@ pub fn seen_by_signatures_within(
     Ok(trace_of(&String::from_utf8_lossy(&output))?)
 }
 
-pub fn a_member_decoded_again_past_a_scan_time(into: &Path) -> Outcome<PathBuf> {
+pub fn a_member_decoded_past_the_held_room(into: &Path) -> Outcome<PathBuf> {
     let mut seed = 0x2545_f491_u32;
-    let mut decoded = Vec::with_capacity(DECODED_AGAIN_BYTES);
-    while decoded.len() < DECODED_AGAIN_BYTES {
+    let mut decoded = Vec::with_capacity(DECODED_PAST_THE_HELD_ROOM_BYTES);
+    while decoded.len() < DECODED_PAST_THE_HELD_ROOM_BYTES {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let byte = seed.to_be_bytes()[0];
         decoded.extend(std::iter::repeat_n(byte, RUN_OF_ONE_BYTE));
     }
-    let path = into.join("decoded-again.bz2");
+    let path = into.join("decoded-past-the-held-room.bz2");
     write_file(&path, &bzip2_file(&decoded))?;
     Ok(path)
 }
@@ -928,13 +919,11 @@ trailer\n<</Root 1 0 R>>\n%%EOF\n"
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use serde_json::{Value, json};
 
     use super::{
         KnownDifference, NoneHeldStopped, first_difference, hands_matching_a_part_whole,
-        report_differs_only_by, spends_the_read_allowance_producing_again, trace_of,
+        report_differs_only_by, trace_of,
     };
 
     #[derive(Clone)]
@@ -1835,24 +1824,6 @@ mod tests {
         ]);
 
         assert!(shows(VBA, &held, &none_held).is_err());
-    }
-
-    #[test]
-    fn only_the_bzip2_slice_s_file_decoded_past_the_held_room_spends_the_read_allowance() {
-        let name = format!(
-            "{}-{:08}-0",
-            crate::scan_speed::BZIP2_SLICE,
-            crate::scan_speed::BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM
-        );
-
-        assert!(spends_the_read_allowance_producing_again(
-            crate::scan_speed::BZIP2_SLICE,
-            &Path::new("slices/bzip2").join(&name)
-        ));
-        assert!(!spends_the_read_allowance_producing_again(
-            "system",
-            &Path::new("/usr/bin").join(&name)
-        ));
     }
 
     #[test]

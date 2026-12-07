@@ -4,10 +4,12 @@ use std::path::{Path, PathBuf};
 
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::spill::SpillWriteError;
 use debar_platform::threads::{Continue, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
-    Completion, LayerId, Limit, ScanFailure, ScanReport, ScanSettings, Unobserved, Verdict, scan,
+    Completion, LayerId, Limit, ProcessSpill, ScanFailure, ScanReport, ScanSettings,
+    SpillOfTheProcess, StoreFault, Unobserved, Verdict, scan,
 };
 use serde_json::{Map, Value, json};
 
@@ -46,6 +48,10 @@ pub enum FileErrorKind {
     NotAFile,
     Unreadable,
     ChangedWhileScanned,
+    SpillDiskFull,
+    SpillWriteFailed,
+    SpillUnreadable,
+    StoreBoundExceeded,
     ScanFailed,
 }
 
@@ -58,6 +64,10 @@ impl FileErrorKind {
             Self::NotAFile => "not-a-file",
             Self::Unreadable => "unreadable",
             Self::ChangedWhileScanned => "changed-while-scanned",
+            Self::SpillDiskFull => "spill-disk-full",
+            Self::SpillWriteFailed => "spill-write-failed",
+            Self::SpillUnreadable => "spill-unreadable",
+            Self::StoreBoundExceeded => "store-bound-exceeded",
             Self::ScanFailed => "scan-failed",
         }
     }
@@ -94,7 +104,11 @@ impl FileResult {
                 FileVerdict::Incomplete => Outcome::Incomplete,
                 FileVerdict::Detected => Outcome::Detected,
             },
-            Self::Failed { detections, .. } if !detections.is_empty() => Outcome::Detected,
+            Self::Failed {
+                detections,
+                retryable: false,
+                ..
+            } if !detections.is_empty() => Outcome::Detected,
             Self::Failed { .. } => Outcome::Error,
             Self::Skipped { .. } => Outcome::Skipped,
         }
@@ -140,8 +154,12 @@ pub fn scan_paths(
     mut finished: impl FnMut(&FileResult) -> Continue,
     mut finished_after_the_stop: impl FnMut(&FileResult),
 ) -> Result<(), ThreadsError> {
-    let settings = effective.scan_settings();
     let command = effective.command_settings();
+    let spill = ProcessSpill::in_directory(&command.spill_directory);
+    let settings = ScanSettings {
+        spill: SpillOfTheProcess(&spill),
+        ..effective.scan_settings()
+    };
     each_as_it_finishes(
         walk(paths, command.deepest_level),
         command.scans_at_once(),
@@ -214,6 +232,9 @@ fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
                     ScanFailure::Input(error) => {
                         failed_by_input(path, &error, detections, not_scanned)
                     }
+                    ScanFailure::Store(fault) => {
+                        failed_in_the_store(path, &fault, detections, not_scanned)
+                    }
                     failure => FileResult::Failed {
                         path,
                         kind: FileErrorKind::ScanFailed,
@@ -255,7 +276,8 @@ fn bound_that_ended(failure: &ScanFailure) -> Option<(&'static str, SettingId)> 
         | ScanFailure::KindNotDescribed(_)
         | ScanFailure::ContainerEntries(_)
         | ScanFailure::PartOutsideItsObject { .. }
-        | ScanFailure::ProducedBeyondRoom { .. } => None,
+        | ScanFailure::ProducedBeyondRoom { .. }
+        | ScanFailure::Store(_) => None,
     }
 }
 
@@ -308,6 +330,7 @@ fn failed_by_input(
     let kind = match error {
         InputError::Unopenable { .. } | InputError::Directory { .. } => FileErrorKind::Unopenable,
         InputError::ChangedWhileScanned { .. } => FileErrorKind::ChangedWhileScanned,
+        InputError::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
         InputError::Unreadable { .. }
         | InputError::StreamTooLarge { .. }
         | InputError::BeyondTheEnd { .. }
@@ -319,6 +342,36 @@ fn failed_by_input(
         kind,
         message: error.to_string(),
         retryable: false,
+        detections,
+        not_scanned,
+    }
+}
+
+fn failed_in_the_store(
+    path: PathBuf,
+    fault: &StoreFault,
+    detections: Vec<String>,
+    not_scanned: Vec<NotScanned>,
+) -> FileResult {
+    let kind = match fault {
+        StoreFault::SpillNotSetUp(error) if error.is_a_shortage_of_disk() => {
+            FileErrorKind::SpillDiskFull
+        }
+        StoreFault::SpillNotWritten(SpillWriteError::DiskFull { .. }) => {
+            FileErrorKind::SpillDiskFull
+        }
+        StoreFault::SpillNotSetUp(_)
+        | StoreFault::SpillNotWritten(_)
+        | StoreFault::SpillHeldByAnOuterScan => FileErrorKind::SpillWriteFailed,
+        StoreFault::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
+        StoreFault::BoundExceeded { .. } => FileErrorKind::StoreBoundExceeded,
+        StoreFault::ProducedWhileProducing => FileErrorKind::ScanFailed,
+    };
+    FileResult::Failed {
+        path,
+        kind,
+        message: fault.to_string(),
+        retryable: kind == FileErrorKind::SpillDiskFull,
         detections,
         not_scanned,
     }
@@ -381,7 +434,9 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
             not_scanned,
             ..
         } => {
-            if !detections.is_empty() {
+            if *retryable {
+                record.insert("partial".to_owned(), json!(true));
+            } else if !detections.is_empty() {
                 record.insert(
                     "verdict".to_owned(),
                     json!(verdict_word(FileVerdict::Detected)),
@@ -435,11 +490,19 @@ pub fn text_line(result: &FileResult, provenance: &Provenance) -> String {
         }
         FileResult::Failed {
             message,
+            retryable,
             detections,
             not_scanned,
             ..
         } => {
-            if detections.is_empty() {
+            if *retryable {
+                let _ = write!(line, "error: {}", escaped_for_text(message));
+                if !detections.is_empty() {
+                    line.push_str(" (partial:");
+                    write_detections(&mut line, detections);
+                    line.push(')');
+                }
+            } else if detections.is_empty() {
                 let _ = write!(line, "error: {}", escaped_for_text(message));
             } else {
                 line.push_str(verdict_word(FileVerdict::Detected));
@@ -641,6 +704,33 @@ mod tests {
         assert_eq!(
             text_line(&result, &provenance()),
             "\"p\": detected Found (error: failed) (not scanned: limits.file-size) [image , settings ]"
+        );
+    }
+
+    #[test]
+    fn a_retryable_failure_after_a_detection_has_no_verdict_and_marks_its_detections_partial() {
+        let result = FileResult::Failed {
+            path: PathBuf::from("p"),
+            kind: FileErrorKind::SpillDiskFull,
+            message: "full".to_owned(),
+            retryable: true,
+            detections: vec!["Found".to_owned()],
+            not_scanned: Vec::new(),
+        };
+        assert_eq!(result.outcome(), Outcome::Error);
+        let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
+        assert!(parsed.get("verdict").is_none(), "{parsed}");
+        assert_eq!(parsed["partial"], true);
+        assert_eq!(parsed["error"]["kind"], "spill-disk-full");
+        assert_eq!(parsed["error"]["retryable"], true);
+        assert_eq!(parsed["detections"][0]["name"], "Found");
+        assert_eq!(
+            text_line(&result, &provenance()),
+            "\"p\": error: full (partial: Found) [image , settings ]"
+        );
+        assert_eq!(
+            scan_exit_code(result.outcome(), ScanEnd::Finished),
+            SCANNED_WITH_ERRORS
         );
     }
 

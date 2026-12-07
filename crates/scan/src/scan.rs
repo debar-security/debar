@@ -1,7 +1,7 @@
 use debar_formats::{
-    AfterTheEntry, ContainerEntry, ContextOfTheObject, Fact, FormatModule, HeaderCheck, Limit,
-    ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
-    ProducedBytesHeld, Reached, Stage, executable_icons,
+    AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, Fact, FormatModule,
+    HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
+    PartOutcome, PartRole, ProducedBytesHeld, Reached, Stage, StoreError, executable_icons,
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, Indicator, KindView, ObjectKind, OffsetAction,
@@ -15,8 +15,11 @@ use debar_matching::{
     whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
 };
 
+use std::sync::Arc;
+
 use debar_platform::input::InputError;
 
+use crate::byte_store::{KeptBytes, KeptBytesSettings};
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
@@ -84,6 +87,15 @@ pub fn scan_with_modules(
 ) -> ScanReport {
     let ledger = Ledger::new(&settings.limits);
     let layers = Layers::with_top_level(object, ledger.shared_work());
+    let held_by_modules = ProducedBytesHeld::default();
+    let kept = KeptBytes::new(
+        Arc::clone(settings.spill.0),
+        KeptBytesSettings {
+            most_held: settings.limits.most_produced_bytes_held,
+            kept_bound: settings.kept_bound(),
+        },
+        &held_by_modules,
+    );
     let mut scan = Scan {
         image,
         settings,
@@ -94,8 +106,8 @@ pub fn scan_with_modules(
         limits: Vec::new(),
         limit_alerted: false,
         facts: Vec::new(),
-        produced_held: 0,
-        held_by_modules: ProducedBytesHeld::default(),
+        held_by_modules,
+        kept: &kept,
         uncounted_outputs: 0,
         uncounted_outputs_allowed: settings.limits.most_uncounted_module_outputs,
         observer,
@@ -152,15 +164,15 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     limits: Vec<LimitEvent>,
     limit_alerted: bool,
     facts: Vec<ObjectFact>,
-    produced_held: u64,
     held_by_modules: ProducedBytesHeld,
+    kept: &'b KeptBytes,
     uncounted_outputs: u64,
     uncounted_outputs_allowed: u64,
     observer: &'b mut dyn ObjectObserver,
     blocking_rules: Option<BlockingRules>,
 }
 
-impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
+impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn scan_top_level(&mut self) -> Result<Flow, ScanFailure> {
         let flow = self.top_level_steps();
         let flow = self.stopped_if_the_work_was_spent(flow);
@@ -420,7 +432,10 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         Ok(())
     }
 
-    fn module_context(&self, last_part: Option<PartOutcome>) -> Result<ModuleContext, ScanFailure> {
+    fn module_context(
+        &self,
+        last_part: Option<PartOutcome>,
+    ) -> Result<ModuleContext<'b>, ScanFailure> {
         let text_normalised_in_pieces_of = self
             .image
             .object_kinds()?
@@ -446,22 +461,42 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             last_part,
             self.ledger.shared_work(),
             &self.held_by_modules,
-        ))
+        )
+        .keeping_produced_bytes_in(self.kept))
     }
 
     fn room_to_produce(&self) -> u64 {
+        self.room_free_now()
+            .saturating_add(self.kept.memory_it_can_give_back())
+    }
+
+    fn room_free_now(&self) -> u64 {
         self.room_beside_what_modules_hold()
             .saturating_sub(self.held_by_modules.bytes())
+    }
+
+    fn room_made_for(&self, bytes: u64) -> Result<u64, ScanFailure> {
+        let free = self.room_free_now();
+        if bytes > free {
+            self.kept.give_back_memory(bytes.saturating_sub(free));
+            if let Some(fault) = self.kept.take_fault() {
+                return Err(ScanFailure::Store(fault));
+            }
+        }
+        Ok(self.room_free_now())
     }
 
     fn room_beside_what_modules_hold(&self) -> u64 {
         self.settings
             .limits
             .most_produced_bytes_held
-            .map_or(u64::MAX, |most| most.saturating_sub(self.produced_held))
+            .unwrap_or(u64::MAX)
     }
 
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {
+        if let Some(fault) = self.kept.take_fault() {
+            return Err(ScanFailure::Store(fault));
+        }
         for reached in context.into_refusals() {
             let flow = match reached {
                 Reached::Alerting(limit) => self.limit_reached(limit)?,
@@ -492,17 +527,20 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                 self.record_fact(Fact::BrokenStructure { at });
                 Ok(Flow::Continue)
             }
+            ModuleError::Store(StoreError::Refused(limit)) => self.limit_reached(limit),
+            ModuleError::Store(StoreError::Fault(fault)) => Err(ScanFailure::Store(fault)),
         }
     }
 
     fn scan_part(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
         let (bytes, produced) = self.part_bytes(part.bytes)?;
-        self.produced_held = self.produced_held.saturating_add(produced);
+        let held_while_scanned =
+            (produced > 0).then(|| ChargedRoom::charged_to(&self.held_by_modules, produced));
         let child = match part.role {
             PartRole::Child { kind } => self.scan_child(Arrival::Part, kind, bytes),
             PartRole::View { matched_as } => self.scan_view(matched_as, bytes),
         };
-        self.produced_held = self.produced_held.saturating_sub(produced);
+        drop(held_while_scanned);
         child
     }
 
@@ -525,7 +563,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             }
             PartBytes::Produced(produced) => {
                 let length = ObjectBytes::length(produced.as_slice());
-                let room = self.room_to_produce();
+                let room = self.room_made_for(length)?;
                 if length > room {
                     return Err(ScanFailure::ProducedBeyondRoom { length, room });
                 }
@@ -549,6 +587,7 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             PartBytes::Regenerable(producer) => {
                 Ok((Object::regenerable(producer, self.ledger.shared_work()), 0))
             }
+            PartBytes::Kept(kept) => Ok((Object::kept(kept, self.ledger.shared_work()), 0)),
         }
     }
 
@@ -557,7 +596,10 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
         let room = self
             .room_to_produce()
             .min(self.ledger.room().largest_admitted().unwrap_or(u64::MAX));
-        let Some(fitting) = usize::try_from(length).ok().filter(|_| length <= room) else {
+        if length > room || length > self.room_made_for(length)? {
+            return Ok((window, 0));
+        }
+        let Ok(fitting) = usize::try_from(length) else {
             return Ok((window, 0));
         };
         let mut held = vec![0u8; fitting];
@@ -817,6 +859,15 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
                         Ok(HeaderCheck::NotNeeded) => from,
                         Ok(HeaderCheck::Fails) | Err(ModuleError::Damaged { .. }) => continue,
                         Err(ModuleError::Input(error)) => return Err(error.into()),
+                        Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                            return Err(ScanFailure::Store(fault));
+                        }
+                        Err(ModuleError::Store(StoreError::Refused(limit))) => {
+                            if self.limit_reached(limit)? == Flow::Abort {
+                                return Ok(Flow::Abort);
+                            }
+                            continue;
+                        }
                         Ok(HeaderCheck::Holds { length }) => {
                             last_taken = end_of_checked_header(found.offset, length);
                             checked_extent(from, length)
@@ -1241,6 +1292,11 @@ impl<'m, 's, 'r, 'o> Scan<'_, 'm, 's, 'r, 'o, '_> {
             Ok(refined) => Ok(refined.unwrap_or(typed)),
             Err(ModuleError::Damaged { .. }) => Ok(typed),
             Err(ModuleError::Input(error)) => Err(error.into()),
+            Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
+            Err(ModuleError::Store(StoreError::Refused(limit))) => {
+                self.limit_reached(limit)?;
+                Ok(typed)
+            }
         }
     }
 

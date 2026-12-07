@@ -92,7 +92,7 @@ impl std::fmt::Write for WriteBytes<'_> {
     }
 }
 
-fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext {
+fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext<'_> {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -153,6 +153,11 @@ fn walked_holding(
         let handed_on = match part.bytes {
             PartBytes::Produced(bytes) => bytes,
             PartBytes::Regenerable(bytes) => {
+                let mut all = vec![0u8; usize::try_from(bytes.length())?];
+                bytes.read_at(0, &mut all)?;
+                all
+            }
+            PartBytes::Kept(bytes) => {
                 let mut all = vec![0u8; usize::try_from(bytes.length())?];
                 bytes.read_at(0, &mut all)?;
                 all

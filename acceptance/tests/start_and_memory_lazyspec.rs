@@ -3,8 +3,8 @@
 
 use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end};
 use acceptance::produced_bytes::{
-    KnownDifference, NONE_HELD, UNBOUNDED, a_member_decoded_again_past_a_scan_time,
-    first_difference, hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
+    NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete, first_difference,
+    hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
     seen_by_signatures_within, shortest_scan_time_seen_whole,
 };
 use std::fmt::Write as _;
@@ -355,27 +355,29 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
         }
     }
 
-    let decoded_again = a_member_decoded_again_past_a_scan_time(&directory).unwrap();
+    let past_the_held_room = a_member_decoded_past_the_held_room(&directory).unwrap();
     let scan_time =
-        shortest_scan_time_seen_whole(&official.image, &decoded_again, UNBOUNDED).unwrap();
-    let known = KnownDifference::ScanTimeSpentProducingAgain;
-    match known.shows_in(
-        &seen_by_signatures_within(&official.image, &decoded_again, UNBOUNDED, scan_time).unwrap(),
-        &seen_by_signatures_within(&official.image, &decoded_again, NONE_HELD, scan_time).unwrap(),
-    ) {
-        Ok(()) => println!(
-            "{}: within {scan_time} ms, expected failure until {}, {}",
-            decoded_again.display(),
-            known.issue(),
-            known.explanation()
-        ),
-        Err(otherwise) => failures.push(format!(
-            "{} within {scan_time} ms no longer shows only its expected failure ({}, {}): {otherwise}. If it is now seen alike, {}",
-            decoded_again.display(),
-            known.explanation(),
-            known.issue(),
-            known.once_seen_alike()
-        )),
+        shortest_scan_time_seen_whole(&official.image, &past_the_held_room, UNBOUNDED).unwrap();
+    let held_within =
+        seen_by_signatures_within(&official.image, &past_the_held_room, UNBOUNDED, scan_time)
+            .unwrap();
+    let spilled_within =
+        seen_by_signatures_within(&official.image, &past_the_held_room, NONE_HELD, scan_time)
+            .unwrap();
+    for (held, lines) in [(UNBOUNDED, &held_within), (NONE_HELD, &spilled_within)] {
+        if !ended_complete(lines) {
+            failures.push(format!(
+                "{} within {scan_time} ms, holding {held}, does not complete: {:?}",
+                past_the_held_room.display(),
+                lines.last()
+            ));
+        }
+    }
+    if let Some(difference) = first_difference(&held_within, &spilled_within) {
+        failures.push(format!(
+            "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound: {difference}",
+            past_the_held_room.display()
+        ));
     }
 
     println!(

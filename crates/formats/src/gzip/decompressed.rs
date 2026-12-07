@@ -2,11 +2,11 @@ use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
 use flate2::{Crc, Decompress, FlushDecompress, Status};
 
+use crate::byte_stream::ByteStream;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::DecodedStream;
 use crate::gzip::member_header::{MemberHeader, read_member_header};
 use crate::object::Object;
-use crate::regenerated::ByteStream;
 
 const TRAILER_BYTES: usize = 8;
 const RAW_DEFLATE: bool = false;

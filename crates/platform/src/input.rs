@@ -5,6 +5,7 @@ use std::io::{self, Read as _};
 use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
+use crate::spill::SpillReadError;
 use crate::walk::OpenedFile;
 
 #[derive(Debug)]
@@ -36,6 +37,7 @@ pub enum InputError {
         allowance: u64,
     },
     WorkSpent,
+    SpillUnreadable(SpillReadError),
 }
 
 impl fmt::Display for InputError {
@@ -83,6 +85,10 @@ impl fmt::Display for InputError {
             Self::WorkSpent => write!(
                 formatter,
                 "the scan's work budget ran out while an object's bytes were being produced"
+            ),
+            Self::SpillUnreadable(error) => write!(
+                formatter,
+                "cannot read back produced bytes from the scan's spill: {error}"
             ),
         }
     }

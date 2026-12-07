@@ -54,14 +54,6 @@ impl DataBlocks {
         })
     }
 
-    #[must_use]
-    pub fn reading_again(&self) -> Self {
-        Self {
-            read_before_up_to: u64::MAX,
-            ..self.clone()
-        }
-    }
-
     pub const fn read_up_to(&self) -> u64 {
         self.read_up_to
     }

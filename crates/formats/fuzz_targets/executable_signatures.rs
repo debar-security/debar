@@ -104,7 +104,7 @@ fn set_memory_limit(bytes: usize) {
     ALLOCATOR.set_limit(bytes).unwrap();
 }
 
-fn fresh_context() -> ModuleContext {
+fn fresh_context() -> ModuleContext<'static> {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {

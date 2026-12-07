@@ -3,11 +3,12 @@
 use std::alloc::System;
 use std::cell::RefCell;
 use std::io::Write as _;
+use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
-    CABINET_ARCHIVES, ContextOfTheObject, FormatModule, Limit, ModuleContext, ModuleError,
-    ModuleOutput, Object, ProducedBytesHeld, Reached, Room,
+    ByteStore, CABINET_ARCHIVES, ContextOfTheObject, FormatModule, Limit, ModuleContext,
+    ModuleError, ModuleOutput, Object, ProducedBytesHeld, Production, Reached, Room, StoreError,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -110,11 +111,52 @@ const UNBOUNDED: Room = Room {
     files_left: None,
 };
 
-fn context(held: &ProducedBytesHeld) -> ModuleContext {
+struct InMemory;
+
+struct Kept(Vec<u8>);
+
+impl ByteStore for InMemory {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(Kept(Vec::new())))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+impl Production for Kept {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(*self)
+    }
+}
+
+impl ObjectBytes for Kept {
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
+}
+
+fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
     context_within(held, UNBOUNDED)
 }
 
-fn context_within(held: &ProducedBytesHeld, room: Room) -> ModuleContext {
+fn context_within(held: &ProducedBytesHeld, room: Room) -> ModuleContext<'_> {
     ModuleContext::new(
         ContextOfTheObject {
             room,
@@ -136,6 +178,7 @@ fn context_within(held: &ProducedBytesHeld, room: Room) -> ModuleContext {
         WorkMeter::unlimited(),
         held,
     )
+    .keeping_produced_bytes_in(&InMemory)
 }
 
 #[test]

@@ -8,6 +8,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, Outcome, compile, lowercase_hex, release_binaries, scratch_directory, write_file,
@@ -839,5 +840,80 @@ fn debar_scan_gives_each_file_the_same_result_at_any_threads_scans() -> Checked<
         assert_eq!(refused.status.code(), Some(4), "{REQUIREMENT}: {count}");
         assert!(refused.stdout.is_empty(), "{REQUIREMENT}: {count}");
     }
+    Ok(())
+}
+
+const XZ_FILE_TYPE: &str = "0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ\n";
+const DECODED_PAST_A_MEBIBYTE: usize = 2 << 20;
+
+fn xz_images(test: &str) -> Checked<(PathBuf, CompiledImage)> {
+    let directory = scratch_directory(test)?;
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases)?;
+    write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
+    write_file(&databases.join("types.ftm"), XZ_FILE_TYPE.as_bytes())?;
+    let compiled = compile(&databases, &directory, "xz")?;
+    let files = directory.join("files");
+    std::fs::create_dir(&files)?;
+    Ok((files, compiled))
+}
+
+#[test]
+fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_never_clean()
+-> Checked<()> {
+    const REQUIREMENT: &str =
+        "A File Whose Produced Bytes Cannot Be Spilled Gets An Error Record, And Is Never Clean";
+    let (files, compiled) = xz_images("scan-results-spill")?;
+    let mut contents: Vec<u8> = (0..DECODED_PAST_A_MEBIBYTE)
+        .map(|at| b'a' + u8::try_from(at % 23).unwrap_or(0))
+        .collect();
+    contents.extend_from_slice(ANYWHERE);
+    let packed = files.join("packed.xz");
+    write_file(&packed, &xz_file(&contents, Check::Crc32))?;
+
+    let (spilled_exit, spilled) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--memory.produced-bytes=0B")
+            .arg(&packed),
+    )?;
+    let missing = files.join("no-such-directory");
+    let (unspilled_exit, unspilled) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--memory.produced-bytes=0B")
+            .arg(format!("--spill.directory={}", missing.display()))
+            .arg(&packed),
+    )?;
+
+    let spilled = record_for(&spilled, &packed)?;
+    assert_eq!(spilled["verdict"], "detected", "{REQUIREMENT}: {spilled}");
+    assert_eq!(spilled_exit, Some(1), "{REQUIREMENT}");
+    let unspilled = record_for(&unspilled, &packed)?;
+    assert_eq!(
+        unspilled["error"]["kind"], "spill-write-failed",
+        "{REQUIREMENT}: {unspilled}"
+    );
+    assert_eq!(
+        unspilled["error"]["retryable"], false,
+        "{REQUIREMENT}: {unspilled}"
+    );
+    assert!(
+        unspilled.get("verdict").is_none(),
+        "{REQUIREMENT}: {unspilled}"
+    );
+    assert_eq!(unspilled_exit, Some(3), "{REQUIREMENT}");
+    let (closed_reader, writer) = std::io::pipe()?;
+    drop(closed_reader);
+    let unwritten = debar_scan(&compiled.image)?
+        .arg("--memory.produced-bytes=0B")
+        .arg(format!("--spill.directory={}", missing.display()))
+        .arg(&packed)
+        .stdout(writer)
+        .stderr(Stdio::null())
+        .spawn()?;
+    assert_eq!(
+        ended_within(unwritten)?.code(),
+        Some(5),
+        "{REQUIREMENT}: its record written to a pipe its reader closed"
+    );
     Ok(())
 }
