@@ -2,7 +2,7 @@ use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
 use flate2::{Decompress, FlushDecompress};
 
-use crate::byte_store::Production;
+use crate::byte_store::{Production, write_within};
 use crate::bzip2_stream::Bzip2;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoding::{Decoding, Filled};
@@ -26,7 +26,7 @@ pub enum Method {
 
 pub enum Decoded {
     Failed,
-    Kept,
+    Kept { length: u64 },
 }
 
 pub fn decode(
@@ -34,6 +34,7 @@ pub fn decode(
     compressed: &Object<'_>,
     largest_file: Option<u64>,
     production: &mut dyn Production,
+    most_written: u64,
 ) -> Result<(Decoded, Extent), ModuleError> {
     let whole_buffers_allowed = largest_file.map(|largest| {
         largest
@@ -58,22 +59,25 @@ pub fn decode(
             .unwrap_or(usize::MAX)
             .min(fresh.len());
         let (now, later) = fresh.split_at(kept_now);
-        production.write(now)?;
+        write_within(production, now, most_written)?;
         past_what_is_kept_as_decoded.extend_from_slice(later);
     }
     if stream.failed {
         return Ok((Decoded::Failed, Extent::Whole));
     }
-    let extent = match largest_file {
-        Some(largest) if stream.produced > largest => Extent::Cut {
-            dropped_bytes_end_at: stream.produced,
-        },
+    let (length, extent) = match (largest_file, whole_buffers_allowed) {
+        (Some(largest), Some(allowed)) if stream.produced > largest => (
+            allowed,
+            Extent::Cut {
+                dropped_bytes_end_at: stream.produced,
+            },
+        ),
         _ => {
-            production.write(&past_what_is_kept_as_decoded)?;
-            Extent::Whole
+            write_within(production, &past_what_is_kept_as_decoded, most_written)?;
+            (stream.produced, Extent::Whole)
         }
     };
-    Ok((Decoded::Kept, extent))
+    Ok((Decoded::Kept { length }, extent))
 }
 
 struct Stream<'o> {

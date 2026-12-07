@@ -149,10 +149,18 @@ impl<'o> MessageParts<'o> {
     fn bytes_of(
         &self,
         output: &Output,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
         let mut production = context.produce()?;
-        produce(&self.object, output, production.as_mut())?;
-        Ok((production.length() > 0).then(|| PartBytes::Kept(production.finished())))
+        let length = produce(
+            &self.object,
+            output,
+            production.as_mut(),
+            context.most_written_before_admission(),
+        )?;
+        if length == 0 || context.admit(length).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(PartBytes::Kept(production.finished())))
     }
 }

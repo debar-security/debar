@@ -194,6 +194,12 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub(crate) fn most_written_before_admission(&self) -> u64 {
+        self.room_to_decode()
+            .map_or(u64::MAX, |room| room.saturating_add(1))
+    }
+
+    #[must_use]
     pub fn room_to_produce(&self) -> u64 {
         self.room_free_now()
             .saturating_add(self.store.map_or(0, ByteStore::memory_it_can_give_back))

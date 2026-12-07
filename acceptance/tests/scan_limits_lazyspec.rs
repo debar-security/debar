@@ -670,6 +670,14 @@ const DECLARED_BEYOND_EVERY_LIMIT: u32 = 0x7fff_ffff;
 const COMPRESSED_STREAM_HEADER: &[u8] = b"\x00\x00\x00\x00";
 const BEYOND_THE_HELD_PRODUCED_BYTES: usize = 17 * 1024 * 1024;
 const SCAN_SIZE_UNDER_THE_DECODED: &str = "250000";
+const VBA_CHUNK_BYTES: usize = 4096;
+const VBA_LINES_IN_A_CHUNK: usize = 64;
+const VBA_LINE: &[u8; 64] = b"MsgBox \"Hello World\" ' a line of a module, sixty-four bytes...\r\n";
+const LARGE_MODULE_BYTES: usize = 64 * 1024 * 1024;
+const MAIL_PART_PAST_THE_SCAN_SIZE: usize = 3 * 1024 * 1024;
+const SCAN_SIZE_UNDER_THE_MAIL_PART: &str = "5242880";
+const ZEROS_PAST_THE_SCAN_SIZE: usize = 64 * 1024 * 1024;
+const SCAN_SIZE_UNDER_THE_ZEROS: &str = "8388608";
 const SCAN_SIZE_LEFT_INSIDE_THE_DROPPED_CHUNK: usize = 202_000;
 const INCOMPRESSIBLE_DIR_STREAM: usize = 6 * 1024 * 1024;
 const MOST_BLANK_LED_LINES_IN_A_ROW: usize = 256 * 1024;
@@ -717,6 +725,40 @@ fn incompressible(length: usize) -> Vec<u8> {
             state.to_le_bytes()[0]
         })
         .collect()
+}
+
+fn project_whose_text_is_64_mib() -> Vec<u8> {
+    let one_chunk = compressed(&VBA_LINE.repeat(VBA_LINES_IN_A_CHUNK));
+    let mut module = vec![one_chunk[0]];
+    for _ in 0..LARGE_MODULE_BYTES / VBA_CHUNK_BYTES {
+        module.extend_from_slice(&one_chunk[1..]);
+    }
+    module.extend_from_slice(&compressed(VBA_LINE)[1..]);
+    let module_named = Module {
+        name: "Module1".to_owned(),
+        source: Vec::new(),
+    };
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream("VBAProject", &[module_named])),
+            ),
+            Node::stream("Module1", &module),
+        ],
+    )])
+}
+
+fn mail_with_a_base64_part_of(decoded_bytes: usize) -> Vec<u8> {
+    let line = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB\n";
+    let lines = decoded_bytes.div_ceil(54);
+    format!(
+        "{MAIL_HEAD}Content-Type: application/octet-stream\nContent-Transfer-Encoding: base64\n\n{}",
+        line.repeat(lines)
+    )
+    .into_bytes()
 }
 
 fn project_whose_dir_stream_fits_beside_the_archives_kept_above_it() -> Vec<u8> {
@@ -838,6 +880,50 @@ fn the_compressed_ole2_stream_cut_alerts_when_asked(requirement: &str, scanned: 
     }
 }
 
+fn content_produced_past_a_limit_names_the_limit_it_passes(
+    requirement: &str,
+    scanned: &Scanned<'_>,
+) {
+    let limits_reached = |contents: &[u8], options: &[&str]| scanned(contents, options).1;
+    assert_eq!(
+        limits_reached(
+            &project_whose_text_is_64_mib(),
+            &[
+                "--max-file-size",
+                "33554432",
+                "--max-scan-size",
+                "134217728"
+            ]
+        ),
+        serde_json::json!(["file-size"]),
+        "{requirement}: a VBA project whose text passes the file-size limit"
+    );
+    assert_eq!(
+        limits_reached(
+            &mail_with_a_base64_part_of(MAIL_PART_PAST_THE_SCAN_SIZE),
+            &["--max-scan-size", SCAN_SIZE_UNDER_THE_MAIL_PART]
+        ),
+        serde_json::json!(["scan-size"]),
+        "{requirement}: a mail part decoded past the scan-size limit"
+    );
+    assert_eq!(
+        limits_reached(
+            &zip_archive(&[Member::deflated(
+                "zeros",
+                &vec![0u8; ZEROS_PAST_THE_SCAN_SIZE]
+            )]),
+            &[
+                "--max-file-size",
+                "0",
+                "--max-scan-size",
+                SCAN_SIZE_UNDER_THE_ZEROS
+            ],
+        ),
+        serde_json::json!(["scan-size"]),
+        "{requirement}: a ZIP member of zeros decoded past the scan-size limit with no file-size limit"
+    );
+}
+
 fn the_mail_limits_are_named_without_an_alert(requirement: &str, scanned: &Scanned<'_>) {
     for (mail, name) in [
         (mail_ending_in_blank_led_lines(), "email-line-folds"),
@@ -889,6 +975,7 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
         serde_json::json!(["file-size"]),
         "{REQUIREMENT}: an OLE2 stream declaring more than every limit"
     );
+    content_produced_past_a_limit_names_the_limit_it_passes(REQUIREMENT, &scanned);
     let plain_document = ole2_document(&[Node::stream("Plain", b"a plain stream")]);
     let its_length = plain_document.len().to_string();
     assert_eq!(

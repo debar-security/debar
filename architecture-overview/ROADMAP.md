@@ -69,7 +69,7 @@ Part of the native-mode track, before its step 3. The design is in [ARCHITECTURE
 
 These requirements describe content produced again where the store keeps it, or a failure that carries a verdict where a shortage now carries none, so the step named rewrites each through `/lazyspec`, with its test:
 
-- step 2, in `start-and-memory`, "What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held": "produces the rest again each time it is read", and the known exception of #72; step 3 removes what remains of the known exception of #92 and the held-bytes limit;
+- step 2, in `start-and-memory`, "What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held": "produces the rest again each time it is read"; step 3 removes what remains of the known exception of #92 and the held-bytes limit;
 - step 2, in `setting-bounds`, "memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member": "At `0B` they are decoded again from the file when read, so the scan reads more of the file than at the default";
 - step 2, in `setting-bounds`, "limits.reads-per-scanned-byte Bounds The Bytes One Scan Reads From The File": the bound holds for a scan's logical reads of required content, and neither the store's own reads nor extra content's are among them, a change of meaning after which the harness re-checks its default of 8;
 - step 2, in `scan-limits`, "Every Stage That Works On Scanned Content Counts Against The Scan Time Limit": "every time they are done" becomes once for each production and pass the scan's plan makes, producing again being charged only under `memory-only`;

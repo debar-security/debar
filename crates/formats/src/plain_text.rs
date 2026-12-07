@@ -110,7 +110,15 @@ impl<'o> PartSource<'o> for TextView<'o> {
             return self.next(context);
         };
         let mut production = context.produce()?;
-        normalise(&object, piece, production.as_mut())?;
+        let length = normalise(
+            &object,
+            piece,
+            production.as_mut(),
+            context.most_written_before_admission(),
+        )?;
+        if context.admit(length).is_err() {
+            return self.next(context);
+        }
         let bytes = PartBytes::Kept(production.finished());
         Ok(Some(ModuleOutput::Part(Part {
             bytes,

@@ -14,6 +14,17 @@ pub trait ByteStore {
     fn give_back_memory(&self, bytes: u64);
 }
 
+pub fn write_within(
+    production: &mut dyn Production,
+    bytes: &[u8],
+    most_written: u64,
+) -> Result<(), StoreError> {
+    let room = usize::try_from(most_written.saturating_sub(production.length()))
+        .unwrap_or(usize::MAX)
+        .min(bytes.len());
+    production.write(bytes.get(..room).unwrap_or_default())
+}
+
 pub trait Production {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError>;
 

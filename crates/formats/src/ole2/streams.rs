@@ -371,6 +371,9 @@ impl<'o> FolderPass<'o> {
                 work.clone(),
             ))
         });
+        if context.admit(checked.length).is_err() {
+            return Ok(None);
+        }
         let mut production = context.produce()?;
         pull_into(reading().as_mut(), production.as_mut())?;
         Ok(Some(PartBytes::Kept(production.finished())))

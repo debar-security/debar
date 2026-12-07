@@ -171,13 +171,23 @@ impl<'o> Members<'o> {
         context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
         let mut production = context.produce()?;
-        let (decoded, extent) = decode(method, data, context.largest_file(), production.as_mut())?;
+        let (decoded, extent) = decode(
+            method,
+            data,
+            context.largest_file(),
+            production.as_mut(),
+            context.most_written_before_admission(),
+        )?;
         if matches!(extent, Extent::Cut { .. }) {
             context.reached_silently(Limit::LargestFile);
         }
         match decoded {
             Decoded::Failed => return Ok(false),
-            Decoded::Kept => self.member(PartBytes::Kept(production.finished())),
+            Decoded::Kept { length } => {
+                if context.admit(length).is_ok() {
+                    self.member(PartBytes::Kept(production.finished()));
+                }
+            }
         }
         Ok(true)
     }

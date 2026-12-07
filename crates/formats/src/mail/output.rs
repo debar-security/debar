@@ -1,6 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::byte_store::Production;
+use crate::byte_store::{Production, write_within};
 use crate::mail::headers::TransferEncoding;
 use crate::mail::line_decoding::{
     Base64Carry, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
@@ -50,14 +50,17 @@ pub fn produce(
     object: &Object<'_>,
     output: &Output,
     production: &mut dyn Production,
-) -> Result<(), ModuleError> {
+    most_written: u64,
+) -> Result<u64, ModuleError> {
     let mut stream = OutputStream::new(object, output.clone(), Reading::Again);
+    let mut length = 0u64;
     let mut piece = Vec::new();
     while stream.next_piece(&mut piece)? {
-        production.write(&piece)?;
+        length = length.saturating_add(piece.as_slice().length());
+        write_within(production, &piece, most_written)?;
         piece.clear();
     }
-    Ok(())
+    Ok(length)
 }
 
 struct OutputStream<'o> {

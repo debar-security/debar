@@ -1,6 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::byte_store::Production;
+use crate::byte_store::{Production, write_within};
 use crate::module::ModuleError;
 use crate::object::Object;
 
@@ -91,15 +91,18 @@ pub fn normalise(
     raw: &Object<'_>,
     piece: PieceLength,
     production: &mut dyn Production,
-) -> Result<(), ModuleError> {
+    most_written: u64,
+) -> Result<u64, ModuleError> {
     let mut stream = Stream::new(raw.clone(), piece);
+    let mut length = 0u64;
     let mut fresh = Vec::with_capacity(RAW_READ_BYTES);
     loop {
         fresh.clear();
         if !stream.next_bytes(&mut fresh)? {
-            return Ok(());
+            return Ok(length);
         }
-        production.write(&fresh)?;
+        length = length.saturating_add(fresh.len().length_as_offset());
+        write_within(production, &fresh, most_written)?;
     }
 }
 
@@ -161,7 +164,7 @@ mod tests {
         let object = Object::held(raw.to_vec(), debar_matching::WorkMeter::unlimited());
         let piece = PieceLength::of_raw_bytes(piece).unwrap();
         let mut production = ProducedInMemory::default();
-        normalise(&object, piece, &mut production).unwrap();
+        normalise(&object, piece, &mut production, u64::MAX).unwrap();
         production.bytes
     }
 
