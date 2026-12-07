@@ -189,6 +189,13 @@ impl<'s> ModuleContext<'s> {
         self.admit(length)
     }
 
+    pub fn admit_a_view(&mut self, length: u64) -> Result<(), Limit> {
+        if length == 0 {
+            return Ok(());
+        }
+        self.admit(length)
+    }
+
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
         let admitted = self.room.admit(needed);
         if let Err(limit) = admitted {

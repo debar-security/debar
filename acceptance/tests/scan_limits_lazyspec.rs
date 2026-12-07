@@ -679,6 +679,8 @@ const LARGE_MODULE_BYTES: usize = 64 * 1024 * 1024;
 const MAIL_PART_PAST_THE_SCAN_SIZE: usize = 3 * 1024 * 1024;
 const SCAN_SIZE_UNDER_THE_MAIL_PART: &str = "5242880";
 const TINY_PART: &[u8] = b"x";
+const TEXT_DATABASE: &str = "Test.TextAt5:7:5:68656c6c6f\n";
+const TEXT_NORMALISED_TO_THREE_BYTES: &[u8] = b"ab      ";
 const PART_PAST_THE_TINY: &[u8] = b"xxxxxx";
 const TINY_PART_IN_BASE64: &str = "eA==";
 const PART_PAST_THE_TINY_IN_BASE64: &str = "eHh4eHh4";
@@ -929,6 +931,32 @@ fn content_produced_past_a_limit_names_the_limit_it_passes(
     );
 }
 
+fn a_normalised_view_of_at_most_five_bytes_is_admitted_like_any_other(requirement: &str) {
+    let directory = scratch_directory("limits-named-for-a-short-normalised-view").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("text.ndb"), TEXT_DATABASE.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "text").unwrap();
+    let its_length = TEXT_NORMALISED_TO_THREE_BYTES.len();
+    for (scan_size_left, limits) in [
+        (0, serde_json::json!(["scan-size"])),
+        (3, serde_json::json!([])),
+    ] {
+        let scan_size = its_length.saturating_add(scan_size_left);
+        assert_eq!(
+            scanned_with_every_match(
+                &directory,
+                &compiled.image,
+                TEXT_NORMALISED_TO_THREE_BYTES,
+                &["--max-scan-size", &scan_size.to_string()],
+            )
+            .1,
+            limits,
+            "{requirement}: text normalised to 3 bytes, with {scan_size_left} bytes of scan size left"
+        );
+    }
+}
+
 fn a_part_of_at_most_five_bytes_reaches_no_size_limit(requirement: &str, scanned: &Scanned<'_>) {
     let limits_at_the_files_own_size = |contents: &[u8]| {
         let its_length = contents.len().to_string();
@@ -1017,6 +1045,7 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
     );
     content_produced_past_a_limit_names_the_limit_it_passes(REQUIREMENT, &scanned);
     a_part_of_at_most_five_bytes_reaches_no_size_limit(REQUIREMENT, &scanned);
+    a_normalised_view_of_at_most_five_bytes_is_admitted_like_any_other(REQUIREMENT);
     let plain_document = ole2_document(&[Node::stream("Plain", b"a plain stream")]);
     let its_length = plain_document.len().to_string();
     assert_eq!(

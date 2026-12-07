@@ -116,7 +116,7 @@ impl<'o> PartSource<'o> for TextView<'o> {
             production.as_mut(),
             context.most_written_before_admission(),
         )?;
-        if context.admit_a_part(length).is_err() {
+        if context.admit_a_view(length).is_err() {
             return self.next(context);
         }
         let bytes = PartBytes::Kept(production.finished());

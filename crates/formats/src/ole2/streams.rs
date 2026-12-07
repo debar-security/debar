@@ -372,7 +372,7 @@ impl<'o> FolderPass<'o> {
                 work.clone(),
             ))
         });
-        if context.admit_a_part(checked.length).is_err() {
+        if context.admit_a_view(checked.length).is_err() {
             return Ok(None);
         }
         let mut production = context.produce()?;
