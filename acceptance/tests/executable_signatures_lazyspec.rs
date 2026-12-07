@@ -1114,17 +1114,9 @@ fn only_the_whole_digest_trusts(requirement: &str, directory: &Path, image: &Pat
     let executable = unsigned_executable();
     let digest = authenticode_sha256(&executable);
     let signed_over = |digest_field: Vec<u8>| {
-        let indirect_data = indirect_data_with_digest_field(&digest_field);
         let mut signed_data = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
-        signed_data.signer_info = Some(by_the_leaf(chain).signer_info(&indirect_data));
-        signed_data.indirect_data = Some(indirect_data);
-        with_certificate_table(
-            executable.clone(),
-            &certificate_table(
-                CertificateTableHeader::default(),
-                &signed_data.content_info(),
-            ),
-        )
+        signed_data.indirect_data = Some(indirect_data_with_digest_field(&digest_field));
+        executable_signed_by(signed_data, &by_the_leaf(chain), executable.clone())
     };
     let longer = [&digest[..], &[0]].concat();
     for (digest_field, trusts, case) in [
@@ -1562,26 +1554,35 @@ fn an_executables_signer_must_be_valid_at_the_validity_moment() {
         !trusted(&expired_directory, &built_after_expiry.image, &signed),
         "{REQUIREMENT}: a signer expired at the databases' build time"
     );
-    let (both_directory, _) = root_trusted(
-        "executable-signatures-moment-newest",
-        &chain,
-        Some(BUILT_WHILE_VALID),
-    );
-    let both_databases = both_directory.join("databases");
-    write_file(
-        &both_databases.join("main.cud"),
-        &unsigned_container(
-            "main",
-            &[("main.ndb", UNRELATED_SIGNATURE.as_bytes())],
+    for (daily_built, main_built, test) in [
+        (
+            BUILT_WHILE_VALID,
             BUILT_AFTER_EXPIRY,
+            "executable-signatures-moment-newest-last",
         ),
-    )
-    .unwrap();
-    let built_twice = compile(&both_databases, &both_directory, "newest").unwrap();
-    assert!(
-        !trusted(&both_directory, &built_twice.image, &signed),
-        "{REQUIREMENT}: the newest of the databases' build times, not an older one"
-    );
+        (
+            BUILT_AFTER_EXPIRY,
+            BUILT_WHILE_VALID,
+            "executable-signatures-moment-newest-first",
+        ),
+    ] {
+        let (both_directory, _) = root_trusted(test, &chain, Some(daily_built));
+        let both_databases = both_directory.join("databases");
+        write_file(
+            &both_databases.join("main.cud"),
+            &unsigned_container(
+                "main",
+                &[("main.ndb", UNRELATED_SIGNATURE.as_bytes())],
+                main_built,
+            ),
+        )
+        .unwrap();
+        let built_twice = compile(&both_databases, &both_directory, "newest").unwrap();
+        assert!(
+            !trusted(&both_directory, &built_twice.image, &signed),
+            "{REQUIREMENT}: the newest of the databases' build times, not an older one, with daily built at {daily_built} and main at {main_built}"
+        );
+    }
     let (loose_directory, loose) = root_trusted("executable-signatures-moment-none", &chain, None);
     assert!(
         !trusted(&loose_directory, &loose.image, &signed),
@@ -1621,6 +1622,46 @@ fn an_executables_signer_must_be_valid_at_the_validity_moment() {
     }
 
     countersigned(REQUIREMENT, &chain);
+    signing_times_read_within_their_field(REQUIREMENT, &chain);
+}
+
+fn signing_times_read_within_their_field(requirement: &str, chain: &Chain) {
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-signing-time-field",
+        chain,
+        Some(BUILT_AFTER_EXPIRY),
+    );
+    let certificates = [&chain.leaf, &chain.intermediate, &chain.stamper];
+    for (signed_at, trusts, case) in [
+        ("250101000000Z", true, "a whole signing time"),
+        ("2501010000Z", true, "a signing time without seconds"),
+        (
+            "250101000000Z0",
+            false,
+            "a signing time with a byte after it",
+        ),
+        ("250101000000", false, "a signing time without its Z"),
+        ("2501010000", false, "a signing time cut short"),
+        ("", false, "an empty signing time"),
+    ] {
+        let signing = Signing {
+            countersigning: Some(Countersigning {
+                stamper: &chain.stamper,
+                key: STAMPING_KEY,
+                signed_at,
+            }),
+            ..by_the_leaf(chain)
+        };
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(&certificates, &signing)
+            ),
+            trusts,
+            "{requirement}: a countersignature with {case}"
+        );
+    }
 }
 
 fn countersigned(requirement: &str, chain: &Chain) {

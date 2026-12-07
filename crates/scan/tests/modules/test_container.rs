@@ -24,7 +24,7 @@ pub const MAGIC: &[u8] = b"TOYC";
 pub const HEADER_LENGTH: u64 = 8;
 pub const VIEWED_AS: ObjectKind = ObjectKind::Text;
 pub const GENERIC: SignatureGroup = SignatureGroup(0);
-const RECOGNITION: SignatureGroup = SignatureGroup(15);
+pub const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const MOST_FOUND_AT_OFFSETS: u32 = 10;
 
 pub const WINDOW: u8 = b'W';

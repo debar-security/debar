@@ -373,6 +373,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let PassEnd::Finished { matched_groups, .. } = self.own_bytes(kind)? else {
             return Ok(Flow::Abort);
         };
+        if self.current().trusted_by_its_signature {
+            return Ok(Flow::Continue);
+        }
         if self.extra_pass(kind, &matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
@@ -1018,6 +1021,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if self.found_at_offsets(kind, &types_found)? == Flow::Abort {
             return Ok(PassEnd::Aborted);
         }
+        if self.current().trusted_by_its_signature {
+            return Ok(PassEnd::Finished {
+                types_found,
+                matched_groups,
+            });
+        }
         let found_kind = kind_after_full_scan(self.image, kind, &types_found)?;
         if found_kind != kind && self.retype(found_kind)? == Flow::Abort {
             return Ok(PassEnd::Aborted);
@@ -1074,6 +1083,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     if description.acts_in(current_kind) && self.retype(found.kind)? == Flow::Abort
                     {
                         return Ok(Flow::Abort);
+                    }
+                    if self.current().trusted_by_its_signature {
+                        return Ok(Flow::Continue);
                     }
                 }
                 OffsetAction::Embedded(embedded) => {

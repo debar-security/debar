@@ -9,7 +9,7 @@ use crate::authenticode::encoded_elements::{
 };
 use crate::authenticode::signed_data::{INDIRECT_DATA, SignedData};
 use crate::authenticode::trust_store::{HeldCertificate, Purpose, Signer, TrustStore};
-use crate::authenticode::validity_times::validity_time;
+use crate::authenticode::validity_times::signing_time;
 
 const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
@@ -413,7 +413,7 @@ fn countersigned_attributes(
                 return Err(Unread::Structure);
             }
         } else {
-            let signed_at = validity_time(encoded, &mut values)?;
+            let signed_at = signing_time(encoded, &mut values)?;
             if !signer.validity.holds_at(signed_at) {
                 return Err(Unread::Structure);
             }

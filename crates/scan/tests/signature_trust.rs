@@ -6,15 +6,18 @@
 mod test_container;
 
 use debar_formats::FormatModule;
-use debar_image::Image;
+use debar_image::{
+    Category, Image, KindDescription, ObjectKind, OwnBytes, PatternOutcome, PatternSignature,
+    Placement, RecognitionRank, TypeFinding,
+};
 use debar_platform::input::InputError;
 use debar_scan::{
     FormatModules, Matching, ObjectBytes, ScanReport, ScanSettings, Unobserved, Verdict,
     scan_with_modules,
 };
 use test_container::{
-    ContainerWriter, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE, add_body,
-    signed_test_container_image_builder,
+    ContainerWriter, RECOGNITION, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER,
+    TEST_CONTAINER_MODULE, add_body, exact, signed_test_container_image_builder,
 };
 
 const LISTING_CERTIFICATES: &[&dyn FormatModule] = &[&SIGNED_TEST_CONTAINER_MODULE];
@@ -113,4 +116,82 @@ fn an_object_is_never_trusted_by_a_module_that_lists_no_certificates() {
         vec![DETECTION, DETECTION],
         "the container's own bytes and its part are both scanned"
     );
+}
+
+const RETYPES_AS_THE_CONTAINER: &[u8] = b"RETYPEDASTHESIGNEDCONTAINER";
+
+fn matched_again_or_retyped(
+    kind: ObjectKind,
+    matched_again_as: Option<ObjectKind>,
+) -> KindDescription {
+    KindDescription {
+        format_name: format!("{kind:?}"),
+        groups: vec![test_container::GENERIC],
+        recognition: RecognitionRank {
+            priority: u32::from(kind.code()),
+            ..RecognitionRank::default()
+        },
+        own_bytes: OwnBytes::Matched {
+            as_kind: None,
+            recognising_types: true,
+        },
+        matched_again_as,
+        found_in_full_scan_retypes: if kind == TEST_CONTAINER {
+            vec![ObjectKind::BinaryData]
+        } else {
+            Vec::new()
+        },
+        found_at_an_offset: None,
+        executable: false,
+    }
+}
+
+#[test]
+fn trust_gained_while_an_object_is_retyped_ends_its_scan() {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    builder.describe_object_kind(
+        ObjectKind::BinaryData,
+        matched_again_or_retyped(ObjectKind::BinaryData, Some(ObjectKind::Text)),
+    );
+    builder.describe_object_kind(
+        TEST_CONTAINER,
+        matched_again_or_retyped(TEST_CONTAINER, None),
+    );
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: RECOGNITION,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &exact(RETYPES_AS_THE_CONTAINER),
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found: TEST_CONTAINER,
+                required: None,
+            }),
+        })
+        .unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut file = ContainerWriter::new()
+        .trusted_by_its_signature(CLEAN_TABLE)
+        .end()
+        .finish();
+    file[..4].copy_from_slice(b"\x00\x01\x02\x03");
+    file.extend_from_slice(RETYPES_AS_THE_CONTAINER);
+    file.extend_from_slice(DETECTED_BODY);
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&file),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut Unobserved,
+    );
+
+    assert_eq!(report.verdict, Verdict::Trusted, "{:?}", report.reported);
+    assert_eq!(reported_names(&report), Vec::<&str>::new());
 }

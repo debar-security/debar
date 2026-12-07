@@ -8,12 +8,45 @@ const UTC_TIME_LENGTH: u64 = 13;
 const GENERALIZED_TIME_LENGTH: u64 = 15;
 const UTC_CENTURY_TURN: i64 = 50;
 const ZULU: u8 = b'Z';
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimeWindow {
+    TheReferencesFixedWidth,
+    TheFieldsDeclaredLength,
+}
+
 pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SecondsSinceTheEpoch> {
+    let read = time_read(encoded, cursor, TimeWindow::TheReferencesFixedWidth)?;
+    Ok(read.moment)
+}
+
+pub fn signing_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SecondsSinceTheEpoch> {
+    let read = time_read(encoded, cursor, TimeWindow::TheFieldsDeclaredLength)?;
+    if read.declared_length == read.parsed_length {
+        Ok(read.moment)
+    } else {
+        Err(Unread::Structure)
+    }
+}
+
+struct TimeRead {
+    moment: SecondsSinceTheEpoch,
+    declared_length: u64,
+    parsed_length: u64,
+}
+
+fn time_read(encoded: &Encoded<'_>, cursor: &mut Cursor, window: TimeWindow) -> Reading<TimeRead> {
     let element = encoded.next(cursor)?;
-    let length = match element.tag {
+    let fixed_width = match element.tag {
         UTC_TIME => UTC_TIME_LENGTH,
         GENERALIZED_TIME => GENERALIZED_TIME_LENGTH,
         _ => return Err(Unread::Structure),
+    };
+    let length = match window {
+        TimeWindow::TheReferencesFixedWidth => fixed_width,
+        TimeWindow::TheFieldsDeclaredLength if element.contents.length <= fixed_width => {
+            element.contents.length
+        }
+        TimeWindow::TheFieldsDeclaredLength => return Err(Unread::Structure),
     };
     let text = encoded.bytes(element.contents.at, length)?;
     let mut digits = Digits { text: &text, at: 0 };
@@ -43,14 +76,18 @@ pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<Seco
         }
         second
     };
-    Ok(SecondsSinceTheEpoch::of_civil_time(CivilTime {
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-    }))
+    Ok(TimeRead {
+        moment: SecondsSinceTheEpoch::of_civil_time(CivilTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+        }),
+        declared_length: element.contents.length,
+        parsed_length: u64::try_from(digits.at.saturating_add(1)).unwrap_or(u64::MAX),
+    })
 }
 
 struct Digits<'t> {

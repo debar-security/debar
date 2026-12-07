@@ -239,14 +239,15 @@ impl SignedData {
     }
 
     #[must_use]
+    pub fn indirect_data_embedded(&self) -> Vec<u8> {
+        self.indirect_data
+            .clone()
+            .unwrap_or_else(|| indirect_data_contents(&self.file_digest))
+    }
+
+    #[must_use]
     pub fn content_info(&self) -> Vec<u8> {
-        let indirect_data = element(
-            SEQUENCE,
-            &self
-                .indirect_data
-                .clone()
-                .unwrap_or_else(|| indirect_data_contents(&self.file_digest)),
-        );
+        let indirect_data = element(SEQUENCE, &self.indirect_data_embedded());
         let signer = self.signer_info.clone().unwrap_or_else(|| {
             element(
                 SEQUENCE,
@@ -390,8 +391,7 @@ pub fn executable_signed_by(
     executable: Vec<u8>,
 ) -> Vec<u8> {
     signed_data.file_digest = authenticode_sha256(&executable);
-    signed_data.signer_info =
-        Some(signing.signer_info(&indirect_data_contents(&signed_data.file_digest)));
+    signed_data.signer_info = Some(signing.signer_info(&signed_data.indirect_data_embedded()));
     with_certificate_table(
         executable,
         &certificate_table(
