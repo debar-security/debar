@@ -8,7 +8,9 @@ use crate::authenticode::{
 use crate::context::{ModuleContext, SignatureTrust};
 use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
-use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
+use crate::module::{
+    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+};
 use crate::object::Object;
 
 pub struct WindowsExecutableSignatures;
@@ -115,7 +117,18 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
                     held.trust.moment,
                 )?;
                 Ok(match judgement {
-                    Judgement::Trusted => Some(ModuleOutput::ObjectTrusted),
+                    Judgement::Trusted => {
+                        let table = list.certificate_table();
+                        Some(ModuleOutput::ObjectTrusted {
+                            certificate_table: Part {
+                                bytes: PartBytes::Window {
+                                    offset: table.offset,
+                                    length: table.length,
+                                },
+                                role: PartRole::Child { kind: None },
+                            },
+                        })
+                    }
                     Judgement::NotTrusted => None,
                 })
             }

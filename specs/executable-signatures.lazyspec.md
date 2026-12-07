@@ -54,7 +54,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
 - Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512.
 - No signature verifies whose value is not below the key's modulus.
-- A trusted executable reports no detection and its verdict is trusted: none of its signatures or hashes are matched and nothing inside it is scanned. An archive holding it is scanned as usual.
+- A trusted executable reports no detection and its verdict is trusted: none of its signatures or hashes are matched and nothing inside it but its certificate table is scanned. An archive holding it is scanned as usual.
 - An executable that embeds a blocked certificate is never trusted by its signature.
 - An executable changed after it was signed, or whose chain or signatures do not verify, is scanned as any other.
 
@@ -68,6 +68,12 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - The length the certificate table declares must equal the size the security directory entry gives it.
 - After the signature, the table may hold at most 7 bytes, each of them zero.
 - Otherwise the executable is scanned as any other; the certificates its signature embeds are still read and blocked.
+
+## A Trusted Executable's Certificate Table Is Still Scanned
+
+- Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, counted against the limits like any other.
+- A detection in the table, such as one in bytes the signature does not cover, is reported, and the executable is not trusted and is scanned as any other.
+- A table the limits refuse to scan leaves the executable untrusted, scanned as any other.
 
 ## matching.certificate-trust Turned Off Trusts No Executable By Its Signature
 

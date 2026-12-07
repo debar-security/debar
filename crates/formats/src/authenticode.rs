@@ -40,13 +40,21 @@ pub struct CertificateList {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CertificateTable {
+    pub offset: u64,
+    pub length: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Signature {
     signed: SignedData,
     digested_regions: [Span; 3],
     declared_length_agrees: bool,
+    table: CertificateTable,
 }
 
 struct SignatureInTheTable {
+    table: CertificateTable,
     signature: Span,
     digested_regions: [Span; 3],
     declared_length_agrees: bool,
@@ -81,6 +89,7 @@ impl CertificateList {
                     signed,
                     digested_regions: in_the_table.digested_regions,
                     declared_length_agrees: in_the_table.declared_length_agrees,
+                    table: in_the_table.table,
                 },
             })),
             Err(Unread::Structure) => Ok(None),
@@ -106,6 +115,10 @@ impl CertificateList {
             }
         }
         Ok(ListedCertificate::EveryOneRead)
+    }
+
+    pub const fn certificate_table(&self) -> CertificateTable {
+        self.signature.table
     }
 
     pub fn judge(
@@ -191,6 +204,10 @@ fn signature_in_the_table(
         return Ok(None);
     }
     Ok(Some(SignatureInTheTable {
+        table: CertificateTable {
+            offset,
+            length: u64::from(entry.size),
+        },
         signature: Span {
             at: offset.saturating_add(TABLE_HEADER_BYTES),
             length: u64::from(entry.size).saturating_sub(TABLE_HEADER_BYTES),
@@ -219,6 +236,9 @@ fn table_ends_the_file_after_the_headers(entry: &CertificateTableEntry, length: 
     u64::from(entry.size) >= TABLE_HEADER_BYTES
         && entry.entry_end <= u64::from(entry.aligned_header_bytes)
         && entry.offset != 0
-        && u64::from(entry.offset.wrapping_add(entry.size)) == length
+        && entry
+            .offset
+            .checked_add(entry.size)
+            .is_some_and(|end| u64::from(end) == length)
         && entry.entry_end <= u64::from(entry.offset)
 }

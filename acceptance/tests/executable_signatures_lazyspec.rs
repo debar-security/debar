@@ -1486,6 +1486,15 @@ fn an_executable_is_trusted_only_when_its_certificate_table_holds_nothing_but_it
         );
     }
     let table = table_holding(&[]);
+    let shorter = u32::try_from(table.len() - 8).unwrap();
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &with_table(executable.clone(), table.clone(), Some(shorter))
+        ),
+        "{REQUIREMENT}: a declared length shorter than the directory's size"
+    );
     let longer = u32::try_from(table.len() + 8).unwrap();
     assert!(
         !trusted(
@@ -1592,4 +1601,71 @@ fn native_detections(scanned: &Value) -> Vec<String> {
         .filter_map(|detection| detection["name"].as_str())
         .map(str::to_owned)
         .collect()
+}
+
+const PAYLOAD: &[u8] = b"an unsigned payload";
+const PAYLOAD_NAME: &str = "Test.Payload.UNOFFICIAL";
+const UNKNOWN_ATTRIBUTE: &[u8] = &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x7f, 0x7f];
+
+fn payload_databases(test: &str, chain: &Chain) -> (PathBuf, CompiledImage) {
+    let (directory, compiled) = root_trusted(test, chain, Some(BUILT_WHILE_VALID));
+    let databases = directory.join("databases");
+    write_file(
+        &databases.join("payload.ndb"),
+        format!("Test.Payload:0:*:{}\n", lowercase_hex(PAYLOAD)).as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "payload").unwrap();
+    (directory, compiled)
+}
+
+#[test]
+fn a_trusted_executables_certificate_table_is_still_scanned() {
+    const REQUIREMENT: &str = "A Trusted Executable's Certificate Table Is Still Scanned";
+    let chain = chain();
+    let (directory, compiled) = payload_databases("executable-signatures-table-scanned", &chain);
+    let clean = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(&chain));
+    assert!(
+        trusted(&directory, &compiled.image, &clean),
+        "{REQUIREMENT}: a clean table"
+    );
+
+    let executable = unsigned_executable();
+    let mut with_lists = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+    with_lists.revocation_lists = Some(element(OCTET_STRING, PAYLOAD));
+    let in_the_lists = executable_signed_by(with_lists, &by_the_leaf(&chain), executable.clone());
+    let mut signing = by_the_leaf(&chain);
+    signing.unauthenticated = vec![attribute(
+        UNKNOWN_ATTRIBUTE,
+        &element(OCTET_STRING, PAYLOAD),
+    )];
+    let in_an_attribute = signed_with(&[&chain.leaf, &chain.intermediate], &signing);
+    for (contents, case) in [
+        (&in_the_lists, "a payload in the revocation lists"),
+        (
+            &in_an_attribute,
+            "a payload in an unknown unsigned attribute",
+        ),
+    ] {
+        let (verdict, names) = verdict_and_detections(&directory, &compiled.image, contents);
+        assert_eq!(verdict, "strong_indicator", "{REQUIREMENT}: {case}");
+        assert_eq!(
+            names,
+            sorted(&[MARKER, PAYLOAD_NAME]),
+            "{REQUIREMENT}: {case} is detected and the executable scanned as any other"
+        );
+    }
+
+    let refused = reports(
+        &directory,
+        &compiled.image,
+        &["--every-match", "--max-files", "1"],
+        &clean,
+    );
+    let names: Vec<String> = refused.iter().flat_map(detections).collect();
+    assert_eq!(
+        names,
+        [MARKER],
+        "{REQUIREMENT}: a table the limits refuse leaves the executable untrusted"
+    );
 }

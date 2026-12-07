@@ -438,16 +438,33 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     any_certificate_blocked = !blocked.is_empty();
                     self.certificates_blocked(std::mem::take(&mut blocked))?
                 }
-                Ok(Some(ModuleOutput::ObjectTrusted)) => {
-                    if !any_certificate_blocked {
-                        self.layers.trust_the_current_by_its_signature();
-                        return Ok(Flow::Continue);
+                Ok(Some(ModuleOutput::ObjectTrusted { certificate_table })) => {
+                    if any_certificate_blocked {
+                        Flow::Continue
+                    } else {
+                        return self.trusted_if_its_certificate_table_is_clean(certificate_table);
                     }
-                    Flow::Continue
                 }
             };
             if flow == Flow::Abort {
                 return Ok(Flow::Abort);
+            }
+        }
+    }
+
+    fn trusted_if_its_certificate_table_is_clean(
+        &mut self,
+        certificate_table: Part<'o>,
+    ) -> Result<Flow, ScanFailure> {
+        let alerts_before = self.current().evidence.alerts_recorded();
+        match self.scan_part(certificate_table)? {
+            Child::Aborted => Ok(Flow::Abort),
+            Child::Refused(_) => Ok(Flow::Continue),
+            Child::Scanned | Child::Trusted => {
+                if self.current().evidence.alerts_recorded() == alerts_before {
+                    self.layers.trust_the_current_by_its_signature();
+                }
+                Ok(Flow::Continue)
             }
         }
     }

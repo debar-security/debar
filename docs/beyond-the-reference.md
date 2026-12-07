@@ -116,13 +116,13 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/executable-signatures.lazyspec.md`, "An Executable's Signer Must Be Valid At The Databases' Build Time Or At The Moment Set".
 - **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file with its clock at that moment, which its trust follows. Judging at a fixed moment keeps the verdict the same on every run (Constitution §16), a person's decision recorded on [#212](https://github.com/debar-security/debar/issues/212). The opposite case, a file the reference scanner scans because its signer has expired at its clock while Debar trusts it at the databases' build time, is a detection Debar does not make.
 
-## A signed executable whose certificate table holds more than its signature is scanned
+## A trusted executable's certificate table is scanned, and one holding more than its signature is not trusted
 
-- **Debar reports**: the detections of a Windows executable whose certificate table holds bytes after its Authenticode signature beyond at most 7 zero bytes of alignment, or whose table declares a length other than the security directory entry's size, even when the signature verifies through a trusting certificate rule.
-- **The reference scanner reports**: `OK` for the same file when the signature verifies through a trusting certificate rule, without scanning the bytes after the signature.
-- **Settings that matter**: trusting certificate rules (`.crb`).
-- **Proved by**: `specs/executable-signatures.lazyspec.md`, "An Executable Is Trusted Only When Its Certificate Table Holds Nothing But Its Signature".
-- **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file without a trusting rule; the bytes after the signature are outside what the signature covers, so its trust says nothing about them. Admitted on the owner's delegated authority, with the reference's verdict on the same files recorded in the format's study folder.
+- **Debar reports**: the detections of a Windows executable whose Authenticode signature verifies through a trusting certificate rule when its certificate table holds anything a signature detects, including bytes the signature does not cover, such as revocation lists, unsigned attributes or other unsigned elements of the signed data; the whole table is scanned as an object inside the executable before the signature may trust it. It also reports the detections of such an executable whose table declares a length other than the security directory entry's size, or holds more than 7 zero bytes of alignment after the signature.
+- **The reference scanner reports**: `OK` for the same file when the signature verifies through a trusting certificate rule, without scanning the certificate table.
+- **Settings that matter**: trusting certificate rules (`.crb`); `matching.certificate-trust`; the limits, since a table the limits refuse to scan leaves the executable untrusted.
+- **Proved by**: `specs/executable-signatures.lazyspec.md`, "A Trusted Executable's Certificate Table Is Still Scanned" and "An Executable Is Trusted Only When Its Certificate Table Holds Nothing But Its Signature".
+- **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file without a trusting rule; the bytes they are found in are outside what the signature covers, so its trust says nothing about them. Admitted on the owner's delegated authority, with the reference's verdict on the same files recorded in the format's study folder.
 
 # Gaps
 

@@ -1,7 +1,7 @@
 use sha2::{Digest as _, Sha256};
 
 use crate::authenticode_signing::{
-    Signing, TestKey, basic_constraints, indirect_data_contents, tbs_signature,
+    SECOND_CONTEXT, Signing, TestKey, basic_constraints, indirect_data_contents, tbs_signature,
 };
 use crate::windows_executable::{WindowsExecutable, WindowsSection};
 
@@ -215,6 +215,7 @@ pub struct SignedData {
     pub certificates: Vec<Vec<u8>>,
     pub file_digest: [u8; 32],
     pub signer_info: Option<Vec<u8>>,
+    pub revocation_lists: Option<Vec<u8>>,
 }
 
 impl SignedData {
@@ -231,6 +232,7 @@ impl SignedData {
                 .collect(),
             file_digest: [0; 32],
             signer_info: None,
+            revocation_lists: None,
         }
     }
 
@@ -256,6 +258,10 @@ impl SignedData {
                     ]),
                 ),
                 element(self.certificates_tag, &self.certificates.concat()),
+                self.revocation_lists
+                    .as_ref()
+                    .map(|lists| element(SECOND_CONTEXT, lists))
+                    .unwrap_or_default(),
                 element(SET, &signer),
             ]),
         );

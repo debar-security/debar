@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
-    ContextOfTheObject, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    ContextOfTheObject, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
     ProducedBytesHeld, Room, SignatureTrust, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
@@ -191,8 +191,13 @@ fn certificate_moduli(object: &CountedReads<'_>, work: WorkMeter, trusting: bool
                 assert!(!ended);
                 ended = true;
             }
-            Ok(Some(ModuleOutput::ObjectTrusted)) => {
+            Ok(Some(ModuleOutput::ObjectTrusted { certificate_table })) => {
                 assert!(ended && trusting);
+                assert!(matches!(
+                    certificate_table.bytes,
+                    PartBytes::Window { offset, length }
+                        if offset.checked_add(length) == Some(ObjectBytes::length(object))
+                ));
             }
             Ok(None) | Err(ModuleError::Input(InputError::WorkSpent)) => return moduli,
             Err(ModuleError::Damaged { at }) => {
