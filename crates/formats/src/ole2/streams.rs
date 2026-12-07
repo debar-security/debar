@@ -20,8 +20,8 @@ use crate::ole2::project_text_reading::{LocatedSegment, ProjectTextReading, chec
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
-use crate::ole2::zlib_stream::{Inflated, Inflation, inflate};
-use crate::pulled::{PullFactory, PulledWhole, Regenerated, pull_all};
+use crate::ole2::zlib_stream::{Inflation, inflate};
+use crate::pulled::{PullFactory, pull_into};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
@@ -223,7 +223,7 @@ impl<'o> Pass<'o> {
         &mut self,
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
-    ) -> Result<bool, InputError> {
+    ) -> Result<bool, ModuleError> {
         while let Some(visit) = self.next_visit(context)? {
             let entry = match visit {
                 Visit::Stream { entry, .. } => entry,
@@ -252,12 +252,12 @@ impl<'o> Pass<'o> {
         chain: StreamChain,
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
-    ) -> Result<(), InputError> {
+    ) -> Result<(), ModuleError> {
         let stream = ChainedStream::measured(Rc::clone(&self.sectors), chain)?;
         if !self.findings.is_hangul && carries_the_compressed_stream_mark(&stream)? {
             let compressed = Object::regenerable(Box::new(stream), context.work());
             if let Some(inflated) = compressed.onward_from(COMPRESSED_STREAM_MARK_AT) {
-                inflated_stream(inflated, context, pending)?;
+                inflated_stream(&inflated, context, pending)?;
             }
             return Ok(());
         }
@@ -309,7 +309,7 @@ impl<'o> FolderPass<'o> {
         &mut self,
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
-    ) -> Result<bool, InputError> {
+    ) -> Result<bool, ModuleError> {
         if context.last_part() == Some(PartOutcome::Refused(Limit::MostFiles)) {
             return Ok(false);
         }
@@ -341,7 +341,7 @@ impl<'o> FolderPass<'o> {
         dir: StreamChain,
         folder: FolderId,
         context: &mut ModuleContext,
-    ) -> Result<Option<PartBytes<'o>>, InputError> {
+    ) -> Result<Option<PartBytes<'o>>, ModuleError> {
         let room = context.room_to_produce();
         let work = context.work();
         let located = match self.located_project(dir, folder, room, &work)? {
@@ -371,21 +371,9 @@ impl<'o> FolderPass<'o> {
                 work.clone(),
             ))
         });
-        let room_for_the_text = room.saturating_sub(checked.held_bytes);
-        if checked.length > room_for_the_text {
-            return Ok(Some(PartBytes::Regenerable(Box::new(Regenerated::new(
-                reading,
-                checked.length,
-            )))));
-        }
-        Ok(Some(
-            match pull_all(reading().as_mut(), room_for_the_text)? {
-                PulledWhole::Held(text) => PartBytes::Produced(text),
-                PulledWhole::Measured(length) => {
-                    PartBytes::Regenerable(Box::new(Regenerated::new(reading, length)))
-                }
-            },
-        ))
+        let mut production = context.produce()?;
+        pull_into(reading().as_mut(), production.as_mut())?;
+        Ok(Some(PartBytes::Kept(production.finished())))
     }
 
     fn located_project(
@@ -485,16 +473,17 @@ fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<bool
 }
 
 fn inflated_stream<'o>(
-    compressed: Object<'o>,
+    compressed: &Object<'o>,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
-) -> Result<(), InputError> {
+) -> Result<(), ModuleError> {
     let left = context.scan_bytes_left();
     let cut = match (context.largest_file(), left) {
         (Some(largest), Some(left)) => Some(largest.min(left)),
         (largest, left) => largest.or(left),
     };
-    let (inflation, extent) = inflate(&compressed, cut, context.room_to_produce())?;
+    let mut production = context.produce()?;
+    let (inflation, extent) = inflate(compressed, cut, production.as_mut())?;
     if let Extent::Cut {
         dropped_bytes_end_at,
     } = extent
@@ -505,14 +494,10 @@ fn inflated_stream<'o>(
             Limit::LargestFile
         });
     }
-    let bytes = match inflation {
+    match inflation {
         Inflation::Failed => return Ok(()),
-        Inflation::Held(bytes) => PartBytes::Produced(bytes),
-        Inflation::Measured(length) => {
-            PartBytes::Regenerable(Box::new(Inflated::new(compressed, length)))
-        }
-    };
-    pending.push_back(child(bytes));
+        Inflation::Kept => pending.push_back(child(PartBytes::Kept(production.finished()))),
+    }
     Ok(())
 }
 

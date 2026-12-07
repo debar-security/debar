@@ -8,7 +8,7 @@ use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
 use crate::object::Object;
-use crate::plain_text::normalised_text::{NormalisedText, PieceLength, Regenerated, normalise};
+use crate::plain_text::normalised_text::{PieceLength, normalise};
 
 pub struct PlainText;
 
@@ -109,12 +109,9 @@ impl<'o> PartSource<'o> for TextView<'o> {
         else {
             return self.next(context);
         };
-        let bytes = match normalise(&object, piece, context.room_to_produce_a_part())? {
-            NormalisedText::Held(bytes) => PartBytes::Produced(bytes),
-            NormalisedText::Measured(length) => {
-                PartBytes::Regenerable(Box::new(Regenerated::new(object, piece, length)))
-            }
-        };
+        let mut production = context.produce()?;
+        normalise(&object, piece, production.as_mut())?;
+        let bytes = PartBytes::Kept(production.finished());
         Ok(Some(ModuleOutput::Part(Part {
             bytes,
             role: PartRole::View {

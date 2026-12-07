@@ -703,31 +703,16 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_decompressed_gzip_or_z
         ),
     ] {
         let held = scanned_from_the_file(&image, test, &file, None);
-        let produced_again = scanned_from_the_file(&image, test, &file, Some("0B"));
+        let spilled = scanned_from_the_file(&image, test, &file, Some("0B"));
         assert_eq!(held.detections, [IN_A_MEMBER], "{REQUIREMENT}: {test}");
-        assert_eq!(
-            produced_again.detections, held.detections,
-            "{REQUIREMENT}: {test}"
+        assert_eq!(spilled.detections, held.detections, "{REQUIREMENT}: {test}");
+        assert_eq!(spilled.verdict, held.verdict, "{REQUIREMENT}: {test}");
+        assert!(
+            spilled.bytes_read <= held.bytes_read,
+            "{REQUIREMENT}: {test} read {} bytes of the file at 0B and {} at the default",
+            spilled.bytes_read,
+            held.bytes_read
         );
-        assert_eq!(
-            produced_again.verdict, held.verdict,
-            "{REQUIREMENT}: {test}"
-        );
-        if test == "produced-bytes-gzip" {
-            assert!(
-                produced_again.bytes_read <= held.bytes_read,
-                "{REQUIREMENT}: {test} read {} bytes of the file at 0B and {} at the default",
-                produced_again.bytes_read,
-                held.bytes_read
-            );
-        } else {
-            assert!(
-                produced_again.bytes_read > held.bytes_read,
-                "{REQUIREMENT}: {test} read {} bytes of the file at 0B and {} at the default",
-                produced_again.bytes_read,
-                held.bytes_read
-            );
-        }
     }
 }
 
@@ -1239,11 +1224,8 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_pdfs_object_streams() 
         objects_only.bytes_read_again
     );
 
-    a_pdf_in_a_member_produced_again_stops_on_scan_time_named(&image, REQUIREMENT);
-    a_pdf_in_a_member_produced_again_sees_alike_or_stops_on_the_read_allowance_named(
-        &image,
-        REQUIREMENT,
-    );
+    a_pdf_in_a_zip_member_stops_on_scan_time_named(&image, REQUIREMENT);
+    a_pdf_in_a_zip_member_sees_alike_at_any_read_allowance(&image, REQUIREMENT);
 }
 
 const ONE_GIBIBYTE: u32 = 1 << 30;
@@ -1606,7 +1588,8 @@ fn a_section_over_one_gibibyte_is_still_skipped_and_named(image: &Image<'_>, req
 }
 
 #[test]
-fn section_hashing_of_a_program_produced_again_from_a_zip_member_counts_its_decode() {
+fn section_hashing_of_a_program_kept_from_a_zip_member_costs_what_hashing_the_program_itself_does()
+{
     let program = SPREAD.program();
     let member = zip_file_with_a_member_sized_only_in_its_central_directory("program", &program);
     let settings = settings(&[("memory.produced-bytes", "0B".to_owned())]);
@@ -1619,15 +1602,9 @@ fn section_hashing_of_a_program_produced_again_from_a_zip_member_counts_its_deco
     let hashing_work = |scanned: &[u8]| work_with(scanned, SPREAD.sections) - work_with(scanned, 0);
 
     let hashing_the_program_itself = hashing_work(&program);
-    let hashing_it_produced_again = hashing_work(&member);
+    let hashing_it_kept = hashing_work(&member);
 
-    let decoded_window = 64 * 1024;
-    let one_decode_past_its_first_window =
-        (u64::try_from(program.len()).unwrap() - decoded_window) / 256;
-    assert!(
-        hashing_it_produced_again >= hashing_the_program_itself + one_decode_past_its_first_window,
-        "{hashing_the_program_itself} hashing the program itself, {hashing_it_produced_again} hashing it produced again"
-    );
+    assert_eq!(hashing_it_kept, hashing_the_program_itself);
 }
 
 const MARK: &[u8] = b"MARK";
@@ -1695,11 +1672,13 @@ fn logical_image_and_bodies(
     builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
     builder.add_type_magic(MagicTable::Files, 0, XZ_MAGIC, ObjectKind::Xz);
     builder.add_type_magic(MagicTable::Files, 0, ZIP_MAGIC, ObjectKind::Zip);
+    builder.add_type_magic(MagicTable::Files, 0, PDF_MAGIC, ObjectKind::Pdf);
     for kind in [
         ObjectKind::BinaryData,
         ObjectKind::Gzip,
         ObjectKind::Xz,
         ObjectKind::Zip,
+        ObjectKind::Pdf,
         ObjectKind::Text,
     ] {
         builder.describe_object_kind(kind, matched_kind(kind));
@@ -2745,11 +2724,8 @@ fn bytes_in_memory_are_matched_where_they_are(requirement: &str) {
     let image = Image::open(&image).unwrap();
     let contents = backreference_across_pages_contents();
     {
-        let test = "whole-object-bytes-held-zip-member";
-        let member = file_holding(
-            test,
-            &zip_file_with_a_member_sized_only_in_its_central_directory("held", &contents),
-        );
+        let test = "whole-object-bytes-held-pdf-stream";
+        let member = file_holding(test, &pdf_with_one_stream(&zlib(&contents), 1));
         let held = scanned_whole(&image, &member, &[]);
         let at_0b = scanned_whole(&image, &member, &whole_object_bytes(Some("0B")));
         assert_eq!(
@@ -2764,6 +2740,10 @@ fn bytes_in_memory_are_matched_where_they_are(requirement: &str) {
         );
     }
     for (test, member) in [
+        (
+            "whole-object-bytes-kept-zip-member",
+            zip_file_with_a_member_sized_only_in_its_central_directory("kept", &contents),
+        ),
         ("whole-object-bytes-kept-gzip-member", gzip_file(&contents)),
         (
             "whole-object-bytes-kept-xz-member",
@@ -2886,8 +2866,10 @@ fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &
 fn a_decoded_object_paged_reaches_the_scan_time_sooner(image: &Image<'_>, requirement: &str) {
     let filler = vec![b'.'; 8 * 1024 * 1024];
     let contents = marked(&[&filler, b" x123y var abc=abc; CMP:\x02\x01 ", TAIL]);
-    let member = zip_file_with_a_member_sized_only_in_its_central_directory("decoded", &contents);
-    let decoded = file_holding("whole-object-bytes-decoded-zip", &member);
+    let decoded = file_holding(
+        "whole-object-bytes-decoded-pdf-stream",
+        &pdf_with_one_stream(&zlib(&contents), 1),
+    );
     produced_again_reaches_the_scan_time_sooner(image, &decoded, requirement);
 }
 
@@ -3031,7 +3013,7 @@ fn detected(report: &ScanReport) -> Vec<String> {
     names
 }
 
-fn a_pdf_in_a_member_produced_again_stops_on_scan_time_named(image: &Image<'_>, requirement: &str) {
+fn a_pdf_in_a_zip_member_stops_on_scan_time_named(image: &Image<'_>, requirement: &str) {
     let file = pdf_of_scripts_after_a_decoy();
     let test = "object-streams-in-a-zip-member-scan-time";
     let held_nowhere = || ("memory.produced-bytes", "0B".to_owned());
@@ -3077,10 +3059,7 @@ fn a_pdf_in_a_member_produced_again_stops_on_scan_time_named(image: &Image<'_>, 
     }
 }
 
-fn a_pdf_in_a_member_produced_again_sees_alike_or_stops_on_the_read_allowance_named(
-    image: &Image<'_>,
-    requirement: &str,
-) {
+fn a_pdf_in_a_zip_member_sees_alike_at_any_read_allowance(image: &Image<'_>, requirement: &str) {
     let file = pdf_of_scripts_after_a_decoy();
     let test = "object-streams-in-a-zip-member-reads";
     let scan_size = || ("limits.scan-size", "4MiB".to_owned());
@@ -3090,8 +3069,6 @@ fn a_pdf_in_a_member_produced_again_sees_alike_or_stops_on_the_read_allowance_na
         "{requirement}: {test} {:?}",
         held.report.completion
     );
-    let mut stops = 0;
-    let mut alike = 0;
     let mut read_holding_nothing = Vec::new();
     for reads in ["1", "2", "4", "8"] {
         let produced_again = report_from_the_file(
@@ -3106,36 +3083,28 @@ fn a_pdf_in_a_member_produced_again_sees_alike_or_stops_on_the_read_allowance_na
         );
         read_holding_nothing.push(produced_again.bytes_read);
         let completion = &produced_again.report.completion;
-        let complete = matches!(completion, Completion::Complete);
-        let stopped_on_the_allowance = matches!(
-            completion,
-            Completion::Incomplete(ScanFailure::Input(InputError::AllowanceSpent { .. }))
-        );
         assert!(
-            complete || stopped_on_the_allowance,
+            matches!(completion, Completion::Complete),
             "{requirement}: {test} at {reads} reads, read {} bytes against {} at the default: {completion:?} {:?}",
             produced_again.bytes_read,
             held.bytes_read,
             produced_again.report.limits
         );
-        if complete {
-            alike += 1;
-            assert_eq!(
-                detected(&produced_again.report),
-                detected(&held.report),
-                "{requirement}: {test} at {reads} reads"
-            );
-            assert_eq!(
-                produced_again.report.verdict, held.report.verdict,
-                "{requirement}: {test} at {reads} reads"
-            );
-        } else {
-            stops += 1;
-        }
+        assert_eq!(
+            detected(&produced_again.report),
+            detected(&held.report),
+            "{requirement}: {test} at {reads} reads"
+        );
+        assert_eq!(
+            produced_again.report.verdict, held.report.verdict,
+            "{requirement}: {test} at {reads} reads"
+        );
     }
     assert!(
-        stops > 0 && alike > 0,
-        "{requirement}: {test} stopped {stops} times and saw alike {alike} times, reading {} bytes at the default and {read_holding_nothing:?} at 0B",
+        read_holding_nothing
+            .iter()
+            .all(|read| *read <= held.bytes_read),
+        "{requirement}: {test} read {} bytes at the default and {read_holding_nothing:?} at 0B",
         held.bytes_read
     );
 }

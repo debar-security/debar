@@ -40,8 +40,6 @@ pub struct ConvertedModule {
 
 pub struct CheckedText {
     pub segments: Rc<[TextSegment]>,
-    pub length: u64,
-    pub held_bytes: u64,
     pub cut_by_the_module_size: bool,
 }
 
@@ -280,8 +278,6 @@ impl<'o> Modules<'o> {
         }
         CheckedText {
             segments: segments.into(),
-            length,
-            held_bytes: self.held_bytes,
             cut_by_the_module_size: self.cut_by_the_module_size,
         }
     }

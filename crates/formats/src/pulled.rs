@@ -2,6 +2,8 @@ use std::cell::RefCell;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_store::Production;
+use crate::module::ModuleError;
 use crate::object::Object;
 
 const SOURCE_READ_BYTES: u64 = 64 * 1024;
@@ -52,6 +54,18 @@ impl Pull for WindowSource<'_> {
         self.at = self.at.saturating_add(wanted);
         Ok(true)
     }
+}
+
+pub fn pull_into(
+    source: &mut dyn Pull,
+    production: &mut dyn Production,
+) -> Result<(), ModuleError> {
+    let mut fresh = Vec::new();
+    while source.pull(&mut fresh)? {
+        production.write(&fresh)?;
+        fresh.clear();
+    }
+    Ok(())
 }
 
 pub fn pull_all(source: &mut dyn Pull, most_held: u64) -> Result<PulledWhole, InputError> {

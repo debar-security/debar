@@ -1,9 +1,9 @@
-use std::cell::RefCell;
-
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::{Decompress, FlushDecompress};
 
+use crate::byte_store::Production;
 use crate::limits::Extent;
+use crate::module::ModuleError;
 use crate::object::Object;
 
 const COMPRESSED_READ_BYTES: usize = 16 * 1024;
@@ -14,15 +14,14 @@ const ZLIB_HEADER: bool = true;
 
 pub enum Inflation {
     Failed,
-    Held(Vec<u8>),
-    Measured(u64),
+    Kept,
 }
 
 pub fn inflate(
     compressed: &Object<'_>,
     largest_file: Option<u64>,
-    most_held: u64,
-) -> Result<(Inflation, Extent), InputError> {
+    production: &mut dyn Production,
+) -> Result<(Inflation, Extent), ModuleError> {
     let whole_buffers_allowed = largest_file.map(|largest| {
         largest
             .checked_div(OUTPUT_BUFFER_BYTES)
@@ -32,145 +31,36 @@ pub fn inflate(
     let decoded_at_most = whole_buffers_allowed.map_or(u64::MAX, |allowed| {
         allowed.saturating_add(OUTPUT_BUFFER_BYTES)
     });
+    let kept_as_inflated = whole_buffers_allowed.unwrap_or(u64::MAX);
     let mut stream = Stream::new(compressed.clone(), decoded_at_most);
-    let mut held = Some(Vec::new());
+    let mut past_what_is_kept_as_inflated = Vec::new();
     let mut window = vec![0u8; DECODED_WINDOW_BYTES];
     loop {
+        let before = stream.produced;
         let produced = stream.next_bytes(&mut window)?;
         let Some(fresh) = window.get(..produced).filter(|fresh| !fresh.is_empty()) else {
             break;
         };
-        if let Some(bytes) = &mut held {
-            if fresh.length().saturating_add(bytes.as_slice().length()) > most_held {
-                held = None;
-            } else {
-                bytes.extend_from_slice(fresh);
-            }
-        }
+        let kept_now = usize::try_from(kept_as_inflated.saturating_sub(before))
+            .unwrap_or(usize::MAX)
+            .min(fresh.len());
+        let (now, later) = fresh.split_at(kept_now);
+        production.write(now)?;
+        past_what_is_kept_as_inflated.extend_from_slice(later);
     }
     if stream.failed && stream.produced == 0 {
         return Ok((Inflation::Failed, Extent::Whole));
     }
-    let (length, extent) = match (largest_file, whole_buffers_allowed) {
-        (Some(largest), Some(allowed)) if stream.produced > largest => (
-            allowed,
-            Extent::Cut {
-                dropped_bytes_end_at: stream.produced,
-            },
-        ),
-        _ => (stream.produced, Extent::Whole),
+    let extent = match largest_file {
+        Some(largest) if stream.produced > largest => Extent::Cut {
+            dropped_bytes_end_at: stream.produced,
+        },
+        _ => {
+            production.write(&past_what_is_kept_as_inflated)?;
+            Extent::Whole
+        }
     };
-    let decoded = match held {
-        Some(mut bytes) => {
-            bytes.truncate(usize::try_from(length).unwrap_or(usize::MAX));
-            Inflation::Held(bytes)
-        }
-        None => Inflation::Measured(length),
-    };
-    Ok((decoded, extent))
-}
-
-pub struct Inflated<'o> {
-    compressed: Object<'o>,
-    length: u64,
-    reading: RefCell<Reading<'o>>,
-}
-
-impl<'o> Inflated<'o> {
-    pub fn new(compressed: Object<'o>, length: u64) -> Self {
-        let reading = RefCell::new(Reading::from_the_start(&compressed, length));
-        Self {
-            compressed,
-            length,
-            reading,
-        }
-    }
-}
-
-impl ObjectBytes for Inflated<'_> {
-    fn length(&self) -> u64 {
-        self.length
-    }
-
-    fn start_over(&self) {
-        *self.reading.borrow_mut() = Reading::from_the_start(&self.compressed, self.length);
-    }
-
-    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        let wanted = into.length();
-        if offset
-            .checked_add(wanted)
-            .is_none_or(|end| end > self.length)
-        {
-            return Err(InputError::BeyondTheEnd {
-                offset,
-                wanted,
-                length: self.length,
-            });
-        }
-        let mut reading = self.reading.borrow_mut();
-        if offset < reading.window_start {
-            *reading = Reading::from_the_start(&self.compressed, self.length);
-        }
-        let mut filled = 0usize;
-        while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
-            let at = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
-            let copied = reading.copy_from(at, rest)?;
-            if copied == 0 {
-                return Err(InputError::BeyondTheEnd {
-                    offset: at,
-                    wanted: rest.length(),
-                    length: self.length,
-                });
-            }
-            filled = filled.saturating_add(copied);
-        }
-        Ok(())
-    }
-}
-
-struct Reading<'o> {
-    stream: Stream<'o>,
-    window: Vec<u8>,
-    window_start: u64,
-    window_length: usize,
-}
-
-impl<'o> Reading<'o> {
-    fn from_the_start(compressed: &Object<'o>, length: u64) -> Self {
-        Self {
-            stream: Stream::new(compressed.clone(), length),
-            window: vec![0u8; DECODED_WINDOW_BYTES],
-            window_start: 0,
-            window_length: 0,
-        }
-    }
-
-    fn copy_from(&mut self, at: u64, into: &mut [u8]) -> Result<usize, InputError> {
-        loop {
-            let window_end = self
-                .window_start
-                .saturating_add(u64::try_from(self.window_length).unwrap_or(u64::MAX));
-            if at < window_end {
-                let skip = usize::try_from(at.saturating_sub(self.window_start)).unwrap_or(0);
-                let available = self
-                    .window
-                    .get(skip..self.window_length)
-                    .unwrap_or_default();
-                let copied = available.len().min(into.len());
-                if let (Some(to), Some(from)) = (into.get_mut(..copied), available.get(..copied)) {
-                    to.copy_from_slice(from);
-                }
-                return Ok(copied);
-            }
-            let produced = self.stream.next_bytes(&mut self.window)?;
-            if produced == 0 {
-                return Ok(0);
-            }
-            self.window_start = window_end;
-            self.window_length = produced;
-        }
-    }
+    Ok((Inflation::Kept, extent))
 }
 
 struct Stream<'o> {
@@ -263,51 +153,5 @@ impl<'o> Stream<'o> {
             .saturating_add(u64::try_from(take).unwrap_or(u64::MAX));
         self.input_used = 0;
         Ok(true)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::Write as _;
-
-    use debar_matching::WorkMeter;
-    use debar_platform::input::{InputError, ObjectBytes};
-    use flate2::Compression;
-    use flate2::write::ZlibEncoder;
-
-    use super::{DECODED_WINDOW_BYTES, Inflated};
-    use crate::object::Object;
-
-    #[test]
-    fn a_window_whose_inflating_ran_out_of_work_never_stands_in_for_the_window_before_it()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let decoded: Vec<u8> = [1u8, 2, 3]
-            .into_iter()
-            .flat_map(|byte| std::iter::repeat_n(byte, DECODED_WINDOW_BYTES))
-            .collect();
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&decoded)?;
-        let compressed = encoder.finish()?;
-        let one_window_of_work = u64::try_from(DECODED_WINDOW_BYTES / 256)? + 1;
-        let work = WorkMeter::allowing(one_window_of_work);
-        let inflated = Object::regenerable(
-            Box::new(Inflated::new(
-                Object::held(compressed, work.clone()),
-                decoded.as_slice().length(),
-            )),
-            work.clone(),
-        );
-        let window = u64::try_from(DECODED_WINDOW_BYTES)?;
-        let mut first = [0u8; 4];
-        inflated.read_at(0, &mut first)?;
-
-        let second = inflated.read_at(window, &mut [0u8; 4]);
-        let mut first_again = [0u8; 4];
-        work.uncharged_while(|| inflated.read_at(0, &mut first_again))?;
-
-        assert!(matches!(second, Err(InputError::WorkSpent)));
-        assert_eq!(first, [1; 4]);
-        assert_eq!(first_again, [1; 4]);
-        Ok(())
     }
 }
