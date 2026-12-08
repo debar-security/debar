@@ -925,7 +925,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 34] = [
+const UNOPENED_TYPES: [(&str, &str); 33] = [
     ("CL_TYPE_RAR", "rar-archive"),
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
@@ -959,7 +959,6 @@ const UNOPENED_TYPES: [(&str, &str); 34] = [
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
     ("CL_TYPE_SCRENC", "encoded-script"),
     ("CL_TYPE_CRYPTFF", "cryptff-file"),
-    ("CL_TYPE_SWF", "compressed-flash-file"),
 ];
 
 const CONTAINER_TYPES: &str = "\
@@ -973,6 +972,7 @@ const CONTAINER_TYPES: &str = "\
 1:510:55aa:MBR:CL_TYPE_ANY:CL_TYPE_MBR
 1:*:a3484bbe986c4aa9994c530a86d6487d4155332145413035:AUTOIT:CL_TYPE_ANY:CL_TYPE_AUTOIT
 1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+0:0:465753:SWF:CL_TYPE_ANY:CL_TYPE_SWF
 ";
 
 fn tag_of(index: usize) -> Vec<u8> {
@@ -988,17 +988,11 @@ fn tagged(index: usize) -> Vec<u8> {
 fn unopened_type_rules() -> Checked<String> {
     let mut rules = CONTAINER_TYPES.to_owned();
     for (index, (type_name, _)) in UNOPENED_TYPES.iter().enumerate() {
-        if *type_name == "CL_TYPE_SWF" {
-            for magic in ["465753", "435753", "5a5753"] {
-                writeln!(rules, "0:0:{magic}:SWF:CL_TYPE_ANY:CL_TYPE_SWF")?;
-            }
-        } else {
-            writeln!(
-                rules,
-                "0:0:{}:Unopened:CL_TYPE_ANY:{type_name}",
-                lowercase_hex(&tag_of(index))
-            )?;
-        }
+        writeln!(
+            rules,
+            "0:0:{}:Unopened:CL_TYPE_ANY:{type_name}",
+            lowercase_hex(&tag_of(index))
+        )?;
     }
     Ok(rules)
 }
@@ -1138,10 +1132,6 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
         let contents = if *type_name == "CL_TYPE_MBR" {
             disk_image_with_a_partition_table(&tagged(index))
-        } else if *type_name == "CL_TYPE_SWF" {
-            let mut flash = b"CWS\x0a".to_vec();
-            flash.extend_from_slice(&clean_contents());
-            flash
         } else {
             tagged(index)
         };
