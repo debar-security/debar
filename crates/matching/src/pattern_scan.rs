@@ -2372,13 +2372,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if !self.category_is_live(record.category) {
             return Ok(());
         }
-        if let RecordedOutcome::Subsignature { logical, .. } = record.outcome
-            && self.pass == MatchingPass::Second
-            && !group
-                .logical
-                .as_ref()
-                .is_some_and(|state| state.is_armed(logical))
-        {
+        if unarmed_in_the_second_pass(self.pass, group, record.outcome) {
             return Ok(());
         }
         let program = view.program(candidate.program)?;
@@ -2388,24 +2382,19 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let Some(first_start) = starts.first() else {
             return Ok(());
         };
-        if let RecordedOutcome::Subsignature { logical, index } = record.outcome
-            && record.segment_count == 1
-        {
-            match self.each_start_counted(candidate, header, &program, &starts, logical, index)? {
-                EachStartCounted::NotCounted => {}
-                EachStartCounted::NoneMatched => return Ok(()),
-                EachStartCounted::Counted(counted) => {
-                    return self.count_subsignature(
-                        candidate.group,
-                        signature,
-                        logical,
-                        index,
-                        &CountedMatches::EachStart(counted),
-                    );
-                }
-            }
-        }
-        let earliest = self.earliest_end_over_the_object(candidate, header, &program, &starts)?;
+        let earliest = if starts_held(&bytes, u64::from(self.lookback), &starts) {
+            earliest_end(&program, &bytes, &starts)
+                .map_err(|_| GroupMalformed::Program(candidate.program))?
+        } else {
+            earliest_end_read_again(
+                &program,
+                candidate.program,
+                &bytes,
+                &self.object,
+                self.reach_of(header),
+                &starts,
+            )?
+        };
         let Some(earliest_end) = earliest else {
             return Ok(());
         };
@@ -2417,7 +2406,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             let matches = if record.segment_count > 1 {
                 CountedMatches::Completion
             } else {
-                CountedMatches::Once
+                self.each_start_counted(candidate, header, &program, &starts, logical, index)?
             };
             return self.count_subsignature(candidate.group, signature, logical, index, &matches);
         }
@@ -2439,28 +2428,6 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
     }
 
-    fn earliest_end_over_the_object(
-        &self,
-        candidate: &Candidate,
-        header: &ProgramHeader,
-        program: &ProgramView<'_>,
-        starts: &PositionSet,
-    ) -> Result<Option<u64>, PatternScanError> {
-        let bytes = self.retained_bytes();
-        if starts_held(&bytes, u64::from(self.lookback), starts) {
-            return earliest_end(program, &bytes, starts)
-                .map_err(|_| GroupMalformed::Program(candidate.program).into());
-        }
-        earliest_end_read_again(
-            program,
-            candidate.program,
-            &bytes,
-            &self.object,
-            self.reach_of(header),
-            starts,
-        )
-    }
-
     fn each_start_counted(
         &self,
         candidate: &Candidate,
@@ -2469,7 +2436,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         starts: &PositionSet,
         logical: LogicalSignatureId,
         index: u16,
-    ) -> Result<EachStartCounted, PatternScanError> {
+    ) -> Result<CountedMatches, PatternScanError> {
         let Some(left) = self
             .groups
             .get(candidate.group)
@@ -2478,9 +2445,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .transpose()?
             .flatten()
         else {
-            return Ok(EachStartCounted::NotCounted);
+            return Ok(CountedMatches::Once);
         };
-        Ok(starts_counted(
+        Ok(CountedMatches::EachStart(starts_counted(
             program,
             candidate.program,
             &self.retained_bytes(),
@@ -2488,8 +2455,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             self.reach_of(header),
             starts,
             &left,
-        )?
-        .map_or(EachStartCounted::NoneMatched, EachStartCounted::Counted))
+        )?))
     }
 
     fn reach_of(&self, header: &ProgramHeader) -> Reach {
@@ -2955,10 +2921,20 @@ fn earliest_end_read_again(
     Ok(earliest)
 }
 
-enum EachStartCounted {
-    NotCounted,
-    NoneMatched,
-    Counted(Vec<u64>),
+fn unarmed_in_the_second_pass(
+    pass: MatchingPass,
+    group: &SelectedGroup<'_>,
+    outcome: RecordedOutcome,
+) -> bool {
+    if let RecordedOutcome::Subsignature { logical, .. } = outcome {
+        pass == MatchingPass::Second
+            && !group
+                .logical
+                .as_ref()
+                .is_some_and(|state| state.is_armed(logical))
+    } else {
+        false
+    }
 }
 
 fn starts_counted(
@@ -2969,9 +2945,8 @@ fn starts_counted(
     reach: Reach,
     starts: &PositionSet,
     left: &StartsLeftToCount<'_>,
-) -> Result<Option<Vec<u64>>, PatternScanError> {
+) -> Result<Vec<u64>, PatternScanError> {
     let mut counted = Vec::new();
-    let mut any_matched = false;
     let mut malformed = false;
     each_window_of_starts(retained, object, reach, starts, |window, starts| {
         match earliest_end(program, window, starts) {
@@ -2983,17 +2958,12 @@ fn starts_counted(
             }
         }
         for start in starts.positions() {
-            if any_matched && counted.len() >= left.left {
+            if counted.len() >= left.left {
                 return ControlFlow::Break(());
             }
             match earliest_end(program, window, &PositionSet::between(start, start)) {
-                Ok(None) => {}
-                Ok(Some(_)) => {
-                    any_matched = true;
-                    if counted.len() < left.left && !left.already_recorded(start) {
-                        counted.push(start);
-                    }
-                }
+                Ok(Some(_)) if !left.already_recorded(start) => counted.push(start),
+                Ok(_) => {}
                 Err(_) => {
                     malformed = true;
                     return ControlFlow::Break(());
@@ -3005,7 +2975,7 @@ fn starts_counted(
     if malformed {
         return Err(GroupMalformed::Program(program_id).into());
     }
-    Ok(any_matched.then_some(counted))
+    Ok(counted)
 }
 
 fn ready_at(program: &ProgramHeader, last_start: u64) -> u64 {
