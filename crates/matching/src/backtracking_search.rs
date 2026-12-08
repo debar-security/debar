@@ -880,7 +880,7 @@ mod tests {
     #[test]
     fn a_search_runs_no_instruction_on_less_than_a_whole_unit_of_work() {
         let mut work = WorkMeter::allowing(1);
-        work.charge_bytes(ByteWork::Read, 512);
+        work.charge_bytes(ByteWork::Decoded, 128);
 
         let searched = search_with(
             &ExpressionTree::literal(b"a"),

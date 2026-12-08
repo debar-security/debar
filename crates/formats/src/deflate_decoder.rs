@@ -1,5 +1,7 @@
 use std::sync::LazyLock;
 
+use debar_matching::{SetupWork, WorkMeter};
+
 const LONGEST_CODE: usize = 15;
 const END_OF_BLOCK: u16 = 256;
 const FIRST_LENGTH_SYMBOL: u16 = 257;
@@ -45,6 +47,7 @@ static FIXED_CODES: LazyLock<Option<Codes>> = LazyLock::new(|| {
     Some(Codes {
         literals_and_lengths: Code::fixed_literals_and_lengths()?,
         distances: Code::fixed_distances()?,
+        lengths_built: 0,
     })
 });
 
@@ -55,6 +58,7 @@ pub enum DeflateStop {
     StreamEnd,
     Corrupt,
     NeedsADictionary,
+    WorkSpent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +222,7 @@ enum DynamicCodes {
 struct Codes {
     literals_and_lengths: Code,
     distances: Code,
+    lengths_built: usize,
 }
 
 pub struct DeflateDecoder {
@@ -231,17 +236,12 @@ pub struct DeflateDecoder {
     produced: u64,
     adler: (u32, u32),
     stopped: Option<DeflateStop>,
-}
-
-impl Default for DeflateDecoder {
-    fn default() -> Self {
-        Self::zlib()
-    }
+    work: WorkMeter,
 }
 
 impl DeflateDecoder {
     #[must_use]
-    pub fn zlib() -> Self {
+    pub fn zlib(work: WorkMeter) -> Self {
         Self {
             held: Vec::new(),
             bit_at: 0,
@@ -253,6 +253,7 @@ impl DeflateDecoder {
             produced: 0,
             adler: (1, 0),
             stopped: None,
+            work,
         }
     }
 
@@ -346,6 +347,9 @@ impl DeflateDecoder {
                 None
             }
             Unit::BlockStarted(state) => {
+                if self.block_refused(&state) {
+                    return Some(self.stop(DeflateStop::WorkSpent));
+                }
                 self.state = state;
                 None
             }
@@ -366,6 +370,27 @@ impl DeflateDecoder {
     fn reachable(&self) -> u64 {
         self.produced
             .min(u64::try_from(HISTORY_BYTES).unwrap_or(u64::MAX))
+    }
+
+    fn block_refused(&self, state: &State) -> bool {
+        let tables_refused = match state {
+            State::Dynamic(codes) => self
+                .work
+                .charge_setup_within_the_budget(SetupWork::SortedCodeTable {
+                    lengths: codes.lengths_built,
+                })
+                .is_err(),
+            State::ZlibHeader
+            | State::BlockHeader
+            | State::StoredData { .. }
+            | State::Fixed
+            | State::Trailer => false,
+        };
+        tables_refused
+            || self
+                .work
+                .charge_setup_within_the_budget(SetupWork::DeflateBlock)
+                .is_err()
     }
 
     fn stop(&mut self, stop: DeflateStop) -> DeflateStop {
@@ -515,6 +540,7 @@ impl DeflateDecoder {
             Some((literals_and_lengths, distances)) => DynamicCodes::Read(Codes {
                 literals_and_lengths,
                 distances,
+                lengths_built: CODE_LENGTH_CODES.saturating_add(total),
             }),
             None => DynamicCodes::Invalid,
         })
@@ -665,6 +691,7 @@ mod tests {
     )]
 
     use super::{DeflateDecoder, DeflateStop};
+    use debar_matching::WorkMeter;
 
     const ADLER_MODULUS: u32 = 65_521;
 
@@ -688,7 +715,7 @@ mod tests {
     }
 
     fn decoded(pieces: &[&[u8]], room: usize) -> (Vec<u8>, DeflateStop) {
-        let mut decoder = DeflateDecoder::zlib();
+        let mut decoder = DeflateDecoder::zlib(WorkMeter::unlimited());
         let mut output = Vec::new();
         let mut held = Vec::new();
         let mut stop = DeflateStop::InputShort;

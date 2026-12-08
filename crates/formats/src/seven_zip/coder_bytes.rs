@@ -1,9 +1,11 @@
+use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
 use lzma_rust2::filter::StreamFilter;
 use lzma_rust2::{Action, FilterConfig, Lzma2Stream, LzmaStream, Status};
 
 use crate::filter_chain::FilterChain;
 use crate::lzma_history::refers_back_beyond_the_window;
+use crate::lzma2_chunks::Lzma2Chunks;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
 use crate::seven_zip::folder::{BranchFilter, MainCoder};
@@ -13,6 +15,8 @@ use crate::seven_zip::ppmd_stream::{PpmdStart, PpmdStep, PpmdStream};
 const PIECE_BYTES: usize = 64 * 1024;
 const SMALLEST_HISTORY: u64 = 4096;
 const FAILURE_SEARCH_BYTES: usize = 64 * 1024;
+const LZMA_LITERAL_CONTEXT_VALUES: u8 = 9;
+const LZMA_LITERAL_POSITION_VALUES: u8 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoderSource {
@@ -40,6 +44,7 @@ pub struct CoderBytes<'o> {
     ended_short: bool,
     recovered_by_a_counted_replay: bool,
     filtered_to_the_end: bool,
+    lzma2_chunks: Lzma2Chunks,
 }
 
 enum Coder<'o> {
@@ -81,7 +86,14 @@ impl CoderSource {
 }
 
 impl<'o> CoderBytes<'o> {
-    pub fn new(archive: Object<'o>, source: CoderSource, reading: Reading) -> Self {
+    pub fn new(
+        archive: Object<'o>,
+        source: CoderSource,
+        reading: Reading,
+    ) -> Result<Self, InputError> {
+        if let Some(setup) = setup_of(&source) {
+            archive.work().charge_setup_within_the_budget(setup)?;
+        }
         let packed_start = source.packed.offset.min(archive.length());
         let packed_end = source
             .packed
@@ -97,7 +109,8 @@ impl<'o> CoderBytes<'o> {
             };
             FilterChain::decoding_in_order(StreamFilter::new(&config).into_iter().collect())
         });
-        Self {
+        Ok(Self {
+            lzma2_chunks: Lzma2Chunks::new(archive.work()),
             archive,
             source,
             reading,
@@ -118,7 +131,7 @@ impl<'o> CoderBytes<'o> {
             ended_short: false,
             recovered_by_a_counted_replay: false,
             filtered_to_the_end: false,
-        }
+        })
     }
 
     pub const fn ending(&self) -> Ending {
@@ -196,6 +209,10 @@ impl<'o> CoderBytes<'o> {
             Ok(result) => result,
             Err(error) => return self.decoding_failed(piece, &error),
         };
+        if matches!(self.coder, Coder::Lzma2(_)) {
+            self.lzma2_chunks
+                .consumed(input.get(..result.bytes_consumed).unwrap_or_default())?;
+        }
         self.input_taken = self.input_taken.saturating_add(result.bytes_consumed);
         piece.truncate(result.bytes_produced);
         if wanted == 0 && !piece.is_empty() {
@@ -382,6 +399,23 @@ impl CoderBytes<'_> {
         }
         self.ending = Ending::Whole;
         Ok(())
+    }
+}
+
+fn setup_of(source: &CoderSource) -> Option<SetupWork> {
+    match source.main {
+        Some(MainCoder::Lzma { properties }) => {
+            let literal_bits = u32::from(properties % LZMA_LITERAL_CONTEXT_VALUES);
+            let position_bits =
+                u32::from(properties / LZMA_LITERAL_CONTEXT_VALUES % LZMA_LITERAL_POSITION_VALUES);
+            Some(SetupWork::LzmaModel {
+                literal_coders: 1u64
+                    .checked_shl(literal_bits.saturating_add(position_bits))
+                    .unwrap_or(u64::MAX),
+            })
+        }
+        Some(MainCoder::Lzma2) => Some(SetupWork::Lzma2Decoder),
+        Some(MainCoder::Copy | MainCoder::Ppmd { .. }) | None => None,
     }
 }
 

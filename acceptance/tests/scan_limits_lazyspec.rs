@@ -1186,8 +1186,70 @@ fn zeros_ending_in_the_last_mark() -> Vec<u8> {
     contents
 }
 
+const TINY_STEPS: usize = 20_000;
+const BYTES_MATCHED_FOR_A_WORK_UNIT: u64 = 1;
+const LEAST_WORK_UNITS_A_TINY_STEP_COUNTS: u64 = 4;
+const EMPTY_GZIP_MEMBER: [u8; 20] = [
+    0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff, 0x03, 0x00, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+const FOUR_EMPTY_FIXED_BLOCKS: [u8; 5] = [0x02, 0x08, 0x20, 0x80, 0x00];
+
+fn gzip_of_empty_members(members: usize) -> Vec<u8> {
+    EMPTY_GZIP_MEMBER.repeat(members)
+}
+
+fn gzip_member_of_empty_fixed_blocks(blocks: usize) -> Vec<u8> {
+    let mut member = EMPTY_GZIP_MEMBER[..10].to_vec();
+    for _ in 0..blocks.div_ceil(4) {
+        member.extend_from_slice(&FOUR_EMPTY_FIXED_BLOCKS);
+    }
+    member.extend_from_slice(&[0x03, 0x00]);
+    member.extend_from_slice(&[0; 8]);
+    member
+}
+
 fn bytes_as_u64(bytes: usize) -> u64 {
     u64::try_from(bytes).unwrap()
+}
+
+fn many_tiny_steps_count_and_reach_the_limit(
+    image: &Path,
+    directory: &Path,
+    steps: &str,
+    of_steps: fn(usize) -> Vec<u8>,
+) {
+    const REQUIREMENT: &str =
+        "Every Stage That Works On Scanned Content Counts Against The Scan Time Limit";
+    let fewer = directory.join(format!("{steps} fewer"));
+    let more = directory.join(format!("{steps} more"));
+    write_file(&fewer, &of_steps(TINY_STEPS)).unwrap();
+    write_file(&more, &of_steps(TINY_STEPS.saturating_mul(2))).unwrap();
+    let added_bytes = bytes_as_u64(
+        of_steps(TINY_STEPS.saturating_mul(2))
+            .len()
+            .saturating_sub(of_steps(TINY_STEPS).len()),
+    );
+    let added_work =
+        work_units_to_scan(image, &more).saturating_sub(work_units_to_scan(image, &fewer));
+    let at_most_by_their_bytes = added_bytes.div_ceil(BYTES_MATCHED_FOR_A_WORK_UNIT);
+    let least_for_the_steps =
+        bytes_as_u64(TINY_STEPS).saturating_mul(LEAST_WORK_UNITS_A_TINY_STEP_COUNTS);
+    assert!(
+        added_work >= at_most_by_their_bytes.saturating_add(least_for_the_steps),
+        "{REQUIREMENT}: {TINY_STEPS} more {steps} in {added_bytes} bytes counted {added_work} units"
+    );
+    let stopped = comparison_report_objects(
+        image,
+        &["--max-scan-time", ONE_MILLISECOND_OF_WORK],
+        &more,
+        directory,
+    )
+    .unwrap();
+    assert_eq!(
+        stopped[0]["limits"],
+        serde_json::json!(["scan-time"]),
+        "{REQUIREMENT}: {steps}"
+    );
 }
 
 #[test]
@@ -1238,6 +1300,19 @@ fn every_stage_that_works_on_scanned_content_counts_against_the_scan_time_limit(
     assert!(
         filter_work >= read_by_the_filter / BYTES_DECODED_FOR_A_WORK_UNIT,
         "{REQUIREMENT}: a filter reading {read_by_the_filter} bytes that decode to nothing counted {filter_work}"
+    );
+
+    many_tiny_steps_count_and_reach_the_limit(
+        &compiled.image,
+        &directory,
+        "empty members",
+        gzip_of_empty_members,
+    );
+    many_tiny_steps_count_and_reach_the_limit(
+        &compiled.image,
+        &directory,
+        "empty fixed blocks",
+        gzip_member_of_empty_fixed_blocks,
     );
 
     let scanned = |milliseconds: &str| {

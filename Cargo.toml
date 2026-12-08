@@ -39,6 +39,7 @@ lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std"]
 md-5 = { version = "=0.11.0", default-features = false }
 memchr = { version = "=2.8.3", default-features = false, features = ["std"] }
 memmap2 = "=0.9.12"
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["block-boundary"] }
 num-bigint = { version = "=0.4.8", default-features = false }
 num-traits = { version = "=0.2.19", default-features = false }
 ppmd-rust = { version = "=1.5.2", default-features = false }

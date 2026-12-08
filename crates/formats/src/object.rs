@@ -147,12 +147,12 @@ impl Object<'_> {
     }
 
     fn charged_read_within_the_whole(&self, offset: u64, wanted: usize) -> Result<u64, InputError> {
-        let at = self.within_the_whole(offset, wanted)?;
-        self.work.charge_bytes_within_the_budget(
-            ByteWork::Read,
-            u64::try_from(wanted).unwrap_or(u64::MAX),
-        )?;
-        Ok(at)
+        let wanted_within = u64::try_from(wanted)
+            .unwrap_or(u64::MAX)
+            .min(self.length.saturating_sub(offset));
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Read, wanted_within)?;
+        self.within_the_whole(offset, wanted)
     }
 
     fn within_the_whole(&self, offset: u64, wanted: usize) -> Result<u64, InputError> {

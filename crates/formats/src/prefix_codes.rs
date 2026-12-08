@@ -1,3 +1,4 @@
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 pub const LONGEST_CODE: usize = 20;
@@ -25,7 +26,10 @@ pub struct PrefixCode {
 }
 
 impl PrefixCode {
-    pub fn canonical(lengths: &[u8]) -> Self {
+    pub fn canonical(lengths: &[u8], work: &WorkMeter) -> Result<Self, InputError> {
+        work.charge_setup_within_the_budget(SetupWork::CanonicalCodeTable {
+            lengths: lengths.len(),
+        })?;
         let mut counts = [0u32; LONGEST_CODE + 1];
         for length in lengths {
             if let Some(count) = counts.get_mut(usize::from(*length)) {
@@ -57,13 +61,13 @@ impl PrefixCode {
         }
         let codes = symbols.len();
         let longest = counts.iter().rposition(|count| *count > 0).unwrap_or(0);
-        Self {
+        Ok(Self {
             counts,
             symbols,
             shape,
             codes,
             longest,
-        }
+        })
     }
 
     pub const fn shape(&self) -> Shape {

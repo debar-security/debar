@@ -1,20 +1,20 @@
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{ByteWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
-use flate2::{Crc, Decompress, FlushDecompress, Status};
+use flate2::Crc;
 
 use crate::byte_stream::ByteStream;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::DecodedStream;
 use crate::gzip::member_header::{MemberHeader, read_member_header};
+use crate::inflater::{Inflated, InflatedFormat, Inflater};
 use crate::object::Object;
 
 const TRAILER_BYTES: usize = 8;
-const RAW_DEFLATE: bool = false;
 const LIMITS_CHECKED_EVERY: u64 = 8192;
 
 pub struct Decompressed<'o> {
     input: CompressedBytes<'o>,
-    inflater: Decompress,
+    inflater: Inflater,
     check: Crc,
     members_started: u64,
     phase: Phase,
@@ -34,7 +34,7 @@ impl<'o> ByteStream<'o> for Decompressed<'o> {
     fn from_the_start(source: &Object<'o>, _largest_history: u64) -> Self {
         Self {
             input: CompressedBytes::new(source.clone()),
-            inflater: Decompress::new(RAW_DEFLATE),
+            inflater: Inflater::new(InflatedFormat::Raw, source.work()),
             check: Crc::new(),
             members_started: 0,
             phase: Phase::Header,
@@ -77,8 +77,10 @@ impl Decompressed<'_> {
         }
         match read_member_header(&mut self.input)? {
             MemberHeader::Read => {
+                self.work
+                    .charge_setup_within_the_budget(SetupWork::CompressedMember)?;
                 self.members_started = self.members_started.saturating_add(1);
-                self.inflater.reset(RAW_DEFLATE);
+                self.inflater.reset(InflatedFormat::Raw);
                 self.check.reset();
                 self.phase = Phase::Inflating;
             }
@@ -96,7 +98,10 @@ impl Decompressed<'_> {
         }
         let in_before = self.inflater.total_in();
         let out_before = self.inflater.total_out();
-        let outcome = self.inflater.decompress(input, into, FlushDecompress::None);
+        let outcome = self.inflater.inflate(input, into);
+        if outcome == Inflated::WorkSpent {
+            return Err(InputError::WorkSpent);
+        }
         let consumed = self.inflater.total_in().saturating_sub(in_before);
         let made = usize::try_from(self.inflater.total_out().saturating_sub(out_before))
             .unwrap_or(usize::MAX);
@@ -108,9 +113,11 @@ impl Decompressed<'_> {
             u64::try_from(made).unwrap_or(u64::MAX),
         )?;
         match outcome {
-            Ok(Status::StreamEnd) => self.phase = Phase::Trailer,
-            Ok(Status::Ok | Status::BufError) if consumed > 0 || made > 0 => {}
-            Ok(Status::Ok | Status::BufError) | Err(_) => self.damaged(self.input.taken()),
+            Inflated::Ended => self.phase = Phase::Trailer,
+            Inflated::Progressed | Inflated::Stalled if consumed > 0 || made > 0 => {}
+            Inflated::Progressed | Inflated::Stalled | Inflated::Corrupt | Inflated::WorkSpent => {
+                self.damaged(self.input.taken());
+            }
         }
         Ok(made)
     }

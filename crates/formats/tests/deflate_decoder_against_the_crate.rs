@@ -8,6 +8,7 @@
 use std::io::Write as _;
 
 use debar_formats::{DeflateDecoder, DeflateStop};
+use debar_matching::WorkMeter;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
@@ -56,7 +57,7 @@ fn body(sequence: &mut Sequence) -> Vec<u8> {
 }
 
 fn ours(stream: &[u8], piece: usize, room: usize) -> (Vec<u8>, DeflateStop) {
-    let mut decoder = DeflateDecoder::zlib();
+    let mut decoder = DeflateDecoder::zlib(WorkMeter::unlimited());
     let mut output = Vec::new();
     let mut held = Vec::new();
     let mut fed = 0;

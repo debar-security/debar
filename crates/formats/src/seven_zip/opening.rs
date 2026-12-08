@@ -196,7 +196,7 @@ fn encoded_header(
     else {
         return Ok(damaged);
     };
-    let mut bytes = FolderBytes::new(archive.clone(), source, Reading::First);
+    let mut bytes = FolderBytes::new(archive.clone(), source, Reading::First)?;
     let mut decoded = Vec::new();
     while bytes.pull(&mut decoded)? {}
     match bytes.ending() {

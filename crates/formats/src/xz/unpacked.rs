@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{ByteWork, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes as _};
 use lzma_rust2::filter::StreamFilter;
 use lzma_rust2::{Action, FilterConfig, Lzma2Stream, Status};
@@ -8,6 +8,7 @@ use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::{DamagedContent, DecodedStream};
 use crate::filter_chain::FilterChain;
 use crate::lzma_history::refers_back_beyond_the_window;
+use crate::lzma2_chunks::Lzma2Chunks;
 use crate::object::Object;
 use crate::xz::block_check::{BlockCheck, CheckKind};
 use crate::xz::headers::{
@@ -52,6 +53,7 @@ pub struct Unpacked<'o> {
     phase: Phase,
     last_block_ended_in_call: Option<u64>,
     ending: Ending,
+    decoded: Vec<u8>,
     work: WorkMeter,
 }
 
@@ -90,6 +92,7 @@ struct Block {
     uncompressed: u64,
     lzma2_ended: bool,
     history_outgrown: bool,
+    chunks: Lzma2Chunks,
 }
 
 enum Made {
@@ -107,6 +110,7 @@ impl<'o> ByteStream<'o> for Unpacked<'o> {
             phase: Phase::StreamHeader,
             last_block_ended_in_call: None,
             ending: Ending::Going,
+            decoded: Vec::new(),
             work: source.work(),
         }
     }
@@ -188,12 +192,15 @@ impl Unpacked<'_> {
         let at = self.input.taken();
         Ok(match read_block_header_or_index(&mut self.input)? {
             Read::Found(NextInStream::Block(header)) => {
+                self.work
+                    .charge_setup_within_the_budget(SetupWork::XzBlock)?;
                 let data_start = self.input.taken();
                 match block(
                     &header,
                     stream.flags.check,
                     self.largest_history,
                     data_start,
+                    &self.work,
                 ) {
                     Some(block) => {
                         self.last_block_ended_in_call = None;
@@ -236,9 +243,9 @@ impl Unpacked<'_> {
         if input.is_empty() {
             return Ok((Made::Nothing, self.input_ended(at)));
         }
-        let mut decoded = vec![0u8; into.len()];
+        self.decoded.resize(into.len(), 0);
         let produced_before = block.decoder.total_out();
-        let result = match block.decoder.process(input, &mut decoded, Action::Run) {
+        let result = match block.decoder.process(input, &mut self.decoded, Action::Run) {
             Ok(result) => result,
             Err(error) if self.history_refused(&block, &error) => {
                 let before_the_refusal =
@@ -250,8 +257,15 @@ impl Unpacked<'_> {
             }
             Err(_) => return Ok((Made::Nothing, self.damaged(at, FoundAt::TheLastByteRead))),
         };
+        block
+            .chunks
+            .consumed(input.get(..result.bytes_consumed).unwrap_or_default())?;
         self.input.consume(result.bytes_consumed);
-        block.filter(decoded.get(..result.bytes_produced).unwrap_or_default());
+        block.filter(
+            self.decoded
+                .get(..result.bytes_produced)
+                .unwrap_or_default(),
+        );
         if result.status == Status::StreamEnd {
             block.finish_filtering();
             self.last_block_ended_in_call = Some(call_of(self.input.taken().saturating_sub(1)));
@@ -446,6 +460,7 @@ fn block(
     check: CheckKind,
     largest_history: u64,
     data_start: u64,
+    work: &WorkMeter,
 ) -> Option<Block> {
     let (lzma2, pre_filters) = header.filters.split_last()?;
     if lzma2.id != LZMA2_FILTER_ID {
@@ -474,6 +489,7 @@ fn block(
         uncompressed: 0,
         lzma2_ended: false,
         history_outgrown: false,
+        chunks: Lzma2Chunks::new(work.clone()),
     })
 }
 
