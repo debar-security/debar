@@ -632,6 +632,16 @@ fn run_functions_under(
     globals: Vec<u8>,
     instructions: u64,
 ) -> ProgramRun {
+    run_functions_within(rules, functions, globals, instructions, 8 << 20)
+}
+
+fn run_functions_within(
+    rules: &ProgramRules,
+    functions: Vec<ProgramFunction>,
+    globals: Vec<u8>,
+    instructions: u64,
+    state_bytes: u64,
+) -> ProgramRun {
     let section = build_program_section(
         rules,
         &[SignatureProgram {
@@ -658,7 +668,7 @@ fn run_functions_under(
         },
         ProgramBounds {
             instructions,
-            state_bytes: 8 << 20,
+            state_bytes,
         },
     )
     .unwrap()
@@ -960,5 +970,106 @@ fn a_write_to_a_destination_past_the_frame_ends_the_run_as_a_fault() {
     assert_eq!(
         program.run_over(b"", 100),
         RunEnd::Fault(ProgramFault::OutsideRegion)
+    );
+}
+
+fn one_memory_instruction(instruction: I) -> Program {
+    Program {
+        globals: starting_with(vec![0; 8_192]),
+        frame_bytes: 0,
+        constants: vec![pointer_to_global(4_096), pointer_to_global(0), 4_096],
+        instructions: vec![instruction, I::ReturnNothing],
+        arguments: Vec::new(),
+    }
+}
+
+#[test]
+fn a_memory_instruction_is_charged_for_every_byte_it_touches() {
+    let (to, from, length) = (
+        Program::constant(0),
+        Program::constant(1),
+        Program::constant(2),
+    );
+    let cases = [
+        (
+            I::CopyMemory {
+                to,
+                from,
+                length,
+                length_width: Width::Word,
+            },
+            4_096,
+        ),
+        (
+            I::FillMemory {
+                address: to,
+                value: from,
+                length,
+                length_width: Width::Word,
+            },
+            4_096,
+        ),
+        (
+            I::CompareMemory {
+                width: Width::Word,
+                destination: 0,
+                left: to,
+                right: from,
+                length,
+                length_width: Width::Word,
+            },
+            8_192,
+        ),
+    ];
+    for (instruction, touched) in cases {
+        let program = one_memory_instruction(instruction);
+        let entry_frame = 40;
+        let whole_run = entry_frame + 1 + touched + 1;
+        assert_eq!(
+            program.run_over(b"", whole_run - 1),
+            RunEnd::LimitReached(ProgramLimit::Instructions),
+            "{instruction:?}"
+        );
+        assert!(
+            matches!(program.run_over(b"", whole_run), RunEnd::Finished { .. }),
+            "{instruction:?}"
+        );
+    }
+}
+
+#[test]
+fn a_frame_larger_than_the_state_left_is_that_limit_reached() {
+    let large = ProgramFunction {
+        frame_bytes: 4_096,
+        constants_at: 0,
+        constants: Vec::new(),
+        instructions: vec![I::ReturnNothing],
+        arguments: Vec::new(),
+    };
+    let run = run_functions_within(&rules(), vec![large.clone()], Vec::new(), 100_000, 4_096);
+    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::State));
+    let run = run_functions_within(&rules(), vec![large], Vec::new(), 100_000, 1 << 20);
+    assert!(matches!(run.end, RunEnd::Finished { .. }));
+}
+
+#[test]
+fn a_number_read_is_charged_for_its_window_and_every_byte_it_parses() {
+    let mut object = b"42 ".to_vec();
+    object.resize(32, b' ');
+    let program = host_then_return(
+        HostCall::ReadNumber,
+        vec![argument(Program::constant(0), Width::Word)],
+        vec![10],
+    );
+    let entry_frame = 24;
+    let call = 1;
+    let arguments = 1;
+    let window = 16;
+    let parsed = 3;
+    let whole_run = entry_frame + call + arguments + window + parsed + 1;
+    assert_eq!(returning(program.run_over(&object, whole_run)), 42);
+    assert_eq!(
+        program.run_over(&object, whole_run - 1),
+        RunEnd::LimitReached(ProgramLimit::Instructions)
     );
 }

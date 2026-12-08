@@ -312,6 +312,100 @@ impl Memory {
             .map(|(_, bytes)| bytes.as_slice())
     }
 
+    fn place_of(&self, region: i32) -> Option<Place> {
+        if region == self.numbering.globals {
+            return Some(Place::Globals);
+        }
+        if let Some(frame) = self.frame_holding(region) {
+            return Some(Place::Frame(frame));
+        }
+        self.facts
+            .iter()
+            .position(|(number, _)| *number == region)
+            .map(Place::Fact)
+    }
+
+    fn place(&self, place: Place) -> Option<&[u8]> {
+        match place {
+            Place::Globals => Some(&self.globals),
+            Place::Frame(frame) => self.frames.get(frame).map(|frame| frame.bytes.as_slice()),
+            Place::Fact(fact) => self.facts.get(fact).map(|(_, bytes)| bytes.as_slice()),
+        }
+    }
+
+    fn place_mut(&mut self, place: Place) -> Option<&mut [u8]> {
+        match place {
+            Place::Globals => Some(&mut self.globals),
+            Place::Frame(frame) => self
+                .frames
+                .get_mut(frame)
+                .map(|frame| frame.bytes.as_mut_slice()),
+            Place::Fact(fact) => self
+                .facts
+                .get_mut(fact)
+                .map(|(_, bytes)| bytes.as_mut_slice()),
+        }
+    }
+
+    fn two_places(&mut self, target: Place, source: Place) -> Option<(&mut [u8], &[u8])> {
+        match (target, source) {
+            (Place::Globals, Place::Frame(frame)) => {
+                Some((&mut self.globals, &self.frames.get(frame)?.bytes))
+            }
+            (Place::Globals, Place::Fact(fact)) => {
+                Some((&mut self.globals, &self.facts.get(fact)?.1))
+            }
+            (Place::Frame(frame), Place::Globals) => {
+                Some((&mut self.frames.get_mut(frame)?.bytes, &self.globals))
+            }
+            (Place::Frame(frame), Place::Fact(fact)) => Some((
+                &mut self.frames.get_mut(frame)?.bytes,
+                &self.facts.get(fact)?.1,
+            )),
+            (Place::Fact(fact), Place::Globals) => {
+                Some((&mut self.facts.get_mut(fact)?.1, &self.globals))
+            }
+            (Place::Fact(fact), Place::Frame(frame)) => Some((
+                &mut self.facts.get_mut(fact)?.1,
+                &self.frames.get(frame)?.bytes,
+            )),
+            (Place::Frame(target), Place::Frame(source)) => {
+                let (target, source) = apart(&mut self.frames, target, source)?;
+                Some((&mut target.bytes, &source.bytes))
+            }
+            (Place::Fact(target), Place::Fact(source)) => {
+                let (target, source) = apart(&mut self.facts, target, source)?;
+                Some((&mut target.1, &source.1))
+            }
+            (Place::Globals, Place::Globals) => None,
+        }
+    }
+
+    pub fn copy_bytes(&mut self, to: Pointer, from: Pointer, length: u32) -> Result<(), RunStop> {
+        let outside = || RunStop::Fault(ProgramFault::OutsideRegion);
+        let target = self.place_of(to.region()).ok_or_else(outside)?;
+        let source = self.place_of(from.region()).ok_or_else(outside)?;
+        let target_span = self
+            .place(target)
+            .and_then(|bytes| span_range(bytes.len(), to.offset(), length))
+            .ok_or_else(outside)?;
+        let source_span = self
+            .place(source)
+            .and_then(|bytes| span_range(bytes.len(), from.offset(), length))
+            .ok_or_else(outside)?;
+        if target == source {
+            self.place_mut(target)
+                .ok_or_else(outside)?
+                .copy_within(source_span, target_span.start);
+            return Ok(());
+        }
+        let (into, out_of) = self.two_places(target, source).ok_or_else(outside)?;
+        into.get_mut(target_span)
+            .ok_or_else(outside)?
+            .copy_from_slice(out_of.get(source_span).ok_or_else(outside)?);
+        Ok(())
+    }
+
     pub fn region_length(&self, pointer: Pointer) -> Result<u32, RunStop> {
         self.region(pointer.region())
             .and_then(|bytes| u32::try_from(bytes.len()).ok())
@@ -396,6 +490,34 @@ fn starting_globals(globals: GlobalsView<'_>) -> Result<Vec<u8>, RunStop> {
             .copy_from_slice(written);
     }
     Ok(bytes)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Globals,
+    Frame(usize),
+    Fact(usize),
+}
+
+fn apart<T>(items: &mut [T], target: usize, source: usize) -> Option<(&mut T, &T)> {
+    match target.cmp(&source) {
+        std::cmp::Ordering::Less => {
+            let (low, high) = items.split_at_mut_checked(source)?;
+            Some((low.get_mut(target)?, high.first()?))
+        }
+        std::cmp::Ordering::Greater => {
+            let (low, high) = items.split_at_mut_checked(target)?;
+            let source = low.get(source)?;
+            Some((high.first_mut()?, source))
+        }
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+fn span_range(held: usize, offset: u32, length: u32) -> Option<std::ops::Range<usize>> {
+    let start = usize::try_from(offset).ok()?;
+    let end = start.checked_add(usize::try_from(length).ok()?)?;
+    (end <= held).then_some(start..end)
 }
 
 fn span(bytes: &[u8], offset: u32, length: u32) -> Option<&[u8]> {

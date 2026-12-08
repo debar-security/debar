@@ -190,13 +190,14 @@ impl<'r> Run<'r> {
     }
 
     fn function(&mut self, index: u32) -> Result<FunctionView<'r>, RunStop> {
-        self.most_functions_visited_per_lookup = 1;
-        usize::try_from(index)
+        let found = usize::try_from(index)
             .ok()
             .and_then(|index| self.functions.get(index))
-            .copied()
-            .ok_or_else(malformed)?
-            .map_err(|_| malformed())
+            .copied();
+        let visited = u32::from(found.is_some());
+        self.most_functions_visited_per_lookup =
+            self.most_functions_visited_per_lookup.max(visited);
+        found.ok_or_else(malformed)?.map_err(|_| malformed())
     }
 
     fn count_instruction(&mut self) -> Result<(), RunStop> {
@@ -259,6 +260,7 @@ impl<'r> Run<'r> {
         if function.frame_bytes > self.rules.largest_frame {
             return Err(RunStop::Fault(ProgramFault::FrameTooLarge));
         }
+        self.charge_work(u64::from(function.frame_bytes))?;
         let frame = self.memory_mut()?.push_frame(function.frame_bytes, index)?;
         let mut at = usize::try_from(function.constants_at).map_err(|_| malformed())?;
         for constant in function.constants() {
@@ -481,6 +483,7 @@ impl<'r> Run<'r> {
                 let length = low_word(self.value(length, length_width)?);
                 let pointer = self.pointer(address)?;
                 self.memory()?.check(pointer, length)?;
+                self.charge_work(u64::from(length))?;
                 self.memory_mut()?.bytes_at_mut(pointer, length)?.fill(fill);
             }
             Instruction::CopyMemory {
@@ -492,10 +495,9 @@ impl<'r> Run<'r> {
                 let length = low_word(self.value(length, length_width)?);
                 let (to, from) = (self.pointer(to)?, self.pointer(from)?);
                 self.memory()?.check(to, length)?;
-                let copied = self.memory()?.bytes_at(from, length)?.to_vec();
-                self.memory_mut()?
-                    .bytes_at_mut(to, length)?
-                    .copy_from_slice(&copied);
+                self.memory()?.check(from, length)?;
+                self.charge_work(u64::from(length))?;
+                self.memory_mut()?.copy_bytes(to, from, length)?;
             }
             Instruction::CompareMemory {
                 width,
@@ -510,6 +512,8 @@ impl<'r> Run<'r> {
                 let memory = self.memory()?;
                 memory.check(left, length)?;
                 memory.check(right, length)?;
+                self.charge_work(u64::from(length).saturating_mul(2))?;
+                let memory = self.memory()?;
                 let order = memory
                     .bytes_at(left, length)?
                     .cmp(memory.bytes_at(right, length)?);
@@ -573,6 +577,7 @@ impl<'r> Run<'r> {
         arguments: ArgumentRange,
         resume_at: u32,
     ) -> Result<Next, RunStop> {
+        self.charge_work(u64::from(arguments.count))?;
         let mut passed = Vec::new();
         for index in 0..arguments.count {
             let argument = Self::argument(caller, arguments, index)?;
@@ -622,6 +627,7 @@ impl<'r> Run<'r> {
         call: debar_image::HostCall,
         arguments: ArgumentRange,
     ) -> Result<u32, RunStop> {
+        self.charge_work(u64::from(arguments.count))?;
         let mut given = Vec::new();
         for index in 0..arguments.count {
             given.push(Self::argument(function, arguments, index)?);
