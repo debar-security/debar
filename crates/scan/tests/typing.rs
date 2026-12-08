@@ -139,7 +139,7 @@ fn image() -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: Some(RECOGNITION),
-        recognition_beyond_the_reference: None,
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(
             (0..=u8::MAX).filter(
                 |byte| !matches!(byte, 0x00..=0x06 | 0x0b | 0x0e..=0x1a | 0x1c..=0x1f | 0x7f),

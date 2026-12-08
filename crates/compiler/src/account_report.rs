@@ -13,7 +13,8 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
     let typing = opened.object_kinds()?.map(|kinds| kinds.typing_rules());
     let recognition = Recognition {
         from_the_databases: typing.and_then(|typing| typing.recognition_group),
-        beyond_the_reference: typing.and_then(|typing| typing.recognition_beyond_the_reference),
+        entries_beyond_the_reference: typing
+            .map_or(0, |typing| u64::from(typing.entries_beyond_the_reference)),
     };
     let sections: Vec<Value> = opened
         .sections()
@@ -66,7 +67,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
 #[derive(Clone, Copy)]
 struct Recognition {
     from_the_databases: Option<SignatureGroup>,
-    beyond_the_reference: Option<SignatureGroup>,
+    entries_beyond_the_reference: u64,
 }
 
 fn section_report(
@@ -112,21 +113,26 @@ fn section_report(
     } else {
         None
     };
+    let recognises_types = is(recognition.from_the_databases);
+    let beyond_the_reference = if recognises_types {
+        recognition.entries_beyond_the_reference
+    } else {
+        0
+    };
     Ok(json!({
         "triggered_programs": triggered_programs,
         "plug_in_subsignatures": plug_ins,
         "window_overlap": window_overlap,
         "logical": logical,
-        "kind": if is(recognition.from_the_databases) {
+        "kind": if recognises_types {
             "type recognition signatures"
-        } else if is(recognition.beyond_the_reference) {
-            "type recognition beyond the reference"
         } else {
             section_kind_name(section.kind)
         },
         "qualifier": format!("{:#08x}", section.qualifier),
         "bytes": section.range.len(),
-        "items": section.item_count,
+        "items": section.item_count.saturating_sub(beyond_the_reference),
+        "items_beyond_the_reference": recognises_types.then_some(beyond_the_reference),
     }))
 }
 

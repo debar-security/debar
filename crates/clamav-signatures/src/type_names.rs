@@ -6,7 +6,6 @@ use debar_image::{
 
 pub const GENERIC_GROUP: SignatureGroup = SignatureGroup(0);
 pub const TYPE_RECOGNITION_GROUP: SignatureGroup = SignatureGroup(15);
-pub const TYPE_RECOGNITION_BEYOND_THE_REFERENCE_GROUP: SignatureGroup = SignatureGroup(16);
 pub const TEXT_TARGET_GROUP: SignatureGroup = SignatureGroup(7);
 const WEB_PAGE_GROUP: SignatureGroup = SignatureGroup(3);
 pub const GROUPS_MATCHED_AGAINST_NORMALISED_TEXT: [SignatureGroup; 2] =
@@ -398,19 +397,18 @@ pub fn describe_object_kinds(image: &mut ImageBuilder, enabled: &[EngineFeature]
     for (name, kind, number) in TYPE_NUMBERS {
         image.describe_object_kind(kind, description(name, kind, number, enabled));
     }
-    let mut any_found_beyond_the_reference = false;
+    let mut entries_beyond_the_reference = 0u32;
     for found in KINDS_FOUND_BEYOND_THE_REFERENCE
         .iter()
         .filter(|found| enabled.contains(&found.gate))
     {
         image.describe_object_kind(found.kind, beyond_the_reference(found));
-        any_found_beyond_the_reference = true;
+        entries_beyond_the_reference = entries_beyond_the_reference.saturating_add(1);
     }
     image.set_typing(TypingRules {
         prefix_length: TYPING_PREFIX_LENGTH,
         recognition_group: Some(TYPE_RECOGNITION_GROUP),
-        recognition_beyond_the_reference: any_found_beyond_the_reference
-            .then_some(TYPE_RECOGNITION_BEYOND_THE_REFERENCE_GROUP),
+        entries_beyond_the_reference,
         text_bytes: ByteSet::of((0..=u8::MAX).filter(|byte| {
             !BYTES_NEVER_IN_TEXT
                 .iter()

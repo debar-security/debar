@@ -262,7 +262,7 @@ fn describe_executables(builder: &mut ImageBuilder) {
         prefix_length: 1024,
         most_found_at_offsets: 10,
         recognition_group: Some(RECOGNITION),
-        recognition_beyond_the_reference: None,
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: Some(WideTextRetry {
             found: ObjectKind::Html,

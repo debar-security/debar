@@ -608,7 +608,7 @@ fn a_type_recognition_pattern_is_found_at_every_offset_it_matches() {
     builder.set_typing(TypingRules {
         prefix_length: 16,
         recognition_group: Some(RECOGNITION),
-        recognition_beyond_the_reference: None,
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,
