@@ -72,7 +72,7 @@ The lane's gate has passed (`work` skill). Before the push, the change's own tar
 2. **What changes**: the behaviour before and after, from the user's or operator's side. A table for facts that compare, such as a measurement before and after.
 3. **Entry points**: the entry points of the security model (`PRODUCT.md`, "Security model") the change touches, and the requirements it upholds at each, by their names there.
 4. **What needs a decision**: anything a person must approve or answer: a design not yet agreed, a difference a signature can observe kept on purpose (Constitution §2), a budget loosened, a dependency added, a requirement changed. Each self-contained, with the recommendation.
-5. **Verified**: the checks run locally and their result (the targeted tests, clippy and format on what changed; the harness count; the measurement with its command) (the full check is left to CI), and what was not verified, said plainly.
+5. **Verified**: the checks run locally and their result (the targeted tests, clippy and format on what changed; the harness count; the measurement with its command), that the full check is left to CI, and what else was not verified, said plainly.
 
 Never in the body: the history of how the work went, a file-by-file list the diff already shows, a "Generated with" line or any other attribution to a tool or AI, credentials, or anything about a reference scanner's inner workings (Constitution §4: that belongs in `study/`).
 
