@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub use key_pages::{KeyPages, KeyPagesError};
-pub use private_directory::{KeptBecause, NotRemoved, SweepOutcome};
+pub use private_directory::{KeptBecause, NotRemoved, RearrangeableBy, SweepOutcome};
 pub use sealing::{
     CHUNK_BYTES, ChunkPlace, OpeningError, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, SLOT_BYTES,
     ScanKey, Seal, SealedSlot, SealingError, SpilledContent,
@@ -180,6 +180,10 @@ pub enum SpillSetupError {
         spill_directory: PathBuf,
         reason: io::Error,
     },
+    SpillDirectoryNotTrusted {
+        spill_directory: PathBuf,
+        because: RearrangeableBy,
+    },
 }
 
 impl SpillSetupError {
@@ -205,7 +209,8 @@ impl SpillSetupError {
             | Self::Randomness(_)
             | Self::ProbeRead(_)
             | Self::PrivateDirectoryKeptVanishing { .. }
-            | Self::NoRenamingWithoutReplacing { .. } => false,
+            | Self::NoRenamingWithoutReplacing { .. }
+            | Self::SpillDirectoryNotTrusted { .. } => false,
         }
     }
 }
@@ -256,6 +261,22 @@ impl fmt::Display for SpillSetupError {
             } => write!(
                 formatter,
                 "the filesystem holding {} does not support renaming without replacing (RENAME_NOREPLACE), which the private spill directory is made with: {reason}; choose a spill.directory on another filesystem",
+                spill_directory.display()
+            ),
+            Self::SpillDirectoryNotTrusted {
+                spill_directory,
+                because: RearrangeableBy::ItsOwner(owner),
+            } => write!(
+                formatter,
+                "the spill directory {} is owned by user {owner}, who could rename or remove what Debar makes in it; choose a spill.directory owned by the user Debar runs as or by the administrator",
+                spill_directory.display()
+            ),
+            Self::SpillDirectoryNotTrusted {
+                spill_directory,
+                because: RearrangeableBy::AnyoneWhoMayWriteIt,
+            } => write!(
+                formatter,
+                "the spill directory {} may be written by other users and has no sticky bit, so they could rename or remove what Debar makes in it; set its sticky bit or choose another spill.directory",
                 spill_directory.display()
             ),
             Self::PrivateDirectoryKeptVanishing { spill_directory } => write!(

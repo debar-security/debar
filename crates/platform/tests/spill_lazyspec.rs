@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::AeadInOut;
 use aes_gcm::{Aes256Gcm, KeyInit};
-use debar_platform::spill::SweepOutcome;
 use debar_platform::spill::{
     CHUNK_BYTES, ChunkPlace, OpeningError, PAGE_BYTES, PageInChunk, SLOT_BYTES, Slot, Spill,
     SpillFile, SpillReadError, SpilledContent,
 };
+use debar_platform::spill::{RearrangeableBy, SpillSetupError, SweepOutcome};
 
 const MARKER: &[u8] = b"PLAIN-SPILLED-BYTES-";
 const ANOTHER_USER: u32 = 54_321;
@@ -395,6 +395,7 @@ fn the_private_spill_directory_is_made_under_a_random_name_for_this_user_alone_a
     drop(first_file);
 
     a_directory_put_at_its_name_takes_no_spill_file(requirement);
+    substitutions_at_its_being_made_name_draw_another(requirement);
 
     let racing = scratch_directory("private-race");
     std::thread::scope(|scope| {
@@ -415,6 +416,52 @@ fn the_private_spill_directory_is_made_under_a_random_name_for_this_user_alone_a
         }
         let made = std::fs::read_dir(&racing).unwrap().count();
         assert_eq!(made, 16, "{requirement}: nothing else is left behind");
+    });
+}
+
+fn substitutions_at_its_being_made_name_draw_another(requirement: &str) {
+    const MOST_SUBSTITUTIONS: usize = 8;
+    let spill_directory = scratch_directory("private-being-made-substituted");
+    let elsewhere = scratch_directory("private-being-made-elsewhere");
+    let setting_up_done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let substituting = scope.spawn(|| {
+            let mut put = Vec::new();
+            while put.len() < MOST_SUBSTITUTIONS
+                && !setting_up_done.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                for entry in std::fs::read_dir(&spill_directory).unwrap() {
+                    let name = entry.unwrap().file_name();
+                    if !name.to_string_lossy().starts_with("debar-spill-making-") {
+                        continue;
+                    }
+                    let being_made = spill_directory.join(&name);
+                    let stashed = elsewhere.with_file_name(format!("stashed-{}", put.len()));
+                    if std::fs::rename(&being_made, &stashed).is_ok()
+                        && std::os::unix::fs::symlink(&elsewhere, &being_made).is_ok()
+                    {
+                        put.push(name);
+                    }
+                }
+            }
+            put
+        });
+        let spills: Vec<Spill> = (0..16).map(|_| set_up_in(&spill_directory, 1)).collect();
+        setting_up_done.store(true, std::sync::atomic::Ordering::Relaxed);
+        let put = substituting.join().unwrap();
+        for spill in &spills {
+            let private = spill.private_directory().unwrap();
+            assert!(
+                std::fs::symlink_metadata(&private).unwrap().is_dir(),
+                "{requirement}: every set-up spill holds a directory it made"
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(&elsewhere).unwrap().count(),
+            0,
+            "{requirement}: nothing is made through a link put at its name ({} put)",
+            put.len()
+        );
     });
 }
 
@@ -633,6 +680,88 @@ fn a_spill_file_leaves_no_name_in_the_spill_directory() {
         on_disk(&spill).metadata().unwrap().nlink(),
         0,
         "{requirement}"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot lock memory or read /proc")]
+fn a_spill_directory_another_user_could_rearrange_is_refused() {
+    let requirement = "A Spill Directory Another User Could Rearrange Is Refused";
+    let refused = |spill_directory: &Path| {
+        let spill = Spill::in_directory(spill_directory, NonZeroUsize::MIN);
+        let outcome = spill.set_up();
+        assert!(
+            std::fs::read_dir(spill_directory).unwrap().next().is_none(),
+            "{requirement}: nothing is made in {}",
+            spill_directory.display()
+        );
+        match outcome {
+            Err(SpillSetupError::SpillDirectoryNotTrusted {
+                spill_directory: named,
+                because,
+            }) => {
+                assert_eq!(named, spill_directory, "{requirement}");
+                because
+            }
+            other => panic!("{requirement}: {other:?}"),
+        }
+    };
+
+    let owned_by_another = scratch_directory("trust-another-owner");
+    std::os::unix::fs::chown(&owned_by_another, Some(ANOTHER_USER), None).unwrap();
+    assert_eq!(
+        refused(&owned_by_another),
+        RearrangeableBy::ItsOwner(ANOTHER_USER),
+        "{requirement}: owned by another user"
+    );
+
+    for writable in [0o777, 0o770, 0o707] {
+        let spill_directory = scratch_directory(&format!("trust-writable-{writable:o}"));
+        std::fs::set_permissions(&spill_directory, std::fs::Permissions::from_mode(writable))
+            .unwrap();
+        assert_eq!(
+            refused(&spill_directory),
+            RearrangeableBy::AnyoneWhoMayWriteIt,
+            "{requirement}: mode {writable:o} without its sticky bit"
+        );
+        std::fs::set_permissions(
+            &spill_directory,
+            std::fs::Permissions::from_mode(writable | 0o1000),
+        )
+        .unwrap();
+        set_up_in(&spill_directory, 1);
+    }
+
+    let reached = scratch_directory("trust-reached-through-a-link");
+    let link = reached.with_file_name("trust-link");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&reached, &link).unwrap();
+    let spill = set_up_in(&link, 1);
+    assert!(
+        spill.private_directory().unwrap().starts_with(&link),
+        "{requirement}: a path through a link to a trusted directory is used"
+    );
+    assert_eq!(
+        std::fs::read_dir(&reached).unwrap().count(),
+        1,
+        "{requirement}"
+    );
+
+    let shared = scratch_directory("trust-shared-reached-through-a-link");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let link_to_shared = shared.with_file_name("trust-link-to-shared");
+    let _ = std::fs::remove_file(&link_to_shared);
+    std::os::unix::fs::symlink(&shared, &link_to_shared).unwrap();
+    let spill = Spill::in_directory(&link_to_shared, NonZeroUsize::MIN);
+    assert!(
+        matches!(
+            spill.set_up(),
+            Err(SpillSetupError::SpillDirectoryNotTrusted {
+                because: RearrangeableBy::AnyoneWhoMayWriteIt,
+                ..
+            })
+        ),
+        "{requirement}: the directory a link reaches is what is checked"
     );
 }
 
