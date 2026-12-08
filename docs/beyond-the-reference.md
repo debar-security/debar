@@ -140,13 +140,13 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Archive Inside Another File Is Scanned From Its Marker".
 - **Never a false positive because**: each detection is one the reference scanner makes when that RAR 5 archive is scanned on its own. Finding the archive never changes how the carrier is typed or which of the reference's own findings inside it are acted on.
 
-## RAR files after a skipped file that continues into a missing volume are scanned
+## RAR entries after one that continues into a missing volume are scanned
 
-- **Debar reports**: the detections in the files of a RAR archive marked as a volume that follow a file skipped by a limit or by its encryption while it continues into a next volume.
-- **The reference scanner reports**: nothing for those files; skipping that file asks for the next volume, and without it the reference's walk ends.
+- **Debar reports**: the detections in the entries of a RAR archive marked as a volume that follow an entry continuing into a next volume: a file skipped by a limit or by its encryption, a directory, or a file whose data is not extracted.
+- **The reference scanner reports**: nothing for those entries; skipping or extracting that entry asks for the next volume, and without it the reference's walk ends.
 - **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the files are extra content (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Split Across Volumes Is Read As The One Volume Scanned".
-- **Never a false positive because**: each detection is one the reference scanner makes on the same file in an archive without the skipped file before it.
+- **Never a false positive because**: each detection is one the reference scanner makes on the same file in an archive without the split entry before it.
 
 # Gaps
 
