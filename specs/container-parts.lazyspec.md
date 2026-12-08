@@ -58,3 +58,10 @@ How the parts a format module finds in a container (an archive's members, a docu
 - With facts asked for, a fact a format module finds is reported on the object it describes.
 - Without them, no fact is reported.
 - A damaged container is reported as broken where the damage starts.
+
+## The Trust Digests Tested For An Object Are Recorded With That Object, Even When The Scan Then Ends
+
+- When what a scan sees is recorded, each digest the trust check tests is recorded on the object it was computed from, with that object's parent.
+- A part's alert that ends a first-match scan still leaves the digest tested for its container recorded, on the container.
+- A digest already tested stays recorded when reading a containing object for the trust check then fails.
+- Recording them changes neither the verdict nor the names reported.

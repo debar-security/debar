@@ -11,12 +11,15 @@ use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use cap::Cap;
 use debar_formats::{EncryptedContent, Fact, FormatModule, Limit, MacroLanguage};
 use debar_image::{
-    ContainerSignature, Image, ImageBuilder, Indicator, KindCondition, ObjectKind, SizeCondition,
+    Category, ContainerSignature, Digest, HashPurpose, HashSignature, HashedSize, Image,
+    ImageBuilder, Indicator, KindCondition, ObjectKind, SizeCondition,
 };
+use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
     Completion, DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectBytes,
-    ObjectFact, ObjectObserver, ScanReport, ScanSettings, scan_with_modules,
+    ObjectFact, ObjectObserver, ScanEnding, ScanReport, ScanSettings, Sight, Verdict,
+    matched_content, scan_with_modules,
 };
 use test_container::{
     ContainerWriter, HEADER_LENGTH, OWN_BYTES_FIRST_TEST_CONTAINER_MODULE, TEST_CONTAINER,
@@ -543,4 +546,164 @@ fn a_containers_facts_are_reported_with_the_object_they_describe_only_when_asked
         "{REQUIREMENT}"
     );
     assert!(not_gathered.report.facts.is_empty(), "{REQUIREMENT}");
+}
+
+fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
+    ObjectDigests::of(
+        bytes,
+        DigestNeed {
+            sha256: true,
+            ..DigestNeed::default()
+        },
+    )
+    .sha256
+}
+
+fn image_trusting_lengths_of(objects: &[&[u8]]) -> Vec<u8> {
+    let mut builder: ImageBuilder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.One", ONE_BODY).unwrap();
+    for object in objects {
+        let unlike_it = vec![b'u'; object.len()];
+        builder
+            .add_hash_signature(&HashSignature {
+                purpose: HashPurpose::WholeObjectTrust,
+                category: Category::Malware,
+                size: HashedSize::Exactly(u32::try_from(unlike_it.len()).unwrap()),
+                digest: Digest::Sha256(sha256(&unlike_it).unwrap()),
+                name: "Test.Trusted",
+                indicator: Indicator::Strong,
+            })
+            .unwrap();
+    }
+    builder.finish().unwrap()
+}
+
+struct FailingFromTheStartAfter<'b> {
+    bytes: &'b [u8],
+    reads_from_the_start_allowed: Option<usize>,
+    reads_from_the_start: std::cell::Cell<usize>,
+}
+
+impl ObjectBytes for FailingFromTheStartAfter<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        if offset == 0 {
+            let reads = self.reads_from_the_start.get().saturating_add(1);
+            self.reads_from_the_start.set(reads);
+            if self
+                .reads_from_the_start_allowed
+                .is_some_and(|allowed| reads > allowed)
+            {
+                return Err(InputError::BeyondTheEnd {
+                    offset,
+                    wanted: u64::try_from(into.len()).unwrap(),
+                    length: 0,
+                });
+            }
+        }
+        self.bytes.read_at(offset, into)
+    }
+}
+
+fn trust_tested(seen: &[debar_scan::Sighting]) -> Vec<(u64, Option<u64>, Option<[u8; 32]>)> {
+    seen.iter()
+        .filter_map(|sighting| match sighting.sight {
+            Sight::TrustTested(digests) => Some((
+                sighting.object.0,
+                sighting.parent.map(|parent| parent.0),
+                digests.sha256,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_trust_digests_tested_for_an_object_are_recorded_with_that_object_even_when_the_scan_then_ends()
+ {
+    const REQUIREMENT: &str = "The Trust Digests Tested For An Object Are Recorded With That Object, Even When The Scan Then Ends";
+    let _shared = alongside_others();
+    let container = ContainerWriter::new().inverted(ONE_BODY).finish();
+    let image = image_trusting_lengths_of(&[ONE_BODY, &container]);
+    let image = Image::open(&image).unwrap();
+    let scanned = |object: &dyn ObjectBytes| {
+        matched_content(|observer| {
+            scan_with_modules(
+                &image,
+                object,
+                &first_match(),
+                FormatModules::new(MODULES),
+                observer,
+            )
+        })
+    };
+
+    let seen = scanned(&Held(&container));
+    let unobserved = scan_with_modules(
+        &image,
+        &Held(&container),
+        &first_match(),
+        FormatModules::new(MODULES),
+        &mut Objects::default(),
+    );
+    let part = seen
+        .seen
+        .iter()
+        .find(|sighting| matches!(sighting.sight, Sight::Alert { .. }))
+        .unwrap()
+        .object
+        .0;
+    assert_eq!(
+        trust_tested(&seen.seen),
+        [
+            (part, Some(0), sha256(ONE_BODY)),
+            (0, None, sha256(&container)),
+        ],
+        "{REQUIREMENT}: the part's alert ended the scan, and both are recorded on their own objects"
+    );
+    assert_eq!(seen.verdict, Verdict::StrongIndicator, "{REQUIREMENT}");
+    assert_eq!(seen.verdict, unobserved.verdict, "{REQUIREMENT}");
+    assert_eq!(
+        seen.reported,
+        unobserved
+            .reported
+            .iter()
+            .map(|found| found.name.clone())
+            .collect::<Vec<_>>(),
+        "{REQUIREMENT}"
+    );
+
+    let counting = FailingFromTheStartAfter {
+        bytes: &container,
+        reads_from_the_start_allowed: None,
+        reads_from_the_start: std::cell::Cell::new(0),
+    };
+    let image_trusting_the_part_alone = image_trusting_lengths_of(&[ONE_BODY]);
+    let image_trusting_the_part_alone = Image::open(&image_trusting_the_part_alone).unwrap();
+    scan_with_modules(
+        &image_trusting_the_part_alone,
+        &counting,
+        &first_match(),
+        FormatModules::new(MODULES),
+        &mut Objects::default(),
+    );
+    let failing = FailingFromTheStartAfter {
+        bytes: &container,
+        reads_from_the_start_allowed: Some(counting.reads_from_the_start.get()),
+        reads_from_the_start: std::cell::Cell::new(0),
+    };
+    let seen = scanned(&failing);
+    assert!(
+        matches!(seen.ending, ScanEnding::Incomplete(_)),
+        "{REQUIREMENT}: {:?}",
+        seen.ending
+    );
+    assert_eq!(
+        trust_tested(&seen.seen),
+        [(part, Some(0), sha256(ONE_BODY))],
+        "{REQUIREMENT}: the part's digest stays when reading its container for the trust check fails"
+    );
 }
