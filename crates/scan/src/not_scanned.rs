@@ -39,18 +39,20 @@ pub(crate) struct LeftUnscanned {
 pub(crate) struct KindLeftUnopened {
     what: &'static str,
     only_when_it_starts_with: &'static [&'static [u8]],
+    shown_by: Option<Structure>,
     found_inside: FoundInside,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FoundInside {
     LeftForItsOwnType,
-    RecordedWithItsStructure(Structure),
+    Recorded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Structure {
     ArjMainHeader,
+    MbrPartitionTable,
 }
 
 pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnscanned {
@@ -66,6 +68,7 @@ const fn content(what: &'static str) -> KindLeftUnopened {
     KindLeftUnopened {
         what,
         only_when_it_starts_with: ANY_START,
+        shown_by: None,
         found_inside: FoundInside::LeftForItsOwnType,
     }
 }
@@ -122,7 +125,8 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::Rar | ObjectKind::RarSelfExtracting => Some(content("rar-archive")),
         ObjectKind::Arj => Some(content("arj-archive")),
         ObjectKind::ArjSelfExtracting => Some(KindLeftUnopened {
-            found_inside: FoundInside::RecordedWithItsStructure(Structure::ArjMainHeader),
+            shown_by: Some(Structure::ArjMainHeader),
+            found_inside: FoundInside::Recorded,
             ..content("arj-archive")
         }),
         ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(content("egg-archive")),
@@ -142,7 +146,10 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::HfsPlusPartition => Some(content("hfs-plus-partition")),
         ObjectKind::GuidPartitionTable => Some(content("gpt-partition-table")),
         ObjectKind::ApplePartitionMap => Some(content("apple-partition-map")),
-        ObjectKind::MasterBootRecord => Some(content("mbr-partition-table")),
+        ObjectKind::MasterBootRecord => Some(KindLeftUnopened {
+            shown_by: Some(Structure::MbrPartitionTable),
+            ..content("mbr-partition-table")
+        }),
         ObjectKind::NullsoftInstaller => Some(content("nsis-installer")),
         ObjectKind::AutoIt => Some(content("autoit-script")),
         ObjectKind::InstallShieldMsi => Some(content("installshield-installer")),
@@ -168,6 +175,10 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
 impl KindLeftUnopened {
     pub(crate) const fn found_inside(&self) -> FoundInside {
         self.found_inside
+    }
+
+    pub(crate) const fn shown_by(&self) -> Option<Structure> {
+        self.shown_by
     }
 
     pub(crate) const fn left_unscanned(&self) -> LeftUnscanned {

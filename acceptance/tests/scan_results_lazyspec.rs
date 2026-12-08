@@ -1136,7 +1136,9 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
 fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     let mut files = Vec::new();
     for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
-        let contents = if *type_name == "CL_TYPE_SWF" {
+        let contents = if *type_name == "CL_TYPE_MBR" {
+            disk_image_with_a_partition_table(&tagged(index))
+        } else if *type_name == "CL_TYPE_SWF" {
             let mut flash = b"CWS\x0a".to_vec();
             flash.extend_from_slice(&clean_contents());
             flash
@@ -1309,6 +1311,39 @@ const ARJ_MARK_WITHOUT_A_HEADER: &[u8] = b"\x60\xea\x01\x02\x03\x04\x05\x06\x07\
 const MBR_MARK_OFFSET: usize = 510;
 const MBR_MARK: &[u8] = b"\x55\xaa";
 
+const DISK_SECTOR_BYTES: usize = 512;
+const PARTITION_STATUS_AT: usize = 446;
+
+fn disk_image_with_a_partition_table(boot_code: &[u8]) -> Vec<u8> {
+    let mut disk = vec![0u8; DISK_SECTOR_BYTES.saturating_mul(2)];
+    if let Some(start) = disk.get_mut(..boot_code.len()) {
+        start.copy_from_slice(boot_code);
+    }
+    if let Some(signature) =
+        disk.get_mut(MBR_MARK_OFFSET..MBR_MARK_OFFSET.saturating_add(MBR_MARK.len()))
+    {
+        signature.copy_from_slice(MBR_MARK);
+    }
+    disk
+}
+
+fn random_sectors_with_only_an_mbr_mark() -> Vec<u8> {
+    let mut sectors = seeded_bytes(0x2545_f491_4f6c_dd1d, DISK_SECTOR_BYTES.saturating_mul(8));
+    if let Some(status) = sectors.get_mut(PARTITION_STATUS_AT) {
+        *status = 0x13;
+    }
+    if let Some(signature) =
+        sectors.get_mut(MBR_MARK_OFFSET..MBR_MARK_OFFSET.saturating_add(MBR_MARK.len()))
+    {
+        signature.copy_from_slice(MBR_MARK);
+    }
+    sectors
+}
+
+fn repeating_arj_marks() -> Vec<u8> {
+    ARJ_MARK_WITHOUT_A_HEADER.repeat((1usize << 20).div_ceil(ARJ_MARK_WITHOUT_A_HEADER.len()))
+}
+
 fn arj_main_header() -> Vec<u8> {
     let mut header = vec![0u8; 30];
     if let Some([size, version, oldest, host, flags, security, file_type]) =
@@ -1458,6 +1493,10 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             with_marks_planted(seeded_bytes(0x9e37_79b9_7f4a_7c15, 4 << 20), 4096),
         ),
         (
+            "random-sectors-with-only-an-mbr-mark",
+            random_sectors_with_only_an_mbr_mark(),
+        ),
+        (
             "zip-of-many-members-with-planted-marks",
             archive_of_many_members_with_marks(),
         ),
@@ -1484,6 +1523,29 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             "{requirement}: {name}: {record}"
         );
     }
+    Ok(())
+}
+
+fn repeating_marks_cost_a_small_multiple_of_the_file(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let marks = files.join("repeating-arj-marks");
+    write_file(&marks, &repeating_arj_marks())?;
+    let (_, records) = scanned(
+        debar_scan(image)?
+            .arg("--limits.reads-per-scanned-byte=4")
+            .arg(&marks),
+    )?;
+    let record = record_for(&records, &marks)?;
+    assert_eq!(record["verdict"], "clean", "{requirement}: {record}");
+    let reference = acceptance::comparison_report(image, &marks, files)?;
+    assert_eq!(
+        reference.get("verdict").and_then(Value::as_str),
+        Some("nothing_found"),
+        "{requirement}: {reference}"
+    );
     Ok(())
 }
 
@@ -1573,6 +1635,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
         );
     }
     files_that_stay_clean(REQUIREMENT, &compiled.image, &files)?;
+    repeating_marks_cost_a_small_multiple_of_the_file(REQUIREMENT, &compiled.image, &files)?;
     a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     Ok(())

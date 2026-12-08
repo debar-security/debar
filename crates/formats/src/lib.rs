@@ -27,6 +27,7 @@ mod lzma_history;
 mod lzma_range_coder;
 mod mach_o_universal;
 mod mail;
+mod mbr_partition_table;
 mod module;
 mod object;
 mod ole2;
@@ -57,6 +58,7 @@ pub use lzma_decoder::{
     HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder, LzmaProperties, LzmaStop,
 };
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
+pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ModuleOutput, Part,
     PartBytes, PartRole, PartSource, Stage,

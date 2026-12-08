@@ -2,7 +2,7 @@ use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, Fact, FormatModule,
     HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
     PartOutcome, PartRole, ProducedBytesHeld, Reached, Stage, StoreError, executable_icons,
-    starts_with_an_arj_main_header,
+    holds_an_mbr_partition_table, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, Indicator, KindView, ObjectKind, OffsetAction,
@@ -793,7 +793,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             start = vec![0u8; usize::try_from(tested).unwrap_or(0)];
             bytes.read_at(0, &mut start)?;
         }
-        if let Some(left) = unopened.left_unscanned_when_it_starts(&start) {
+        let Some(left) = unopened.left_unscanned_when_it_starts(&start) else {
+            return Ok(());
+        };
+        let object = self.current().bytes.clone();
+        if shows_its_structure(unopened.shown_by(), &object)? {
             self.record_left_unscanned(left);
         }
         Ok(())
@@ -803,22 +807,34 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         &self,
         found: &TypeFound,
     ) -> Result<Option<LeftUnscanned>, ScanFailure> {
+        if self.settings.not_scanned == NotScannedRecords::Dropped {
+            return Ok(None);
+        }
         let Some(unopened) = kind_left_unopened(found.kind) else {
             return Ok(None);
         };
-        let FoundInside::RecordedWithItsStructure(structure) = unopened.found_inside() else {
-            return Ok(None);
-        };
-        if self.modules.claim(found.kind) {
+        if unopened.found_inside() != FoundInside::Recorded || self.modules.claim(found.kind) {
             return Ok(None);
         }
         let Some(from) = self.current().bytes.onward_from(found.offset) else {
             return Ok(None);
         };
-        let holds = match structure {
-            Structure::ArjMainHeader => starts_with_an_arj_main_header(&from)?,
-        };
-        Ok(holds.then(|| unopened.left_unscanned()))
+        Ok(shows_its_structure(unopened.shown_by(), &from)?.then(|| unopened.left_unscanned()))
+    }
+
+    fn acts_without_a_structure_check(
+        &self,
+        action: OffsetAction,
+        description: &KindView<'m>,
+        passed_as: ObjectKind,
+    ) -> bool {
+        match action {
+            OffsetAction::Recorded => false,
+            OffsetAction::RetypesTheObject => {
+                description.acts_in(self.current().kind.unwrap_or(passed_as))
+            }
+            OffsetAction::Embedded(_) => description.acts_in(passed_as),
+        }
     }
 
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
@@ -914,13 +930,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 | OffsetAction::Embedded(_) => Some(most_recorded),
             };
             if cap.is_some_and(|cap| recorded >= cap) {
-                let current_kind = self.current().kind.unwrap_or(passed_as);
-                let would_act = match action {
-                    OffsetAction::Recorded => self.found_kind_left_unopened(found)?.is_some(),
-                    OffsetAction::RetypesTheObject => description.acts_in(current_kind),
-                    OffsetAction::Embedded(_) => description.acts_in(passed_as),
-                };
-                if would_act && found.offset > last_taken {
+                if found.offset > last_taken
+                    && self.settings.not_scanned == NotScannedRecords::Kept
+                    && self.acts_without_a_structure_check(action, &description, passed_as)
+                {
                     self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
                 }
                 continue;
@@ -1555,6 +1568,17 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn current_mut(&mut self) -> &mut Layer<'o> {
         self.layers.current_mut()
     }
+}
+
+fn shows_its_structure(
+    structure: Option<Structure>,
+    from: &Object<'_>,
+) -> Result<bool, ScanFailure> {
+    Ok(match structure {
+        None => true,
+        Some(Structure::ArjMainHeader) => starts_with_an_arj_main_header(from)?,
+        Some(Structure::MbrPartitionTable) => holds_an_mbr_partition_table(from)?,
+    })
 }
 
 fn end_of_checked_header(offset: u64, length: u64) -> u64 {
