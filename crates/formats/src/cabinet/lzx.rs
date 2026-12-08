@@ -626,6 +626,8 @@ pub fn lzx_history_bytes(window: LzxWindow, largest_history: u64) -> usize {
 }
 
 const MAIN_TREE_SLOTS: usize = (MAIN_TREE_SYMBOLS - LITERALS) / LENGTH_HEADERS;
+pub const LZX_STARTING_WORK: usize =
+    MAIN_TREE_SYMBOLS + LENGTH_TREE_SYMBOLS + 2 * LENGTHS_PAST_THE_TREE + MAIN_TREE_SLOTS;
 
 fn extra_bits(slot: usize) -> u32 {
     u32::try_from(slot.saturating_sub(2) / 2)

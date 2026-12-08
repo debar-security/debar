@@ -5,7 +5,7 @@ use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{
     DecodedFolder, FRAME_BYTES, FolderFrames, StoredFolder, Wanted, cut_to,
 };
-use crate::cabinet::lzx::{LzxFrames, lzx_history_bytes};
+use crate::cabinet::lzx::{LZX_STARTING_WORK, LzxFrames, lzx_history_bytes};
 use crate::cabinet::mszip::MszipFrames;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::limits::Limit;
@@ -260,6 +260,13 @@ impl<'o> Walking<'o> {
             let Some(blocks) = DataBlocks::opened(cabinet, layout, read_before_up_to) else {
                 return Ok(Extraction::NoFile);
             };
+            if folder.compression == Compression::Unreadable {
+                return Ok(Extraction::NoFile);
+            }
+            if length == 0 {
+                return Ok(nothing_to_extract(cut_at_the_largest_file_end));
+            }
+            cabinet.charge_decoded(starting_work(folder.compression))?;
             let Some(decoder) = decoder_for(cabinet, folder.compression, blocks, context) else {
                 return Ok(Extraction::NoFile);
             };
@@ -269,11 +276,7 @@ impl<'o> Walking<'o> {
             });
         }
         if length == 0 {
-            return Ok(if cut_at_the_largest_file_end {
-                Extraction::Lost(Limit::DamagedStructure)
-            } else {
-                Extraction::Empty
-            });
+            return Ok(nothing_to_extract(cut_at_the_largest_file_end));
         }
         let Some(active) = self.active.as_mut() else {
             return Ok(Extraction::NoFile);
@@ -308,6 +311,24 @@ impl<'o> Walking<'o> {
                 .files
                 .get(self.next..)
                 .is_some_and(|later| later.iter().any(|later| later.length > 0))
+    }
+}
+
+const fn nothing_to_extract<'o>(cut_at_the_largest_file_end: bool) -> Extraction<'o> {
+    if cut_at_the_largest_file_end {
+        Extraction::Lost(Limit::DamagedStructure)
+    } else {
+        Extraction::Empty
+    }
+}
+
+const fn starting_work(compression: Compression) -> usize {
+    match compression {
+        Compression::Lzx(_) => LZX_STARTING_WORK,
+        Compression::Stored
+        | Compression::Mszip
+        | Compression::Quantum
+        | Compression::Unreadable => 0,
     }
 }
 

@@ -35,7 +35,8 @@ impl Drop for HistoryCharged {
 }
 
 pub struct DecoderHistory {
-    bytes: Vec<u8>,
+    written: Vec<u8>,
+    length: usize,
     _charged: HistoryCharged,
 }
 
@@ -50,34 +51,73 @@ impl DecoderHistory {
             return Err(Limit::LargestDecoderHistory);
         }
         let charged = held.charged(wanted);
-        let mut bytes = Vec::new();
-        bytes
+        let mut written = Vec::new();
+        written
             .try_reserve_exact(length)
             .map_err(|_| Limit::LargestDecoderHistory)?;
-        bytes.resize(length, 0);
         Ok(Self {
-            bytes,
+            written,
+            length,
             _charged: charged,
         })
     }
 
-    pub fn len(&self) -> usize {
-        self.bytes.len()
+    pub const fn len(&self) -> usize {
+        self.length
     }
 
     pub fn byte(&self, at: usize) -> Option<u8> {
-        self.bytes.get(at).copied()
+        (at < self.length).then(|| self.written.get(at).copied().unwrap_or(0))
     }
 
     pub fn byte_mut(&mut self, at: usize) -> Option<&mut u8> {
-        self.bytes.get_mut(at)
+        self.written_up_to(at.checked_add(1)?)?;
+        self.written.get_mut(at)
     }
 
     pub fn bytes(&self, range: std::ops::Range<usize>) -> Option<&[u8]> {
-        self.bytes.get(range)
+        self.written.get(range)
     }
 
     pub fn bytes_mut(&mut self, range: std::ops::Range<usize>) -> Option<&mut [u8]> {
-        self.bytes.get_mut(range)
+        self.written_up_to(range.end)?;
+        self.written.get_mut(range)
+    }
+
+    fn written_up_to(&mut self, end: usize) -> Option<()> {
+        if end > self.length {
+            return None;
+        }
+        if end > self.written.len() {
+            self.written.resize(end, 0);
+        }
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DecoderHistory, DecoderHistoryHeld};
+
+    #[test]
+    fn a_history_byte_never_written_reads_as_zero_and_nothing_past_its_length_is_reached() {
+        let held = DecoderHistoryHeld::default();
+        let Ok(mut history) = DecoderHistory::within(&held, 1024, 64) else {
+            panic!("64 bytes fit within 1,024");
+        };
+        assert_eq!(history.byte(0), Some(0));
+        assert_eq!(history.byte(63), Some(0));
+        assert_eq!(history.byte(64), None);
+        if let Some(slot) = history.byte_mut(0) {
+            *slot = 7;
+        }
+        assert_eq!(history.byte(0), Some(7));
+        assert_eq!(history.byte(1), Some(0));
+        assert_eq!(history.bytes(0..1), Some(&[7u8][..]));
+        assert_eq!(history.bytes(0..2), None);
+        assert!(history.byte_mut(64).is_none());
+        assert!(history.bytes_mut(60..65).is_none());
+        assert_eq!(history.bytes_mut(60..64).map(|bytes| bytes.len()), Some(4));
+        assert_eq!(held.bytes(), 64);
     }
 }

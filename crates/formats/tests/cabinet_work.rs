@@ -670,3 +670,120 @@ fn lzx_bytes_decoded_before_an_input_error_are_charged_and_the_error_is_handed_o
     );
     Ok(())
 }
+
+const LZX_WINDOW_OF_2_MIB: u16 = 0x1503;
+const FOLDER_SWITCHES: usize = 2000;
+const UNITS_OF_WORK_FOR_AN_LZX_START_AT_LEAST: u64 = 8;
+
+fn lzx_folders_without_data(folders: u16, members: &[(u16, Member)]) -> Built {
+    let files_at = added(&[
+        HEADER_BYTES,
+        FOLDER_BYTES
+            .checked_mul(usize::from(folders))
+            .ok_or("too many folders")?,
+    ])?;
+    let length = added(&[
+        files_at,
+        FILE_ENTRY_BYTES
+            .checked_mul(members.len())
+            .ok_or("too many members")?,
+    ])?;
+    let mut cabinet = Vec::with_capacity(length);
+    cabinet.extend_from_slice(SIGNATURE);
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&u32::try_from(length)?.to_le_bytes());
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&u32::try_from(files_at)?.to_le_bytes());
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&[3, 1]);
+    cabinet.extend_from_slice(&folders.to_le_bytes());
+    cabinet.extend_from_slice(&u16::try_from(members.len())?.to_le_bytes());
+    cabinet.extend_from_slice(&[0; 6]);
+    for _ in 0..folders {
+        cabinet.extend_from_slice(&u32::try_from(length)?.to_le_bytes());
+        cabinet.extend_from_slice(&0u16.to_le_bytes());
+        cabinet.extend_from_slice(&LZX_WINDOW_OF_2_MIB.to_le_bytes());
+    }
+    for (folder, member) in members {
+        cabinet.extend_from_slice(&member.length.to_le_bytes());
+        cabinet.extend_from_slice(&member.offset.to_le_bytes());
+        cabinet.extend_from_slice(&folder.to_le_bytes());
+        cabinet.extend_from_slice(&[0; 6]);
+        cabinet.extend_from_slice(FILE_NAME);
+    }
+    Ok(cabinet)
+}
+
+fn switching_between_two_folders(switches: usize, length: u32) -> Built {
+    let members = (0..switches)
+        .map(|switch| (u16::from(switch % 2 == 1), Member { offset: 0, length }))
+        .collect::<Vec<_>>();
+    lzx_folders_without_data(2, &members)
+}
+
+fn work_spent_walking(cabinet: Vec<u8>) -> Result<u64, ModuleError> {
+    let work = WorkMeter::unlimited();
+    walked(cabinet, work.clone(), UNBOUNDED)?;
+    Ok(work.spent())
+}
+
+#[test]
+fn every_lzx_decoder_started_on_a_folder_switch_is_charged_so_switching_ends_within_the_work_budget()
+-> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let switching = switching_between_two_folders(FOLDER_SWITCHES, 1)?;
+    let switching_twice_as_often = switching_between_two_folders(FOLDER_SWITCHES * 2, 1)?;
+
+    let spent = work_spent_walking(switching.clone())?;
+    let spent_twice_as_often = work_spent_walking(switching_twice_as_often)?;
+    let budget_of_half_the_switches = spent / 2;
+    let within_half = walked(
+        switching,
+        WorkMeter::allowing(budget_of_half_the_switches),
+        UNBOUNDED,
+    );
+
+    let each_start = UNITS_OF_WORK_FOR_AN_LZX_START_AT_LEAST
+        .checked_mul(u64::try_from(FOLDER_SWITCHES)?)
+        .ok_or("the work is larger than a count can hold")?;
+    assert!(
+        spent >= each_start,
+        "{FOLDER_SWITCHES} decoder starts were charged {spent} units, less than {each_start}"
+    );
+    assert!(
+        spent_twice_as_often.saturating_sub(spent) >= each_start,
+        "{FOLDER_SWITCHES} more starts were charged {} more units",
+        spent_twice_as_often.saturating_sub(spent)
+    );
+    assert!(
+        matches!(within_half, Err(ModuleError::Input(InputError::WorkSpent))),
+        "switching folders within {budget_of_half_the_switches} units of work ended {:?}",
+        within_half.map(|(parts, _)| parts)
+    );
+    Ok(())
+}
+
+#[test]
+fn an_empty_file_starts_no_decoder_however_often_it_switches_folders() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let switching = switching_between_two_folders(FOLDER_SWITCHES, 0)?;
+    let before = ALLOCATOR.total_allocated();
+    let (parts, reached) = walked(switching, WorkMeter::unlimited(), UNBOUNDED)?;
+    let allocated = ALLOCATOR.total_allocated().saturating_sub(before);
+
+    let bound = FOLDER_SWITCHES
+        .checked_mul(ALLOCATED_FOR_EACH_ENTRY)
+        .and_then(|entries| entries.checked_add(ALLOCATED_FOR_THE_CATALOGUE))
+        .ok_or("the bound is larger than memory can address")?;
+    assert_eq!(parts, 0, "an empty file hands on no bytes");
+    assert!(reached.is_empty(), "empty files reached {reached:?}");
+    assert!(
+        allocated <= bound,
+        "{FOLDER_SWITCHES} empty files over two LZX folders allocated {allocated} bytes, more than {bound}"
+    );
+    Ok(())
+}
