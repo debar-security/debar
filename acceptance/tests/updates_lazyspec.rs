@@ -172,6 +172,11 @@ fn debar_update_publishes_a_folder_s_signed_databases_as_one_generation_at_image
         Some(DETECTED),
         "{REQUIREMENT}"
     );
+    let mode = fs::metadata(&deployment.image_path)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o7777, 0o444, "{REQUIREMENT}: mode {mode:o}");
 
     let published = deployment.published();
     let again = deployment.update(&[]);
@@ -395,6 +400,38 @@ fn the_compile_runs_in_its_own_process_within_update_compile_memory_and_update_c
     assert!(
         text(&output.stdout).contains("compiled confined"),
         "{REQUIREMENT}: this system must confine the compile: {output:?}"
+    );
+}
+
+#[test]
+fn an_update_compiles_only_confined_unless_confinement_required_is_off() {
+    const REQUIREMENT: &str = "An Update Compiles Only Confined Unless confinement.required Is Off";
+    let settings = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("settings")
+        .output()
+        .unwrap();
+    assert_eq!(
+        settings.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {settings:?}"
+    );
+    let listed = text(&settings.stdout);
+    let required = listed
+        .lines()
+        .find(|line| line.starts_with("confinement.required = "))
+        .unwrap_or_else(|| panic!("{REQUIREMENT}: {listed}"));
+    assert!(
+        required.starts_with("confinement.required = true") && required.contains("default"),
+        "{REQUIREMENT}: {required}"
+    );
+
+    let deployment = Deployment::new("confined-by-default", &EVERY_PINNED_FILE);
+    let output = deployment.update(&[]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    assert!(
+        text(&output.stdout).contains("compiled confined"),
+        "{REQUIREMENT}: {output:?}"
     );
 }
 

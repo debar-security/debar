@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use debar_platform::filesystem::{
-    BoundedReadError, FileNamedWhenWritten, Operation, PlainFileName, read_file_of_at_most,
+    BoundedReadError, FileNamedWhenWritten, Operation, PlainFileName, make_file_read_only_by_all,
+    read_file_of_at_most,
 };
 
 fn empty_directory(test: &str) -> PathBuf {
@@ -146,4 +147,22 @@ fn a_bounded_read_returns_a_file_of_at_most_its_bound_and_refuses_a_larger_one()
         read_file_of_at_most(&directory.join("absent"), 3),
         Err(BoundedReadError::Unreadable(_))
     ));
+}
+
+#[test]
+fn a_file_made_read_only_by_all_loses_every_other_mode_bit_and_a_link_is_refused() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = empty_directory("read-only-by-all");
+    let image = directory.join("image");
+    std::fs::write(&image, b"image").unwrap();
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o4777)).unwrap();
+    assert_eq!(make_file_read_only_by_all(&image).unwrap(), 5);
+    let mode = std::fs::metadata(&image).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o444);
+
+    let link = directory.join("link");
+    std::os::unix::fs::symlink(&image, &link).unwrap();
+    let refused = make_file_read_only_by_all(&link).unwrap_err();
+    assert_eq!(refused.operation, Operation::Inspect);
 }

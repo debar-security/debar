@@ -14,6 +14,7 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - A scan through `image.path` detects the format's test object.
 - It exits 0 and prints the generation and each database's version and signed time.
 - Run again on the same folder, it publishes nothing and says nothing is new.
+- The image at `image.path` is readable by all and writable by none, with no set-user, set-group or sticky bit.
 
 ## An Update Takes Only Whole Databases Their Publisher Signed
 
@@ -46,6 +47,11 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - A compile still running at `update.compile-time` is ended and fails the update.
 - Either leaves `image.path` as it was.
 - On a system that can confine it, the update says the compile ran confined.
+
+## An Update Compiles Only Confined Unless confinement.required Is Off
+
+- `confinement.required` is on by default.
+- With it on, the update says the compile ran confined, or refuses where the system cannot confine it.
 
 ## An Update Refuses An Image Larger Than update.image-size
 

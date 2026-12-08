@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 
 use debar_clamav_signatures::{Account, DatabaseError, DatabaseFile, compile};
 use debar_image::{BuildError, Image, ImageBuilder, ImageError};
-use debar_platform::filesystem::{
-    FilesystemError, publish_read_only_file, read_file, regular_files_in, write_file_atomically,
-};
+use debar_platform::filesystem::{FilesystemError, PreparedFile, read_file, regular_files_in};
 
 pub use account_report::account_report;
 
@@ -95,10 +93,23 @@ pub fn compile_directories(directories: &[&Path]) -> Result<Compilation, Compile
     Ok(Compilation { image, account })
 }
 
+pub struct Outputs {
+    image: PreparedFile,
+    account: PreparedFile,
+}
+
+impl Outputs {
+    pub fn prepare(image: &Path, account: &Path) -> Result<Self, CompileError> {
+        Ok(Self {
+            image: PreparedFile::read_only(image).map_err(CompileError::Filesystem)?,
+            account: PreparedFile::to_write(account).map_err(CompileError::Filesystem)?,
+        })
+    }
+}
+
 pub fn compile_to_files(
     databases: &[&Path],
-    image_path: &Path,
-    report_path: &Path,
+    outputs: Outputs,
     most_file_bytes: Option<u64>,
 ) -> Result<Compilation, CompileError> {
     let compilation = compile_directories(databases)?;
@@ -106,15 +117,17 @@ pub fn compile_to_files(
         .map_err(CompileError::BuiltImageUnreadable)?;
     let report = report.to_string();
     if let Some(most_bytes) = most_file_bytes {
-        for (path, contents) in [
-            (image_path, &compilation.image[..]),
-            (report_path, report.as_bytes()),
-        ] {
-            refuse_past(path, contents, most_bytes)?;
-        }
+        refuse_past(outputs.image.path(), &compilation.image, most_bytes)?;
+        refuse_past(outputs.account.path(), report.as_bytes(), most_bytes)?;
     }
-    publish_read_only_file(image_path, &compilation.image).map_err(CompileError::Filesystem)?;
-    write_file_atomically(report_path, report.as_bytes()).map_err(CompileError::Filesystem)?;
+    outputs
+        .image
+        .publish(&compilation.image)
+        .map_err(CompileError::Filesystem)?;
+    outputs
+        .account
+        .publish(report.as_bytes())
+        .map_err(CompileError::Filesystem)?;
     Ok(compilation)
 }
 

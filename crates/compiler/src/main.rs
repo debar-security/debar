@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
-use debar_compiler::{CONFINEMENT_LINE_PREFIX, CompileError, compile_to_files};
+use debar_compiler::{CONFINEMENT_LINE_PREFIX, CompileError, Outputs, compile_to_files};
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
     Confinement, FileSizeLimit, MemoryLimit, MissingFilter, confine_this_process,
@@ -17,9 +17,10 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
   Compiles every database in each DIRECTORY into the image FILE, and writes an account of every\n\
   database line (compiled, left out, or not yet compiled) to the account FILE as JSON.\n\
   --most-memory limits this process's memory to BYTES before it reads a byte. --most-file-bytes\n\
-  refuses an image or account larger than BYTES, and limits each file this process writes to it. --confine limits\n\
-  it, before it reads a byte, to reading the DIRECTORYs and writing the folders of FILE, with no\n\
-  socket and no program started; where the system cannot, it compiles unconfined and says so,\n\
+  refuses an image or account larger than BYTES, and limits each file this process writes to it.\n\
+  --confine makes the image and account files first, then limits it, before it reads a byte, to\n\
+  reading the DIRECTORYs and writing the files it made, creating none, with no socket and no\n\
+  program started; where the system cannot, it compiles unconfined and says so,\n\
   unless --confinement-required, when it ends without compiling.";
 
 const USAGE_REFUSED: u8 = 2;
@@ -68,15 +69,25 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(USAGE_REFUSED);
     };
-    if let Err(code) = bound_this_process(&request) {
+    if let Err(code) = limit_this_process(&request) {
         return code;
     }
-    compile(&request)
+    let outputs = match Outputs::prepare(&request.image, &request.account) {
+        Ok(outputs) => outputs,
+        Err(error) => {
+            eprintln!("debar-compiler: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(code) = confine_unless_asked_not_to(&request) {
+        return code;
+    }
+    compile(&request, outputs)
 }
 
-fn compile(request: &Request) -> ExitCode {
+fn compile(request: &Request, outputs: Outputs) -> ExitCode {
     let (image, account) = (&request.image, &request.account);
-    match compile_to_files(&request.reading(), image, account, request.most_file_bytes) {
+    match compile_to_files(&request.reading(), outputs, request.most_file_bytes) {
         Ok(compilation) => {
             let compiled: usize = compilation
                 .account
@@ -103,7 +114,7 @@ fn compile(request: &Request) -> ExitCode {
     }
 }
 
-fn bound_this_process(request: &Request) -> Result<(), ExitCode> {
+fn limit_this_process(request: &Request) -> Result<(), ExitCode> {
     if let Some(most_memory) = request.most_memory {
         match limit_this_process_memory(most_memory) {
             Ok(MemoryLimit::Set) => {}
@@ -128,6 +139,10 @@ fn bound_this_process(request: &Request) -> Result<(), ExitCode> {
             }
         }
     }
+    Ok(())
+}
+
+fn confine_unless_asked_not_to(request: &Request) -> Result<(), ExitCode> {
     if request.confinement == ConfinementAsked::None {
         return Ok(());
     }

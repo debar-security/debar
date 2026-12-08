@@ -485,7 +485,7 @@ impl EffectiveSettings {
             download_size: DEFAULT_DOWNLOAD_SIZE,
             download_time: Duration::from_millis(DEFAULT_DOWNLOAD_TIME_MILLISECONDS),
             image_size: DEFAULT_IMAGE_SIZE,
-            confinement_required: false,
+            confinement_required: true,
         };
         for entry in &self.settings {
             apply_to_update(entry.setting.id, entry.value.clone(), &mut update);

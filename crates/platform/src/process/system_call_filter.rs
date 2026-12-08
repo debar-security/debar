@@ -22,7 +22,7 @@ const REFUSE_AS_NOT_PERMITTED: u32 = 0x0005_0000 | 1;
 const REFUSE_AS_NOT_EXISTING: u32 = 0x0005_0000 | 0x26;
 
 const HIGHEST_KNOWN_SYSTEM_CALL: u32 = 469;
-const OPENING_TO_TRUNCATE: u32 = 0o1000;
+const OPENING_TO_CREATE_OR_TRUNCATE: u32 = 0o100 | 0o1000 | 0o2000_0000;
 
 #[cfg(target_arch = "x86_64")]
 const THIS_ARCHITECTURE: Option<Architecture> = Some(Architecture {
@@ -47,7 +47,6 @@ enum Need {
     Inspecting,
     Listing,
     Syncing,
-    Removing,
     Replacing,
     Seeding,
     Aborting,
@@ -57,25 +56,28 @@ enum Need {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Only {
     Always,
-    WithoutTruncating,
+    WithoutCreatingOrTruncating,
     OnThisProcess,
 }
 
-const NEEDED_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 21] = [
+const NEEDED_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 20] = [
     (libc::SYS_brk, Need::Memory, Only::Always),
     (libc::SYS_mmap, Need::Memory, Only::Always),
     (libc::SYS_munmap, Need::Memory, Only::Always),
     (libc::SYS_mremap, Need::Memory, Only::Always),
     (libc::SYS_read, Need::Reading, Only::Always),
     (libc::SYS_write, Need::Writing, Only::Always),
-    (libc::SYS_openat, Need::Opening, Only::WithoutTruncating),
+    (
+        libc::SYS_openat,
+        Need::Opening,
+        Only::WithoutCreatingOrTruncating,
+    ),
     (libc::SYS_close, Need::Closing, Only::Always),
     (libc::SYS_statx, Need::Inspecting, Only::Always),
     (libc::SYS_fstat, Need::Inspecting, Only::Always),
     (libc::SYS_newfstatat, Need::Inspecting, Only::Always),
     (libc::SYS_getdents64, Need::Listing, Only::Always),
     (libc::SYS_fsync, Need::Syncing, Only::Always),
-    (libc::SYS_unlinkat, Need::Removing, Only::Always),
     (libc::SYS_renameat, Need::Replacing, Only::Always),
     (libc::SYS_getrandom, Need::Seeding, Only::Always),
     (libc::SYS_rt_sigprocmask, Need::Aborting, Only::Always),
@@ -85,10 +87,8 @@ const NEEDED_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 21] = [
     (libc::SYS_exit_group, Need::Exiting, Only::Always),
 ];
 #[cfg(target_arch = "x86_64")]
-const NEEDED_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 2] = [
-    (libc::SYS_unlink, Need::Removing, Only::Always),
-    (libc::SYS_rename, Need::Replacing, Only::Always),
-];
+const NEEDED_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 1] =
+    [(libc::SYS_rename, Need::Replacing, Only::Always)];
 #[cfg(not(target_arch = "x86_64"))]
 const NEEDED_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 0] = [];
 
@@ -183,13 +183,13 @@ enum Target {
     Allow,
     Refuse,
     NotExisting,
-    CheckingTruncation,
+    CheckingTheOpening,
     CheckingTheProcess,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Checks {
-    truncation_at: Option<usize>,
+    opening_at: Option<usize>,
     the_process_at: Option<usize>,
 }
 
@@ -237,7 +237,7 @@ impl Program {
                 Target::Allow => allow_at,
                 Target::Refuse => refuse_at,
                 Target::NotExisting => not_existing_at,
-                Target::CheckingTruncation => checks.truncation_at?,
+                Target::CheckingTheOpening => checks.opening_at?,
                 Target::CheckingTheProcess => checks.the_process_at?,
             };
             let distance = u8::try_from(to.checked_sub(at.checked_add(1)?)?).ok()?;
@@ -274,17 +274,17 @@ fn allowing_only(
     for (number, only) in needed {
         let target = match only {
             Only::Always => Target::Allow,
-            Only::WithoutTruncating => Target::CheckingTruncation,
+            Only::WithoutCreatingOrTruncating => Target::CheckingTheOpening,
             Only::OnThisProcess => Target::CheckingTheProcess,
         };
         program.jump_to(JUMP_IF_EQUAL, *number, target, Branch::IfTrue);
     }
     program.push(give(REFUSE_AS_NOT_PERMITTED));
-    let truncation_at = program.here();
+    let opening_at = program.here();
     program.push(load(THIRD_ARGUMENT_LOW_WORD_OFFSET));
     program.jump_to(
         JUMP_IF_ANY_BIT,
-        OPENING_TO_TRUNCATE,
+        OPENING_TO_CREATE_OR_TRUNCATE,
         Target::Refuse,
         Branch::IfTrue,
     );
@@ -296,7 +296,7 @@ fn allowing_only(
     program.jump_to(JUMP_IF_EQUAL, this_process, Target::Allow, Branch::IfTrue);
     program.push(give(REFUSE_AS_NOT_PERMITTED));
     program.ending_with_the_verdicts(Checks {
-        truncation_at: Some(truncation_at),
+        opening_at: Some(opening_at),
         the_process_at: Some(the_process_at),
     })
 }
@@ -369,7 +369,7 @@ mod tests {
     const SIGNAL_A_THREAD: u32 = 234;
     const NEEDED: [(u32, Only); 3] = [
         (READ, Only::Always),
-        (OPEN, Only::WithoutTruncating),
+        (OPEN, Only::WithoutCreatingOrTruncating),
         (SIGNAL_A_THREAD, Only::OnThisProcess),
     ];
 
@@ -460,13 +460,23 @@ mod tests {
     }
 
     #[test]
-    fn the_confining_filter_opens_files_only_without_truncating_them() {
+    fn the_confining_filter_opens_files_only_without_creating_or_truncating_them() {
         let program = allowing_only(X86_64, &NEEDED, THIS_PROCESS).unwrap();
         let opening = |flags| verdict_with(&program, X86_64.audit_code, OPEN, [0, 0, flags]);
-        assert_eq!(opening(0), ALLOW);
-        assert_eq!(opening(0o2_000_301), ALLOW);
-        assert_eq!(opening(OPENING_TO_TRUNCATE), REFUSE_AS_NOT_PERMITTED);
-        assert_eq!(opening(0o1_101), REFUSE_AS_NOT_PERMITTED);
+        for reading_or_writing in [0, 0o2_000_001, 0o2_204_000] {
+            assert_eq!(
+                opening(reading_or_writing),
+                ALLOW,
+                "{reading_or_writing:#o}"
+            );
+        }
+        for creating_or_truncating in [0o301, 0o2_000_101, 0o1_001, 0o20_200_002] {
+            assert_eq!(
+                opening(creating_or_truncating),
+                REFUSE_AS_NOT_PERMITTED,
+                "{creating_or_truncating:#o}"
+            );
+        }
     }
 
     #[test]
@@ -601,7 +611,10 @@ mod tests {
             (number(libc::SYS_ioctl), [0, 0x4008_6602, 0]),
             (number(libc::SYS_fchmodat), [0, 0, 0]),
             (number(libc::SYS_ftruncate), [0, 0, 0]),
-            (number(libc::SYS_openat), [0, 0, OPENING_TO_TRUNCATE]),
+            (number(libc::SYS_openat), [0, 0, 0o1_001]),
+            (number(libc::SYS_openat), [0, 0, 0o2_000_301]),
+            (number(libc::SYS_openat), [0, 0, 0o20_200_002]),
+            (number(libc::SYS_unlinkat), [0, 0, 0]),
             (number(libc::SYS_socket), [0, 0, 0]),
             (number(libc::SYS_execve), [0, 0, 0]),
             (number(libc::SYS_clone3), [0, 0, 0]),
@@ -623,7 +636,7 @@ mod tests {
         );
         let allowed = [
             (number(libc::SYS_read), [0, 0, 0]),
-            (number(libc::SYS_openat), [0, 0, 0o2_000_301]),
+            (number(libc::SYS_openat), [0, 0, 0o2_000_001]),
             (number(libc::SYS_tgkill), [this_process, this_process, 6]),
         ];
         for (call, arguments) in allowed {

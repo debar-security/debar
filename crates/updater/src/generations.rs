@@ -3,12 +3,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{
-    FileIdentity, hard_link, identity_of, make_folder_read_only, make_private_folder,
-    read_file_or_pipe_within, remove_folder_and_contents, rename, size_of, sync_folder,
-    write_new_read_only_file,
+    FileIdentity, hard_link, identity_of, make_file_read_only_by_all, make_folder_read_only,
+    make_private_folder, read_file_or_pipe_within, remove_folder_and_contents, rename, size_of,
+    sync_folder, write_new_read_only_file,
 };
 
-use crate::compiler_child::{CompileConfinement, compile_in_a_child};
+use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
 use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
 use crate::staging::{Intake, STAGING_PREFIX, random_name, text_names_in};
 use crate::update_error::UpdateError;
@@ -306,6 +306,15 @@ impl<'a> BuildingGeneration<'a> {
             &compiled.join(ACCOUNT_FILE),
             settings,
         )?;
+        let image_bytes = make_file_read_only_by_all(&image).map_err(UpdateError::Filesystem)?;
+        if image_bytes > settings.image_size {
+            return Err(UpdateError::Compile(
+                CompileFailure::ImageLargerThanAllowed {
+                    most_bytes: settings.image_size,
+                    error_output: format!("the image takes {image_bytes} bytes"),
+                },
+            ));
+        }
         check_image_as_a_scanner_would(&image, test_object)
             .map_err(|reason| UpdateError::ImageRefused { reason })?;
         for folder in [&databases, &own, &compiled] {
