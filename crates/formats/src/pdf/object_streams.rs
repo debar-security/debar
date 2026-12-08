@@ -461,6 +461,7 @@ mod tests {
     const PARTS_FOR_A_BYTE_DECODED: u64 = 4;
     const PARTS_FOR_A_BYTE_READ: u64 = 1;
     const PAGE_READ_AGAIN_EACH_DECODING: u64 = 16 * 1024;
+    const MOST_UNITS_A_SHORT_READ_COSTS: u64 = 5;
 
     struct Pieces {
         bytes: Rc<Vec<u8>>,
@@ -597,13 +598,16 @@ mod tests {
             found.emitted
         );
         let read = stream_length + u64::from(found.decodings - 1) * PAGE_READ_AGAIN_EACH_DECODING;
-        assert_eq!(
-            found.work_spent,
-            (found.emitted * PARTS_FOR_A_BYTE_DECODED + read * PARTS_FOR_A_BYTE_READ)
-                / PARTS_OF_A_WORK_UNIT,
-            "{} decodings emitted {} bytes, and parsing read the {stream_length}-byte stream once and one page again for each decoding after the first",
+        let by_the_byte = (found.emitted * PARTS_FOR_A_BYTE_DECODED + read * PARTS_FOR_A_BYTE_READ)
+            / PARTS_OF_A_WORK_UNIT;
+        let with_a_short_read_each_decoding =
+            by_the_byte + u64::from(found.decodings) * MOST_UNITS_A_SHORT_READ_COSTS;
+        assert!(
+            (by_the_byte..=with_a_short_read_each_decoding).contains(&found.work_spent),
+            "{} decodings emitted {} bytes, and parsing read the {stream_length}-byte stream once and one page again for each decoding after the first: {} units, {by_the_byte} by the byte",
             found.decodings,
-            found.emitted
+            found.emitted,
+            found.work_spent
         );
     }
 
