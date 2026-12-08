@@ -26,6 +26,7 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 ## A Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone
 
 - Data that decodes as none of the three streams gives no unpacked object.
+- When the code at the entry point names a decompressor and the data decodes as none of them, `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
 - A 64-bit Windows executable is never unpacked.
 - An executable whose two sections' room in memory together is no larger than its packed data is not unpacked.
 - An executable with fewer than 168 bytes from its entry point to its end is not unpacked.
@@ -36,6 +37,7 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 
 - An executable whose room in memory or packed data is larger than the file-size limit or what remains of the scan-size limit is not unpacked, and names that limit.
 - With limit alerts asked for, that limit's alert is reported.
-- An executable whose entry point names an NRV or LZMA decompressor and whose room in memory is larger than `memory.decoder` less 8,192 bytes is not unpacked; `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- Unpacking holds the executable's packed data and a working image of its room in memory plus 8,192 bytes, together never more than `memory.decoder`.
+- An executable whose entry point names an NRV or LZMA decompressor and whose room in memory and packed data need more than that is not unpacked, whatever its size; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - One whose entry point names no decompressor is then not unpacked and names no limit.
-- Unpacking holds no more than `memory.decoder` beyond the unpacked image it produces.
+- Decoding counts against the scan time limit; a scan whose decoding reaches it stops there and names `scan-time`.

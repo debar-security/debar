@@ -127,6 +127,20 @@ impl BitWriter {
 }
 
 #[must_use]
+pub fn nrv2b_run_cut_short(byte: u8, length: u32) -> Vec<u8> {
+    let mut writer = BitWriter::default();
+    writer.bit(true);
+    writer.byte(byte);
+    writer.bit(false);
+    writer.gamma_2b(3);
+    writer.byte(0);
+    writer.bit(false);
+    writer.bit(false);
+    writer.gamma_2b(length - 1 - u32::try_from(NrvStream::TwoB.length_added(1)).unwrap() - 2);
+    writer.out
+}
+
+#[must_use]
 pub fn nrv_compressed(stream: NrvStream, plain: &[u8]) -> Vec<u8> {
     let mut writer = BitWriter::default();
     let mut last_distance = None;
@@ -259,6 +273,22 @@ const NRV2B_IMPORT_POINTER_AT: usize = 0x108;
 const LOAD_IMPORTS: [u8; 2] = [0x8d, 0xbe];
 
 impl UpxPacked {
+    #[must_use]
+    pub fn packed_data_length(&self) -> u32 {
+        let entry_at_in_data = (self.skew + self.packed.len()).next_multiple_of(16);
+        u32::try_from((entry_at_in_data + ENTRY_CODE_BYTES).next_multiple_of(FILE_ALIGNMENT))
+            .unwrap()
+    }
+
+    #[must_use]
+    pub fn room_in_memory_together(&self) -> u32 {
+        self.room_in_memory
+            + self.packed_room_in_memory.unwrap_or_else(|| {
+                self.packed_data_length()
+                    .next_multiple_of(SECTION_ALIGNMENT)
+            })
+    }
+
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
         let mut data = vec![SKEW_FILLER; self.skew];

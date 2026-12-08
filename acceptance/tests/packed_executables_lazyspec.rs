@@ -11,11 +11,12 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use acceptance::upx_packed::{
-    Decompressor, NrvStream, UnpackedSection, UpxPacked, nrv_compressed, unpacked_program,
+    Decompressor, NrvStream, UnpackedSection, UpxPacked, nrv_compressed, nrv2b_run_cut_short,
+    unpacked_program,
 };
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
-    run, scratch_directory, write_file,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
 };
 
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
@@ -339,15 +340,12 @@ fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone
     const REQUIREMENT: &str =
         "A Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone";
     let (directory, compiled) = databases("upx-not-unpacked", None, None);
-    let undecodable = UpxPacked {
-        packed: vec![0xff; 0x400],
-        ..rebuilt()
-    };
     let wide = UpxPacked {
         wide: true,
         ..rebuilt()
     };
     let room_no_larger_than_the_packed_data = UpxPacked {
+        packed: vec![0x55; 0x3000],
         room_in_memory: 0x1000,
         packed_room_in_memory: Some(0x200),
         ..rebuilt()
@@ -356,15 +354,15 @@ fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone
         bytes_after_the_entry_point: Some(167),
         ..rebuilt()
     };
-    let lzma_named = packed(
-        NrvStream::TwoB,
-        Decompressor::Lzma {
-            output_length: 0x1000,
-        },
-        &rebuilt_program(),
-    );
     for (case, executable) in [
-        ("decodes as no stream", undecodable),
+        (
+            "decodes as no stream, none named",
+            UpxPacked {
+                decompressor: Decompressor::Unnamed,
+                packed: vec![0xff; 0x400],
+                ..rebuilt()
+            },
+        ),
         ("64-bit", wide),
         (
             "room no larger than the packed data",
@@ -383,19 +381,7 @@ fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone
         );
         assert_eq!(found[0]["limits"], json!([]), "{REQUIREMENT}: {case}");
     }
-    let found = objects(&directory, &compiled.image, &lzma_named.bytes(), &[]);
-    assert_eq!(found.len(), 1, "{REQUIREMENT}: LZMA named: {found:?}");
-    assert_eq!(
-        found[0]["limits"],
-        json!(["undecoded-compression"]),
-        "{REQUIREMENT}: LZMA named"
-    );
-    let input = directory.join("input");
-    assert_eq!(
-        matched_content_ending(&compiled.image, &input, &[])["verdict"],
-        "NotWhollyScanned",
-        "{REQUIREMENT}: LZMA named"
-    );
+    recognised_but_not_unpacked_names_why(REQUIREMENT, &directory, &compiled.image);
     let enough_after_the_entry_point = UpxPacked {
         bytes_after_the_entry_point: Some(168),
         ..rebuilt()
@@ -416,6 +402,49 @@ fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone
     let found = objects(&directory, &compiled.image, &rebuilt().bytes(), &[]);
     assert_eq!(found.len(), 1, "{REQUIREMENT}: switched off: {found:?}");
     assert_eq!(found[0]["verdict"], "nothing_found", "{REQUIREMENT}");
+}
+
+fn recognised_but_not_unpacked_names_why(requirement: &str, directory: &Path, image: &Path) {
+    let undecodable = UpxPacked {
+        packed: vec![0xff; 0x400],
+        ..rebuilt()
+    };
+    let lzma_named = packed(
+        NrvStream::TwoB,
+        Decompressor::Lzma {
+            output_length: 0x1000,
+        },
+        &rebuilt_program(),
+    );
+    let found = objects(directory, image, &undecodable.bytes(), &[]);
+    assert_eq!(
+        found.len(),
+        1,
+        "{requirement}: named, decodes as no stream: {found:?}"
+    );
+    assert_eq!(
+        found[0]["limits"],
+        json!(["damaged-structure"]),
+        "{requirement}: named, decodes as no stream"
+    );
+    let input = directory.join("input");
+    assert_eq!(
+        matched_content_ending(image, &input, &[])["verdict"],
+        "NotWhollyScanned",
+        "{requirement}: named, decodes as no stream"
+    );
+    let found = objects(directory, image, &lzma_named.bytes(), &[]);
+    assert_eq!(found.len(), 1, "{requirement}: LZMA named: {found:?}");
+    assert_eq!(
+        found[0]["limits"],
+        json!(["undecoded-compression"]),
+        "{requirement}: LZMA named"
+    );
+    assert_eq!(
+        matched_content_ending(image, &input, &[])["verdict"],
+        "NotWhollyScanned",
+        "{requirement}: LZMA named"
+    );
 }
 
 fn matched_content_ending(image: &Path, input: &Path, settings: &[&str]) -> Value {
@@ -482,6 +511,12 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
     );
     assert_eq!(held_back["verdict"], "NotWhollyScanned", "{REQUIREMENT}");
     assert_eq!(held_back["reported"], json!([]), "{REQUIREMENT}");
+    the_decoder_bound_counts_everything_unpacking_holds(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+        &large_room,
+    );
     let unnamed = UpxPacked {
         decompressor: Decompressor::Unnamed,
         ..large_room
@@ -499,5 +534,109 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
     assert_eq!(
         unpacked["verdict"], "StrongIndicator",
         "{REQUIREMENT}: {unpacked}"
+    );
+
+    decoding_counts_against_the_scan_time(REQUIREMENT);
+    unpacking_holds_only_the_packed_data_and_its_working_image(REQUIREMENT);
+}
+
+fn the_decoder_bound_counts_everything_unpacking_holds(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    large_room: &UpxPacked,
+) {
+    let input = directory.join("input");
+    write_file(&input, &large_room.bytes()).unwrap();
+    let needed = u64::from(large_room.room_in_memory_together())
+        + 8192
+        + u64::from(large_room.packed_data_length());
+    let just_short = matched_content_ending(
+        image,
+        &input,
+        &[&format!("--memory.decoder={}B", needed - 1)],
+    );
+    assert_eq!(
+        just_short["limits"],
+        json!(["LargestDecoderHistory"]),
+        "{requirement}: the packed data counts"
+    );
+    let just_enough =
+        matched_content_ending(image, &input, &[&format!("--memory.decoder={needed}B")]);
+    assert_eq!(
+        just_enough["limits"],
+        json!([]),
+        "{requirement}: just enough"
+    );
+    let over_a_gibibyte = UpxPacked {
+        room_in_memory: 0x4000_1000,
+        ..rebuilt()
+    };
+    let found = objects(
+        directory,
+        image,
+        &over_a_gibibyte.bytes(),
+        &["--max-file-size", "0", "--max-scan-size", "0"],
+    );
+    assert_eq!(
+        found[0]["limits"],
+        json!(["decoder"]),
+        "{requirement}: room over 1 GiB, size limits off"
+    );
+    write_file(&input, &large_room.bytes()).unwrap();
+}
+
+const LONG_RUN_ROOM: u32 = 0x200_0000;
+const LONG_RUN: u32 = 0x1e0_0000;
+
+fn long_run_cut_short() -> UpxPacked {
+    UpxPacked {
+        packed: nrv2b_run_cut_short(b'R', LONG_RUN),
+        room_in_memory: LONG_RUN_ROOM,
+        ..rebuilt()
+    }
+}
+
+fn decoding_counts_against_the_scan_time(requirement: &str) {
+    let (directory, compiled) = databases("upx-scan-time", None, None);
+    let contents = long_run_cut_short().bytes();
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    assert_eq!(
+        found[0]["limits"],
+        json!(["damaged-structure"]),
+        "{requirement}: within the scan time"
+    );
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &contents,
+        &["--max-scan-time", "1"],
+    );
+    assert_eq!(
+        found[0]["limits"],
+        json!(["scan-time"]),
+        "{requirement}: decoding past the scan time"
+    );
+}
+
+fn unpacking_holds_only_the_packed_data_and_its_working_image(requirement: &str) {
+    let executable = long_run_cut_short();
+    let held = u64::from(executable.room_in_memory_together())
+        + 8192
+        + u64::from(executable.packed_data_length());
+    let (directory, compiled) = databases("upx-peak-heap", None, None);
+    let (_, switched_off) = databases("upx-peak-heap-off", None, Some(UPX_UNPACKING_OFF));
+    let input = directory.join("long-run");
+    write_file(&input, &executable.bytes()).unwrap();
+    let unpacking = peak_heap_bytes_to_scan(&compiled.image, &input, &directory).unwrap();
+    let not_unpacking = peak_heap_bytes_to_scan(&switched_off.image, &input, &directory).unwrap();
+    let extra = unpacking.saturating_sub(not_unpacking);
+    assert!(
+        extra >= u64::from(LONG_RUN_ROOM) / 2,
+        "{requirement}: the working image is measured: {extra} bytes"
+    );
+    assert!(
+        extra <= held + 1024 * 1024,
+        "{requirement}: every try holds only the packed data and one working image: {extra} bytes over {held}"
     );
 }

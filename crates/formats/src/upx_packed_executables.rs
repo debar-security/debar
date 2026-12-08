@@ -3,8 +3,10 @@ mod fixed_headers;
 mod image_fields;
 mod nrv_streams;
 mod rebuilt_image;
+mod working_image;
 
 use debar_image::{EngineFeature, ObjectKind};
+use debar_platform::input::InputError;
 
 use crate::context::ModuleContext;
 use crate::executable_layout::{PackingLayout, PackingSection, narrow_packing_layout};
@@ -18,6 +20,7 @@ use crate::upx_packed_executables::attempts::{
     ENTRY_CODE_BYTES, Outcome, PackedExecutable, names_a_decompressor, unpacked,
 };
 use crate::upx_packed_executables::rebuilt_image::{UnpackedImage, WORKING_ROOM_PAST_THE_IMAGE};
+use crate::upx_packed_executables::working_image::WorkingImage;
 
 pub struct UpxPackedExecutables;
 
@@ -85,6 +88,33 @@ struct PackedPair {
     packed: PackingSection,
 }
 
+enum Room {
+    Unpackable { working_image_bytes: usize },
+    NotAPackedPair,
+    PastTheDecoderBound,
+}
+
+fn room_to_unpack(room: u32, packed_length: u32, largest_decoder_history: u64) -> Room {
+    if packed_length < LEAST_PACKED_BYTES || room <= packed_length {
+        return Room::NotAPackedPair;
+    }
+    let working_image_bytes =
+        u64::from(room).saturating_add(u64::from(WORKING_ROOM_PAST_THE_IMAGE));
+    let held_while_unpacking = working_image_bytes.saturating_add(u64::from(packed_length));
+    if held_while_unpacking > largest_decoder_history {
+        return Room::PastTheDecoderBound;
+    }
+    if room > LARGEST_IMAGE {
+        return Room::NotAPackedPair;
+    }
+    match usize::try_from(working_image_bytes) {
+        Ok(working_image_bytes) => Room::Unpackable {
+            working_image_bytes,
+        },
+        Err(_) => Room::PastTheDecoderBound,
+    }
+}
+
 fn unpacked_image(
     object: &Object<'_>,
     context: &mut ModuleContext,
@@ -114,16 +144,19 @@ fn unpacked_image(
     if context.admit(u64::from(room.max(packed_length))).is_err() {
         return Ok(None);
     }
-    if packed_length < LEAST_PACKED_BYTES || room <= packed_length || room > LARGEST_IMAGE {
-        return Ok(None);
-    }
-    let working_bytes = u64::from(room).saturating_add(u64::from(WORKING_ROOM_PAST_THE_IMAGE));
-    if working_bytes > context.largest_decoder_history() {
-        if names_a_decompressor(&entry_code) {
-            context.reached_silently(Limit::LargestDecoderHistory);
-        }
-        return Ok(None);
-    }
+    let working_image_bytes =
+        match room_to_unpack(room, packed_length, context.largest_decoder_history()) {
+            Room::Unpackable {
+                working_image_bytes,
+            } => working_image_bytes,
+            Room::NotAPackedPair => return Ok(None),
+            Room::PastTheDecoderBound => {
+                if names_a_decompressor(&entry_code) {
+                    context.reached_silently(Limit::LargestDecoderHistory);
+                }
+                return Ok(None);
+            }
+        };
     let Some(packed) = read_within(
         object,
         u64::from(pair.packed.start),
@@ -132,11 +165,8 @@ fn unpacked_image(
     else {
         return Ok(None);
     };
-    let Ok(working_bytes) = usize::try_from(working_bytes) else {
-        return Ok(None);
-    };
-    let mut image = vec![0u8; working_bytes];
-    let unpacking = unpacked(
+    let mut image = WorkingImage::zeroed(working_image_bytes, object);
+    let outcome = unpacked(
         &PackedExecutable {
             packed: &packed,
             room,
@@ -148,16 +178,20 @@ fn unpacked_image(
         },
         &mut image,
     );
-    object.count_decoded_after_the_budget(
-        usize::try_from(unpacking.bytes_decoded).unwrap_or(usize::MAX),
-    );
-    match unpacking.outcome {
+    drop(packed);
+    let image = image.settled()?;
+    match outcome {
         Outcome::Unpacked(unpacked) => Ok(Some((image, unpacked))),
         Outcome::LeftForLzma => {
             context.reached_silently(Limit::UndecodedCompression);
             Ok(None)
         }
-        Outcome::NotUnpacked => Ok(None),
+        Outcome::NamedButNotDecoded => {
+            context.reached_silently(Limit::DamagedStructure);
+            Ok(None)
+        }
+        Outcome::NothingNamedNorDecoded => Ok(None),
+        Outcome::WorkRanOut => Err(ModuleError::Input(InputError::WorkSpent)),
     }
 }
 

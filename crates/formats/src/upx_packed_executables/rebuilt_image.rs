@@ -4,6 +4,7 @@ use crate::upx_packed_executables::fixed_headers::{
     fixed_headers_over,
 };
 use crate::upx_packed_executables::image_fields::{put_u32, u16_at, u32_at, within};
+use crate::upx_packed_executables::working_image::WorkingImage;
 
 pub const WORKING_ROOM_PAST_THE_IMAGE: u32 = 8192;
 
@@ -133,7 +134,17 @@ fn written_in_order<E>(
     Ok(())
 }
 
-pub fn rebuilt(decoded: &Decoded<'_>, image: &mut [u8], room: u32) -> Option<UnpackedImage> {
+pub fn rebuilt(
+    decoded: &Decoded<'_>,
+    image: &mut WorkingImage<'_, '_>,
+    room: u32,
+) -> Option<UnpackedImage> {
+    let unpacked = rebuilt_in(decoded, image.bytes_mut(), room)?;
+    image.charge(u64::from(unpacked.length()))?;
+    Some(unpacked)
+}
+
+fn rebuilt_in(decoded: &Decoded<'_>, image: &mut [u8], room: u32) -> Option<UnpackedImage> {
     let after_the_imports = import_pointer(decoded)
         .and_then(|imports_at| header_after_the_imports(image, room, imports_at));
     let (header, data_length) = match after_the_imports {
