@@ -78,7 +78,10 @@ pub fn lzx_copying_from_a_loaded_offset(
     raw: &[u8],
     offset: u32,
     copied: usize,
-) -> Vec<u8> {
+) -> Option<Vec<u8>> {
+    if (raw.len() % FRAME_BYTES).checked_add(copied)? > FRAME_BYTES {
+        return None;
+    }
     let mut encoder = Encoder::new(LzxSettings {
         window_bits,
         blocks: LzxBlocks::Verbatim,
@@ -97,7 +100,7 @@ pub fn lzx_copying_from_a_loaded_offset(
         false,
     );
     encoder.out.align();
-    encoder.out.bytes
+    Some(encoder.out.bytes)
 }
 
 #[must_use]

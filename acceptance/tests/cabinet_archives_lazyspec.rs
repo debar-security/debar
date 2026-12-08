@@ -1082,7 +1082,7 @@ fn assert_holds_its_own_bytes(lines: &[Value], sibling: &[u8], requirement: &str
 }
 
 fn loaded_offset_cabinet(window_bits: u32, raw: &[u8], offset: u32, copied: usize) -> Vec<u8> {
-    let stream = lzx_copying_from_a_loaded_offset(window_bits, raw, offset, copied);
+    let stream = lzx_copying_from_a_loaded_offset(window_bits, raw, offset, copied).unwrap();
     let whole_frames = (raw.len() + copied) / BLOCK_BYTES;
     let mut blocks = vec![BLOCK_BYTES; whole_frames];
     blocks[0] += LZX_BYTES_BEFORE_THE_RAW_BYTES;

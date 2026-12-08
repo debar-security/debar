@@ -266,7 +266,9 @@ fn an_lzx_match_at_offset_zero_copies_what_the_window_already_held() {
         Compression::lzx(15, LzxBlocks::Verbatim),
         vec![File::new("zero.bin", &decoded)],
     )
-    .with_packed_frames(vec![lzx_copying_from_a_loaded_offset(15, &raw, 0, copied)])])
+    .with_packed_frames(vec![
+        lzx_copying_from_a_loaded_offset(15, &raw, 0, copied).unwrap(),
+    ])])
     .unwrap();
 
     let found = files_of(&directory, &compiled, &archive, &[]);
@@ -338,4 +340,79 @@ fn the_cabinet_builder_refuses_block_lengths_that_do_not_split_the_packed_stream
         payloads
     };
     assert_eq!(payloads_of(&exact), payloads_of(&whole));
+}
+
+#[test]
+fn the_lzx_test_encoder_refuses_a_loaded_offset_copy_that_crosses_a_frame_end() {
+    assert!(lzx_copying_from_a_loaded_offset(16, &vec![0; 32_767], 1, 100).is_none());
+    assert!(lzx_copying_from_a_loaded_offset(16, &vec![0; 1_000], 1, 100).is_some());
+}
+
+fn uncompressed_lzx_folder(contents: &[u8]) -> (Folder, Vec<u8>) {
+    let stream = acceptance::lzx_compression::lzx_frames(
+        contents,
+        LzxSettings {
+            window_bits: 15,
+            blocks: LzxBlocks::Uncompressed,
+            translation_size: None,
+        },
+    )
+    .concat();
+    let folder = Folder::of(
+        Compression::lzx(15, LzxBlocks::Uncompressed),
+        vec![File::new("raw.bin", contents)],
+    );
+    (folder, stream)
+}
+
+#[test]
+fn an_lzx_uncompressed_run_continues_across_cfdata_block_boundaries() {
+    let (directory, compiled) = lzx_databases("cab-lzx-run-across-blocks");
+    let contents = records_and_phrases(40_000);
+    for split_at in [8, 5_000] {
+        let (folder, stream) = uncompressed_lzx_folder(&contents);
+        let archive = cabinet(&[folder
+            .with_packed_frames(vec![stream.clone()])
+            .with_packed_blocks_of(vec![split_at, stream.len() - split_at])])
+        .unwrap();
+
+        let found = files_of(&directory, &compiled, &archive, &[]);
+
+        assert_eq!(
+            member_hashes(&found),
+            [sha256(&contents)],
+            "a block boundary {split_at} bytes into the stream"
+        );
+        assert_eq!(found[0]["limits"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn an_lzx_uncompressed_run_cut_short_keeps_its_whole_frames_and_names_the_damage() {
+    let (directory, compiled) = lzx_databases("cab-lzx-run-cut-short");
+    let contents = records_and_phrases(70_000);
+    let (folder, stream) = uncompressed_lzx_folder(&contents);
+    let cut = stream[..50_000].to_vec();
+    let archive = cabinet(&[folder
+        .with_packed_frames(vec![cut])
+        .with_packed_blocks_of(vec![5_000, 25_000, 20_000])])
+    .unwrap();
+
+    let found = files_of(&directory, &compiled, &archive, &[]);
+    let input = directory.join("cut-short.cab");
+    write_file(&input, &archive).unwrap();
+    let seen = seen_by_signatures(&compiled.image, &input, "16MiB").unwrap();
+
+    assert_eq!(member_hashes(&found), [sha256(&contents[..BLOCK_BYTES])]);
+    assert_eq!(found[0]["limits"], serde_json::json!(["damaged-structure"]));
+    let [.., report, _ending] = seen.as_slice() else {
+        panic!("the scan printed no report");
+    };
+    assert_eq!(
+        (&report["verdict"], &report["limits"]),
+        (
+            &serde_json::json!("NotWhollyScanned"),
+            &serde_json::json!(["DamagedStructure"])
+        )
+    );
 }
