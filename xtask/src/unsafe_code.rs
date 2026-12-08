@@ -13,7 +13,7 @@ pub struct UnsafeModule {
     pub blocks: usize,
 }
 
-pub const UNSAFE_BLOCKS: [UnsafeModule; 5] = [
+pub const UNSAFE_BLOCKS: [UnsafeModule; 10] = [
     UnsafeModule {
         path: "crates/platform/src/mapped_file.rs",
         blocks: 1,
@@ -24,6 +24,26 @@ pub const UNSAFE_BLOCKS: [UnsafeModule; 5] = [
     },
     UnsafeModule {
         path: "crates/platform/src/randomness.rs",
+        blocks: 1,
+    },
+    UnsafeModule {
+        path: "crates/platform/src/process/inherited_descriptors.rs",
+        blocks: 4,
+    },
+    UnsafeModule {
+        path: "crates/platform/src/process/landlock_ruleset.rs",
+        blocks: 5,
+    },
+    UnsafeModule {
+        path: "crates/platform/src/process/memory_limit.rs",
+        blocks: 1,
+    },
+    UnsafeModule {
+        path: "crates/platform/src/process/no_new_privileges.rs",
+        blocks: 1,
+    },
+    UnsafeModule {
+        path: "crates/platform/src/process/system_call_filter.rs",
         blocks: 1,
     },
     UnsafeModule {

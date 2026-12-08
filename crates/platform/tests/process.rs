@@ -1,0 +1,164 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use debar_platform::process::{
+    ChildEnd, HowItEnded, MOST_ERROR_OUTPUT_KEPT, ProcessError, Program, run_to_end,
+};
+
+const ENOUGH_TIME: Duration = Duration::from_secs(60);
+const SIGNAL_ABORT: i32 = 6;
+
+fn child_program() -> Program {
+    let tests = std::env::current_exe().unwrap();
+    let profile = tests.parent().unwrap().parent().unwrap();
+    Program::at(&profile.join("examples").join("process_gate_child")).unwrap()
+}
+
+fn run_child(words: &[&str], time_allowed: Duration) -> ChildEnd {
+    let arguments: Vec<OsString> = words.iter().map(OsString::from).collect();
+    run_to_end(&child_program(), &arguments, time_allowed).unwrap()
+}
+
+fn reported_lines(end: &ChildEnd) -> Vec<String> {
+    String::from_utf8_lossy(&end.error_output)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn scratch_directory(test: &str) -> PathBuf {
+    let directory = std::env::temp_dir()
+        .join(format!("debar-process-tests-{}", std::process::id()))
+        .join(test);
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_reports_how_it_exited() {
+    assert_eq!(
+        run_child(&["exit", "7"], ENOUGH_TIME).how,
+        HowItEnded::Exited(7)
+    );
+    assert_eq!(
+        run_child(&["exit", "0"], ENOUGH_TIME).how,
+        HowItEnded::Exited(0)
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_still_running_at_its_time_is_ended() {
+    let started = Instant::now();
+    let end = run_child(&["wait-forever"], Duration::from_millis(200));
+    assert_eq!(end.how, HowItEnded::OutOfTime);
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_starts_with_no_environment_and_only_its_standard_streams() {
+    let end = run_child(&["report-inheritance"], ENOUGH_TIME);
+    let lines = reported_lines(&end);
+    assert_eq!(end.how, HowItEnded::Exited(0));
+    assert_eq!(lines[0], "environment 0");
+    let descriptors: Vec<u32> = lines[1]
+        .trim_start_matches("descriptors ")
+        .split(',')
+        .map(|number| number.parse().unwrap())
+        .collect();
+    let past_the_standard_streams: Vec<&u32> =
+        descriptors.iter().filter(|number| **number > 2).collect();
+    assert!(
+        past_the_standard_streams.len() <= 1,
+        "only the listing's own descriptor may be open past the standard streams: {descriptors:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_childs_error_output_is_kept_up_to_its_bound() {
+    let written = MOST_ERROR_OUTPUT_KEPT * 3;
+    let end = run_child(&["write-error-output", &written.to_string()], ENOUGH_TIME);
+    assert_eq!(end.how, HowItEnded::Exited(0));
+    assert_eq!(end.error_output.len(), MOST_ERROR_OUTPUT_KEPT);
+}
+
+#[test]
+fn a_program_is_started_only_from_an_absolute_path() {
+    assert!(matches!(
+        Program::at(Path::new("debar-compiler")),
+        Err(ProcessError::ProgramPathNotAbsolute(_))
+    ));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_process_cannot_allocate_past_the_memory_limit_it_set() {
+    let limit = 256 * 1024 * 1024;
+    let end = run_child(
+        &["allocate", &limit.to_string(), &(limit * 2).to_string()],
+        ENOUGH_TIME,
+    );
+    assert_eq!(reported_lines(&end), ["limit Set", "refused"]);
+    let end = run_child(
+        &["allocate", &limit.to_string(), &(1024 * 1024).to_string()],
+        ENOUGH_TIME,
+    );
+    assert_eq!(reported_lines(&end), ["limit Set", "allocated"]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_confined_process_reaches_only_its_folders_and_starts_no_program_or_socket() {
+    let scratch = scratch_directory("confined");
+    let reading = scratch.join("reading");
+    let writing = scratch.join("writing");
+    let outside = scratch.join("outside");
+    for folder in [&reading, &writing] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    std::fs::write(reading.join("given"), b"given").unwrap();
+    std::fs::write(&outside, b"outside").unwrap();
+    let end = run_child(
+        &[
+            "confined",
+            reading.to_str().unwrap(),
+            writing.to_str().unwrap(),
+            outside.to_str().unwrap(),
+        ],
+        ENOUGH_TIME,
+    );
+    let lines = reported_lines(&end);
+    assert_eq!(end.how, HowItEnded::Exited(0), "{lines:?}");
+    assert!(
+        lines[0].starts_with("confinement Confined"),
+        "this kernel must confine: {lines:?}"
+    );
+    assert_eq!(
+        lines[1..],
+        [
+            "read inside: done",
+            "write inside: done",
+            "read outside: refused",
+            "write where only reading is allowed: refused",
+            "open a socket: refused",
+            "start a program: refused",
+        ]
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_ended_by_a_signal_is_reported_by_it() {
+    let end = run_child(&["abort"], ENOUGH_TIME);
+    assert_eq!(end.how, HowItEnded::EndedBySignal(SIGNAL_ABORT));
+}

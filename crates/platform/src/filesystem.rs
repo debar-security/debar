@@ -203,6 +203,11 @@ impl PlainFileName {
         }
         Ok(Self(name.to_owned()))
     }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
