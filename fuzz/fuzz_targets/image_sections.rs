@@ -381,7 +381,9 @@ fn every_part_of(programs: &SignaturePrograms<'_>) -> Result<(), ProgramsMalform
             span?;
         }
         for function in body.functions() {
-            let function = function?;
+            let Ok(function) = function else {
+                continue;
+            };
             let _ = function.constants().count();
             for index in 0..u32::try_from(function.instruction_count()).unwrap_or(u32::MAX) {
                 let _ = function.instruction(index);

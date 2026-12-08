@@ -436,6 +436,14 @@ fn aligned(offset: u32, alignment: u32) -> Result<u32, ProgramNeed> {
         .ok_or(ProgramNeed::LayoutBeyondForm)
 }
 
+fn division_overflow(width: Width) -> DivisionOverflow {
+    if width == Width::Double {
+        DivisionOverflow::Faults
+    } else {
+        DivisionOverflow::Wraps
+    }
+}
+
 fn width_class(type_id: u16) -> Width {
     match type_id {
         2..=8 => Width::Byte,
@@ -823,244 +831,297 @@ impl FunctionLowering<'_> {
             .ok_or(ProgramNeed::LayoutBeyondForm)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn instruction(&mut self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
-        let width = width_class(instruction.result_type);
-        let first = |this: &Self| this.nth(instruction, 0);
-        let second = |this: &Self| this.nth(instruction, 1);
-        let third = |this: &Self| this.nth(instruction, 2);
-        let arithmetic = |this: &Self, operation| -> Result<Lowered, ProgramNeed> {
-            Ok(Lowered::Arithmetic {
-                operation,
-                width,
-                destination: this.destination(instruction)?,
-                left: first(this)?,
-                right: second(this)?,
-            })
+        use ProgramOperation as Op;
+        let overflow = division_overflow(width_class(instruction.result_type));
+        match instruction.operation {
+            Op::Add => self.arithmetic(instruction, Arithmetic::Add),
+            Op::Subtract => self.arithmetic(instruction, Arithmetic::Subtract),
+            Op::Multiply => self.arithmetic(instruction, Arithmetic::Multiply),
+            Op::UnsignedDivide => self.arithmetic(instruction, Arithmetic::UnsignedDivide),
+            Op::SignedDivide => self.arithmetic(instruction, Arithmetic::SignedDivide(overflow)),
+            Op::UnsignedRemainder => self.arithmetic(instruction, Arithmetic::UnsignedRemainder),
+            Op::SignedRemainder => {
+                self.arithmetic(instruction, Arithmetic::SignedRemainder(overflow))
+            }
+            Op::And => self.arithmetic(instruction, Arithmetic::And),
+            Op::Or => self.arithmetic(instruction, Arithmetic::Or),
+            Op::Xor => self.arithmetic(instruction, Arithmetic::Xor),
+            Op::ShiftLeft => self.shift(instruction, Shift::Left),
+            Op::LogicalShiftRight => self.shift(instruction, Shift::RightLogical),
+            Op::ArithmeticShiftRight => self.shift(instruction, Shift::RightArithmetic),
+            Op::CompareEqual => self.compare(instruction, Comparison::Equal),
+            Op::CompareNotEqual => self.compare(instruction, Comparison::NotEqual),
+            Op::CompareUnsignedGreater => self.compare(instruction, Comparison::UnsignedGreater),
+            Op::CompareUnsignedGreaterOrEqual => {
+                self.compare(instruction, Comparison::UnsignedGreaterOrEqual)
+            }
+            Op::CompareUnsignedLess => self.compare(instruction, Comparison::UnsignedLess),
+            Op::CompareUnsignedLessOrEqual => {
+                self.compare(instruction, Comparison::UnsignedLessOrEqual)
+            }
+            Op::CompareSignedGreater => self.compare(instruction, Comparison::SignedGreater),
+            Op::CompareSignedGreaterOrEqual => {
+                self.compare(instruction, Comparison::SignedGreaterOrEqual)
+            }
+            Op::CompareSignedLessOrEqual => {
+                self.compare(instruction, Comparison::SignedLessOrEqual)
+            }
+            Op::CompareSignedLess => self.compare(instruction, Comparison::SignedLess),
+            Op::Select => self.select(instruction),
+            Op::Truncate | Op::ZeroExtend => self.resize(instruction),
+            Op::SignExtend => self.sign_extend(instruction),
+            Op::Copy => self.copy(instruction),
+            Op::IsBigEndian => self.byte_order_answer(instruction),
+            Op::ByteSwap16 => self.byte_swap(instruction, Width::Half),
+            Op::ByteSwap32 => self.byte_swap(instruction, Width::Word),
+            Op::ByteSwap64 => self.byte_swap(instruction, Width::Double),
+            Op::ElementPointer => self.element_pointer(instruction),
+            Op::ElementPointerFromStart => self.element_pointer_from_start(instruction),
+            Op::Load => self.load(instruction),
+            Op::Store => self.store(instruction),
+            Op::MemorySet => self.fill_memory(instruction),
+            Op::MemoryCopy => self.copy_memory(instruction),
+            Op::MemoryCompare => self.compare_memory(instruction),
+            Op::Branch => self.branch(instruction),
+            Op::Jump => self.jump(instruction),
+            Op::Return => self.return_value(instruction),
+            Op::ReturnVoid => Ok(Lowered::ReturnNothing),
+            Op::Abort => Ok(Lowered::Abort),
+            Op::CallFunction => self.call(instruction),
+            Op::CallApi => self.host_call(instruction, HOST_RESULT_WIDTH),
+            Op::MemoryMove => Err(ProgramNeed::Operation("memory move")),
+            Op::PointerDifference32 => Err(ProgramNeed::Operation("pointer difference")),
+            Op::PointerToInteger64 => Err(ProgramNeed::Operation("pointer value")),
+            Op::ElementPointerNested => Err(ProgramNeed::Operation("nested element pointer")),
+        }
+    }
+
+    fn arithmetic(
+        &self,
+        instruction: &ProgramInstruction,
+        operation: Arithmetic,
+    ) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::Arithmetic {
+            operation,
+            width: width_class(instruction.result_type),
+            destination: self.destination(instruction)?,
+            left: self.nth(instruction, 0)?,
+            right: self.nth(instruction, 1)?,
+        })
+    }
+
+    fn shift(
+        &self,
+        instruction: &ProgramInstruction,
+        shift: Shift,
+    ) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::Shift {
+            shift,
+            width: width_class(instruction.result_type),
+            widest_amount: u8::try_from(instruction.result_type)
+                .map_err(|_| ProgramNeed::LayoutBeyondForm)?,
+            destination: self.destination(instruction)?,
+            value: self.nth(instruction, 0)?,
+            amount: self.nth(instruction, 1)?,
+        })
+    }
+
+    fn compare(
+        &self,
+        instruction: &ProgramInstruction,
+        comparison: Comparison,
+    ) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::Compare {
+            comparison,
+            width: width_class(instruction.result_type),
+            destination: self.destination(instruction)?,
+            left: self.nth(instruction, 0)?,
+            right: self.nth(instruction, 1)?,
+        })
+    }
+
+    fn select(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::Select {
+            width: width_class(instruction.result_type),
+            destination: self.destination(instruction)?,
+            condition: self.nth(instruction, 0)?,
+            if_set: self.nth(instruction, 1)?,
+            if_clear: self.nth(instruction, 2)?,
+        })
+    }
+
+    fn source_type(&self, instruction: &ProgramInstruction) -> Result<u16, ProgramNeed> {
+        instruction
+            .operands
+            .first()
+            .and_then(|operand| self.value_type(*operand))
+            .ok_or(ProgramNeed::LayoutBeyondForm)
+    }
+
+    fn resize(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        let source = self.source_type(instruction)?;
+        Ok(Lowered::Resize {
+            from: width_class(source),
+            to: width_class(instruction.result_type),
+            destination: self.destination(instruction)?,
+            source: self.nth(instruction, 0)?,
+        })
+    }
+
+    fn sign_extend(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        let source = self.source_type(instruction)?;
+        Ok(Lowered::SignExtend {
+            from: width_class(source),
+            sign_bit: u8::try_from(source).map_err(|_| ProgramNeed::LayoutBeyondForm)?,
+            to: width_class(instruction.result_type),
+            destination: self.destination(instruction)?,
+            source: self.nth(instruction, 0)?,
+        })
+    }
+
+    fn copy(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        let target = *instruction
+            .operands
+            .get(1)
+            .ok_or(ProgramNeed::LayoutBeyondForm)?;
+        let ProgramOperand::Value(target) = target else {
+            return Err(ProgramNeed::Operation("a copy into a constant or global"));
         };
-        let shift = |this: &Self, shift| -> Result<Lowered, ProgramNeed> {
-            Ok(Lowered::Shift {
-                shift,
-                width,
-                widest_amount: u8::try_from(instruction.result_type)
-                    .map_err(|_| ProgramNeed::LayoutBeyondForm)?,
-                destination: this.destination(instruction)?,
-                value: first(this)?,
-                amount: second(this)?,
-            })
-        };
-        let compare = |this: &Self, comparison| -> Result<Lowered, ProgramNeed> {
-            Ok(Lowered::Compare {
-                comparison,
-                width,
-                destination: this.destination(instruction)?,
-                left: first(this)?,
-                right: second(this)?,
-            })
-        };
-        let overflow = if width == Width::Double {
-            DivisionOverflow::Faults
-        } else {
-            DivisionOverflow::Wraps
-        };
-        let source_width = || {
-            instruction
-                .operands
-                .first()
-                .and_then(|operand| self.value_type(*operand))
-                .ok_or(ProgramNeed::LayoutBeyondForm)
-        };
-        Ok(match instruction.operation {
-            ProgramOperation::Add => arithmetic(self, Arithmetic::Add)?,
-            ProgramOperation::Subtract => arithmetic(self, Arithmetic::Subtract)?,
-            ProgramOperation::Multiply => arithmetic(self, Arithmetic::Multiply)?,
-            ProgramOperation::UnsignedDivide => arithmetic(self, Arithmetic::UnsignedDivide)?,
-            ProgramOperation::SignedDivide => arithmetic(self, Arithmetic::SignedDivide(overflow))?,
-            ProgramOperation::UnsignedRemainder => arithmetic(self, Arithmetic::UnsignedRemainder)?,
-            ProgramOperation::SignedRemainder => {
-                arithmetic(self, Arithmetic::SignedRemainder(overflow))?
-            }
-            ProgramOperation::And => arithmetic(self, Arithmetic::And)?,
-            ProgramOperation::Or => arithmetic(self, Arithmetic::Or)?,
-            ProgramOperation::Xor => arithmetic(self, Arithmetic::Xor)?,
-            ProgramOperation::ShiftLeft => shift(self, Shift::Left)?,
-            ProgramOperation::LogicalShiftRight => shift(self, Shift::RightLogical)?,
-            ProgramOperation::ArithmeticShiftRight => shift(self, Shift::RightArithmetic)?,
-            ProgramOperation::Truncate | ProgramOperation::ZeroExtend => {
-                let source = source_width()?;
-                Lowered::Resize {
-                    from: width_class(source),
-                    to: width,
-                    destination: self.destination(instruction)?,
-                    source: first(self)?,
-                }
-            }
-            ProgramOperation::SignExtend => {
-                let source = source_width()?;
-                Lowered::SignExtend {
-                    from: width_class(source),
-                    sign_bit: u8::try_from(source).map_err(|_| ProgramNeed::LayoutBeyondForm)?,
-                    to: width,
-                    destination: self.destination(instruction)?,
-                    source: first(self)?,
-                }
-            }
-            ProgramOperation::Branch => Lowered::Branch {
-                condition: first(self)?,
-                if_set: self.block(instruction, 0)?,
-                if_clear: self.block(instruction, 1)?,
-            },
-            ProgramOperation::Jump => Lowered::Jump {
-                to: self.block(instruction, 0)?,
-            },
-            ProgramOperation::Return => Lowered::Return {
-                width,
-                value: first(self)?,
-            },
-            ProgramOperation::ReturnVoid => Lowered::ReturnNothing,
-            ProgramOperation::CompareEqual => compare(self, Comparison::Equal)?,
-            ProgramOperation::CompareNotEqual => compare(self, Comparison::NotEqual)?,
-            ProgramOperation::CompareUnsignedGreater => compare(self, Comparison::UnsignedGreater)?,
-            ProgramOperation::CompareUnsignedGreaterOrEqual => {
-                compare(self, Comparison::UnsignedGreaterOrEqual)?
-            }
-            ProgramOperation::CompareUnsignedLess => compare(self, Comparison::UnsignedLess)?,
-            ProgramOperation::CompareUnsignedLessOrEqual => {
-                compare(self, Comparison::UnsignedLessOrEqual)?
-            }
-            ProgramOperation::CompareSignedGreater => compare(self, Comparison::SignedGreater)?,
-            ProgramOperation::CompareSignedGreaterOrEqual => {
-                compare(self, Comparison::SignedGreaterOrEqual)?
-            }
-            ProgramOperation::CompareSignedLessOrEqual => {
-                compare(self, Comparison::SignedLessOrEqual)?
-            }
-            ProgramOperation::CompareSignedLess => compare(self, Comparison::SignedLess)?,
-            ProgramOperation::Select => Lowered::Select {
-                width,
+        let declared = self
+            .value_type(ProgramOperand::Value(target))
+            .ok_or(ProgramNeed::LayoutBeyondForm)?;
+        Ok(Lowered::Copy {
+            width: width_class(declared),
+            destination: within_form(self.frame.slot(target)?)?,
+            source: self.nth(instruction, 0)?,
+        })
+    }
+
+    fn byte_order_answer(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::Constant {
+            width: width_class(instruction.result_type),
+            destination: self.destination(instruction)?,
+            value: LITTLE_ENDIAN_ANSWER,
+        })
+    }
+
+    fn pointee(&self, instruction: &ProgramInstruction) -> Result<u16, ProgramNeed> {
+        instruction
+            .type_operand
+            .and_then(|id| self.types.pointee(id))
+            .ok_or(ProgramNeed::LayoutBeyondForm)
+    }
+
+    fn element_pointer(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        let pointee = self.pointee(instruction)?;
+        Ok(Lowered::ElementAddress {
+            destination: self.destination(instruction)?,
+            base: self.nth(instruction, 0)?,
+            index: self.nth(instruction, 1)?,
+            index_width: Width::Word,
+            scale: self.types.size(pointee)?,
+        })
+    }
+
+    fn element_pointer_from_start(
+        &self,
+        instruction: &ProgramInstruction,
+    ) -> Result<Lowered, ProgramNeed> {
+        let pointee = self.pointee(instruction)?;
+        if !self.types.is_structure(pointee) {
+            return Ok(Lowered::ElementAddress {
                 destination: self.destination(instruction)?,
-                condition: first(self)?,
-                if_set: second(self)?,
-                if_clear: third(self)?,
-            },
-            ProgramOperation::CallFunction => self.call(instruction)?,
-            ProgramOperation::CallApi => self.host_call(instruction, HOST_RESULT_WIDTH)?,
-            ProgramOperation::Copy => {
-                let target = *instruction
-                    .operands
-                    .get(1)
-                    .ok_or(ProgramNeed::LayoutBeyondForm)?;
-                let ProgramOperand::Value(target) = target else {
-                    return Err(ProgramNeed::Operation("a copy into a constant or global"));
-                };
-                let declared = self
-                    .value_type(ProgramOperand::Value(target))
-                    .ok_or(ProgramNeed::LayoutBeyondForm)?;
-                Lowered::Copy {
-                    width: width_class(declared),
-                    destination: within_form(self.frame.slot(target)?)?,
-                    source: first(self)?,
-                }
-            }
-            ProgramOperation::ElementPointer => {
-                let pointee = instruction
-                    .type_operand
-                    .and_then(|id| self.types.pointee(id))
-                    .ok_or(ProgramNeed::LayoutBeyondForm)?;
-                Lowered::ElementAddress {
-                    destination: self.destination(instruction)?,
-                    base: first(self)?,
-                    index: second(self)?,
-                    index_width: Width::Word,
-                    scale: self.types.size(pointee)?,
-                }
-            }
-            ProgramOperation::ElementPointerFromStart => {
-                let pointee = instruction
-                    .type_operand
-                    .and_then(|id| self.types.pointee(id))
-                    .ok_or(ProgramNeed::LayoutBeyondForm)?;
-                if self.types.is_structure(pointee) {
-                    let Some(ProgramOperand::Constant(index)) = instruction.operands.get(1) else {
-                        return Err(ProgramNeed::LayoutBeyondForm);
-                    };
-                    let member = self
-                        .function
-                        .constants
-                        .get(usize::try_from(*index).map_err(|_| ProgramNeed::LayoutBeyondForm)?)
-                        .ok_or(ProgramNeed::LayoutBeyondForm)?
-                        .value;
-                    Lowered::MemberAddress {
-                        destination: self.destination(instruction)?,
-                        base: first(self)?,
-                        offset: self.types.member_offset(pointee, member)?,
-                    }
-                } else {
-                    Lowered::ElementAddress {
-                        destination: self.destination(instruction)?,
-                        base: first(self)?,
-                        index: second(self)?,
-                        index_width: Width::Word,
-                        scale: 1,
-                    }
-                }
-            }
-            ProgramOperation::Store => {
-                let width = instruction
-                    .operands
-                    .first()
-                    .and_then(|operand| self.value_type(*operand))
-                    .map_or(width, width_class);
-                Lowered::Store {
-                    width,
-                    value: first(self)?,
-                    address: second(self)?,
-                }
-            }
-            ProgramOperation::Load => Lowered::Load {
-                width,
-                destination: self.destination(instruction)?,
-                address: first(self)?,
-            },
-            ProgramOperation::MemorySet => Lowered::FillMemory {
-                address: first(self)?,
-                value: second(self)?,
-                length: third(self)?,
-                length_width: Width::Double,
-            },
-            ProgramOperation::MemoryCopy => Lowered::CopyMemory {
-                to: first(self)?,
-                from: second(self)?,
-                length: third(self)?,
-                length_width: Width::Word,
-            },
-            ProgramOperation::MemoryCompare => Lowered::CompareMemory {
-                width: MEMORY_COMPARISON_WIDTH,
-                destination: self.destination(instruction)?,
-                left: first(self)?,
-                right: second(self)?,
-                length: third(self)?,
-                length_width: Width::Word,
-            },
-            ProgramOperation::IsBigEndian => Lowered::Constant {
-                width,
-                destination: self.destination(instruction)?,
-                value: LITTLE_ENDIAN_ANSWER,
-            },
-            ProgramOperation::Abort => Lowered::Abort,
-            ProgramOperation::ByteSwap16 => self.byte_swap(instruction, Width::Half)?,
-            ProgramOperation::ByteSwap32 => self.byte_swap(instruction, Width::Word)?,
-            ProgramOperation::ByteSwap64 => self.byte_swap(instruction, Width::Double)?,
-            ProgramOperation::MemoryMove => return Err(ProgramNeed::Operation("memory move")),
-            ProgramOperation::PointerDifference32 => {
-                return Err(ProgramNeed::Operation("pointer difference"));
-            }
-            ProgramOperation::PointerToInteger64 => {
-                return Err(ProgramNeed::Operation("pointer value"));
-            }
-            ProgramOperation::ElementPointerNested => {
-                return Err(ProgramNeed::Operation("nested element pointer"));
-            }
+                base: self.nth(instruction, 0)?,
+                index: self.nth(instruction, 1)?,
+                index_width: Width::Word,
+                scale: 1,
+            });
+        }
+        let Some(ProgramOperand::Constant(index)) = instruction.operands.get(1) else {
+            return Err(ProgramNeed::LayoutBeyondForm);
+        };
+        let member = self
+            .function
+            .constants
+            .get(usize::try_from(*index).map_err(|_| ProgramNeed::LayoutBeyondForm)?)
+            .ok_or(ProgramNeed::LayoutBeyondForm)?
+            .value;
+        Ok(Lowered::MemberAddress {
+            destination: self.destination(instruction)?,
+            base: self.nth(instruction, 0)?,
+            offset: self.types.member_offset(pointee, member)?,
+        })
+    }
+
+    fn load(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::Load {
+            width: width_class(instruction.result_type),
+            destination: self.destination(instruction)?,
+            address: self.nth(instruction, 0)?,
+        })
+    }
+
+    fn store(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        let width = instruction
+            .operands
+            .first()
+            .and_then(|operand| self.value_type(*operand))
+            .map_or(width_class(instruction.result_type), width_class);
+        Ok(Lowered::Store {
+            width,
+            value: self.nth(instruction, 0)?,
+            address: self.nth(instruction, 1)?,
+        })
+    }
+
+    fn fill_memory(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::FillMemory {
+            address: self.nth(instruction, 0)?,
+            value: self.nth(instruction, 1)?,
+            length: self.nth(instruction, 2)?,
+            length_width: Width::Double,
+        })
+    }
+
+    fn copy_memory(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::CopyMemory {
+            to: self.nth(instruction, 0)?,
+            from: self.nth(instruction, 1)?,
+            length: self.nth(instruction, 2)?,
+            length_width: Width::Word,
+        })
+    }
+
+    fn compare_memory(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::CompareMemory {
+            width: MEMORY_COMPARISON_WIDTH,
+            destination: self.destination(instruction)?,
+            left: self.nth(instruction, 0)?,
+            right: self.nth(instruction, 1)?,
+            length: self.nth(instruction, 2)?,
+            length_width: Width::Word,
+        })
+    }
+
+    fn branch(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::Branch {
+            condition: self.nth(instruction, 0)?,
+            if_set: self.block(instruction, 0)?,
+            if_clear: self.block(instruction, 1)?,
+        })
+    }
+
+    fn jump(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::Jump {
+            to: self.block(instruction, 0)?,
+        })
+    }
+
+    fn return_value(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
+        Ok(Lowered::Return {
+            width: width_class(instruction.result_type),
+            value: self.nth(instruction, 0)?,
         })
     }
 

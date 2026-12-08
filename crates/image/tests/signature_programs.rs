@@ -524,16 +524,34 @@ fn two_function_section() -> (Vec<u8>, usize) {
         usize::try_from(u32::from_le_bytes(section[4..8].try_into().unwrap())).unwrap();
     let program_record = rules_record.checked_add(12).unwrap();
     let identifier = "edge.cbc".len().checked_add(4).unwrap();
+    let kind_and_flags = 4;
+    let globals_length = 4;
+    let empty_span_table = 8;
+    let function_count = 4;
     let first_function = program_record
         .checked_add(identifier)
-        .and_then(|at| at.checked_add(12))
+        .and_then(|at| at.checked_add(kind_and_flags + globals_length))
+        .and_then(|at| at.checked_add(empty_span_table + function_count))
         .unwrap();
     (section, first_function)
 }
 
 #[test]
 fn a_function_whose_length_runs_past_its_program_ends_the_walk_of_its_functions() {
-    let (section, _) = two_function_section();
+    let (section, first_function) = two_function_section();
+    let length_at =
+        |at: usize| u32::from_le_bytes(section[at..at.wrapping_add(4)].try_into().unwrap());
+    let first_length = length_at(first_function);
+    let second_function = first_function
+        .wrapping_add(4)
+        .wrapping_add(usize::try_from(first_length).unwrap());
+    assert_eq!(length_at(second_function), first_length);
+    assert_eq!(
+        second_function
+            .wrapping_add(4)
+            .wrapping_add(usize::try_from(first_length).unwrap()),
+        section.len()
+    );
     let read = SignaturePrograms::read(&section).unwrap();
     let body = read.programs().next().unwrap().unwrap().body.unwrap();
     assert!(body.function(1).is_ok());

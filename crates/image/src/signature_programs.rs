@@ -501,263 +501,285 @@ fn operand_of(code: U32) -> Operand {
     }
 }
 
-fn entry(op: u8, destination: u32) -> InstructionEntry {
-    InstructionEntry {
-        op,
-        destination: U32::new(destination),
-        ..InstructionEntry::default()
-    }
-}
-
-fn operands(
-    mut entry: InstructionEntry,
-    operands: &[Operand],
-) -> Result<InstructionEntry, ProgramsNotBuilt> {
-    {
-        let mut slots = [&mut entry.a, &mut entry.b, &mut entry.c, &mut entry.d].into_iter();
-        for operand in operands {
-            if let Some(slot) = slots.next() {
-                *slot = U32::new(operand_code(*operand)?);
-            }
-        }
-    }
-    Ok(entry)
-}
-
-#[allow(clippy::too_many_lines)]
 fn encode(instruction: &Instruction) -> Result<InstructionEntry, ProgramsNotBuilt> {
+    let [a, b, c] = slots(instruction)?;
+    Ok(InstructionEntry {
+        op: op_code(instruction),
+        variant: variant_code(instruction),
+        width: width_field(instruction),
+        extra: extra_field(instruction),
+        destination: U32::new(destination_of(instruction)),
+        a,
+        b,
+        c,
+        ..InstructionEntry::default()
+    })
+}
+
+fn op_code(instruction: &Instruction) -> u8 {
+    match instruction {
+        Instruction::Arithmetic { .. } => OP_ARITHMETIC,
+        Instruction::Shift { .. } => OP_SHIFT,
+        Instruction::Compare { .. } => OP_COMPARE,
+        Instruction::Select { .. } => OP_SELECT,
+        Instruction::Copy { .. } => OP_COPY,
+        Instruction::Resize { .. } => OP_RESIZE,
+        Instruction::SignExtend { .. } => OP_SIGN_EXTEND,
+        Instruction::Constant { .. } => OP_CONSTANT,
+        Instruction::ByteSwap { .. } => OP_BYTE_SWAP,
+        Instruction::ElementAddress { .. } => OP_ELEMENT_ADDRESS,
+        Instruction::MemberAddress { .. } => OP_MEMBER_ADDRESS,
+        Instruction::Load { .. } => OP_LOAD,
+        Instruction::Store { .. } => OP_STORE,
+        Instruction::FillMemory { .. } => OP_FILL_MEMORY,
+        Instruction::CopyMemory { .. } => OP_COPY_MEMORY,
+        Instruction::CompareMemory { .. } => OP_COMPARE_MEMORY,
+        Instruction::Branch { .. } => OP_BRANCH,
+        Instruction::Jump { .. } => OP_JUMP,
+        Instruction::Call { .. } => OP_CALL,
+        Instruction::Host { .. } => OP_HOST,
+        Instruction::Return { .. } => OP_RETURN,
+        Instruction::ReturnNothing => OP_RETURN_NOTHING,
+        Instruction::Abort => OP_ABORT,
+    }
+}
+
+fn variant_code(instruction: &Instruction) -> u8 {
+    match instruction {
+        Instruction::Arithmetic { operation, .. } => position(&ARITHMETIC, operation),
+        Instruction::Shift { shift, .. } => position(&SHIFTS, shift),
+        Instruction::Compare { comparison, .. } => position(&COMPARISONS, comparison),
+        Instruction::SignExtend { sign_bit, .. } => *sign_bit,
+        Instruction::Host { call, .. } => position(&HOST_CALLS, call),
+        Instruction::Select { .. }
+        | Instruction::Copy { .. }
+        | Instruction::Resize { .. }
+        | Instruction::Constant { .. }
+        | Instruction::ByteSwap { .. }
+        | Instruction::ElementAddress { .. }
+        | Instruction::MemberAddress { .. }
+        | Instruction::Load { .. }
+        | Instruction::Store { .. }
+        | Instruction::FillMemory { .. }
+        | Instruction::CopyMemory { .. }
+        | Instruction::CompareMemory { .. }
+        | Instruction::Branch { .. }
+        | Instruction::Jump { .. }
+        | Instruction::Call { .. }
+        | Instruction::Return { .. }
+        | Instruction::ReturnNothing
+        | Instruction::Abort => 0,
+    }
+}
+
+fn width_field(instruction: &Instruction) -> u8 {
+    match instruction {
+        Instruction::Arithmetic { width, .. }
+        | Instruction::Shift { width, .. }
+        | Instruction::Compare { width, .. }
+        | Instruction::Select { width, .. }
+        | Instruction::Copy { width, .. }
+        | Instruction::Constant { width, .. }
+        | Instruction::ByteSwap { width, .. }
+        | Instruction::Load { width, .. }
+        | Instruction::Store { width, .. }
+        | Instruction::CompareMemory { width, .. }
+        | Instruction::Host { width, .. }
+        | Instruction::Return { width, .. }
+        | Instruction::Resize { to: width, .. }
+        | Instruction::SignExtend { to: width, .. }
+        | Instruction::ElementAddress {
+            index_width: width, ..
+        }
+        | Instruction::FillMemory {
+            length_width: width,
+            ..
+        }
+        | Instruction::CopyMemory {
+            length_width: width,
+            ..
+        } => width_code(*width),
+        Instruction::MemberAddress { .. }
+        | Instruction::Branch { .. }
+        | Instruction::Jump { .. }
+        | Instruction::Call { .. }
+        | Instruction::ReturnNothing
+        | Instruction::Abort => 0,
+    }
+}
+
+fn extra_field(instruction: &Instruction) -> u8 {
+    match instruction {
+        Instruction::Shift { widest_amount, .. } => *widest_amount,
+        Instruction::Resize { from, .. } | Instruction::SignExtend { from, .. } => {
+            width_code(*from)
+        }
+        Instruction::CompareMemory { length_width, .. } => width_code(*length_width),
+        Instruction::Arithmetic { .. }
+        | Instruction::Compare { .. }
+        | Instruction::Select { .. }
+        | Instruction::Copy { .. }
+        | Instruction::Constant { .. }
+        | Instruction::ByteSwap { .. }
+        | Instruction::ElementAddress { .. }
+        | Instruction::MemberAddress { .. }
+        | Instruction::Load { .. }
+        | Instruction::Store { .. }
+        | Instruction::FillMemory { .. }
+        | Instruction::CopyMemory { .. }
+        | Instruction::Branch { .. }
+        | Instruction::Jump { .. }
+        | Instruction::Call { .. }
+        | Instruction::Host { .. }
+        | Instruction::Return { .. }
+        | Instruction::ReturnNothing
+        | Instruction::Abort => 0,
+    }
+}
+
+fn destination_of(instruction: &Instruction) -> u32 {
+    match instruction {
+        Instruction::Arithmetic { destination, .. }
+        | Instruction::Shift { destination, .. }
+        | Instruction::Compare { destination, .. }
+        | Instruction::Select { destination, .. }
+        | Instruction::Copy { destination, .. }
+        | Instruction::Resize { destination, .. }
+        | Instruction::SignExtend { destination, .. }
+        | Instruction::Constant { destination, .. }
+        | Instruction::ByteSwap { destination, .. }
+        | Instruction::ElementAddress { destination, .. }
+        | Instruction::MemberAddress { destination, .. }
+        | Instruction::Load { destination, .. }
+        | Instruction::CompareMemory { destination, .. }
+        | Instruction::Call { destination, .. }
+        | Instruction::Host { destination, .. } => *destination,
+        Instruction::Store { .. }
+        | Instruction::FillMemory { .. }
+        | Instruction::CopyMemory { .. }
+        | Instruction::Branch { .. }
+        | Instruction::Jump { .. }
+        | Instruction::Return { .. }
+        | Instruction::ReturnNothing
+        | Instruction::Abort => 0,
+    }
+}
+
+fn coded(operand: Operand) -> Result<U32, ProgramsNotBuilt> {
+    operand_code(operand).map(U32::new)
+}
+
+const EMPTY: U32 = U32::ZERO;
+
+fn slots(instruction: &Instruction) -> Result<[U32; 3], ProgramsNotBuilt> {
     Ok(match *instruction {
-        Instruction::Arithmetic {
-            operation,
-            width,
-            destination,
-            left,
-            right,
-        } => InstructionEntry {
-            variant: position(&ARITHMETIC, &operation),
-            width: width_code(width),
-            ..operands(entry(OP_ARITHMETIC, destination), &[left, right])?
-        },
-        Instruction::Shift {
-            shift,
-            width,
-            widest_amount,
-            destination,
-            value,
-            amount,
-        } => InstructionEntry {
-            variant: position(&SHIFTS, &shift),
-            width: width_code(width),
-            extra: widest_amount,
-            ..operands(entry(OP_SHIFT, destination), &[value, amount])?
-        },
-        Instruction::Compare {
-            comparison,
-            width,
-            destination,
-            left,
-            right,
-        } => InstructionEntry {
-            variant: position(&COMPARISONS, &comparison),
-            width: width_code(width),
-            ..operands(entry(OP_COMPARE, destination), &[left, right])?
-        },
+        Instruction::Arithmetic { left, right, .. }
+        | Instruction::Compare { left, right, .. }
+        | Instruction::Shift {
+            value: left,
+            amount: right,
+            ..
+        }
+        | Instruction::Store {
+            value: left,
+            address: right,
+            ..
+        } => [coded(left)?, coded(right)?, EMPTY],
+        Instruction::Copy { source, .. }
+        | Instruction::Resize { source, .. }
+        | Instruction::SignExtend { source, .. }
+        | Instruction::ByteSwap { source, .. }
+        | Instruction::Load {
+            address: source, ..
+        }
+        | Instruction::Return { value: source, .. } => [coded(source)?, EMPTY, EMPTY],
         Instruction::Select {
-            width,
-            destination,
-            condition,
-            if_set,
-            if_clear,
-        } => InstructionEntry {
-            width: width_code(width),
-            ..operands(
-                entry(OP_SELECT, destination),
-                &[condition, if_set, if_clear],
-            )?
-        },
-        Instruction::Copy {
-            width,
-            destination,
-            source,
-        } => InstructionEntry {
-            width: width_code(width),
-            ..operands(entry(OP_COPY, destination), &[source])?
-        },
-        Instruction::Resize {
-            from,
-            to,
-            destination,
-            source,
-        } => InstructionEntry {
-            width: width_code(to),
-            extra: width_code(from),
-            ..operands(entry(OP_RESIZE, destination), &[source])?
-        },
-        Instruction::SignExtend {
-            from,
-            sign_bit,
-            to,
-            destination,
-            source,
-        } => InstructionEntry {
-            width: width_code(to),
-            extra: width_code(from),
-            variant: sign_bit,
-            ..operands(entry(OP_SIGN_EXTEND, destination), &[source])?
-        },
-        Instruction::Constant {
-            width,
-            destination,
-            value,
-        } => InstructionEntry {
-            width: width_code(width),
-            a: U32::new(value),
-            ..entry(OP_CONSTANT, destination)
-        },
-        Instruction::ByteSwap {
-            width,
-            destination,
-            source,
-        } => InstructionEntry {
-            width: width_code(width),
-            ..operands(entry(OP_BYTE_SWAP, destination), &[source])?
-        },
+            condition: first,
+            if_set: second,
+            if_clear: third,
+            ..
+        }
+        | Instruction::FillMemory {
+            address: first,
+            value: second,
+            length: third,
+            ..
+        }
+        | Instruction::CopyMemory {
+            to: first,
+            from: second,
+            length: third,
+            ..
+        }
+        | Instruction::CompareMemory {
+            left: first,
+            right: second,
+            length: third,
+            ..
+        } => [coded(first)?, coded(second)?, coded(third)?],
         Instruction::ElementAddress {
-            destination,
-            base,
-            index,
-            index_width,
-            scale,
-        } => InstructionEntry {
-            width: width_code(index_width),
-            c: U32::new(scale),
-            ..operands(entry(OP_ELEMENT_ADDRESS, destination), &[base, index])?
-        },
-        Instruction::MemberAddress {
-            destination,
-            base,
-            offset,
-        } => InstructionEntry {
-            b: U32::new(offset),
-            ..operands(entry(OP_MEMBER_ADDRESS, destination), &[base])?
-        },
-        Instruction::Load {
-            width,
-            destination,
-            address,
-        } => InstructionEntry {
-            width: width_code(width),
-            ..operands(entry(OP_LOAD, destination), &[address])?
-        },
-        Instruction::Store {
-            width,
-            value,
-            address,
-        } => InstructionEntry {
-            width: width_code(width),
-            ..operands(entry(OP_STORE, 0), &[value, address])?
-        },
-        Instruction::FillMemory {
-            address,
-            value,
-            length,
-            length_width,
-        } => InstructionEntry {
-            width: width_code(length_width),
-            ..operands(entry(OP_FILL_MEMORY, 0), &[address, value, length])?
-        },
-        Instruction::CopyMemory {
-            to,
-            from,
-            length,
-            length_width,
-        } => InstructionEntry {
-            width: width_code(length_width),
-            ..operands(entry(OP_COPY_MEMORY, 0), &[to, from, length])?
-        },
-        Instruction::CompareMemory {
-            width,
-            destination,
-            left,
-            right,
-            length,
-            length_width,
-        } => InstructionEntry {
-            width: width_code(width),
-            extra: width_code(length_width),
-            ..operands(
-                entry(OP_COMPARE_MEMORY, destination),
-                &[left, right, length],
-            )?
-        },
+            base, index, scale, ..
+        } => [coded(base)?, coded(index)?, U32::new(scale)],
+        Instruction::MemberAddress { base, offset, .. } => [coded(base)?, U32::new(offset), EMPTY],
         Instruction::Branch {
             condition,
             if_set,
             if_clear,
-        } => InstructionEntry {
-            b: U32::new(if_set),
-            c: U32::new(if_clear),
-            ..operands(entry(OP_BRANCH, 0), &[condition])?
-        },
-        Instruction::Jump { to } => InstructionEntry {
-            a: U32::new(to),
-            ..entry(OP_JUMP, 0)
-        },
+        } => [coded(condition)?, U32::new(if_set), U32::new(if_clear)],
+        Instruction::Constant { value: word, .. } | Instruction::Jump { to: word } => {
+            [U32::new(word), EMPTY, EMPTY]
+        }
         Instruction::Call {
             function,
-            destination,
             arguments,
-        } => InstructionEntry {
-            a: U32::new(function),
-            b: U32::new(arguments.first),
-            c: U32::new(arguments.count),
-            ..entry(OP_CALL, destination)
-        },
-        Instruction::Host {
-            call,
-            width,
-            destination,
-            arguments,
-        } => InstructionEntry {
-            variant: position(&HOST_CALLS, &call),
-            width: width_code(width),
-            b: U32::new(arguments.first),
-            c: U32::new(arguments.count),
-            ..entry(OP_HOST, destination)
-        },
-        Instruction::Return { width, value } => InstructionEntry {
-            width: width_code(width),
-            ..operands(entry(OP_RETURN, 0), &[value])?
-        },
-        Instruction::ReturnNothing => entry(OP_RETURN_NOTHING, 0),
-        Instruction::Abort => entry(OP_ABORT, 0),
+            ..
+        } => [
+            U32::new(function),
+            U32::new(arguments.first),
+            U32::new(arguments.count),
+        ],
+        Instruction::Host { arguments, .. } => {
+            [EMPTY, U32::new(arguments.first), U32::new(arguments.count)]
+        }
+        Instruction::ReturnNothing | Instruction::Abort => [EMPTY; 3],
     })
 }
 
-#[allow(clippy::too_many_lines)]
 fn decode(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
-    let destination = entry.destination.get();
-    let width = || width_of(entry.width);
-    let (a, b, c) = (
+    match entry.op {
+        OP_ARITHMETIC | OP_SHIFT | OP_COMPARE | OP_SELECT => decode_calculation(entry),
+        OP_COPY | OP_RESIZE | OP_SIGN_EXTEND | OP_CONSTANT | OP_BYTE_SWAP => {
+            decode_value_move(entry)
+        }
+        OP_ELEMENT_ADDRESS | OP_MEMBER_ADDRESS | OP_LOAD | OP_STORE | OP_FILL_MEMORY
+        | OP_COPY_MEMORY | OP_COMPARE_MEMORY => decode_memory_access(entry),
+        _ => decode_control(entry),
+    }
+}
+
+fn slot_operands(entry: &InstructionEntry) -> (Operand, Operand, Operand) {
+    (
         operand_of(entry.a),
         operand_of(entry.b),
         operand_of(entry.c),
-    );
-    let arguments = ArgumentRange {
-        first: entry.b.get(),
-        count: entry.c.get(),
-    };
+    )
+}
+
+fn decode_calculation(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
+    let destination = entry.destination.get();
+    let width = width_of(entry.width)?;
+    let (a, b, c) = slot_operands(entry);
     Ok(match entry.op {
         OP_ARITHMETIC => Instruction::Arithmetic {
             operation: decoded(&ARITHMETIC, entry.variant)?,
-            width: width()?,
+            width,
             destination,
             left: a,
             right: b,
         },
         OP_SHIFT => Instruction::Shift {
             shift: decoded(&SHIFTS, entry.variant)?,
-            width: width()?,
+            width,
             widest_amount: entry.extra,
             destination,
             value: a,
@@ -765,46 +787,64 @@ fn decode(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
         },
         OP_COMPARE => Instruction::Compare {
             comparison: decoded(&COMPARISONS, entry.variant)?,
-            width: width()?,
+            width,
             destination,
             left: a,
             right: b,
         },
         OP_SELECT => Instruction::Select {
-            width: width()?,
+            width,
             destination,
             condition: a,
             if_set: b,
             if_clear: c,
         },
+        _ => return Err(ProgramsMalformed),
+    })
+}
+
+fn decode_value_move(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
+    let destination = entry.destination.get();
+    let width = width_of(entry.width)?;
+    let source = operand_of(entry.a);
+    Ok(match entry.op {
         OP_COPY => Instruction::Copy {
-            width: width()?,
+            width,
             destination,
-            source: a,
+            source,
         },
         OP_RESIZE => Instruction::Resize {
             from: width_of(entry.extra)?,
-            to: width()?,
+            to: width,
             destination,
-            source: a,
+            source,
         },
         OP_SIGN_EXTEND => Instruction::SignExtend {
             from: width_of(entry.extra)?,
             sign_bit: entry.variant,
-            to: width()?,
+            to: width,
             destination,
-            source: a,
+            source,
         },
         OP_CONSTANT => Instruction::Constant {
-            width: width()?,
+            width,
             destination,
             value: entry.a.get(),
         },
         OP_BYTE_SWAP => Instruction::ByteSwap {
-            width: width()?,
+            width,
             destination,
-            source: a,
+            source,
         },
+        _ => return Err(ProgramsMalformed),
+    })
+}
+
+fn decode_memory_access(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
+    let destination = entry.destination.get();
+    let width = || width_of(entry.width);
+    let (a, b, c) = slot_operands(entry);
+    Ok(match entry.op {
         OP_ELEMENT_ADDRESS => Instruction::ElementAddress {
             destination,
             base: a,
@@ -847,8 +887,20 @@ fn decode(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
             length: c,
             length_width: width_of(entry.extra)?,
         },
+        _ => return Err(ProgramsMalformed),
+    })
+}
+
+fn decode_control(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
+    let destination = entry.destination.get();
+    let width = || width_of(entry.width);
+    let arguments = ArgumentRange {
+        first: entry.b.get(),
+        count: entry.c.get(),
+    };
+    Ok(match entry.op {
         OP_BRANCH => Instruction::Branch {
-            condition: a,
+            condition: operand_of(entry.a),
             if_set: entry.b.get(),
             if_clear: entry.c.get(),
         },
@@ -866,7 +918,7 @@ fn decode(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
         },
         OP_RETURN => Instruction::Return {
             width: width()?,
-            value: a,
+            value: operand_of(entry.a),
         },
         OP_RETURN_NOTHING => Instruction::ReturnNothing,
         OP_ABORT => Instruction::Abort,

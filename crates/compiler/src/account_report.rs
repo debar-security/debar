@@ -3,6 +3,7 @@ use debar_clamav_signatures::{
 };
 use debar_image::{
     Image, ImageError, Provenance, RecordedForm, SectionExtent, SectionKind, SignatureGroup,
+    SignaturePrograms,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -16,7 +17,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         .sections()
         .iter()
         .map(|section| section_report(&opened, section, recognition_group))
-        .collect();
+        .collect::<Result<_, _>>()?;
     let databases: Vec<Value> = opened
         .databases()?
         .iter()
@@ -44,7 +45,10 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         })
         .collect();
     Ok(json!({
-        "signature_programs": programs_report(&account.programs, &programs_carrying_code(&opened)),
+        "signature_programs": programs_report(
+            &account.programs,
+            &programs_carrying_code(opened.signature_programs()?)?,
+        ),
         "image": {
             "bytes": image.len(),
             "sha256": lowercase_hex(&Sha256::digest(image)),
@@ -61,7 +65,7 @@ fn section_report(
     opened: &Image<'_>,
     section: &SectionExtent,
     recognition_group: Option<SignatureGroup>,
-) -> Value {
+) -> Result<Value, ImageError> {
     let recognises_types = section.kind == SectionKind::PatternGroup
         && recognition_group.is_some_and(|group| group.0 == section.qualifier);
     let window_overlap = if section.kind == SectionKind::PatternGroup {
@@ -93,17 +97,12 @@ fn section_report(
     let plug_ins = (section.kind == SectionKind::PlugInSubsignatures)
         .then(|| plug_in_report(opened, SignatureGroup(section.qualifier)))
         .flatten();
-    let triggered_programs = (section.kind == SectionKind::SignaturePrograms)
-        .then(|| {
-            opened.signature_programs().ok().flatten().map(|programs| {
-                programs
-                    .programs()
-                    .filter(|program| program.as_ref().is_ok_and(|program| program.triggered))
-                    .count()
-            })
-        })
-        .flatten();
-    json!({
+    let triggered_programs = if section.kind == SectionKind::SignaturePrograms {
+        triggered_program_count(opened.signature_programs()?)?
+    } else {
+        None
+    };
+    Ok(json!({
         "triggered_programs": triggered_programs,
         "plug_in_subsignatures": plug_ins,
         "window_overlap": window_overlap,
@@ -116,20 +115,42 @@ fn section_report(
         "qualifier": format!("{:#08x}", section.qualifier),
         "bytes": section.range.len(),
         "items": section.item_count,
-    })
+    }))
 }
 
-fn programs_carrying_code(image: &Image<'_>) -> Vec<bool> {
-    image
-        .signature_programs()
-        .ok()
-        .flatten()
-        .map_or_else(Vec::new, |programs| {
-            programs
-                .programs()
-                .map(|program| program.is_ok_and(|program| program.body.is_some()))
-                .collect()
+fn program_record_unreadable() -> ImageError {
+    ImageError::CarriedSectionMalformed(SectionKind::SignaturePrograms)
+}
+
+fn triggered_program_count(
+    programs: Option<SignaturePrograms<'_>>,
+) -> Result<Option<usize>, ImageError> {
+    let Some(programs) = programs else {
+        return Ok(None);
+    };
+    let mut triggered = 0usize;
+    for program in programs.programs() {
+        if program.map_err(|_| program_record_unreadable())?.triggered {
+            triggered = triggered.saturating_add(1);
+        }
+    }
+    Ok(Some(triggered))
+}
+
+fn programs_carrying_code(
+    programs: Option<SignaturePrograms<'_>>,
+) -> Result<Vec<bool>, ImageError> {
+    let Some(programs) = programs else {
+        return Ok(Vec::new());
+    };
+    programs
+        .programs()
+        .map(|program| {
+            program
+                .map(|program| program.body.is_some())
+                .map_err(|_| program_record_unreadable())
         })
+        .collect()
 }
 
 fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value {
@@ -286,9 +307,58 @@ fn lowercase_hex(bytes: &[u8]) -> String {
 mod tests {
     #![allow(clippy::indexing_slicing, clippy::unwrap_used)]
 
-    use super::programs_report;
+    use super::{programs_carrying_code, programs_report};
     use debar_clamav_signatures::{ProgramAccount, ProgramNeed, ProgramReadiness};
-    use debar_image::SignatureProgramId;
+    use debar_image::{
+        ImageError, PointerNumbering, ProgramKind, ProgramRules, SectionKind, SignatureProgram,
+        SignatureProgramId, SignaturePrograms, build_program_section,
+    };
+
+    fn rules() -> ProgramRules {
+        ProgramRules {
+            pointers: PointerNumbering {
+                globals: 7,
+                first_buffer: 8,
+                first_frame: -1,
+                frame_step: -1,
+                renumbered_on_return: true,
+            },
+            facts: Vec::new(),
+            most_active_frames: 1,
+            largest_frame: 8,
+        }
+    }
+
+    #[test]
+    fn a_program_record_that_does_not_decode_fails_the_account() {
+        let program = SignatureProgram {
+            identifier: "x.cbc".to_owned(),
+            kind: ProgramKind::Logical,
+            from_signed_container: false,
+            triggered: true,
+            body: None,
+        };
+        let section = build_program_section(&rules(), &[program]).unwrap();
+        let read = SignaturePrograms::read(&section).unwrap();
+        assert_eq!(programs_carrying_code(Some(read)).unwrap(), [false]);
+
+        let mut damaged = section;
+        damaged.push(0);
+        let rules_record =
+            usize::try_from(u32::from_le_bytes(damaged[4..8].try_into().unwrap())).unwrap();
+        let length_at = rules_record.checked_add(8).unwrap();
+        let length_bytes = length_at..length_at.checked_add(4).unwrap();
+        let length = u32::from_le_bytes(damaged[length_bytes.clone()].try_into().unwrap());
+        damaged[length_bytes].copy_from_slice(&length.checked_add(1).unwrap().to_le_bytes());
+        let read = SignaturePrograms::read(&damaged).unwrap();
+        assert!(matches!(
+            programs_carrying_code(Some(read)),
+            Err(ImageError::CarriedSectionMalformed(
+                SectionKind::SignaturePrograms
+            ))
+        ));
+        assert_eq!(programs_carrying_code(None).unwrap(), Vec::<bool>::new());
+    }
 
     #[test]
     fn programs_sharing_a_member_name_are_told_apart_by_their_image_record() {

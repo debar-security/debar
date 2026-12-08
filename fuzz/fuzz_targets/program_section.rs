@@ -14,7 +14,9 @@ fn every_part_of(bytes: &[u8]) -> Result<(), ProgramsMalformed> {
             span?;
         }
         for function in body.functions() {
-            let function = function?;
+            let Ok(function) = function else {
+                continue;
+            };
             let _ = function.constants().count();
             let count = u32::try_from(function.instruction_count()).unwrap_or(u32::MAX);
             for index in 0..count {
