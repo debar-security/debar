@@ -54,6 +54,7 @@ const BITS_IN_A_NUMBER: u32 = 64;
 struct HeaderReader<'h> {
     bytes: &'h [u8],
     at: usize,
+    fields_end: Option<usize>,
     fields_missing: bool,
 }
 
@@ -62,7 +63,18 @@ impl<'h> HeaderReader<'h> {
         Self {
             bytes,
             at: 0,
+            fields_end: None,
             fields_missing: false,
+        }
+    }
+
+    fn fields_end_at(&mut self, end: usize) {
+        self.fields_end = Some(end);
+    }
+
+    fn read_within_the_fields(&mut self) {
+        if self.fields_end.is_some_and(|end| self.at > end) {
+            self.fields_missing = true;
         }
     }
 
@@ -80,6 +92,7 @@ impl<'h> HeaderReader<'h> {
             self.at = self.at.saturating_add(1);
             value = value.wrapping_add(u64::from(byte & !VINT_CONTINUES).wrapping_shl(shift));
             if byte & VINT_CONTINUES == 0 {
+                self.read_within_the_fields();
                 return value;
             }
             shift = shift.saturating_add(VINT_PAYLOAD_BITS);
@@ -98,6 +111,7 @@ impl<'h> HeaderReader<'h> {
             return 0;
         };
         self.at = self.at.saturating_add(4);
+        self.read_within_the_fields();
         u32::from_le_bytes(field)
     }
 
@@ -109,6 +123,7 @@ impl<'h> HeaderReader<'h> {
         }
         let start = self.at;
         self.at = self.at.saturating_add(taken);
+        self.read_within_the_fields();
         self.bytes.get(start..self.at).unwrap_or_default()
     }
 }
@@ -295,6 +310,7 @@ fn file_fields<'h>(
     let name_length = fields.number();
     let stored_name = fields.bytes(name_length);
     let records = Records::of(extra_area(block, extent, extra_size, fields.at));
+    fields.fields_missing |= records.fields_overrun;
     let host = if host == HOST_WINDOWS {
         Rar5Host::Windows
     } else {
@@ -345,6 +361,7 @@ struct Records {
     encrypted: bool,
     version: Option<u64>,
     redirected: bool,
+    fields_overrun: bool,
 }
 
 impl Records {
@@ -363,6 +380,7 @@ impl Records {
             else {
                 break;
             };
+            records.fields_end_at(next);
             let record_type = records.number();
             if records.at > next {
                 break;
@@ -380,6 +398,7 @@ impl Records {
             }
             records.at = next;
         }
+        found.fields_overrun = records.fields_missing;
         found
     }
 }
@@ -444,6 +463,21 @@ mod tests {
     #[test]
     fn a_block_shorter_than_seven_bytes_is_refused() {
         assert_eq!(read(block(&[1])), Read::Refused);
+    }
+
+    #[test]
+    fn a_record_whose_fields_run_past_its_size_is_named() {
+        let within = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let Read::Block(read_within) = read(block(&file_header(3, &within))) else {
+            panic!("refused");
+        };
+        assert!(!read_within.fields_missing);
+
+        let past_its_size = [1, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let Read::Block(read_past) = read(block(&file_header(3, &past_its_size))) else {
+            panic!("refused");
+        };
+        assert!(read_past.fields_missing);
     }
 
     #[test]

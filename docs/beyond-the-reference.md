@@ -110,11 +110,11 @@ Each case is one `##` section with the same fields, in this order:
 
 ## A RAR marker in the last bytes of the first 2 MiB is found
 
-- **Debar reports**: the entries and files of a RAR archive whose marker, in an object that starts with `Rar!` but not with a marker, begins in the last nine bytes before the object's 2 MiB mark, so that the marker still lies wholly within those 2 MiB.
-- **The reference scanner reports**: nothing in that archive; its search for a marker ends nine bytes before the 2 MiB mark.
+- **Debar reports**: the entries and files of a RAR archive whose marker, in an object that starts with `Rar!` but not with a marker, lies wholly within the object's first 2 MiB but ends close to that mark. The study folder records where the reference scanner's search stops.
+- **The reference scanner reports**: nothing in that archive.
 - **Settings that matter**: RAR archive scanning on (the default).
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Is Read From Its Marker".
-- **Never a false positive because**: each detection is one the reference scanner makes on the same archive with the bytes before its marker shortened, so that the marker lies within its search.
+- **Never a false positive because**: each detection is one the reference scanner makes on the same archive when fewer bytes come before its marker.
 
 # Gaps
 

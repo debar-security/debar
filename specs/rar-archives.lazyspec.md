@@ -30,7 +30,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 ## A RAR's Comment Is Scanned Before Its Entries
 
 - A stored comment is an object one level below the archive, holding its text up to its first zero byte and at most 65,535 bytes, followed by one zero byte.
-- A RAR 5 comment's text ends before its first character outside ASCII, as a name does.
+- A RAR 5 comment's text ends before its first character outside ASCII, as a name does, unless it holds U+FFFE: then U+FFFE is dropped, U+E080 to U+E0FF become the bytes 0x80 to 0xFF, every other character outside ASCII becomes `_`, and nothing is cut.
 - The comment is the one in a RAR 1.5 to 2.x main header, or else the first one before the archive's first file header.
 - It is the same object whatever `memory.produced-bytes` holds.
 - A comment of four characters or fewer is not an object.

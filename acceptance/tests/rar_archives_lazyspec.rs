@@ -265,6 +265,30 @@ fn each_rar_entry_is_tested_against_container_signatures_by_its_name_sizes_encry
     }
 }
 
+fn rar5_comment_text_is_converted_as_names_are(file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
+    let (directory, compiled) = databases("rar-comment-outside-ascii", "");
+    let outside_ascii = Archive::new(Format::Rar5, &[Entry::file("file.txt", file)])
+        .with_comment("notes: café INNERBODYTEXT".as_bytes())
+        .bytes();
+    let found = objects(&directory, &compiled.image, &outside_ascii, &[]);
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(b"notes: caf\0"), sha256(file)],
+        "{REQUIREMENT}"
+    );
+
+    let mapped = Archive::new(Format::Rar5, &[Entry::file("file.txt", file)])
+        .with_comment("notes: café\u{fffe}\u{e0e9} INNERBODYTEXT".as_bytes())
+        .bytes();
+    let found = objects(&directory, &compiled.image, &mapped, &[]);
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(b"notes: caf_\xe9 INNERBODYTEXT\0"), sha256(file)],
+        "{REQUIREMENT}"
+    );
+}
+
 #[test]
 fn a_rars_comment_is_scanned_before_its_entries() {
     const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
@@ -342,16 +366,7 @@ fn a_rars_comment_is_scanned_before_its_entries() {
     assert_eq!(hashes(&members(&found)), [sha256(&file)], "{REQUIREMENT}");
     assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
 
-    let (directory, compiled) = databases("rar-comment-outside-ascii", "");
-    let outside_ascii = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
-        .with_comment("notes: café INNERBODYTEXT".as_bytes())
-        .bytes();
-    let found = objects(&directory, &compiled.image, &outside_ascii, &[]);
-    assert_eq!(
-        hashes(&members(&found)),
-        [sha256(b"notes: caf\0"), sha256(&file)],
-        "{REQUIREMENT}"
-    );
+    rar5_comment_text_is_converted_as_names_are(&file);
 
     let (directory, compiled) = databases("rar-comment-no-room", "");
     for format in Format::ALL {
