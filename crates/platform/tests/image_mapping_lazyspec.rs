@@ -9,17 +9,19 @@ use debar_platform::mapped_file::{
     DeclaredLength, FilesystemType, MappedFile, MappingError, MappingRules, Placement,
 };
 
-const MAPPED_IN_PLACE: [(&str, i64); 7] = [
+const MAPPED_IN_PLACE: [(&str, i64); 6] = [
     ("ext2, ext3 or ext4", 0xEF53),
     ("XFS", 0x5846_5342),
     ("Btrfs", 0x9123_683E),
     ("F2FS", 0xF2F5_2010),
     ("ZFS", 0x2FC1_2FC1),
     ("tmpfs", 0x0102_1994),
-    ("overlay", 0x794C_7630),
 ];
 
-const COPIED_FIRST: [(&str, i64); 7] = [
+const OVERLAY: i64 = 0x794C_7630;
+
+const COPIED_FIRST: [(&str, i64); 8] = [
+    ("overlay", OVERLAY),
     ("NFS", 0x6969),
     ("SMB", 0x517B),
     ("SMB2", 0xFE53_4D42),
@@ -83,6 +85,22 @@ fn an_image_is_mapped_in_place_only_from_a_local_filesystem_and_otherwise_from_a
         assert!(
             !FilesystemType(filesystem).is_mapped_in_place(),
             "{requirement}: {name}"
+        );
+    }
+    for (name, filesystem) in MAPPED_IN_PLACE {
+        assert!(
+            FilesystemType(filesystem).can_hold_a_private_copy(),
+            "{requirement}: a copy on {name}"
+        );
+    }
+    assert!(
+        FilesystemType(OVERLAY).can_hold_a_private_copy(),
+        "{requirement}: a copy on overlay"
+    );
+    for (name, filesystem) in COPIED_FIRST.iter().skip(1) {
+        assert!(
+            !FilesystemType(*filesystem).can_hold_a_private_copy(),
+            "{requirement}: a copy on {name}"
         );
     }
 

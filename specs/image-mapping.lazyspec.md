@@ -10,8 +10,9 @@ How Debar maps a compiled image so that no one but the operator can change or sh
 
 ## An Image Is Mapped In Place Only From A Local Filesystem, And Otherwise From A Private Copy
 
-- An image on ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS, tmpfs or overlay is mapped in place.
-- An image on any other filesystem, such as NFS, SMB, FUSE, 9p, virtiofs or vboxsf, is copied into an unnamed file in `image.copy-directory`, and the copy is mapped.
+- An image on ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs is mapped in place.
+- An image on any other filesystem, such as overlay, NFS, SMB, FUSE, 9p, virtiofs or vboxsf, is copied into an unnamed file in `image.copy-directory`, and the copy is mapped.
+- `image.copy-directory` may be on any of the filesystems an image is mapped in place from, or on overlay.
 - Once copied, a change to the image or its shortening changes none of the bytes Debar reads.
 - The copy leaves no name in `image.copy-directory`.
 

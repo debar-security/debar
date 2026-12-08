@@ -631,7 +631,7 @@ pub fn settings_table() -> [Setting; 33] {
             kind: Kind::Directory {
                 default: DEFAULT_IMAGE_COPY_DIRECTORY,
             },
-            does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS, tmpfs or overlay): on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed, or the image is refused, naming it.",
+            does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it.",
             bound: Bound::Resource {
                 bounds: "the filesystem that holds the copy of an image Debar does not map in place",
                 sizing: "that filesystem needs room for one copy of the image for each Debar process using one; an image on a listed filesystem is never copied",

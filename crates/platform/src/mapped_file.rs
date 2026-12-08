@@ -15,15 +15,16 @@ const ANY_WRITE_PERMISSION: u32 = 0o222;
 const PERMISSION_BITS: u32 = 0o7777;
 const ONLY_THIS_USER_READS_AND_WRITES: u32 = 0o600;
 
-const MAPPED_IN_PLACE_FROM: [(FilesystemType, &str); 7] = [
+const MAPPED_IN_PLACE_FROM: [(FilesystemType, &str); 6] = [
     (FilesystemType(0xEF53), "ext2, ext3 or ext4"),
     (FilesystemType(0x5846_5342), "XFS"),
     (FilesystemType(0x9123_683E), "Btrfs"),
     (FilesystemType(0xF2F5_2010), "F2FS"),
     (FilesystemType(0x2FC1_2FC1), "ZFS"),
     (FilesystemType(0x0102_1994), "tmpfs"),
-    (FilesystemType(0x794C_7630), "overlay"),
 ];
+
+const OVERLAY: (FilesystemType, &str) = (FilesystemType(0x794C_7630), "overlay");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FilesystemType(pub i64);
@@ -80,14 +81,20 @@ impl FilesystemType {
             .iter()
             .any(|(listed, _)| *listed == self)
     }
+
+    #[must_use]
+    pub fn can_hold_a_private_copy(self) -> bool {
+        self.is_mapped_in_place() || self == OVERLAY.0
+    }
+}
+
+fn able_to_hold_a_private_copy() -> impl Iterator<Item = &'static (FilesystemType, &'static str)> {
+    MAPPED_IN_PLACE_FROM.iter().chain(std::iter::once(&OVERLAY))
 }
 
 impl fmt::Display for FilesystemType {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match MAPPED_IN_PLACE_FROM
-            .iter()
-            .find(|(listed, _)| listed == self)
-        {
+        match able_to_hold_a_private_copy().find(|(listed, _)| listed == self) {
             Some((_, name)) => write!(formatter, "{name}"),
             None => write!(formatter, "a filesystem of type {:#x}", self.0),
         }
@@ -325,11 +332,9 @@ impl MappedFile {
         // SAFETY: a Mappable is either a regular file opened read-only, whose mode gave no
         // one write permission when it was opened and whose owner is this process's user
         // or root, on a filesystem whose type is on MAPPED_IN_PLACE_FROM; or an unnamed
-        // O_TMPFILE copy only this process holds, on such a filesystem. Only that owner or
-        // root, the operator Debar trusts, can make it writable and change or shorten it
-        // while it is mapped. Open case: overlay is on the list by its own type, and its
-        // lower layers can sit on a network filesystem whose other writers the local
-        // kernel never checks; #307 decides overlay.
+        // O_TMPFILE copy only this process holds, on such a filesystem or in an overlay's
+        // own upper layer. Only that owner or root, the operator Debar trusts, can make it
+        // writable and change or shorten it while it is mapped.
         let mapping = unsafe { Mmap::map(&mappable.file) }.map_err(|reason| MappingError::Map {
             path: path.to_path_buf(),
             reason,
@@ -477,7 +482,7 @@ impl Mappable {
             .open(copy_directory)
             .map_err(failed)?;
         let room = FilesystemFacts::of(&copy).map_err(failed)?;
-        if !room.kind.is_mapped_in_place() {
+        if !room.kind.can_hold_a_private_copy() {
             return Err(MappingError::CopyDirectoryNotListed {
                 copy_directory: copy_directory.to_path_buf(),
                 filesystem: room.kind,
@@ -535,8 +540,7 @@ fn filesystem_holding(file: &File, path: &Path) -> Result<FilesystemType, Mappin
 }
 
 fn listed_filesystems() -> String {
-    MAPPED_IN_PLACE_FROM
-        .iter()
+    able_to_hold_a_private_copy()
         .map(|(_, name)| *name)
         .collect::<Vec<_>>()
         .join(", ")
