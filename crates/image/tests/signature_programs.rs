@@ -598,3 +598,55 @@ fn an_image_of_the_previous_layout_is_refused_as_an_unsupported_layout() {
         Err(ImageError::UnsupportedLayout { found: 10 })
     ));
 }
+
+#[test]
+fn frame_numbers_that_could_meet_another_region_are_refused() {
+    let numbered = |change: fn(&mut ProgramRules)| {
+        let mut rules = rules();
+        change(&mut rules);
+        build_program_section(&rules, &[returning_operand(Operand::Zero)])
+    };
+    assert!(numbered(|_| ()).is_ok());
+    let changes: [fn(&mut ProgramRules); 7] = [
+        |rules| rules.pointers.frame_step = 0,
+        |rules| rules.pointers.frame_step = 1,
+        |rules| rules.pointers.first_frame = 0,
+        |rules| rules.pointers.first_frame = 7,
+        |rules| rules.pointers.globals = -7,
+        |rules| rules.pointers.first_buffer = 0,
+        |rules| rules.facts[0].number = -6,
+    ];
+    for change in changes {
+        assert_eq!(
+            numbered(change),
+            Err(ProgramsNotBuilt::RegionNumbersOverlap)
+        );
+    }
+    let mut section = numbered(|_| ()).unwrap();
+    let frame_step = 20;
+    assert_eq!(
+        i32::from_le_bytes(section[frame_step..frame_step + 4].try_into().unwrap()),
+        -1
+    );
+    section[frame_step..frame_step + 4].copy_from_slice(&0i32.to_le_bytes());
+    assert!(SignaturePrograms::read(&section).is_err());
+}
+
+#[test]
+fn a_fact_field_reaching_past_its_region_is_refused() {
+    let mut fits = rules();
+    fits.facts[0].fields[0].count = 64;
+    assert!(build_program_section(&fits, &[returning_operand(Operand::Zero)]).is_ok());
+    let mut past = rules();
+    past.facts[0].fields[0].count = 65;
+    assert_eq!(
+        build_program_section(&past, &[returning_operand(Operand::Zero)]),
+        Err(ProgramsNotBuilt::FactFieldBeyondRegion)
+    );
+    let mut endless = rules();
+    endless.facts[0].fields[0].count = u32::MAX;
+    assert_eq!(
+        build_program_section(&endless, &[returning_operand(Operand::Zero)]),
+        Err(ProgramsNotBuilt::FactFieldBeyondRegion)
+    );
+}
