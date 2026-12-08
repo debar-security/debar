@@ -705,18 +705,7 @@ fn a_rar_ends_at_a_header_it_cannot_read() {
 
         a_header_whose_data_runs_past_the_end_names_the_damage(format, &directory, &compiled);
 
-        let marker_alone =
-            &rar_archive(format, &[])[..MARKER_LENGTH + usize::from(format == Format::Rar5)];
-        let found = objects(&directory, &compiled.image, marker_alone, &[]);
-        assert!(
-            members(&found).is_empty(),
-            "{REQUIREMENT} {format:?} marker alone"
-        );
-        assert_eq!(
-            limits(&found[0]),
-            ["damaged-structure"],
-            "{REQUIREMENT} {format:?} marker alone"
-        );
+        an_archive_that_ends_before_its_main_header_names_the_damage(format, &directory, &compiled);
 
         let mut failing = rar_archive(
             format,
@@ -746,6 +735,41 @@ fn a_rar_ends_at_a_header_it_cannot_read() {
             "{REQUIREMENT} {format:?} checksum"
         );
     }
+}
+
+fn an_archive_that_ends_before_its_main_header_names_the_damage(
+    format: Format,
+    directory: &Path,
+    compiled: &CompiledImage,
+) {
+    const REQUIREMENT: &str = "A RAR Ends At A Header It Cannot Read";
+    let whole = rar_archive(format, &[]);
+    let marker_alone = &whole[..MARKER_LENGTH + usize::from(format == Format::Rar5)];
+    let found = objects(directory, &compiled.image, marker_alone, &[]);
+    assert!(
+        members(&found).is_empty(),
+        "{REQUIREMENT} {format:?} marker alone"
+    );
+    assert_eq!(
+        limits(&found[0]),
+        ["damaged-structure"],
+        "{REQUIREMENT} {format:?} marker alone"
+    );
+
+    let empty = rar_archive(format, &[]);
+    let end_block = &empty[Archive::new(format, &[]).without_an_end().bytes().len()..];
+    let ended_before_the_main_header = [marker_alone, end_block].concat();
+    let found = objects(
+        directory,
+        &compiled.image,
+        &ended_before_the_main_header,
+        &[],
+    );
+    assert_eq!(
+        limits(&found[0]),
+        ["damaged-structure"],
+        "{REQUIREMENT} {format:?} end before the main header"
+    );
 }
 
 fn a_header_whose_data_runs_past_the_end_names_the_damage(

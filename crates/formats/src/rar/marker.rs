@@ -1,3 +1,5 @@
+use debar_platform::input::ObjectBytes;
+
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::Format;
@@ -11,10 +13,11 @@ const RAR5_EIGHTH_BYTE: u8 = 0;
 const LATER_FORMAT_LAST_BYTES: std::ops::RangeInclusive<u8> = 2..=4;
 const RAR14_MARKER: &[u8] = b"RE~^";
 const RAR14_SELF_EXTRACTOR_MARK: &[u8] = b"RSFX";
-const RAR14_SELF_EXTRACTOR_MARK_AT: usize = 28;
+const RAR14_SELF_EXTRACTOR_MARK_AT: u64 = 28;
 const SEARCH_STARTS_AT: u64 = 7;
 const SEARCH_ENDS_AT: u64 = 2 * 1024 * 1024;
-const SEARCH_BYTES: u64 = SEARCH_ENDS_AT - SEARCH_STARTS_AT;
+const SEARCH_PIECE: u64 = 64 * 1024;
+const PIECE_OVERLAP: u64 = MARKER_LENGTH - 1;
 const THE_REFERENCES_LAST_START: u64 = SEARCH_ENDS_AT - 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,16 +43,30 @@ pub fn opening(object: &Object<'_>) -> Result<Opening, ModuleError> {
     if let Some(marker) = marker_at_the_start(&start) {
         return finished(object, marker, 0);
     }
-    let bytes = bytes_present(object, SEARCH_STARTS_AT, SEARCH_BYTES)?;
-    for at in 0..bytes.len() {
-        let rest = bytes.get(at..).unwrap_or_default();
-        let found_at = SEARCH_STARTS_AT.saturating_add(u64::try_from(at).unwrap_or(u64::MAX));
-        if let Some(marker) = whole_marker(rest) {
-            return finished(object, marker, found_at);
+    let mut piece_at = SEARCH_STARTS_AT;
+    while piece_at < SEARCH_ENDS_AT {
+        let searched = SEARCH_PIECE.min(SEARCH_ENDS_AT.saturating_sub(piece_at));
+        let read = searched
+            .saturating_add(PIECE_OVERLAP)
+            .min(SEARCH_ENDS_AT.saturating_sub(piece_at));
+        let piece = bytes_present(object, piece_at, read)?;
+        let candidates = usize::try_from(searched)
+            .unwrap_or(usize::MAX)
+            .min(piece.len());
+        for at in 0..candidates {
+            let rest = piece.get(at..).unwrap_or_default();
+            let found_at = piece_at.saturating_add(u64::try_from(at).unwrap_or(u64::MAX));
+            if let Some(marker) = whole_marker(rest) {
+                return finished(object, marker, found_at);
+            }
+            if rest.starts_with(RAR14_MARKER) && rar14_counts_at(object, found_at)? {
+                return Ok(Opening::Rar14);
+            }
         }
-        if rest.starts_with(RAR14_MARKER) && rar14_counts_at(&bytes, found_at) {
-            return Ok(Opening::Rar14);
+        if piece.len() < usize::try_from(read).unwrap_or(usize::MAX) {
+            break;
         }
+        piece_at = piece_at.saturating_add(searched);
     }
     Ok(Opening::NotFound)
 }
@@ -73,16 +90,16 @@ fn whole_marker(bytes: &[u8]) -> Option<Marker> {
     }
 }
 
-fn rar14_counts_at(searched: &[u8], found_at: u64) -> bool {
+fn rar14_counts_at(object: &Object<'_>, found_at: u64) -> Result<bool, ModuleError> {
     if found_at == SEARCH_STARTS_AT {
-        return true;
+        return Ok(true);
     }
-    let mark_in_the_search = usize::try_from(SEARCH_STARTS_AT)
-        .ok()
-        .and_then(|start| RAR14_SELF_EXTRACTOR_MARK_AT.checked_sub(start));
-    mark_in_the_search
-        .and_then(|at| searched.get(at..))
-        .is_some_and(|rest| rest.starts_with(RAR14_SELF_EXTRACTOR_MARK))
+    let mark = bytes_present(
+        object,
+        RAR14_SELF_EXTRACTOR_MARK_AT,
+        ObjectBytes::length(RAR14_SELF_EXTRACTOR_MARK),
+    )?;
+    Ok(mark == RAR14_SELF_EXTRACTOR_MARK)
 }
 
 fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Opening, ModuleError> {
@@ -108,4 +125,54 @@ fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Opening, Mod
         Marker::LaterFormat => Opening::LaterFormat,
         Marker::Rar14 => Opening::Rar14,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    fn opened_with_a_marker_at(at: u64) -> Opening {
+        let mut bytes = vec![b'x'; usize::try_from(at).unwrap()];
+        bytes.extend_from_slice(MARKER_START);
+        bytes.push(RAR4_LAST_BYTE);
+        bytes.extend_from_slice(&[0; 16]);
+        opening(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+    }
+
+    #[test]
+    fn a_marker_across_the_end_of_a_piece_read_is_found_where_it_starts() {
+        for at in [
+            SEARCH_STARTS_AT + SEARCH_PIECE - 3,
+            SEARCH_STARTS_AT + SEARCH_PIECE,
+            SEARCH_STARTS_AT + 2 * SEARCH_PIECE - 1,
+        ] {
+            assert_eq!(
+                opened_with_a_marker_at(at),
+                Opening::Archive {
+                    format: Format::Rar4,
+                    blocks_at: at + MARKER_LENGTH,
+                },
+                "{at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_marker_near_the_start_is_found_within_a_small_read_allowance() {
+        let mut bytes = vec![b'x'; 100];
+        bytes.extend_from_slice(MARKER_START);
+        bytes.push(RAR4_LAST_BYTE);
+        bytes.resize(3 * 1024 * 1024, b'x');
+        let allowing_one_piece = WorkMeter::allowing(80);
+        let opened = opening(&Object::held(bytes, allowing_one_piece)).unwrap();
+        assert_eq!(
+            opened,
+            Opening::Archive {
+                format: Format::Rar4,
+                blocks_at: 107,
+            }
+        );
+    }
 }

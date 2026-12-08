@@ -65,7 +65,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A file whose data the archive cuts short is scanned as far as it goes, and the damage is named.
 - A header whose data runs past the archive's end names the damage, whatever the header holds.
 - A packed or declared size with its top bit set is taken as 0, and the damage is named.
-- An archive that ends after its marker, before its main header, names the damage.
+- An archive that ends after its marker, before its main header, names the damage, whether at the end of the file or at an end block.
 
 ## A RAR File A Size Limit Refuses Is Skipped And The Files After It Are Scanned
 

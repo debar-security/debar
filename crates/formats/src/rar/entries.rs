@@ -177,6 +177,9 @@ impl Entries<'_> {
                 self.finish();
             }
             BlockKind::End => {
+                if walk.main.is_none() {
+                    self.not_scanned(NotScanned::Damaged, context);
+                }
                 self.settle_the_comment(context)?;
                 self.finish();
             }
