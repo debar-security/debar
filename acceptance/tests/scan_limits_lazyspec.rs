@@ -742,6 +742,34 @@ fn trust_checks_finish_past_the_limit(requirement: &str) {
     );
     let switched_off = scanned(&["--every-match", "--max-scan-time", "0"]);
     assert_eq!(detections(&switched_off), ["Test.Block"], "{requirement}");
+
+    let listed_whole = format!(
+        "{}:{}:Test.Listed\n",
+        lowercase_hex(&md5::Md5::digest(&signed)),
+        signed.len()
+    );
+    write_file(&databases.join("local.fp"), listed_whole.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "trust-checks-listed").unwrap();
+    let finished = comparison_report_with(
+        &compiled.image,
+        &[
+            "--every-match",
+            "--max-scan-time",
+            SCAN_TIME_BEFORE_A_WHOLE_DIGEST,
+        ],
+        &input,
+        &directory,
+    )
+    .unwrap();
+    assert!(
+        detections(&finished).is_empty(),
+        "{requirement}: a trust check that runs past the limit still finishes and trusts the file its digest lists: {finished}"
+    );
+    assert_eq!(
+        finished["limits"],
+        serde_json::json!(["scan-time"]),
+        "{requirement}"
+    );
 }
 
 const EVERY_KIND_FILE_TYPES: &str = "\

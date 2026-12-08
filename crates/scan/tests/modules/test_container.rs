@@ -44,6 +44,7 @@ pub const ADMIT: u8 = b'A';
 pub const QUIET_LIMIT: u8 = b'Q';
 pub const TRUSTED_BY_ITS_SIGNATURE: u8 = b'T';
 pub const KEPT_UNTIL_THE_END: u8 = b'K';
+pub const MOST_BYTES_KEPT_UNTIL_THE_END: u64 = 8 * 1024 * 1024;
 pub const END: u8 = b'.';
 
 pub struct TestContainer {
@@ -347,7 +348,12 @@ impl<'o> Records<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let byte = self.byte()?;
         let length = self.number()?;
-        if context.admit(length).is_err() {
+        let kept_in_all = self
+            .kept_until_the_end
+            .iter()
+            .map(|kept| kept.length())
+            .fold(length, u64::saturating_add);
+        if kept_in_all > MOST_BYTES_KEPT_UNTIL_THE_END || context.admit(length).is_err() {
             return Ok(None);
         }
         let mut production = context.produce()?;

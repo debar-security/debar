@@ -9,7 +9,7 @@ use crate::authenticode::encoded_elements::{
 };
 use crate::authenticode::signed_data::{INDIRECT_DATA, SignedData};
 use crate::authenticode::trust_store::{HeldCertificate, Purpose, Signer, TrustStore};
-use crate::authenticode::validity_times::signing_time;
+use crate::authenticode::validity_times::{SigningTime, signing_time};
 
 const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
@@ -336,7 +336,7 @@ fn countersignature(
     let attributes = encoded.expect(&mut fields, AUTHENTICATED_ATTRIBUTES)?;
     let held_attributes = encoded.held(whole_element(attributes_at, attributes))?;
     let countersigned = encoded.reading_only(&held_attributes);
-    countersigned_attributes(
+    let signed_at = countersigned_attributes(
         &countersigned,
         attributes,
         algorithm,
@@ -370,8 +370,8 @@ fn countersignature(
         attributes_digest.as_slice(),
         Purpose::TimeStamping,
     )? {
-        Some(_) => Ok(()),
-        None => Err(Unread::Structure),
+        Some(stamper) if signed_at.falls_within(stamper.validity) => Ok(()),
+        Some(_) | None => Err(Unread::Structure),
     }
 }
 
@@ -381,10 +381,10 @@ fn countersigned_attributes(
     algorithm: DigestAlgorithm,
     message_digest: &[u8],
     signer: Signer,
-) -> Reading<()> {
+) -> Reading<SigningTime> {
     let mut content_type_seen = false;
     let mut message_digest_seen = false;
-    let mut signing_time_seen = false;
+    let mut signed_at_once = None;
     let mut attributes = Cursor::over(attributes.contents);
     while !attributes.is_empty() {
         let Some((identifier, mut values)) = attribute(encoded, &mut attributes)? else {
@@ -395,7 +395,16 @@ fn countersigned_attributes(
         } else if identifier == MESSAGE_DIGEST {
             &mut message_digest_seen
         } else if identifier == SIGNING_TIME {
-            &mut signing_time_seen
+            if signed_at_once.is_some() {
+                return Err(Unread::Structure);
+            }
+            let mut values = only_value_set(encoded, &mut values)?;
+            let signed_at = signing_time(encoded, &mut values)?;
+            if !signed_at.falls_within(signer.validity) || !values.is_empty() {
+                return Err(Unread::Structure);
+            }
+            signed_at_once = Some(signed_at);
+            continue;
         } else {
             continue;
         };
@@ -420,23 +429,13 @@ fn countersigned_attributes(
             {
                 return Err(Unread::Structure);
             }
-        } else {
-            let signed_at = signing_time(encoded, &mut values)?;
-            if !signer.validity.holds_at(signed_at.as_written)
-                || !signer
-                    .validity
-                    .holds_at(signed_at.as_the_reference_reads_it)
-            {
-                return Err(Unread::Structure);
-            }
         }
         if !values.is_empty() {
             return Err(Unread::Structure);
         }
     }
-    if content_type_seen && message_digest_seen && signing_time_seen {
-        Ok(())
-    } else {
-        Err(Unread::Structure)
+    match signed_at_once {
+        Some(signed_at) if content_type_seen && message_digest_seen => Ok(signed_at),
+        Some(_) | None => Err(Unread::Structure),
     }
 }

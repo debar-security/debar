@@ -4585,6 +4585,7 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
     icons_are_measured_only_for_a_group_holding_an_icon_signature(&measured.icons[0], REQUIREMENT);
     a_time_out_on_icons_keeps_the_other_detections_of_the_pass(&measured.icons[0], REQUIREMENT);
     no_icon_is_measured_for_a_signature_program_trigger(&measured.icons[0], REQUIREMENT);
+    a_likeness_settled_before_the_limit_still_counts_after_it(REQUIREMENT);
     a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
         &measured.icons[0],
         REQUIREMENT,
@@ -4741,6 +4742,128 @@ fn no_icon_is_measured_for_a_signature_program_trigger(icon: &MeasuredIcon, requ
         "{requirement}: {}",
         report.work_spent
     );
+}
+
+const PADDING_WHOSE_TRUST_DIGEST_RUNS_PAST_THE_LIMIT: usize = 32 * 1024 * 1024;
+const FIRST_LIKE_THE_ICON: &str = "Test.LikeTheIcon.First";
+const SECOND_LIKE_THE_ICON: &str = "Test.LikeTheIcon.Second";
+
+fn image_of_two_signatures_like_one_icon(
+    icon: &MeasuredIcon,
+    trusted_size: Option<usize>,
+    rescan_between: bool,
+) -> Vec<u8> {
+    let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
+    builder.describe_object_kind(
+        ObjectKind::WindowsExecutable,
+        KindDescription {
+            executable: true,
+            ..matched_kind(ObjectKind::WindowsExecutable)
+        },
+    );
+    builder.set_engine_features(&[EngineFeature::ExecutableIcons]);
+    builder.set_icon_groups(IconGroups {
+        first: vec![b"G1".to_vec()],
+        second: vec![b"G2".to_vec()],
+        signatures: vec![icon_signature_of(icon)],
+    });
+    let icon_conditions = LogicalConditions {
+        icon_groups: IconGroupNames {
+            first: Some(IconGroup::Named(b"G1".to_vec())),
+            second: None,
+        },
+        ..LogicalConditions::default()
+    };
+    let rescan_conditions = LogicalConditions {
+        handler_type: Some(ObjectKind::WindowsExecutable),
+        ..LogicalConditions::default()
+    };
+    let mut signatures = vec![(FIRST_LIKE_THE_ICON, &icon_conditions)];
+    if rescan_between {
+        signatures.push(("Test.Rescanned", &rescan_conditions));
+    }
+    signatures.push((SECOND_LIKE_THE_ICON, &icon_conditions));
+    for (name, conditions) in signatures {
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: RAW,
+                category: Category::Malware,
+                name,
+                indicator: Indicator::Strong,
+                expression: &leaf(0),
+                subsignatures: &[content(b"MZ")],
+                conditions,
+            })
+            .unwrap();
+    }
+    if let Some(size) = trusted_size {
+        builder
+            .add_hash_signature(&HashSignature {
+                purpose: HashPurpose::WholeObjectTrust,
+                category: Category::Malware,
+                size: HashedSize::Exactly(u32::try_from(size).unwrap()),
+                digest: Digest::Md5([0; 16]),
+                name: "Test.TrustedNothing",
+                indicator: Indicator::Strong,
+            })
+            .unwrap();
+    }
+    builder.finish().unwrap()
+}
+
+fn a_likeness_settled_before_the_limit_still_counts_after_it(requirement: &str) {
+    let icon_bytes = icon_bitmap([0, 0, 0xff]);
+    let mut program = program_with_one_icon_group(&[Some(icon_bytes)]);
+    let icon = executable_icons(&program.as_slice(), &WorkMeter::unlimited(), 1)
+        .unwrap()
+        .icons[0];
+    program.resize(
+        program.len() + PADDING_WHOSE_TRUST_DIGEST_RUNS_PAST_THE_LIMIT,
+        0,
+    );
+    let scanned = |trusted_size: Option<usize>, rescan_between: bool, scan_time: &str| {
+        let image = image_of_two_signatures_like_one_icon(&icon, trusted_size, rescan_between);
+        let image = Image::open(&image).unwrap();
+        scan(
+            &image,
+            &Held(&program),
+            &settings(&[
+                ("limits.scan-time", scan_time.to_owned()),
+                ("matching.every-match", "true".to_owned()),
+            ]),
+            &mut Unobserved,
+        )
+    };
+    let up_to_the_first_detection = scanned(None, false, "unbounded").work_spent;
+    let scan_time_milliseconds = up_to_the_first_detection / work_units_a_millisecond() + 1;
+    for rescan_between in [false, true] {
+        let report = scanned(
+            Some(program.len()),
+            rescan_between,
+            &format!("{scan_time_milliseconds}ms"),
+        );
+        assert!(
+            report.work_spent > scan_time_milliseconds * work_units_a_millisecond(),
+            "{requirement}: the trust digest ran past the limit, {}",
+            report.work_spent
+        );
+        let mut found: Vec<String> = report
+            .reported
+            .into_iter()
+            .map(|found| found.name)
+            .collect();
+        found.sort();
+        let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+        assert_eq!(
+            found,
+            [FIRST_LIKE_THE_ICON, SECOND_LIKE_THE_ICON],
+            "{requirement}: a rescan between {rescan_between}"
+        );
+        if rescan_between {
+            assert_eq!(limits, [Limit::ScanTime], "{requirement}");
+        }
+    }
 }
 
 fn a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(

@@ -891,6 +891,7 @@ const AFTER_EXPIRY: &str = "2031-01-01T00:00:00Z";
 const SIGNED_WHILE_VALID: (u8, &str) = (UTC_TIME, "250101000000Z");
 const SIGNED_AFTER_EXPIRY: (u8, &str) = (UTC_TIME, "310101000000Z");
 const STAMPER_VALID_UNTIL: (u8, &str) = (UTC_TIME, "320101000000Z");
+const STAMPER_EXPIRED_BEFORE_SIGNING: (u8, &str) = (UTC_TIME, "240101000000Z");
 const LATER_THAN_THE_LEAF: &str = "1609459200";
 const PE_IMAGE_DATA_OID: &[u8] = &[
     0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x0f,
@@ -1117,6 +1118,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     countersignatures_only_under_known_algorithms(REQUIREMENT, &chain);
     issued_only_by_an_authority(REQUIREMENT, &directory, &compiled.image, &chain);
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
+    judged_only_within_its_share_of_the_scan_time(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
     uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
     only_the_whole_digest_trusts(REQUIREMENT, &directory, &compiled.image, &chain);
@@ -1474,6 +1476,76 @@ fn rules_that_do_not_trust_the_signer(requirement: &str, chain: &Chain) {
     assert!(
         trusted(&directory, &compiled.image, &signed),
         "{requirement}: a rule that does not compare serials"
+    );
+    let mut unknown_algorithm = chain.leaf.clone();
+    unknown_algorithm.inner_algorithm = UNKNOWN_SIGNATURE_ALGORITHM;
+    unknown_algorithm.outer_algorithm = UNKNOWN_SIGNATURE_ALGORITHM;
+    let signed_under_an_unknown_algorithm = signed_with(
+        &[&unknown_algorithm, &chain.intermediate],
+        &Signing::by(&unknown_algorithm, LEAF_KEY),
+    );
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &signed_under_an_unknown_algorithm
+        ),
+        "{requirement}: a certificate a rule trusts directly, signed under an algorithm Debar does not know"
+    );
+    let root_rule_from_later = format!(
+        "Test.Trust.Root;1;{};{};{};010001;1;1;1;{LATER_THAN_THE_LEAF};;\n",
+        subject_identifier(&chain.root),
+        serial_identifier(&chain.root.serial),
+        chain.root.modulus_hex()
+    );
+    let (directory, compiled) = trust_databases(
+        "executable-signatures-trust-issuer-rule-later",
+        &root_rule_from_later,
+        Some(BUILT_WHILE_VALID),
+    );
+    assert!(
+        !trusted(&directory, &compiled.image, &signed),
+        "{requirement}: a rule signing a certificate whose validity starts before the rule's"
+    );
+}
+
+const SCAN_TIME_FOR_MATCHING_BUT_NOT_A_COSTLY_JUDGEMENT: &str = "1";
+const COSTLY_EXPONENT_BYTES: usize = 128;
+const COSTLY_ISSUERS: u8 = 10;
+
+fn judged_only_within_its_share_of_the_scan_time(requirement: &str, chain: &Chain) {
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-trust-share-of-the-scan-time",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let options = [
+        "--every-match",
+        "--max-scan-time",
+        SCAN_TIME_FOR_MATCHING_BUT_NOT_A_COSTLY_JUDGEMENT,
+    ];
+    let costly_issuers: Vec<Certificate> = (0..COSTLY_ISSUERS)
+        .map(|serial| {
+            let mut issuer = chain.intermediate.clone();
+            issuer.serial = vec![0x40 + serial];
+            issuer.exponent = vec![0xff; COSTLY_EXPONENT_BYTES];
+            issuer
+        })
+        .collect();
+    let mut embedded: Vec<&Certificate> = vec![&chain.leaf];
+    embedded.extend(costly_issuers.iter());
+    let costly = signed_with(&embedded, &by_the_leaf(chain));
+    let reported = &reports(&directory, &compiled.image, &options, &costly)[0];
+    assert_eq!(
+        detections(reported),
+        [MARKER],
+        "{requirement}: a judgement that cannot finish within its share leaves the executable scanned: {reported}"
+    );
+    let valid = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    let reported = &reports(&directory, &compiled.image, &options, &valid)[0];
+    assert_eq!(
+        reported["verdict"], "trusted",
+        "{requirement}: a judgement that finishes within its share still trusts: {reported}"
     );
 }
 
@@ -1839,6 +1911,21 @@ fn countersigned(requirement: &str, chain: &Chain) {
         &element(SEQUENCE, &[]),
     )];
     let with_a_token = signed_with(&certificates, &timestamp_token);
+    let expired_stamper = Certificate {
+        not_after: STAMPER_EXPIRED_BEFORE_SIGNING,
+        ..chain.stamper.clone()
+    };
+    let stamped_by_an_expired_stamper = signed_with(
+        &[&chain.leaf, &chain.intermediate, &expired_stamper],
+        &Signing {
+            countersigning: Some(Countersigning::by(
+                &expired_stamper,
+                STAMPING_KEY,
+                SIGNED_WHILE_VALID,
+            )),
+            ..by_the_leaf(chain)
+        },
+    );
     for (built, test) in [
         (
             Some(BUILT_AFTER_EXPIRY),
@@ -1862,6 +1949,10 @@ fn countersigned(requirement: &str, chain: &Chain) {
         assert!(
             !trusted(&directory, &compiled.image, &stamped_unverified),
             "{requirement}: a countersignature that does not verify, built at {built:?}"
+        );
+        assert!(
+            !trusted(&directory, &compiled.image, &stamped_by_an_expired_stamper),
+            "{requirement}: countersigned after the stamper's own validity ended, built at {built:?}"
         );
         assert_eq!(
             trusted(&directory, &compiled.image, &with_a_token),
@@ -2052,6 +2143,8 @@ fn with_table(executable: Vec<u8>, mut table: Vec<u8>, declared_length: Option<u
     with_certificate_table(executable, &table)
 }
 
+const LONGEST_ALIGNMENT: usize = 7;
+
 fn declared_lengths_that_round_up(
     directory: &Path,
     image: &Path,
@@ -2087,7 +2180,21 @@ fn declared_lengths_that_round_up(
             image,
             &with_table(executable.clone(), table.clone(), Some(shorter))
         ),
-        "{REQUIREMENT}: a declared length shorter than the directory's size"
+        "{REQUIREMENT}: a declared length that ends before the signature does"
+    );
+    let mut one_zero_longer = table.clone();
+    one_zero_longer.push(0);
+    assert!(
+        one_zero_longer.len() - (signature.len() + 8) <= LONGEST_ALIGNMENT,
+        "the fixture keeps the zero bytes after the signature within an alignment"
+    );
+    assert!(
+        !trusted(
+            directory,
+            image,
+            &with_table(executable.clone(), one_zero_longer, Some(unrounded))
+        ),
+        "{REQUIREMENT}: a directory one zero byte longer than the declared length rounded up"
     );
     let longer = u32::try_from(table.len() + 8).unwrap();
     assert!(

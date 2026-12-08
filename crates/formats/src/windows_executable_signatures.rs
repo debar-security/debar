@@ -1,7 +1,8 @@
 use std::cell::Cell;
 
 use debar_image::{EngineFeature, ObjectKind};
-use debar_matching::ByteWork;
+use debar_matching::{ByteWork, WorkMeter};
+use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::authenticode::{
     CertificateList, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement, ListedCertificate,
@@ -117,15 +118,35 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
                 }
                 ListedCertificate::ListUnreadable { at } => Err(ModuleError::Damaged { at }),
             },
-            Step::JudgingTrust { list, trust } => self.judged(list, trust, context),
+            Step::JudgingTrust { list, trust } => {
+                self.judged_within_its_share(list, trust, context)
+            }
             Step::Done => Ok(None),
         }
     }
 }
 
 impl<'o> EmbeddedCertificates<'o> {
-    fn judged(
+    fn judged_within_its_share(
         &self,
+        list: CertificateList,
+        trust: SignatureTrust,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let scan_work = self.object.work();
+        let share =
+            scan_work.share_keeping(WorkMeter::units_to_read_and_match(self.object.length()));
+        let object = self.object.charged_to(share.clone());
+        let judged = Self::judged(&object, list, trust, context);
+        scan_work.charge_what_was_spent_by(&share);
+        match judged {
+            Err(ModuleError::Input(InputError::WorkSpent)) if share.ran_out() => Ok(None),
+            outcome => outcome,
+        }
+    }
+
+    fn judged(
+        object: &Object<'o>,
         mut list: CertificateList,
         trust: SignatureTrust,
         context: &mut ModuleContext,
@@ -136,10 +157,9 @@ impl<'o> EmbeddedCertificates<'o> {
             rooms: Vec::new(),
         };
         loop {
-            match list.next(&self.object, &self.object.work())? {
+            match list.next(object, &object.work())? {
                 ListedCertificate::Read { certificate, at } => {
-                    let Some(holding) = held.holding(&certificate, at, &self.object, context)?
-                    else {
+                    let Some(holding) = held.holding(&certificate, at, object, context)? else {
                         return Ok(None);
                     };
                     held = holding;
@@ -160,8 +180,8 @@ impl<'o> EmbeddedCertificates<'o> {
             refused: Cell::new(false),
         };
         let judgement = list.judge(
-            &self.object,
-            &self.object.work(),
+            object,
+            &object.work(),
             &held.held,
             &held.trust.rules,
             held.trust.moment,

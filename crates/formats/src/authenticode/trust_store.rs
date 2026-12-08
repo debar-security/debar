@@ -100,16 +100,21 @@ impl HeldCertificate {
 }
 
 fn rule_trusts(rule: &TrustingRule, read: &ReadCertificate) -> bool {
-    rule.serial.is_none_or(|serial| serial == read.serial)
-        && read.validity.within(Validity {
-            not_before: rule.not_before,
-            not_after: FURTHEST_VALIDITY,
-        })
+    read.digest_algorithm.is_some()
+        && rule.serial.is_none_or(|serial| serial == read.serial)
+        && within_the_rules_validity(rule, read.validity)
         && read.uses.within(rule.uses)
         && rule.subject == read.subject
         && without_leading_zeros(&rule.modulus) == without_leading_zeros(&read.modulus)
         && without_leading_zeros(&rule.exponent.to_be_bytes())
             == without_leading_zeros(&read.exponent)
+}
+
+fn within_the_rules_validity(rule: &TrustingRule, validity: Validity) -> bool {
+    validity.within(Validity {
+        not_before: rule.not_before,
+        not_after: FURTHEST_VALIDITY,
+    })
 }
 
 fn key_digest(
@@ -330,7 +335,7 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         for entry in self.front_to_back() {
             let parent = entry.uses();
             if !parent.certificate_signing
-                || !self.may_issue_certificates(entry)
+                || !self.may_issue(entry, certificate)
                 || self.subject_of(entry) != Some(certificate.issuer)
             {
                 continue;
@@ -410,9 +415,12 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         self.back_to_front.iter().rev()
     }
 
-    fn may_issue_certificates(&self, entry: &Entry<'_>) -> bool {
+    fn may_issue(&self, entry: &Entry<'_>, certificate: HeldCertificate) -> bool {
         match entry {
-            Entry::Rule(_) => true,
+            Entry::Rule(rule) => {
+                rule.uses.certificate_signing
+                    && within_the_rules_validity(rule, certificate.validity)
+            }
             Entry::Held { index, .. } => self
                 .held
                 .get(*index)

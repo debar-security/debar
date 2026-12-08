@@ -1,5 +1,6 @@
 use debar_image::{CivilTime, SecondsSinceTheEpoch};
 
+use crate::authenticode::certificates::Validity;
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Unread};
 
 const UTC_TIME: u8 = 0x17;
@@ -23,6 +24,12 @@ pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<Seco
 pub struct SigningTime {
     pub as_written: SecondsSinceTheEpoch,
     pub as_the_reference_reads_it: SecondsSinceTheEpoch,
+}
+
+impl SigningTime {
+    pub fn falls_within(self, validity: Validity) -> bool {
+        validity.holds_at(self.as_written) && validity.holds_at(self.as_the_reference_reads_it)
+    }
 }
 
 pub fn signing_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SigningTime> {

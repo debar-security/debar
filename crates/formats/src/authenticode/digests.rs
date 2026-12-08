@@ -90,6 +90,10 @@ impl Encoded<'_> {
         leading: &[u8],
         spans: &[Span],
     ) -> Reading<Digest> {
+        self.work().charge_bytes_within_the_budget(
+            ByteWork::Digested,
+            u64::try_from(leading.len()).unwrap_or(u64::MAX),
+        )?;
         let mut hashing = Hashing::with(algorithm);
         hashing.update(leading);
         let mut chunk = [0u8; DIGEST_CHUNK];

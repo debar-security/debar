@@ -4,7 +4,7 @@ use sha2::{Digest as _, Sha256, Sha512};
 
 use crate::signed_executable::{
     Certificate, FIRST_CONTEXT, INTEGER, OBJECT_ID, OCTET_STRING, PE_IMAGE_DATA, RSA_ENCRYPTION,
-    SEQUENCE, SET, SHA1_WITH_RSA, SHA256, algorithm, element, joined, name,
+    SEQUENCE, SET, SHA1_WITH_RSA, SHA256, SHA512_WITH_RSA, algorithm, element, joined, name,
 };
 
 pub const SECOND_CONTEXT: u8 = 0xa1;
@@ -240,6 +240,8 @@ fn positive_minimal_integer(magnitude: &[u8]) -> Vec<u8> {
 pub fn tbs_signature(key: TestKey, outer_algorithm: &[u8], to_be_signed: &[u8]) -> Vec<u8> {
     if outer_algorithm == SHA1_WITH_RSA {
         key.signs_sha1_of(to_be_signed)
+    } else if outer_algorithm == SHA512_WITH_RSA {
+        key.signs_sha512_of(to_be_signed)
     } else {
         key.signs_sha256_of(to_be_signed)
     }

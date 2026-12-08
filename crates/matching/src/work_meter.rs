@@ -157,6 +157,27 @@ impl WorkMeter {
         }
     }
 
+    #[must_use]
+    pub const fn units_to_read_and_match(bytes: u64) -> u64 {
+        bytes
+            .saturating_mul(PARTS_FOR_A_BYTE_READ + PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ)
+            .div_ceil(PARTS_OF_A_UNIT)
+    }
+
+    #[must_use]
+    pub fn share_keeping(&self, kept_units: u64) -> Self {
+        match self.left() {
+            Some(left) if self.tally.charging.get() && self.tally.stopping.get() => {
+                Self::allowing(left.saturating_sub(kept_units))
+            }
+            Some(_) | None => Self::unlimited(),
+        }
+    }
+
+    pub fn charge_what_was_spent_by(&self, share: &Self) {
+        self.charge_parts(share.tally.spent_parts.get() & !WORK_REFUSED);
+    }
+
     pub fn charge(&self, units: u64) {
         self.charge_parts(units.saturating_mul(PARTS_OF_A_UNIT));
     }

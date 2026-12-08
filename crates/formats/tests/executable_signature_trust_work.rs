@@ -350,7 +350,7 @@ fn every_certificate_is_listed_for_blocking_before_any_trust_work() {
     let listing_alone = work_walking(signed_executable(), None, Some(JUDGED_AT));
     let work = WorkMeter::allowing(listing_alone + 1);
     let mut context = context(Some(the_trusting_root()), Some(JUDGED_AT));
-    let object = Object::held(signed_executable(), work);
+    let object = Object::held(signed_executable(), work.clone());
     let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
         .open(object, &mut context)
         .unwrap();
@@ -369,7 +369,11 @@ fn every_certificate_is_listed_for_blocking_before_any_trust_work() {
         "every embedded certificate is listed: {listed}"
     );
     assert!(
-        certificates.next(&mut context).is_err(),
-        "trust work past the allowance stops after the listing"
+        matches!(certificates.next(&mut context), Ok(None)),
+        "trust work past its share leaves the executable untrusted"
+    );
+    assert!(
+        !work.ran_out(),
+        "trust work past its share never refuses the scan's own work"
     );
 }
