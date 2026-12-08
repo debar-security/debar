@@ -67,6 +67,12 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - An xz block that refers back beyond `memory.decoder` is decoded again from the block's start up to that point, at any value.
 - Content inside it that is produced again, such as a PDF stream through its filters, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
 
+## memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills
+
+- Each scan spills into a spill file of its own, under a key of its own, and never waits for another scan to spill or to end.
+- An observer of a scan whose content is spilled at `0B` may start a scan on its own thread, or wait for a scan on another thread that spills, and each of those scans completes with the detections it gives on its own.
+- A process's spill holds keys for a set number of scans at once, `threads.scans` for `debar scan`; a scan that spills while every key is taken fails at once, as when its spill cannot be set up.
+
 ## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
 
 - A regular expression matched by backtracking that takes more steps than it from one start position finds no further match in that object; the matches it found before are kept, `regular-expression-steps` is named among the limits reached and the scan is not complete.

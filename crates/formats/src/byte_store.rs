@@ -46,7 +46,6 @@ pub enum StoreFault {
     SpillUnreadable(SpillReadError),
     BoundExceeded { kept_bound: u64 },
     ProducedWhileProducing,
-    SpillHeldByAnOuterScan,
 }
 
 impl fmt::Display for StoreError {
@@ -73,10 +72,6 @@ impl fmt::Display for StoreFault {
             Self::BoundExceeded { kept_bound } => write!(
                 formatter,
                 "the scan kept more than its bound of {kept_bound} produced bytes, a defect in Debar"
-            ),
-            Self::SpillHeldByAnOuterScan => write!(
-                formatter,
-                "a scan started inside another scan on the same thread cannot spill while that scan holds the process's spill"
             ),
             Self::ProducedWhileProducing => write!(
                 formatter,

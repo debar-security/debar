@@ -7,7 +7,8 @@ use debar_platform::mapped_file::{MappedFile, MappingError};
 use debar_platform::stopwatch::Stopwatch;
 use debar_platform::threads::{ThreadCount, ThreadsError, each_in_parallel};
 use debar_scan::{
-    Completion, Limit, Matching, ScanFailure, ScanReport, ScanSettings, Unobserved, Verdict, scan,
+    Completion, DEFAULT_SPILL_DIRECTORY, Limit, Matching, ProcessSpill, ScanFailure, ScanReport,
+    ScanSettings, SpillOfTheProcess, Unobserved, Verdict, scan,
 };
 use serde_json::{Value, json};
 
@@ -50,8 +51,10 @@ pub fn measure_scan(
     for input in inputs {
         files.extend(regular_files_under(input).map_err(ScanMeasurementError::Listing)?);
     }
+    let spill = ProcessSpill::in_directory(Path::new(DEFAULT_SPILL_DIRECTORY), threads);
     let settings = ScanSettings {
         matching,
+        spill: SpillOfTheProcess(&spill),
         ..ScanSettings::default()
     };
     let stopwatch = Stopwatch::start();

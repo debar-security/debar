@@ -155,7 +155,7 @@ pub fn scan_paths(
     mut finished_after_the_stop: impl FnMut(&FileResult),
 ) -> Result<(), ThreadsError> {
     let command = effective.command_settings();
-    let spill = ProcessSpill::in_directory(&command.spill_directory);
+    let spill = ProcessSpill::in_directory(&command.spill_directory, command.scans_at_once());
     let settings = ScanSettings {
         spill: SpillOfTheProcess(&spill),
         ..effective.scan_settings()
@@ -360,9 +360,9 @@ fn failed_in_the_store(
         StoreFault::SpillNotWritten(SpillWriteError::DiskFull { .. }) => {
             FileErrorKind::SpillDiskFull
         }
-        StoreFault::SpillNotSetUp(_)
-        | StoreFault::SpillNotWritten(_)
-        | StoreFault::SpillHeldByAnOuterScan => FileErrorKind::SpillWriteFailed,
+        StoreFault::SpillNotSetUp(_) | StoreFault::SpillNotWritten(_) => {
+            FileErrorKind::SpillWriteFailed
+        }
         StoreFault::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
         StoreFault::BoundExceeded { .. } => FileErrorKind::StoreBoundExceeded,
         StoreFault::ProducedWhileProducing => FileErrorKind::ScanFailed,

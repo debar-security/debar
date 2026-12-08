@@ -6,13 +6,15 @@
 
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 
 use crate::process_spill::ProcessSpill;
 use debar_formats::{ByteStore, ProducedBytesHeld, StoreError, StoreFault};
 use debar_platform::input::ObjectBytes;
+use debar_platform::spill::{KeyPagesError, SpillSetupError};
 
 use super::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings, MEMORY_THE_STORE_WORKS_IN};
 
@@ -23,7 +25,11 @@ fn counting(length: usize) -> Vec<u8> {
 }
 
 fn a_spill() -> Arc<ProcessSpill> {
-    ProcessSpill::in_directory(Path::new("/tmp"))
+    a_spill_for(4)
+}
+
+fn a_spill_for(scans_at_once: usize) -> Arc<ProcessSpill> {
+    ProcessSpill::in_directory(Path::new("/tmp"), ThreadCount::new(scans_at_once).unwrap())
 }
 
 fn kept_within(most_held: u64, spill: Arc<ProcessSpill>) -> (KeptBytes, ProducedBytesHeld) {
@@ -213,7 +219,10 @@ fn bytes_that_could_not_be_kept_fail_nothing_when_their_production_is_dropped_un
 
 #[test]
 fn memory_asked_back_when_nothing_can_be_spilled_is_kept_and_fails_nothing() {
-    let unspillable = ProcessSpill::in_directory(Path::new("/no-such-directory/for-the-spill"));
+    let unspillable = ProcessSpill::in_directory(
+        Path::new("/no-such-directory/for-the-spill"),
+        ThreadCount::ONE,
+    );
     let (kept, held) = kept_within(12 * CHUNK_LENGTH, unspillable);
     let bytes = counting(6 * 128 * 1024 + 3);
     let mut production = kept.produce().unwrap();
@@ -242,8 +251,8 @@ fn spilled_and_read_back(spill: &Arc<ProcessSpill>) -> bool {
     miri,
     ignore = "the spill locks memory and reads /proc, which Miri cannot"
 )]
-fn a_scan_gives_its_turn_to_spill_back_when_it_ends_so_the_next_one_spills() {
-    let spill = a_spill();
+fn a_scan_gives_its_spill_key_back_when_it_ends_so_the_next_one_spills() {
+    let spill = a_spill_for(1);
 
     let first = spilled_and_read_back(&spill);
     let second = spilled_and_read_back(&spill);
@@ -256,7 +265,7 @@ fn a_scan_gives_its_turn_to_spill_back_when_it_ends_so_the_next_one_spills() {
     miri,
     ignore = "the spill locks memory and reads /proc, which Miri cannot"
 )]
-fn scans_on_several_threads_sharing_one_spill_take_turns_and_each_spills() {
+fn scans_on_several_threads_sharing_one_spill_each_spill() {
     let spill = a_spill();
 
     let spilled = each_in_parallel(&[(); 4], ThreadCount::new(4).unwrap(), |()| {
@@ -272,9 +281,69 @@ fn scans_on_several_threads_sharing_one_spill_take_turns_and_each_spills() {
     miri,
     ignore = "the spill locks memory and reads /proc, which Miri cannot"
 )]
-fn a_scan_on_the_thread_holding_the_spill_does_not_wait_for_it_and_fails_once_its_bytes_are_finished()
- {
-    let spill = a_spill();
+fn a_scan_holding_spilled_bytes_can_wait_for_another_threads_scan_that_spills() {
+    let spill = a_spill_for(2);
+    let (finished, waited_on) = mpsc::channel();
+    let finished = Mutex::new(finished);
+    let waited_on = Mutex::new(waited_on);
+
+    let outcomes = each_in_parallel(
+        &[Side::Holding, Side::WaitedOn],
+        ThreadCount::new(2).unwrap(),
+        |side| match side {
+            Side::Holding => {
+                let (holding, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+                let mut production = holding.produce().unwrap();
+                production.write(&counting(4 * 128 * 1024)).unwrap();
+                let _unit = production.finished();
+                let other_finished = waited_on
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(60));
+                holding.chunks_spilled() > 0 && other_finished == Ok(true)
+            }
+            Side::WaitedOn => {
+                let spilled = spilled_and_read_back(&spill);
+                finished.lock().unwrap().send(spilled).unwrap();
+                spilled
+            }
+        },
+    )
+    .unwrap();
+
+    assert_eq!(outcomes, [true, true]);
+}
+
+enum Side {
+    Holding,
+    WaitedOn,
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
+fn a_scan_started_inside_one_holding_spilled_bytes_on_the_same_thread_spills_too() {
+    let spill = a_spill_for(2);
+    let (outer, _outer_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+    let mut production = outer.produce().unwrap();
+    production.write(&counting(4 * 128 * 1024)).unwrap();
+    let _outer_unit = production.finished();
+
+    let inner = spilled_and_read_back(&spill);
+
+    assert!(outer.chunks_spilled() > 0);
+    assert!(inner);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
+fn a_scan_that_spills_while_every_spill_key_is_taken_fails_at_once_once_its_bytes_are_finished() {
+    let spill = a_spill_for(1);
     let (outer, _outer_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
     let mut production = outer.produce().unwrap();
     production.write(&counting(4 * 128 * 1024)).unwrap();
@@ -289,7 +358,9 @@ fn a_scan_on_the_thread_holding_the_spill_does_not_wait_for_it_and_fails_once_it
     assert!(inner_unit.read_at(0, &mut [0u8; 1]).is_err());
     assert!(matches!(
         inner.take_fault(),
-        Some(StoreFault::SpillHeldByAnOuterScan)
+        Some(StoreFault::SpillNotSetUp(SpillSetupError::KeyPages(
+            KeyPagesError::EveryKeyTaken { .. }
+        )))
     ));
 }
 

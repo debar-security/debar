@@ -21,6 +21,11 @@ impl ThreadCount {
     pub fn get(self) -> usize {
         self.0.get()
     }
+
+    #[must_use]
+    pub fn non_zero(self) -> NonZeroUsize {
+        self.0
+    }
 }
 
 #[derive(Debug)]
