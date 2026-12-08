@@ -140,8 +140,7 @@ fn wrapped(packed: &[u8], named: u8, room_steps: u8) -> Vec<u8> {
     let room = ROOM_STEP.saturating_mul(u32::from(room_steps).saturating_add(1));
     let packed_room = raw.next_multiple_of(ROOM_STEP);
     let packed_at = UNPACKED_AT.saturating_add(room);
-    let entry_point =
-        packed_at.saturating_add(u32::try_from(entry_at_in_data).unwrap_or(u32::MAX));
+    let entry_point = packed_at.saturating_add(u32::try_from(entry_at_in_data).unwrap_or(u32::MAX));
     let mut file = vec![0u8; HEADERS_BYTES];
     put(&mut file, 0, b"MZ");
     put(&mut file, 0x3c, &0x80u32.to_le_bytes());
@@ -149,31 +148,33 @@ fn wrapped(packed: &[u8], named: u8, room_steps: u8) -> Vec<u8> {
     put(&mut file, 0x84, &0x14cu16.to_le_bytes());
     put(&mut file, 0x86, &2u16.to_le_bytes());
     put(&mut file, 0x94, &0xe0u16.to_le_bytes());
-    let optional = 0x98;
+    let optional: usize = 0x98;
     put(&mut file, optional, &0x10bu16.to_le_bytes());
     for (at, value) in [
-        (16, entry_point),
+        (16usize, entry_point),
         (28, IMAGE_BASE),
         (32, ROOM_STEP),
-        (36, 0x200),
+        (36, 0x200u32),
         (56, packed_at.saturating_add(packed_room)),
         (60, 0x400),
         (92, 16),
     ] {
-        put(&mut file, optional + at, &u32::to_le_bytes(value));
+        put(&mut file, optional.saturating_add(at), &value.to_le_bytes());
     }
     for (index, (virtual_size, address, raw_size, raw_at)) in [
-        (room, UNPACKED_AT, 0, 0),
+        (room, UNPACKED_AT, 0u32, 0u32),
         (packed_room, packed_at, raw, 0x400),
     ]
     .into_iter()
     .enumerate()
     {
-        let at = optional + 0xe0 + index * 40;
-        put(&mut file, at + 8, &virtual_size.to_le_bytes());
-        put(&mut file, at + 12, &address.to_le_bytes());
-        put(&mut file, at + 16, &raw_size.to_le_bytes());
-        put(&mut file, at + 20, &raw_at.to_le_bytes());
+        let at = optional
+            .saturating_add(0xe0)
+            .saturating_add(index.saturating_mul(40));
+        put(&mut file, at.saturating_add(8), &virtual_size.to_le_bytes());
+        put(&mut file, at.saturating_add(12), &address.to_le_bytes());
+        put(&mut file, at.saturating_add(16), &raw_size.to_le_bytes());
+        put(&mut file, at.saturating_add(20), &raw_at.to_le_bytes());
     }
     file.extend(data);
     file
