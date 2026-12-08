@@ -304,6 +304,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 let length = if declared_length <= there {
                     declared_length
                 } else {
+                    context.reached_silently(Limit::DamagedStructure);
                     in_whole_blocks(there, context)
                 };
                 Ok((start, length))

@@ -23,7 +23,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - A `}` without its `{` forgets every `\object` before it.
 - Control words are matched whatever their case.
 - A control word whose parameter overflows is dropped, and reports damaged structure.
-- A control word is read up to its 32nd letter and then dropped, and the byte after the 32nd letter is read as text; when that byte is a letter, a digit or `-`, the drop reports damaged structure.
+- A control word is read up to its 32nd letter and then dropped, and the byte after the 32nd letter is read again as after any word: `\`, `{` and `}` keep their meaning, and any other byte starts text. When that byte is a letter, a digit or `-`, the drop reports damaged structure.
 
 ## RTF Object Data Is Read Through Whatever Interrupts Its Hex
 
@@ -36,7 +36,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 
 - An object ends at its declared size, at the `}` closing its destination, at a following `\object` or `\objdata` word, or at the end of the file.
 - One ended before its declared size is, if its native data starts `D0 CF`, the bytes decoded so far, and otherwise those bytes cut to whole 8,192-byte blocks.
-- A packaged file running past the end of its object is cut to whole 8,192-byte blocks.
+- A packaged file running past the end of its object is cut to whole 8,192-byte blocks, and reports damaged structure.
 - Bytes a cut to whole blocks leaves out report damaged structure, so the scan is not wholly scanned.
 - An object ended before its size field yields nothing.
 - An object ended before its declared size reports damaged structure.

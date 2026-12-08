@@ -513,6 +513,34 @@ fn a_tail_cut_from_whole_blocks_is_not_wholly_scanned(
             "{requirement}: {case} loses its tail past whole blocks, so it is not wholly scanned"
         );
     }
+
+    let declaring_a_file_absent = embedding(&hex(&ole1_object(
+        b"Package\0",
+        &package_declaring("payload.txt", &[], 300),
+    )));
+    assert_eq!(
+        found_with_limits(directory, image, &declaring_a_file_absent),
+        (vec![], vec!["damaged-structure".to_owned()]),
+        "{requirement}: a package ending at its length field, declaring a file"
+    );
+    assert_eq!(
+        native_verdict(directory, image, &declaring_a_file_absent),
+        (json!("NotWhollyScanned"), json!(["DamagedStructure"])),
+        "{requirement}: a package ending at its length field, declaring a file"
+    );
+    let one_block = text_holding(b"nothing", "a whole block of a longer file", BLOCK);
+    let declaring_past_a_block = embedding(&hex(&ole1_object(
+        b"Package\0",
+        &package_declaring("payload.txt", &one_block, 20_000),
+    )));
+    assert_eq!(
+        found_with_limits(directory, image, &declaring_past_a_block),
+        (
+            vec![sha256(&one_block)],
+            vec!["damaged-structure".to_owned()]
+        ),
+        "{requirement}: a packaged file declared past a whole block of what is there"
+    );
 }
 
 #[test]
