@@ -12,12 +12,16 @@ use sha2::{Digest as _, Sha256};
 use toml::{Table, Value as TomlValue};
 
 use crate::comparison_report::lowercase_hex;
-use crate::setting_values::{MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken};
+use crate::setting_values::{
+    Amount, MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken, WrittenValue,
+};
 use crate::settings_table::{
-    DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_SPILL_DIRECTORY,
-    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
+    Bound, DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_SPILL_DIRECTORY,
+    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, PerRequest, SCOPE_SEPARATOR, Setting, SettingId,
+    settings_table,
 };
 
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSettings {
     pub output_format: OutputFormat,
@@ -29,10 +33,9 @@ pub struct CommandSettings {
 }
 
 impl CommandSettings {
-    #[must_use]
-    pub fn scans_at_once(&self) -> ThreadCount {
+    pub(crate) fn scans_at_once(&self) -> ThreadCount {
         match self.scans_at_once {
-            Threads::Count(count) => count,
+            Threads::Count(count) => ThreadCount::from(count),
             Threads::Auto => ThreadCount::new(cores_available().get().min(MOST_SCANS_AT_ONCE))
                 .unwrap_or(ThreadCount::ONE),
         }
@@ -121,6 +124,7 @@ pub enum Source {
     SettingsFile(PathBuf),
     Environment(String),
     CommandLine,
+    OneScan,
 }
 
 pub const MOST_SETTINGS_FILE_BYTES: u64 = 1024 * 1024;
@@ -140,6 +144,7 @@ impl fmt::Display for Source {
                 control_characters_escaped(variable)
             ),
             Self::CommandLine => write!(formatter, "command line"),
+            Self::OneScan => write!(formatter, "settings for one scan"),
         }
     }
 }
@@ -158,14 +163,31 @@ fn control_characters_escaped(text: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveSetting {
-    pub setting: Setting,
-    pub value: Value,
-    pub source: Source,
+    pub(crate) setting: Setting,
+    pub(crate) value: Value,
+    pub(crate) source: Source,
+}
+
+impl EffectiveSetting {
+    #[must_use]
+    pub const fn setting(&self) -> &Setting {
+        &self.setting
+    }
+
+    #[must_use]
+    pub const fn value(&self) -> &Value {
+        &self.value
+    }
+
+    #[must_use]
+    pub const fn source(&self) -> &Source {
+        &self.source
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveSettings {
-    pub settings: Vec<EffectiveSetting>,
+    settings: Vec<EffectiveSetting>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,6 +276,41 @@ impl fmt::Display for SettingsError {
 }
 
 impl std::error::Error for SettingsError {}
+
+#[derive(Debug)]
+pub enum PerScanRefusal {
+    NotSettablePerScan {
+        name: String,
+    },
+    LiftsABound {
+        name: String,
+        given: String,
+        process_value: WrittenValue,
+    },
+    NotTaken(SettingsError),
+}
+
+impl fmt::Display for PerScanRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSettablePerScan { name } => write!(
+                formatter,
+                "{name} cannot be set for one scan; it is the process's alone"
+            ),
+            Self::LiftsABound {
+                name,
+                given,
+                process_value,
+            } => write!(
+                formatter,
+                "{name} cannot be {given} for one scan; one scan may only tighten it from the process's {process_value}"
+            ),
+            Self::NotTaken(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for PerScanRefusal {}
 
 impl EffectiveSettings {
     pub fn from_given(given: &GivenSettings) -> Result<Self, SettingsError> {
@@ -376,6 +433,57 @@ impl EffectiveSettings {
         set(entry, value, source)
     }
 
+    pub(crate) fn tightened_for_one_scan(
+        &self,
+        given: &[(String, String)],
+    ) -> Result<Self, PerScanRefusal> {
+        let mut tightened = self.clone();
+        for (name, value) in given {
+            let process = self
+                .settings
+                .iter()
+                .find(|entry| entry.setting.name() == *name);
+            if process.is_some_and(|entry| entry.setting.per_request == PerRequest::NotAllowed) {
+                return Err(PerScanRefusal::NotSettablePerScan { name: name.clone() });
+            }
+            tightened
+                .apply(name, value, Source::OneScan)
+                .map_err(PerScanRefusal::NotTaken)?;
+            let (Some(process), Some(taken)) = (
+                process,
+                tightened
+                    .settings
+                    .iter()
+                    .find(|entry| entry.setting.name() == *name),
+            ) else {
+                continue;
+            };
+            let lifts = match process.setting.bound {
+                Bound::Ceiling { .. } => !is_at_most(&taken.value, &process.value),
+                Bound::NotABound => false,
+            };
+            if lifts {
+                return Err(PerScanRefusal::LiftsABound {
+                    name: name.clone(),
+                    given: value.clone(),
+                    process_value: process.setting.kind.written(process.value.clone()),
+                });
+            }
+        }
+        Ok(tightened)
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> &[EffectiveSetting] {
+        &self.settings
+    }
+
+    #[must_use]
+    pub fn output_format(&self) -> OutputFormat {
+        self.command_settings().output_format
+    }
+
+    #[doc(hidden)]
     #[must_use]
     pub fn scan_settings(&self) -> ScanSettings<'static> {
         let mut scan = ScanSettings {
@@ -389,6 +497,7 @@ impl EffectiveSettings {
         scan
     }
 
+    #[doc(hidden)]
     #[must_use]
     pub fn command_settings(&self) -> CommandSettings {
         let mut command = CommandSettings {
@@ -421,6 +530,23 @@ impl EffectiveSettings {
     }
 }
 
+fn is_at_most(value: &Value, bound: &Value) -> bool {
+    match (amount_bounded(value), amount_bounded(bound)) {
+        (Some(_), Some(Amount::Unbounded)) => true,
+        (Some(Amount::Bounded(amount)), Some(Amount::Bounded(largest))) => amount <= largest,
+        (Some(Amount::Unbounded), Some(Amount::Bounded(_))) | (None, _) | (_, None) => false,
+    }
+}
+
+fn amount_bounded(value: &Value) -> Option<Amount> {
+    match value {
+        Value::Amount(amount) => Some(*amount),
+        Value::Count(count) => Some(Amount::Bounded(*count)),
+        Value::Depth(level) => Some(Amount::Bounded(u64::from(level.get()))),
+        Value::Switch(_) | Value::OutputFormat(_) | Value::Threads(_) | Value::Directory(_) => None,
+    }
+}
+
 fn set(entry: &mut EffectiveSetting, value: &str, source: Source) -> Result<(), SettingsError> {
     let parsed =
         entry
@@ -445,7 +571,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::FileSize, Value::Amount(amount)) => limits.largest_file = amount.limit(),
         (SettingId::ScanSize, Value::Amount(amount)) => limits.largest_scan = amount.limit(),
         (SettingId::Files, Value::Amount(amount)) => limits.most_files = amount.limit(),
-        (SettingId::Depth, Value::Depth(level)) => limits.deepest_level = level,
+        (SettingId::Depth, Value::Depth(level)) => limits.deepest_level = level.deepest_level(),
         (SettingId::ScanTime, Value::Amount(amount)) => {
             limits.longest_scan = amount.limit().map(ScanTime::from_milliseconds);
         }
@@ -602,9 +728,9 @@ mod tests {
                 }
                 Value::Amount(Amount::Unbounded) => Value::Amount(Amount::Bounded(1)),
                 Value::Count(count) => Value::Count(count.checked_sub(1).unwrap()),
-                Value::Depth(level) => Value::Depth(
-                    debar_scan::DeepestLevel::new(level.level().checked_sub(1).unwrap()).unwrap(),
-                ),
+                Value::Depth(level) => Value::Depth(crate::setting_values::Level::of(
+                    debar_scan::DeepestLevel::new(level.get().checked_sub(1).unwrap()).unwrap(),
+                )),
                 Value::OutputFormat(_) | Value::Threads(_) | Value::Directory(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");

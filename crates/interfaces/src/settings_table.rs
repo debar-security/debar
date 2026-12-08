@@ -13,7 +13,7 @@ use debar_matching::{
     DEFAULT_STEPS_PER_START, DEFAULT_WHOLE_OBJECT_BYTES,
 };
 
-use crate::setting_values::{Amount, Kind, OutputFormat};
+use crate::setting_values::{Amount, Kind, Level, OutputFormat};
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = debar_scan::DEFAULT_SPILL_DIRECTORY;
 pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = debar_platform::mapped_file::DEFAULT_COPY_DIRECTORY;
@@ -103,7 +103,7 @@ pub enum SettingId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bound {
-    Resource {
+    Ceiling {
         bounds: &'static str,
         sizing: &'static str,
     },
@@ -177,7 +177,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_LARGEST_FILE),
             },
             does: "The largest file scanned, and the largest object extracted from one; a larger one is not scanned.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the bytes of one file or one extracted object",
                 sizing: SCAN_SPEED_SIZING,
             },
@@ -192,7 +192,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_LARGEST_SCAN),
             },
             does: "The most bytes one scan covers, the file and every object extracted from it together; an object that does not fit what is left is skipped.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the bytes one scan covers",
                 sizing: SCAN_SPEED_SIZING,
             },
@@ -208,7 +208,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_MOST_FILES),
             },
             does: "The most objects one scan covers, the file itself among them; objects past it are not scanned.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the objects one scan covers",
                 sizing: "processor time grows with the objects scanned",
             },
@@ -220,10 +220,10 @@ pub fn settings_table() -> [Setting; 33] {
             scope: Scope::Limits,
             setting: "depth",
             kind: Kind::Depth {
-                default: DEFAULT_DEEPEST_LEVEL,
+                default: Level::of(DEFAULT_DEEPEST_LEVEL),
             },
             does: "The deepest level an extracted object is scanned at, the file itself at level 0; objects nested deeper are not scanned.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "how deeply extracted objects nest",
                 sizing: "each level holds one more object's state on the scanning thread's stack",
             },
@@ -238,7 +238,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_LONGEST_SCAN.milliseconds()),
             },
             does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; two pieces of work that decide something already started finish first: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`, and the trust check of a detection already found completes; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the processor work of one scan",
                 sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner",
             },
@@ -253,7 +253,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_MOST_DECODED_SCRIPT_BYTES),
             },
             does: "The most bytes decoding may add to one script of a web page.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the bytes decoding adds to one script",
                 sizing: "a decoded script is held in memory up to `memory.produced-bytes`, and regenerated beyond it",
             },
@@ -268,7 +268,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_LARGEST_VBA_MODULE),
             },
             does: "The most bytes one VBA module stream is decompressed into for its module; past it the module has no source, unless that source ends on a 4,096-byte window, when the windows within it are kept.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the bytes one VBA module stream is decompressed into",
                 sizing: "a module's source is held in memory up to `memory.produced-bytes`, and decompressed again beyond it; decompressing counts against `limits.scan-time`",
             },
@@ -283,7 +283,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS),
             },
             does: "The largest object regular-expression signatures are matched in; in a larger object they are not.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the bytes regular expressions are matched over",
                 sizing: SCAN_SPEED_SIZING,
             },
@@ -298,7 +298,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_LARGEST_PAGE_NORMALISED),
             },
             does: "The largest web page normalised; a larger page is not matched through its page without comments, its page without tags or its scripts.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the bytes of a web page that are normalised",
                 sizing: "normalised views are held in memory up to `memory.produced-bytes`, and regenerated beyond it",
             },
@@ -313,7 +313,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
             },
             does: "The largest web page matched through its page without tags.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the bytes of a web page matched without its tags",
                 sizing: SCAN_SPEED_SIZING,
             },
@@ -328,7 +328,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_LARGEST_TEXT_NORMALISED),
             },
             does: "The largest plain text or script matched through its normalised text.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the bytes of text that are normalised",
                 sizing: SCAN_SPEED_SIZING,
             },
@@ -344,7 +344,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             },
             does: "The most views, entries and facts format modules may hand one scan beyond one for each byte they read, which no other limit counts; past it the scan fails.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the outputs format modules hand one scan",
                 sizing: "each output is held only while it is scanned; a scan failing here means a damaged or hostile file",
             },
@@ -360,7 +360,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: DEFAULT_READS_OF_EACH_COUNTED_BYTE,
             },
             does: "How many times, on average, a scan may read each byte `limits.scan-size` allows; a scan that reads more ends incomplete. With `limits.scan-size` unbounded there is no such allowance.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the bytes one scan reads from the file",
                 sizing: "a scan reads at most this many times `limits.scan-size` from the file",
             },
@@ -376,7 +376,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             },
             does: "How many times its own size a Windows program's sections may be hashed, for section-hash signatures, whatever `limits.scan-time` is; past it the remaining sections are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete. A real program hashes about its own size once. Hashing starts only while the scan time limit allows; once started it runs on within this bound even past that limit, and then names `scan-time`. It takes no `unbounded`. A section over 1 GiB is not hashed, and `largest-hashed-section` is named.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the bytes hashed for one object's sections",
                 sizing: "processor time grows with the bytes hashed; sections are read in one forward pass, so hashing costs one more read of the program, from the file or from the bytes its decoding kept, plus the digests, all counted by `limits.scan-time`; reading the scanned file itself is outside `limits.reads-per-scanned-byte`",
             },
@@ -392,7 +392,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: DEFAULT_MOST_ICON_GROUP_ENTRIES,
             },
             does: "How many entries of a Windows program's first icon group are measured for icon signatures; the icons of later entries are not compared, and `icon-group-entries` is named among the limits reached when an entry is left unmeasured, with no limit alert.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the icons measured for one Windows program",
                 sizing: "each entry decodes the icons it names, each at most 256 by 256 pixels, scaled to at most 32 by 32 before it is measured, all counted by `limits.scan-time`; processor: `./in-toolchain cargo run --release --locked -p acceptance --bin icon-cost` builds programs of 100 and 1,000 entries, each a 32 by 32 icon of 256 colours no other icon has, and counts the instructions of scanning them with icon matching on and off: about 22 million instructions an entry at 100 entries and 23 million at 1,000, so the cost is linear in the entries measured (0.63 and 6.3 seconds on an Apple M2 Max); memory: one decoded icon, at most 256 KiB, is held at a time, and each measured icon keeps a few hundred bytes; the same tool measured peak resident memory of 4.3 MB at 100 entries and 7.6 MB at 1,000, whose file is 3 MB larger; disk: none",
             },
@@ -408,7 +408,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_STEPS_PER_START),
             },
             does: "The most steps a regular expression matched by backtracking takes from one start position, each a choice it opens or returns to; past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-steps` is named among the limits reached and the scan is not complete.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the processor work of one backtracking search",
                 sizing: REGULAR_EXPRESSION_WORK_SIZING,
             },
@@ -424,7 +424,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_LIVE_CHOICES),
             },
             does: "The most choices a regular expression matched by backtracking holds open at once; past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-choices` is named among the limits reached and the scan is not complete. `limits.regular-expression-stack` still bounds a search's memory at `unbounded`.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the depth of one backtracking search",
                 sizing: REGULAR_EXPRESSION_STACK_SIZING,
             },
@@ -440,7 +440,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: DEFAULT_STACK_ENTRIES,
             },
             does: "The most entries a regular expression matched by backtracking holds to return to, its open choices and the captures to restore together; past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-stack` is named among the limits reached and the scan is not complete.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the memory of one backtracking search",
                 sizing: REGULAR_EXPRESSION_STACK_SIZING,
             },
@@ -456,7 +456,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Unbounded,
             },
             does: "How many instructions each step of `limits.regular-expression-steps` allows a regular expression matched by backtracking: from one start position it runs at most one more than those steps times the lesser of this and one more than its program's instructions. Past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-instructions-per-step` is named among the limits reached and the scan is not complete. Only a program of at least this many instructions is bounded by it; at `unbounded`, one more than the program's instructions. With `limits.regular-expression-steps` `unbounded` it sets no ceiling, and `limits.scan-time` bounds the search.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the processor work of one backtracking search",
                 sizing: REGULAR_EXPRESSION_WORK_SIZING,
             },
@@ -471,7 +471,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_WHOLE_OBJECT_BYTES),
             },
             does: "The most bytes of one object held in memory while regular expressions and byte comparisons are matched over it whole; a larger object whose bytes are not already in memory is not held whole and is read again as matching needs it, and one already in memory is matched where it is. Detections are the same at any value in scans that reach no limit; reading part of an object again within one search, and producing its bytes again, such as decoding them, count against `limits.scan-time`, so a smaller value can reach the scan time limit sooner, and `scan-time` is then named among the limits reached.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for matching an object whole",
                 sizing: "peak memory per scan grows by up to this amount, or one 128 KiB page; a lower value reads a larger object again for each regular expression, which costs processor time. At `unbounded`, an object is held whole, as large as `limits.file-size` lets it be",
             },
@@ -487,7 +487,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_SECOND_PASS_PROGRAMS),
             },
             does: "The most programs the second pass over an object searches through an index of its own, built for the signatures the first pass armed; with more armed, it searches every signature of the second pass instead, which costs time, not detections.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the memory of the second pass's index",
                 sizing: "the index grows in proportion to the programs it holds, and the `logical_state_bound` example of `debar-matching` prints its largest size at the default; a lower value costs processor time on objects whose first pass arms many signatures",
             },
@@ -502,7 +502,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: Amount::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD),
             },
             does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it, the decompressed content of bzip2, gzip and xz files, 7z, CAB and ZIP members, mail parts, normalised text, OLE2 streams' inflated content and VBA project text is produced once and sealed into the scan's spill in `spill.directory`, which costs neither detections nor scan time (a VBA project's module streams are decompressed twice, to check them and to write the text, at any value), and other content, a web page's views and a PDF's streams, is produced again when read, which costs time, not detections, unless a limit on that time stops the scan first. A PDF's streams produced again, whose filters are rebuilt for a retry, are decoded again from their start, and decoding them again is charged to `limits.scan-time` each time, reading the scanned file again outside `limits.reads-per-scanned-byte`. A lower value can therefore make the scan time limit arrive sooner, before a later match, and the scan says so, never silently: it ends with a limit reached, naming `scan-time`. Normalised views are produced again from bytes read outside that allowance. One known exception leaves content out and names `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for produced content",
                 sizing: "peak memory per scan grows by up to this amount, a PDF's object streams held for the rest of their document included, plus up to 512.5KiB the scan's byte store works in once a module first produces into it (its top two 128KiB chunks, 128KiB of opened spill pages and one sealed chunk), at any value of this setting; a lower value costs processor time to produce content again: a PDF of 40 object streams of 1MiB each takes 1.6 times the processor instructions at 16MiB and 1.9 times at 2MiB or 0B that it takes at `unbounded`, and one object stream of 32 scripts of 64KiB takes 1.4 times at 2MiB, 2.5 times at 128KiB, where what the stream's decoding keeps between scripts no longer fits beside each script and each is decoded from the stream's start, and 4.1 times at 0B, where each script larger than the room is decoded from its stream's start, and one object stream of 100 objects of 320KiB, wider than what is read of the stream at once to find them, takes 15 times at 16MiB, 2MiB or 128KiB and 16 times at 0B, where the stream is decoded again from its start to find each object, as counted by `valgrind --tool=cachegrind` over `debar matched-content`. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
             },
@@ -518,7 +518,7 @@ pub fn settings_table() -> [Setting; 33] {
                 largest: LARGEST_DECODER_HISTORY_TAKEN,
             },
             does: "The most history one decoder keeps while it decompresses, such as an xz block's LZMA2 dictionary; a decoder keeps only the history the content it has produced needs, never more than its stream declares. Content that refers back further than this is decoded only up to that point, `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, must fit within this; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. It takes no `unbounded`. The default holds the dictionary of every standard xz preset.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the history one decoder holds, and the working image a UPX-packed executable is unpacked into",
                 sizing: "peak memory per scan grows by up to this amount while a decoder runs, independent of `memory.produced-bytes`",
             },
@@ -573,7 +573,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: OutputFormat::Auto,
             },
             does: "How `debar scan` writes each file's result: `json-lines`, one JSON object per line; `text`, one line per file for a person to read; or `auto`, text when standard output is a terminal and JSON Lines otherwise.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "how each result is written to standard output, one line per file in either format",
                 sizing: "either format costs about the same, a few hundred bytes of output and of processor work per file, and neither changes what is scanned",
             },
@@ -586,7 +586,7 @@ pub fn settings_table() -> [Setting; 33] {
             setting: "scans",
             kind: Kind::Threads,
             does: "How many files are scanned at once, at most 4096; `auto` is the cores this process may use, no more than that. It never changes a result, only the order results are written in.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the threads scanning at once, and the files held open waiting for one",
                 sizing: "each scan at once holds its own scan memory and one processor; twice this many files are held open, the walk's directories besides",
             },
@@ -602,7 +602,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: DEFAULT_WALK_DEPTH,
             },
             does: "How many levels of directories below a path named `debar scan` walks into; a directory deeper than this is not walked, and gets an error record naming this setting.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the directories a walk holds open at once, one for each level",
                 sizing: "each level holds two open file descriptors and a directory buffer of a few KiB",
             },
@@ -617,7 +617,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: DEFAULT_SPILL_DIRECTORY,
             },
             does: "The directory in which Debar makes its private spill directory, under a random name only this user may enter, for the produced bytes a scan cannot hold in memory. Nothing is made there until a scan first spills. `/var/tmp` is kept on disk, where `/tmp` is often memory.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the filesystem that holds the bytes scans spill",
                 sizing: "that filesystem needs room for what scans spill at once; where it is kept in memory, the spill is memory beside the scans' own",
             },
@@ -632,7 +632,7 @@ pub fn settings_table() -> [Setting; 33] {
                 default: DEFAULT_IMAGE_COPY_DIRECTORY,
             },
             does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the filesystem that holds the copy of an image Debar does not map in place",
                 sizing: "that filesystem needs room for one copy of the image for each Debar process using one; an image on a listed filesystem is never copied",
             },
@@ -648,7 +648,7 @@ pub fn settings_table() -> [Setting; 33] {
                 largest: LARGEST_IMAGE_COPIED_TAKEN,
             },
             does: "The largest image Debar copies into `image.copy-directory` before mapping it; a larger image is refused, naming both sizes, before anything is written there. Only the length the image's header declares is copied: an image longer or shorter than it declares is refused, and so is a copy the filesystem of `image.copy-directory` has no room for, naming the room needed and the room available. It takes no `unbounded`, and a value over 1 TiB is refused. An image on a filesystem Debar maps in place from is never copied, whatever its size.",
-            bound: Bound::Resource {
+            bound: Bound::Ceiling {
                 bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
                 sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, and copying takes time in proportion to the image's size",
             },

@@ -44,6 +44,29 @@ fn a_layer_may_use_any_layer_below_it() {
 }
 
 #[test]
+fn a_crate_outside_the_product_may_link_the_library_and_nothing_beneath_it() {
+    let workspace = workspace(vec![
+        member(
+            "acceptance",
+            &[
+                ("debar", DependencyKind::Development),
+                ("debar-scan", DependencyKind::Development),
+            ],
+        ),
+        member("debar", &[]),
+        member("debar-scan", &[]),
+    ]);
+
+    assert_eq!(
+        layer_findings(&workspace),
+        vec![LayerFinding::ForbiddenDependency {
+            user: "acceptance".to_owned(),
+            used: "debar-scan".to_owned(),
+        }]
+    );
+}
+
+#[test]
 fn a_layer_using_the_layer_above_it_is_reported() {
     let workspace = workspace(vec![
         member("debar-image", &[]),
@@ -105,10 +128,7 @@ fn the_signature_compiler_using_the_matching_engine_is_reported() {
 #[test]
 fn a_layer_using_a_tool_beside_the_layers_is_reported() {
     let workspace = workspace(vec![
-        member(
-            "debar-interfaces",
-            &[("debar-compiler", DependencyKind::Normal)],
-        ),
+        member("debar", &[("debar-compiler", DependencyKind::Normal)]),
         member("debar-compiler", &[]),
     ]);
 
@@ -172,11 +192,11 @@ deny = [
     assert!(findings.contains(&LayerFinding::DenyWrappersDisagree {
         crate_name: "debar-image".to_owned(),
         expected: vec![
+            "debar".to_owned(),
             "debar-clamav-signatures".to_owned(),
             "debar-compiler".to_owned(),
             "debar-formats".to_owned(),
             "debar-fuzz".to_owned(),
-            "debar-interfaces".to_owned(),
             "debar-matching".to_owned(),
             "debar-scan".to_owned(),
             "debar-updater".to_owned(),
@@ -191,7 +211,7 @@ fn a_layer_crate_missing_from_the_cargo_deny_bans_is_reported() {
 
     assert!(findings.contains(&LayerFinding::DenyWrappersDisagree {
         crate_name: "debar-scan".to_owned(),
-        expected: vec!["debar-fuzz".to_owned(), "debar-interfaces".to_owned()],
+        expected: vec!["debar".to_owned(), "debar-fuzz".to_owned()],
         found: None,
     }));
 }
@@ -202,19 +222,19 @@ fn a_crate_no_other_crate_may_use_is_left_out_of_the_cargo_deny_bans() {
 
     assert!(!findings.iter().any(|finding| matches!(
         finding,
-        LayerFinding::DenyWrappersDisagree { crate_name, .. } if crate_name == "debar-interfaces"
+        LayerFinding::DenyWrappersDisagree { crate_name, .. } if crate_name == "debar"
     )));
 }
 
 #[test]
 fn a_cargo_deny_ban_on_a_crate_no_other_crate_may_use_is_reported() {
-    let deny = "[bans]\ndeny = [{ crate = \"debar-interfaces\", wrappers = [] }]\n";
+    let deny = "[bans]\ndeny = [{ crate = \"debar\", wrappers = [] }]\n";
 
     assert!(
         deny_wrapper_findings(deny)
             .unwrap()
             .contains(&LayerFinding::DenyWrappersDisagree {
-                crate_name: "debar-interfaces".to_owned(),
+                crate_name: "debar".to_owned(),
                 expected: vec![],
                 found: Some(vec![]),
             })
@@ -301,7 +321,7 @@ fn a_crate_the_fuzz_entry_does_not_list_is_refused_wherever_it_comes_from() {
         "xtask",
         "debar-updater",
         "debar-compiler",
-        "debar-interfaces",
+        "debar",
         "evil",
     ] {
         let manifest = format!("{FUZZ_MANIFEST_WITH}{used} = {{ path = \"../{used}\" }}\n");

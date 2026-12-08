@@ -6,15 +6,15 @@ use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use debar_interfaces::{
-    EffectiveSettings, FileResult, GivenSettings, Listing, Outcome, OutputFormat, Provenance,
-    ScanEnd, image_digest, json_line, matched_content_lines, measure_scan, ready_image,
-    scan_exit_code, scan_paths, settings_listing, text_line, write_comparison_report,
+use debar::commands::{
+    ScanEnd, matched_content_lines, measure_scan, scan_exit_code, write_comparison_report,
+};
+use debar::{
+    Continue, EffectiveSettings, FileResult, GivenSettings, Image, Listing, Outcome, OutputFormat,
+    Scanner, json_line, settings_listing, text_line,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
-use debar_platform::mapped_file::MappedFile;
-use debar_platform::threads::Continue;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
@@ -337,29 +337,30 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
-    let mapped = match MappedFile::open(&image_path, &effective.command_settings().mapping_rules())
-    {
-        Ok(mapped) => mapped,
-        Err(error) => {
-            eprintln!("debar: cannot map the image: {error}");
-            return ExitCode::from(SETTINGS_REFUSED);
-        }
-    };
-    let image = match ready_image(&mapped) {
+    let output_format = effective.output_format();
+    let image = match Image::open(&image_path, &effective) {
         Ok(image) => image,
         Err(error) => {
-            eprintln!(
-                "debar: cannot use the image {}: {error:?}",
-                image_path.display()
-            );
+            eprintln!("debar: {error}");
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
-    let provenance = Provenance {
-        image: image_digest(&image),
-        settings: effective.digest_of_what_changes_results(),
+    let scanner = match Scanner::new(&image, effective) {
+        Ok(scanner) => scanner,
+        Err(error) => {
+            eprintln!("debar: {error}");
+            return ExitCode::from(SETTINGS_REFUSED);
+        }
     };
-    let as_text = match effective.command_settings().output_format {
+    let per_scan = match scanner.per_scan_settings(&[]) {
+        Ok(per_scan) => per_scan,
+        Err(error) => {
+            eprintln!("debar: {error}");
+            return ExitCode::from(SETTINGS_REFUSED);
+        }
+    };
+    let provenance = per_scan.provenance();
+    let as_text = match output_format {
         OutputFormat::Text => true,
         OutputFormat::JsonLines => false,
         OutputFormat::Auto => std::io::stdout().is_terminal(),
@@ -383,8 +384,8 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             }
         }
     };
-    let scanned = scan_paths(&image, paths, &effective, written, &fold);
-    let end = match (scanned, unwritable) {
+    let walk_ended = per_scan.scan_paths(paths, written, &fold);
+    let end = match (walk_ended, unwritable) {
         (_, Some(error)) => {
             eprintln!("debar: cannot write the results: {error}");
             ScanEnd::ResultsUnwritable

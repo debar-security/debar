@@ -28,6 +28,12 @@ impl ThreadCount {
     }
 }
 
+impl From<NonZeroUsize> for ThreadCount {
+    fn from(count: NonZeroUsize) -> Self {
+        Self(count)
+    }
+}
+
 #[derive(Debug)]
 pub enum ThreadsError {
     CannotStart(std::io::Error),

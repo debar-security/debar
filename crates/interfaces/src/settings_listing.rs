@@ -12,7 +12,7 @@ pub enum Listing {
 #[must_use]
 pub fn settings_listing(effective: &EffectiveSettings, listing: Listing) -> String {
     let mut text = String::new();
-    for entry in &effective.settings {
+    for entry in effective.settings() {
         if listing == Listing::Described {
             text.push_str(&description(entry));
         }
@@ -41,7 +41,7 @@ fn description(entry: &EffectiveSetting) -> String {
     let _ = writeln!(text, "#   default: {}", kind.written(kind.default_value()));
     let _ = writeln!(text, "#   environment: {}", setting.environment_variable());
     match setting.bound {
-        Bound::Resource { bounds, sizing } => {
+        Bound::Ceiling { bounds, sizing } => {
             let _ = writeln!(text, "#   bounds: {bounds}");
             let _ = writeln!(text, "#   sizing: {sizing}");
         }

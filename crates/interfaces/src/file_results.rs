@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -5,16 +6,16 @@ use std::path::{Path, PathBuf};
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
-use debar_platform::threads::{Continue, ThreadsError, each_as_it_finishes};
+use debar_platform::threads::{Continue, ThreadCount, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
-    Completion, LayerId, Limit, NotScannedCause, ProcessSpill, ScanFailure, ScanReport,
-    ScanSettings, SpillOfTheProcess, StoreFault, Unobserved, Verdict, scan,
+    Completion, LayerId, Limit, ScanFailure, ScanReport, ScanSettings, StoreFault, Unobserved,
+    Verdict, scan,
 };
 use serde_json::{Map, Value, json};
 
 use crate::comparison_report::{limit_name, lowercase_hex};
-use crate::effective_settings::EffectiveSettings;
+use crate::scan_permits::ScanPermits;
 use crate::settings_table::{Setting, SettingId, settings_table};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,12 +34,41 @@ pub enum FileVerdict {
     Detected,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectInTheScan(LayerId);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotScannedCause {
+    NotBuilt,
+    Encrypted,
+    Limit,
+}
+
+impl NotScannedCause {
+    const fn of(cause: debar_scan::NotScannedCause) -> Self {
+        match cause {
+            debar_scan::NotScannedCause::NotBuilt => Self::NotBuilt,
+            debar_scan::NotScannedCause::Encrypted => Self::Encrypted,
+            debar_scan::NotScannedCause::Limit => Self::Limit,
+        }
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NotBuilt => "not-built",
+            Self::Encrypted => "encrypted",
+            Self::Limit => "limit",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotScanned {
     Limit {
         limit: &'static str,
         setting: Option<String>,
-        part: Option<LayerId>,
+        part: Option<ObjectInTheScan>,
     },
     Content {
         what: &'static str,
@@ -59,6 +89,7 @@ pub enum FileErrorKind {
     SpillWriteFailed,
     SpillUnreadable,
     StoreBoundExceeded,
+    StreamTooLarge,
     ScanFailed,
 }
 
@@ -76,6 +107,7 @@ impl FileErrorKind {
             Self::SpillWriteFailed => "spill-write-failed",
             Self::SpillUnreadable => "spill-unreadable",
             Self::StoreBoundExceeded => "store-bound-exceeded",
+            Self::StreamTooLarge => "stream-too-large",
             Self::ScanFailed => "scan-failed",
         }
     }
@@ -122,7 +154,21 @@ impl FileResult {
         }
     }
 
-    const fn path(&self) -> &PathBuf {
+    #[must_use]
+    pub fn detections(&self) -> Vec<&str> {
+        each_name_once(self.detections_as_made())
+    }
+
+    #[must_use]
+    pub fn detections_as_made(&self) -> &[String] {
+        match self {
+            Self::Scanned { detections, .. } | Self::Failed { detections, .. } => detections,
+            Self::Skipped { .. } => &[],
+        }
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> &PathBuf {
         match self {
             Self::Scanned { path, .. } | Self::Failed { path, .. } | Self::Skipped { path, .. } => {
                 path
@@ -155,31 +201,28 @@ pub const fn scan_exit_code(worst: Outcome, end: ScanEnd) -> u8 {
     }
 }
 
-pub fn scan_paths(
+pub(crate) struct PathsWalk {
+    pub(crate) deepest_level: u64,
+    pub(crate) scans_at_once: ThreadCount,
+}
+
+pub(crate) fn scan_paths(
     image: &Image<'_>,
     paths: Vec<PathBuf>,
-    effective: &EffectiveSettings,
+    settings: &ScanSettings<'_>,
+    paths_walk: &PathsWalk,
+    permits: &ScanPermits,
     mut finished: impl FnMut(&FileResult) -> Continue,
     mut finished_after_the_stop: impl FnMut(&FileResult),
 ) -> Result<(), ThreadsError> {
-    let command = effective.command_settings();
-    let scans_at_once = command.scans_at_once();
-    let spill = ProcessSpill::in_directory(&command.spill_directory, scans_at_once);
-    let settings = ScanSettings {
-        spill: SpillOfTheProcess(&spill),
-        ..effective.scan_settings()
-    };
     each_as_it_finishes(
-        walk(paths, command.deepest_level),
-        scans_at_once,
+        walk(paths, paths_walk.deepest_level),
+        paths_walk.scans_at_once,
         |walked| match walked {
             Walked::File(opened) => {
                 let path = opened.path().to_path_buf();
-                match ScannedFile::from_walk(opened, settings.read_allowance()) {
-                    Ok(file) if over_the_file_size(&file, &settings) => refused_for_its_size(path),
-                    Ok(file) => result_of(path, scan(image, &file, &settings, &mut Unobserved)),
-                    Err(error) => failed_by_input(path, &error, Vec::new(), Vec::new()),
-                }
+                let file = ScannedFile::from_walk(opened, settings.read_allowance());
+                scan_one(image, file, path, settings, permits)
             }
             Walked::Skipped { path, reason } => FileResult::Skipped { path, reason },
             Walked::Unwalked(unwalked) => unwalked_result(unwalked.path, &unwalked.failure),
@@ -187,6 +230,43 @@ pub fn scan_paths(
         |result| finished(&result),
         |result| finished_after_the_stop(&result),
     )
+}
+
+pub(crate) fn scan_one(
+    image: &Image<'_>,
+    file: Result<ScannedFile, InputError>,
+    path: PathBuf,
+    settings: &ScanSettings<'_>,
+    permits: &ScanPermits,
+) -> FileResult {
+    match file {
+        Ok(file) if over_the_file_size(&file, settings) => refused_for_its_size(path),
+        Err(InputError::StreamTooLarge { length_read, .. })
+            if settings
+                .limits
+                .largest_file
+                .is_some_and(|largest| length_read > largest) =>
+        {
+            refused_for_its_size(path)
+        }
+        Ok(file) => result_of(
+            path,
+            permits.holding_one(|| scan(image, &file, settings, &mut Unobserved)),
+        ),
+        Err(error) => match input_bound_that_ended(&error) {
+            Some((limit, setting)) => FileResult::Scanned {
+                path,
+                verdict: FileVerdict::Incomplete,
+                detections: Vec::new(),
+                not_scanned: vec![NotScanned::Limit {
+                    limit,
+                    setting: setting_named(setting),
+                    part: None,
+                }],
+            },
+            None => failed_by_input(path, &error, Vec::new(), Vec::new()),
+        },
+    }
 }
 
 fn over_the_file_size(file: &ScannedFile, settings: &ScanSettings<'_>) -> bool {
@@ -219,13 +299,13 @@ fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
     for content in &report.not_scanned {
         let finding = NotScanned::Content {
             what: content.what,
-            cause: content.cause,
+            cause: NotScannedCause::of(content.cause),
         };
         if !not_scanned.contains(&finding) {
             not_scanned.push(finding);
         }
     }
-    let mut add = |limit: &'static str, setting: Option<String>, part: Option<LayerId>| {
+    let mut add = |limit: &'static str, setting: Option<String>, part: Option<ObjectInTheScan>| {
         let finding = NotScanned::Limit {
             limit,
             setting,
@@ -239,7 +319,7 @@ fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
         add(
             limit_name(reached.limit),
             setting_bounding(reached.limit),
-            Some(reached.layer),
+            Some(ObjectInTheScan(reached.layer)),
         );
     }
     if let Completion::Incomplete(failure) = report.completion {
@@ -280,15 +360,11 @@ fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
 
 fn bound_that_ended(failure: &ScanFailure) -> Option<(&'static str, SettingId)> {
     match failure {
-        ScanFailure::Input(InputError::AllowanceSpent { .. }) => {
-            Some(("reads-per-scanned-byte", SettingId::ReadsPerScannedByte))
-        }
-        ScanFailure::Input(InputError::WorkSpent) => Some(("scan-time", SettingId::ScanTime)),
+        ScanFailure::Input(error) => input_bound_that_ended(error),
         ScanFailure::ModuleOutputsBeyondBound { .. } => {
             Some(("module-outputs", SettingId::ModuleOutputs))
         }
-        ScanFailure::Input(_)
-        | ScanFailure::Image(_)
+        ScanFailure::Image(_)
         | ScanFailure::Patterns(_)
         | ScanFailure::Typing(_)
         | ScanFailure::KindNotDescribed(_)
@@ -296,6 +372,23 @@ fn bound_that_ended(failure: &ScanFailure) -> Option<(&'static str, SettingId)> 
         | ScanFailure::PartOutsideItsObject { .. }
         | ScanFailure::ProducedBeyondRoom { .. }
         | ScanFailure::Store(_) => None,
+    }
+}
+
+fn input_bound_that_ended(error: &InputError) -> Option<(&'static str, SettingId)> {
+    match error {
+        InputError::AllowanceSpent { .. } => {
+            Some(("reads-per-scanned-byte", SettingId::ReadsPerScannedByte))
+        }
+        InputError::WorkSpent => Some(("scan-time", SettingId::ScanTime)),
+        InputError::Unopenable { .. }
+        | InputError::Directory { .. }
+        | InputError::NotARegularFile { .. }
+        | InputError::StreamTooLarge { .. }
+        | InputError::Unreadable { .. }
+        | InputError::ChangedWhileScanned { .. }
+        | InputError::BeyondTheEnd { .. }
+        | InputError::SpillUnreadable(_) => None,
     }
 }
 
@@ -347,10 +440,11 @@ fn failed_by_input(
 ) -> FileResult {
     let kind = match error {
         InputError::Unopenable { .. } | InputError::Directory { .. } => FileErrorKind::Unopenable,
+        InputError::NotARegularFile { .. } => FileErrorKind::NotAFile,
         InputError::ChangedWhileScanned { .. } => FileErrorKind::ChangedWhileScanned,
         InputError::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
+        InputError::StreamTooLarge { .. } => FileErrorKind::StreamTooLarge,
         InputError::Unreadable { .. }
-        | InputError::StreamTooLarge { .. }
         | InputError::BeyondTheEnd { .. }
         | InputError::AllowanceSpent { .. }
         | InputError::WorkSpent => FileErrorKind::Unreadable,
@@ -578,9 +672,22 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
     )
 }
 
+fn each_name_once(detections: &[String]) -> Vec<&str> {
+    let mut seen = HashSet::with_capacity(detections.len());
+    detections
+        .iter()
+        .map(String::as_str)
+        .filter(|name| seen.insert(*name))
+        .collect()
+}
+
 fn write_detections(line: &mut String, detections: &[String]) {
     if !detections.is_empty() {
-        let _ = write!(line, " {}", escaped_for_text(&detections.join(", ")));
+        let _ = write!(
+            line,
+            " {}",
+            escaped_for_text(&each_name_once(detections).join(", "))
+        );
     }
 }
 
@@ -601,8 +708,8 @@ const fn verdict_word(verdict: FileVerdict) -> &'static str {
 
 fn detection_records(detections: &[String]) -> Value {
     Value::Array(
-        detections
-            .iter()
+        each_name_once(detections)
+            .into_iter()
             .map(|name| json!({ "name": name }))
             .collect(),
     )
