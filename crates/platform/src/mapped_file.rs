@@ -466,7 +466,6 @@ impl Mappable {
         }
         let failed = |reason| CopyRefusal::Failed { reason };
         let directory = DirectoryDescriptor::open(rules.copy_directory).map_err(failed)?;
-        sweep_leftover_copies(&directory).map_err(failed)?;
         let mut copy = open_copy(&directory)?;
         let room = FilesystemFacts::of(&copy).map_err(failed)?;
         if !room.kind.can_hold_a_private_copy() {
@@ -498,7 +497,12 @@ impl Mappable {
 type OpenCopy = fn(&DirectoryDescriptor) -> Result<File, CopyRefusal>;
 
 fn open_private_copy(directory: &DirectoryDescriptor) -> Result<File, CopyRefusal> {
-    directory.open_private_file(copy_name, refusal_of)
+    directory.open_private_file(|| swept_then_named(directory), refusal_of)
+}
+
+fn swept_then_named(directory: &DirectoryDescriptor) -> Result<OsString, CopyRefusal> {
+    sweep_leftover_copies(directory).map_err(|reason| CopyRefusal::Failed { reason })?;
+    copy_name()
 }
 
 fn refusal_of(fault: PrivateFileFault) -> CopyRefusal {
@@ -516,7 +520,10 @@ fn copy_name() -> Result<OsString, CopyRefusal> {
 
 fn sweep_leftover_copies(directory: &DirectoryDescriptor) -> io::Result<()> {
     let this_user = EffectiveUser::of_this_process();
-    for name in directory.names()? {
+    let Ok(names) = directory.names() else {
+        return Ok(());
+    };
+    for name in names {
         if !name.as_bytes().starts_with(COPY_NAME_PREFIX.as_bytes()) {
             continue;
         }
@@ -578,6 +585,88 @@ mod tests {
         of: any_eight_bytes,
     };
 
+    const ANOTHER_USER: u32 = 54_321;
+    const IMAGE_TO_COPY: &str = "DEBAR_TEST_IMAGE_TO_COPY";
+    const COPY_DIRECTORY_TO_USE: &str = "DEBAR_TEST_COPY_DIRECTORY";
+    const COPIED_AS_ANOTHER_USER: &str =
+        "mapped_file::tests::copies_into_the_directory_it_is_handed_as_another_user";
+
+    fn open_unlinked_copy(directory: &DirectoryDescriptor) -> Result<File, CopyRefusal> {
+        directory.open_unlinked_file(|| swept_then_named(directory), refusal_of)
+    }
+
+    fn declaring_its_length(length: u64) -> Vec<u8> {
+        length
+            .to_le_bytes()
+            .into_iter()
+            .chain((0..=255u8).cycle())
+            .take(usize::try_from(length).unwrap())
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "run only by a_directory_this_user_may_not_list_still_holds_a_copy"]
+    fn copies_into_the_directory_it_is_handed_as_another_user() {
+        let image = PathBuf::from(std::env::var_os(IMAGE_TO_COPY).unwrap());
+        let copy_directory = PathBuf::from(std::env::var_os(COPY_DIRECTORY_TO_USE).unwrap());
+        let rules = MappingRules {
+            copy_directory: &copy_directory,
+            largest_copied: u64::MAX,
+            declared_length: EIGHT_BYTES,
+        };
+        let both_ways: [OpenCopy; 2] = [open_private_copy, open_unlinked_copy];
+        for open_copy in both_ways {
+            let source = UnchangeableFile::open(&image).unwrap();
+            let copied =
+                Mappable::copy(&source, FilesystemType(0), &image, &rules, open_copy).unwrap();
+            let mapped = MappedFile::map(&copied, &image).unwrap();
+            assert_eq!(mapped.bytes(), declaring_its_length(4096).as_slice());
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot start a process or tell the filesystem")]
+    fn a_directory_this_user_may_not_list_still_holds_a_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+
+        let base = std::env::temp_dir().join(format!("debar-unlisted-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let test_binary = base.join("tests");
+        std::fs::copy(std::env::current_exe().unwrap(), &test_binary).unwrap();
+        std::fs::set_permissions(&test_binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let image = base.join("image");
+        std::fs::write(&image, declaring_its_length(4096)).unwrap();
+        std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let copy_directory = base.join("copies");
+        std::fs::create_dir(&copy_directory).unwrap();
+        std::os::unix::fs::chown(&copy_directory, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
+        std::fs::set_permissions(&copy_directory, std::fs::Permissions::from_mode(0o333)).unwrap();
+
+        let copied = std::process::Command::new(&test_binary)
+            .args(["--exact", COPIED_AS_ANOTHER_USER, "--ignored"])
+            .env(IMAGE_TO_COPY, &image)
+            .env(COPY_DIRECTORY_TO_USE, &copy_directory)
+            .uid(ANOTHER_USER)
+            .gid(ANOTHER_USER)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+
+        let report = String::from_utf8_lossy(&copied.stdout);
+        assert!(
+            copied.status.success(),
+            "{report}{}",
+            String::from_utf8_lossy(&copied.stderr)
+        );
+        assert!(
+            report.contains("test result: ok. 1 passed;"),
+            "the child ran exactly one test: {report}"
+        );
+    }
+
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot open a directory as a file")]
     fn a_header_that_cannot_be_read_is_reported_with_its_reason() {
@@ -622,9 +711,13 @@ mod tests {
         };
 
         let source = UnchangeableFile::open(&image).unwrap();
-        let copied = Mappable::copy(&source, FilesystemType(0), &image, &rules, |directory| {
-            directory.open_unlinked_file(copy_name, refusal_of)
-        })
+        let copied = Mappable::copy(
+            &source,
+            FilesystemType(0),
+            &image,
+            &rules,
+            open_unlinked_copy,
+        )
         .unwrap();
         let mapped = MappedFile::map(&copied, &image).unwrap();
         let names_left = std::fs::read_dir(&copy_directory).unwrap().count();
