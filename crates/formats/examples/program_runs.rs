@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_formats::{ProgramBounds, RunEnd, SUBSIGNATURE_FACTS, TriggerFacts, run_program};
-use debar_image::Image;
+use debar_image::{BodyView, Image, SignaturePrograms};
 use debar_platform::command_line::arguments;
 use debar_platform::filesystem::{read_file, regular_files_in};
 use debar_platform::mapped_file::MappedFile;
@@ -36,12 +36,9 @@ struct Largest {
     state: u64,
 }
 
-fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Error>> {
-    let mapped = MappedFile::open(image)?;
-    let image = Image::open(mapped.bytes())?;
-    let programs = image
-        .signature_programs()?
-        .ok_or("the image holds no programs")?;
+fn runnable_bodies<'m>(
+    programs: &SignaturePrograms<'m>,
+) -> Result<BTreeMap<String, BodyView<'m>>, Box<dyn std::error::Error>> {
     let mut bodies = BTreeMap::new();
     for program in programs.programs() {
         let program = program.map_err(|_| "a malformed program record")?;
@@ -49,6 +46,16 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
             bodies.insert(program.identifier.to_owned(), body);
         }
     }
+    Ok(bodies)
+}
+
+fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Error>> {
+    let mapped = MappedFile::open(image)?;
+    let image = Image::open(mapped.bytes())?;
+    let programs = image
+        .signature_programs()?
+        .ok_or("the image holds no programs")?;
+    let bodies = runnable_bodies(&programs)?;
     let mut every_agrees = true;
     let mut largest: BTreeMap<String, Largest> = BTreeMap::new();
     let mut files = regular_files_in(inputs)?;
