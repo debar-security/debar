@@ -51,6 +51,9 @@ const SHA512_DIGEST_INFO: [u8; 19] = [
     0x00, 0x04, 0x40,
 ];
 const SHORTEST_PADDING: usize = 8;
+const LARGEST_KEY_MODULUS_BITS: u64 = 8192;
+const LARGEST_KEY_EXPONENT_BITS: u64 = 32;
+const SMALLEST_KEY_EXPONENT: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetachedVerification {
@@ -417,13 +420,26 @@ fn rsa_key(certificate: &Certificate) -> Option<RsaKey> {
         return None;
     }
     let (modulus, exponent) = rsa_public_key(public_key.subject_public_key.as_bytes()?)?;
-    let modulus = BigUint::from_bytes_be(modulus);
-    let length = usize::try_from(modulus.bits().div_ceil(8)).ok()?;
-    Some(RsaKey {
-        exponent: BigUint::from_bytes_be(exponent),
-        modulus,
-        length,
-    })
+    RsaKey::within_limits(modulus, exponent)
+}
+
+impl RsaKey {
+    fn within_limits(modulus: &[u8], exponent: &[u8]) -> Option<Self> {
+        let modulus = BigUint::from_bytes_be(modulus);
+        let exponent = BigUint::from_bytes_be(exponent);
+        if modulus.bits() > LARGEST_KEY_MODULUS_BITS
+            || exponent.bits() > LARGEST_KEY_EXPONENT_BITS
+            || exponent < BigUint::from(SMALLEST_KEY_EXPONENT)
+        {
+            return None;
+        }
+        let length = usize::try_from(modulus.bits().div_ceil(8)).ok()?;
+        Some(Self {
+            modulus,
+            exponent,
+            length,
+        })
+    }
 }
 
 fn der_element(bytes: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
@@ -453,4 +469,37 @@ fn rsa_public_key(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     let (modulus, rest) = der_element(sequence, 0x02)?;
     let (exponent, _) = der_element(rest, 0x02)?;
     Some((modulus, exponent))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LARGEST_MODULUS: [u8; 1024] = [0xff; 1024];
+    const COMMON_EXPONENT: [u8; 3] = [0x01, 0x00, 0x01];
+
+    #[test]
+    fn a_key_as_large_as_the_signing_chain_s_is_used() {
+        assert!(RsaKey::within_limits(&LARGEST_MODULUS, &COMMON_EXPONENT).is_some());
+    }
+
+    #[test]
+    fn a_key_beyond_the_limits_or_with_an_exponent_below_three_is_refused_before_any_verification()
+    {
+        let mut oversized_modulus = vec![0x01];
+        oversized_modulus.extend_from_slice(&LARGEST_MODULUS);
+        for (modulus, exponent) in [
+            (oversized_modulus.as_slice(), COMMON_EXPONENT.as_slice()),
+            (LARGEST_MODULUS.as_slice(), [0x01, 0, 0, 0, 0].as_slice()),
+            (LARGEST_MODULUS.as_slice(), [0x01].as_slice()),
+            (LARGEST_MODULUS.as_slice(), [0x02].as_slice()),
+            (LARGEST_MODULUS.as_slice(), [].as_slice()),
+        ] {
+            assert!(
+                RsaKey::within_limits(modulus, exponent).is_none(),
+                "{} modulus bytes, exponent {exponent:02x?}",
+                modulus.len()
+            );
+        }
+    }
 }
