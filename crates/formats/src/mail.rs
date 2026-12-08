@@ -11,7 +11,7 @@ mod walk;
 
 use std::collections::VecDeque;
 
-use debar_image::ObjectKind;
+use debar_image::{FoundBy, ObjectKind};
 
 use crate::context::ModuleContext;
 use crate::limits::Limit;
@@ -93,7 +93,10 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     if let Some(bytes) = self.bytes_of(&output, context)? {
                         return Ok(Some(ModuleOutput::Part(Part {
                             bytes,
-                            role: PartRole::Child { kind: None },
+                            role: PartRole::Child {
+                                kind: None,
+                                found_by: FoundBy::TheReference,
+                            },
                         })));
                     }
                 }

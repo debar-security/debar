@@ -4,7 +4,7 @@ use debar_formats::{
     PartRole, PartSource, Stage,
 };
 use debar_image::{
-    BuildError, ByteSet, Category, EmbeddedObject, EngineAlert, FoundAtAnOffset, Hosts,
+    BuildError, ByteSet, Category, EmbeddedObject, EngineAlert, FoundAtAnOffset, FoundBy, Hosts,
     ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OwnBytes,
     Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
     SignatureGroup, TypeFinding, TypingRules,
@@ -236,7 +236,10 @@ impl<'o> IntoPart<'o> for PartBytes<'o> {
     fn into_part(self, viewed_as: Option<ObjectKind>) -> ModuleOutput<'o> {
         let role = match viewed_as {
             Some(matched_as) => PartRole::View { matched_as },
-            None => PartRole::Child { kind: None },
+            None => PartRole::Child {
+                kind: None,
+                found_by: FoundBy::TheReference,
+            },
         };
         ModuleOutput::Part(Part { bytes: self, role })
     }

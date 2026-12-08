@@ -23,7 +23,7 @@ use debar_platform::input::InputError;
 use crate::byte_store::{KeptBytes, KeptBytesSettings};
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
-use crate::layers::{Arrival, Layer, Layers};
+use crate::layers::{Arrival, FoundChild, Layer, Layers};
 use crate::ledger::Ledger;
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
@@ -152,6 +152,7 @@ enum Child {
     Scanned,
     Trusted,
     Refused(Limit),
+    Queued,
     Aborted,
 }
 
@@ -161,6 +162,7 @@ impl Child {
             Self::Scanned => Some(PartOutcome::Scanned),
             Self::Trusted => Some(PartOutcome::Trusted),
             Self::Refused(limit) => Some(PartOutcome::Refused(limit)),
+            Self::Queued => Some(PartOutcome::Queued),
             Self::Aborted => None,
         }
     }
@@ -314,6 +316,51 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn object_steps(&mut self, given_kind: Option<ObjectKind>) -> Result<Flow, ScanFailure> {
+        if self.steps_the_reference_takes(given_kind)? == Flow::Abort {
+            return Ok(Flow::Abort);
+        }
+        self.scan_what_debar_alone_found()
+    }
+
+    fn scan_what_debar_alone_found(&mut self) -> Result<Flow, ScanFailure> {
+        while let Some(child) = self.current_mut().found_by_debar_alone.pop_front() {
+            if self.scan_found_child(child)? == Child::Aborted {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn found_child(
+        &mut self,
+        found_by: FoundBy,
+        child: FoundChild<'o>,
+    ) -> Result<Child, ScanFailure> {
+        match found_by {
+            FoundBy::TheReference => self.scan_found_child(child),
+            FoundBy::DebarAlone => {
+                self.current_mut().found_by_debar_alone.push_back(child);
+                Ok(Child::Queued)
+            }
+        }
+    }
+
+    fn scan_found_child(&mut self, child: FoundChild<'o>) -> Result<Child, ScanFailure> {
+        let FoundChild {
+            arrival,
+            kind,
+            bytes,
+            held,
+        } = child;
+        let scanned = self.scan_child(arrival, kind, bytes);
+        drop(held);
+        scanned
+    }
+
+    fn steps_the_reference_takes(
+        &mut self,
+        given_kind: Option<ObjectKind>,
+    ) -> Result<Flow, ScanFailure> {
         let length = self.current().bytes.length();
         if length <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Flow::Continue);
@@ -561,14 +608,23 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn scan_part(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
         let (bytes, produced) = self.part_bytes(part.bytes)?;
-        let held_while_scanned =
-            (produced > 0).then(|| ChargedRoom::charged_to(&self.held_by_modules, produced));
-        let child = match part.role {
-            PartRole::Child { kind } => self.scan_child(Arrival::Part, kind, bytes),
-            PartRole::View { matched_as } => self.scan_view(matched_as, bytes),
-        };
-        drop(held_while_scanned);
-        child
+        let held = (produced > 0).then(|| ChargedRoom::charged_to(&self.held_by_modules, produced));
+        match part.role {
+            PartRole::Child { kind, found_by } => self.found_child(
+                found_by,
+                FoundChild {
+                    arrival: Arrival::Part,
+                    kind,
+                    bytes,
+                    held,
+                },
+            ),
+            PartRole::View { matched_as } => {
+                let child = self.scan_view(matched_as, bytes);
+                drop(held);
+                child
+            }
+        }
     }
 
     fn part_bytes(&self, bytes: PartBytes<'o>) -> Result<(Object<'o>, u64), ScanFailure> {
@@ -1005,8 +1061,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                             checked_extent(from, length)
                         }
                     };
-                    if self.scan_child(Arrival::Embedded, Some(embedded.scanned_as), bytes)?
-                        == Child::Aborted
+                    let child = FoundChild {
+                        arrival: Arrival::Embedded,
+                        kind: Some(embedded.scanned_as),
+                        bytes,
+                        held: None,
+                    };
+                    if self.found_child(description.recognition.found_by, child)? == Child::Aborted
                     {
                         return Ok(Flow::Abort);
                     }
@@ -1138,7 +1199,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 }
             };
             match child {
-                Child::Scanned | Child::Trusted => {}
+                Child::Scanned | Child::Trusted | Child::Queued => {}
                 Child::Aborted => return Ok(PassEnd::Aborted),
                 Child::Refused(_) => a_rescan_was_refused = true,
             }

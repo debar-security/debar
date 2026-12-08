@@ -1,7 +1,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::{EngineFeature, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -108,8 +108,13 @@ pub enum PartBytes<'o> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartRole {
-    Child { kind: Option<ObjectKind> },
-    View { matched_as: ObjectKind },
+    Child {
+        kind: Option<ObjectKind>,
+        found_by: FoundBy,
+    },
+    View {
+        matched_as: ObjectKind,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

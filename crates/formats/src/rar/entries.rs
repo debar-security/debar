@@ -1,3 +1,4 @@
+use debar_image::FoundBy;
 use std::collections::VecDeque;
 
 use debar_platform::input::ObjectBytes;
@@ -296,10 +297,15 @@ impl Entries<'_> {
                 return Ok(());
             }
         }
-        if broken_while_opening || comment.refused_by_its_header || !self.check_holds(comment)? {
+        let found_by = if broken_while_opening
+            || comment.refused_by_its_header
+            || !self.check_holds(comment)?
+        {
             self.not_scanned(NotScanned::Damaged, context);
-            return Ok(());
-        }
+            FoundBy::DebarAlone
+        } else {
+            FoundBy::TheReference
+        };
         let stored_length = self
             .object
             .length()
@@ -320,7 +326,10 @@ impl Entries<'_> {
         };
         self.pending.push_back(ModuleOutput::Part(Part {
             bytes,
-            role: PartRole::Child { kind: None },
+            role: PartRole::Child {
+                kind: None,
+                found_by,
+            },
         }));
         Ok(())
     }
@@ -456,7 +465,10 @@ impl Entries<'_> {
                 offset: bytes.offset,
                 length: bytes.length,
             },
-            role: PartRole::Child { kind: None },
+            role: PartRole::Child {
+                kind: None,
+                found_by: FoundBy::TheReference,
+            },
         }));
     }
 }

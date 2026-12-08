@@ -1,4 +1,6 @@
-use debar_formats::Object;
+use std::collections::VecDeque;
+
+use debar_formats::{ChargedRoom, Object};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
@@ -29,6 +31,14 @@ pub(crate) struct Layer<'o> {
     pub(crate) do_not_cache: bool,
     pub(crate) digests: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
+    pub(crate) found_by_debar_alone: VecDeque<FoundChild<'o>>,
+}
+
+pub(crate) struct FoundChild<'o> {
+    pub(crate) arrival: Arrival,
+    pub(crate) kind: Option<ObjectKind>,
+    pub(crate) bytes: Object<'o>,
+    pub(crate) held: Option<ChargedRoom>,
 }
 
 impl<'o> Layer<'o> {
@@ -45,6 +55,7 @@ impl<'o> Layer<'o> {
             do_not_cache: false,
             digests: ObjectDigests::default(),
             section_bytes_hashed: 0,
+            found_by_debar_alone: VecDeque::new(),
         }
     }
 

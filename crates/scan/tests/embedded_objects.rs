@@ -434,7 +434,7 @@ fn an_archive_found_at_an_offset_is_scanned_as_a_child_from_there_to_the_end() {
 }
 
 #[test]
-fn a_kind_found_beyond_the_reference_takes_none_of_the_references_offsets() {
+fn a_kind_found_beyond_the_reference_is_scanned_last_outside_the_offset_cap() {
     let object = binary_with(&[
         BEYOND_THE_REFERENCE_MARK,
         ARCHIVE_MARK,
@@ -447,18 +447,18 @@ fn a_kind_found_beyond_the_reference_takes_none_of_the_references_offsets() {
 
     let scanned = scanned(&object);
 
-    let children: Vec<u64> = scanned
-        .children()
+    let every_child = scanned.children();
+    let children: Vec<_> = every_child
         .iter()
         .filter(|child| child.parent == Some(0))
-        .map(|child| child.length)
         .collect();
     assert_eq!(
         children.len(),
         1 + usize::try_from(MOST_FOUND_AT_OFFSETS).unwrap()
     );
-    assert_eq!(children[0], length - beyond);
-    assert_eq!(scanned.children()[0].kind, Some(ObjectKind::Rar));
+    let scanned_last = children.last().unwrap();
+    assert_eq!(scanned_last.length, length - beyond);
+    assert_eq!(scanned_last.kind, Some(ObjectKind::Rar));
 }
 
 #[test]

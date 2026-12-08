@@ -70,6 +70,7 @@ pub enum PartOutcome {
     Scanned,
     Trusted,
     Refused(Limit),
+    Queued,
 }
 
 impl<'s> ModuleContext<'s> {

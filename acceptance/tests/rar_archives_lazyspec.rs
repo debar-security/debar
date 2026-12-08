@@ -581,9 +581,10 @@ fn a_rars_comment_is_scanned_before_its_entries() {
 
         let found = objects(&directory, &compiled.image, &damaged, &[]);
 
+        let damaged_text = b"a comment holding INNERBODYTEXT\0";
         assert_eq!(
             hashes(&members(&found)),
-            [sha256(&file)],
+            [sha256(&file), sha256(damaged_text)],
             "{REQUIREMENT} {format:?}"
         );
         assert_eq!(
@@ -1398,4 +1399,48 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
             "{REQUIREMENT} {format:?}"
         );
     }
+
+    let (directory, compiled) = databases("rar-self-extractor-limit", "");
+    let debar_alone = rar_archive(
+        Format::Rar5,
+        &[Entry::file(
+            "first.txt",
+            &text_holding(b"MEMBERBODY", "a RAR 5 file", 40),
+        )],
+    );
+    let later = text_holding(b"INNERBODYTEXT", "a RAR 4 file", 5);
+    let reference_found = rar_archive(Format::Rar4, &[Entry::file("later.txt", &later)]);
+    let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+    carrier.extend((0u8..=255).cycle().take(600));
+    carrier.extend_from_slice(&debar_alone);
+    carrier.extend((0u8..=255).cycle().take(300));
+    carrier.extend_from_slice(&reference_found);
+    let allowed = (carrier.len() + reference_found.len() + later.len() + 100).to_string();
+
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &carrier,
+        &["--max-scan-size", &allowed, "--alert-exceeds-max"],
+    );
+
+    let inner = members(&found);
+    assert_eq!(inner.len(), 1, "{REQUIREMENT}");
+    assert_eq!(
+        inner[0]["sha256"],
+        sha256(&reference_found),
+        "{REQUIREMENT}"
+    );
+    let files: Vec<&Value> = found
+        .iter()
+        .filter(|object| object["parent"] == inner[0]["id"])
+        .collect();
+    assert!(
+        distinct(files[0]).contains(&"Test.Inner.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT}"
+    );
+    assert!(
+        every_detection(&found).contains(&MAX_SCAN_SIZE.to_owned()),
+        "{REQUIREMENT}"
+    );
 }
