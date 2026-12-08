@@ -1,0 +1,73 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# RAR archives
+
+What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each entry is tested, as a user of the supported signature format observes it.
+
+## A RAR's Stored Files Are Scanned As Objects Of Their Own
+
+- Each file stored without compression is an object one level below the archive, in the order of the archive's headers.
+- The object holds the file's first bytes, as many as the smaller of its packed and its declared size, or as the archive still has.
+- Directories and links are not objects.
+- A file whose data fails its checksum is scanned all the same.
+- A detection in a file is reported on the file.
+
+## Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position
+
+- Every file header after the archive's main header is tested, directories, links and files that are not scanned included.
+- In a RAR 1.5 to 4.x name, `\` becomes `/`; in a RAR 5 name, `\` becomes `_` when the archive was made on Windows and stays otherwise.
+- A RAR 5 name with a file version other than zero ends in `;` and that version.
+- A name ends before its first character outside ASCII, except a RAR 1.5 to 4.x name stored without Unicode, which keeps its bytes.
+- A name is cut to 1,023 bytes.
+- The compressed size tested is the packed size of this volume's part, and the real size is the declared size, 9223372034707292159 when the size is unknown.
+- The encrypted flag is the entry's, and the position counts every file header from 1, directories included.
+- The container tested is the archive, of kind RAR.
+
+## A RAR's Comment Is Scanned Before Its Entries
+
+- A stored comment is an object one level below the archive, holding its text up to its first zero byte and at most 65,535 bytes, followed by one zero byte.
+- The comment is the first one before the archive's first file header.
+- A comment of four characters or fewer is not an object.
+
+## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
+
+- A compressed file, or a compressed comment, is tested against container signatures and not scanned.
+- `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
+- The files after it are scanned.
+
+## An Encrypted RAR File Is Tested And Not Scanned
+
+- An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned.
+- An archive whose headers are encrypted has no entry tested or scanned.
+
+## A RAR Split Across Volumes Is Read As The One Volume Scanned
+
+- No other file is opened to find another volume.
+- A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned.
+- `missing-volume` is named among the limits reached, and the scan is not wholly scanned.
+
+## A RAR Ends At A Header It Cannot Read
+
+- The entries before that header are still scanned.
+- A header whose checksum fails is read all the same.
+- `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
+- A file whose data the archive cuts short is scanned as far as it goes, and the damage is named.
+
+## A RAR File A Size Limit Refuses Is Skipped And The Files After It Are Scanned
+
+- A file whose declared size exceeds the file-size limit, or what is left of the scan-size limit, is tested and not scanned.
+- A file of unknown size is refused by either limit.
+- The limit is reported when limit alerts are asked for.
+
+## A RAR Ends At The File-Count Limit
+
+- The entry tested when the limit is reached is the last one tested.
+- The limit is reported when limit alerts are asked for.
+
+## A RAR Is Read From Its Marker
+
+- An archive that starts with `Rar!` but not with a marker is read from the first marker within its first 2 MiB, found from its seventh byte on.

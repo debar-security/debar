@@ -47,12 +47,19 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 # Not yet
 
-## RAR archives
+## Compressed RAR files
 
-- **What**: RAR archives and the files in them.
-- **What Debar does instead**: The archive is matched as its own bytes; none of its files is read. With nothing detected, the file is reported not wholly scanned, naming `rar-archive` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is a RAR self-extractor found inside another file.
-- **Why**: Not built yet. Roadmap piece 6 (format modules) lists it.
-- **Status**: Not yet. Roadmap piece 6.
+- **What**: The files and comments of a RAR archive that are compressed, in every version: RAR 5 and RAR 7 (with their filters), RAR 2.9 to 4.x (LZ, PPMd and the standard filters), RAR 1.5 and 2.x (including the audio filters), and RAR 1.3 and 1.4 archives as a whole. Solid archives are compressed in the same way.
+- **What Debar does instead**: Every file header is still tested against container signatures, and stored files and comments are scanned. A compressed file or comment is not scanned, and the scan names `undecoded-compression` among the limits reached and is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned").
+- **Why**: Not built yet. Built in three steps, each its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)): the RAR 5 decoder, then the RAR 2.9 to 4.x decoder, then RAR 1.5, 2.x, 1.3 and 1.4.
+- **Status**: Not yet. Planned next, in that order.
+
+## RAR 5 self-extracting archives
+
+- **What**: A RAR 5 archive inside an executable, the form a RAR 5 self-extractor takes.
+- **What Debar does instead**: The executable is matched as its own bytes; the archive in it is not found, as the reference scanner does not find it either. A RAR 1.5 to 4.x self-extractor is found and scanned.
+- **Why**: Not built yet. Planned as its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)).
+- **Status**: Not yet. Planned after #286.
 
 ## CAB folders compressed with LZX
 
