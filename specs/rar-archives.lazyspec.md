@@ -36,7 +36,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - It is the same object whatever `memory.produced-bytes` holds.
 - A comment of four characters or fewer is not an object.
 - A comment whose data fails its checksum, or one in an archive whose headers up to and including its first file header fail theirs or are refused as broken, is not an object, and `damaged-structure` is named among the limits reached.
-- A header there that the end of the file cuts short, or whose fields run out, names the damage and leaves the comment an object.
+- A RAR 5 header there that the end of the file cuts short, or any header whose fields run out, names the damage and leaves the comment an object; a RAR 1.5 to 4.x header cut within its first 7 bytes has a header size of 0, so it is broken.
 
 ## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
 

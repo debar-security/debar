@@ -320,6 +320,12 @@ fn a_comment_is_withheld_when_an_opening_header_is_broken(comment: &[u8]) {
             false,
         ),
         (
+            Format::Rar4,
+            "cut by the end of the file within its first 7 bytes",
+            vec![0, 0, 0x74],
+            true,
+        ),
+        (
             Format::Rar5,
             "fields run out",
             fields_run_out.clone(),
