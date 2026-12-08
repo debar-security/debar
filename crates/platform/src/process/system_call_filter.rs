@@ -29,8 +29,8 @@ const THIS_ARCHITECTURE: Option<Architecture> = Some(Architecture {
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 const THIS_ARCHITECTURE: Option<Architecture> = None;
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-const REFUSED_SYSTEM_CALLS: [libc::c_long; 8] = [
+#[cfg(target_arch = "x86_64")]
+const REFUSED_SYSTEM_CALLS: [libc::c_long; 25] = [
     libc::SYS_socket,
     libc::SYS_socketpair,
     libc::SYS_execve,
@@ -39,6 +39,45 @@ const REFUSED_SYSTEM_CALLS: [libc::c_long; 8] = [
     libc::SYS_ptrace,
     libc::SYS_process_vm_readv,
     libc::SYS_process_vm_writev,
+    libc::SYS_fchmod,
+    libc::SYS_fchmodat,
+    libc::SYS_fchown,
+    libc::SYS_fchownat,
+    libc::SYS_setxattr,
+    libc::SYS_lsetxattr,
+    libc::SYS_fsetxattr,
+    libc::SYS_removexattr,
+    libc::SYS_lremovexattr,
+    libc::SYS_fremovexattr,
+    libc::SYS_utimensat,
+    libc::SYS_chmod,
+    libc::SYS_chown,
+    libc::SYS_lchown,
+    libc::SYS_utime,
+    libc::SYS_utimes,
+    libc::SYS_futimesat,
+];
+#[cfg(target_arch = "aarch64")]
+const REFUSED_SYSTEM_CALLS: [libc::c_long; 19] = [
+    libc::SYS_socket,
+    libc::SYS_socketpair,
+    libc::SYS_execve,
+    libc::SYS_execveat,
+    libc::SYS_io_uring_setup,
+    libc::SYS_ptrace,
+    libc::SYS_process_vm_readv,
+    libc::SYS_process_vm_writev,
+    libc::SYS_fchmod,
+    libc::SYS_fchmodat,
+    libc::SYS_fchown,
+    libc::SYS_fchownat,
+    libc::SYS_setxattr,
+    libc::SYS_lsetxattr,
+    libc::SYS_fsetxattr,
+    libc::SYS_removexattr,
+    libc::SYS_lremovexattr,
+    libc::SYS_fremovexattr,
+    libc::SYS_utimensat,
 ];
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 const REFUSED_SYSTEM_CALLS: [libc::c_long; 0] = [];

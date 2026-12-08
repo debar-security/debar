@@ -11,6 +11,7 @@ pub enum MissingFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotEnforced {
     TruncatingFilesOutsideTheFolders,
+    SignalsToOtherProcesses,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +68,9 @@ pub fn confine_this_process(
         let version = ruleset.version();
         if !ruleset.restricts_truncation() {
             not_enforced.push(NotEnforced::TruncatingFilesOutsideTheFolders);
+        }
+        if !ruleset.restricts_signals_to_other_processes() {
+            not_enforced.push(NotEnforced::SignalsToOtherProcesses);
         }
         ruleset
             .restrict_this_process()

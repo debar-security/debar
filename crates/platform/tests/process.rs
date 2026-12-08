@@ -140,8 +140,10 @@ fn a_confined_process_reaches_only_its_folders_and_starts_no_program_or_socket()
     let lines = reported_lines(&end);
     assert_eq!(end.how, HowItEnded::Exited(0), "{lines:?}");
     assert!(
-        lines[0].starts_with("confinement Whole"),
-        "this kernel must confine: {lines:?}"
+        lines[0].starts_with("confinement Whole")
+            || (lines[0].starts_with("confinement Partial")
+                && lines[0].ends_with("not_enforced: [SignalsToOtherProcesses] }")),
+        "this kernel must confine all but, before Landlock's scopes, signals: {lines:?}"
     );
     assert_eq!(
         lines[1..],
@@ -150,6 +152,7 @@ fn a_confined_process_reaches_only_its_folders_and_starts_no_program_or_socket()
             "write inside: done",
             "read outside: refused",
             "write where only reading is allowed: refused",
+            "change a file's permissions: refused",
             "open a socket: refused",
             "start a program: refused",
         ]

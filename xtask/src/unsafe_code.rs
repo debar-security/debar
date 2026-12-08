@@ -44,7 +44,7 @@ pub const UNSAFE_BLOCKS: [UnsafeModule; 12] = [
     },
     UnsafeModule {
         path: "crates/platform/src/process/process_group.rs",
-        blocks: 4,
+        blocks: 8,
     },
     UnsafeModule {
         path: "crates/platform/src/process/readable_pipe.rs",

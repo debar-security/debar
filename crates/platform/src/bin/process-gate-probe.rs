@@ -128,6 +128,14 @@ fn confined(reading: &Path, writing: &Path, outside: &Path) -> Result<ExitCode, 
         std::fs::write(reading.join("made"), b"made").is_ok(),
     );
     attempt(
+        "change a file's permissions",
+        std::fs::set_permissions(
+            writing.join("made"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .is_ok(),
+    );
+    attempt(
         "open a socket",
         std::net::TcpListener::bind("127.0.0.1:0").is_ok(),
     );
@@ -159,10 +167,20 @@ fn open_descriptors() -> Result<Vec<String>, ProbeError> {
     } else {
         "/dev/fd"
     };
-    let mut descriptors: Vec<u32> = std::fs::read_dir(listing)
-        .map_err(setup("list this process's descriptors"))?
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .collect();
+    let mut descriptors = Vec::new();
+    for entry in std::fs::read_dir(listing).map_err(setup("list this process's descriptors"))? {
+        let name = entry
+            .map_err(setup("read an entry of this process's descriptors"))?
+            .file_name();
+        let descriptor: u32 = name
+            .to_str()
+            .and_then(|name| name.parse().ok())
+            .ok_or_else(|| ProbeError::Setup {
+                step: "read a descriptor's number",
+                cause: format!("{} is not a number", name.display()),
+            })?;
+        descriptors.push(descriptor);
+    }
     descriptors.sort_unstable();
     Ok(descriptors.iter().map(ToString::to_string).collect())
 }
