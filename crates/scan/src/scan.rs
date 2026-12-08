@@ -94,7 +94,6 @@ pub fn scan_with_modules(
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
     let ledger = Ledger::new(&settings.limits);
-    let extra_ledger = Ledger::for_extra_content(&settings.limits);
     let layers = Layers::with_top_level(object, ledger.shared_work());
     let held_by_modules = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
@@ -118,7 +117,7 @@ pub fn scan_with_modules(
         settings,
         modules,
         ledger,
-        extra_ledger,
+        extra_ledger: None,
         content: Content::Required,
         waiting: VecDeque::new(),
         extra_bytes_waiting: 0,
@@ -204,7 +203,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     settings: &'s ScanSettings<'s>,
     modules: FormatModules<'r>,
     ledger: Ledger,
-    extra_ledger: Ledger,
+    extra_ledger: Option<Ledger>,
     content: Content,
     waiting: VecDeque<WaitingObject<'o>>,
     extra_bytes_waiting: u64,
@@ -253,14 +252,16 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn extra_content_scanned(&mut self) -> Flow {
-        if self.waiting.is_empty() {
+        let Some(extra_ledger) = self.extra_ledger.as_mut() else {
             return Flow::Continue;
-        }
-        std::mem::swap(&mut self.ledger, &mut self.extra_ledger);
+        };
+        std::mem::swap(&mut self.ledger, extra_ledger);
         self.content = Content::Extra;
         let flow = self.each_waiting_object_scanned();
         self.content = Content::Required;
-        std::mem::swap(&mut self.ledger, &mut self.extra_ledger);
+        if let Some(extra_ledger) = self.extra_ledger.as_mut() {
+            std::mem::swap(&mut self.ledger, extra_ledger);
+        }
         self.waiting.clear();
         flow
     }
@@ -457,7 +458,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             return;
         }
         let parent = self.current().id;
-        let work = self.extra_ledger.shared_work();
+        let settings = self.settings;
+        let work = self
+            .extra_ledger
+            .get_or_insert_with(|| Ledger::for_extra_content(&settings.limits))
+            .shared_work();
         match self.trusted_above_without_charge_to_required_content(&work) {
             Ok(false) => {}
             Ok(true) => return,
@@ -1871,7 +1876,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             work_spent: self
                 .ledger
                 .work_spent()
-                .saturating_add(self.extra_ledger.work_spent()),
+                .saturating_add(self.extra_ledger.as_ref().map_or(0, Ledger::work_spent)),
         }
     }
 

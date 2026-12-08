@@ -1268,21 +1268,13 @@ fn selections_section(
             .filter(|group| anchors.contains_key(group))
             .collect()
     };
-    let recognition: Vec<SignatureGroup> = typing
-        .into_iter()
-        .flat_map(|typing| {
-            typing
-                .recognition_group
-                .into_iter()
-                .chain(typing.recognition_beyond_the_reference)
-        })
-        .collect();
+    let recognition = typing.and_then(|typing| typing.recognition_group);
     let mut selections: BTreeSet<Vec<SignatureGroup>> = BTreeSet::new();
     for description in kinds.values() {
         selections.insert(present(&description.groups));
-        if !recognition.is_empty() {
+        if let Some(recognition) = recognition {
             let mut with_recognition = description.groups.clone();
-            with_recognition.extend_from_slice(&recognition);
+            with_recognition.push(recognition);
             selections.insert(present(&with_recognition));
         }
         if let Some(again) = description
@@ -1298,8 +1290,8 @@ fn selections_section(
             selections.insert(present(&not_matched_before));
         }
     }
-    if !recognition.is_empty() {
-        selections.insert(present(&recognition));
+    if let Some(recognition) = recognition {
+        selections.insert(present(&[recognition]));
     }
     selections.remove(&Vec::new());
     if selections.is_empty() {
