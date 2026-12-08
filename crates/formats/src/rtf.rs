@@ -256,7 +256,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         let (start, length) = match finished.kind {
             NativeKind::Compound => (0, written),
             NativeKind::Packaged if written < u64::from(finished.declared) => {
-                (0, in_whole_blocks(written))
+                (0, in_whole_blocks(written, context))
             }
             NativeKind::Packaged => match packaged_file(&native.kept_bytes(), &self.source)? {
                 PackagedFile::At {
@@ -267,7 +267,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                     let length = if declared_length <= there {
                         declared_length
                     } else {
-                        in_whole_blocks(there)
+                        in_whole_blocks(there, context)
                     };
                     (start, length)
                 }
@@ -293,9 +293,13 @@ enum ObjectOutcome<'o> {
     NotWhollyKept { length: u64 },
 }
 
-fn in_whole_blocks(bytes: u64) -> u64 {
-    bytes
+fn in_whole_blocks(bytes: u64, context: &mut ModuleContext) -> u64 {
+    let whole_blocks = bytes
         .checked_div(COPIED_IN_BLOCKS_OF)
         .unwrap_or(0)
-        .saturating_mul(COPIED_IN_BLOCKS_OF)
+        .saturating_mul(COPIED_IN_BLOCKS_OF);
+    if whole_blocks < bytes {
+        context.reached_silently(Limit::DamagedStructure);
+    }
+    whole_blocks
 }

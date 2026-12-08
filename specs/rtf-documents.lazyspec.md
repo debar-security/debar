@@ -34,6 +34,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - An object ends at its declared size, at the `}` closing its destination, at a following `\object` or `\objdata` word, or at the end of the file.
 - One ended before its declared size is, if its native data starts `D0 CF`, the bytes decoded so far, and otherwise those bytes cut to whole 8,192-byte blocks.
 - A packaged file running past the end of its object is cut to whole 8,192-byte blocks.
+- Bytes a cut to whole blocks leaves out report damaged structure, so the scan is not wholly scanned.
 - An object ended before its size field yields nothing.
 
 ## An RTF Object Header Is Read Only As The Reference Reads It

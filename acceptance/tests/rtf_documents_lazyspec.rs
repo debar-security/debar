@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::produced_bytes::seen_by_signatures;
 use acceptance::rtf_document::{
     embedding, hex, ole1_header, ole1_object, package, package_declaring,
 };
@@ -16,7 +17,7 @@ use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "\
@@ -366,6 +367,36 @@ fn an_rtf_object_cut_short_is_scanned_as_far_as_it_goes() {
         found_in(&embedding(&hex(before_the_size))).is_empty(),
         "{REQUIREMENT}"
     );
+
+    let matching_nothing = text_holding(b"nothing", "content no signature matches", 10_000);
+    let cut_short_matching_nothing =
+        [ole1_header(b"Paint\0", 20_000), matching_nothing.clone()].concat();
+    let run_past_matching_nothing = ole1_object(
+        b"Package\0",
+        &package_declaring("payload.txt", &matching_nothing, 50_000),
+    );
+    for (case, rtf) in [
+        (
+            "an object cut short",
+            embedding(&hex(&cut_short_matching_nothing)),
+        ),
+        (
+            "a packaged file run past its object",
+            embedding(&hex(&run_past_matching_nothing)),
+        ),
+    ] {
+        let input = directory.join("native-input");
+        write_file(&input, &rtf).unwrap();
+        let seen = seen_by_signatures(&compiled.image, &input, "1MiB").unwrap();
+        let [.., report, _ending] = seen.as_slice() else {
+            panic!("{REQUIREMENT}: the scan printed no report");
+        };
+        assert_eq!(
+            (&report["verdict"], &report["limits"]),
+            (&json!("NotWhollyScanned"), &json!(["DamagedStructure"])),
+            "{REQUIREMENT}: {case} loses its tail past whole blocks, so it is not wholly scanned"
+        );
+    }
 }
 
 #[test]
