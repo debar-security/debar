@@ -538,6 +538,13 @@ pub fn aligned_down(value: u32, alignment: u32) -> u32 {
     }
 }
 
+pub fn aligned_up_without_wrapping(value: u32, alignment: u32) -> Option<u32> {
+    match value.checked_rem(alignment) {
+        None | Some(0) => Some(value),
+        Some(rest) => value.checked_add(alignment.checked_sub(rest)?),
+    }
+}
+
 pub fn aligned_up(value: u32, alignment: u32) -> u32 {
     match (value.checked_div(alignment), value.checked_rem(alignment)) {
         (Some(whole), Some(rest)) => whole

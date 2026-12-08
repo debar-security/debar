@@ -1,4 +1,4 @@
-use crate::executable_layout::{aligned_down, aligned_up};
+use crate::executable_layout::{aligned_down, aligned_up_without_wrapping};
 use crate::upx_packed_executables::fixed_headers::{
     FIXED_DOS_HEADER_BYTES, FIXED_HEADERS_END, TIME_DATE_STAMP, fixed_dos_header,
     fixed_headers_over,
@@ -11,7 +11,7 @@ pub const WORKING_ROOM_PAST_THE_IMAGE: u32 = 8192;
 pub struct Decoded<'p> {
     pub packed: &'p [u8],
     pub import_pointer_places: &'static [u32],
-    pub entry_point_address: u32,
+    pub entry_point_address: i64,
     pub unpacked_address: u32,
     pub packed_address: u32,
     pub end_of_the_data: u32,
@@ -169,8 +169,9 @@ fn rebuilt_in(decoded: &Decoded<'_>, image: &mut [u8], room: u32) -> Option<Unpa
 }
 
 fn import_pointer(decoded: &Decoded<'_>) -> Option<u32> {
-    let entry =
-        i64::from(decoded.entry_point_address).saturating_sub(i64::from(decoded.packed_address));
+    let entry = decoded
+        .entry_point_address
+        .saturating_sub(i64::from(decoded.packed_address));
     let packed_length = u32::try_from(decoded.packed.len()).ok()?;
     let place = decoded
         .import_pointer_places
@@ -296,7 +297,7 @@ fn program_header_at(image: &[u8], room: u32, at: i64) -> Option<ProgramHeader> 
 }
 
 fn behind_the_fixed_headers(image: &mut [u8], end_of_the_data: u32) -> Option<u32> {
-    let section_length = aligned_up(end_of_the_data, FIXED_HEADER_PAGE);
+    let section_length = aligned_up_without_wrapping(end_of_the_data, FIXED_HEADER_PAGE)?;
     let end = usize::try_from(end_of_the_data).ok()?;
     let headers_end = u32::try_from(FIXED_HEADERS_END).ok()?;
     if end.checked_add(FIXED_HEADERS_END)? > image.len() {
@@ -318,17 +319,18 @@ fn laid_out(
     let table_length = header.section_count.checked_mul(SECTION_ENTRY_BYTES)?;
     let headers_length = SECTION_TABLE_AT.checked_add(table_length)?;
     let dos_header_length = u32::try_from(FIXED_DOS_HEADER_BYTES).ok()?;
-    let first_section_at = aligned_up(dos_header_length.checked_add(headers_length)?, alignment);
+    let first_section_at =
+        aligned_up_without_wrapping(dos_header_length.checked_add(headers_length)?, alignment)?;
     let mut place_in_the_file = first_section_at;
     let mut sections = Vec::new();
     let table_at = usize::try_from(header.at.checked_add(SECTION_TABLE_AT)?).ok()?;
     for index in 0..header.section_count {
         let entry =
             table_at.checked_add(usize::try_from(index.checked_mul(SECTION_ENTRY_BYTES)?).ok()?)?;
-        let length = aligned_up(
+        let length = aligned_up_without_wrapping(
             u32_at(image, entry.checked_add(LENGTH_IN_MEMORY_AT)?)?,
             alignment,
-        );
+        )?;
         let address = aligned_down(u32_at(image, entry.checked_add(ADDRESS_AT)?)?, alignment);
         if !inside_the_data(unpacked_address, data_length, address, length) {
             return None;

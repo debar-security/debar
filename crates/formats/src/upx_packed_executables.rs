@@ -89,29 +89,32 @@ struct PackedPair {
 }
 
 enum Room {
-    Unpackable { working_image_bytes: usize },
+    Unpackable {
+        room: u32,
+        working_image_bytes: usize,
+    },
     NotAPackedPair,
     PastTheDecoderBound,
 }
 
-fn room_to_unpack(room: u32, packed_length: u32, largest_decoder_history: u64) -> Room {
-    if packed_length < LEAST_PACKED_BYTES || room <= packed_length {
+fn room_to_unpack(room: u64, packed_length: u32, largest_decoder_history: u64) -> Room {
+    if packed_length < LEAST_PACKED_BYTES || room <= u64::from(packed_length) {
         return Room::NotAPackedPair;
     }
-    let working_image_bytes =
-        u64::from(room).saturating_add(u64::from(WORKING_ROOM_PAST_THE_IMAGE));
+    let working_image_bytes = room.saturating_add(u64::from(WORKING_ROOM_PAST_THE_IMAGE));
     let held_while_unpacking = working_image_bytes.saturating_add(u64::from(packed_length));
     if held_while_unpacking > largest_decoder_history {
         return Room::PastTheDecoderBound;
     }
-    if room > LARGEST_IMAGE {
+    if room > u64::from(LARGEST_IMAGE) {
         return Room::NotAPackedPair;
     }
-    match usize::try_from(working_image_bytes) {
-        Ok(working_image_bytes) => Room::Unpackable {
+    match (u32::try_from(room), usize::try_from(working_image_bytes)) {
+        (Ok(room), Ok(working_image_bytes)) => Room::Unpackable {
+            room,
             working_image_bytes,
         },
-        Err(_) => Room::PastTheDecoderBound,
+        _ => Room::PastTheDecoderBound,
     }
 }
 
@@ -137,18 +140,17 @@ fn unpacked_image(
         return Ok(None);
     };
     let packed_length = pair.packed.length;
-    let room = pair
-        .unpacked
-        .virtual_size
-        .wrapping_add(pair.packed.virtual_size);
-    if context.admit(u64::from(room.max(packed_length))).is_err() {
+    let room =
+        u64::from(pair.unpacked.virtual_size).saturating_add(u64::from(pair.packed.virtual_size));
+    if context.admit(room.max(u64::from(packed_length))).is_err() {
         return Ok(None);
     }
-    let working_image_bytes =
+    let (room, working_image_bytes) =
         match room_to_unpack(room, packed_length, context.largest_decoder_history()) {
             Room::Unpackable {
+                room,
                 working_image_bytes,
-            } => working_image_bytes,
+            } => (room, working_image_bytes),
             Room::NotAPackedPair => return Ok(None),
             Room::PastTheDecoderBound => {
                 if names_a_decompressor(&entry_code) {

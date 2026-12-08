@@ -174,7 +174,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## UPX's LZMA method
 
 - **What**: 32-bit Windows executables packed by UPX with its LZMA method.
-- **What Debar does instead**: The executable is matched as its packed bytes; its LZMA decompressor is recognised, and the scan names `undecoded-compression` and is reported not wholly scanned (`specs/packed-executables.lazyspec.md`, "A Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone").
+- **What Debar does instead**: The executable is matched as its packed bytes; its LZMA decompressor is recognised, and the scan names `undecoded-compression`, or `decoder` when the executable needs more memory than `memory.decoder` allows, and is reported not wholly scanned (`specs/packed-executables.lazyspec.md`, "A Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone" and "An Unpacked Image Past A Limit Is Not Unpacked And Names The Limit").
 - **Why**: Not built yet; planned next after the NRV methods. [#252](https://github.com/debar-security/debar/issues/252) builds it.
 - **Status**: Not yet. [#252](https://github.com/debar-security/debar/issues/252).
 

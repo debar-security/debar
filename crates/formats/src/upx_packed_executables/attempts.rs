@@ -111,11 +111,11 @@ const fn decompressor_of(stream: NrvStream) -> &'static [u8; 24] {
 }
 
 fn tries(executable: &PackedExecutable<'_>, named: Option<NrvStream>) -> Vec<(NrvStream, u32)> {
+    let loaded_at = loaded_displacement(executable);
     let mut tries = Vec::new();
     if let Some(named) = named {
-        let skew = named_skew(executable);
-        tries.push((named, skew));
-        if skew != 0 {
+        tries.push((named, loaded_at));
+        if loaded_at != 0 {
             tries.push((named, 0));
         }
     }
@@ -125,24 +125,34 @@ fn tries(executable: &PackedExecutable<'_>, named: Option<NrvStream>) -> Vec<(Nr
             tries.push((stream, SKEW_OF_THE_SECOND_TRY));
         }
     }
+    for stream in EVERY_NRV_STREAM {
+        if !tries.contains(&(stream, loaded_at)) {
+            tries.push((stream, loaded_at));
+        }
+    }
     tries
 }
 
-fn named_skew(executable: &PackedExecutable<'_>) -> u32 {
+fn loaded_displacement(executable: &PackedExecutable<'_>) -> u32 {
     if executable.entry_code.get(LOADS_THE_PACKED_DATA_AT) != Some(&LOADS_THE_PACKED_DATA) {
         return 0;
     }
     let Some(address) = u32_at(executable.entry_code, PACKED_DATA_ADDRESS_AT) else {
         return 0;
     };
-    let skew = address
-        .wrapping_sub(executable.image_base)
-        .wrapping_sub(executable.packed_address);
-    let packed_length = u32::try_from(executable.packed.len()).unwrap_or(u32::MAX);
-    if i32::from_le_bytes(skew.to_le_bytes()) > 0 && skew <= LARGEST_SKEW && skew <= packed_length {
-        skew
-    } else {
-        0
+    let displacement = i64::from(address)
+        .saturating_sub(i64::from(executable.image_base))
+        .saturating_sub(i64::from(executable.packed_address));
+    let packed_length = i64::try_from(executable.packed.len()).unwrap_or(i64::MAX);
+    match u32::try_from(displacement) {
+        Ok(displacement)
+            if displacement > 0
+                && displacement <= LARGEST_SKEW
+                && i64::from(displacement) <= packed_length =>
+        {
+            displacement
+        }
+        _ => 0,
     }
 }
 
@@ -157,7 +167,8 @@ fn decoded_from(
     let decoded = Decoded {
         packed,
         import_pointer_places: stream.import_pointer_places(),
-        entry_point_address: executable.entry_point_address.wrapping_sub(skew),
+        entry_point_address: i64::from(executable.entry_point_address)
+            .saturating_sub(i64::from(skew)),
         unpacked_address: executable.unpacked_address,
         packed_address: executable.packed_address,
         end_of_the_data,

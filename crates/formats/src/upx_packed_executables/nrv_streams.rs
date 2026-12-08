@@ -100,8 +100,8 @@ pub fn decoded_length(
         let code = length_code(stream, &mut bits, first_length_bit)?;
         let far = u32::from(last_offset < stream.far_below());
         let length = code
-            .wrapping_add(far)
-            .wrapping_add(stream.length_beyond_its_code());
+            .checked_add(far)?
+            .checked_add(stream.length_beyond_its_code())?;
         let from = i64::from(written).checked_add(i64::from(signed(last_offset)))?;
         if signed(last_offset) >= 0
             || !within(room, from, length)

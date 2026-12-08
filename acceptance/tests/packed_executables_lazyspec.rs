@@ -251,6 +251,29 @@ fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
             ),
             "CL_TYPE_MSEXE",
         ),
+        (
+            "NRV2D, NRV2B named, loaded 48 bytes in",
+            UpxPacked {
+                skew: 0x30,
+                ..packed(
+                    NrvStream::TwoD,
+                    Decompressor::Named(NrvStream::TwoB),
+                    &rebuilt_program(),
+                )
+            },
+            "CL_TYPE_MSEXE",
+        ),
+        (
+            "NRV2B, LZMA named with a longer output",
+            packed(
+                NrvStream::TwoB,
+                Decompressor::Lzma {
+                    output_length: 0x10000,
+                },
+                &rebuilt_program(),
+            ),
+            "CL_TYPE_MSEXE",
+        ),
     ] {
         let contents = executable.bytes();
         assert!(
@@ -433,6 +456,23 @@ fn recognised_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         "NotWhollyScanned",
         "{requirement}: named, decodes as no stream"
     );
+    let lzma_named_over_nothing_decoded = UpxPacked {
+        decompressor: Decompressor::Lzma {
+            output_length: 0x1000,
+        },
+        ..undecodable
+    };
+    let found = objects(
+        directory,
+        image,
+        &lzma_named_over_nothing_decoded.bytes(),
+        &[],
+    );
+    assert_eq!(
+        found[0]["limits"],
+        json!(["undecoded-compression"]),
+        "{requirement}: LZMA named, no stream decoded"
+    );
     let found = objects(directory, image, &lzma_named.bytes(), &[]);
     assert_eq!(found.len(), 1, "{requirement}: LZMA named: {found:?}");
     assert_eq!(
@@ -445,6 +485,20 @@ fn recognised_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         "NotWhollyScanned",
         "{requirement}: LZMA named"
     );
+}
+
+fn native_scan_record(image: &Path, input: &Path, settings: &[&str]) -> Value {
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    serde_json::from_str(text.lines().next().unwrap()).unwrap()
 }
 
 fn matched_content_ending(image: &Path, input: &Path, settings: &[&str]) -> Value {
@@ -568,6 +622,10 @@ fn the_decoder_bound_counts_everything_unpacking_holds(
         json!([]),
         "{requirement}: just enough"
     );
+    assert_eq!(
+        just_enough["verdict"], "StrongIndicator",
+        "{requirement}: just enough unpacks: {just_enough}"
+    );
     let over_a_gibibyte = UpxPacked {
         room_in_memory: 0x4000_1000,
         ..rebuilt()
@@ -582,6 +640,18 @@ fn the_decoder_bound_counts_everything_unpacking_holds(
         found[0]["limits"],
         json!(["decoder"]),
         "{requirement}: room over 1 GiB, size limits off"
+    );
+    let natively = native_scan_record(
+        image,
+        &directory.join("input"),
+        &[
+            "--limits.file-size=unbounded",
+            "--limits.scan-size=unbounded",
+        ],
+    );
+    assert_eq!(
+        natively["verdict"], "incomplete",
+        "{requirement}: room over 1 GiB, size limits off, not wholly scanned: {natively}"
     );
     write_file(&input, &large_room.bytes()).unwrap();
 }
