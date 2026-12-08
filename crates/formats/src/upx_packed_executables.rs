@@ -212,10 +212,6 @@ fn unpacked_image(
             context.reached_silently(Limit::LargestDecoderHistory);
             Ok(None)
         }
-        Outcome::LaterLzmaLeftPacked => {
-            context.reached_silently(Limit::UndecodedCompression);
-            Ok(None)
-        }
         Outcome::NamedButNotDecoded => {
             context.reached_silently(Limit::DamagedStructure);
             Ok(None)

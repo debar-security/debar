@@ -159,6 +159,15 @@ fn lzma_fixed_properties() -> UpxPacked {
     )
 }
 
+fn later_lzma() -> UpxPacked {
+    lzma_packed(
+        Decompressor::LaterLzma {
+            output_length: LZMA_PLAIN_LENGTH,
+        },
+        &rebuilt_program(),
+    )
+}
+
 fn packed(stream: NrvStream, named: Decompressor, plain: &[u8]) -> UpxPacked {
     UpxPacked {
         packed: nrv_compressed(stream, plain),
@@ -308,6 +317,11 @@ fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
             "CL_TYPE_MSEXE",
         ),
         (
+            "LZMA, as UPX 3.94 and later write it",
+            later_lzma(),
+            "CL_TYPE_MSEXE",
+        ),
+        (
             "NRV2B, LZMA named with a longer output",
             packed(
                 NrvStream::TwoB,
@@ -404,6 +418,12 @@ fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_sc
         (
             "LZMA, its own header",
             lzma_fixed_properties(),
+            0x4000,
+            LZMA_REBUILT_OVER_THE_DATA_SHA256,
+        ),
+        (
+            "LZMA as UPX 3.94 and later write it, as the reference scanner unpacks the same data",
+            later_lzma(),
             0x4000,
             LZMA_REBUILT_OVER_THE_DATA_SHA256,
         ),
@@ -628,23 +648,6 @@ fn lzma_named_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         matched_content_ending(image, &input, &[])["verdict"],
         "NotWhollyScanned",
         "{requirement}: LZMA named over an NRV2B stream"
-    );
-    let later_lzma = lzma_packed(
-        Decompressor::LaterLzma {
-            output_length: LZMA_PLAIN_LENGTH,
-        },
-        &rebuilt_program(),
-    );
-    let found = objects(directory, image, &later_lzma.bytes(), &[]);
-    assert_eq!(
-        (found.len(), &found[0]["limits"]),
-        (1, &json!(["undecoded-compression"])),
-        "{requirement}: the LZMA decompressor of UPX 3.94 and later: {found:?}"
-    );
-    assert_eq!(
-        matched_content_ending(image, &input, &[])["verdict"],
-        "NotWhollyScanned",
-        "{requirement}: the LZMA decompressor of UPX 3.94 and later"
     );
     let lzma_properties_out_of_range = lzma_packed(
         Decompressor::LzmaReadingProperties {

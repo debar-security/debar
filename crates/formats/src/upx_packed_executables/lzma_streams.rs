@@ -56,6 +56,12 @@ pub fn lzma_stub(entry_code: &[u8]) -> Option<LzmaStub> {
             properties: FIXED_PROPERTIES,
         });
     }
+    if holds(FIXED_PROPERTIES_AT, &LATER_DECOMPRESSOR) {
+        return Some(LzmaStub {
+            output_length: u32_at(entry_code, FIXED_PROPERTIES_OUTPUT_LENGTH_AT)?,
+            properties: FIXED_PROPERTIES,
+        });
+    }
     if holds(READ_PROPERTIES_START_AT, &READ_PROPERTIES_START)
         && holds(READ_PROPERTIES_END_AT, &READ_PROPERTIES_END)
     {
@@ -65,13 +71,6 @@ pub fn lzma_stub(entry_code: &[u8]) -> Option<LzmaStub> {
         });
     }
     None
-}
-
-pub fn holds_a_later_lzma_stub(entry_code: &[u8]) -> bool {
-    FIXED_PROPERTIES_AT
-        .checked_add(LATER_DECOMPRESSOR.len())
-        .and_then(|end| entry_code.get(FIXED_PROPERTIES_AT..end))
-        == Some(&LATER_DECOMPRESSOR[..])
 }
 
 pub fn lzma_skew(

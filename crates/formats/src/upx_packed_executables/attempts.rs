@@ -1,7 +1,6 @@
 use crate::upx_packed_executables::image_fields::u32_at;
 use crate::upx_packed_executables::lzma_streams::{
-    LZMA_IMPORT_POINTER_PLACES, LzmaDecoding, LzmaStub, holds_a_later_lzma_stub, lzma_decoded,
-    lzma_skew, lzma_stub,
+    LZMA_IMPORT_POINTER_PLACES, LzmaDecoding, LzmaStub, lzma_decoded, lzma_skew, lzma_stub,
 };
 use crate::upx_packed_executables::nrv_streams::{EVERY_NRV_STREAM, NrvStream, decoded_length};
 use crate::upx_packed_executables::rebuilt_image::{Decoded, UnpackedImage, rebuilt};
@@ -24,7 +23,6 @@ pub struct PackedExecutable<'p> {
 pub enum Outcome {
     Unpacked(UnpackedImage),
     PastTheDecoderBound,
-    LaterLzmaLeftPacked,
     NamedButNotDecoded,
     NothingNamedNorDecoded,
     WorkRanOut,
@@ -52,9 +50,7 @@ const LARGEST_SKEW: u32 = 0xfff;
 const SKEW_OF_THE_SECOND_TRY: u32 = 0x15;
 
 pub fn names_a_decompressor(entry_code: &[u8; ENTRY_CODE_BYTES]) -> bool {
-    named_stream(entry_code).is_some()
-        || lzma_stub(entry_code).is_some()
-        || holds_a_later_lzma_stub(entry_code)
+    named_stream(entry_code).is_some() || lzma_stub(entry_code).is_some()
 }
 
 pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, '_>) -> Outcome {
@@ -79,7 +75,6 @@ pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, 
     }
     match unpacked {
         Some(made) => Outcome::Unpacked(made),
-        None if holds_a_later_lzma_stub(executable.entry_code) => Outcome::LaterLzmaLeftPacked,
         None if names_a_decompressor(executable.entry_code) => Outcome::NamedButNotDecoded,
         None => Outcome::NothingNamedNorDecoded,
     }

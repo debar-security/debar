@@ -10,7 +10,7 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 
 ## A UPX-Packed Windows Executable's Unpacked Image Is Scanned As One Object
 
-- A 32-bit Windows executable is unpacked when its first section with no bytes in the file and room in memory is followed by one with both, and that second section's data decodes as an NRV2B, NRV2D or NRV2E stream or, when the code at the entry point holds UPX's LZMA decompressor, as an LZMA stream.
+- A 32-bit Windows executable is unpacked when its first section with no bytes in the file and room in memory is followed by one with both, and that second section's data decodes as an NRV2B, NRV2D or NRV2E stream or, when the code at the entry point holds UPX's LZMA decompressor, in a form the reference scanner recognises or as UPX 3.94 and later write it, as an LZMA stream.
 - An LZMA stream is read with the properties that decompressor fixes or holds, into as many bytes as it declares.
 - It is unpacked whichever of the three decoders the code at the entry point names, and when it names none.
 - The packed data may start at its section's start, or where the code at the entry point loads it from, up to 4,095 bytes in.
@@ -23,6 +23,7 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 - When the decoded data holds no header, the image is the decoded data behind a fixed header, its length rounded up to 4,096 bytes.
 - When the program's header lists a section outside the decoded data, the image is the decoded data, as long as both sections' room in memory together, with the table entries of the sections before that one already rewritten, as the reference scanner leaves them.
 - An image LZMA decodes is as long as the image the three streams gave or, when they gave none, both sections' room in memory together: the image built from the decoded data as above, then the decoded data and the bytes left past it.
+- The LZMA decompressor UPX 3.94 and later write unpacks to the bytes the reference scanner unpacks from the same data under the form it recognises.
 - A hash signature of the unpacked image's bytes detects it.
 
 ## A Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone
@@ -34,7 +35,6 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 - An executable with fewer than 168 bytes from its entry point to its end is not unpacked.
 - With a switch line turning UPX unpacking off, nothing is unpacked.
 - An executable whose entry point holds UPX's LZMA decompressor, declaring an output no longer than the image the three streams gave or, when they gave none, its room in memory, is read as an LZMA stream, and that result replaces theirs, as the reference scanner's does: data that is no LZMA stream, or properties out of range, gives no unpacked object, `damaged-structure` is named, and the scan is not wholly scanned.
-- An executable whose entry point holds the LZMA decompressor of UPX 3.94 and later, which the reference scanner does not recognise, is not unpacked when the three streams give no image; `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
 - One whose LZMA decompressor declares a longer output is unpacked only when one of the three streams decodes, as the reference scanner does; when none decodes, `damaged-structure` is named and the scan is not wholly scanned.
 
 ## An Unpacked Image Past A Limit Is Not Unpacked And Names The Limit

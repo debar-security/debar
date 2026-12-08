@@ -166,17 +166,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Windows executables packed by a packer Debar does not unpack
 
-- **What**: Windows executables packed by a packer other than UPX: MEW, Upack, FSG, Petite, PESpin, yC, WWPack32, ASPack and NsPack, and 64-bit executables packed by any packer, UPX included. 32-bit executables packed by UPX's NRV2B, NRV2D and NRV2E methods, and by its LZMA method with the decompressor UPX 3.91 and earlier write, are unpacked and the unpacked image scanned (`specs/packed-executables.lazyspec.md`).
+- **What**: Windows executables packed by a packer other than UPX: MEW, Upack, FSG, Petite, PESpin, yC, WWPack32, ASPack and NsPack, and 64-bit executables packed by any packer, UPX included. 32-bit executables packed by UPX's NRV2B, NRV2D and NRV2E methods, and by its LZMA method, are unpacked and the unpacked image scanned (`specs/packed-executables.lazyspec.md`).
 - **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises none of these packers, so nothing says so. The reference scanner unpacks no 64-bit executable either. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#314](https://github.com/debar-security/debar/issues/314).
 - **Why**: Not built yet. Roadmap piece 6 lists the unpackers; [#314](https://github.com/debar-security/debar/issues/314) builds them.
 - **Status**: Not yet. [#314](https://github.com/debar-security/debar/issues/314).
-
-## UPX's LZMA method, as UPX 3.94 and later write it
-
-- **What**: 32-bit Windows executables packed with `--lzma` by UPX 3.94 or later, whose LZMA decompressor the reference scanner does not recognise.
-- **What Debar does instead**: The executable is matched as its packed bytes. Its decompressor is recognised, so the scan names `undecoded-compression` and is reported not wholly scanned (`specs/packed-executables.lazyspec.md`, "A Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone"). The reference scanner reports such a file nothing found.
-- **Why**: Unpacking it would be a detection beyond the reference, which needs a person's decision (Constitution §1). [#333](https://github.com/debar-security/debar/issues/333) holds that decision.
-- **Status**: Awaiting a decision. [#333](https://github.com/debar-security/debar/issues/333).
 
 ## Executables embedded in other files
 
