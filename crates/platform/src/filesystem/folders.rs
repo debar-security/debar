@@ -174,6 +174,25 @@ pub fn names_in(folder: &Path) -> Result<Vec<OsString>, FilesystemError> {
     Ok(names)
 }
 
+pub fn folders_in(folder: &Path) -> Result<Vec<OsString>, FilesystemError> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(folder).map_err(failed(Operation::ListDirectory, folder))? {
+        let entry = entry.map_err(failed(Operation::ListDirectory, folder))?;
+        let kind = entry
+            .file_type()
+            .map_err(failed(Operation::ListDirectory, folder))?;
+        if kind.is_dir() {
+            names.push(entry.file_name());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+pub fn real_path_of(path: &Path) -> Result<PathBuf, FilesystemError> {
+    std::fs::canonicalize(path).map_err(failed(Operation::Inspect, path))
+}
+
 #[derive(Debug)]
 pub enum TimedReadError {
     Read(BoundedReadError),

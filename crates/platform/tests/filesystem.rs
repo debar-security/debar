@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use debar_platform::filesystem::{
-    BoundedReadError, FileNamedWhenWritten, Operation, PlainFileName, make_file_read_only_by_all,
-    read_file_of_at_most,
+    BoundedReadError, FileNamedWhenWritten, Operation, PlainFileName, folders_in,
+    make_file_read_only_by_all, read_file_of_at_most, real_path_of,
 };
 
 fn empty_directory(test: &str) -> PathBuf {
@@ -166,4 +166,27 @@ fn a_file_made_read_only_by_all_loses_every_other_mode_bit_and_a_link_is_refused
     std::os::unix::fs::symlink(&image, &link).unwrap();
     let refused = make_file_read_only_by_all(&link).unwrap_err();
     assert_eq!(refused.operation, Operation::Inspect);
+}
+
+#[test]
+fn folders_in_lists_only_folders_and_follows_no_link() {
+    let directory = empty_directory("folders_in");
+    std::fs::create_dir(directory.join("folder")).unwrap();
+    std::fs::write(directory.join("file"), b"").unwrap();
+    std::os::unix::fs::symlink(directory.join("folder"), directory.join("link")).unwrap();
+
+    assert_eq!(folders_in(&directory).unwrap(), ["folder"]);
+}
+
+#[test]
+fn the_real_path_of_a_path_through_a_link_names_the_folder_it_reaches() {
+    let directory = empty_directory("real_path_of");
+    std::fs::create_dir(directory.join("folder")).unwrap();
+    std::os::unix::fs::symlink(directory.join("folder"), directory.join("link")).unwrap();
+
+    assert_eq!(
+        real_path_of(&directory.join("link")).unwrap(),
+        real_path_of(&directory.join("folder")).unwrap()
+    );
+    assert!(real_path_of(&directory.join("absent")).is_err());
 }

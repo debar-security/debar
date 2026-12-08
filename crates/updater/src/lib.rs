@@ -16,8 +16,8 @@ use debar_clamav_update_rules::TEST_OBJECT;
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
     BoundedReadError, FilesystemError, FolderLock, free_bytes_for_this_user, identity_of,
-    on_the_same_filesystem, read_file_of_at_most, refuse_unless_only_this_user_may_write,
-    sync_folder, write_new_read_only_file,
+    on_the_same_filesystem, publish_read_only_file, read_file_of_at_most, real_path_of,
+    refuse_unless_only_this_user_may_write,
 };
 
 pub use compiler_child::{CompileConfinement, CompileFailure};
@@ -62,6 +62,7 @@ pub enum AfterPublishing {
     StagingNotRemoved(FilesystemError),
     NotRecordedAsPublished(Box<UpdateError>),
     EarlierGenerationsNotRemoved(Box<UpdateError>),
+    ImagePathNotRecorded(Box<UpdateError>),
 }
 
 impl fmt::Display for AfterPublishing {
@@ -73,7 +74,11 @@ impl fmt::Display for AfterPublishing {
             ),
             Self::NotRecordedAsPublished(error) => write!(
                 formatter,
-                "the new generation could not be recorded as published, so it will not be kept as a rollback target once it is not current: {error}"
+                "the new generation could not be recorded as published; the next update records it if it is still current: {error}"
+            ),
+            Self::ImagePathNotRecorded(error) => write!(
+                formatter,
+                "update.directory could not record the image.path it serves; the next update to publish records it: {error}"
             ),
             Self::EarlierGenerationsNotRemoved(error) => write!(
                 formatter,
@@ -116,12 +121,18 @@ pub fn update_from_folder(
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
     let image_folder = refuse_unsafe_folders(settings)?;
+    let served_image_path = served_image_path(settings, &image_folder)?;
+    refuse_an_image_path_inside_the_update_directory(settings, &served_image_path)?;
     let _locks = take_both_locks(settings, &image_folder)?;
-    refuse_a_store_serving_another_image_path(settings)?;
+    let image_path_record =
+        refuse_a_store_serving_another_image_path(settings, &served_image_path)?;
     publication::sweep_partial_links(&settings.image_path)?;
     let generations = Generations::in_directory(&settings.directory)?;
     generations.sweep_unfinished()?;
     let current = generations.current(&settings.image_path)?;
+    if let Some(current) = &current {
+        generations.record_as_published(current.name())?;
+    }
     refuse_an_image_no_generation_accounts_for(settings, current.as_ref(), unaccounted)?;
     let staging = Staging::start(generations.root())?;
     let outcome = update_through(
@@ -131,7 +142,10 @@ pub fn update_from_folder(
         current.as_ref(),
         &staging,
         check_image_as_a_scanner_would,
-    );
+    )
+    .map(|outcome| {
+        record_the_served_image_path(outcome, settings, &served_image_path, image_path_record)
+    });
     match (outcome, staging.discard()) {
         (outcome, Ok(())) => outcome,
         (Err(error), Err(removal)) => Err(UpdateError::Discarded {
@@ -233,29 +247,105 @@ fn update_through(
     })
 }
 
-fn refuse_a_store_serving_another_image_path(settings: &UpdateSettings) -> Result<(), UpdateError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImagePathRecord {
+    Recorded,
+    NotYetRecorded,
+}
+
+fn served_image_path(
+    settings: &UpdateSettings,
+    image_folder: &Path,
+) -> Result<PathBuf, UpdateError> {
+    let file_name = settings
+        .image_path
+        .file_name()
+        .ok_or_else(|| UpdateError::ImagePathHasNoFolder(settings.image_path.clone()))?;
+    Ok(real_path_of(image_folder)
+        .map_err(UpdateError::Filesystem)?
+        .join(file_name))
+}
+
+fn refuse_an_image_path_inside_the_update_directory(
+    settings: &UpdateSettings,
+    served: &Path,
+) -> Result<(), UpdateError> {
+    if served.starts_with(real_path_of(&settings.directory).map_err(UpdateError::Filesystem)?) {
+        return Err(UpdateError::ImagePathRefused(
+            ImagePathRefusal::InsideTheUpdateDirectory {
+                image_path: settings.image_path.clone(),
+                directory: settings.directory.clone(),
+            },
+        ));
+    }
+    Ok(())
+}
+
+fn refuse_a_store_serving_another_image_path(
+    settings: &UpdateSettings,
+    served: &Path,
+) -> Result<ImagePathRecord, UpdateError> {
     use std::os::unix::ffi::OsStrExt as _;
 
     let record = settings.directory.join(IMAGE_PATH_RECORD);
-    let given = settings.image_path.as_os_str().as_bytes();
     match read_file_of_at_most(&record, LONGEST_RECORDED_IMAGE_PATH) {
-        Ok(recorded) if recorded == given => Ok(()),
+        Ok(recorded) if recorded == served.as_os_str().as_bytes() => Ok(ImagePathRecord::Recorded),
         Ok(recorded) => Err(UpdateError::ImagePathRefused(
             ImagePathRefusal::ServedByAnotherImagePath {
                 directory: settings.directory.clone(),
                 recorded: PathBuf::from(std::ffi::OsStr::from_bytes(&recorded)),
-                given: settings.image_path.clone(),
+                given: served.to_path_buf(),
             },
         )),
         Err(BoundedReadError::Unreadable(error))
             if error.reason.kind() == std::io::ErrorKind::NotFound =>
         {
-            write_new_read_only_file(&record, given).map_err(UpdateError::Filesystem)?;
-            sync_folder(&settings.directory).map_err(UpdateError::Filesystem)
+            Ok(ImagePathRecord::NotYetRecorded)
         }
         Err(BoundedReadError::Unreadable(error)) => Err(UpdateError::Filesystem(error)),
         Err(BoundedReadError::LargerThan { path, .. }) => {
             Err(UpdateError::GenerationRecordMalformed { path })
+        }
+    }
+}
+
+fn record_the_served_image_path(
+    outcome: UpdateOutcome,
+    settings: &UpdateSettings,
+    served: &Path,
+    record: ImagePathRecord,
+) -> UpdateOutcome {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let (publication, mut warnings) = match (outcome, record) {
+        (outcome @ UpdateOutcome::NothingNew { .. }, _) | (outcome, ImagePathRecord::Recorded) => {
+            return outcome;
+        }
+        (UpdateOutcome::Published(publication), ImagePathRecord::NotYetRecorded) => {
+            (publication, Vec::new())
+        }
+        (
+            UpdateOutcome::PublishedWithWarnings {
+                publication,
+                warnings,
+            },
+            ImagePathRecord::NotYetRecorded,
+        ) => (publication, warnings),
+    };
+    if let Err(error) = publish_read_only_file(
+        &settings.directory.join(IMAGE_PATH_RECORD),
+        served.as_os_str().as_bytes(),
+    ) {
+        warnings.push(AfterPublishing::ImagePathNotRecorded(Box::new(
+            UpdateError::Filesystem(error),
+        )));
+    }
+    if warnings.is_empty() {
+        UpdateOutcome::Published(publication)
+    } else {
+        UpdateOutcome::PublishedWithWarnings {
+            publication,
+            warnings,
         }
     }
 }

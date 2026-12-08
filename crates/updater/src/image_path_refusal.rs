@@ -16,6 +16,10 @@ pub enum ImagePathRefusal {
         image_path: PathBuf,
         directory: PathBuf,
     },
+    InsideTheUpdateDirectory {
+        image_path: PathBuf,
+        directory: PathBuf,
+    },
 }
 
 impl fmt::Display for ImagePathRefusal {
@@ -47,6 +51,15 @@ impl fmt::Display for ImagePathRefusal {
             } => write!(
                 formatter,
                 "image.path {} is not on the same filesystem as update.directory {}, so a generation cannot be published by one rename",
+                image_path.display(),
+                directory.display()
+            ),
+            Self::InsideTheUpdateDirectory {
+                image_path,
+                directory,
+            } => write!(
+                formatter,
+                "image.path {} lies inside update.directory {}, where it could take the place of what the updater keeps there; put it outside",
                 image_path.display(),
                 directory.display()
             ),

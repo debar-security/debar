@@ -3,9 +3,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{
-    FileIdentity, hard_link, identity_of, make_file_read_only_by_all, make_folder_read_only,
-    make_private_folder, read_file_or_pipe_within, remove_file, remove_folder_and_contents, rename,
-    sync_folder, write_new_read_only_file,
+    FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
+    make_folder_read_only, make_private_folder, read_file_or_pipe_within, remove_file,
+    remove_folder_and_contents, rename, sync_folder, write_new_read_only_file,
 };
 
 use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
@@ -59,8 +59,10 @@ impl Generations {
     }
 
     fn finished(&self) -> Result<Vec<Generation>, UpdateError> {
-        Ok(text_names_in(&self.root)?
+        Ok(folders_in(&self.root)
+            .map_err(UpdateError::Filesystem)?
             .into_iter()
+            .filter_map(|name| name.into_string().ok())
             .filter(|name| {
                 name.len() == NAME_DIGITS
                     && name.bytes().all(|byte| byte.is_ascii_digit())
@@ -86,8 +88,14 @@ impl Generations {
     }
 
     pub(crate) fn record_as_published(&self, name: &str) -> Result<(), UpdateError> {
-        write_new_read_only_file(&self.published_marker(name), b"")
-            .map_err(UpdateError::Filesystem)?;
+        let marker = self.published_marker(name);
+        if identity_of(&marker)
+            .map_err(UpdateError::Filesystem)?
+            .is_some()
+        {
+            return Ok(());
+        }
+        write_new_read_only_file(&marker, b"").map_err(UpdateError::Filesystem)?;
         sync_folder(&self.root).map_err(UpdateError::Filesystem)
     }
 

@@ -781,7 +781,40 @@ fn an_update_refuses_to_publish_over_an_image_no_generation_in_update_directory_
 #[test]
 fn an_update_directory_serves_one_image_path() {
     const REQUIREMENT: &str = "An update.directory Serves One image.path";
-    let deployment = Deployment::new("one-image-path", &EVERY_PINNED_FILE);
+    let deployment = Deployment::new("one-image-path", &[]);
+    for inside in ["image-path", "lock", "image"] {
+        let inside = deployment.directory.join(inside);
+        let refused_inside = deployment.update(&[&format!("--image.path={}", inside.display())]);
+        assert_eq!(
+            refused_inside.status.code(),
+            Some(REFUSED),
+            "{REQUIREMENT}: {refused_inside:?}"
+        );
+        assert!(
+            text(&refused_inside.stderr).contains("inside update.directory"),
+            "{REQUIREMENT}: {refused_inside:?}"
+        );
+        assert!(!inside.exists(), "{REQUIREMENT}");
+    }
+    assert!(
+        fs::read_dir(&deployment.directory)
+            .unwrap()
+            .next()
+            .is_none(),
+        "{REQUIREMENT}: nothing is written"
+    );
+    let mistyped_image_path = deployment.root.join("published").join("mistyped");
+    let refused_first =
+        deployment.update(&[&format!("--image.path={}", mistyped_image_path.display())]);
+    assert_eq!(
+        refused_first.status.code(),
+        Some(REFUSED),
+        "{REQUIREMENT}: {refused_first:?}"
+    );
+    let pinned = pinned_databases().unwrap();
+    for file in EVERY_PINNED_FILE {
+        fs::copy(pinned.join(file), deployment.source.join(file)).unwrap();
+    }
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     let published = deployment.published();
@@ -802,6 +835,46 @@ fn an_update_directory_serves_one_image_path() {
     }
     assert_eq!(deployment.published(), published, "{REQUIREMENT}");
     assert!(!other_image_path.exists(), "{REQUIREMENT}");
+}
+
+#[test]
+fn a_generation_serving_without_its_published_record_stays_a_rollback_target() {
+    let deployment = Deployment::new("serving-unrecorded", &["main.cvd", "main-63.cvd.sign"]);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let settings = [
+        format!("--update.own-databases={}", own.display()),
+        "--update.keep-previous=2".to_owned(),
+    ];
+    let generations_folder = deployment.directory.join("generations");
+    let mut round = 0_u32;
+    let mut update = || {
+        round += 1;
+        fs::write(
+            own.join("own.hdb"),
+            format!("{}:{round}:{OWN_SIGNATURE_NAME}.{round}\n", "0".repeat(32)),
+        )
+        .unwrap();
+        let output = deployment.update(&[&settings[0], &settings[1]]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let current = deployment.generation_of_the_published_image().unwrap();
+        current.file_name().unwrap().to_str().unwrap().to_owned()
+    };
+
+    let _first = update();
+    let second = update();
+    fs::remove_file(generations_folder.join(format!("{second}.published"))).unwrap();
+    let third = update();
+    let fourth = update();
+
+    let mut kept: Vec<String> = fs::read_dir(&generations_folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.len() == 20)
+        .collect();
+    kept.sort();
+    assert_eq!(kept, [second, third, fourth]);
 }
 
 #[test]

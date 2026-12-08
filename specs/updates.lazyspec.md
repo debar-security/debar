@@ -86,8 +86,10 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 
 ## An update.directory Serves One image.path
 
-- The first update records its `image.path` in `update.directory`.
-- An update naming another `image.path` with that `update.directory` is refused, naming both, and neither image changes.
+- The first update to publish records its `image.path` in `update.directory`, as its folder's real path and its file name.
+- An update refused before it publishes records nothing.
+- An `image.path` inside `update.directory` is refused, naming both, before anything is written.
+- An update whose `image.path` resolves to another with that `update.directory` is refused, naming both, and neither image changes.
 
 ## An Update Keeps The Current Generation And The Newest update.keep-previous Before It
 
