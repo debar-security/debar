@@ -8,7 +8,7 @@ Piece 8's design: how a format's published databases reach a running scanner.
 
 It spans:
 
-- the platform layer: the process gate, file identity and folder locks through the filesystem gate, and the network gate;
+- the platform layer: the process gate (which waits for the §9 decision, "Child processes and resource limits" below), file identity and folder locks through the filesystem gate, and the network gate;
 - the updater and the compiler beside the layers;
 - the format parts;
 - the interfaces layer's image handle, which the library and the daemon both use.
@@ -95,6 +95,8 @@ A **generation** is one image together with the verified databases it was built 
    - The child holds no network gate. It starts with no inherited descriptors except its input and output folders.
 
    A compiler that fails, runs out of memory or time, or refuses a line fails the update loud. The new generation is removed, and the current generation stays unchanged.
+
+   Why the compile needs a child process and a limit it sets on itself, and the decision that waits on, are in "Child processes and resource limits" below.
 5. **Check the new image as a scanner would.** The updater opens the new image through the same path a scanner uses, verifies every section's checksum, and scans the format part's test object, which must be detected. An image that fails any of these is never published, and its generation is removed.
 6. **Publish whole.** The updater hard-links the new generation's image under a partial name in `image.path`'s folder, flushes the generation and the folder to disk, and moves the link over `image.path` by one rename. That rename is the only commit. A crash at any point leaves `image.path` naming one whole generation's image, never part of one, and never an image without the databases it was built from.
 
@@ -148,6 +150,21 @@ An image on any other filesystem (NFS, SMB, FUSE, 9p, virtiofs, vboxsf, a cluste
 
 An overlay whose lower layers sit on a shared filesystem, such as a container image served from a network or host-shared volume, is treated as that filesystem and gets the copy path too.
 
+## Child processes and resource limits
+
+The updater needs two things from the operating system that no scanner needs, and that Constitution §9 names no gate for today. §9 lists scanned content, the filesystem, the network, time and randomness; `clippy.toml` already forbids starting a process everywhere, which a gate in the platform layer would be the one exception to.
+
+- **A child process for the compiler.** The compiler is the one program that parses databases in full, and a database is hostile until its signature verifies and a parser bug is possible after. Running the compile in a process of its own gives four things a thread in the updater cannot:
+  - **A failure stays in the child.** A crash, an abort or memory corrupted through a parser bug ends only the child; the updater reports a failed update and the current generation stays.
+  - **What the child can reach is only what it is given.** It holds no network gate and inherits no descriptor but its input and output folders, so code run in it through a parser bug reaches neither the mirror nor the published image.
+  - **It can be stopped.** The updater ends it at `update.compile-time` whatever it is doing; a thread cannot be ended from outside.
+  - **Its memory goes back when it ends.** An updater run with `--every` holds none of the compile's memory between updates.
+- **A limit the child sets on its own memory.** Before it reads a byte, the child asks the kernel to refuse its allocations past `update.compile-memory`. However a database is crafted, the compile then fails loud at that bound, instead of growing until the operating system's out-of-memory killer picks a process to end, which on a shared host may be a scanner.
+
+**As a gate.** One place in the platform layer would start a child: a fixed program path, no shell, an empty environment, no inherited descriptor but those named, and the limit set before the child's first read. The resource-limit gate would be the one place a process sets limits on itself. Only the updater and the compiler would use them; a scanner's confinement refuses starting a program outright.
+
+**Waits for the §9 decision.** Naming these gates changes Constitution §9, which is the owner's to decide, and it is not part of this design's agreement. Until it is decided, build step 1's process gate and resource-limit gate wait for it, and so does compiling in a separate process. Without them the compile would run inside the updater's own process: a compiler crash would end the updater, the compile could be stopped only by ending the updater, and its memory would be bounded only by the compiler's own accounting, not by the kernel.
+
 ## Against the security model
 
 This design touches these entry points of [PRODUCT.md](../PRODUCT.md), "Security model":
@@ -159,7 +176,7 @@ This design touches these entry points of [PRODUCT.md](../PRODUCT.md), "Security
 - **Temporary space:** the private staging folder, within `update.disk-space`.
 - **Threads and concurrent scans:** one image per scan.
 
-It opens one new entry point: the process gate, and the resource-limit gate the compiler child uses. Only the updater and the compiler use them, never a scanner, and ARCHITECTURE's Platform row names them.
+It opens one new entry point: the process gate, and the resource-limit gate the compiler child uses. Only the updater and the compiler use them, never a scanner. Both wait for the §9 decision ("Child processes and resource limits" above).
 
 By design, an attacker on the network or in control of a mirror can still withhold updates: serve nothing new, serve the version already held, or stall. The updater then keeps the current generation and says how old its signatures are. `update.max-age` refuses anything older than the operator allows, but nothing can make a deployment newer than its source. A false positive or a broken image from the publisher itself is answered by rollback.
 
@@ -196,7 +213,7 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
      - the locks, and the refusal of a folder others could write;
      - verification: whole and signed, the floor (including the release's own), `update.max-age`;
      - generations;
-     - the process gate and the resource-limit gate, with the compiler as a child within its memory and time;
+     - the process gate and the resource-limit gate, with the compiler as a child within its memory and time (waits for the §9 decision, "Child processes and resource limits");
      - the new image checked as a scanner opens it and by the test object;
      - the free-space check;
      - publication by one rename;
