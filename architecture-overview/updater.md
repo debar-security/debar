@@ -261,7 +261,7 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
      - the format part's reading of a mirror's versions;
      - the staging folder;
      - `debar update` from `update.mirrors`.
-   - **Settings:** `update.mirrors`, `update.proxy`, `update.proxy-credentials-file`, `update.attempts`, `update.connect-timeout`, `update.receive-timeout`, `update.download-time`, `update.disk-space`.
+   - **Settings:** `update.mirrors`, `update.proxy`, `update.proxy-credentials-file`, `update.attempts`, `update.connect-timeout`, `update.receive-timeout`, `update.disk-space`; `update.download-time` arrives in build step 1.
    - **Checked by:**
      - a mirror served on loopback by the test that serves an older version, a tampered file, an unsigned file, a too-old set to an empty folder, an old database under a relabelled header and version answer, a body without end, a stall, an oversized head, a redirect from HTTPS to HTTP, and a retry-later answer, each leaving the current generation in use;
      - a proxy with credentials over plain HTTP to a remote address, refused at start;
