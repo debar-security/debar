@@ -118,6 +118,9 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
     let kind = base.byte(2);
     let flags = base.u16_at(3);
     let header = header_read(object, at, length_read(kind, flags, header_size))?;
+    if kind == MAIN && header_size < MAIN_FIXED_HEADER {
+        header.fields_missing.set(true);
+    }
     let Some(header_end) = at.checked_add(u64::from(header_size)) else {
         return Ok(Read::Refused);
     };

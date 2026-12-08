@@ -737,12 +737,46 @@ fn a_rar_ends_at_a_header_it_cannot_read() {
     }
 }
 
+fn a_main_header_shorter_than_its_fixed_fields_names_the_damage(
+    directory: &Path,
+    compiled: &CompiledImage,
+) {
+    const REQUIREMENT: &str = "A RAR Ends At A Header It Cannot Read";
+    const MARKER_AND_MAIN_HEADER: usize = 7 + 13;
+    let body = text_holding(b"MEMBERBODY", "a file after a short main header", 4);
+    let whole = rar_archive(Format::Rar4, &[Entry::file("file.txt", &body)]);
+    let fields = [0x73, 0, 0, 7, 0];
+    let mut crc = flate2::Crc::new();
+    crc.update(&fields);
+    let low_crc = u16::try_from(crc.sum() & 0xffff).unwrap();
+    let mut archive = whole[..MARKER_LENGTH].to_vec();
+    archive.extend(low_crc.to_le_bytes());
+    archive.extend(fields);
+    archive.extend_from_slice(&whole[MARKER_AND_MAIN_HEADER..]);
+
+    let found = objects(directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&body)],
+        "{REQUIREMENT} short main header"
+    );
+    assert_eq!(
+        limits(&found[0]),
+        ["damaged-structure"],
+        "{REQUIREMENT} short main header"
+    );
+}
+
 fn an_archive_that_ends_before_its_main_header_names_the_damage(
     format: Format,
     directory: &Path,
     compiled: &CompiledImage,
 ) {
     const REQUIREMENT: &str = "A RAR Ends At A Header It Cannot Read";
+    if format == Format::Rar4 {
+        a_main_header_shorter_than_its_fixed_fields_names_the_damage(directory, compiled);
+    }
     let whole = rar_archive(format, &[]);
     let marker_alone = &whole[..MARKER_LENGTH + usize::from(format == Format::Rar5)];
     let found = objects(directory, &compiled.image, marker_alone, &[]);

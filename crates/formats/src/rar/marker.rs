@@ -43,6 +43,7 @@ pub fn opening(object: &Object<'_>) -> Result<Opening, ModuleError> {
     if let Some(marker) = marker_at_the_start(&start) {
         return finished(object, marker, 0);
     }
+    let marked_as_a_self_extractor = marked_as_a_rar14_self_extractor(object)?;
     let mut piece_at = SEARCH_STARTS_AT;
     while piece_at < SEARCH_ENDS_AT {
         let searched = SEARCH_PIECE.min(SEARCH_ENDS_AT.saturating_sub(piece_at));
@@ -59,7 +60,9 @@ pub fn opening(object: &Object<'_>) -> Result<Opening, ModuleError> {
             if let Some(marker) = whole_marker(rest) {
                 return finished(object, marker, found_at);
             }
-            if rest.starts_with(RAR14_MARKER) && rar14_counts_at(object, found_at)? {
+            if rest.starts_with(RAR14_MARKER)
+                && (found_at == SEARCH_STARTS_AT || marked_as_a_self_extractor)
+            {
                 return Ok(Opening::Rar14);
             }
         }
@@ -90,10 +93,7 @@ fn whole_marker(bytes: &[u8]) -> Option<Marker> {
     }
 }
 
-fn rar14_counts_at(object: &Object<'_>, found_at: u64) -> Result<bool, ModuleError> {
-    if found_at == SEARCH_STARTS_AT {
-        return Ok(true);
-    }
+fn marked_as_a_rar14_self_extractor(object: &Object<'_>) -> Result<bool, ModuleError> {
     let mark = bytes_present(
         object,
         RAR14_SELF_EXTRACTOR_MARK_AT,
