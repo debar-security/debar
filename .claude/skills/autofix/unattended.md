@@ -1,6 +1,6 @@
 # Unattended mode
 
-How a lane (`fix`, `build`, and the `work` router in front of them) runs when no person is there to answer: started with `--unattended` in its arguments, which a scheduled `autofix` run always passes on. A run a person started in a conversation is never unattended. Everything in the lane still applies (the claim, the failing test, the root cause, `./in-toolchain cargo xtask check`, the `pr` skill); this file changes only what happens when the lane would ask a person something.
+How a lane (`fix`, `build`, and the `work` router in front of them) runs when no person is there to answer: started with `--unattended` in its arguments, which a scheduled `autofix` run always passes on. A run a person started in a conversation is never unattended. Everything in the lane still applies (the claim, the failing test, the root cause, the targeted checks, the `pr` skill); this file changes only what happens when the lane would ask a person something.
 
 ## No one to ask
 
@@ -11,7 +11,7 @@ Never ask in chat and never wait. Every point where the lane would stop for a pe
 
 ## The turn is the run
 
-The scheduler takes the end of the conversation's turn as the end of the run: it checks the worktree and moves to the next issue at once, and nothing wakes the conversation in time to finish. So never end the turn while a command the run waits on (the full check, a test run, a push) is still running, and never end it with a promise to continue. Run the command in the foreground; when it outlasts the tool's foreground limit, start it in the background and keep the turn waiting on it until it reports, then act on the result in the same turn.
+The scheduler takes the end of the conversation's turn as the end of the run: it checks the worktree and moves to the next issue at once, and nothing wakes the conversation in time to finish. So never end the turn while a command the run waits on (a test run, a lint run, a push) is still running, and never end it with a promise to continue. Run the command in the foreground; when it outlasts the tool's foreground limit, start it in the background and keep the turn waiting on it until it reports, then act on the result in the same turn.
 
 ## Hand back when
 
@@ -53,7 +53,7 @@ The lane's rules hold with no reviewer present, so they are checked, not trusted
 - Fix the source of the bad value, never where it shows. The pull request has a **Root cause** section: where the bad value or state first appears, and why. If you cannot write it, hand back.
 - Never retry, sleep, widen a match arm, add a fallback default, swallow an error, add an `allow` for a lint, skip or loosen a test, raise a throughput record, or special-case the reported input to make a test pass.
 - Never edit an existing test's expectation unless it encodes the bug itself. Say so in the pull request when you do.
-- `./in-toolchain cargo xtask check` passes. A failure you did not cause is reported in the pull request, never worked around. When the local environment cannot run the check (Docker down, the pinned databases not fetched), the issue is not at fault: release it with `./in-toolchain cargo xtask hand-back <issue> --release-only` (no comment or label; pushed work is kept on the draft), stop the run and report the failure.
+- The change's own targeted tests pass, and `cargo clippy` and `cargo fmt --check` are clean on what it touched; the full check is CI's. A failure you did not cause is reported in the pull request, never worked around. When the local environment cannot run them (Docker down, the pinned databases not fetched), the issue is not at fault: release it with `./in-toolchain cargo xtask hand-back <issue> --release-only` (no comment or label; pushed work is kept on the draft), stop the run and report the failure.
 
 ## Never unattended
 

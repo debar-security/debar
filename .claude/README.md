@@ -10,8 +10,8 @@ The catalogue of this repository's skills, agents and board tasks. The shared co
 | --- | --- |
 | `/work <anything>` | Front door: classifies the task (understand, fix, build, decide) and routes it to its lane |
 | `/explore <area>` | Read-only investigation of the code, roadmap, product, specifications and study notes; routes any change to a lane |
-| `/fix <what is broken>` | A defect: claim, failing test, named root cause, fix at the cause, full check, hand in |
-| `/build <what>` | Net-new behaviour inside an agreed design: claim, requirement through `/lazyspec`, failing test, code, full check and comparison, hand in |
+| `/fix <what is broken>` | A defect: claim, failing test, named root cause, fix at the cause, targeted checks, hand in |
+| `/build <what>` | Net-new behaviour inside an agreed design: claim, requirement through `/lazyspec`, failing test, code, targeted checks and comparison, hand in |
 | `/claim <the work \| issue>` | Find or create the issue (problem, evidence, done when; never the solution) and claim it before changing anything; stops when someone else holds it |
 | `/pr [draft \| ready \| merge \| <n>]` | Hand in the branch's claimed work as a pull request that closes its issues and moves them to In Review when ready; `main` takes no direct pushes |
 | `/autofix [--unattended] [<issue>]` | Take the next Open issue on the board (or a named one) and deliver it through its lane as a pull request, or hand it back on the issue with questions, labelled `agent-blocked`; never merges |
