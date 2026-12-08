@@ -1,14 +1,15 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use debar_formats::Fact;
+use debar_formats::{Fact, Limit};
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    Facts, FinishedObject, FormatModules, ObjectObserver, ScanSettings, Verdict, scan_with_modules,
+    Facts, FinishedObject, FormatModules, Matching, ObjectObserver, ScanReport, ScanSettings,
+    Verdict, scan_with_modules,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -121,20 +122,32 @@ fn entry(name: &str, data: &[u8], declared_size: usize) -> Vec<u8> {
     [padded(header), padded(data.to_vec())].concat()
 }
 
-fn scanned(archive: &[u8]) -> (Vec<u64>, Verdict) {
+fn report_of(archive: &[u8]) -> ScanReport {
     let compiled = compiled_image();
     let image = Image::open(&compiled).unwrap();
     let settings = ScanSettings {
         facts: Facts::Gathered,
         ..ScanSettings::default()
     };
-    let report = scan_with_modules(
+    scan_with_modules(
         &image,
         &archive,
         &settings,
         FormatModules::built_in(),
         &mut Quiet,
-    );
+    )
+}
+
+fn limits_of(archive: &[u8]) -> Vec<Limit> {
+    report_of(archive)
+        .limits
+        .iter()
+        .map(|event| event.limit)
+        .collect()
+}
+
+fn scanned(archive: &[u8]) -> (Vec<u64>, Verdict) {
+    let report = report_of(archive);
     let broken = report
         .facts
         .iter()
@@ -276,6 +289,10 @@ fn a_size_that_runs_past_the_end_is_a_broken_structure_however_its_padding_wraps
                 "newc {declared:#x} with {kept} bytes: {broken:?}"
             );
             assert_eq!(verdict, Verdict::NotWhollyScanned);
+            assert!(
+                limits_of(&hostile).contains(&Limit::DamagedStructure),
+                "newc {declared:#x} with {kept} bytes"
+            );
         }
         let old = old_binary_entry("a.txt", &[], declared);
         let (broken, verdict) = scanned(&old);
@@ -283,9 +300,14 @@ fn a_size_that_runs_past_the_end_is_a_broken_structure_however_its_padding_wraps
             broken.contains(&u64::try_from(old.len()).unwrap()),
             "old {declared:#x}: {broken:?}"
         );
+        assert!(
+            limits_of(&old).contains(&Limit::DamagedStructure),
+            "old {declared:#x}"
+        );
         assert_eq!(verdict, Verdict::NotWhollyScanned);
     }
     let odc = odc_entry("a.txt", &[], 0o37_777_777_777);
+    assert!(limits_of(&odc).contains(&Limit::DamagedStructure));
     assert_eq!(
         scanned(&odc),
         (
@@ -299,6 +321,7 @@ fn a_size_that_runs_past_the_end_is_a_broken_structure_however_its_padding_wraps
 fn an_entry_that_ends_the_archive_exactly_is_clean_with_or_without_its_padding() {
     let data = b"words and words";
     let mut padded = entry("a.txt", data, 15);
+    assert_eq!(limits_of(&padded), []);
     assert_eq!(scanned(&padded), (vec![], Verdict::NothingFound));
     padded.pop();
     assert_eq!(scanned(&padded), (vec![], Verdict::NothingFound));
@@ -306,4 +329,40 @@ fn an_entry_that_ends_the_archive_exactly_is_clean_with_or_without_its_padding()
     assert_eq!(scanned(&whole_old), (vec![], Verdict::NothingFound));
     let whole_odc = odc_entry("a.txt", data, 15);
     assert_eq!(scanned(&whole_odc), (vec![], Verdict::NothingFound));
+}
+
+#[test]
+fn damage_in_a_truncated_entry_is_recorded_though_its_detection_ends_the_scan_at_the_first_match() {
+    let archive = entry("a.txt", b"words and BODY!!", 5000);
+    let compiled = compiled_image();
+    let image = Image::open(&compiled).unwrap();
+    for matching in [Matching::FirstMatch, Matching::EveryMatch] {
+        let settings = ScanSettings {
+            matching,
+            facts: Facts::Gathered,
+            ..ScanSettings::default()
+        };
+        let report = scan_with_modules(
+            &image,
+            &archive.as_slice(),
+            &settings,
+            FormatModules::built_in(),
+            &mut Quiet,
+        );
+        assert_eq!(report.verdict, Verdict::StrongIndicator, "{matching:?}");
+        assert!(
+            report
+                .limits
+                .iter()
+                .any(|event| event.limit == Limit::DamagedStructure),
+            "{matching:?}"
+        );
+        assert!(
+            report
+                .facts
+                .iter()
+                .any(|found| found.fact == Fact::BrokenStructure { at: 132 }),
+            "{matching:?}"
+        );
+    }
 }

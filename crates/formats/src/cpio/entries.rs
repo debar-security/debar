@@ -18,6 +18,7 @@ pub struct Entries<'o> {
     name: Vec<u8>,
     trailer_seen: bool,
     damage_at: Option<u64>,
+    entry_after_the_damage: Option<ContainerEntry>,
     member: Option<PartBytes<'o>>,
     awaiting_the_member: bool,
     finished: bool,
@@ -42,6 +43,7 @@ impl<'o> Entries<'o> {
             name: Vec::new(),
             trailer_seen: false,
             damage_at: None,
+            entry_after_the_damage: None,
             member: None,
             awaiting_the_member: false,
             finished: false,
@@ -54,6 +56,9 @@ impl<'o> PartSource<'o> for Entries<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if let Some(entry) = self.entry_after_the_damage.take() {
+            return Ok(Some(ModuleOutput::Entry(entry)));
+        }
         if let Some(bytes) = self.member.take() {
             self.awaiting_the_member = true;
             return Ok(Some(ModuleOutput::Part(Part {
@@ -66,15 +71,16 @@ impl<'o> PartSource<'o> for Entries<'o> {
         {
             self.finished = true;
         }
-        if let Some(found) = self.damage_found(context) {
-            return Ok(Some(found));
-        }
         while !self.finished {
             match self.step() {
                 Ok(Step::Skipped) => {}
                 Ok(Step::Ended) => self.finished = true,
                 Ok(Step::Entry { entry, member }) => {
                     self.member = member;
+                    if let Some(found) = self.damage_found(context) {
+                        self.entry_after_the_damage = Some(entry);
+                        return Ok(Some(found));
+                    }
                     return Ok(Some(ModuleOutput::Entry(entry)));
                 }
                 Err(error) => {
