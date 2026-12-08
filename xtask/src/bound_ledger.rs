@@ -369,7 +369,7 @@ pub const LEDGER: [RecordedBound; 70] = [
         },
     },
     RecordedBound {
-        path: "crates/scan/src/scan.rs",
+        path: "crates/formats/src/context.rs",
         name: "LARGEST_OBJECT_LEFT_UNSCANNED",
         basis: Basis::Observed {
             note: "knowledge/scan-limits.md",
