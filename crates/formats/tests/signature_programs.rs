@@ -378,6 +378,65 @@ fn a_pointer_outside_every_region_ends_the_run_as_a_fault() {
     );
 }
 
+fn store_through_a_frame_variable_holding(address: u64) -> Program {
+    Program {
+        globals: starting_with(vec![0; 8]),
+        frame_bytes: 8,
+        constants: vec![address, 0x5a5a_5a5a],
+        instructions: vec![
+            I::Copy {
+                width: Width::Double,
+                destination: 0,
+                source: Program::constant(0),
+            },
+            I::Store {
+                width: Width::Word,
+                value: Program::constant(1),
+                address: Operand::Frame(0),
+            },
+            I::Load {
+                width: Width::Word,
+                destination: 0,
+                address: Program::constant(0),
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: Vec::new(),
+    }
+}
+
+fn composed(region: i32, offset: u32) -> u64 {
+    (u64::from(region.cast_unsigned()) << 32) | u64::from(offset)
+}
+
+#[test]
+fn a_store_through_a_pointer_held_in_a_frame_variable_reaches_only_the_programs_own_state() {
+    assert_eq!(
+        returning(store_through_a_frame_variable_holding(pointer_to_global(4)).run_over(b"", 100)),
+        0x5a5a_5a5a
+    );
+    for outside in [
+        pointer_to_global(5),
+        pointer_to_global(8),
+        pointer_to_global(u32::MAX),
+        composed(1_000, 0),
+        composed(-50, 0),
+        composed(-1, 32),
+        composed(-1, 30),
+        composed(i32::MIN, u32::MAX),
+        u64::MAX,
+    ] {
+        assert_eq!(
+            store_through_a_frame_variable_holding(outside).run_over(b"", 100),
+            RunEnd::Fault(ProgramFault::OutsideRegion),
+            "address {outside:#x}"
+        );
+    }
+}
+
 #[test]
 fn a_pointer_to_a_frame_variable_taken_before_a_call_still_reaches_it_after_the_call() {
     let caller = ProgramFunction {
