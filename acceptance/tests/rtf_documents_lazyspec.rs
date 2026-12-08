@@ -330,6 +330,7 @@ fn rtf_object_data_starts_only_where_the_reference_starts_it() {
         (" ", vec![]),
         ("\\par ", vec![]),
         ("0", vec!["damaged-structure".to_owned()]),
+        ("-", vec!["damaged-structure".to_owned()]),
     ] {
         let a_word_of_32_letters = embedding(&format!(
             "{}\\{}{after_the_32nd_letter}",
