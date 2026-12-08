@@ -3,14 +3,13 @@
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use debar_interfaces::{
-    DEFAULT_IMAGE_COPY_DIRECTORY, EffectiveSettings, FileResult, GivenSettings, Listing, Outcome,
-    OutputFormat, Provenance, ScanEnd, image_digest, json_line, matched_content_lines,
-    measure_scan, ready_image, scan_exit_code, scan_paths, settings_listing, text_line,
-    write_comparison_report,
+    EffectiveSettings, FileResult, GivenSettings, Listing, Outcome, OutputFormat, Provenance,
+    ScanEnd, image_digest, json_line, matched_content_lines, measure_scan, ready_image,
+    scan_exit_code, scan_paths, settings_listing, text_line, write_comparison_report,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
@@ -68,6 +67,8 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.\n\
+  comparison-report and measure-scan take image.copy-directory and image.largest-copied from\n\
+  the environment, as debar settings does.\n\
        debar matched-content --image IMAGE [--SETTING=VALUE]... INPUT\n\
   Scans INPUT for every detection, gathering facts, under the default limits, and prints as one\n\
   JSON line each everything a signature sees, in order: each object and view handed to matching\n\
@@ -79,7 +80,8 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   history one decoder keeps, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
   scan may do, a duration such as 1ms or 2s (0ms allows no work; unbounded switches the limit\n\
   off; default 120000ms); limits.depth, a level such as 0; limits.reads-per-scanned-byte, a\n\
-  count such as 4. It is for checking that what is held never changes what a signature sees,\n\
+  count such as 4; image.copy-directory and image.largest-copied, as debar settings describes\n\
+  them, which the environment may also give. It is for checking that what is held never changes what a signature sees,\n\
   and what a scan reports at a limit, not for users.";
 
 enum Unwanted {
@@ -178,46 +180,50 @@ fn main() -> ExitCode {
             unwanted,
             input,
             report,
-        } => write_comparison_report(
-            &image,
-            &input,
-            &report,
-            objects.as_deref(),
-            &unwanted.settings(
-                matching,
-                heuristic_precedence,
-                largest_object_for_regular_expressions,
-                &scan_limits,
-            ),
-            Path::new(DEFAULT_IMAGE_COPY_DIRECTORY),
-        )
-        .map_err(|error| error.to_string()),
+        } => tool_settings(Vec::new()).and_then(|effective| {
+            write_comparison_report(
+                &image,
+                &input,
+                &report,
+                objects.as_deref(),
+                &unwanted.settings(
+                    matching,
+                    heuristic_precedence,
+                    largest_object_for_regular_expressions,
+                    &scan_limits,
+                ),
+                &effective.command_settings().mapping_rules(),
+            )
+            .map_err(|error| error.to_string())
+        }),
         Request::MeasureScan {
             image,
             threads,
             matching,
             inputs,
-        } => measure_scan(
-            &image,
-            threads,
-            matching,
-            &inputs,
-            Path::new(DEFAULT_IMAGE_COPY_DIRECTORY),
-        )
-        .map(|measurement| println!("{measurement}"))
-        .map_err(|error| error.to_string()),
+        } => tool_settings(Vec::new()).and_then(|effective| {
+            measure_scan(
+                &image,
+                threads,
+                matching,
+                &inputs,
+                &effective.command_settings().mapping_rules(),
+            )
+            .map(|measurement| println!("{measurement}"))
+            .map_err(|error| error.to_string())
+        }),
         Request::MatchedContent {
             image,
             given_settings,
             input,
         } => given_settings
-            .and_then(matched_content_limits)
-            .and_then(|limits| {
+            .and_then(tool_settings)
+            .and_then(|effective| {
                 matched_content_lines(
                     &image,
                     &input,
-                    limits,
-                    Path::new(DEFAULT_IMAGE_COPY_DIRECTORY),
+                    effective.scan_settings().limits,
+                    &effective.command_settings().mapping_rules(),
                 )
                 .map(|lines| print!("{lines}"))
                 .map_err(|error| error.to_string())
@@ -331,10 +337,8 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
-    let mapped = match MappedFile::open(
-        &image_path,
-        &effective.command_settings().image_copy_directory,
-    ) {
+    let mapped = match MappedFile::open(&image_path, &effective.command_settings().mapping_rules())
+    {
         Ok(mapped) => mapped,
         Err(error) => {
             eprintln!("debar: cannot map the image: {error}");
@@ -511,7 +515,9 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-const MATCHED_CONTENT_SETTINGS: [&str; 5] = [
+const MATCHED_CONTENT_SETTINGS: [&str; 7] = [
+    "image.copy-directory",
+    "image.largest-copied",
     "memory.produced-bytes",
     "memory.decoder",
     "limits.scan-time",
@@ -550,15 +556,13 @@ fn the_value_is_not_joined(option: &str, next: Option<&str>) -> String {
     format!("{option} has no value; join the value to it with =, as in {option}={example}")
 }
 
-fn matched_content_limits(given_settings: Vec<(String, String)>) -> Result<Limits, String> {
+fn tool_settings(command_line: Vec<(String, String)>) -> Result<EffectiveSettings, String> {
     let given = GivenSettings {
         settings_file: None,
-        environment: Vec::new(),
-        command_line: given_settings,
+        environment: environment_variables(),
+        command_line,
     };
-    EffectiveSettings::from_given(&given)
-        .map(|effective| effective.scan_settings().limits)
-        .map_err(|error| error.to_string())
+    EffectiveSettings::from_given(&given).map_err(|error| error.to_string())
 }
 
 fn threads_from(options: &[OsString]) -> Option<(ThreadCount, &[OsString])> {

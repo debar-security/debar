@@ -136,3 +136,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A BCJ2 folder declaring 1 GiB or less whose PPMd models each need no more than 1 GiB, and together need more memory than this, has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder whose conversion writes over more of its own main stream than this is decoded only up to that point; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder whose conversion fails and whose main stream then refers back further than this is decoded only up to that reference, and its first file is not scanned; `damaged-structure` and `decoder` are both named among the limits reached.
+
+## image.largest-copied Bounds The Image Copied Before It Is Mapped
+
+- An image larger than this is refused before anything is made in `image.copy-directory`, naming its size and this setting's.
+- It takes no `unbounded`, and a value over 1 TiB is refused.

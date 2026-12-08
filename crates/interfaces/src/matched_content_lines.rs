@@ -2,7 +2,7 @@ use std::fmt;
 use std::path::Path;
 
 use debar_platform::input::{InputError, ScannedFile};
-use debar_platform::mapped_file::{MappedFile, MappingError};
+use debar_platform::mapped_file::{MappedFile, MappingError, MappingRules};
 use debar_scan::{
     Facts, Limits, Matching, ScanEnding, ScanSettings, Sight, Sighting, matched_content, scan,
 };
@@ -33,10 +33,10 @@ pub fn matched_content_lines(
     image_path: &Path,
     input: &Path,
     limits: Limits,
-    image_copy_directory: &Path,
+    mapping_rules: &MappingRules<'_>,
 ) -> Result<String, MatchedContentError> {
     let mapped =
-        MappedFile::open(image_path, image_copy_directory).map_err(MatchedContentError::Mapping)?;
+        MappedFile::open(image_path, mapping_rules).map_err(MatchedContentError::Mapping)?;
     let image = ready_image(&mapped).map_err(MatchedContentError::Image)?;
     let settings = ScanSettings {
         matching: Matching::EveryMatch,

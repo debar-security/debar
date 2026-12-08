@@ -16,7 +16,9 @@ use debar_matching::{
 use crate::setting_values::{Amount, Kind, OutputFormat};
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = debar_scan::DEFAULT_SPILL_DIRECTORY;
-pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = "/var/tmp";
+pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = debar_platform::mapped_file::DEFAULT_COPY_DIRECTORY;
+pub const DEFAULT_LARGEST_IMAGE_COPIED: u64 = debar_platform::mapped_file::DEFAULT_LARGEST_COPIED;
+const LARGEST_IMAGE_COPIED_TAKEN: u64 = 1024 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -96,6 +98,7 @@ pub enum SettingId {
     WalkDepth,
     SpillDirectory,
     ImageCopyDirectory,
+    ImageLargestCopied,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +167,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 32] {
+pub fn settings_table() -> [Setting; 33] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -632,6 +635,22 @@ pub fn settings_table() -> [Setting; 32] {
             bound: Bound::Resource {
                 bounds: "the filesystem that holds the copy of an image Debar does not map in place",
                 sizing: "that filesystem needs room for one copy of the image for each Debar process using one; an image on a listed filesystem is never copied",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ImageLargestCopied,
+            scope: Scope::Image,
+            setting: "largest-copied",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_LARGEST_IMAGE_COPIED,
+                largest: LARGEST_IMAGE_COPIED_TAKEN,
+            },
+            does: "The largest image Debar copies into `image.copy-directory` before mapping it; a larger image is refused, naming both sizes, before anything is written there. Only the length the image's header declares is copied: an image longer or shorter than it declares is refused, and so is a copy the filesystem of `image.copy-directory` has no room for, naming the room needed and the room available. It takes no `unbounded`, and a value over 1 TiB is refused. An image on a filesystem Debar maps in place from is never copied, whatever its size.",
+            bound: Bound::Resource {
+                bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
+                sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, and copying takes time in proportion to the image's size",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

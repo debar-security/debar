@@ -4,7 +4,7 @@ use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use memmap2::{Advice, Mmap};
@@ -28,14 +28,28 @@ const MAPPED_IN_PLACE_FROM: [(FilesystemType, &str); 7] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FilesystemType(pub i64);
 
-impl FilesystemType {
-    #[must_use]
-    pub fn is_mapped_in_place(self) -> bool {
-        MAPPED_IN_PLACE_FROM
-            .iter()
-            .any(|(listed, _)| *listed == self)
-    }
+pub const DEFAULT_COPY_DIRECTORY: &str = "/var/tmp";
+pub const DEFAULT_LARGEST_COPIED: u64 = 4 * 1024 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy)]
+pub struct DeclaredLength {
+    pub prefix_bytes: usize,
+    pub of: fn(&[u8]) -> Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MappingRules<'d> {
+    pub copy_directory: &'d Path,
+    pub largest_copied: u64,
+    pub declared_length: DeclaredLength,
+}
+
+struct FilesystemFacts {
+    kind: FilesystemType,
+    available_bytes: u64,
+}
+
+impl FilesystemFacts {
     fn of(file: &File) -> io::Result<Self> {
         let mut found = MaybeUninit::<libc::statfs>::uninit();
         // SAFETY: the descriptor is open for as long as file, and found is room for
@@ -46,7 +60,20 @@ impl FilesystemType {
         }
         // SAFETY: fstatfs returned 0, so it filled every field of found.
         let found = unsafe { found.assume_init() };
-        Ok(Self(found.f_type))
+        let block_bytes = u64::try_from(found.f_bsize).unwrap_or(0);
+        Ok(Self {
+            kind: FilesystemType(found.f_type),
+            available_bytes: found.f_bavail.saturating_mul(block_bytes),
+        })
+    }
+}
+
+impl FilesystemType {
+    #[must_use]
+    pub fn is_mapped_in_place(self) -> bool {
+        MAPPED_IN_PLACE_FROM
+            .iter()
+            .any(|(listed, _)| *listed == self)
     }
 }
 
@@ -124,6 +151,24 @@ pub enum MappingError {
         expected: u64,
         copied: u64,
     },
+    TooLargeToCopy {
+        path: PathBuf,
+        length: u64,
+        largest: u64,
+    },
+    DeclaresNoLength {
+        path: PathBuf,
+    },
+    DeclaredLengthDisagrees {
+        path: PathBuf,
+        declared: u64,
+        length: u64,
+    },
+    NoRoomForTheCopy {
+        copy_directory: PathBuf,
+        needed: u64,
+        available: u64,
+    },
     RangeOutsideTheFile {
         range: Range<usize>,
         length: usize,
@@ -192,6 +237,38 @@ impl fmt::Display for MappingError {
                 "{} held {copied} bytes when copied, not the {expected} it held when opened",
                 path.display()
             ),
+            Self::TooLargeToCopy {
+                path,
+                length,
+                largest,
+            } => write!(
+                formatter,
+                "{} is {length} bytes, more than the {largest} bytes image.largest-copied lets Debar copy before mapping it",
+                path.display()
+            ),
+            Self::DeclaresNoLength { path } => write!(
+                formatter,
+                "{} does not begin with an image header declaring its length, so it is not copied",
+                path.display()
+            ),
+            Self::DeclaredLengthDisagrees {
+                path,
+                declared,
+                length,
+            } => write!(
+                formatter,
+                "{} declares {declared} bytes but is {length} bytes long, so it is not copied",
+                path.display()
+            ),
+            Self::NoRoomForTheCopy {
+                copy_directory,
+                needed,
+                available,
+            } => write!(
+                formatter,
+                "copying the image needs {needed} bytes in {}, which has {available} bytes available",
+                copy_directory.display()
+            ),
             Self::RangeOutsideTheFile { range, length } => write!(
                 formatter,
                 "the range {range:?} is outside a mapped file of {length} bytes"
@@ -209,12 +286,12 @@ impl fmt::Display for MappingError {
 impl std::error::Error for MappingError {}
 
 impl MappedFile {
-    pub fn open(path: &Path, copy_directory: &Path) -> Result<Self, MappingError> {
-        Self::map(&Mappable::in_place_or_copied(path, copy_directory)?, path)
+    pub fn open(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
+        Self::map(&Mappable::in_place_or_copied(path, rules)?, path)
     }
 
-    pub fn open_copied(path: &Path, copy_directory: &Path) -> Result<Self, MappingError> {
-        Self::map(&Mappable::copied(path, copy_directory)?, path)
+    pub fn open_copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
+        Self::map(&Mappable::copied(path, rules)?, path)
     }
 
     #[must_use]
@@ -320,7 +397,7 @@ struct Mappable {
 }
 
 impl Mappable {
-    fn in_place_or_copied(path: &Path, copy_directory: &Path) -> Result<Self, MappingError> {
+    fn in_place_or_copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
         let source = UnchangeableFile::open(path)?;
         if source.length == 0 {
             return Ok(Self {
@@ -337,22 +414,38 @@ impl Mappable {
                 placement: Placement::InPlace,
             })
         } else {
-            Self::copy(&source, filesystem, path, copy_directory)
+            Self::copy(&source, filesystem, path, rules)
         }
     }
 
-    fn copied(path: &Path, copy_directory: &Path) -> Result<Self, MappingError> {
+    fn copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
         let source = UnchangeableFile::open(path)?;
         let filesystem = filesystem_holding(&source.file, path)?;
-        Self::copy(&source, filesystem, path, copy_directory)
+        Self::copy(&source, filesystem, path, rules)
     }
 
     fn copy(
         source: &UnchangeableFile,
         copied_from: FilesystemType,
         path: &Path,
-        copy_directory: &Path,
+        rules: &MappingRules<'_>,
     ) -> Result<Self, MappingError> {
+        if source.length > rules.largest_copied {
+            return Err(MappingError::TooLargeToCopy {
+                path: path.to_path_buf(),
+                length: source.length,
+                largest: rules.largest_copied,
+            });
+        }
+        let declared = declared_length_of(source, path, rules.declared_length)?;
+        if declared != source.length {
+            return Err(MappingError::DeclaredLengthDisagrees {
+                path: path.to_path_buf(),
+                declared,
+                length: source.length,
+            });
+        }
+        let copy_directory = rules.copy_directory;
         let failed = |reason| MappingError::Copy {
             path: path.to_path_buf(),
             copy_directory: copy_directory.to_path_buf(),
@@ -362,22 +455,28 @@ impl Mappable {
             .read(true)
             .write(true)
             .mode(ONLY_THIS_USER_READS_AND_WRITES)
-            .custom_flags(libc::O_TMPFILE | libc::O_CLOEXEC)
+            .custom_flags(libc::O_TMPFILE | libc::O_EXCL | libc::O_CLOEXEC)
             .open(copy_directory)
             .map_err(failed)?;
-        let filesystem = FilesystemType::of(&copy).map_err(failed)?;
-        if !filesystem.is_mapped_in_place() {
+        let room = FilesystemFacts::of(&copy).map_err(failed)?;
+        if !room.kind.is_mapped_in_place() {
             return Err(MappingError::CopyDirectoryNotListed {
                 copy_directory: copy_directory.to_path_buf(),
-                filesystem,
+                filesystem: room.kind,
             });
         }
-        let copied =
-            io::copy(&mut (&source.file).take(source.length), &mut copy).map_err(failed)?;
-        if copied != source.length {
+        if room.available_bytes < declared {
+            return Err(MappingError::NoRoomForTheCopy {
+                copy_directory: copy_directory.to_path_buf(),
+                needed: declared,
+                available: room.available_bytes,
+            });
+        }
+        let copied = io::copy(&mut (&source.file).take(declared), &mut copy).map_err(failed)?;
+        if copied != declared {
             return Err(MappingError::ShortenedWhileCopied {
                 path: path.to_path_buf(),
-                expected: source.length,
+                expected: declared,
                 copied,
             });
         }
@@ -389,11 +488,29 @@ impl Mappable {
     }
 }
 
+fn declared_length_of(
+    source: &UnchangeableFile,
+    path: &Path,
+    declared_length: DeclaredLength,
+) -> Result<u64, MappingError> {
+    let mut prefix = vec![0; declared_length.prefix_bytes];
+    source
+        .file
+        .read_exact_at(&mut prefix, 0)
+        .ok()
+        .and_then(|()| (declared_length.of)(&prefix))
+        .ok_or_else(|| MappingError::DeclaresNoLength {
+            path: path.to_path_buf(),
+        })
+}
+
 fn filesystem_holding(file: &File, path: &Path) -> Result<FilesystemType, MappingError> {
-    FilesystemType::of(file).map_err(|reason| MappingError::Filesystem {
-        path: path.to_path_buf(),
-        reason,
-    })
+    FilesystemFacts::of(file)
+        .map(|facts| facts.kind)
+        .map_err(|reason| MappingError::Filesystem {
+            path: path.to_path_buf(),
+            reason,
+        })
 }
 
 fn listed_filesystems() -> String {

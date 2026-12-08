@@ -190,6 +190,7 @@ By design, an attacker on the network or in control of a mirror can still withho
 | `image.path` | the image a scanner maps and the updater publishes; `--image` becomes it | the image in Debar's data folder |
 | `image.check-interval` | how often a running process reads the image's identity | 5 s |
 | `image.copy-directory` | where an image on a filesystem outside the allow-list is copied before it is mapped; it must be on a listed filesystem | `/var/tmp` |
+| `image.largest-copied` | the largest image copied before it is mapped; only the length its header declares is copied, and a copy `image.copy-directory` has no room for is refused | 4 GiB |
 | `image.stale-after` | the signatures' age past which health and native results say they are stale; scanning never stops for it | 7 days |
 | `update.directory` | the generations, locks, holds and staging | Debar's data folder |
 | `update.own-databases` | the operator's own unsigned files | none |
@@ -223,7 +224,7 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
      - the image's identity and its signatures' age read from it;
      - the filesystem allow-list, and the private copy of an image from any other filesystem.
    - **Records** the compile's peak memory on the pinned databases, on both architectures, beside the requirement that bounds it, and sets `update.compile-memory`'s default from it.
-   - **Settings:** `image.path`, `image.copy-directory`, `update.directory`, `update.own-databases`, `update.minimum-versions`, `update.max-age`, `update.compile-memory`, `update.compile-time`, `update.download-size`, `update.download-time` (which bounds a folder read's time).
+   - **Settings:** `image.path`, `image.copy-directory`, `image.largest-copied`, `update.directory`, `update.own-databases`, `update.minimum-versions`, `update.max-age`, `update.compile-memory`, `update.compile-time`, `update.download-size`, `update.download-time` (which bounds a folder read's time).
    - **Checked by:**
      - a folder holding an older, a tampered, an unsigned, a locally patched and a too-old database, and an old database under a relabelled header (with its detached signature, renamed to match, and without it), each refused with the current generation unchanged, including when no generation exists;
      - a database signed only by the older form in its header, accepted with its version and time from the signed contents, and one whose signed contents carry no time copy, accepted with its age unknown;

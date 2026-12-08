@@ -3,12 +3,14 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use debar_image::{Image, ObjectKind, SignatureGroup};
+use debar_image::{
+    DECLARED_LENGTH_PREFIX_BYTES, Image, ObjectKind, SignatureGroup, declared_image_length,
+};
 use debar_matching::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
-use debar_platform::command_line::arguments;
-use debar_platform::mapped_file::MappedFile;
-
-const IMAGE_COPY_DIRECTORY: &str = "/var/tmp";
+use debar_platform::command_line::{arguments, environment_variables};
+use debar_platform::mapped_file::{
+    DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
+};
 
 const BITS_PER_BYTE: u64 = 8;
 const MAP_ENTRY_BYTES: u64 = 64;
@@ -58,7 +60,17 @@ fn group_bound(
 }
 
 fn bound(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    let mapped = MappedFile::open(path, std::path::Path::new(IMAGE_COPY_DIRECTORY))?;
+    let mapped = MappedFile::open(
+        path,
+        &MappingRules {
+            copy_directory: &image_copy_directory(),
+            largest_copied: DEFAULT_LARGEST_COPIED,
+            declared_length: DeclaredLength {
+                prefix_bytes: DECLARED_LENGTH_PREFIX_BYTES,
+                of: declared_image_length,
+            },
+        },
+    )?;
     let image = Image::open(mapped.bytes())?;
     let search = largest_armed_search_bytes(DEFAULT_SECOND_PASS_PROGRAMS);
     let kinds = image
@@ -89,4 +101,14 @@ fn bound(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
         search
     );
     Ok(())
+}
+
+fn image_copy_directory() -> std::path::PathBuf {
+    environment_variables()
+        .into_iter()
+        .find(|(name, _)| name == "DEBAR_IMAGE__COPY_DIRECTORY")
+        .map_or_else(
+            || std::path::PathBuf::from(DEFAULT_COPY_DIRECTORY),
+            |(_, directory)| std::path::PathBuf::from(directory),
+        )
 }

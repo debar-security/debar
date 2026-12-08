@@ -28,15 +28,15 @@ use debar_image::{
     TextNormalisation, TreeRepetition, TypingRules, ValueComparison, compile_backtracking,
 };
 use debar_interfaces::{
-    ComparisonReportError, DEFAULT_IMAGE_COPY_DIRECTORY, EffectiveSettings, GivenSettings,
-    write_comparison_report,
+    ComparisonReportError, EffectiveSettings, GivenSettings, write_comparison_report,
 };
 use debar_matching::{
     DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint, ObjectContext, ObjectDigests,
     PatternRequest, PatternSettings, SecondPassRoute, UnwantedCategories, WorkMeter, scan_object,
 };
-use debar_platform::filesystem::{publish_read_only_file, write_file_atomically};
+use debar_platform::filesystem::{publish_read_only_file, regular_files_in, write_file_atomically};
 use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::mapped_file::{MappedFile, MappingError};
 use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
@@ -1194,7 +1194,9 @@ fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
             &report,
             None,
             &settings,
-            Path::new(DEFAULT_IMAGE_COPY_DIRECTORY),
+            &EffectiveSettings::defaults()
+                .command_settings()
+                .mapping_rules(),
         )
     };
 
@@ -4822,4 +4824,63 @@ fn a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
     let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
     assert_eq!(found, [LIKE_THE_LAST_ICON, UNCONDITIONAL], "{requirement}");
     assert_eq!(limits, [Limit::DeepestLevel], "{requirement}");
+}
+
+const COPIED_MEBIBYTE: u64 = 1024 * 1024;
+
+#[test]
+fn image_largest_copied_bounds_the_image_copied_before_it_is_mapped() {
+    const REQUIREMENT: &str = "image.largest-copied Bounds The Image Copied Before It Is Mapped";
+    let copy_directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("largest-copied-absent");
+    let command = EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: vec![
+            ("image.largest-copied".to_owned(), "1MiB".to_owned()),
+            (
+                "image.copy-directory".to_owned(),
+                copy_directory.display().to_string(),
+            ),
+        ],
+    })
+    .unwrap()
+    .command_settings();
+
+    let too_large = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("largest-copied-image");
+    publish_read_only_file(
+        &too_large,
+        &vec![0; usize::try_from(2 * COPIED_MEBIBYTE).unwrap()],
+    )
+    .unwrap();
+    let refused = MappedFile::open_copied(&too_large, &command.mapping_rules());
+    assert!(
+        matches!(
+            &refused,
+            Err(MappingError::TooLargeToCopy { length, largest, .. })
+                if *length == 2 * COPIED_MEBIBYTE && *largest == COPIED_MEBIBYTE
+        ),
+        "{REQUIREMENT}: {:?}",
+        refused.as_ref().err()
+    );
+    let message = refused.err().unwrap().to_string();
+    assert!(
+        message.contains("2097152") && message.contains("1048576"),
+        "{REQUIREMENT}: {message}"
+    );
+    assert!(
+        regular_files_in(&copy_directory).is_err(),
+        "{REQUIREMENT}: nothing is made in image.copy-directory"
+    );
+
+    for refused in ["unbounded", "2TiB"] {
+        let given = GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: vec![("image.largest-copied".to_owned(), refused.to_owned())],
+        };
+        assert!(
+            EffectiveSettings::from_given(&given).is_err(),
+            "{REQUIREMENT}: {refused}"
+        );
+    }
 }
