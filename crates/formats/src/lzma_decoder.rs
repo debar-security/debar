@@ -5,6 +5,7 @@ const STATES: usize = 12;
 const LARGEST_POSITION_STATES: usize = 16;
 const CONTEXTS: usize = STATES * LARGEST_POSITION_STATES;
 const LITERAL_PROBABILITIES: usize = 0x300;
+const LARGEST_LITERAL_STATE_BITS: u32 = 12;
 const LOW_LENGTH_BITS: u32 = 3;
 const MIDDLE_LENGTH_BITS: u32 = 3;
 const HIGH_LENGTH_BITS: u32 = 8;
@@ -36,13 +37,11 @@ impl LzmaProperties {
     const LARGEST_COMBINED: u8 = 224;
 
     fn literal_probabilities(self) -> usize {
-        let literal_states = 1usize
-            .checked_shl(
-                self.literal_context_bits
-                    .saturating_add(self.literal_position_bits),
-            )
-            .unwrap_or(1);
-        LITERAL_PROBABILITIES.saturating_mul(literal_states)
+        let literal_state_bits = self
+            .literal_context_bits
+            .saturating_add(self.literal_position_bits)
+            .min(LARGEST_LITERAL_STATE_BITS);
+        LITERAL_PROBABILITIES.saturating_mul(1usize << literal_state_bits)
     }
 
     #[must_use]
