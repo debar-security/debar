@@ -854,3 +854,43 @@ fn a_rejected_certificate_table_leaves_the_output_allowance_as_with_trust_off() 
     );
     assert_eq!(trusting, not_trusting);
 }
+
+#[test]
+fn a_member_of_a_certificate_table_cut_short_by_a_detection_is_never_cacheable() {
+    let table = ContainerWriter::new()
+        .stored(&detected_part())
+        .end()
+        .finish();
+    let file = ContainerWriter::new()
+        .trusted_by_its_signature(&table)
+        .end()
+        .finish();
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut cacheability = Cacheability::default();
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&file),
+        &ScanSettings::default(),
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut cacheability,
+    );
+
+    assert_ne!(report.verdict, Verdict::Trusted);
+    let member_length = ObjectBytes::length(detected_part().as_slice());
+    let members: Vec<bool> = cacheability
+        .finished
+        .iter()
+        .filter(|(_, _, length)| *length == member_length)
+        .map(|(_, cacheable, _)| *cacheable)
+        .collect();
+    assert_eq!(
+        members,
+        vec![false],
+        "a member whose scan a detection ended while trust was judged is not cacheable: {:?}",
+        cacheability.finished
+    );
+}

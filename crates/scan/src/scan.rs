@@ -691,9 +691,6 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         self.layers.push(Arrival::Part, bytes);
         let flow = self.object_steps(kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
-        if self.ledger.signature_trusts_work_ended() {
-            self.layers.mark_each_from_the_current_up_not_to_be_cached();
-        }
         self.finish_layer_after(&flow);
         let table = self.layers.pop();
         if flow? == Flow::Abort {
@@ -1212,8 +1209,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
         if self.ledger.charges_signature_trust() {
-            self.layers.mark_each_from_the_current_up_not_to_be_cached();
-            self.ledger.end_signature_trusts_work();
+            self.end_signature_trusts_work();
             return;
         }
         if self.settings.not_scanned == NotScannedRecords::Dropped {
@@ -1657,7 +1653,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         };
         if self.ledger.charges_signature_trust() {
             if alerting.is_some() {
-                self.ledger.end_signature_trusts_work();
+                self.end_signature_trusts_work();
                 return Ok(Flow::Abort);
             }
             return Ok(Flow::Continue);
@@ -1758,8 +1754,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn record_the_limit(&mut self, limit: Limit) {
         if self.ledger.charges_signature_trust() {
-            self.layers.mark_each_from_the_current_up_not_to_be_cached();
-            self.ledger.end_signature_trusts_work();
+            self.end_signature_trusts_work();
             return;
         }
         if self.observer.records_sightings() {
@@ -1777,8 +1772,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn limit_reached(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
         if self.ledger.charges_signature_trust() {
-            self.layers.mark_each_from_the_current_up_not_to_be_cached();
-            self.ledger.end_signature_trusts_work();
+            self.end_signature_trusts_work();
             return Ok(Flow::Abort);
         }
         self.record_the_limit(limit);
@@ -1814,7 +1808,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn alert_the_limit(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
         if self.ledger.charges_signature_trust() {
-            self.ledger.end_signature_trusts_work();
+            self.end_signature_trusts_work();
             return Ok(Flow::Abort);
         }
         let Some(alert) = exceeded(limit) else {
@@ -1897,6 +1891,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             .describe(kind)
             .map_err(TypingError::Kinds)?
             .ok_or(ScanFailure::KindNotDescribed(kind))
+    }
+
+    fn end_signature_trusts_work(&mut self) {
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        self.ledger.end_signature_trusts_work();
     }
 
     fn finish_layer_after(&mut self, flow: &Result<Flow, ScanFailure>) {
