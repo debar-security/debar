@@ -14,6 +14,7 @@ mod decoding;
 mod executable_layout;
 mod facts;
 mod filter_chain;
+mod flash;
 mod gzip;
 mod held_bytes;
 mod html;
@@ -55,6 +56,7 @@ pub use object::Object;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
+pub use flash::{FLASH_FILES, FlashFiles};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
@@ -82,6 +84,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,
+    &FLASH_FILES,
     &HTML_PAGES,
     &MAIL_MESSAGES,
     &PLAIN_TEXT,
