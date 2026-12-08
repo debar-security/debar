@@ -1,0 +1,689 @@
+pub enum Basis {
+    Format { fact: &'static str },
+    Observed { note: &'static str },
+    Security { risk: &'static str },
+}
+
+pub struct RecordedBound {
+    pub path: &'static str,
+    pub name: &'static str,
+    pub basis: Basis,
+}
+
+pub const LEDGER: [RecordedBound; 87] = [
+    RecordedBound {
+        path: "crates/formats/src/bzip2_stream.rs",
+        name: "LARGEST_LEVEL",
+        basis: Basis::Format {
+            fact: "the bzip2 header's block-size level is the digit 1 to 9",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/bzip2_stream.rs",
+        name: "MOST_GROUPS",
+        basis: Basis::Format {
+            fact: "a bzip2 block has two to six coding tables",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/bzip2_stream.rs",
+        name: "MOST_SELECTORS_KEPT",
+        basis: Basis::Format {
+            fact: "the bzip2 format allows 18,002 table selectors in one block",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/bzip2_stream.rs",
+        name: "LONGEST_CODE",
+        basis: Basis::Format {
+            fact: "bzip2 code lengths run from 1 to 20 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/prefix_codes.rs",
+        name: "LONGEST_CODE",
+        basis: Basis::Format {
+            fact: "the longest code of any format using the shared prefix-code table is bzip2's 20 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/deflate64.rs",
+        name: "MOST_LITERAL_LENGTH_CODES",
+        basis: Basis::Format {
+            fact: "Deflate64 defines 286 literal and length codes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/deflate64.rs",
+        name: "MOST_DISTANCE_CODES",
+        basis: Basis::Format {
+            fact: "Deflate64 defines 32 distance codes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/shannon_fano.rs",
+        name: "LONGEST_CODE",
+        basis: Basis::Format {
+            fact: "an imploded entry stores Shannon-Fano code lengths in four bits, so at most 16",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/imploded.rs",
+        name: "LONGEST_LENGTH_SYMBOL",
+        basis: Basis::Format {
+            fact: "the implode length tree has 64 symbols, 0 to 63",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pdf/filters/lzw.rs",
+        name: "LONGEST_CODE",
+        basis: Basis::Format {
+            fact: "the PDF LZW filter's codes are at most 12 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pdf/tokens.rs",
+        name: "LARGEST_LONG",
+        basis: Basis::Format {
+            fact: "the largest 64-bit signed integer, the range a PDF integer token is read into",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pdf/tokens.rs",
+        name: "LARGEST_NEGATED_LONG",
+        basis: Basis::Format {
+            fact: "the magnitude of the smallest 64-bit signed integer",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xz/headers.rs",
+        name: "LARGEST_VARIABLE_LENGTH_BYTES",
+        basis: Basis::Format {
+            fact: "an xz variable-length integer is at most nine bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/compressed_container.rs",
+        name: "MOST_LENGTH_BITS",
+        basis: Basis::Format {
+            fact: "the compressed-container copy token's length field is at most 12 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail/line_decoding.rs",
+        name: "LONGEST_UUENCODED_LINE",
+        basis: Basis::Format {
+            fact: "a uuencoded line holds at most 45 bytes, which is 60 characters and a length character",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail/message.rs",
+        name: "MOST_HEADER_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/limit-alerts.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail/message.rs",
+        name: "MOST_HEADERS",
+        basis: Basis::Observed {
+            note: "knowledge/limit-alerts.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail/walk.rs",
+        name: "MOST_PARTS_KEPT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-text-and-mail.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail/headers.rs",
+        name: "MOST_PARAMETERS_READ",
+        basis: Basis::Observed {
+            note: "knowledge/limit-alerts.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail/stored.rs",
+        name: "MOST_BLANK_LED_LINES_IN_A_ROW",
+        basis: Basis::Observed {
+            note: "knowledge/limit-alerts.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail/lines.rs",
+        name: "MOST_BYTES_A_LINE_READ_TAKES",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-text-and-mail.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/project_text.rs",
+        name: "LONGEST_PROJECT_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-vba-xlm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/project_text.rs",
+        name: "LONGEST_DOCSTRING",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-vba-xlm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/project_text.rs",
+        name: "LONGEST_HELP_FILE_PATH",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-vba-xlm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/directory.rs",
+        name: "LONGEST_DECODED_NAME_SOURCE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-ole2.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/walk.rs",
+        name: "DEEPEST_WALKED_LEVEL",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-ole2.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/walk.rs",
+        name: "MOST_STREAMS_WALKED",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-ole2.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/header.rs",
+        name: "LARGEST_SECTOR_SHIFT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-ole2.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/header.rs",
+        name: "LARGEST_DOCUMENT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-ole2.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/sectors.rs",
+        name: "LARGEST_OFFSET",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-ole2.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pdf/objects.rs",
+        name: "MOST_OBJECTS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-documents.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pdf/objects.rs",
+        name: "MOST_FILTERS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-documents.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xz/unpacked.rs",
+        name: "LARGEST_DICTIONARY",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-archives.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xz/unpacked.rs",
+        name: "LARGEST_DICTIONARY_PROPERTY",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-archives.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/page_chunks.rs",
+        name: "LONGEST_CHUNK",
+        basis: Basis::Observed {
+            note: "knowledge/normaliser-html.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/page_normaliser.rs",
+        name: "MOST_NAME_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/normaliser-html.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/page_normaliser.rs",
+        name: "MOST_VALUE_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/normaliser-html.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/page_normaliser.rs",
+        name: "MOST_ENTITY_NAME_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/normaliser-html.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/page_normaliser.rs",
+        name: "MOST_GROUPED_HIGH_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/normaliser-html.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/page_normaliser.rs",
+        name: "LARGEST_SINGLE_BYTE_ENTITY",
+        basis: Basis::Observed {
+            note: "knowledge/normaliser-html.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/script_tokeniser.rs",
+        name: "LONGEST_OPERATOR",
+        basis: Basis::Observed {
+            note: "knowledge/normaliser-html.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/seven_zip/opening.rs",
+        name: "LARGEST_ALLOCATION",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-archives.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/executable_layout/windows_executable.rs",
+        name: "MOST_DATA_DIRECTORIES",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-executables.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/executable_layout/windows_executable.rs",
+        name: "LARGEST_HASHED_SECTION",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-executables.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/executable_layout/elf.rs",
+        name: "MOST_PROGRAM_HEADERS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-executables.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/executable_layout/elf.rs",
+        name: "MOST_SECTIONS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-executables.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/headers.rs",
+        name: "LONGEST_NAME_TESTED",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-zip.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/office_open.rs",
+        name: "MOST_STEPS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-zip.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/catalogue.rs",
+        name: "MOST_OVERLAPS_TOLERATED",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-zip.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/catalogue.rs",
+        name: "LARGEST_RECORD_END",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-zip.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/scan/src/settings.rs",
+        name: "DEEPEST_THE_CALL_STACK_HOLDS",
+        basis: Basis::Security {
+            risk: "a scan recurses once per level, so a setting past the depth the call stack holds would let a setting overflow the stack",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/context.rs",
+        name: "LARGEST_OBJECT_LEFT_UNSCANNED",
+        basis: Basis::Observed {
+            note: "knowledge/scan-limits.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/certificates.rs",
+        name: "LONGEST_KEY_USAGE",
+        basis: Basis::Observed {
+            note: "knowledge/authenticode.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/certificates.rs",
+        name: "LONGEST_MODULUS",
+        basis: Basis::Observed {
+            note: "knowledge/authenticode.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/certificates.rs",
+        name: "LONGEST_SIGNATURE",
+        basis: Basis::Observed {
+            note: "knowledge/authenticode.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/certificates.rs",
+        name: "MOST_UNUSED_BITS",
+        basis: Basis::Observed {
+            note: "knowledge/authenticode.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/encoded_elements.rs",
+        name: "LONGEST_HEADER",
+        basis: Basis::Observed {
+            note: "knowledge/authenticode.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/encoded_elements.rs",
+        name: "LONGEST_FIELD_READ",
+        basis: Basis::Observed {
+            note: "knowledge/authenticode.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cabinet/catalogue.rs",
+        name: "LONGEST_STRING_READ",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-cab.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cabinet/files.rs",
+        name: "LARGEST_FILE_END",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-cab.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cpio/header.rs",
+        name: "LARGEST_HEADER_BYTES",
+        basis: Basis::Format {
+            fact: "the newc header, 6 magic bytes and 13 eight-digit hexadecimal fields, is 110 bytes, the largest of the CPIO header layouts",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cpio/name.rs",
+        name: "LONGEST_NAME_READ",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-cpio.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/decoded_child.rs",
+        name: "LARGEST_WRITE_PAST_A_LIMIT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-archives.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/executable_layout/mach_o.rs",
+        name: "LARGEST_ALIGNMENT_EXPONENT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-executables.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/executable_layout/mach_o.rs",
+        name: "MOST_COMMANDS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-executables.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/executable_layout/mach_o.rs",
+        name: "MOST_SECTIONS_IN_A_SEGMENT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-executables.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/executable_layout/windows_executable_icons/icon_bitmap.rs",
+        name: "LARGEST_SIDE",
+        basis: Basis::Observed {
+            note: "knowledge/pe-icons.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/executable_layout/windows_executable_icons/icon_scaling.rs",
+        name: "LARGEST_MEASURED_SIDE",
+        basis: Basis::Observed {
+            note: "knowledge/pe-icons.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mach_o_universal.rs",
+        name: "MOST_SLICES",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-executables.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pdf/document_parts.rs",
+        name: "HEADER_SEARCHED_WITHIN",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-documents.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder.rs",
+        name: "LONGEST_CODE",
+        basis: Basis::Format {
+            fact: "a Deflate code is at most 15 bits long",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder.rs",
+        name: "MOST_LITERAL_LENGTH_CODES",
+        basis: Basis::Format {
+            fact: "Deflate defines 286 literal and length codes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder.rs",
+        name: "MOST_DISTANCE_CODES",
+        basis: Basis::Format {
+            fact: "Deflate defines 30 distance codes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder.rs",
+        name: "LARGEST_WINDOW_BITS",
+        basis: Basis::Format {
+            fact: "a zlib stream's window is at most 2 to the 15th bytes, a window-bits value of 15",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzma_decoder.rs",
+        name: "LARGEST_COMBINED",
+        basis: Basis::Format {
+            fact: "the LZMA properties byte is (pb * 5 + lp) * 9 + lc with pb and lp at most 4 and lc at most 8, so at most 224",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzma_decoder.rs",
+        name: "LARGEST_POSITION_STATES",
+        basis: Basis::Format {
+            fact: "LZMA position bits are at most 4, so there are at most 16 position states",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzma_decoder.rs",
+        name: "LONGEST_SYMBOL_INPUT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-swf.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/flash/lzma_body.rs",
+        name: "LARGEST_DICTIONARY",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-swf.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables.rs",
+        name: "LARGEST_IMAGE",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables/attempts.rs",
+        name: "LARGEST_SKEW",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables/nrv_streams.rs",
+        name: "LARGEST_OFFSET_STEP",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables/nrv_streams.rs",
+        name: "LARGEST_LENGTH_STEP",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables/nrv_streams.rs",
+        name: "LARGEST_LENGTH_BEFORE_ITS_TWO",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables/nrv_streams.rs",
+        name: "LARGEST_OFFSET_HIGH_PART",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/arj_main_header.rs",
+        name: "LARGEST_BASIC_HEADER",
+        basis: Basis::Format {
+            fact: "an ARJ basic header is at most 2,600 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/signature_program/host_calls.rs",
+        name: "LONGEST_NEEDLE",
+        basis: Basis::Observed {
+            note: "knowledge/signature-programs.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/scan/src/not_scanned.rs",
+        name: "LONGEST_START_TESTED",
+        basis: Basis::Format {
+            fact: "a compressed SWF file starts with the three bytes CWS or ZWS, the longest start any kind left unopened is told by",
+        },
+    },
+];
+
+pub struct UnsettledBound {
+    pub path: &'static str,
+    pub name: &'static str,
+}
+
+pub const UNSETTLED_HELD_BY: u32 = 190;
+
+pub const UNSETTLED: [UnsettledBound; 14] = [
+    UnsettledBound {
+        path: "crates/formats/src/bzip2_stream.rs",
+        name: "LONGEST_RUN_WEIGHT",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/mail.rs",
+        name: "DEEPEST_MIME_NESTING",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/mail/similarity.rs",
+        name: "LONGEST_COMPARED",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/pulled.rs",
+        name: "MOST_WINDOWS_READ_AGAIN",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/pdf/object_dictionary.rs",
+        name: "LONGEST_NAME",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/pdf/filters.rs",
+        name: "MOST_OUTPUT_PER_STEP",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/xz/headers.rs",
+        name: "LARGEST_FILTER_PROPERTIES",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/seven_zip/archive_header.rs",
+        name: "MOST_CODERS",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/seven_zip/archive_header.rs",
+        name: "MOST_CODER_STREAMS",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/seven_zip/header_reader.rs",
+        name: "LARGEST_COUNT",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/seven_zip/archive_header.rs",
+        name: "LARGEST_PROPERTY_ID",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/seven_zip/archive_header.rs",
+        name: "LARGEST_HEADER_TABLE",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/executable_layout/version_information.rs",
+        name: "LONGEST_BLOCK",
+    },
+    UnsettledBound {
+        path: "crates/scan/src/settings.rs",
+        name: "LARGEST_DECODER_HISTORY_TAKEN",
+    },
+];
