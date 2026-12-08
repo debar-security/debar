@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub use key_pages::{KeyPages, KeyPagesError};
-pub use private_directory::{KeptBecause, NotRemoved, SweepOutcome};
+pub use private_directory::{KeptBecause, NotRemoved, NotTrustedBecause, SweepOutcome};
 pub use sealing::{
     CHUNK_BYTES, ChunkPlace, OpeningError, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, SLOT_BYTES,
     ScanKey, Seal, SealedSlot, SealingError, SpilledContent,
@@ -180,6 +180,10 @@ pub enum SpillSetupError {
         spill_directory: PathBuf,
         reason: io::Error,
     },
+    SpillDirectoryNotTrusted {
+        spill_directory: PathBuf,
+        because: NotTrustedBecause,
+    },
 }
 
 impl SpillSetupError {
@@ -205,7 +209,8 @@ impl SpillSetupError {
             | Self::Randomness(_)
             | Self::ProbeRead(_)
             | Self::PrivateDirectoryKeptVanishing { .. }
-            | Self::NoRenamingWithoutReplacing { .. } => false,
+            | Self::NoRenamingWithoutReplacing { .. }
+            | Self::SpillDirectoryNotTrusted { .. } => false,
         }
     }
 }
@@ -258,6 +263,35 @@ impl fmt::Display for SpillSetupError {
                 "the filesystem holding {} does not support renaming without replacing (RENAME_NOREPLACE), which the private spill directory is made with: {reason}; choose a spill.directory on another filesystem",
                 spill_directory.display()
             ),
+            Self::SpillDirectoryNotTrusted {
+                spill_directory,
+                because,
+            } => {
+                write!(
+                    formatter,
+                    "the spill directory {} ",
+                    spill_directory.display()
+                )?;
+                match because {
+                    NotTrustedBecause::OwnedBy(owner) => write!(
+                        formatter,
+                        "is owned by user {owner}, who could rename or remove what Debar makes in it; choose a spill.directory owned by the user Debar runs as or by the administrator"
+                    ),
+                    NotTrustedBecause::WritableByOthersWithoutStickyBit => write!(
+                        formatter,
+                        "may be written by other users and has no sticky bit, so they could rename or remove what Debar makes in it; set its sticky bit or choose another spill.directory"
+                    ),
+                    NotTrustedBecause::ALinkInItsPath(link) => write!(
+                        formatter,
+                        "is reached through the symbolic link {}, which could be pointed elsewhere; name the directory itself, with no link in its path",
+                        link.display()
+                    ),
+                    NotTrustedBecause::AParentStepInItsPath => write!(
+                        formatter,
+                        "names a parent step (..); name the directory itself, with no .. in its path"
+                    ),
+                }
+            }
             Self::PrivateDirectoryKeptVanishing { spill_directory } => write!(
                 formatter,
                 "the private spill directory made in {} was removed each of the {MOST_SET_UPS} times it was made",

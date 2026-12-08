@@ -34,6 +34,15 @@ What Debar writes to disk when a scan's produced bytes do not fit in memory, and
 - A lock file inside it is held locked for as long as the spill is in use.
 - Every spill file is made in the directory it locked, through that directory's descriptor, even when another directory is put at its name.
 - If it is removed while in use, the next spill file is made in a new one, under a new name.
+- A directory of another user's, a link or a file put at its name before it is opened is left as it is, and another name is drawn.
+- A random name already taken makes it draw another; nothing in the spill directory is removed to make it.
+
+## A Spill Directory Another User Could Rearrange Is Refused
+
+- The spill directory is used only if it is owned by the user Debar runs as or by the administrator.
+- One that a group or other users may write is used only if its sticky bit is set, so that no other user can rename or remove what Debar makes in it.
+- Its path is opened one component at a time, and a symbolic link or a parent step (`..`) anywhere in it is refused.
+- A refused spill directory fails the spill's setup, naming it and why.
 
 ## Setting Up The Spill Removes Spill Directories Left By Ended Processes, And Nothing Else
 

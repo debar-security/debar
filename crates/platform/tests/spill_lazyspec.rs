@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::AeadInOut;
 use aes_gcm::{Aes256Gcm, KeyInit};
-use debar_platform::spill::SweepOutcome;
 use debar_platform::spill::{
     CHUNK_BYTES, ChunkPlace, OpeningError, PAGE_BYTES, PageInChunk, SLOT_BYTES, Slot, Spill,
     SpillFile, SpillReadError, SpilledContent,
 };
+use debar_platform::spill::{NotTrustedBecause, SpillSetupError, SweepOutcome};
 
 const MARKER: &[u8] = b"PLAIN-SPILLED-BYTES-";
 const ANOTHER_USER: u32 = 54_321;
@@ -395,6 +395,7 @@ fn the_private_spill_directory_is_made_under_a_random_name_for_this_user_alone_a
     drop(first_file);
 
     a_directory_put_at_its_name_takes_no_spill_file(requirement);
+    substitutions_at_its_being_made_name_draw_another(requirement);
 
     let racing = scratch_directory("private-race");
     std::thread::scope(|scope| {
@@ -416,6 +417,169 @@ fn the_private_spill_directory_is_made_under_a_random_name_for_this_user_alone_a
         let made = std::fs::read_dir(&racing).unwrap().count();
         assert_eq!(made, 16, "{requirement}: nothing else is left behind");
     });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PutInItsPlace {
+    ALink,
+    AFile,
+    AnotherUsersDirectory,
+}
+
+const EACH_THING_PUT: [PutInItsPlace; 3] = [
+    PutInItsPlace::ALink,
+    PutInItsPlace::AFile,
+    PutInItsPlace::AnotherUsersDirectory,
+];
+
+const PUT_IN_A_FILE: &[u8] = b"put in place of a directory being made";
+
+struct EndsSubstitutingWhenDropped<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for EndsSubstitutingWhenDropped<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+struct SubstitutionPlaces {
+    spill_directory: PathBuf,
+    elsewhere: PathBuf,
+    moved_away: PathBuf,
+}
+
+fn substitutions_at_its_being_made_name_draw_another(requirement: &str) {
+    const MOST_SET_UPS: usize = 4_000;
+    let on_tmpfs = |test: &str| {
+        let directory = Path::new("/dev/shm")
+            .join(format!("debar-spill-tests-{}", std::process::id()))
+            .join(test);
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    };
+    let places = SubstitutionPlaces {
+        spill_directory: on_tmpfs("private-being-made-substituted"),
+        elsewhere: on_tmpfs("private-being-made-elsewhere"),
+        moved_away: on_tmpfs("private-being-made-moved-away"),
+    };
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (put, set_ups) = std::thread::scope(|scope| {
+        let substituting = scope.spawn(|| substitute_while_set_up(&places, &done));
+        let ends_substituting = EndsSubstitutingWhenDropped(&done);
+        let mut set_ups = 0;
+        while set_ups < MOST_SET_UPS {
+            let spill = set_up_in(&places.spill_directory, 1);
+            let found = std::fs::symlink_metadata(spill.private_directory().unwrap()).unwrap();
+            assert!(
+                found.is_dir() && found.uid() != ANOTHER_USER,
+                "{requirement}: a spill set up beside substitutions holds a directory it made"
+            );
+            set_ups += 1;
+            if set_ups % 16 == 0 && every_thing_was_put(&places.spill_directory) {
+                break;
+            }
+        }
+        drop(ends_substituting);
+        (substituting.join().unwrap(), set_ups)
+    });
+    for thing in EACH_THING_PUT {
+        assert!(
+            put.iter().any(|(kind, _)| *kind == thing),
+            "{requirement}: {thing:?} was put at a name being made within {set_ups} set-ups: {put:?}"
+        );
+    }
+    everything_put_is_kept_as_it_was(requirement, &places, &put);
+    std::fs::remove_dir_all(places.spill_directory.parent().unwrap()).unwrap();
+}
+
+fn substitute_while_set_up(
+    places: &SubstitutionPlaces,
+    done: &std::sync::atomic::AtomicBool,
+) -> Vec<(PutInItsPlace, std::ffi::OsString)> {
+    let mut put = Vec::new();
+    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+        let Some(name) = std::fs::read_dir(&places.spill_directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .find(|name| {
+                name.to_string_lossy().starts_with("debar-spill-making-")
+                    && !put.iter().any(|(_, put_at)| put_at == name)
+            })
+        else {
+            continue;
+        };
+        let being_made = places.spill_directory.join(&name);
+        let made_by_debar = std::fs::symlink_metadata(&being_made)
+            .is_ok_and(|found| found.is_dir() && found.uid() != ANOTHER_USER);
+        if !made_by_debar || std::fs::rename(&being_made, places.moved_away.join(&name)).is_err() {
+            continue;
+        }
+        let next = EACH_THING_PUT[put.len() % EACH_THING_PUT.len()];
+        let made = match next {
+            PutInItsPlace::ALink => std::os::unix::fs::symlink(&places.elsewhere, &being_made),
+            PutInItsPlace::AFile => std::fs::write(&being_made, PUT_IN_A_FILE),
+            PutInItsPlace::AnotherUsersDirectory => std::fs::create_dir(&being_made)
+                .and_then(|()| std::os::unix::fs::chown(&being_made, Some(ANOTHER_USER), None)),
+        };
+        if made.is_ok() {
+            put.push((next, name));
+        }
+    }
+    put
+}
+
+fn everything_put_is_kept_as_it_was(
+    requirement: &str,
+    places: &SubstitutionPlaces,
+    put: &[(PutInItsPlace, std::ffi::OsString)],
+) {
+    assert_eq!(
+        std::fs::read_dir(&places.elsewhere).unwrap().count(),
+        0,
+        "{requirement}: nothing is made through a link put at its name"
+    );
+    let mut held = Vec::new();
+    for entry in std::fs::read_dir(&places.spill_directory).unwrap() {
+        let path = entry.unwrap().path();
+        let found = path.symlink_metadata().unwrap();
+        if found.is_symlink() {
+            held.push(PutInItsPlace::ALink);
+        } else if found.is_file() {
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                PUT_IN_A_FILE,
+                "{requirement}"
+            );
+            held.push(PutInItsPlace::AFile);
+        } else if found.uid() == ANOTHER_USER {
+            assert_eq!(
+                std::fs::read_dir(&path).unwrap().count(),
+                0,
+                "{requirement}"
+            );
+            held.push(PutInItsPlace::AnotherUsersDirectory);
+        }
+    }
+    for kind in EACH_THING_PUT {
+        assert_eq!(
+            held.iter().filter(|held| **held == kind).count(),
+            put.iter().filter(|(put_kind, _)| *put_kind == kind).count(),
+            "{requirement}: every {kind:?} put is kept"
+        );
+    }
+}
+
+fn every_thing_was_put(spill_directory: &Path) -> bool {
+    let found: Vec<std::fs::Metadata> = std::fs::read_dir(spill_directory)
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.path().symlink_metadata().ok())
+        .collect();
+    found.iter().any(std::fs::Metadata::is_symlink)
+        && found.iter().any(std::fs::Metadata::is_file)
+        && found
+            .iter()
+            .any(|entry| entry.is_dir() && entry.uid() == ANOTHER_USER)
 }
 
 fn a_directory_put_at_its_name_takes_no_spill_file(requirement: &str) {
@@ -633,6 +797,96 @@ fn a_spill_file_leaves_no_name_in_the_spill_directory() {
         on_disk(&spill).metadata().unwrap().nlink(),
         0,
         "{requirement}"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot lock memory or read /proc")]
+fn a_spill_directory_another_user_could_rearrange_is_refused() {
+    let requirement = "A Spill Directory Another User Could Rearrange Is Refused";
+    let refused = |spill_directory: &Path| {
+        let spill = Spill::in_directory(spill_directory, NonZeroUsize::MIN);
+        let outcome = spill.set_up();
+        assert!(
+            std::fs::read_dir(spill_directory).unwrap().next().is_none(),
+            "{requirement}: nothing is made in {}",
+            spill_directory.display()
+        );
+        match outcome {
+            Err(SpillSetupError::SpillDirectoryNotTrusted {
+                spill_directory: named,
+                because,
+            }) => {
+                assert_eq!(named, spill_directory, "{requirement}");
+                because
+            }
+            other => panic!("{requirement}: {other:?}"),
+        }
+    };
+
+    let owned_by_another = scratch_directory("trust-another-owner");
+    std::os::unix::fs::chown(&owned_by_another, Some(ANOTHER_USER), None).unwrap();
+    assert_eq!(
+        refused(&owned_by_another),
+        NotTrustedBecause::OwnedBy(ANOTHER_USER),
+        "{requirement}: owned by another user"
+    );
+
+    for writable in [0o777, 0o770, 0o707] {
+        let spill_directory = scratch_directory(&format!("trust-writable-{writable:o}"));
+        std::fs::set_permissions(&spill_directory, std::fs::Permissions::from_mode(writable))
+            .unwrap();
+        assert_eq!(
+            refused(&spill_directory),
+            NotTrustedBecause::WritableByOthersWithoutStickyBit,
+            "{requirement}: mode {writable:o} without its sticky bit"
+        );
+        std::fs::set_permissions(
+            &spill_directory,
+            std::fs::Permissions::from_mode(writable | 0o1000),
+        )
+        .unwrap();
+        set_up_in(&spill_directory, 1);
+    }
+
+    let target = scratch_directory("trust-link-target");
+    std::fs::create_dir(target.join("inside")).unwrap();
+    let unrelated = target.with_file_name("debar-spill-unrelated-to-this-target");
+    let _ = std::fs::create_dir(&unrelated);
+    let links = scratch_directory("trust-links");
+    let link = links.join("planted");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    for through in [link.clone(), link.join("inside")] {
+        match Spill::in_directory(&through, NonZeroUsize::MIN).set_up() {
+            Err(SpillSetupError::SpillDirectoryNotTrusted {
+                because: NotTrustedBecause::ALinkInItsPath(found),
+                ..
+            }) => assert_eq!(found, link, "{requirement}"),
+            other => panic!("{requirement}: through {}: {other:?}", through.display()),
+        }
+    }
+    for reached in [target.clone(), target.join("inside")] {
+        let made: Vec<_> = std::fs::read_dir(&reached)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name != "inside")
+            .collect();
+        assert!(
+            made.is_empty(),
+            "{requirement}: nothing is made where a link points: {made:?}"
+        );
+    }
+
+    let with_a_parent_step = scratch_directory("trust-parent-step").join("..");
+    assert!(
+        matches!(
+            Spill::in_directory(&with_a_parent_step, NonZeroUsize::MIN).set_up(),
+            Err(SpillSetupError::SpillDirectoryNotTrusted {
+                because: NotTrustedBecause::AParentStepInItsPath,
+                ..
+            })
+        ),
+        "{requirement}: a parent step"
     );
 }
 

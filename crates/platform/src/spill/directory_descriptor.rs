@@ -4,12 +4,19 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 const ONLY_THIS_USER_READS_AND_WRITES: libc::mode_t = 0o600;
 
 pub(super) struct DirectoryDescriptor {
     opened: File,
+}
+
+#[derive(Debug)]
+pub(super) enum NotOpenedWithoutLinks {
+    ALinkInItsPath(PathBuf),
+    AParentStepInItsPath,
+    Failed(io::Error),
 }
 
 #[derive(Clone, Copy)]
@@ -19,12 +26,46 @@ pub(super) enum ChildFile {
 }
 
 impl DirectoryDescriptor {
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub(super) fn open_without_links(path: &Path) -> Result<Self, NotOpenedWithoutLinks> {
+        let mut reached = PathBuf::new();
+        let mut directory = Self::start(Path::new(".")).map_err(NotOpenedWithoutLinks::Failed)?;
+        for component in path.components() {
+            match component {
+                Component::RootDir | Component::Prefix(_) => {
+                    directory =
+                        Self::start(Path::new("/")).map_err(NotOpenedWithoutLinks::Failed)?;
+                    reached.push(component);
+                }
+                Component::CurDir => {}
+                Component::ParentDir => return Err(NotOpenedWithoutLinks::AParentStepInItsPath),
+                Component::Normal(name) => {
+                    reached.push(name);
+                    directory = match directory.open_child_place(name) {
+                        Ok(child) => child,
+                        Err(_) if directory.is_a_link(name) => {
+                            return Err(NotOpenedWithoutLinks::ALinkInItsPath(reached));
+                        }
+                        Err(reason) => return Err(NotOpenedWithoutLinks::Failed(reason)),
+                    };
+                }
+            }
+        }
+        directory
+            .opened_for_reading()
+            .map_err(NotOpenedWithoutLinks::Failed)
+    }
+
+    fn start(at: &Path) -> io::Result<Self> {
         let opened = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(path)?;
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+            .open(at)?;
         Ok(Self { opened })
+    }
+
+    fn is_a_link(&self, name: &OsStr) -> bool {
+        self.child_identity(name)
+            .is_ok_and(|found| found.file_type().is_symlink())
     }
 
     pub(super) fn metadata(&self) -> io::Result<Metadata> {
@@ -32,7 +73,22 @@ impl DirectoryDescriptor {
     }
 
     pub(super) fn set_mode(&self, mode: libc::mode_t) -> io::Result<()> {
-        self.opened.set_permissions(Permissions::from_mode(mode))
+        let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
+        std::fs::set_permissions(through_the_descriptor, Permissions::from_mode(mode))
+    }
+
+    pub(super) fn open_child_place(&self, name: &OsStr) -> io::Result<Self> {
+        let opened = self.open_at(name, libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)?;
+        Ok(Self {
+            opened: File::from(opened),
+        })
+    }
+
+    pub(super) fn opened_for_reading(&self) -> io::Result<Self> {
+        let opened = self.open_relative(c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
+        Ok(Self {
+            opened: File::from(opened),
+        })
     }
 
     pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
@@ -160,7 +216,13 @@ mod tests {
 
     #[test]
     fn only_a_name_inside_the_directory_is_reached() {
-        let directory = DirectoryDescriptor::open(Path::new("/")).unwrap();
+        let directory = DirectoryDescriptor {
+            opened: OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY)
+                .open("/")
+                .unwrap(),
+        };
         for elsewhere in ["", ".", "..", "a/b", "/etc", "../a"] {
             let name = OsStr::new(elsewhere);
             for outcome in [
@@ -171,6 +233,7 @@ mod tests {
                 directory.remove_child(name, true),
                 directory.make_child_directory(name, 0o700),
                 directory.child_identity(name).map(drop),
+                directory.open_child_place(name).map(drop),
                 directory.rename_child_without_replacing(name, OsStr::new("x")),
                 directory.rename_child_without_replacing(OsStr::new("x"), name),
             ] {
@@ -181,5 +244,77 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH, list a descriptor through /proc or tell the effective user"
+    )]
+    fn a_path_is_opened_only_if_no_component_is_a_link_or_a_parent_step() {
+        let base =
+            std::env::temp_dir().join(format!("debar-descriptor-tests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("real/inner")).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+
+        assert!(DirectoryDescriptor::open_without_links(&base.join("real/inner")).is_ok());
+        for through_a_link in [base.join("link"), base.join("link/inner")] {
+            assert!(matches!(
+                DirectoryDescriptor::open_without_links(&through_a_link),
+                Err(NotOpenedWithoutLinks::ALinkInItsPath(link)) if link == base.join("link")
+            ));
+        }
+        assert!(matches!(
+            DirectoryDescriptor::open_without_links(&base.join("real/..")),
+            Err(NotOpenedWithoutLinks::AParentStepInItsPath)
+        ));
+    }
+
+    const ANOTHER_USER: u32 = 54_321;
+    const PATH_TO_OPEN: &str = "DEBAR_TEST_PATH_TO_OPEN_WITHOUT_LINKS";
+    const OPENED_AS_ANOTHER_USER: &str =
+        "spill::directory_descriptor::tests::opens_the_path_it_is_handed_as_another_user";
+
+    #[test]
+    #[ignore = "run only by a_path_through_an_ancestor_another_user_may_only_search_is_opened"]
+    fn opens_the_path_it_is_handed_as_another_user() {
+        let path = std::env::var_os(PATH_TO_OPEN).unwrap();
+        DirectoryDescriptor::open_without_links(Path::new(&path)).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot start a process or open with O_PATH")]
+    fn a_path_through_an_ancestor_another_user_may_only_search_is_opened() {
+        use std::os::unix::process::CommandExt;
+
+        let base = std::env::temp_dir().join(format!("debar-search-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let test_binary = base.join("tests");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &test_binary).unwrap();
+        std::fs::set_permissions(&test_binary, Permissions::from_mode(0o755)).unwrap();
+        for (ancestor_mode, case) in [(0o711, "search only"), (0o755, "readable")] {
+            let ancestor = base.join(format!("ancestor-{ancestor_mode:o}"));
+            let spill = ancestor.join("spill");
+            std::fs::create_dir_all(&spill).unwrap();
+            std::fs::set_permissions(&ancestor, Permissions::from_mode(ancestor_mode)).unwrap();
+            std::os::unix::fs::chown(&spill, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
+
+            let opened = std::process::Command::new(&test_binary)
+                .args(["--exact", OPENED_AS_ANOTHER_USER, "--ignored"])
+                .env(PATH_TO_OPEN, &spill)
+                .uid(ANOTHER_USER)
+                .gid(ANOTHER_USER)
+                .output()
+                .unwrap();
+
+            assert!(
+                opened.status.success(),
+                "{case}: {}",
+                String::from_utf8_lossy(&opened.stdout)
+            );
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
