@@ -782,6 +782,55 @@ fn matched_content_ending(image: &Path, input: &Path, settings: &[&str]) -> Valu
     serde_json::from_str(lines[lines.len() - 2]).unwrap()
 }
 
+fn not_scanned_findings(image: &Path, input: &Path) -> Vec<Value> {
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(input)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let record: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    record["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["kind"] == "not-scanned")
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn an_unpacked_lzma_image_leaves_nothing_named_unscanned() {
+    let (directory, compiled) = databases("upx-lzma-wholly-scanned", None, None);
+    let input = directory.join("input");
+    let unpacked_by_lzma = [
+        ("fixed properties", lzma_fixed_properties()),
+        (
+            "properties read from the code at the entry point",
+            lzma_packed(
+                Decompressor::LzmaReadingProperties {
+                    output_length: LZMA_PLAIN_LENGTH,
+                    properties: 0x0000_0000,
+                },
+                &rebuilt_program(),
+            ),
+        ),
+        ("as UPX 3.94 and later write it", later_lzma()),
+        ("loaded 0x15 bytes in", lzma_skewed_behind_a_decoy_header()),
+    ];
+    for (case, executable) in unpacked_by_lzma {
+        write_file(&input, &executable.bytes()).unwrap();
+        assert_eq!(
+            not_scanned_findings(&compiled.image, &input),
+            Vec::<Value>::new(),
+            "LZMA, {case}"
+        );
+    }
+}
+
 #[test]
 fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
     const REQUIREMENT: &str = "An Unpacked Image Past A Limit Is Not Unpacked And Names The Limit";
