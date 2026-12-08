@@ -1,0 +1,181 @@
+# What Debar does not scan
+
+Debar matches every signature against every object it can read: the file itself, and what it unpacks or decodes from it. Where it cannot unpack or decode a kind of content, a signature written against that content cannot match it. This page lists every such kind, what Debar does with it instead, and why.
+
+A file left partly unscanned is never meant to read as clean: native mode reports a file with nothing detected and content left unscanned as not wholly scanned, naming why (`PRODUCT.md`, "Everything not scanned is reported with its cause"). Where an entry below says that does not happen yet, that is a defect, filed as [#255](https://github.com/debar-security/debar/issues/255). Compatibility mode reports nothing found for such a file, as the scanner it stands in for does.
+
+A change that drops, defers or adds support for a format updates this page in the same pull request, as `docs/beyond-the-reference.md` requires for its cases.
+
+Each kind is one `##` section with the same fields, in this order:
+
+- **What**: the format, compression method or part of a format.
+- **What Debar does instead**: how the content is matched, and what the verdict says about it.
+- **Why**: in Debar's own terms, either "not built yet", with the issue or roadmap piece that builds it, or "not planned", with the reason.
+- **Status**: "Not yet", with its issue, or "Not planned", with the date it was decided.
+
+Sections are in two groups: what is not planned, then what is not built yet.
+
+# Not planned
+
+## CAB folders compressed with Quantum
+
+- **What**: The files of a cabinet folder compressed with the Quantum method.
+- **What Debar does instead**: The cabinet's other files are scanned. Each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression` (`specs/cabinet-archives.lazyspec.md`, "A CAB File Compressed With LZX Or Quantum Is Tested And Reported As Not Wholly Scanned").
+- **Why**: No signature in the supported databases needs it, it is practically extinct in real cabinets, and a decoder with its fuzzing is not worth its cost.
+- **Status**: Not planned. Decided 2026-12-08.
+
+## Signature-program hook points inside a PDF
+
+- **What**: The points in the reading of a PDF at which a signature program attached to PDFs would run.
+- **What Debar does instead**: The PDF is scanned as any other: its objects, streams, scripts and text are matched. The two programs the supported databases attach to these points end without effect at every point measured, so leaving them out loses no detection, and nothing is recorded for them (`architecture-overview/signature-programs.md`, "The PDF hook points are not built", proposed in [#194](https://github.com/debar-security/debar/pull/194)).
+- **Why**: The only programs that exist for these points do nothing. A program that did something would be a difference a signature could observe, and no supported database holds one.
+- **Status**: Not planned. Decided 2026-12-08.
+
+# Not yet
+
+## RAR archives
+
+- **What**: RAR archives and the files in them.
+- **What Debar does instead**: The archive is matched as its own bytes; none of its files is read. With nothing detected, the file is reported nothing found, not not wholly scanned: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Roadmap piece 6 (format modules) lists it.
+- **Status**: Not yet. Roadmap piece 6.
+
+## CAB folders compressed with LZX
+
+- **What**: The files of a cabinet folder compressed with the LZX method.
+- **What Debar does instead**: As for Quantum above: each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression`.
+- **Why**: Not built yet. [#250](https://github.com/debar-security/debar/issues/250) builds it.
+- **Status**: Not yet. [#250](https://github.com/debar-security/debar/issues/250).
+
+## CPIO archives
+
+- **What**: CPIO archives and their entries.
+- **What Debar does instead**: The archive is matched as its own bytes; none of its entries is read. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. [#237](https://github.com/debar-security/debar/issues/237) builds it, in review as [#242](https://github.com/debar-security/debar/pull/242).
+- **Status**: Not yet. [#237](https://github.com/debar-security/debar/issues/237).
+
+## Other archive and compressed-file formats
+
+- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
+- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
+- **Status**: Not yet. Roadmap piece 6.
+
+## Disk images and file systems
+
+- **What**: ISO 9660, UDF and HFS+ file systems, DMG images and partition tables (MBR, GPT and APM).
+- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Roadmap piece 6.
+- **Status**: Not yet. Roadmap piece 6.
+
+## Installers
+
+- **What**: NSIS, AutoIt and InstallShield installers and the files they carry.
+- **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Roadmap piece 6.
+- **Status**: Not yet. Roadmap piece 6.
+
+## Password-protected ZIP, 7z and OLE2 content
+
+- **What**: Content that needs a password: encrypted ZIP members, encrypted 7z folders and headers, and the encrypted parts of an OLE2 document.
+- **What Debar does instead**: Nothing is decrypted. A ZIP member is matched as the bytes the archive stores for it. No file of an encrypted 7z folder is scanned, and an archive with an encrypted header has no entry scanned; its other folders are. A protected OLE2 document's streams are matched as stored. Native mode records the encryption as a fact in its findings, but the verdict does not change: with nothing detected the file is reported nothing found: a defect, [#170](https://github.com/debar-security/debar/issues/170) and [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Debar tries no password: reading a password database is listed as not built (`architecture-overview/ARCHITECTURE.md`, "What is not scanned").
+- **Status**: Not yet. [#170](https://github.com/debar-security/debar/issues/170) makes it reported.
+
+## PDF decryption
+
+- **What**: The strings and streams of an encrypted PDF, including one that opens with an empty user password.
+- **What Debar does instead**: The PDF is matched as its own bytes and as the structure Debar reads from it; encrypted strings and streams are read as stored. Nothing in Debar notices the encryption, so it reports neither the encryption nor that content was left unscanned: a defect, [#170](https://github.com/debar-security/debar/issues/170) and [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Roadmap piece 6 lists it.
+- **Status**: Not yet. Roadmap piece 6.
+
+## Excel 4 macro sheets in OLE2 workbooks
+
+- **What**: The listing of an Excel 4 (XLM) macro sheet, and decryption of an OLE2 document.
+- **What Debar does instead**: Each stream of the workbook is matched as an object of its own (`docs/beyond-the-reference.md`, "An Excel workbook with an unreadable macro sheet still has its streams matched"); no macro listing is made. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Roadmap piece 6 lists it.
+- **Status**: Not yet. Roadmap piece 6.
+
+## Other document formats
+
+- **What**: Word and Excel 2003 XML documents, XDP packages, HWP documents and OneNote files.
+- **What Debar does instead**: The file is matched as its own bytes, and read as whatever container Debar already reads it as, such as an OLE2 compound file; the format's own parts are not extracted. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Roadmap piece 6 (format modules) is in progress and has no issue for these yet.
+- **Status**: Not yet. Roadmap piece 6.
+
+## Objects embedded in RTF documents
+
+- **What**: The objects an RTF document embeds.
+- **What Debar does instead**: The document is matched as its own bytes; the embedded objects are not extracted. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. [#249](https://github.com/debar-security/debar/issues/249) builds it.
+- **Status**: Not yet. [#249](https://github.com/debar-security/debar/issues/249).
+
+## Compressed Flash files
+
+- **What**: Flash (SWF) files compressed with zlib or LZMA.
+- **What Debar does instead**: The file is matched as its compressed bytes; the content a signature written for the inflated file expects is not produced. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. [#236](https://github.com/debar-security/debar/issues/236) builds it.
+- **Status**: Not yet. [#236](https://github.com/debar-security/debar/issues/236).
+
+## `data:` URIs in web pages
+
+- **What**: The content of a `data:` URI in a web page.
+- **What Debar does instead**: The page is matched as Debar's views of it (the page, without comments, without tags, and its normalised scripts); the URI's content is not decoded and matched as an object of its own. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Roadmap piece 6 lists it.
+- **Status**: Not yet. Roadmap piece 6.
+
+## UTF-16 web pages
+
+- **What**: Web pages encoded as UTF-16.
+- **What Debar does instead**: The page is matched as its own bytes; Debar does not decode it to text, so no view is made from what the page says. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Roadmap piece 6 lists it.
+- **Status**: Not yet. Roadmap piece 6.
+
+## Mail bounces found by typing lines
+
+- **What**: A bounced message inside a mail's body that is found by typing the body's lines, not by the message's encoding line.
+- **What Debar does instead**: The body is matched as the part of the message it is; the bounced message is not found and scanned as an object of its own. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Roadmap piece 6 lists it.
+- **Status**: Not yet. Roadmap piece 6.
+
+## ZIP members compressed by a method Debar does not read
+
+- **What**: ZIP members compressed by a method other than stored, Deflate, Deflate64, bzip2 or Implode, such as LZMA, PPMd, Shrink and Reduce.
+- **What Debar does instead**: The archive is matched as its own bytes and the other members are scanned; the content of such a member is not. With nothing detected, the file is reported nothing found: a defect, [#95](https://github.com/debar-security/debar/issues/95) and [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. No piece or issue builds these methods, and [#95](https://github.com/debar-security/debar/issues/95) makes Debar report the skip.
+- **Status**: Not yet. [#95](https://github.com/debar-security/debar/issues/95).
+
+## Windows executables packed by a packer Debar does not unpack
+
+- **What**: Windows executables packed by any packer except UPX's NRV methods, which [#103](https://github.com/debar-security/debar/issues/103) builds.
+- **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises no packer, so nothing says so. With nothing detected, the file is reported nothing found: a defect, [#103](https://github.com/debar-security/debar/issues/103) and [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. Roadmap piece 6 lists unpackers.
+- **Status**: Not yet. [#103](https://github.com/debar-security/debar/issues/103).
+
+## UPX's LZMA method
+
+- **What**: Windows executables packed by UPX with its LZMA method.
+- **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is not looked at. With nothing detected, the file is reported nothing found: a defect, [#103](https://github.com/debar-security/debar/issues/103) and [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. [#252](https://github.com/debar-security/debar/issues/252) builds it.
+- **Status**: Not yet. [#252](https://github.com/debar-security/debar/issues/252).
+
+## Executables embedded in other files
+
+- **What**: A Windows executable embedded in another executable, a ZIP or an OLE2 file, at an offset where it would run as its own object.
+- **What Debar does instead**: The carrier is scanned and the embedded bytes are matched as part of it; the embedded executable is not scanned as an object of its own, so the signatures placed by an executable's layout and the section hashes cannot match it. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. [#88](https://github.com/debar-security/debar/issues/88) builds it.
+- **Status**: Not yet. [#88](https://github.com/debar-security/debar/issues/88).
+
+## Image hashes
+
+- **What**: Decoding an image to compute the fuzzy hash that some signatures test.
+- **What Debar does instead**: The image is matched as its encoded bytes; signatures that test an image hash cannot match. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **Why**: Not built yet. No piece or issue builds it.
+- **Status**: Not yet. No issue.
+
+## Signature programs
+
+- **What**: Signature programs: the code a signature runs when its trigger matches, to report a detection or hand back new content.
+- **What Debar does instead**: The programs are compiled into the image and their triggers match, but nothing runs them, so a detection a program would make is missing. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255). The design records each program that could have run as content not built ([#194](https://github.com/debar-security/debar/pull/194)).
+- **Why**: Not built yet. Roadmap piece 7.
+- **Status**: Not yet. Roadmap piece 7, [#187](https://github.com/debar-security/debar/issues/187).
