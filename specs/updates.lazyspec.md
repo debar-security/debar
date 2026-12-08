@@ -84,10 +84,15 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - The refusal names `--replace-unaccounted-image`, and `image.path` is left as it was.
 - With `--replace-unaccounted-image`, the update publishes over it.
 
+## An update.directory Serves One image.path
+
+- The first update records its `image.path` in `update.directory`.
+- An update naming another `image.path` with that `update.directory` is refused, naming both, and neither image changes.
+
 ## An Update Keeps The Current Generation And The Newest update.keep-previous Before It
 
-- After each publish, `update.directory` holds the current generation and at most `update.keep-previous` earlier ones, the newest.
-- A generation left unpublished by a crash is one of the earlier ones, removed once it is not among the newest.
+- After each publish, `update.directory` holds the current generation and at most `update.keep-previous` earlier ones: first the one `image.path` served when the update started, then the newest others that were published.
+- A generation that was never published, such as one a crash left, is removed, whatever its number.
 
 ## An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image
 

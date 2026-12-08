@@ -3,6 +3,7 @@
 mod compiler_child;
 mod database_set;
 mod generations;
+mod image_path_refusal;
 mod publication;
 mod staging;
 mod update_error;
@@ -14,12 +15,14 @@ use std::time::Duration;
 use debar_clamav_update_rules::TEST_OBJECT;
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
-    FilesystemError, FolderLock, free_bytes_for_this_user, identity_of, on_the_same_filesystem,
-    refuse_unless_only_this_user_may_write,
+    BoundedReadError, FilesystemError, FolderLock, free_bytes_for_this_user, identity_of,
+    on_the_same_filesystem, read_file_of_at_most, refuse_unless_only_this_user_may_write,
+    sync_folder, write_new_read_only_file,
 };
 
 pub use compiler_child::{CompileConfinement, CompileFailure};
 pub use database_set::{DatabaseRecord, SignedTime};
+pub use image_path_refusal::ImagePathRefusal;
 pub use update_error::UpdateError;
 
 use crate::database_set::{DatabaseSet, MinimumVersions, refuse_a_stale_set};
@@ -27,6 +30,8 @@ use crate::generations::{BuildingGeneration, Generations};
 use crate::staging::Staging;
 
 const LOCK_FILE_NAME: &str = "lock";
+const IMAGE_PATH_RECORD: &str = "image-path";
+const LONGEST_RECORDED_IMAGE_PATH: u64 = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateSettings {
@@ -55,6 +60,7 @@ pub struct Publication {
 pub enum AfterPublishing {
     NotSyncedAfterTheRename(FilesystemError),
     StagingNotRemoved(FilesystemError),
+    NotRecordedAsPublished(Box<UpdateError>),
     EarlierGenerationsNotRemoved(Box<UpdateError>),
 }
 
@@ -64,6 +70,10 @@ impl fmt::Display for AfterPublishing {
             Self::NotSyncedAfterTheRename(error) => write!(
                 formatter,
                 "the folder of image.path could not be synced after the rename, so the publication may not survive a crash: {error}"
+            ),
+            Self::NotRecordedAsPublished(error) => write!(
+                formatter,
+                "the new generation could not be recorded as published, so it will not be kept as a rollback target once it is not current: {error}"
             ),
             Self::EarlierGenerationsNotRemoved(error) => write!(
                 formatter,
@@ -107,6 +117,7 @@ pub fn update_from_folder(
 ) -> Result<UpdateOutcome, UpdateError> {
     let image_folder = refuse_unsafe_folders(settings)?;
     let _locks = take_both_locks(settings, &image_folder)?;
+    refuse_a_store_serving_another_image_path(settings)?;
     publication::sweep_partial_links(&settings.image_path)?;
     let generations = Generations::in_directory(&settings.directory)?;
     generations.sweep_unfinished()?;
@@ -190,8 +201,18 @@ fn update_through(
         Ok(warnings) => warnings,
         Err(error) => return Err(finished.discard(error)),
     };
-    if let Err(error) = generations
-        .remove_all_but_the_current_and_the_previous(finished.name(), settings.keep_previous)
+    if let Err(error) = generations.record_as_published(finished.name()) {
+        warnings.push(AfterPublishing::NotRecordedAsPublished(Box::new(error)));
+    }
+    let the_rename_is_durable = !warnings
+        .iter()
+        .any(|warning| matches!(warning, AfterPublishing::NotSyncedAfterTheRename(_)));
+    if the_rename_is_durable
+        && let Err(error) = generations.keep_the_current_and_the_previous(
+            finished.name(),
+            current.map(generations::Generation::name),
+            settings.keep_previous,
+        )
     {
         warnings.push(AfterPublishing::EarlierGenerationsNotRemoved(Box::new(
             error,
@@ -212,6 +233,33 @@ fn update_through(
     })
 }
 
+fn refuse_a_store_serving_another_image_path(settings: &UpdateSettings) -> Result<(), UpdateError> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let record = settings.directory.join(IMAGE_PATH_RECORD);
+    let given = settings.image_path.as_os_str().as_bytes();
+    match read_file_of_at_most(&record, LONGEST_RECORDED_IMAGE_PATH) {
+        Ok(recorded) if recorded == given => Ok(()),
+        Ok(recorded) => Err(UpdateError::ImagePathRefused(
+            ImagePathRefusal::ServedByAnotherImagePath {
+                directory: settings.directory.clone(),
+                recorded: PathBuf::from(std::ffi::OsStr::from_bytes(&recorded)),
+                given: settings.image_path.clone(),
+            },
+        )),
+        Err(BoundedReadError::Unreadable(error))
+            if error.reason.kind() == std::io::ErrorKind::NotFound =>
+        {
+            write_new_read_only_file(&record, given).map_err(UpdateError::Filesystem)?;
+            sync_folder(&settings.directory).map_err(UpdateError::Filesystem)
+        }
+        Err(BoundedReadError::Unreadable(error)) => Err(UpdateError::Filesystem(error)),
+        Err(BoundedReadError::LargerThan { path, .. }) => {
+            Err(UpdateError::GenerationRecordMalformed { path })
+        }
+    }
+}
+
 fn refuse_an_image_no_generation_accounts_for(
     settings: &UpdateSettings,
     current: Option<&generations::Generation>,
@@ -219,10 +267,12 @@ fn refuse_an_image_no_generation_accounts_for(
 ) -> Result<(), UpdateError> {
     let published = identity_of(&settings.image_path).map_err(UpdateError::Filesystem)?;
     match (current, published, unaccounted) {
-        (None, Some(_), UnaccountedImage::Refuse) => Err(UpdateError::ImageNotFromThisStore {
-            image_path: settings.image_path.clone(),
-            directory: settings.directory.clone(),
-        }),
+        (None, Some(_), UnaccountedImage::Refuse) => Err(UpdateError::ImagePathRefused(
+            ImagePathRefusal::NotFromThisStore {
+                image_path: settings.image_path.clone(),
+                directory: settings.directory.clone(),
+            },
+        )),
         (Some(_), _, _) | (None, None, _) | (None, Some(_), UnaccountedImage::Replace) => Ok(()),
     }
 }
@@ -247,10 +297,12 @@ fn refuse_unsafe_folders(settings: &UpdateSettings) -> Result<PathBuf, UpdateErr
     if !on_the_same_filesystem(&settings.directory, &image_folder)
         .map_err(UpdateError::Filesystem)?
     {
-        return Err(UpdateError::ImageOnAnotherFilesystem {
-            image_path: settings.image_path.clone(),
-            directory: settings.directory.clone(),
-        });
+        return Err(UpdateError::ImagePathRefused(
+            ImagePathRefusal::OnAnotherFilesystem {
+                image_path: settings.image_path.clone(),
+                directory: settings.directory.clone(),
+            },
+        ));
     }
     Ok(image_folder)
 }

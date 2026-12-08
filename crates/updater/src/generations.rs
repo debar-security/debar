@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{
     FileIdentity, hard_link, identity_of, make_file_read_only_by_all, make_folder_read_only,
-    make_private_folder, read_file_or_pipe_within, remove_folder_and_contents, rename, sync_folder,
-    write_new_read_only_file,
+    make_private_folder, read_file_or_pipe_within, remove_file, remove_folder_and_contents, rename,
+    sync_folder, write_new_read_only_file,
 };
 
 use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
@@ -24,6 +24,7 @@ const ACCOUNT_FILE: &str = "account.json";
 const RECORD_FILE: &str = "databases.list";
 const UNKNOWN_TIME: &str = "unknown";
 const NAME_DIGITS: usize = 20;
+const PUBLISHED_SUFFIX: &str = ".published";
 
 pub(crate) struct Generations {
     root: PathBuf,
@@ -61,7 +62,9 @@ impl Generations {
         Ok(text_names_in(&self.root)?
             .into_iter()
             .filter(|name| {
-                name.len() == NAME_DIGITS && name.bytes().all(|byte| byte.is_ascii_digit())
+                name.len() == NAME_DIGITS
+                    && name.bytes().all(|byte| byte.is_ascii_digit())
+                    && name.parse::<u64>().is_ok()
             })
             .map(|name| Generation {
                 folder: self.root.join(&name),
@@ -82,22 +85,65 @@ impl Generations {
         Ok(None)
     }
 
-    pub(crate) fn remove_all_but_the_current_and_the_previous(
+    pub(crate) fn record_as_published(&self, name: &str) -> Result<(), UpdateError> {
+        write_new_read_only_file(&self.published_marker(name), b"")
+            .map_err(UpdateError::Filesystem)?;
+        sync_folder(&self.root).map_err(UpdateError::Filesystem)
+    }
+
+    pub(crate) fn keep_the_current_and_the_previous(
         &self,
         current: &str,
+        served_at_the_start: Option<&str>,
         keep_previous: u64,
     ) -> Result<(), UpdateError> {
-        let mut earlier: Vec<Generation> = self
+        let names = text_names_in(&self.root)?;
+        let mut others: Vec<Generation> = self
             .finished()?
             .into_iter()
             .filter(|generation| generation.name != current)
             .collect();
-        earlier.sort_by(|newer, older| older.name.cmp(&newer.name));
-        let kept = usize::try_from(keep_previous).unwrap_or(usize::MAX);
-        for generation in earlier.iter().skip(kept) {
-            remove_folder_and_contents(&generation.folder).map_err(UpdateError::Filesystem)?;
+        others.sort_by(|newer, older| older.name.cmp(&newer.name));
+        let was_published = |name: &str| {
+            names
+                .iter()
+                .any(|marker| marker.strip_suffix(PUBLISHED_SUFFIX) == Some(name))
+        };
+        let rollback_targets = served_at_the_start
+            .filter(|served| *served != current)
+            .into_iter()
+            .chain(
+                others
+                    .iter()
+                    .map(|generation| generation.name.as_str())
+                    .filter(|name| Some(*name) != served_at_the_start && was_published(name)),
+            )
+            .take(usize::try_from(keep_previous).unwrap_or(usize::MAX))
+            .map(str::to_owned)
+            .collect::<Vec<String>>();
+        for generation in others {
+            if !rollback_targets.contains(&generation.name) {
+                self.retire(&generation)?;
+            }
         }
         Ok(())
+    }
+
+    fn retire(&self, generation: &Generation) -> Result<(), UpdateError> {
+        let marker = self.published_marker(&generation.name);
+        if identity_of(&marker)
+            .map_err(UpdateError::Filesystem)?
+            .is_some()
+        {
+            remove_file(&marker).map_err(UpdateError::Filesystem)?;
+        }
+        let retired = self.root.join(random_name(UNFINISHED_PREFIX)?);
+        rename(&generation.folder, &retired).map_err(UpdateError::Filesystem)?;
+        remove_folder_and_contents(&retired).map_err(UpdateError::Filesystem)
+    }
+
+    fn published_marker(&self, name: &str) -> PathBuf {
+        self.root.join(format!("{name}{PUBLISHED_SUFFIX}"))
     }
 
     fn next_name(&self) -> Result<String, UpdateError> {
@@ -117,6 +163,10 @@ pub(crate) struct Generation {
 }
 
 impl Generation {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     fn databases_folder(&self) -> PathBuf {
         self.folder.join(DATABASES_FOLDER)
     }

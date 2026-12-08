@@ -13,19 +13,13 @@ use debar_platform::process::ProcessError;
 use debar_platform::randomness::RandomnessUnavailable;
 
 use crate::database_set::FloorSource;
+use crate::image_path_refusal::ImagePathRefusal;
 
 #[derive(Debug)]
 pub enum UpdateError {
     ImagePathHasNoFolder(PathBuf),
     FolderRefused(FolderRefusal),
-    ImageNotFromThisStore {
-        image_path: PathBuf,
-        directory: PathBuf,
-    },
-    ImageOnAnotherFilesystem {
-        image_path: PathBuf,
-        directory: PathBuf,
-    },
+    ImagePathRefused(ImagePathRefusal),
     Lock(FolderLockError),
     Filesystem(FilesystemError),
     SourceRead(TimedReadError),
@@ -88,24 +82,7 @@ impl fmt::Display for UpdateError {
                 path.display()
             ),
             Self::FolderRefused(refusal) => write!(formatter, "{refusal}"),
-            Self::ImageNotFromThisStore {
-                image_path,
-                directory,
-            } => write!(
-                formatter,
-                "image.path {} holds an image no generation in update.directory {} accounts for, so publishing could put older databases over it; give --replace-unaccounted-image to replace it",
-                image_path.display(),
-                directory.display()
-            ),
-            Self::ImageOnAnotherFilesystem {
-                image_path,
-                directory,
-            } => write!(
-                formatter,
-                "image.path {} is not on the same filesystem as update.directory {}, so a generation cannot be published by one rename",
-                image_path.display(),
-                directory.display()
-            ),
+            Self::ImagePathRefused(refusal) => write!(formatter, "{refusal}"),
             Self::Lock(error) => write!(formatter, "{error}"),
             Self::Filesystem(error) => write!(formatter, "{error}"),
             Self::SourceRead(error) => write!(formatter, "{error}"),

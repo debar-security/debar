@@ -645,44 +645,57 @@ fn an_update_keeps_the_current_generation_and_the_newest_update_keep_previous_be
         let mut names: Vec<String> = fs::read_dir(&generations_folder)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.len() == 20)
             .collect();
         names.sort();
         names
     };
-    let unpublished = "00000000000000000000";
-    let mut previous: Option<PathBuf> = None;
-    for round in 0..4_usize {
+    let mut round = 0_u32;
+    let mut update = || {
+        round += 1;
         fs::write(
             own.join("own.hdb"),
-            format!(
-                "{}:{}:{OWN_SIGNATURE_NAME}.{round}\n",
-                "0".repeat(32),
-                round + 1
-            ),
+            format!("{}:{round}:{OWN_SIGNATURE_NAME}.{round}\n", "0".repeat(32)),
         )
         .unwrap();
-        if round == 2 {
-            fs::create_dir(generations_folder.join(unpublished)).unwrap();
-        }
         let output = deployment.update(&[&own_setting]);
         assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
         let current = deployment
             .generation_of_the_published_image()
             .expect(REQUIREMENT);
-        let names = generations();
-        assert!(names.len() <= 2, "{REQUIREMENT}: round {round}: {names:?}");
-        assert!(current.is_dir(), "{REQUIREMENT}");
-        if let Some(previous) = &previous {
-            assert!(previous.is_dir(), "{REQUIREMENT}: round {round}: {names:?}");
-        }
-        if round >= 2 {
-            assert!(
-                !names.iter().any(|name| name == unpublished),
-                "{REQUIREMENT}: round {round}: {names:?}"
-            );
-        }
-        previous = Some(current);
-    }
+        current.file_name().unwrap().to_str().unwrap().to_owned()
+    };
+
+    let first = update();
+    let left_by_a_crash = "00000000000000000009";
+    fs::create_dir(generations_folder.join(left_by_a_crash)).unwrap();
+    let second = update();
+    assert_eq!(
+        generations(),
+        [first.clone(), second.clone()],
+        "{REQUIREMENT}: the generation served at the start stays, the newer leftover goes"
+    );
+
+    let third = update();
+    assert_eq!(
+        generations(),
+        [second.clone(), third.clone()],
+        "{REQUIREMENT}"
+    );
+
+    let rolled_back_to = generations_folder
+        .join(&second)
+        .join("compiled")
+        .join("image");
+    let link = deployment.root.join("rollback-link");
+    fs::hard_link(&rolled_back_to, &link).unwrap();
+    fs::rename(&link, &deployment.image_path).unwrap();
+    let fourth = update();
+    assert_eq!(
+        generations(),
+        [second, fourth],
+        "{REQUIREMENT}: the generation rolled back to by hand stays, the newer {third} goes"
+    );
 }
 
 #[test]
@@ -763,6 +776,32 @@ fn an_update_refuses_to_publish_over_an_image_no_generation_in_update_directory_
         "{REQUIREMENT}: {replaced:?}"
     );
     assert_ne!(first.published(), published, "{REQUIREMENT}");
+}
+
+#[test]
+fn an_update_directory_serves_one_image_path() {
+    const REQUIREMENT: &str = "An update.directory Serves One image.path";
+    let deployment = Deployment::new("one-image-path", &EVERY_PINNED_FILE);
+    let output = deployment.update(&[]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    let published = deployment.published();
+
+    let other_image_path = deployment.root.join("published").join("other-image");
+    let refused = deployment.update(&[&format!("--image.path={}", other_image_path.display())]);
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    let message = text(&refused.stderr);
+    for named in [&deployment.image_path, &other_image_path] {
+        assert!(
+            message.contains(&named.display().to_string()),
+            "{REQUIREMENT}: {refused:?}"
+        );
+    }
+    assert_eq!(deployment.published(), published, "{REQUIREMENT}");
+    assert!(!other_image_path.exists(), "{REQUIREMENT}");
 }
 
 #[test]
