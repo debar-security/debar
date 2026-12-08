@@ -9,7 +9,9 @@ const RETURN: u16 = 0x06;
 const INSTRUCTIONS_BEFORE_THE_CHECKS: usize = 4;
 const SYSTEM_CALL_NUMBER_OFFSET: u32 = 0;
 const ARCHITECTURE_OFFSET: u32 = 4;
+const FIRST_ARGUMENT_LOW_WORD_OFFSET: u32 = 16;
 const SECOND_ARGUMENT_LOW_WORD_OFFSET: u32 = 24;
+const THE_CALLING_PROCESS: u32 = 0;
 
 const SET_MODE_FILTER: libc::c_uint = 1;
 const FILTER_FLAG_SYNCHRONISE_THREADS: libc::c_ulong = 1;
@@ -131,6 +133,7 @@ struct Rules<'a> {
     refused: &'a [u32],
     unreviewed_above: Option<u32>,
     refused_requests: Option<(u32, &'a [u32])>,
+    only_on_the_calling_process: Option<u32>,
 }
 
 pub(super) struct SystemCallFilter {
@@ -141,10 +144,12 @@ impl SystemCallFilter {
     pub(super) fn for_this_machine() -> Option<Self> {
         let refused = numbers(&REFUSED_SYSTEM_CALLS)?;
         let ioctl = u32::try_from(libc::SYS_ioctl).ok()?;
+        let resource_limits = u32::try_from(libc::SYS_prlimit64).ok()?;
         Self::on_this_machine(Rules {
             refused: &refused,
             unreviewed_above: Some(HIGHEST_REVIEWED_SYSTEM_CALL),
             refused_requests: Some((ioctl, &REFUSED_IOCTL_REQUESTS)),
+            only_on_the_calling_process: Some(resource_limits),
         })
     }
 
@@ -154,6 +159,7 @@ impl SystemCallFilter {
             refused: &refused,
             unreviewed_above: None,
             refused_requests: None,
+            only_on_the_calling_process: None,
         })
     }
 
@@ -209,6 +215,7 @@ fn filtering(architecture: Architecture, rules: Rules<'_>) -> Option<Vec<Instruc
     let checks = usize::from(architecture.first_foreign_number.is_some())
         .checked_add(usize::from(rules.unreviewed_above.is_some()))?
         .checked_add(usize::from(rules.refused_requests.is_some()))?
+        .checked_add(usize::from(rules.only_on_the_calling_process.is_some()))?
         .checked_add(rules.refused.len())?;
     let allow_at = INSTRUCTIONS_BEFORE_THE_CHECKS.checked_add(checks)?;
     let request_check_at = allow_at.checked_add(1)?;
@@ -216,7 +223,13 @@ fn filtering(architecture: Architecture, rules: Rules<'_>) -> Option<Vec<Instruc
         Some((_, requests)) => requests.len().checked_add(2)?,
         None => 0,
     };
-    let refuse_at = request_check_at.checked_add(request_check_length)?;
+    let caller_check_at = request_check_at.checked_add(request_check_length)?;
+    let caller_check_length = if rules.only_on_the_calling_process.is_some() {
+        3
+    } else {
+        0
+    };
+    let refuse_at = caller_check_at.checked_add(caller_check_length)?;
     let not_existing_at = refuse_at.checked_add(1)?;
     let distance =
         |from: usize, to: usize| u8::try_from(to.checked_sub(from.checked_add(1)?)?).ok();
@@ -239,6 +252,10 @@ fn filtering(architecture: Architecture, rules: Rules<'_>) -> Option<Vec<Instruc
         let to_request_check = distance(instructions.len(), request_check_at)?;
         instructions.push(jump(JUMP_IF_EQUAL, system_call, to_request_check, 0));
     }
+    if let Some(system_call) = rules.only_on_the_calling_process {
+        let to_caller_check = distance(instructions.len(), caller_check_at)?;
+        instructions.push(jump(JUMP_IF_EQUAL, system_call, to_caller_check, 0));
+    }
     for number in rules.refused {
         let to_refuse = distance(instructions.len(), refuse_at)?;
         instructions.push(jump(JUMP_IF_EQUAL, *number, to_refuse, 0));
@@ -250,6 +267,12 @@ fn filtering(architecture: Architecture, rules: Rules<'_>) -> Option<Vec<Instruc
             let to_refuse = distance(instructions.len(), refuse_at)?;
             instructions.push(jump(JUMP_IF_EQUAL, *request, to_refuse, 0));
         }
+        instructions.push(give(ALLOW));
+    }
+    if rules.only_on_the_calling_process.is_some() {
+        instructions.push(load(FIRST_ARGUMENT_LOW_WORD_OFFSET));
+        let to_refuse = distance(instructions.len(), refuse_at)?;
+        instructions.push(jump(JUMP_IF_EQUAL, THE_CALLING_PROCESS, 0, to_refuse));
         instructions.push(give(ALLOW));
     }
     instructions.push(give(REFUSE_AS_NOT_PERMITTED));
@@ -306,6 +329,16 @@ mod tests {
     };
 
     fn verdict(program: &[Instruction], architecture: u32, number: u32, request: u32) -> u32 {
+        verdict_with(program, architecture, number, 0, request)
+    }
+
+    fn verdict_with(
+        program: &[Instruction],
+        architecture: u32,
+        number: u32,
+        first_argument: u32,
+        second_argument: u32,
+    ) -> u32 {
         let mut accumulator = 0;
         let mut at = 0;
         loop {
@@ -316,7 +349,8 @@ mod tests {
                     accumulator = match instruction.operand {
                         SYSTEM_CALL_NUMBER_OFFSET => number,
                         ARCHITECTURE_OFFSET => architecture,
-                        SECOND_ARGUMENT_LOW_WORD_OFFSET => request,
+                        FIRST_ARGUMENT_LOW_WORD_OFFSET => first_argument,
+                        SECOND_ARGUMENT_LOW_WORD_OFFSET => second_argument,
                         other => panic!("loads an unexpected offset {other}"),
                     }
                 }
@@ -339,12 +373,14 @@ mod tests {
     }
 
     const IOCTL: u32 = 16;
+    const RESOURCE_LIMITS: u32 = 302;
 
     fn confining(refused: &[u32]) -> Rules<'_> {
         Rules {
             refused,
             unreviewed_above: Some(469),
             refused_requests: Some((IOCTL, &REFUSED_IOCTL_REQUESTS)),
+            only_on_the_calling_process: Some(RESOURCE_LIMITS),
         }
     }
 
@@ -353,6 +389,7 @@ mod tests {
             refused,
             unreviewed_above: None,
             refused_requests: None,
+            only_on_the_calling_process: None,
         }
     }
 
@@ -474,6 +511,24 @@ mod tests {
             verdict(&program, architecture.audit_code, ioctl, 0x5401),
             ALLOW
         );
+        let resource_limits = u32::try_from(libc::SYS_prlimit64).unwrap();
+        assert_eq!(
+            verdict_with(&program, architecture.audit_code, resource_limits, 0, 9),
+            ALLOW
+        );
+        for another_process in [1, 4242, u32::MAX] {
+            assert_eq!(
+                verdict_with(
+                    &program,
+                    architecture.audit_code,
+                    resource_limits,
+                    another_process,
+                    9
+                ),
+                REFUSE_AS_NOT_PERMITTED,
+                "{another_process}"
+            );
+        }
     }
 
     #[test]
