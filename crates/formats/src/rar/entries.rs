@@ -412,7 +412,7 @@ impl Entries<'_> {
             EntryKind::File => {}
             EntryKind::Directory | EntryKind::Link => return EntryOutcome::NothingToScan,
         }
-        if file.encrypted {
+        if file.encrypted() {
             return EntryOutcome::NotScanned(NotScanned::Encrypted);
         }
         if file.split_before || file.split_after {

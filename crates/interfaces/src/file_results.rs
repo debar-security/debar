@@ -77,6 +77,7 @@ impl Content {
             | Limit::MissingVolume
             | Limit::AlternateDataStream
             | Limit::ServiceData
+            | Limit::Encrypted
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
             | Limit::IconGroupEntries
