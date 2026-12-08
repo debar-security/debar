@@ -121,6 +121,7 @@ pub fn update_from_folder(
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
     let image_folder = refuse_unsafe_folders(settings)?;
+    refuse_an_image_folder_inside_the_update_directory(settings, &image_folder)?;
     let _locks = take_both_locks(settings, &image_folder)?;
     refuse_an_image_folder_inside_the_update_directory(settings, &image_folder)?;
     let served_image_path = served_image_path(settings, &image_folder)?;
@@ -195,7 +196,7 @@ fn update_through(
     let minimum_versions = MinimumVersions::from_settings(&settings.minimum_versions);
     let set = DatabaseSet::from_current_and_taken(current, taken, &minimum_versions, settings)?;
     let own_unchanged = match current {
-        Some(current) => current.own_databases_match(&own_databases, settings)?,
+        Some(current) => current.own_databases_match(&own_databases)?,
         None => false,
     };
     let now = time_since_the_epoch().map_err(UpdateError::Clock)?;

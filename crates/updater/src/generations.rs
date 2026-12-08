@@ -3,9 +3,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{
-    FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
-    make_folder_read_only, make_private_folder, read_file_or_pipe_within, remove_file,
-    remove_folder_and_contents, rename, sync_folder, write_new_read_only_file,
+    BoundedReadError, FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
+    make_folder_read_only, make_private_folder, read_file_of_at_most, read_file_or_pipe_within,
+    remove_file, remove_folder_and_contents, rename, sync_folder, write_new_read_only_file,
 };
 
 use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
@@ -205,13 +205,23 @@ impl Generation {
             .collect()
     }
 
-    pub(crate) fn own_databases_match(
-        &self,
-        own: &OwnDatabases,
-        settings: &UpdateSettings,
-    ) -> Result<bool, UpdateError> {
-        let held = OwnDatabases::read_folder(&self.own_databases_folder(), settings)?;
-        Ok(held.files == own.files)
+    pub(crate) fn own_databases_match(&self, own: &OwnDatabases) -> Result<bool, UpdateError> {
+        let folder = self.own_databases_folder();
+        let held_names = names_that_are_text_in(&folder)?;
+        if !held_names.iter().eq(own.files.iter().map(|(name, _)| name)) {
+            return Ok(false);
+        }
+        for (name, contents) in &own.files {
+            let most_bytes = u64::try_from(contents.len()).unwrap_or(u64::MAX);
+            match read_file_of_at_most(&folder.join(name), most_bytes) {
+                Ok(held) if held == *contents => {}
+                Ok(_) | Err(BoundedReadError::LargerThan { .. }) => return Ok(false),
+                Err(BoundedReadError::Unreadable(error)) => {
+                    return Err(UpdateError::Filesystem(error));
+                }
+            }
+        }
+        Ok(true)
     }
 }
 

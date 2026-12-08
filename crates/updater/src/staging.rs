@@ -64,7 +64,7 @@ impl Staging {
             let signature =
                 detached_signature_name(database, &contents).map_err(UpdateError::NotVerified)?;
             keep(&received, database, &contents, settings)?;
-            if names.contains(&signature) {
+            if names.binary_search(&signature).is_ok() {
                 let detached = intake.read(&source.join(&signature))?;
                 keep(&received, &signature, &detached, settings)?;
             }
@@ -100,7 +100,7 @@ fn verified_database(
     let contents = read_file(&database_path).map_err(UpdateError::Filesystem)?;
     let signature_name =
         detached_signature_name(file, &contents).map_err(UpdateError::NotVerified)?;
-    let detached = if names.contains(&signature_name) {
+    let detached = if names.binary_search(&signature_name).is_ok() {
         Some(read_file(&received.join(&signature_name)).map_err(UpdateError::Filesystem)?)
     } else {
         None
@@ -203,8 +203,9 @@ impl<'a> Intake<'a> {
     }
 
     pub(crate) fn names_in(&mut self, folder: &Path) -> Result<Vec<String>, UpdateError> {
-        let names = text_names_in_within(folder, self.bytes_left, self.time_left(folder)?)
+        let mut names = text_names_in_within(folder, self.bytes_left, self.time_left(folder)?)
             .map_err(|error| self.against_the_whole_deadline(error))?;
+        names.sort_unstable();
         let name_bytes = names
             .iter()
             .map(|name| {

@@ -6,6 +6,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::fmt::Write as _;
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
@@ -818,6 +819,16 @@ fn an_update_directory_serves_one_image_path() {
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     let published = deployment.published();
 
+    let record = deployment.directory.join("image-path");
+    fs::remove_file(&record).unwrap();
+    let recovered = deployment.update(&[]);
+    assert_eq!(
+        recovered.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {recovered:?}"
+    );
+    assert!(record.exists(), "{REQUIREMENT}: the binding is recovered");
+
     let other_image_path = deployment.root.join("published").join("other-image");
     let refused = deployment.update(&[&format!("--image.path={}", other_image_path.display())]);
     assert_eq!(
@@ -874,6 +885,32 @@ fn a_generation_serving_without_its_published_record_stays_a_rollback_target() {
         .collect();
     kept.sort();
     assert_eq!(kept, [second, third, fourth]);
+}
+
+#[test]
+fn own_databases_held_beyond_a_lowered_update_download_size_do_not_refuse_the_next_update() {
+    const EICAR_HASH: &str = "44d88612fea8a8f36de82e1278abb02f:68:Debar.Own.Eicar";
+    let deployment = Deployment::new(
+        "own-beyond-download-size",
+        &["bytecode.cvd", "bytecode-339.cvd.sign"],
+    );
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    let mut held = format!("{EICAR_HASH}\n");
+    for line in 1..=20_000 {
+        writeln!(held, "{line:032x}:{line}:{OWN_SIGNATURE_NAME}.{line}").unwrap();
+    }
+    fs::write(own.join("own.hdb"), held).unwrap();
+    let first = deployment.update(&[&own_setting]);
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let held_bytes = fs::metadata(own.join("own.hdb")).unwrap().len();
+
+    fs::write(own.join("own.hdb"), format!("{EICAR_HASH}\n")).unwrap();
+    let lowered = held_bytes / 2;
+    let second = deployment.update(&[&own_setting, &format!("--update.download-size={lowered}")]);
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
 }
 
 #[test]
