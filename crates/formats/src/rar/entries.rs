@@ -379,7 +379,7 @@ impl Entries<'_> {
         };
         let walk_ends_or = |outcome: EntryOutcome| {
             if in_a_volume && file.split_after {
-                EntryOutcome::SkippedWhereTheReferencesWalkEnds(outcome.not_scanned_because())
+                EntryOutcome::SkippedWhereTheRequiredWalkEnds(outcome.not_scanned_because())
             } else {
                 outcome
             }
@@ -453,7 +453,7 @@ impl Entries<'_> {
             }
             EntryOutcome::NothingToScan => {}
             EntryOutcome::NotScanned(reason) => self.not_scanned(reason, context),
-            EntryOutcome::SkippedWhereTheReferencesWalkEnds(reason) => {
+            EntryOutcome::SkippedWhereTheRequiredWalkEnds(reason) => {
                 if let Some(reason) = reason {
                     self.not_scanned(reason, context);
                 }
@@ -560,7 +560,7 @@ enum EntryOutcome {
     CutShort(Stored),
     NothingToScan,
     NotScanned(NotScanned),
-    SkippedWhereTheReferencesWalkEnds(Option<NotScanned>),
+    SkippedWhereTheRequiredWalkEnds(Option<NotScanned>),
     WalkEnded,
 }
 
@@ -568,7 +568,7 @@ impl EntryOutcome {
     const fn not_scanned_because(&self) -> Option<NotScanned> {
         match self {
             Self::NotScanned(reason) => Some(*reason),
-            Self::SkippedWhereTheReferencesWalkEnds(reason) => *reason,
+            Self::SkippedWhereTheRequiredWalkEnds(reason) => *reason,
             Self::Scanned(_) | Self::CutShort(_) | Self::NothingToScan | Self::WalkEnded => None,
         }
     }

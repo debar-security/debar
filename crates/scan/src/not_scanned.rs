@@ -122,7 +122,9 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::CpioOld | ObjectKind::CpioOdc | ObjectKind::CpioNewc | ObjectKind::CpioCrc => {
             Some(content("cpio-archive"))
         }
-        ObjectKind::Rar | ObjectKind::RarSelfExtracting => Some(content("rar-archive")),
+        ObjectKind::Rar | ObjectKind::RarSelfExtracting | ObjectKind::Rar5SelfExtracting => {
+            Some(content("rar-archive"))
+        }
         ObjectKind::Arj => Some(content("arj-archive")),
         ObjectKind::ArjSelfExtracting => Some(KindLeftUnopened {
             shown_by: Some(Structure::ArjMainHeader),

@@ -6,7 +6,7 @@ mod nrv_streams;
 mod rebuilt_image;
 mod working_image;
 
-use debar_image::{EngineFeature, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
@@ -80,7 +80,10 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
         }
         Ok(Some(ModuleOutput::Part(Part {
             bytes: PartBytes::Kept(production.finished()),
-            role: PartRole::Child { kind: None },
+            role: PartRole::Child {
+                kind: None,
+                found_by: FoundBy::TheReference,
+            },
         })))
     }
 }

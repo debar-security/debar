@@ -466,16 +466,26 @@ fn a_comment_is_withheld_when_an_opening_header_is_broken(comment: &[u8]) {
         archive.extend(after_the_comment);
 
         let found = objects(&directory, &compiled.image, &archive, &[]);
+        let without_extra_content = debar_scan(
+            &directory,
+            &compiled.image,
+            &archive,
+            &["--limits.extra-files=0"],
+        );
 
-        let scanned = if withheld {
-            Vec::new()
-        } else {
-            vec![sha256(text)]
-        };
         assert_eq!(
             hashes(&members(&found)),
-            scanned,
+            [sha256(text)],
             "{REQUIREMENT} {format:?} {case}"
+        );
+        let left_out_as_extra_content = without_extra_content["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["limit"] == "extra-files");
+        assert_eq!(
+            left_out_as_extra_content, withheld,
+            "{REQUIREMENT} {format:?} {case}: {without_extra_content}"
         );
         assert_eq!(
             limits(&found[0]),

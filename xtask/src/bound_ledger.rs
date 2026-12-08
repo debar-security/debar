@@ -669,6 +669,13 @@ pub const LEDGER: [RecordedBound; 94] = [
             note: "knowledge/format-modules-rar.md",
         },
     },
+    RecordedBound {
+        path: "crates/scan/src/settings.rs",
+        name: "MOST_EXTRA_BYTES_HELD_TAKEN",
+        basis: Basis::Security {
+            risk: "extra content is held in memory and never spilled, so a `limits.extra-size` past this would let a setting make one scan hold memory without bound",
+        },
+    },
 ];
 
 pub struct UnsettledBound {

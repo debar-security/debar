@@ -1202,6 +1202,17 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
+    const fn most_finds_acted_on(&self, action: OffsetAction, most_recorded: u64) -> Option<u64> {
+        match action {
+            OffsetAction::Embedded(embedded) if embedded.recorded_up_to_the_file_count => {
+                self.settings.limits.most_files
+            }
+            OffsetAction::Recorded | OffsetAction::RetypesTheObject | OffsetAction::Embedded(_) => {
+                Some(most_recorded)
+            }
+        }
+    }
+
     fn found_at_offsets(
         &mut self,
         passed_as: ObjectKind,
@@ -1216,19 +1227,17 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 continue;
             };
             let beyond_the_reference = description.recognition.found_by == FoundBy::DebarAlone;
-            let cap = match action {
-                OffsetAction::Embedded(embedded) if embedded.recorded_up_to_the_file_count => {
-                    self.settings.limits.most_files
-                }
-                OffsetAction::Recorded
-                | OffsetAction::RetypesTheObject
-                | OffsetAction::Embedded(_) => Some(most_recorded),
-            };
+            let cap = self.most_finds_acted_on(action, most_recorded);
             if !beyond_the_reference {
                 if cap.is_some_and(|cap| recorded >= cap) {
                     if found.offset > last_taken
                         && self.settings.not_scanned == NotScannedRecords::Kept
-                        && self.would_act_past_the_count(action, &description, found.kind, passed_as)
+                        && self.would_act_past_the_count(
+                            action,
+                            &description,
+                            found.kind,
+                            passed_as,
+                        )
                     {
                         self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
                     }
@@ -2005,8 +2014,14 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::MissingVolume
         | Limit::AlternateDataStream
         | Limit::ServiceData
-        | Limit::Encrypted => true,
-        Limit::ScanTime
+        | Limit::Encrypted
+        | Limit::EncryptedExtraContent => true,
+        Limit::ExtraSize
+        | Limit::ExtraFiles
+        | Limit::AddedScanTime
+        | Limit::ExtraContentFailed
+        | Limit::ExtraDepth
+        | Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan
         | Limit::MostFiles

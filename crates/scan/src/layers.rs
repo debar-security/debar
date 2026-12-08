@@ -216,14 +216,6 @@ impl<'o> Layers<'o> {
         (nearest, objects.next())
     }
 
-    pub(crate) fn nearest_object_kind(&self) -> ObjectKind {
-        self.objects_from_the_current_up()
-            .next()
-            .unwrap_or(&self.top_level)
-            .kind
-            .unwrap_or(ObjectKind::Untyped)
-    }
-
     pub(crate) fn ancestor_kinds(&self) -> Vec<ObjectKind> {
         self.objects_from_the_current_up()
             .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))

@@ -138,6 +138,39 @@ fn debar_scan(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]
     }
 }
 
+fn an_extra_size_over_a_gibibyte_is_refused(
+    directory: &Path,
+    image: &Path,
+    contents: &[u8],
+    requirement: &str,
+) {
+    let input = directory.join("scanned-under-a-setting");
+    write_file(&input, contents).unwrap();
+    let scanned_with = |extra_size: &str| {
+        Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .arg("scan")
+            .arg("--image")
+            .arg(image)
+            .arg(format!("--limits.extra-size={extra_size}"))
+            .arg(&input)
+            .output()
+            .unwrap()
+    };
+    for refused in ["unbounded", "2GiB"] {
+        let output = scanned_with(refused);
+        assert!(!output.status.success(), "{requirement}: {refused}");
+        assert!(output.stdout.is_empty(), "{requirement}: {refused}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("limits.extra-size"),
+            "{requirement}: {refused}"
+        );
+    }
+    let output = scanned_with("1GiB");
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(record["verdict"], "detected", "{requirement}: {record}");
+}
+
 fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
     directory: &Path,
     compiled: &CompiledImage,
@@ -290,6 +323,7 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
         Format::Rar5,
         &[Entry::file("inside.gz", &encoder.finish().unwrap())],
     ));
+    an_extra_size_over_a_gibibyte_is_refused(&directory, &compiled.image, &carrier, REQUIREMENT);
     let decompressed = debar_scan(&directory, &compiled.image, &carrying_a_gzip_file, &[]);
     assert_eq!(decompressed.verdict, "detected", "{REQUIREMENT}");
     assert_eq!(decompressed.detections, [MEMBER], "{REQUIREMENT}");
