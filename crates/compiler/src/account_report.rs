@@ -1,6 +1,9 @@
-use debar_clamav_signatures::{Account, FileAccount, LineOutcome};
+use debar_clamav_signatures::{
+    Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
+};
 use debar_image::{
     Image, ImageError, Provenance, RecordedForm, SectionExtent, SectionKind, SignatureGroup,
+    SignaturePrograms,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -14,7 +17,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         .sections()
         .iter()
         .map(|section| section_report(&opened, section, recognition_group))
-        .collect();
+        .collect::<Result<_, _>>()?;
     let databases: Vec<Value> = opened
         .databases()?
         .iter()
@@ -42,6 +45,10 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         })
         .collect();
     Ok(json!({
+        "signature_programs": programs_report(
+            &account.programs,
+            &programs_carrying_code(program_section(&opened)?)?,
+        ),
         "image": {
             "bytes": image.len(),
             "sha256": lowercase_hex(&Sha256::digest(image)),
@@ -58,7 +65,7 @@ fn section_report(
     opened: &Image<'_>,
     section: &SectionExtent,
     recognition_group: Option<SignatureGroup>,
-) -> Value {
+) -> Result<Value, ImageError> {
     let recognises_types = section.kind == SectionKind::PatternGroup
         && recognition_group.is_some_and(|group| group.0 == section.qualifier);
     let window_overlap = if section.kind == SectionKind::PatternGroup {
@@ -90,17 +97,12 @@ fn section_report(
     let plug_ins = (section.kind == SectionKind::PlugInSubsignatures)
         .then(|| plug_in_report(opened, SignatureGroup(section.qualifier)))
         .flatten();
-    let triggered_programs = (section.kind == SectionKind::SignaturePrograms)
-        .then(|| {
-            opened.signature_programs().ok().flatten().map(|programs| {
-                programs
-                    .programs()
-                    .filter(|program| program.as_ref().is_ok_and(|program| program.triggered))
-                    .count()
-            })
-        })
-        .flatten();
-    json!({
+    let triggered_programs = if section.kind == SectionKind::SignaturePrograms {
+        triggered_program_count(program_section(opened)?)?
+    } else {
+        None
+    };
+    Ok(json!({
         "triggered_programs": triggered_programs,
         "plug_in_subsignatures": plug_ins,
         "window_overlap": window_overlap,
@@ -113,7 +115,104 @@ fn section_report(
         "qualifier": format!("{:#08x}", section.qualifier),
         "bytes": section.range.len(),
         "items": section.item_count,
+    }))
+}
+
+fn program_record_unreadable() -> ImageError {
+    ImageError::CarriedSectionMalformed(SectionKind::SignaturePrograms)
+}
+
+fn program_section<'m>(image: &Image<'m>) -> Result<Option<SignaturePrograms<'m>>, ImageError> {
+    let Some(programs) = image.signature_programs()? else {
+        return Ok(None);
+    };
+    let listed = image
+        .sections()
+        .iter()
+        .find(|section| section.kind == SectionKind::SignaturePrograms)
+        .map(|section| section.item_count);
+    if listed != Some(u64::from(programs.count())) {
+        return Err(program_record_unreadable());
+    }
+    Ok(Some(programs))
+}
+
+fn triggered_program_count(
+    programs: Option<SignaturePrograms<'_>>,
+) -> Result<Option<usize>, ImageError> {
+    let Some(programs) = programs else {
+        return Ok(None);
+    };
+    let mut triggered = 0usize;
+    for program in programs.programs() {
+        if program.map_err(|_| program_record_unreadable())?.triggered {
+            triggered = triggered.saturating_add(1);
+        }
+    }
+    Ok(Some(triggered))
+}
+
+fn programs_carrying_code(
+    programs: Option<SignaturePrograms<'_>>,
+) -> Result<Vec<bool>, ImageError> {
+    let Some(programs) = programs else {
+        return Ok(Vec::new());
+    };
+    programs
+        .programs()
+        .map(|program| {
+            program
+                .map(|program| program.body.is_some())
+                .map_err(|_| program_record_unreadable())
+        })
+        .collect()
+}
+
+fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value {
+    let code_in_image = |program: &ProgramAccount| {
+        usize::try_from(program.image_program.0)
+            .ok()
+            .and_then(|record| carrying_code.get(record))
+            .copied()
+            .unwrap_or(false)
+    };
+    let runnable = programs
+        .iter()
+        .filter(|program| program.readiness == ProgramReadiness::Runnable)
+        .count();
+    let listed: Vec<Value> = programs
+        .iter()
+        .map(|program| match &program.readiness {
+            ProgramReadiness::Runnable => json!({
+                "container": program.container,
+                "identifier": program.identifier,
+                "state": "runnable",
+                "code_in_image": code_in_image(program),
+            }),
+            ProgramReadiness::NotYetRunnable(needs) => json!({
+                "container": program.container,
+                "identifier": program.identifier,
+                "state": "not yet runnable",
+                "awaits": needs.iter().map(|need| need_name(*need)).collect::<Vec<_>>(),
+                "code_in_image": code_in_image(program),
+            }),
+        })
+        .collect();
+    json!({
+        "runnable": runnable,
+        "not_yet_runnable": programs.len().saturating_sub(runnable),
+        "programs": listed,
     })
+}
+
+fn need_name(need: ProgramNeed) -> String {
+    match need {
+        ProgramNeed::HookPoint(kind) => format!("hook point: {kind:?}"),
+        ProgramNeed::HostCall(name) => format!("host call: {name}"),
+        ProgramNeed::ExecutableFacts => "executable facts".to_owned(),
+        ProgramNeed::Operation(name) => format!("operation: {name}"),
+        ProgramNeed::LayoutBeyondForm => "a layout the program form cannot hold".to_owned(),
+    }
 }
 
 fn plug_in_report(image: &Image<'_>, group: SignatureGroup) -> Option<Value> {
@@ -217,4 +316,142 @@ fn lowercase_hex(bytes: &[u8]) -> String {
         let _ = write!(text, "{byte:02x}");
         text
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::indexing_slicing, clippy::unwrap_used)]
+
+    use std::ops::Range;
+
+    use super::{account_report, programs_report};
+    use debar_clamav_signatures::{Account, ProgramAccount, ProgramNeed, ProgramReadiness};
+    use debar_image::{
+        Image, ImageBuilder, ImageError, PointerNumbering, ProgramKind, ProgramRules, SectionKind,
+        SignatureProgram, SignatureProgramId,
+    };
+
+    fn rules() -> ProgramRules {
+        ProgramRules {
+            pointers: PointerNumbering {
+                globals: 7,
+                first_buffer: 8,
+                first_frame: -1,
+                frame_step: -1,
+                renumbered_on_return: true,
+            },
+            facts: Vec::new(),
+            most_active_frames: 1,
+            largest_frame: 8,
+        }
+    }
+
+    fn image_with_one_program() -> Vec<u8> {
+        let mut builder = ImageBuilder::new();
+        builder.set_program_rules(rules());
+        builder
+            .add_signature_program(SignatureProgram {
+                identifier: "x.cbc".to_owned(),
+                kind: ProgramKind::Logical,
+                from_signed_container: false,
+                triggered: true,
+                body: None,
+            })
+            .unwrap();
+        builder.finish().unwrap()
+    }
+
+    fn program_section_range(image: &[u8]) -> Range<usize> {
+        Image::open(image)
+            .unwrap()
+            .sections()
+            .iter()
+            .find(|section| section.kind == SectionKind::SignaturePrograms)
+            .unwrap()
+            .range
+            .clone()
+    }
+
+    fn word_at(image: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(image[at..at.checked_add(4).unwrap()].try_into().unwrap())
+    }
+
+    fn set_word(image: &mut [u8], at: usize, value: u32) {
+        image[at..at.checked_add(4).unwrap()].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn refused(image: &[u8]) -> bool {
+        matches!(
+            account_report(&Account::default(), image),
+            Err(ImageError::CarriedSectionMalformed(
+                SectionKind::SignaturePrograms
+            ))
+        )
+    }
+
+    #[test]
+    fn an_unreadable_program_section_fails_the_account() {
+        let image = image_with_one_program();
+        let report = account_report(&Account::default(), &image).unwrap();
+        let listed = report["image"]["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|section| section["kind"] == "signature programs")
+            .cloned()
+            .unwrap();
+        assert_eq!(listed["triggered_programs"], 1);
+
+        let section = program_section_range(&image);
+        let mut miscounted = image.clone();
+        set_word(&mut miscounted, section.start, 1);
+        assert!(
+            refused(&miscounted),
+            "a record count the directory disagrees with"
+        );
+
+        let rules_length =
+            usize::try_from(word_at(&image, section.start.checked_add(4).unwrap())).unwrap();
+        let program_length_at = section
+            .start
+            .checked_add(8)
+            .unwrap()
+            .checked_add(rules_length)
+            .unwrap();
+        let mut damaged = image;
+        let program_length = word_at(&damaged, program_length_at);
+        set_word(
+            &mut damaged,
+            program_length_at,
+            program_length.checked_sub(1).unwrap(),
+        );
+        assert!(refused(&damaged), "a program record that does not decode");
+
+        let without_programs = ImageBuilder::new().finish().unwrap();
+        assert!(account_report(&Account::default(), &without_programs).is_ok());
+    }
+
+    #[test]
+    fn programs_sharing_a_member_name_are_told_apart_by_their_image_record() {
+        let account = |container: &str, record, readiness| ProgramAccount {
+            container: container.to_owned(),
+            identifier: "x.cbc".to_owned(),
+            image_program: SignatureProgramId(record),
+            readiness,
+        };
+        let programs = [
+            account(
+                "first.cvd",
+                0,
+                ProgramReadiness::NotYetRunnable(vec![ProgramNeed::ExecutableFacts]),
+            ),
+            account("second.cvd", 1, ProgramReadiness::Runnable),
+        ];
+        let report = programs_report(&programs, &[false, true]);
+        let listed = &report["programs"];
+        assert_eq!(listed[0]["container"], "first.cvd");
+        assert_eq!(listed[0]["code_in_image"], false);
+        assert_eq!(listed[1]["container"], "second.cvd");
+        assert_eq!(listed[1]["code_in_image"], true);
+    }
 }

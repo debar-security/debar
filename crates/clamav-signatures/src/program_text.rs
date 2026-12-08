@@ -1,12 +1,13 @@
 use std::fmt;
 
-use debar_image::{
-    ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramKind,
-    ProgramOperand, ProgramOperation, ProgramType, ProgramValue,
-};
+use debar_image::ProgramKind;
 
 use crate::FUNCTIONALITY_LEVEL;
 use crate::line_text::{lines, without_line_ending};
+use crate::parsed_program::{
+    ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramOperand,
+    ProgramOperation, ProgramType, ProgramValue,
+};
 use crate::program_interface::{
     FIRST_DEFINED_TYPE, INTERFACE_FUNCTIONS, INTERFACE_TYPES, InterfaceTypeKind,
 };
@@ -1126,7 +1127,12 @@ fn prepare(
             .len()
             .saturating_add(function.constants.len());
         for instruction in function.blocks.iter().flatten() {
-            if usize::try_from(instruction.destination).unwrap_or(usize::MAX) >= slots.max(1) {
+            let destinations = if instruction.operation.writes_destination() {
+                slots
+            } else {
+                slots.max(1)
+            };
+            if usize::try_from(instruction.destination).unwrap_or(usize::MAX) >= destinations {
                 return Err(MalformedProgram::NotPrepared("a destination out of range"));
             }
             for operand in &instruction.operands {

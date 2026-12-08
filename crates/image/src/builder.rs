@@ -43,7 +43,7 @@ use crate::plug_in_subsignatures::{
     self, PendingComparison, PendingExpression, PendingImageHash, PendingPlugIns, PlugInsNotBuilt,
 };
 use crate::selection_filters::{self, GroupAnchors};
-use crate::signature_programs::{self, SignatureProgram};
+use crate::signature_programs::{self, ProgramRules, ProgramsNotBuilt, SignatureProgram};
 use crate::type_magic::{self, MagicTable, PendingMagic};
 use crate::unwanted_categories;
 use crate::url_rules::{self, UrlRule, UrlRulesNotBuilt};
@@ -83,6 +83,8 @@ pub enum BuildError {
     },
     ContainerSignatures(ContainerSignaturesNotBuilt),
     CarriedSection(SectionKind),
+    ProgramRulesMissing,
+    SignaturePrograms(ProgramsNotBuilt),
     UrlRules(UrlRulesNotBuilt),
     ObjectKinds(KindsNotBuilt),
     TypeMagicTooLarge,
@@ -136,6 +138,13 @@ impl fmt::Display for BuildError {
                 group.0
             ),
             Self::CarriedSection(kind) => write!(formatter, "the {kind:?} section is too large"),
+            Self::SignaturePrograms(reason) => {
+                write!(formatter, "cannot build the signature programs: {reason:?}")
+            }
+            Self::ProgramRulesMissing => write!(
+                formatter,
+                "signature programs were added without the rules their form is read by"
+            ),
             Self::UrlRules(reason) => write!(formatter, "cannot build the URL rules: {reason:?}"),
             Self::ContainerSignatures(reason) => {
                 write!(
@@ -205,6 +214,7 @@ pub struct ImageBuilder {
     icon_groups: Option<IconGroups>,
     url_rules: Vec<UrlRule>,
     programs: Vec<SignatureProgram>,
+    program_rules: Option<ProgramRules>,
     normalised_text_groups: BTreeSet<SignatureGroup>,
 }
 
@@ -516,6 +526,10 @@ impl ImageBuilder {
         self.url_rules.push(rule);
     }
 
+    pub fn set_program_rules(&mut self, rules: ProgramRules) {
+        self.program_rules = Some(rules);
+    }
+
     pub fn add_signature_program(
         &mut self,
         program: SignatureProgram,
@@ -724,6 +738,7 @@ impl ImageBuilder {
             icon_groups,
             url_rules,
             programs,
+            program_rules,
             normalised_text_groups,
         } = self;
         let (sorted_names, name_ids) = distinct_sorted_names(&name_text, &name_spans)?;
@@ -761,6 +776,7 @@ impl ImageBuilder {
             &certificate_rules,
             icon_groups.as_ref(),
             &url_rules,
+            program_rules.as_ref(),
             &programs,
         )?);
         if !engine_alerts.is_empty() {
@@ -904,6 +920,7 @@ fn carried_sections(
     certificate_rules: &[CertificateRule],
     icon_groups: Option<&IconGroups>,
     url_rules: &[UrlRule],
+    program_rules: Option<&ProgramRules>,
     programs: &[SignatureProgram],
 ) -> Result<Vec<Section>, BuildError> {
     let mut sections = Vec::new();
@@ -940,10 +957,11 @@ fn carried_sections(
     }
     if !programs.is_empty() {
         let kind = SectionKind::SignaturePrograms;
+        let rules = program_rules.ok_or(BuildError::ProgramRulesMissing)?;
         sections.push(carried_section(
             kind,
             programs.len(),
-            signature_programs::build(programs).map_err(|_| BuildError::CarriedSection(kind))?,
+            signature_programs::build(rules, programs).map_err(BuildError::SignaturePrograms)?,
         )?);
     }
     Ok(sections)

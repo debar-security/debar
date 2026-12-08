@@ -6,10 +6,10 @@ use debar_image::{
     ExecutableAnchor, HashPurpose, HashSignature, HashedSize, IconGroups, IconMetrics,
     IconSignature, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, PartMemory, PartitionKey, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, ProgramConstant, ProgramFunction, ProgramGlobal,
-    ProgramInstruction, ProgramKind, ProgramOperand, ProgramOperation, ProgramType,
-    RecognitionRank, SignatureGroup, SignatureProgram, TypeFinding, TypingRules, UrlList,
-    UrlPattern, UrlRule, UrlVerdict, WideTextRetry,
+    PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction, ProgramKind, ProgramRules, ProgramsMalformed, RecognitionRank,
+    SignatureGroup, SignatureProgram, SignaturePrograms, TypeFinding, TypingRules, UrlList,
+    UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
@@ -68,32 +68,39 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         },
         never_matches: false,
     });
+    builder.set_program_rules(ProgramRules {
+        pointers: PointerNumbering {
+            globals: 7,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: Vec::new(),
+        most_active_frames: 16,
+        largest_frame: 1_024,
+    });
     let _ = builder.add_signature_program(SignatureProgram {
-        name: "fuzz.cbc".to_owned(),
+        identifier: "fuzz.cbc".to_owned(),
         kind: ProgramKind::Logical,
         from_signed_container: false,
         triggered: true,
-        apis: vec![5],
-        types: vec![ProgramType::Pointer(8)],
-        globals: vec![ProgramGlobal {
-            type_id: 32,
-            initial: vec![7],
-        }],
-        functions: vec![ProgramFunction {
-            argument_count: 0,
-            return_type: 32,
-            values: Vec::new(),
-            constants: vec![ProgramConstant { value: 0, bits: 32 }],
-            blocks: vec![vec![ProgramInstruction {
-                operation: ProgramOperation::Return,
-                result_type: 32,
-                destination: 0,
-                operands: vec![ProgramOperand::Constant(0)],
-                blocks: Vec::new(),
-                callee: None,
-                type_operand: None,
-            }]],
-        }],
+        body: Some(ProgramBody {
+            globals: ProgramGlobals {
+                length: 8,
+                spans: Vec::new(),
+            },
+            functions: vec![ProgramFunction {
+                frame_bytes: 8,
+                constants_at: 0,
+                constants: vec![7],
+                instructions: vec![ProgramInstruction::Return {
+                    width: Width::Word,
+                    value: debar_image::Operand::Frame(0),
+                }],
+                arguments: Vec::new(),
+            }],
+        }),
     });
 }
 
@@ -305,7 +312,7 @@ fn fuzzed(data: &[u8]) {
         let _ = rules.rules().count();
     }
     if let Ok(Some(programs)) = image.signature_programs() {
-        let _ = programs.programs().count();
+        let _ = every_part_of(&programs);
     }
     if let Ok(Some(kinds)) = image.object_kinds() {
         let _ = kinds.describe(ObjectKind::WindowsExecutable);
@@ -363,4 +370,26 @@ fn fuzzed(data: &[u8]) {
 #[allow(clippy::disallowed_types)]
 mod entry {
     libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}
+
+fn every_part_of(programs: &SignaturePrograms<'_>) -> Result<(), ProgramsMalformed> {
+    for program in programs.programs() {
+        let Some(body) = program?.body else {
+            continue;
+        };
+        for span in body.globals.spans() {
+            span?;
+        }
+        for function in body.functions() {
+            let Ok(function) = function else {
+                continue;
+            };
+            let _ = function.constants().count();
+            for index in 0..u32::try_from(function.instruction_count()).unwrap_or(u32::MAX) {
+                let _ = function.instruction(index);
+                let _ = function.argument(index);
+            }
+        }
+    }
+    Ok(())
 }

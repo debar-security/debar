@@ -82,6 +82,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "program_section"
+path = "fuzz_targets/program_section.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "extended_signatures"
 path = "../crates/clamav-signatures/fuzz_targets/extended_signatures.rs"
 test = false

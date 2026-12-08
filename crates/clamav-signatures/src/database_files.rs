@@ -10,7 +10,7 @@ use debar_image::{
     UnwantedCategory, UrlRule,
 };
 
-use crate::account::{Account, FileAccount, LineOutcome};
+use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
 use crate::certificate_lines::{
     CertificateFile, MalformedCertificateLine, ReadCertificateLine, repeats_a_stored_rule,
 };
@@ -28,6 +28,7 @@ use crate::icon_lines::{self, MalformedIconLine, ReadIconLine};
 use crate::ignore_list::IgnoreList;
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, MalformedLogicalLine, ReadLogicalLine};
+use crate::program_lowering::{self, Lowering};
 use crate::program_text::{
     MalformedProgram, ParsedProgram, ProgramSkip, ReadProgram, read_program,
 };
@@ -1188,18 +1189,30 @@ impl Loader<'_> {
         parsed: &ParsedProgram<'_>,
         triggered: bool,
     ) -> Result<debar_image::SignatureProgramId, DatabaseError> {
+        let identifier = source.member.unwrap_or(source.file).to_owned();
+        let (body, readiness) = match program_lowering::lower(parsed, triggered) {
+            Lowering::Runnable(body) => (Some(body), ProgramReadiness::Runnable),
+            Lowering::NotYetRunnable(needs) => (None, ProgramReadiness::NotYetRunnable(needs)),
+        };
         self.image
+            .set_program_rules(program_lowering::program_rules());
+        let image_program = self
+            .image
             .add_signature_program(SignatureProgram {
-                name: source.member.unwrap_or(source.file).to_owned(),
+                identifier: identifier.clone(),
                 kind: parsed.kind,
                 from_signed_container: source.signed,
                 triggered,
-                apis: parsed.apis.clone(),
-                types: parsed.types.clone(),
-                globals: parsed.globals.clone(),
-                functions: parsed.functions.clone(),
+                body,
             })
-            .map_err(DatabaseError::Image)
+            .map_err(DatabaseError::Image)?;
+        self.account.programs.push(ProgramAccount {
+            container: source.file_name(),
+            identifier,
+            image_program,
+            readiness,
+        });
+        Ok(image_program)
     }
 
     fn load_program_trigger(

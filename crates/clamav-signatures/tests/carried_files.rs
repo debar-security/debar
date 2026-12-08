@@ -508,6 +508,17 @@ fn empty_string() -> String {
 }
 
 fn program(kind: u64, levels: (u64, u64), trigger: &str, opcode: u64) -> String {
+    let block = format!("BT{}{}@dE", fixed(opcode, 2), number(32));
+    program_of_one_block(kind, levels, trigger, 1, &block)
+}
+
+fn program_of_one_block(
+    kind: u64,
+    levels: (u64, u64),
+    trigger: &str,
+    instructions: u64,
+    block: &str,
+) -> String {
     let header = [
         "ClamBC".to_owned(),
         number(7),
@@ -531,10 +542,9 @@ fn program(kind: u64, levels: (u64, u64), trigger: &str, opcode: u64) -> String 
         fixed(0, 1),
         number(32),
         number(0),
-        number(1),
+        number(instructions),
         number(1)
     );
-    let block = format!("BT{}{}@dE", fixed(opcode, 2), number(32));
     format!(
         "{header}\n{trigger}\nT{}\nE{}{}\nG{}{}\n{function}\n{block}\nS source\n",
         fixed(69, 2),
@@ -546,6 +556,34 @@ fn program(kind: u64, levels: (u64, u64), trigger: &str, opcode: u64) -> String 
 }
 
 const TRIGGER: &str = "Test.Program;Engine:51-255,Target:0;0;41424344";
+
+const IS_BIG_ENDIAN: u64 = 44;
+const RETURN_VOID: u64 = 20;
+
+#[test]
+fn a_destination_past_every_slot_of_its_function_fails_the_compile() {
+    let return_nothing = format!("BT{}E", fixed(RETURN_VOID, 2));
+    let alone = program_of_one_block(256, (51, 0), TRIGGER, 1, &return_nothing);
+    assert!(
+        compile_files(&[("test.cbc", alone.as_bytes())]).is_ok(),
+        "a function with no slots that only returns"
+    );
+    let writing = format!(
+        "B{}{}{}T{}E",
+        number(8),
+        number(0),
+        fixed(IS_BIG_ENDIAN, 2),
+        fixed(RETURN_VOID, 2)
+    );
+    let writing = program_of_one_block(256, (51, 0), TRIGGER, 2, &writing);
+    match compile_files(&[("test.cbc", writing.as_bytes())]) {
+        Err(DatabaseError::MalformedProgram { reason, .. }) => assert_eq!(
+            reason,
+            MalformedProgram::NotPrepared("a destination out of range")
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
 
 #[test]
 fn a_signature_program_compiles_with_its_trigger_as_a_logical_signature() {
@@ -568,8 +606,9 @@ fn a_signature_program_compiles_with_its_trigger_as_a_logical_signature() {
     assert_eq!(programs[0].kind, ProgramKind::Logical);
     assert!(programs[0].triggered);
     assert!(!programs[0].from_signed_container);
-    assert_eq!(programs[0].functions.len(), 1);
-    assert_eq!(programs[0].functions[0].blocks[0].len(), 1);
+    let body = programs[0].body.unwrap();
+    assert_eq!(body.function_count(), 1);
+    assert_eq!(body.function(0).unwrap().instruction_count(), 1);
     let logical = image
         .logical_group(debar_image::SignatureGroup(0))
         .unwrap()
