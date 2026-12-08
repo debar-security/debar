@@ -126,19 +126,27 @@ Each case is one `##` section with the same fields, in this order:
 
 ## A RAR comment the reference scanner drops is scanned
 
-- **Debar reports**: the detections in a RAR archive's stored comment that the reference scanner drops: one whose data fails its checksum, one in an archive whose headers up to and including the first file header fail theirs, and one refused by its own header, such as a RAR 7 comment. The comment is scanned after every object the reference scanner would find in the archive, and `damaged-structure` is still named.
+- **Debar reports**: the detections in a RAR archive's stored comment that the reference scanner drops: one whose data fails its checksum, one in an archive whose headers up to and including the first file header fail theirs, and one refused by its own header, such as a RAR 7 comment. The comment is extra content (`specs/extra-content.lazyspec.md`): it is scanned after every other object of the file, under its own limits, and `damaged-structure` is still named.
 - **The reference scanner reports**: nothing for that comment.
-- **Settings that matter**: RAR archive scanning on (the default).
+- **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`.
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries".
 - **Never a false positive because**: each detection is one the reference scanner makes on the same comment text in an archive whose checksums hold.
 
 ## A RAR 5 self-extracting archive is opened
 
-- **Debar reports**: the detections in the files of a RAR 5 archive carried inside another file, such as a RAR 5 self-extractor, with the archive scanned as an object one level below the carrier.
+- **Debar reports**: the detections in the files of a RAR 5 archive carried inside another file, such as a RAR 5 self-extractor, with the archive scanned as an object one level below the carrier. It is extra content (`specs/extra-content.lazyspec.md`): it is scanned after every other object of the file, under its own limits.
 - **The reference scanner reports**: only what the carrier's own bytes match; its databases recognise the RAR 1.5 to 4.x marker inside other files and not the RAR 5 one.
-- **Settings that matter**: RAR archive scanning on (the default).
+- **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`.
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Archive Inside Another File Is Scanned From Its Marker".
 - **Never a false positive because**: each detection is one the reference scanner makes when that RAR 5 archive is scanned on its own. Finding the archive never changes how the carrier is typed or which of the reference's own findings inside it are acted on.
+
+## RAR files after a skipped file that continues into a missing volume are scanned
+
+- **Debar reports**: the detections in the files of a RAR archive marked as a volume that follow a file skipped by a limit or by its encryption while it continues into a next volume.
+- **The reference scanner reports**: nothing for those files; skipping that file asks for the next volume, and without it the reference's walk ends.
+- **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the files are extra content (`specs/extra-content.lazyspec.md`).
+- **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Split Across Volumes Is Read As The One Volume Scanned".
+- **Never a false positive because**: each detection is one the reference scanner makes on the same file in an archive without the skipped file before it.
 
 # Gaps
 

@@ -1,0 +1,245 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+#[allow(dead_code)]
+#[path = "builders/rar_archive.rs"]
+mod rar_archive;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use acceptance::{
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
+    scratch_directory, write_file,
+};
+use rar_archive::{Archive, Entry, Format, rar_archive};
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+
+const FILE_TYPES: &str = "\
+0:0:52617221:RAR:CL_TYPE_ANY:CL_TYPE_RAR
+1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX
+";
+const MEMBER: &str = "Test.Member.UNOFFICIAL";
+const INNER: &str = "Test.Inner.UNOFFICIAL";
+const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
+
+fn databases(test: &str, member: &[u8], inner: &[u8]) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let hashes = format!(
+        "{}:{}:Test.Member\n{}:{}:Test.Inner\n",
+        sha256(member),
+        member.len(),
+        sha256(inner),
+        inner.len()
+    );
+    for (name, contents) in [("types.ftm", FILE_TYPES), ("local.hsb", hashes.as_str())] {
+        write_file(&databases.join(name), contents.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn text_holding(body: &[u8], tag: &str, repeated: usize) -> Vec<u8> {
+    let mut text = Vec::new();
+    for line in 0..repeated {
+        text.extend_from_slice(format!("line {line} of {tag}, words and words\n").as_bytes());
+    }
+    text.extend_from_slice(body);
+    text.push(b'\n');
+    text
+}
+
+fn self_extractor(archive: &[u8]) -> Vec<u8> {
+    let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+    carrier.extend((0u8..=255).cycle().take(600));
+    carrier.extend_from_slice(archive);
+    carrier
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    lowercase_hex(&Sha256::digest(bytes))
+}
+
+fn object_holding<'a>(found: &'a [Value], bytes: &[u8]) -> &'a Value {
+    let wanted = sha256(bytes);
+    found
+        .iter()
+        .find(|object| object["sha256"] == wanted.as_str())
+        .unwrap()
+}
+
+fn children_of<'a>(found: &'a [Value], parent: &Value) -> Vec<&'a Value> {
+    found
+        .iter()
+        .filter(|object| object["parent"] == parent["id"])
+        .collect()
+}
+
+fn every_detection(found: &[Value]) -> Vec<String> {
+    found.iter().flat_map(detections).collect()
+}
+
+fn position_of(haystack: &[u8], needle: &[u8]) -> usize {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .unwrap()
+}
+
+struct Scanned {
+    verdict: String,
+    detections: Vec<String>,
+    limits_named: Vec<String>,
+    finding_kinds: Vec<String>,
+}
+
+fn debar_scan(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]) -> Scanned {
+    let input = directory.join("scanned");
+    write_file(&input, contents).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg("--matching.every-match=true")
+        .args(settings)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let texts = |field: &str, key: &str| -> Vec<String> {
+        record[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry[key].as_str().unwrap().to_owned())
+            .collect()
+    };
+    Scanned {
+        verdict: record["verdict"].as_str().unwrap().to_owned(),
+        detections: texts("detections", "name"),
+        limits_named: texts("findings", "limit"),
+        finding_kinds: texts("findings", "kind"),
+    }
+}
+
+#[test]
+fn content_found_beyond_the_reference_never_takes_a_limits_room_from_the_references_objects() {
+    const REQUIREMENT: &str = "Content Found Beyond The Reference Never Takes A Limit's Room From The Reference's Objects";
+    let inside = text_holding(b"MEMBERBODY", "a file only Debar finds", 40);
+    let later = text_holding(b"INNERBODYTEXT", "a later file the reference finds", 30);
+    let (directory, compiled) = databases("extra-content-room", &inside, &later);
+    let extra = rar_archive(Format::Rar5, &[Entry::file("inside.txt", &inside)]);
+    let holding_extra = self_extractor(&extra);
+    let carrier = rar_archive(
+        Format::Rar4,
+        &[
+            Entry::file("holding.exe", &holding_extra),
+            Entry::file("later.txt", &later),
+        ],
+    );
+    let slack = 200;
+    assert!(extra.len() > later.len() + slack);
+    let allowed = (carrier.len() + holding_extra.len() + 2 * later.len() + slack).to_string();
+    let input = directory.join("carrier");
+    write_file(&input, &carrier).unwrap();
+
+    let found = comparison_report_objects(
+        &compiled.image,
+        &[
+            "--every-match",
+            "--max-scan-size",
+            &allowed,
+            "--alert-exceeds-max",
+        ],
+        &input,
+        &directory,
+    )
+    .unwrap();
+
+    assert_eq!(
+        detections(object_holding(&found, &later)),
+        [INNER],
+        "{REQUIREMENT} {found:#?}"
+    );
+    let holding = object_holding(&found, &holding_extra);
+    let extra_object = object_holding(&found, &extra);
+    assert_eq!(extra_object["parent"], holding["id"], "{REQUIREMENT}");
+    let inside_object = children_of(&found, extra_object);
+    assert_eq!(inside_object.len(), 1, "{REQUIREMENT}");
+    assert_eq!(detections(inside_object[0]), [MEMBER], "{REQUIREMENT}");
+    assert!(
+        !every_detection(&found).contains(&MAX_SCAN_SIZE.to_owned()),
+        "{REQUIREMENT}"
+    );
+
+    let first_found = comparison_report_objects(&compiled.image, &[], &input, &directory).unwrap();
+
+    assert_eq!(every_detection(&first_found), [INNER], "{REQUIREMENT}");
+}
+
+#[test]
+fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_content_out_and_name_themselves()
+ {
+    const REQUIREMENT: &str = "limits.extra-files, limits.extra-size And limits.added-scan-time Leave Extra Content Out And Name Themselves";
+    let inside = text_holding(b"MEMBERBODY", "a file only Debar finds", 10);
+    let file = text_holding(b"INNERBODYTEXT", "a file the reference finds", 5);
+    let comment_object = b"a comment holding MEMBERBODY and Words\0";
+    let (directory, compiled) = databases("extra-content-budgets", &inside, &file);
+    let (_, comment_compiled) = databases("extra-content-budgets-comment", comment_object, &file);
+    let carrier = self_extractor(&rar_archive(
+        Format::Rar5,
+        &[Entry::file("inside.txt", &inside)],
+    ));
+
+    let at_the_defaults = debar_scan(&directory, &compiled.image, &carrier, &[]);
+    assert_eq!(at_the_defaults.verdict, "detected", "{REQUIREMENT}");
+    assert_eq!(at_the_defaults.detections, [MEMBER], "{REQUIREMENT}");
+    assert!(at_the_defaults.limits_named.is_empty(), "{REQUIREMENT}");
+
+    for (setting, named) in [
+        ("--limits.extra-files=0", "extra-files"),
+        ("--limits.added-scan-time=0ms", "added-scan-time"),
+    ] {
+        let left_out = debar_scan(&directory, &compiled.image, &carrier, &[setting]);
+        assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT} {setting}");
+        assert!(left_out.detections.is_empty(), "{REQUIREMENT} {setting}");
+        assert_eq!(left_out.limits_named, [named], "{REQUIREMENT} {setting}");
+        assert_eq!(
+            left_out.finding_kinds,
+            ["extra-not-scanned"],
+            "{REQUIREMENT} {setting}"
+        );
+    }
+
+    let mut dropped_comment = Archive::new(Format::Rar4, &[Entry::file("file.txt", &file)])
+        .with_comment(b"a comment holding MEMBERBODY and words")
+        .bytes();
+    let in_the_comment = position_of(&dropped_comment, b"words");
+    dropped_comment[in_the_comment] = b'W';
+
+    let at_the_defaults = debar_scan(&directory, &comment_compiled.image, &dropped_comment, &[]);
+    let mut found = at_the_defaults.detections.clone();
+    found.sort();
+    assert_eq!(found, [INNER, MEMBER], "{REQUIREMENT}");
+
+    let left_out = debar_scan(
+        &directory,
+        &comment_compiled.image,
+        &dropped_comment,
+        &["--limits.extra-size=0B"],
+    );
+    assert_eq!(left_out.verdict, "detected", "{REQUIREMENT}");
+    assert_eq!(left_out.detections, [INNER], "{REQUIREMENT}");
+    assert!(
+        left_out.limits_named.contains(&"extra-size".to_owned()),
+        "{REQUIREMENT}"
+    );
+}

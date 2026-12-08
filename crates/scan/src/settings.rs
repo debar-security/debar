@@ -25,6 +25,10 @@ pub const DEFAULT_LARGEST_DECODER_HISTORY: u64 = 64 * MEBIBYTE;
 pub const LARGEST_DECODER_HISTORY_TAKEN: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
 pub const DEFAULT_READS_OF_EACH_COUNTED_BYTE: u64 = 8;
+pub const DEFAULT_MOST_EXTRA_BYTES_HELD: u64 = 4 * MEBIBYTE;
+pub const MOST_EXTRA_BYTES_HELD_TAKEN: u64 = 1024 * MEBIBYTE;
+pub const DEFAULT_MOST_EXTRA_FILES: u64 = DEFAULT_MOST_FILES;
+pub const DEFAULT_LONGEST_ADDED_SCAN: ScanTime = DEFAULT_LONGEST_SCAN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeepestLevel(u32);
@@ -92,7 +96,25 @@ pub struct Limits {
     pub largest_vba_module: Option<u64>,
     pub section_hash_bytes_per_object_byte: u64,
     pub most_icon_group_entries: u64,
+    pub extra_content: ExtraContentLimits,
     pub matching: MatchingBounds,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtraContentLimits {
+    pub most_bytes_held: u64,
+    pub most_files: u64,
+    pub longest_added_scan: ScanTime,
+}
+
+impl Default for ExtraContentLimits {
+    fn default() -> Self {
+        Self {
+            most_bytes_held: DEFAULT_MOST_EXTRA_BYTES_HELD,
+            most_files: DEFAULT_MOST_EXTRA_FILES,
+            longest_added_scan: DEFAULT_LONGEST_ADDED_SCAN,
+        }
+    }
 }
 
 impl Default for Limits {
@@ -114,6 +136,7 @@ impl Default for Limits {
             largest_vba_module: Some(DEFAULT_LARGEST_VBA_MODULE),
             section_hash_bytes_per_object_byte: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             most_icon_group_entries: DEFAULT_MOST_ICON_GROUP_ENTRIES,
+            extra_content: ExtraContentLimits::default(),
             matching: MatchingBounds::default(),
         }
     }

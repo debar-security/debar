@@ -609,7 +609,11 @@ fn a_rars_comment_is_scanned_before_its_entries() {
     let mut broken_main_header = old_style;
     broken_main_header[RAR4_MAIN_HEADER_RESERVED_AT] ^= 0xff;
     let found = objects(&directory, &compiled.image, &broken_main_header, &[]);
-    assert_eq!(hashes(&members(&found)), [sha256(&file)], "{REQUIREMENT}");
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&file), sha256(b"a comment holding INNERBODYTEXT\0")],
+        "{REQUIREMENT}"
+    );
     assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
 
     rar5_comment_text_is_converted_as_names_are(&file);
@@ -821,40 +825,38 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
         );
     }
 
-    let after = text_holding(b"nothing", "a file after the split entry", 4);
+    let after = text_holding(b"MEMBERBODY", "a file after a skipped split file", 4);
     for format in Format::ALL {
-        let (directory, compiled) = databases(
-            "rar-volume-walk-ends",
-            "Test.Split:CL_TYPE_RAR:*:^split$:*:*:*:1:*:\nTest.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:*:*:*:\n",
-        );
-        for split in [
-            Entry::directory("split").continued_after(),
-            Entry::file("split", b"the start of a file").continued_after(),
-            Entry::file("split", b"an encrypted start")
+        for skipped in [
+            Entry::directory("folder").continued_after(),
+            Entry::file("begun.txt", b"the start of a file").continued_after(),
+            Entry::file("big.bin", b"declared larger than allowed")
+                .declaring(1_000_000)
+                .continued_after(),
+            Entry::file("secret.bin", b"encrypted bytes")
                 .encrypted()
                 .continued_after(),
         ] {
-            let archive = Archive::new(format, &[split.clone(), Entry::file("after.txt", &after)])
+            let (directory, compiled) = databases("rar-volume-skipped", "");
+            let volume = Archive::new(format, &[skipped, Entry::file("after.txt", &after)])
                 .marked_as_a_volume()
                 .bytes();
 
-            let found = objects(&directory, &compiled.image, &archive, &[]);
+            let found = objects(
+                &directory,
+                &compiled.image,
+                &volume,
+                &["--max-file-size", "100000"],
+            );
 
             assert_eq!(
-                distinct(&found[0]),
-                ["Test.Split.UNOFFICIAL"],
-                "{REQUIREMENT} {format:?} {split:?}"
+                hashes(&members(&found)),
+                [sha256(&after)],
+                "{REQUIREMENT} {format:?}"
             );
-            assert!(members(&found).is_empty(), "{REQUIREMENT} {format:?}");
-            let named: &[&str] = if split.encrypted {
-                &["encrypted", "missing-volume"]
-            } else {
-                &["missing-volume"]
-            };
-            assert_eq!(
-                limits(&found[0]),
-                named,
-                "{REQUIREMENT} {format:?} {split:?}"
+            assert!(
+                limits(&found[0]).contains(&"missing-volume".to_owned()),
+                "{REQUIREMENT} {format:?}"
             );
         }
     }
@@ -1399,48 +1401,4 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
             "{REQUIREMENT} {format:?}"
         );
     }
-
-    let (directory, compiled) = databases("rar-self-extractor-limit", "");
-    let debar_alone = rar_archive(
-        Format::Rar5,
-        &[Entry::file(
-            "first.txt",
-            &text_holding(b"MEMBERBODY", "a RAR 5 file", 40),
-        )],
-    );
-    let later = text_holding(b"INNERBODYTEXT", "a RAR 4 file", 5);
-    let reference_found = rar_archive(Format::Rar4, &[Entry::file("later.txt", &later)]);
-    let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
-    carrier.extend((0u8..=255).cycle().take(600));
-    carrier.extend_from_slice(&debar_alone);
-    carrier.extend((0u8..=255).cycle().take(300));
-    carrier.extend_from_slice(&reference_found);
-    let allowed = (carrier.len() + reference_found.len() + later.len() + 100).to_string();
-
-    let found = objects(
-        &directory,
-        &compiled.image,
-        &carrier,
-        &["--max-scan-size", &allowed, "--alert-exceeds-max"],
-    );
-
-    let inner = members(&found);
-    assert_eq!(inner.len(), 1, "{REQUIREMENT}");
-    assert_eq!(
-        inner[0]["sha256"],
-        sha256(&reference_found),
-        "{REQUIREMENT}"
-    );
-    let files: Vec<&Value> = found
-        .iter()
-        .filter(|object| object["parent"] == inner[0]["id"])
-        .collect();
-    assert!(
-        distinct(files[0]).contains(&"Test.Inner.UNOFFICIAL".to_owned()),
-        "{REQUIREMENT}"
-    );
-    assert!(
-        every_detection(&found).contains(&MAX_SCAN_SIZE.to_owned()),
-        "{REQUIREMENT}"
-    );
 }

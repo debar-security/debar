@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::rc::Rc;
 
 use debar_formats::{ChargedRoom, Object};
 use debar_image::ObjectKind;
@@ -31,7 +31,20 @@ pub(crate) struct Layer<'o> {
     pub(crate) do_not_cache: bool,
     pub(crate) digests: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
-    pub(crate) found_by_debar_alone: VecDeque<FoundChild<'o>>,
+    place: Option<Rc<PlaceInTheTree>>,
+}
+
+pub(crate) struct PlaceInTheTree {
+    parent: LayerId,
+    pub(crate) parent_depth: u32,
+    nearest_object: LayerId,
+    kinds_above: Vec<ObjectKind>,
+}
+
+impl PlaceInTheTree {
+    pub(crate) const fn parent(&self) -> LayerId {
+        self.parent
+    }
 }
 
 pub(crate) struct FoundChild<'o> {
@@ -55,7 +68,7 @@ impl<'o> Layer<'o> {
             do_not_cache: false,
             digests: ObjectDigests::default(),
             section_bytes_hashed: 0,
-            found_by_debar_alone: VecDeque::new(),
+            place: None,
         }
     }
 
@@ -121,6 +134,20 @@ impl<'o> Layers<'o> {
         self.nested.push(child);
     }
 
+    pub(crate) fn push_in_its_place(
+        &mut self,
+        arrival: Arrival,
+        bytes: Object<'o>,
+        place: Rc<PlaceInTheTree>,
+    ) {
+        self.pushed = self.pushed.saturating_add(1);
+        let mut child = Layer::new(LayerId(self.pushed), None, arrival, bytes);
+        child.parent = Some(place.parent);
+        child.depth = place.parent_depth.saturating_add(1);
+        child.place = Some(place);
+        self.nested.push(child);
+    }
+
     pub(crate) fn pop(&mut self) -> Option<Layer<'o>> {
         let mut popped = self.nested.pop()?;
         if !popped.trusted {
@@ -128,6 +155,20 @@ impl<'o> Layers<'o> {
             self.current_mut().evidence.merge(evidence);
         }
         Some(popped)
+    }
+
+    pub(crate) fn place_of_a_child(&self) -> PlaceInTheTree {
+        let current = self.current();
+        PlaceInTheTree {
+            parent: current.id,
+            parent_depth: current.depth,
+            nearest_object: self.nearest_object(),
+            kinds_above: self
+                .objects_from_the_current_up()
+                .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))
+                .chain(self.kinds_above_the_chain())
+                .collect(),
+        }
     }
 
     pub(crate) fn nearest_object(&self) -> LayerId {
@@ -166,33 +207,73 @@ impl<'o> Layers<'o> {
     }
 
     pub(crate) fn nearest_object_and_its_parent(&self) -> (LayerId, Option<LayerId>) {
+        let above = self.place_of_the_chain().map(|place| place.nearest_object);
         let mut objects = self
-            .nested
-            .iter()
-            .rev()
-            .filter(|layer| layer.arrival != Arrival::View)
+            .objects_from_the_current_up()
             .map(|layer| layer.id)
-            .chain(std::iter::once(self.top_level.id));
+            .chain(above);
         let nearest = objects.next().unwrap_or(self.top_level.id);
         (nearest, objects.next())
     }
 
+    pub(crate) fn nearest_object_kind(&self) -> ObjectKind {
+        self.objects_from_the_current_up()
+            .next()
+            .unwrap_or(&self.top_level)
+            .kind
+            .unwrap_or(ObjectKind::Untyped)
+    }
+
     pub(crate) fn ancestor_kinds(&self) -> Vec<ObjectKind> {
-        self.nested
-            .iter()
-            .rev()
-            .chain(std::iter::once(&self.top_level))
-            .filter(|layer| layer.arrival != Arrival::View)
-            .skip(1)
+        self.objects_from_the_current_up()
             .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))
+            .chain(self.kinds_above_the_chain())
+            .skip(1)
             .collect()
     }
 
     pub(crate) fn each_from_the_current_up(&mut self) -> impl Iterator<Item = &mut Layer<'o>> {
+        let placed_at = self.placed_at();
+        let top_level = placed_at.is_none().then_some(&mut self.top_level);
         self.nested
+            .get_mut(placed_at.unwrap_or(0)..)
+            .unwrap_or_default()
             .iter_mut()
             .rev()
-            .chain(std::iter::once(&mut self.top_level))
+            .chain(top_level)
+    }
+
+    fn chain_from_the_current_up(&self) -> impl Iterator<Item = &Layer<'o>> {
+        let placed_at = self.placed_at();
+        let top_level = placed_at.is_none().then_some(&self.top_level);
+        self.nested
+            .get(placed_at.unwrap_or(0)..)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .chain(top_level)
+    }
+
+    fn objects_from_the_current_up(&self) -> impl Iterator<Item = &Layer<'o>> {
+        self.chain_from_the_current_up()
+            .filter(|layer| layer.arrival != Arrival::View)
+    }
+
+    fn placed_at(&self) -> Option<usize> {
+        self.nested.iter().rposition(|layer| layer.place.is_some())
+    }
+
+    fn place_of_the_chain(&self) -> Option<&PlaceInTheTree> {
+        self.nested
+            .iter()
+            .rev()
+            .find_map(|layer| layer.place.as_deref())
+    }
+
+    fn kinds_above_the_chain(&self) -> impl Iterator<Item = ObjectKind> + '_ {
+        self.place_of_the_chain()
+            .into_iter()
+            .flat_map(|place| place.kinds_above.iter().copied())
     }
 
     pub(crate) fn trust_each_from_the_current_up_to(&mut self, highest: LayerId) {

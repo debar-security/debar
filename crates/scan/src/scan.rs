@@ -16,20 +16,23 @@ use debar_matching::{
     whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
 };
 
+use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::Arc;
 
+use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
 
 use crate::byte_store::{KeptBytes, KeptBytesSettings};
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
-use crate::layers::{Arrival, FoundChild, Layer, Layers};
+use crate::layers::{Arrival, FoundChild, Layer, Layers, PlaceInTheTree};
 use crate::ledger::Ledger;
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
     OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, kind_left_unopened, left_unscanned_by,
 };
-use crate::object_bytes::ObjectBytes;
+use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
@@ -91,6 +94,7 @@ pub fn scan_with_modules(
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
     let ledger = Ledger::new(&settings.limits);
+    let extra_ledger = Ledger::for_extra_content(&settings.limits);
     let layers = Layers::with_top_level(object, ledger.shared_work());
     let held_by_modules = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
@@ -106,6 +110,10 @@ pub fn scan_with_modules(
         settings,
         modules,
         ledger,
+        extra_ledger,
+        content: Content::Required,
+        waiting: VecDeque::new(),
+        extra_bytes_waiting: 0,
         layers,
         reported: Vec::new(),
         limits: Vec::new(),
@@ -168,11 +176,29 @@ impl Child {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Content {
+    Required,
+    Extra,
+}
+
+struct WaitingObject<'o> {
+    arrival: Arrival,
+    kind: Option<ObjectKind>,
+    bytes: Object<'o>,
+    bytes_held: u64,
+    place: Rc<PlaceInTheTree>,
+}
+
 struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     image: &'i Image<'m>,
     settings: &'s ScanSettings<'s>,
     modules: FormatModules<'r>,
     ledger: Ledger,
+    extra_ledger: Ledger,
+    content: Content,
+    waiting: VecDeque<WaitingObject<'o>>,
+    extra_bytes_waiting: u64,
     layers: Layers<'o>,
     reported: Vec<Reported>,
     limits: Vec<LimitEvent>,
@@ -191,6 +217,18 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn scan_top_level(&mut self) -> Result<Flow, ScanFailure> {
         let flow = self.top_level_steps();
         let flow = self.stopped_if_the_work_was_spent(flow);
+        let flow = match flow {
+            Ok(Flow::Abort)
+                if self.settings.matching == Matching::FirstMatch && !self.reported.is_empty() =>
+            {
+                Ok(Flow::Abort)
+            }
+            Ok(required) => Ok(match self.extra_content_scanned() {
+                Flow::Abort => Flow::Abort,
+                Flow::Continue => required,
+            }),
+            Err(failure) => Err(failure),
+        };
         let flow = flow.and_then(|flow| self.trust_resolved_before_the_verdict().map(|()| flow));
         let flow = match self.kept.take_fault() {
             Some(not_kept) => Err(ScanFailure::Store(not_kept)),
@@ -198,6 +236,63 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         };
         self.finish_layer_after(&flow);
         flow
+    }
+
+    fn extra_content_scanned(&mut self) -> Flow {
+        if self.waiting.is_empty() {
+            return Flow::Continue;
+        }
+        std::mem::swap(&mut self.ledger, &mut self.extra_ledger);
+        self.content = Content::Extra;
+        let flow = self.each_waiting_object_scanned();
+        self.content = Content::Required;
+        std::mem::swap(&mut self.ledger, &mut self.extra_ledger);
+        self.waiting.clear();
+        flow
+    }
+
+    fn each_waiting_object_scanned(&mut self) -> Flow {
+        while let Some(waiting) = self.waiting.pop_front() {
+            let bytes_held = waiting.bytes_held;
+            let parent = waiting.place.parent();
+            let scanned = self.waiting_object_scanned(waiting);
+            let scanned = self.stopped_if_the_work_was_spent(scanned);
+            self.extra_bytes_waiting = self.extra_bytes_waiting.saturating_sub(bytes_held);
+            match scanned {
+                Ok(Flow::Abort) => return Flow::Abort,
+                Ok(Flow::Continue) => {}
+                Err(_) => self.record_the_limit_at(Limit::ExtraContentFailed, parent),
+            }
+        }
+        Flow::Continue
+    }
+
+    fn waiting_object_scanned(&mut self, waiting: WaitingObject<'o>) -> Result<Flow, ScanFailure> {
+        let WaitingObject {
+            arrival,
+            kind,
+            bytes,
+            place,
+            ..
+        } = waiting;
+        if let Err(limit) = self
+            .admission(bytes.length())
+            .and_then(|()| self.ledger.admits_a_level_below(place.parent_depth))
+        {
+            self.record_the_limit_at(self.as_reached(limit), place.parent());
+            return Ok(match limit {
+                Limit::ScanTime => Flow::Abort,
+                _ => Flow::Continue,
+            });
+        }
+        self.layers.push_in_its_place(arrival, bytes, place);
+        let flow = self.object_steps(kind);
+        let flow = self.stopped_if_the_work_was_spent(flow);
+        self.finish_layer_after(&flow);
+        Ok(match self.popped_after(flow)? {
+            Child::Aborted => Flow::Abort,
+            Child::Scanned | Child::Trusted | Child::Refused(_) | Child::Queued => Flow::Continue,
+        })
     }
 
     fn top_level_steps(&mut self) -> Result<Flow, ScanFailure> {
@@ -238,7 +333,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let admitted = if self.ledger.scan_time_spent() {
             Err(Limit::ScanTime)
         } else {
-            self.admission(bytes.length())
+            self.admission_a_level_below(bytes.length())
         };
         if let Err(limit) = admitted {
             self.record_the_limit(limit);
@@ -290,14 +385,17 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         self.popped_after(flow)
     }
 
-    fn admission(&mut self, length: u64) -> Result<(), Limit> {
-        self.ledger
-            .admit(length)
+    fn admission(&self, length: u64) -> Result<(), Limit> {
+        self.ledger.admit(length)
+    }
+
+    fn admission_a_level_below(&self, length: u64) -> Result<(), Limit> {
+        self.admission(length)
             .and_then(|()| self.ledger.admits_a_level_below(self.current().depth))
     }
 
     fn refused_at_the_push(&mut self, length: u64) -> Result<Option<Child>, ScanFailure> {
-        let Err(limit) = self.admission(length) else {
+        let Err(limit) = self.admission_a_level_below(length) else {
             return Ok(None);
         };
         Ok(Some(match self.limit_reached(limit)? {
@@ -315,34 +413,119 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn object_steps(&mut self, given_kind: Option<ObjectKind>) -> Result<Flow, ScanFailure> {
-        if self.steps_the_reference_takes(given_kind)? == Flow::Abort {
-            return Ok(Flow::Abort);
-        }
-        self.scan_what_debar_alone_found()
-    }
-
-    fn scan_what_debar_alone_found(&mut self) -> Result<Flow, ScanFailure> {
-        while let Some(child) = self.current_mut().found_by_debar_alone.pop_front() {
-            if self.scan_found_child(child)? == Child::Aborted {
-                return Ok(Flow::Abort);
-            }
-        }
-        Ok(Flow::Continue)
-    }
-
     fn found_child(
         &mut self,
         found_by: FoundBy,
         child: FoundChild<'o>,
     ) -> Result<Child, ScanFailure> {
-        match found_by {
-            FoundBy::TheReference => self.scan_found_child(child),
-            FoundBy::DebarAlone => {
-                self.current_mut().found_by_debar_alone.push_back(child);
+        match (self.content, found_by) {
+            (Content::Required, FoundBy::TheReference) | (Content::Extra, _) => {
+                self.scan_found_child(child)
+            }
+            (Content::Required, FoundBy::DebarAlone) => {
+                self.left_waiting(child);
                 Ok(Child::Queued)
             }
         }
+    }
+
+    fn left_waiting(&mut self, child: FoundChild<'o>) {
+        let FoundChild {
+            arrival,
+            kind,
+            bytes,
+            held,
+        } = child;
+        if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
+            return;
+        }
+        let parent = self.current().id;
+        let work = self.extra_ledger.shared_work();
+        match self.trusted_above_without_charge_to_required_content(&work) {
+            Ok(false) => {}
+            Ok(true) => return,
+            Err(failure) => {
+                let limit = if failure.is_work_spent() {
+                    Limit::AddedScanTime
+                } else {
+                    Limit::ExtraContentFailed
+                };
+                self.record_the_limit_at(limit, parent);
+                return;
+            }
+        }
+        let bytes = bytes.read_again_and_metered_by(work.clone());
+        let (bytes, bytes_held) = if bytes.lies_in_the_scanned_input() {
+            (bytes, 0)
+        } else {
+            match self.held_while_it_waits(&bytes, &work) {
+                Ok(held) => held,
+                Err(limit) => {
+                    self.record_the_limit_at(limit, parent);
+                    return;
+                }
+            }
+        };
+        drop(held);
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        self.extra_bytes_waiting = self.extra_bytes_waiting.saturating_add(bytes_held);
+        self.waiting.push_back(WaitingObject {
+            arrival,
+            kind,
+            bytes,
+            bytes_held,
+            place: Rc::new(self.layers.place_of_a_child()),
+        });
+    }
+
+    fn held_while_it_waits(
+        &self,
+        bytes: &Object<'o>,
+        work: &WorkMeter,
+    ) -> Result<(Object<'o>, u64), Limit> {
+        let length = bytes.length();
+        let room = self
+            .settings
+            .limits
+            .extra_content
+            .most_bytes_held
+            .saturating_sub(self.extra_bytes_waiting);
+        if length > room {
+            return Err(Limit::ExtraSize);
+        }
+        let mut held = vec![0u8; usize::try_from(length).map_err(|_| Limit::ExtraSize)?];
+        match bytes.read_at(0, &mut held) {
+            Ok(()) => Ok((Object::held(held, work.clone()), length)),
+            Err(InputError::WorkSpent) => Err(Limit::AddedScanTime),
+            Err(_) => Err(Limit::ExtraContentFailed),
+        }
+    }
+
+    fn trusted_above_without_charge_to_required_content(
+        &mut self,
+        work: &WorkMeter,
+    ) -> Result<bool, ScanFailure> {
+        let image = self.image;
+        for layer in self.layers.each_from_the_current_up() {
+            if layer.trusted {
+                return Ok(true);
+            }
+            let length = layer.bytes.length();
+            let need = whole_object_trust_digest_need(image, length)?;
+            let missing = layer.digests.missing_from(need);
+            let digests = if missing.is_empty() {
+                layer.digests
+            } else {
+                let read_apart = layer.bytes.clone().read_again_and_metered_by(work.clone());
+                layer
+                    .digests
+                    .joined_with(digests_of(&read_apart, missing, work.clone())?)
+            };
+            if !need.is_empty() && whole_object_trust(image, length, &digests)? == Trust::Trusted {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn scan_found_child(&mut self, child: FoundChild<'o>) -> Result<Child, ScanFailure> {
@@ -357,10 +540,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         scanned
     }
 
-    fn steps_the_reference_takes(
-        &mut self,
-        given_kind: Option<ObjectKind>,
-    ) -> Result<Flow, ScanFailure> {
+    fn object_steps(&mut self, given_kind: Option<ObjectKind>) -> Result<Flow, ScanFailure> {
         let length = self.current().bytes.length();
         if length <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Flow::Continue);
@@ -507,7 +687,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             .object_kinds()?
             .and_then(|kinds| kinds.text_normalisation())
             .map(|text| u64::from(text.normalised_in_pieces_of));
-        Ok(ModuleContext::new(
+        let context = ModuleContext::new(
             ContextOfTheObject {
                 room: self.ledger.room(),
                 room_to_produce: self.room_beside_what_modules_hold(),
@@ -528,8 +708,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             last_part,
             self.ledger.shared_work(),
             &self.held_by_modules,
-        )
-        .keeping_produced_bytes_in(self.kept))
+        );
+        Ok(match self.content {
+            Content::Required => context.keeping_produced_bytes_in(self.kept),
+            Content::Extra => context,
+        })
     }
 
     fn room_to_produce(&self) -> u64 {
@@ -561,10 +744,19 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn room_beside_what_modules_hold(&self) -> u64 {
-        self.settings
-            .limits
-            .most_produced_bytes_held
-            .unwrap_or(u64::MAX)
+        match self.content {
+            Content::Required => self
+                .settings
+                .limits
+                .most_produced_bytes_held
+                .unwrap_or(u64::MAX),
+            Content::Extra => self
+                .settings
+                .limits
+                .extra_content
+                .most_bytes_held
+                .saturating_sub(self.extra_bytes_waiting),
+        }
     }
 
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {
@@ -1451,24 +1643,37 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_the_limit(&mut self, limit: Limit) {
+        let limit = self.as_reached(limit);
         if self.observer.records_sightings() {
             self.sighted(Sight::Limit(limit));
         }
-        let reached = LimitEvent {
-            limit,
-            layer: self.current().id,
-        };
-        if !self.limits.contains(&reached) {
-            self.limits.push(reached);
-        }
+        self.record_the_limit_at(limit, self.current().id);
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
     }
 
+    fn record_the_limit_at(&mut self, limit: Limit, layer: LayerId) {
+        let reached = LimitEvent { limit, layer };
+        if !self.limits.contains(&reached) {
+            self.limits.push(reached);
+        }
+    }
+
+    const fn as_reached(&self, limit: Limit) -> Limit {
+        match (self.content, limit) {
+            (Content::Extra, Limit::ScanTime) => Limit::AddedScanTime,
+            (Content::Extra, Limit::MostFiles) => Limit::ExtraFiles,
+            (Content::Extra, Limit::MostProducedBytesHeld) => Limit::ExtraSize,
+            (Content::Extra, Limit::DeepestLevel) => Limit::ExtraDepth,
+            (Content::Required | Content::Extra, limit) => limit,
+        }
+    }
+
     fn limit_reached(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+        let limit = self.as_reached(limit);
         self.record_the_limit(limit);
         let flow = self.alert_the_limit(limit)?;
         Ok(match limit {
-            Limit::ScanTime => Flow::Abort,
+            Limit::ScanTime | Limit::AddedScanTime => Flow::Abort,
             Limit::LargestFile
             | Limit::LargestScan
             | Limit::MostFiles
@@ -1484,6 +1689,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::AlternateDataStream
             | Limit::ServiceData
             | Limit::Encrypted
+            | Limit::ExtraSize
+            | Limit::ExtraFiles
+            | Limit::ExtraContentFailed
+            | Limit::ExtraDepth
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
             | Limit::IconGroupEntries
@@ -1504,6 +1713,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let Some(alert) = exceeded(limit) else {
             return Ok(Flow::Continue);
         };
+        if self.content == Content::Extra {
+            return Ok(Flow::Continue);
+        }
         if !self.settings.alert_on_limits || self.limit_alerted {
             return Ok(Flow::Continue);
         }
@@ -1640,7 +1852,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             limits: self.limits,
             facts: self.facts,
             not_scanned: self.not_scanned,
-            work_spent: self.ledger.work_spent(),
+            work_spent: self
+                .ledger
+                .work_spent()
+                .saturating_add(self.extra_ledger.work_spent()),
         }
     }
 
@@ -1719,6 +1934,11 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::AlternateDataStream
         | Limit::ServiceData
         | Limit::Encrypted
+        | Limit::ExtraSize
+        | Limit::ExtraFiles
+        | Limit::AddedScanTime
+        | Limit::ExtraContentFailed
+        | Limit::ExtraDepth
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries

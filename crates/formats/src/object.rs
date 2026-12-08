@@ -12,17 +12,25 @@ pub struct Object<'o> {
     start: u64,
     length: u64,
     work: WorkMeter,
+    reading: Reading,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    WithinTheAllowance,
+    Again,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
+    ScannedInput,
     Positional,
     Regenerated,
 }
 
 impl<'o> Object<'o> {
     pub fn borrowed(bytes: &'o dyn ObjectBytes, work: WorkMeter) -> Self {
-        Self::whole(Rc::new(bytes), Source::Positional, work)
+        Self::whole(Rc::new(bytes), Source::ScannedInput, work)
     }
 
     #[must_use]
@@ -53,6 +61,7 @@ impl<'o> Object<'o> {
             start: 0,
             length,
             work,
+            reading: Reading::WithinTheAllowance,
         }
     }
 
@@ -81,6 +90,20 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
+    pub fn lies_in_the_scanned_input(&self) -> bool {
+        self.source == Source::ScannedInput
+    }
+
+    #[must_use]
+    pub fn read_again_and_metered_by(self, work: WorkMeter) -> Self {
+        Self {
+            work,
+            reading: Reading::Again,
+            ..self
+        }
+    }
+
+    #[must_use]
     pub fn window(&self, offset: u64, length: u64) -> Option<Self> {
         if offset.checked_add(length)? > self.length {
             return None;
@@ -91,6 +114,7 @@ impl<'o> Object<'o> {
             start: self.start.checked_add(offset)?,
             length,
             work: self.work.clone(),
+            reading: self.reading,
         })
     }
 
@@ -107,7 +131,11 @@ impl ObjectBytes for Object<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let at = self.charged_read_within_the_whole(offset, into.len())?;
-        match self.whole.read_at(at, into) {
+        let read = match self.reading {
+            Reading::WithinTheAllowance => self.whole.read_at(at, into),
+            Reading::Again => self.whole.read_again_at(at, into),
+        };
+        match read {
             Ok(()) => Ok(()),
             Err(error) => Err(self.started_over_after(error)),
         }

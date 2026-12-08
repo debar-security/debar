@@ -1,0 +1,24 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Extra content
+
+What Debar scans beyond what the signature format's reference scanner scans, and how that is kept from changing what the reference's own objects give.
+
+## Content Found Beyond The Reference Never Takes A Limit's Room From The Reference's Objects
+
+- Extra content is an object only Debar finds, such as a RAR 5 archive inside another file or a RAR comment the reference drops, and every object found inside one.
+- It is scanned after every other object of the file, at whatever depth it is found, and counts against neither `limits.scan-size`, `limits.files` nor `limits.scan-time`, so no object the reference scanner finds is refused for its sake.
+- It is reported where it was found: its parent is the object it was found in.
+- When one detection is asked for, a detection in extra content is reported only when the file's other objects gave none.
+
+## limits.extra-files, limits.extra-size And limits.added-scan-time Leave Extra Content Out And Name Themselves
+
+- Extra content counts against `limits.depth`, `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`.
+- At `limits.extra-files` 0 no extra content is scanned; `extra-files` is named among the limits reached and the scan is not wholly scanned.
+- An extra object that is not a span of the scanned file and does not fit `limits.extra-size` is not scanned, and `extra-size` is named.
+- Extra content left when `limits.added-scan-time` is spent is not scanned, and `added-scan-time` is named.
+- None of them changes what the file's other objects give.

@@ -41,6 +41,7 @@ struct Walk {
     comment: CommentState,
     position: u64,
     broken_while_opening: bool,
+    found_by: FoundBy,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,7 +108,11 @@ impl Entries<'_> {
     fn open(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         self.state = State::Finished;
         match opening(&self.object)? {
-            Opening::Archive { format, blocks_at } => {
+            Opening::Archive {
+                format,
+                blocks_at,
+                found_by,
+            } => {
                 self.state = State::Walking(Walk {
                     format,
                     at: blocks_at,
@@ -115,11 +120,12 @@ impl Entries<'_> {
                     comment: CommentState::StillLooking,
                     position: 0,
                     broken_while_opening: false,
+                    found_by,
                 });
             }
             Opening::Rar14 => self.not_scanned(NotScanned::UndecodedCompression, context),
             Opening::LaterFormat => self.not_scanned(NotScanned::LaterFormat, context),
-            Opening::CutShort | Opening::NotFound | Opening::MarkerStartsPastTheLastOpened => {
+            Opening::CutShort | Opening::NotFound => {
                 self.not_scanned(NotScanned::Damaged, context);
             }
         }
@@ -304,7 +310,7 @@ impl Entries<'_> {
             self.not_scanned(NotScanned::Damaged, context);
             FoundBy::DebarAlone
         } else {
-            FoundBy::TheReference
+            self.found_by()
         };
         let stored_length = self
             .object
@@ -354,15 +360,15 @@ impl Entries<'_> {
 
     fn outcome_of(&self, file: &FileHeader, context: &mut ModuleContext) -> EntryOutcome {
         if context.admit(0).is_err() {
-            return EntryOutcome::WalkEnded(None);
+            return EntryOutcome::WalkEnded;
         }
         let in_a_volume = match &self.state {
             State::Walking(walk) => walk.main.is_some_and(|main| main.volume),
             State::Unopened | State::Finished => false,
         };
-        let walk_ends_or = |outcome| {
+        let walk_ends_or = |outcome: EntryOutcome| {
             if in_a_volume && file.split_after {
-                EntryOutcome::WalkEnded(Some(NotScanned::MissingVolume))
+                EntryOutcome::SkippedWhereTheReferencesWalkEnds(outcome.not_scanned_because())
             } else {
                 outcome
             }
@@ -374,10 +380,7 @@ impl Entries<'_> {
             return walk_ends_or(EntryOutcome::NotScanned(NotScanned::RefusedByALimit));
         }
         if file.encrypted() {
-            return match walk_ends_or(EntryOutcome::NotScanned(NotScanned::Encrypted)) {
-                EntryOutcome::WalkEnded(_) => EntryOutcome::EncryptedAndWalkEnded,
-                other => other,
-            };
+            return walk_ends_or(EntryOutcome::NotScanned(NotScanned::Encrypted));
         }
         if file.entry == EntryKind::Link {
             return walk_ends_or(EntryOutcome::NothingToScan);
@@ -420,17 +423,16 @@ impl Entries<'_> {
             }
             EntryOutcome::NothingToScan => {}
             EntryOutcome::NotScanned(reason) => self.not_scanned(reason, context),
-            EntryOutcome::EncryptedAndWalkEnded => {
-                self.not_scanned(NotScanned::Encrypted, context);
-                self.not_scanned(NotScanned::MissingVolume, context);
-                self.finish();
-            }
-            EntryOutcome::WalkEnded(reason) => {
+            EntryOutcome::SkippedWhereTheReferencesWalkEnds(reason) => {
                 if let Some(reason) = reason {
                     self.not_scanned(reason, context);
                 }
-                self.finish();
+                self.not_scanned(NotScanned::MissingVolume, context);
+                if let Some(walk) = self.walk_mut() {
+                    walk.found_by = FoundBy::DebarAlone;
+                }
             }
+            EntryOutcome::WalkEnded => self.finish(),
         }
     }
 
@@ -456,6 +458,13 @@ impl Entries<'_> {
         }
     }
 
+    fn found_by(&self) -> FoundBy {
+        match &self.state {
+            State::Walking(walk) => walk.found_by,
+            State::Unopened | State::Finished => FoundBy::TheReference,
+        }
+    }
+
     fn part(&mut self, bytes: Stored) {
         if bytes.length == 0 {
             return;
@@ -467,7 +476,7 @@ impl Entries<'_> {
             },
             role: PartRole::Child {
                 kind: None,
-                found_by: FoundBy::TheReference,
+                found_by: self.found_by(),
             },
         }));
     }
@@ -486,8 +495,18 @@ enum EntryOutcome {
     CutShort(Stored),
     NothingToScan,
     NotScanned(NotScanned),
-    EncryptedAndWalkEnded,
-    WalkEnded(Option<NotScanned>),
+    SkippedWhereTheReferencesWalkEnds(Option<NotScanned>),
+    WalkEnded,
+}
+
+impl EntryOutcome {
+    const fn not_scanned_because(&self) -> Option<NotScanned> {
+        match self {
+            Self::NotScanned(reason) => Some(*reason),
+            Self::SkippedWhereTheReferencesWalkEnds(reason) => *reason,
+            Self::Scanned(_) | Self::CutShort(_) | Self::NothingToScan | Self::WalkEnded => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

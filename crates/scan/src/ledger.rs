@@ -21,6 +21,17 @@ impl Ledger {
         }
     }
 
+    pub(crate) fn for_extra_content(limits: &Limits) -> Self {
+        let extra = limits.extra_content;
+        Self::new(&Limits {
+            longest_scan: Some(extra.longest_added_scan),
+            largest_file: None,
+            largest_scan: None,
+            most_files: Some(extra.most_files),
+            ..*limits
+        })
+    }
+
     pub(crate) fn admits_a_level_below(&self, depth: u32) -> Result<(), Limit> {
         if depth >= self.limits.deepest_level.level() {
             return Err(Limit::DeepestLevel);

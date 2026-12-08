@@ -49,7 +49,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 ## An Encrypted RAR File Is Tested And Not Scanned
 
-- An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned unless it continues into a later volume of an archive marked as a volume.
+- An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned.
 - An archive whose headers are encrypted has no entry tested or scanned.
 - `encrypted` is named among the limits reached, and the scan is not wholly scanned.
 - A RAR 5 file whose encryption record has a version other than 0 is tested with the encrypted flag clear, its stored bytes are scanned as they are, and `encrypted` is named.
@@ -57,9 +57,9 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 ## A RAR Split Across Volumes Is Read As The One Volume Scanned
 
 - No other file is opened to find another volume.
-- A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned, but for the next bullet.
-- In an archive marked as a volume, an entry that continues into a later volume, a directory included, is the last entry tested: the entries after it are neither tested nor scanned.
+- A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned.
 - `missing-volume` is named among the limits reached, and the scan is not wholly scanned.
+- In an archive marked as a volume, an entry that continues into a later volume, a directory included, is where the reference scanner's walk ends; the entries after it are extra content (`extra-content`).
 
 ## A RAR Ends At A Header It Cannot Read
 
@@ -74,7 +74,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 ## A RAR File A Size Limit Refuses Is Skipped And The Files After It Are Scanned
 
-- A file whose declared size exceeds the file-size limit, or what is left of the scan-size limit, is tested and not scanned; the files after it are scanned unless it continues into a later volume of an archive marked as a volume.
+- A file whose declared size exceeds the file-size limit, or what is left of the scan-size limit, is tested and not scanned.
 - A file of unknown size is refused by either limit.
 - The limit is reported when limit alerts are asked for.
 
@@ -101,4 +101,4 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 - An object that is not a RAR archive and holds a RAR 1.5 to 4.x or RAR 5 marker has a RAR archive one level below it, from the marker to the object's end, and that archive's files are scanned.
 - A RAR 5 archive is found so whether or not the databases name its marker, and finding it leaves the object's own type and every other type found in it as they would be without it.
-- A RAR 5 archive found so is scanned after every object found in the same carrier by the databases' own rules, so under a limit it is the one refused, and that limit is named.
+- A RAR 5 archive found so is extra content (`extra-content`).

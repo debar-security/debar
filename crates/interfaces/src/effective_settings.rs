@@ -106,6 +106,9 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::SecondPassPrograms
             | SettingId::ProducedBytes
             | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -500,6 +503,19 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
+        (SettingId::ExtraSize, Value::Amount(amount)) => {
+            if let Some(most) = amount.limit() {
+                limits.extra_content.most_bytes_held = most;
+            }
+        }
+        (SettingId::ExtraFiles, Value::Count(count)) => {
+            limits.extra_content.most_files = count;
+        }
+        (SettingId::AddedScanTime, Value::Amount(amount)) => {
+            if let Some(milliseconds) = amount.limit() {
+                limits.extra_content.longest_added_scan = ScanTime::from_milliseconds(milliseconds);
+            }
+        }
         (SettingId::Decoder, Value::Amount(amount)) => {
             if let Some(largest) = amount.limit() {
                 limits.largest_decoder_history = largest;
@@ -545,6 +561,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::SecondPassPrograms
             | SettingId::ProducedBytes
             | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence

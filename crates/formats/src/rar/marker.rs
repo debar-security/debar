@@ -1,3 +1,4 @@
+use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
 use crate::module::ModuleError;
@@ -18,12 +19,15 @@ const SEARCH_STARTS_AT: u64 = 7;
 const SEARCH_ENDS_AT: u64 = 2 * 1024 * 1024;
 const SEARCH_PIECE: u64 = 64 * 1024;
 const PIECE_OVERLAP: u64 = MARKER_LENGTH - 1;
-const LAST_OPENED_MARKER_START: u64 = SEARCH_ENDS_AT - 16;
+const LAST_REQUIRED_MARKER_START: u64 = SEARCH_ENDS_AT - 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opening {
-    Archive { format: Format, blocks_at: u64 },
-    MarkerStartsPastTheLastOpened,
+    Archive {
+        format: Format,
+        blocks_at: u64,
+        found_by: FoundBy,
+    },
     Rar14,
     LaterFormat,
     CutShort,
@@ -103,13 +107,16 @@ fn marked_as_a_rar14_self_extractor(object: &Object<'_>) -> Result<bool, ModuleE
 }
 
 fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Opening, ModuleError> {
-    if at > LAST_OPENED_MARKER_START && matches!(marker, Marker::Rar4 | Marker::Rar5) {
-        return Ok(Opening::MarkerStartsPastTheLastOpened);
-    }
+    let found_by = if at > LAST_REQUIRED_MARKER_START {
+        FoundBy::DebarAlone
+    } else {
+        FoundBy::TheReference
+    };
     Ok(match marker {
         Marker::Rar4 => Opening::Archive {
             format: Format::Rar4,
             blocks_at: at.saturating_add(MARKER_LENGTH),
+            found_by,
         },
         Marker::Rar5 => {
             let eighth_at = at.saturating_add(MARKER_LENGTH);
@@ -117,6 +124,7 @@ fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Opening, Mod
                 [RAR5_EIGHTH_BYTE] => Opening::Archive {
                     format: Format::Rar5,
                     blocks_at: eighth_at.saturating_add(1),
+                    found_by,
                 },
                 [] => Opening::CutShort,
                 _ => Opening::LaterFormat,
@@ -153,6 +161,7 @@ mod tests {
                 Opening::Archive {
                     format: Format::Rar4,
                     blocks_at: at + MARKER_LENGTH,
+                    found_by: FoundBy::TheReference,
                 },
                 "{at}"
             );
@@ -172,6 +181,7 @@ mod tests {
             Opening::Archive {
                 format: Format::Rar4,
                 blocks_at: 107,
+                found_by: FoundBy::TheReference,
             }
         );
     }

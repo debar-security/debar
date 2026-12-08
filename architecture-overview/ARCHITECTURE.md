@@ -42,9 +42,11 @@ One design decides where every object's bytes are kept during a scan, what the s
 Two words are used throughout:
 
 - **Required content** is what the loaded signatures expect to see: members, decoded streams, page text, macro text, and every other object and view Debar must hand to matching so that no detection is lost (Constitution §1, §2).
-- **Extra content** is what Debar hands matching beyond that (Constitution §2, "Debar may hand matching more"). Everything inside extra content is extra content too. None exists yet: the detection-reach piece that first produces it designs where it lives (its room, regeneration and producers) to the contract below.
+- **Extra content** is what Debar hands matching beyond that (Constitution §2, "Debar may hand matching more"). Everything inside extra content is extra content too. An object the image or a format module marks as found by Debar alone (`FoundBy::DebarAlone`) starts it: a RAR 5 archive inside another file, and a RAR comment the reference scanner drops.
 
 **Which is which is data.** Each signature-format part compiles into the image, for each kind of object and each kind of module output, whether its format hands it to matching and how its limits ledger counts it. The scan core reads that data and knows no format (Constitution §11): an output is required content when any loaded format hands it to matching, and extra content otherwise. The limits ledger counts required content only, as that data says, so `limits.scan-size`, `limits.files` and the like count what the format counts.
+
+**Where extra content lives.** An extra object found while required content is scanned is not scanned there: it waits in the scan core's queue, with its place in the tree (its parent, depth and the kinds above it), until every required object of the file has been scanned. One that is a span of the scanned file waits as that span and holds nothing; any other is copied and waits within `limits.extra-size`, and one that does not fit is left out. The scan then takes each waiting object in turn, in its place, against a limits ledger of its own: its reads go through the input gate's read-again path and charge its own work meter, and modules hold what they produce from it within what `limits.extra-size` leaves, without the byte store, so content inside it that the store would keep is left out under `limits.extra-size`. Every object found inside it is scanned as it is found, since no required object remains. A failure inside it ends that object, naming `extra-content-failed`, never the scan.
 
 **Extra content's contract.** Whatever its residence, extra content:
 
@@ -244,7 +246,7 @@ The settings this design adds, each joining the settings table in the build step
 | `spill.wait` | how long one scan waits for spill space in all | 30 s, kept under callers' timeouts |
 | `stream.memory` | the streamed input the input gate holds in memory as it arrives, beyond which a stream's own bytes spill within `spill.space`: a bound on input, not a third cap on where produced content lives | 16 MiB, the window the input gate holds today |
 | `limits.walk-size` | the auxiliary content and walk state one scan's module walks keep at once | `(1 + R) × limits.scan-size`, with `R` the most walk state any module built keeps per byte it walks, so it binds only after the format's own limits; unbounded when `limits.scan-size` is |
-| `limits.extra-size` | the extra content one scan keeps at once | set by the piece that builds extra content so that, beside the rest of the peak, every 32 MiB memory requirement holds at the defaults |
+| `limits.extra-size` | the extra content one scan keeps at once | 4 MiB, so that, beside the rest of the peak, every 32 MiB memory requirement holds at the defaults |
 | `limits.extra-files` | the extra objects one scan scans | the default of `limits.files` |
 | `limits.added-scan-time` | the work on extra content | the default of `limits.scan-time` |
 | `limits.intermediate-size` | one decoder's state that is not output | the largest such state the format allows |
@@ -254,7 +256,7 @@ The settings this design adds, each joining the settings table in the build step
 | `threads.scans` | the scans one process runs at once | the cores the process may use |
 | `daemon.scan-wall-time` | the watchdog on one scan's wall-clock time | off |
 
-`limits.extra-size`, `limits.extra-files` and `limits.added-scan-time`, the budgets of extra content's contract, join the settings table with the piece that first produces extra content. `daemon.queue` and `threads.per-scan` come with the designs of native steps 4 and 9, which give their defaults.
+`daemon.queue` and `threads.per-scan` come with the designs of native steps 4 and 9, which give their defaults.
 
 Not settings: the kept bound, computed from the limits; the module constants `T` and `R`; the touch model's size and a miss's weight, constants of the charge like its rates; and a producer's fixed state, which the modules built decide and which bounds nothing.
 

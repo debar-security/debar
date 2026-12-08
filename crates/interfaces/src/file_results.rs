@@ -38,12 +38,66 @@ pub enum NotScanned {
     Limit {
         limit: &'static str,
         setting: Option<String>,
+        content: Content,
         part: Option<LayerId>,
     },
     Content {
         what: &'static str,
         cause: NotScannedCause,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Content {
+    Required,
+    Extra,
+}
+
+impl Content {
+    const fn left_out_by(limit: Limit) -> Self {
+        match limit {
+            Limit::ExtraSize
+            | Limit::ExtraFiles
+            | Limit::AddedScanTime
+            | Limit::ExtraContentFailed
+            | Limit::ExtraDepth => Self::Extra,
+            Limit::ScanTime
+            | Limit::LargestFile
+            | Limit::LargestScan
+            | Limit::MostFiles
+            | Limit::DeepestLevel
+            | Limit::LargestVbaModule
+            | Limit::MostDecodedScriptBytes
+            | Limit::MostProducedBytesHeld
+            | Limit::LargestDecoderHistory
+            | Limit::LargestDecodedFolder
+            | Limit::UndecodedCompression
+            | Limit::DamagedStructure
+            | Limit::MissingVolume
+            | Limit::AlternateDataStream
+            | Limit::ServiceData
+            | Limit::SectionHashBytesPerObjectByte
+            | Limit::LargestHashedSection
+            | Limit::IconGroupEntries
+            | Limit::EmailLineFolds
+            | Limit::EmailHeaderBytes
+            | Limit::EmailHeaders
+            | Limit::EmailMimeArguments
+            | Limit::EmailMimeParts
+            | Limit::LargestRegularExpressionObject
+            | Limit::RegularExpressionSteps
+            | Limit::RegularExpressionChoices
+            | Limit::RegularExpressionStack
+            | Limit::RegularExpressionInstructionsPerStep => Self::Required,
+        }
+    }
+
+    const fn finding_kind(self) -> &'static str {
+        match self {
+            Self::Required => "not-scanned",
+            Self::Extra => "extra-not-scanned",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +258,7 @@ fn refused_for_its_size(path: PathBuf) -> FileResult {
         not_scanned: vec![NotScanned::Limit {
             limit: limit_name(Limit::LargestFile),
             setting: setting_bounding(Limit::LargestFile),
+            content: Content::Required,
             part: None,
         }],
     }
@@ -225,26 +280,29 @@ fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
             not_scanned.push(finding);
         }
     }
-    let mut add = |limit: &'static str, setting: Option<String>, part: Option<LayerId>| {
-        let finding = NotScanned::Limit {
-            limit,
-            setting,
-            part,
+    let mut add =
+        |limit: &'static str, setting: Option<String>, content: Content, part: Option<LayerId>| {
+            let finding = NotScanned::Limit {
+                limit,
+                setting,
+                content,
+                part,
+            };
+            if !not_scanned.contains(&finding) {
+                not_scanned.push(finding);
+            }
         };
-        if !not_scanned.contains(&finding) {
-            not_scanned.push(finding);
-        }
-    };
     for reached in &report.limits {
         add(
             limit_name(reached.limit),
             setting_bounding(reached.limit),
+            Content::left_out_by(reached.limit),
             Some(reached.layer),
         );
     }
     if let Completion::Incomplete(failure) = report.completion {
         match bound_that_ended(&failure) {
-            Some((limit, setting)) => add(limit, setting_named(setting), None),
+            Some((limit, setting)) => add(limit, setting_named(setting), Content::Required, None),
             None => {
                 return match failure {
                     ScanFailure::Input(error) => {
@@ -305,11 +363,14 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::LargestFile => SettingId::FileSize,
         Limit::LargestScan => SettingId::ScanSize,
         Limit::MostFiles => SettingId::Files,
-        Limit::DeepestLevel => SettingId::Depth,
+        Limit::DeepestLevel | Limit::ExtraDepth => SettingId::Depth,
         Limit::LargestVbaModule => SettingId::VbaModuleSize,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
         Limit::LargestDecoderHistory => SettingId::Decoder,
+        Limit::ExtraSize => SettingId::ExtraSize,
+        Limit::ExtraFiles => SettingId::ExtraFiles,
+        Limit::AddedScanTime => SettingId::AddedScanTime,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::IconGroupEntries => SettingId::IconGroupEntries,
         Limit::LargestRegularExpressionObject => SettingId::RegularExpressionObjectSize,
@@ -326,6 +387,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         | Limit::AlternateDataStream
         | Limit::ServiceData
         | Limit::Encrypted
+        | Limit::ExtraContentFailed
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
@@ -563,15 +625,21 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
             .iter()
             .map(|finding| {
                 let mut entry = Map::new();
-                entry.insert("kind".to_owned(), json!("not-scanned"));
                 match finding {
-                    NotScanned::Limit { limit, setting, .. } => {
+                    NotScanned::Limit {
+                        limit,
+                        setting,
+                        content,
+                        ..
+                    } => {
+                        entry.insert("kind".to_owned(), json!(content.finding_kind()));
                         entry.insert("limit".to_owned(), json!(limit));
                         if let Some(setting) = setting {
                             entry.insert("setting".to_owned(), json!(setting));
                         }
                     }
                     NotScanned::Content { what, cause } => {
+                        entry.insert("kind".to_owned(), json!("not-scanned"));
                         entry.insert("what".to_owned(), json!(what));
                         entry.insert("cause".to_owned(), json!(cause.name()));
                     }
@@ -724,6 +792,7 @@ mod tests {
             not_scanned: vec![NotScanned::Limit {
                 limit: "file-size",
                 setting: Some("limits.file-size".to_owned()),
+                content: Content::Required,
                 part: None,
             }],
         };
