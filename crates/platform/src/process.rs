@@ -34,6 +34,7 @@ pub const MOST_ERROR_OUTPUT_KEPT: usize = 64 * 1024;
 
 const WAIT_BETWEEN_LOOKS: Duration = Duration::from_millis(5);
 const GRACE_FOR_ERROR_OUTPUT: Duration = Duration::from_secs(1);
+const TIME_TO_END_THE_GROUP: Duration = Duration::from_secs(5);
 const LONGEST_WAIT_FOR_ERROR_OUTPUT: Duration = Duration::from_millis(50);
 const OWN_PROCESS_GROUP: i32 = 0;
 
@@ -169,6 +170,11 @@ pub fn run_to_end(
     time_allowed: Duration,
 ) -> Result<ChildEnd, ProcessError> {
     let started_at = Instant::now();
+    let start_failed = |reason| ProcessError::Start {
+        program: program.path.clone(),
+        reason,
+    };
+    process_group::adopt_orphaned_descendants().map_err(start_failed)?;
     let mut command = Command::new(&program.path);
     command
         .args(arguments)
@@ -179,36 +185,35 @@ pub fn run_to_end(
         .stderr(Stdio::piped())
         .process_group(OWN_PROCESS_GROUP);
     inherited_descriptors::keep_only_the_standard_streams(&mut command);
-    let mut child = command.spawn().map_err(|reason| ProcessError::Start {
-        program: program.path.clone(),
-        reason,
-    })?;
-    let reader = child.stderr.take().map(ErrorOutput::read_aside);
-    let ended = ProcessGroup::led_by(&child)
+    process_group::keep_every_descendant_in_the_group(&mut command).map_err(start_failed)?;
+    let mut child = command.spawn().map_err(start_failed)?;
+    let error_output = child.stderr.take().map(ErrorOutput::read_aside);
+    let group = match ProcessGroup::led_by(&child) {
+        Ok(group) => group,
+        Err(reason) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ProcessError::End {
+                program: program.path.clone(),
+                reason,
+            });
+        }
+    };
+    let waited = wait_within(&mut child, &program.path, started_at, time_allowed);
+    let ended = group
+        .end_and_reap_every_member(TIME_TO_END_THE_GROUP)
         .map_err(|reason| ProcessError::End {
             program: program.path.clone(),
             reason,
-        })
-        .and_then(|group| {
-            let how = wait_within(&mut child, &group, &program.path, started_at, time_allowed)?;
-            Ok((group, how))
         });
-    let (group, how) = match ended {
-        Ok(ended) => ended,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            if let Some(reader) = reader {
-                let _ = reader.stop_and_join();
-            }
-            return Err(error);
-        }
-    };
-    let error_output = match reader {
-        Some(reader) => {
-            let deadline = time_allowed.saturating_add(GRACE_FOR_ERROR_OUTPUT);
-            reader.finish_by(started_at, deadline, &group, &program.path)?
-        }
+    let how = waited?;
+    ended?;
+    let error_output = match error_output {
+        Some(reader) => reader.finish_by(
+            started_at,
+            time_allowed.saturating_add(GRACE_FOR_ERROR_OUTPUT),
+            &program.path,
+        )?,
         None => Vec::new(),
     };
     Ok(ChildEnd { how, error_output })
@@ -217,7 +222,7 @@ pub fn run_to_end(
 struct ErrorOutput {
     stop: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
-    reader: JoinHandle<io::Result<Vec<u8>>>,
+    reader: Option<JoinHandle<io::Result<Vec<u8>>>>,
 }
 
 impl ErrorOutput {
@@ -233,30 +238,21 @@ impl ErrorOutput {
         Self {
             stop,
             finished,
-            reader,
+            reader: Some(reader),
         }
     }
 
     fn finish_by(
-        self,
+        mut self,
         started_at: Instant,
         deadline: Duration,
-        group: &ProcessGroup,
         program: &Path,
     ) -> Result<Vec<u8>, ProcessError> {
         while !self.finished.load(Ordering::Acquire) && started_at.elapsed() < deadline {
             std::thread::sleep(WAIT_BETWEEN_LOOKS);
         }
-        if !self.finished.load(Ordering::Acquire) {
-            group
-                .end_every_member()
-                .map_err(|reason| ProcessError::End {
-                    program: program.to_path_buf(),
-                    reason,
-                })?;
-        }
         self.stop_and_join()
-            .map_err(|()| ProcessError::ErrorOutputReaderLost {
+            .ok_or_else(|| ProcessError::ErrorOutputReaderLost {
                 program: program.to_path_buf(),
             })?
             .map_err(|reason| ProcessError::ErrorOutputUnreadable {
@@ -265,34 +261,37 @@ impl ErrorOutput {
             })
     }
 
-    fn stop_and_join(self) -> Result<io::Result<Vec<u8>>, ()> {
+    fn stop_and_join(&mut self) -> Option<io::Result<Vec<u8>>> {
         self.stop.store(true, Ordering::Release);
-        self.reader.join().map_err(|_| ())
+        self.reader.take()?.join().ok()
+    }
+}
+
+impl Drop for ErrorOutput {
+    fn drop(&mut self) {
+        let _ = self.stop_and_join();
     }
 }
 
 fn read_until_closed_or_stopped(mut pipe: ReadablePipe, stop: &AtomicBool) -> io::Result<Vec<u8>> {
     let mut kept = Vec::new();
     let mut buffer = [0u8; 4096];
-    loop {
+    while !stop.load(Ordering::Acquire) {
         if !pipe.wait_until_readable(LONGEST_WAIT_FOR_ERROR_OUTPUT)? {
-            if stop.load(Ordering::Acquire) {
-                return Ok(kept);
-            }
             continue;
         }
         let read = pipe.stream().read(&mut buffer)?;
         if read == 0 {
-            return Ok(kept);
+            break;
         }
         let room = MOST_ERROR_OUTPUT_KEPT.saturating_sub(kept.len());
         kept.extend(buffer.iter().take(read.min(room)));
     }
+    Ok(kept)
 }
 
 fn wait_within(
     child: &mut Child,
-    group: &ProcessGroup,
     program: &Path,
     started_at: Instant,
     time_allowed: Duration,
@@ -306,16 +305,6 @@ fn wait_within(
             return how_it_ended(status, program);
         }
         if started_at.elapsed() >= time_allowed {
-            group
-                .end_every_member()
-                .map_err(|reason| ProcessError::End {
-                    program: program.to_path_buf(),
-                    reason,
-                })?;
-            child.wait().map_err(|reason| ProcessError::Wait {
-                program: program.to_path_buf(),
-                reason,
-            })?;
             return Ok(HowItEnded::OutOfTime);
         }
         std::thread::sleep(WAIT_BETWEEN_LOOKS);

@@ -40,6 +40,8 @@ const REFUSED_SYSTEM_CALLS: [libc::c_long; 8] = [
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 const REFUSED_SYSTEM_CALLS: [libc::c_long; 0] = [];
 
+const LEAVING_THE_PROCESS_GROUP: [libc::c_long; 2] = [libc::SYS_setsid, libc::SYS_setpgid];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Architecture {
     audit_code: u32,
@@ -60,7 +62,15 @@ pub(super) struct SystemCallFilter {
 
 impl SystemCallFilter {
     pub(super) fn for_this_machine() -> Option<Self> {
-        let refused: Vec<u32> = REFUSED_SYSTEM_CALLS
+        Self::refusing_on_this_machine(&REFUSED_SYSTEM_CALLS)
+    }
+
+    pub(super) fn keeping_every_process_in_its_group() -> Option<Self> {
+        Self::refusing_on_this_machine(&LEAVING_THE_PROCESS_GROUP)
+    }
+
+    fn refusing_on_this_machine(system_calls: &[libc::c_long]) -> Option<Self> {
+        let refused: Vec<u32> = system_calls
             .iter()
             .map(|number| u32::try_from(*number).ok())
             .collect::<Option<_>>()?;
@@ -252,5 +262,6 @@ mod tests {
     #[test]
     fn this_machine_has_a_filter() {
         assert!(SystemCallFilter::for_this_machine().is_some());
+        assert!(SystemCallFilter::keeping_every_process_in_its_group().is_some());
     }
 }
