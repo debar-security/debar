@@ -83,6 +83,14 @@ where
     Ok(indexed.into_iter().map(|(_, result)| result).collect())
 }
 
+pub fn start_thread<R: Send + 'static>(
+    work: impl FnOnce() -> R + Send + 'static,
+) -> Result<thread::JoinHandle<R>, ThreadsError> {
+    thread::Builder::new()
+        .spawn(work)
+        .map_err(ThreadsError::CannotStart)
+}
+
 #[must_use]
 pub fn cores_available() -> ThreadCount {
     thread::available_parallelism().map_or(ThreadCount::ONE, ThreadCount)

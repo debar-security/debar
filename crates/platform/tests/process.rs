@@ -1,0 +1,302 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "linux")]
+use debar_platform::process::confine_this_process;
+use debar_platform::process::{
+    ChildEnd, HowItEnded, MOST_ERROR_OUTPUT_KEPT, ProcessError, Program, run_to_end,
+};
+
+const ENOUGH_TIME: Duration = Duration::from_secs(60);
+const SIGNAL_ABORT: i32 = 6;
+
+fn child_program() -> Program {
+    Program::at(Path::new(env!("CARGO_BIN_EXE_process-gate-probe"))).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+const SETSID: &str = "/usr/bin/setsid";
+#[cfg(target_os = "linux")]
+const SLEEP: &str = "/bin/sleep";
+
+fn run_child(words: &[&str], time_allowed: Duration) -> ChildEnd {
+    let arguments: Vec<OsString> = words.iter().map(OsString::from).collect();
+    run_to_end(&child_program(), &arguments, time_allowed).unwrap()
+}
+
+fn reported_lines(end: &ChildEnd) -> Vec<String> {
+    String::from_utf8_lossy(&end.error_output)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn scratch_directory(test: &str) -> PathBuf {
+    let directory = std::env::temp_dir()
+        .join(format!("debar-process-tests-{}", std::process::id()))
+        .join(test);
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_reports_how_it_exited() {
+    assert_eq!(
+        run_child(&["exit", "7"], ENOUGH_TIME).how,
+        HowItEnded::Exited(7)
+    );
+    assert_eq!(
+        run_child(&["exit", "0"], ENOUGH_TIME).how,
+        HowItEnded::Exited(0)
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_still_running_at_its_time_is_ended() {
+    let started = Instant::now();
+    let end = run_child(&["wait-forever"], Duration::from_millis(200));
+    assert_eq!(end.how, HowItEnded::OutOfTime);
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_starts_with_no_environment_and_only_its_standard_streams() {
+    let end = run_child(&["report-inheritance"], ENOUGH_TIME);
+    let lines = reported_lines(&end);
+    assert_eq!(end.how, HowItEnded::Exited(0));
+    assert_eq!(lines[0], "environment 0");
+    let descriptors: Vec<u32> = lines[1]
+        .trim_start_matches("descriptors ")
+        .split(',')
+        .map(|number| number.parse().unwrap())
+        .collect();
+    let past_the_standard_streams: Vec<&u32> =
+        descriptors.iter().filter(|number| **number > 2).collect();
+    assert!(
+        past_the_standard_streams.len() <= 1,
+        "only the listing's own descriptor may be open past the standard streams: {descriptors:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_childs_error_output_is_kept_up_to_its_bound() {
+    let written = MOST_ERROR_OUTPUT_KEPT * 3;
+    let end = run_child(&["write-error-output", &written.to_string()], ENOUGH_TIME);
+    assert_eq!(end.how, HowItEnded::Exited(0));
+    assert_eq!(end.error_output.len(), MOST_ERROR_OUTPUT_KEPT);
+}
+
+#[test]
+fn a_program_is_started_only_from_an_absolute_path() {
+    assert!(matches!(
+        Program::at(Path::new("debar-compiler")),
+        Err(ProcessError::ProgramPathNotAbsolute(_))
+    ));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_process_cannot_allocate_past_the_memory_limit_it_set() {
+    let limit = 256 * 1024 * 1024;
+    let end = run_child(
+        &["allocate", &limit.to_string(), &(limit * 2).to_string()],
+        ENOUGH_TIME,
+    );
+    assert_eq!(reported_lines(&end), ["limit Set", "refused"]);
+    let end = run_child(
+        &["allocate", &limit.to_string(), &(1024 * 1024).to_string()],
+        ENOUGH_TIME,
+    );
+    assert_eq!(reported_lines(&end), ["limit Set", "allocated"]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_confined_process_reaches_only_its_folders_and_starts_no_program_or_socket() {
+    let scratch = scratch_directory("confined");
+    let reading = scratch.join("reading");
+    let writing = scratch.join("writing");
+    let outside = scratch.join("outside");
+    for folder in [&reading, &writing] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    std::fs::write(reading.join("given"), b"given").unwrap();
+    std::fs::write(&outside, b"outside").unwrap();
+    let end = run_child(
+        &[
+            "confined",
+            reading.to_str().unwrap(),
+            writing.to_str().unwrap(),
+            outside.to_str().unwrap(),
+        ],
+        ENOUGH_TIME,
+    );
+    let lines = reported_lines(&end);
+    assert_eq!(end.how, HowItEnded::Exited(0), "{lines:?}");
+    assert!(
+        lines[0].starts_with("confinement Whole"),
+        "this kernel must confine wholly: {lines:?}"
+    );
+    assert_eq!(
+        lines[1..],
+        [
+            "read inside: done",
+            "write inside: done",
+            "read outside: refused",
+            "write where only reading is allowed: refused",
+            "change a file's permissions: refused",
+            "truncate a file: refused",
+            "open a socket: refused",
+            "start a program: refused",
+        ]
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_limited_in_the_size_of_each_file_it_writes_cannot_write_one_past_it() {
+    let scratch = scratch_directory("file-size");
+    let within = scratch.join("within");
+    let past = scratch.join("past");
+    let end = run_child(
+        &["write-a-file", "4096", "4096", within.to_str().unwrap()],
+        ENOUGH_TIME,
+    );
+    assert_eq!(reported_lines(&end), ["limit Set", "written"]);
+    let end = run_child(
+        &["write-a-file", "4096", "4097", past.to_str().unwrap()],
+        ENOUGH_TIME,
+    );
+    assert_eq!(end.how, HowItEnded::Exited(0));
+    assert_eq!(reported_lines(&end), ["limit Set", "too large"]);
+    assert_eq!(std::fs::metadata(&past).unwrap().len(), 4096);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_ended_by_a_signal_is_reported_by_it() {
+    let end = run_child(&["abort"], ENOUGH_TIME);
+    assert_eq!(end.how, HowItEnded::EndedBySignal(SIGNAL_ABORT));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_descendant_holding_the_error_output_is_ended_and_reaped_with_the_child_s_group() {
+    let started = Instant::now();
+    let end = run_child(&["leave-a-writer"], Duration::from_secs(1));
+    assert_eq!(end.how, HowItEnded::Exited(0));
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "the error output was waited on past its deadline"
+    );
+    let lines = reported_lines(&end);
+    let descendant = lines[0].strip_prefix("descendant ").unwrap();
+    assert!(
+        !Path::new("/proc").join(descendant).exists(),
+        "the descendant {descendant} still exists after the child's end was reported"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_and_its_descendant_still_running_at_its_time_are_ended_and_reaped() {
+    let started = Instant::now();
+    let end = run_child(&["leave-a-writer-and-wait"], Duration::from_millis(500));
+    assert_eq!(end.how, HowItEnded::OutOfTime);
+    assert!(started.elapsed() < Duration::from_secs(15));
+    let lines = reported_lines(&end);
+    let descendant = lines[0].strip_prefix("descendant ").unwrap();
+    assert!(
+        !Path::new("/proc").join(descendant).exists(),
+        "the descendant {descendant} still exists after the child ran out of time"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn no_member_of_a_child_s_group_can_start_a_session() {
+    let end = run_child(&["start-a-session", SETSID], ENOUGH_TIME);
+    assert_eq!(reported_lines(&end), ["start a session: refused"]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_helper_program_that_cannot_start_fails_the_probe_instead_of_reading_as_refused() {
+    for words in [
+        ["start-a-session", "/nonexistent/setsid"],
+        ["leave-the-group", "/nonexistent/sleep"],
+    ] {
+        let end = run_child(&words, ENOUGH_TIME);
+        assert_eq!(end.how, HowItEnded::Exited(1), "{words:?}");
+        let lines = reported_lines(&end);
+        assert_eq!(lines.len(), 1, "{words:?}: {lines:?}");
+        assert!(
+            lines[0].starts_with("cannot ") && !lines[0].contains("refused"),
+            "{words:?}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot read this process's threads")]
+fn a_process_running_more_than_one_thread_is_refused_confinement() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let other_thread = std::thread::spawn(move || {
+        let _ = held.recv();
+    });
+
+    let confined = confine_this_process(&[], &[]);
+
+    assert!(
+        matches!(
+            confined,
+            Err(ProcessError::ConfinementNeedsOneThread { threads }) if threads >= 2
+        ),
+        "{confined:?}"
+    );
+    drop(release);
+    other_thread.join().unwrap();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn no_member_of_a_child_s_group_can_leave_it() {
+    let end = run_child(&["leave-the-group", SLEEP], ENOUGH_TIME);
+    assert_eq!(reported_lines(&end), ["leave the group: refused"]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_writing_past_its_time_is_ended_within_its_bound_and_its_error_output_closed() {
+    let descriptors_before = open_descriptor_count();
+    let started = Instant::now();
+    let end = run_child(&["write-forever"], Duration::from_millis(300));
+    assert_eq!(end.how, HowItEnded::OutOfTime);
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert_eq!(end.error_output.len(), MOST_ERROR_OUTPUT_KEPT);
+    assert_eq!(open_descriptor_count(), descriptors_before);
+}
+
+#[cfg(target_os = "linux")]
+fn open_descriptor_count() -> usize {
+    std::fs::read_dir("/proc/self/fd").unwrap().count()
+}

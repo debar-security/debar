@@ -155,16 +155,18 @@ An overlay whose lower layers sit on a shared filesystem, such as a container im
 
 ## Child processes and resource limits
 
-The updater needs two things from the operating system that no scanner needs. Constitution §9 reaches both through the process gate: a child process, and the resource limits a process sets on itself. `clippy.toml` forbids starting a process everywhere else.
+The updater needs two things from the operating system that no scanner needs. Constitution §9 reaches both through the process gate: a child process, and the resource limits a process sets on itself. `clippy.toml` forbids starting a process outside the platform crate. Inside it, only the process gate starts one for Debar; the one other program that starts processes is the probe the gate's own tests run as a child.
 
 - **A child process for the compiler.** The compiler is the one program that parses databases in full, and a database is hostile until its signature verifies and a parser bug is possible after. Running the compile in a process of its own gives four things a thread in the updater cannot:
   - **A failure stays in the child.** A crash, an abort or memory corrupted through a parser bug ends only the child; the updater reports a failed update and the current generation stays.
   - **What the child can reach is only what it is given,** once the process gate confines it. Holding no network gate and inheriting no descriptor but its folders does not stop code run in it through a parser bug from opening a path, so the gate must also confine the child's filesystem to its generation's folder and its output folder (step 4). That is a requirement on the gate, which build step 1 builds.
-  - **It can be stopped.** The updater ends it at `update.compile-time` whatever it is doing; a thread cannot be ended from outside.
+  - **It can be stopped, with everything it started.** The updater ends it at `update.compile-time` whatever it is doing; a thread cannot be ended from outside. The child leads a process group that no descendant can leave, since the gate refuses the calls that leave one, and however the child ends, the gate ends that group and reaps every member before it reports the end.
   - **Its memory goes back when it ends.** An updater run with `--every` holds none of the compile's memory between updates.
 - **A limit the child sets on its own memory.** Before it reads a byte, the child asks the kernel to refuse its allocations past `update.compile-memory`. However a database is crafted, the compile then fails loud at that bound, instead of growing until the operating system's out-of-memory killer picks a process to end, which on a shared host may be a scanner.
 
-**As a gate.** The process gate is the one place in the platform layer that starts a child: a fixed program path, no shell, an empty environment, no inherited descriptor but those named, and the limit set before the child's first read. It is also the one place a process sets limits on itself. Only the updater and the compiler use it; a scanner's confinement refuses starting a program outright.
+**As a gate.** The process gate is the one place in the platform layer that starts a child: a fixed program path, no shell, an empty environment, no inherited descriptor but those named (marked to close in one call Linux has offered since 5.11; the gate refuses to start a child where it fails), and the limits set before the child's first read: its memory, and the size of each file it writes, so a compromised compiler cannot fill the filesystem with one file. It is also the one place a process sets limits on itself. Only the updater and the compiler use it; a scanner's confinement refuses starting a program outright.
+
+**The gate's precondition.** The gate ends a child's whole group by the group's number, which stays the child's only while the child's status is not yet taken. So the process that calls the gate must be the only one that takes its children's status: it must not ignore `SIGCHLD` or set `SA_NOCLDWAIT`, which the gate checks and refuses to start a child under, and it must not run a reaper that waits for any child, which the gate cannot see. The updater meets this; no other caller exists.
 
 ## Against the security model
 
