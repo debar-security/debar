@@ -1,4 +1,6 @@
+mod child_status;
 mod confinement;
+mod file_size_limit;
 mod inherited_descriptors;
 mod memory_limit;
 mod process_group;
@@ -28,6 +30,7 @@ use crate::threads::{ThreadsError, start_thread};
 
 pub use confinement::{Confinement, MissingFilter, confine_this_process};
 
+pub use file_size_limit::{FileSizeLimit, limit_each_file_this_process_writes};
 pub use memory_limit::{MemoryLimit, limit_this_process_memory};
 use process_group::{ChildGroup, TIME_TO_END_THE_GROUP};
 use readable_pipe::ReadablePipe;
@@ -109,7 +112,11 @@ pub enum ProcessError {
         program: PathBuf,
         reason: ThreadsError,
     },
+    ChildStatusDiscarded {
+        program: PathBuf,
+    },
     MemoryLimit(io::Error),
+    FileSizeLimit(io::Error),
     Confinement {
         step: &'static str,
         reason: io::Error,
@@ -157,6 +164,17 @@ impl fmt::Display for ProcessError {
                 "cannot read the error output of {}: {reason}",
                 program.display()
             ),
+            Self::ChildStatusDiscarded { program } => write!(
+                formatter,
+                "cannot start {}: this process ignores SIGCHLD or does not wait for its children, so a child's status could be taken before its group is ended",
+                program.display()
+            ),
+            Self::FileSizeLimit(reason) => {
+                write!(
+                    formatter,
+                    "cannot limit the files this process writes: {reason}"
+                )
+            }
             Self::MemoryLimit(reason) => {
                 write!(formatter, "cannot limit this process's memory: {reason}")
             }
@@ -199,6 +217,11 @@ fn run_to_end_starting_the_reader_by(
         program: program.path.clone(),
         reason,
     };
+    if !child_status::this_process_keeps_its_children_s_status().map_err(start_failed)? {
+        return Err(ProcessError::ChildStatusDiscarded {
+            program: program.path.clone(),
+        });
+    }
     process_group::adopt_orphaned_descendants().map_err(start_failed)?;
     let mut command = Command::new(&program.path);
     command

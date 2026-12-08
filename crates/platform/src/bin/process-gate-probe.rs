@@ -6,7 +6,9 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
-use debar_platform::process::{confine_this_process, limit_this_process_memory};
+use debar_platform::process::{
+    confine_this_process, limit_each_file_this_process_writes, limit_this_process_memory,
+};
 
 const NOT_UNDERSTOOD: u8 = 2;
 const SETUP_FAILED: u8 = 1;
@@ -98,6 +100,20 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
                 Err(_) => "refused",
             };
             report(outcome);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["write-a-file", limit, bytes, path] => {
+            let limit = limit_each_file_this_process_writes(number(limit)?)
+                .map_err(setup("limit the files this process writes"))?;
+            report(&format!("limit {limit:?}"));
+            let content = vec![b'x'; number(bytes)?];
+            let written =
+                std::fs::File::create_new(path).and_then(|mut file| file.write_all(&content));
+            report(match written {
+                Ok(()) => "written",
+                Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => "too large",
+                Err(_) => "failed",
+            });
             Ok(ExitCode::SUCCESS)
         }
         ["confined", reading, writing, outside] => {

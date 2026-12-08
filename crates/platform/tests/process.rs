@@ -159,6 +159,27 @@ fn a_confined_process_reaches_only_its_folders_and_starts_no_program_or_socket()
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_limited_in_the_size_of_each_file_it_writes_cannot_write_one_past_it() {
+    let scratch = scratch_directory("file-size");
+    let within = scratch.join("within");
+    let past = scratch.join("past");
+    let end = run_child(
+        &["write-a-file", "4096", "4096", within.to_str().unwrap()],
+        ENOUGH_TIME,
+    );
+    assert_eq!(reported_lines(&end), ["limit Set", "written"]);
+    let end = run_child(
+        &["write-a-file", "4096", "4097", past.to_str().unwrap()],
+        ENOUGH_TIME,
+    );
+    assert_eq!(end.how, HowItEnded::Exited(0));
+    assert_eq!(reported_lines(&end), ["limit Set", "too large"]);
+    assert_eq!(std::fs::metadata(&past).unwrap().len(), 4096);
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "Miri cannot start a process")]
 fn a_child_ended_by_a_signal_is_reported_by_it() {
     let end = run_child(&["abort"], ENOUGH_TIME);
