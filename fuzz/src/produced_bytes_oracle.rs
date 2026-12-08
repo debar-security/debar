@@ -1310,6 +1310,36 @@ mod tests {
     }
 
     #[test]
+    fn a_page_stream_of_a_pdf_that_names_the_held_bytes_limit_left_out_is_not_a_known_defect() {
+        let pdf = top_level(0, PDF);
+        let page_stream = part_of(&pdf, 1, TEXT);
+        let attachment = part_of(&pdf, 2, BINARY);
+
+        for lost in [&page_stream, &attachment] {
+            let both = complete(vec![
+                matched(&pdf, 7),
+                matched(&page_stream, 64),
+                view(&page_stream, TEXT, 64),
+                matched(&attachment, 9),
+            ]);
+            let one_lost = held_bytes_reached(
+                [
+                    matched(&pdf, 7),
+                    held_bytes_named(&pdf),
+                    matched(&page_stream, 64),
+                    view(&page_stream, TEXT, 64),
+                    matched(&attachment, 9),
+                ]
+                .into_iter()
+                .filter(|sighting| sighting.object != LayerId(lost.id))
+                .collect(),
+            );
+
+            assert!(!a_known_defect_explains(&both, &one_lost));
+        }
+    }
+
+    #[test]
     fn a_zip_member_left_out_where_a_pdf_names_the_held_bytes_limit_is_not_a_known_defect() {
         let pdf = top_level(0, PDF);
         let archive = part_of(&pdf, 1, ZIP);
