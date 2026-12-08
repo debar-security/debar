@@ -322,6 +322,13 @@ struct Mappable {
 impl Mappable {
     fn in_place_or_copied(path: &Path, copy_directory: &Path) -> Result<Self, MappingError> {
         let source = UnchangeableFile::open(path)?;
+        if source.length == 0 {
+            return Ok(Self {
+                file: source.file,
+                length: 0,
+                placement: Placement::InPlace,
+            });
+        }
         let filesystem = filesystem_holding(&source.file, path)?;
         if filesystem.is_mapped_in_place() {
             Ok(Self {
