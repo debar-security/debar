@@ -138,7 +138,7 @@ Ordered by the detections each makes possible, from the survey in the study fold
 | 5 | x86 disassembly as a host call, Debar's own decoder, giving what the format's call gives | 4 (2 of them hook programs, which need slice 4 too) | 5 | Account; requirement tests; a fuzz target for the decoder |
 | 6 | Icon matching as a host call, once piece 6 matches icons | 1 | 1 | Account; harness |
 
-**The PDF hook points are not built.** Both pinned PDF hook programs end without effect at the functionality level Debar implements, at every hook point measured, so running them changes no result. Leaving them out is a difference a signature could observe only through a PDF hook program that does something, which no pinned database holds. It is recorded under Constitution §2 in the study folder's differences, with that evidence, for a person's decision.
+**The PDF hook points are not built.** Both pinned PDF hook programs end without effect at the functionality level Debar implements, at every hook point measured, so running them changes no result. Leaving them out is a difference a signature could observe only through a PDF hook program that does something, which no pinned database holds. It is kept by a person's decision, recorded under Constitution §2 in the study folder's differences with that evidence.
 
 What makes this a rule rather than a list of programs: the part marks a program **inert** when every path through it, with the format's fixed answers folded in as constants, ends without a name, new content, a flag change or a stop. An inert program needs no hook point and is never reported. A hook program that is not inert, and whose hook point Debar does not build, is not yet runnable, and is reported as above when an object reaches that point.
 
