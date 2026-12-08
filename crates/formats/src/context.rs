@@ -168,11 +168,17 @@ impl<'s> ModuleContext<'s> {
     }
 
     pub fn reached(&mut self, limit: Limit) {
-        self.refusals.push(Reached::Alerting(limit));
+        self.record(Reached::Alerting(limit));
     }
 
     pub fn reached_silently(&mut self, limit: Limit) {
-        self.refusals.push(Reached::Silently(limit));
+        self.record(Reached::Silently(limit));
+    }
+
+    fn record(&mut self, reached: Reached) {
+        if !self.refusals.contains(&reached) {
+            self.refusals.push(reached);
+        }
     }
 
     #[must_use]
@@ -222,7 +228,7 @@ impl<'s> ModuleContext<'s> {
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
         let admitted = self.room().admit(needed);
         if let Err(limit) = admitted {
-            self.refusals.push(Reached::Alerting(limit));
+            self.record(Reached::Alerting(limit));
         }
         admitted
     }
