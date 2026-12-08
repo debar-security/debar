@@ -77,7 +77,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 - An NTFS alternate data stream stored in a RAR archive is not scanned, and `alternate-data-stream` is named among the limits reached.
 - Other service data holding bytes, such as access-control lists, owners and extended attributes, is not scanned, and `service-data` is named.
-- A comment, a quick-open record and a recovery record are not service data.
+- The archive comment, a quick-open record and a recovery record are not service data; every other comment is, such as one after a file header or a RAR 1.5 to 2.x comment block outside the main header.
 - The scan is not wholly scanned, and the entries after them are scanned.
 
 ## A RAR Is Read From Its Marker

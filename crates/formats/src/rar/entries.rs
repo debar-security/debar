@@ -173,13 +173,18 @@ impl Entries<'_> {
             {
                 self.not_scanned(NotScanned::Damaged, context);
             }
-            BlockKind::Comment(comment) => {
-                if walk.comment == CommentState::StillLooking
-                    && let Some(walking) = self.walk_mut()
-                {
-                    walking.comment = CommentState::Held(comment);
+            BlockKind::Comment(comment) => match walk.comment {
+                CommentState::StillLooking => {
+                    if let Some(walking) = self.walk_mut() {
+                        walking.comment = CommentState::Held(comment);
+                    }
                 }
-            }
+                CommentState::Held(_) | CommentState::Settled => {
+                    if comment.data.packed_size != 0 {
+                        self.not_scanned(NotScanned::ServiceData(ServiceData::Other), context);
+                    }
+                }
+            },
             BlockKind::ServiceData(service) => {
                 self.not_scanned(NotScanned::ServiceData(service), context);
             }

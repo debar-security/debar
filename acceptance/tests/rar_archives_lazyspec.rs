@@ -777,6 +777,7 @@ fn a_rars_alternate_data_streams_and_other_service_data_are_named_and_not_scanne
         for (service, named) in [
             ("STM", vec!["alternate-data-stream"]),
             ("ACL", vec!["service-data"]),
+            ("CMT", vec!["service-data"]),
             ("RR", vec![]),
         ] {
             let archive = rar_archive(

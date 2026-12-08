@@ -139,6 +139,9 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         FILE => BlockKind::File(file_header(&header, flags, header_end)),
         SERVICE => service_block(&header, flags, header_end),
         OLD_SERVICE => old_service_block(&header, added),
+        OLD_COMMENT if header_size > OLD_COMMENT_HEADER => {
+            BlockKind::ServiceData(ServiceData::Other)
+        }
         _ => BlockKind::Other,
     };
     Ok(Read::Block(Block {
@@ -392,6 +395,21 @@ mod tests {
         );
         assert_eq!(
             old_service_block_of(OLD_STREAM_SUBTYPE, b""),
+            BlockKind::Other
+        );
+    }
+
+    #[test]
+    fn an_old_style_comment_block_outside_the_main_header_is_service_data() {
+        let mut fields = 5u16.to_le_bytes().to_vec();
+        fields.extend([20, STORED, 0, 0]);
+        fields.extend(b"notes");
+        assert_eq!(
+            read(rar4_block(OLD_COMMENT, &fields)).kind,
+            BlockKind::ServiceData(ServiceData::Other)
+        );
+        assert_eq!(
+            read(rar4_block(OLD_COMMENT, fields.get(..6).unwrap())).kind,
             BlockKind::Other
         );
     }
