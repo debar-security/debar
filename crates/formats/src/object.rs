@@ -12,6 +12,13 @@ pub struct Object<'o> {
     start: u64,
     length: u64,
     work: WorkMeter,
+    reads: Reads,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    WithinTheReadAllowance,
+    AgainOutsideIt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +60,7 @@ impl<'o> Object<'o> {
             start: 0,
             length,
             work,
+            reads: Reads::WithinTheReadAllowance,
         }
     }
 
@@ -91,17 +99,19 @@ impl<'o> Object<'o> {
             start: self.start.checked_add(offset)?,
             length,
             work: self.work.clone(),
+            reads: self.reads,
         })
     }
 
     #[must_use]
-    pub fn charging(&self, work: WorkMeter) -> Self {
+    pub fn read_again_on(&self, work: WorkMeter) -> Self {
         Self {
             whole: Rc::clone(&self.whole),
             source: self.source,
             start: self.start,
             length: self.length,
             work,
+            reads: Reads::AgainOutsideIt,
         }
     }
 
@@ -118,7 +128,11 @@ impl ObjectBytes for Object<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let at = self.charged_read_within_the_whole(offset, into.len())?;
-        match self.whole.read_at(at, into) {
+        let read = match self.reads {
+            Reads::WithinTheReadAllowance => self.whole.read_at(at, into),
+            Reads::AgainOutsideIt => self.whole.read_again_at(at, into),
+        };
+        match read {
             Ok(()) => Ok(()),
             Err(error) => Err(self.started_over_after(error)),
         }

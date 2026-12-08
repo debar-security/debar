@@ -459,7 +459,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     .saturating_add(object.length());
                 object
             }
-            Charged::ToTrust(work) => self.current().bytes.charging(work.clone()),
+            Charged::ToTrust(work) => self.current().bytes.read_again_on(work.clone()),
         };
         let opened = self.charged_step(&charged, |scan| {
             let mut context = scan.module_context(None, trust.as_ref())?;
@@ -613,11 +613,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Flow, ScanFailure> {
         Ok(match self.certificate_table_examined(certificate_table)? {
             TableExamination::Aborted => Flow::Abort,
-            TableExamination::WholeAndClean => {
+            TableExamination::WholeAndClean if !self.ledger.signature_trusts_work_ended() => {
                 self.trust_the_current_by_its_signature();
                 Flow::Continue
             }
-            TableExamination::NotWholeOrNotClean => Flow::Continue,
+            TableExamination::WholeAndClean | TableExamination::NotWholeOrNotClean => {
+                Flow::Continue
+            }
         })
     }
 
@@ -699,7 +701,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         match bytes {
             PartBytes::Window { offset, length } => Ok(Some((
                 self.window_of_the_current(offset, length)?
-                    .charging(self.ledger.shared_work()),
+                    .read_again_on(self.ledger.shared_work()),
                 0,
             ))),
             PartBytes::Produced(produced) => {
@@ -1623,6 +1625,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             AlertClass::Strong => Some(Alerting::Strong),
             AlertClass::PotentiallyUnwanted => Some(Alerting::PotentiallyUnwanted),
         };
+        if self.ledger.charges_signature_trust() {
+            if alerting.is_some() {
+                self.ledger.end_signature_trusts_work();
+                return Ok(Flow::Abort);
+            }
+            return Ok(Flow::Continue);
+        }
         let trust_checked = alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up());
         if self.observer.records_sightings() {
             self.sighted(Sight::Alert {

@@ -22,7 +22,8 @@ use test_container::{
     TEST_CONTAINER_MODULE, add_body, exact, signed_test_container_image_builder,
 };
 
-const LISTING_CERTIFICATES: &[&dyn FormatModule] = &[&SIGNED_TEST_CONTAINER_MODULE];
+const LISTING_CERTIFICATES: &[&dyn FormatModule] =
+    &[&TEST_CONTAINER_MODULE, &SIGNED_TEST_CONTAINER_MODULE];
 const LISTING_NO_CERTIFICATES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
 const DETECTED_BODY: &[u8] = b"DETECTEDBEFORETHESIGNATURE";
 const DETECTION: &str = "Test.BeforeTheSignature";

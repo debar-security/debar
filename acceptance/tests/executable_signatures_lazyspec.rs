@@ -1645,6 +1645,7 @@ fn judged_within_its_own_trust_time(requirement: &str, chain: &Chain) {
 
 const PADDING_COPIES: usize = 2_000;
 const TIGHTEST_REGULAR_EXPRESSION_STEPS: &str = "1";
+const READS_PER_SCANNED_BYTE_FROM_TIGHT: [u32; 3] = [1, 2, 3];
 
 fn padded_with_a_wrong_file_digest(chain: &Chain) -> Vec<u8> {
     let executable = unsigned_executable();
@@ -1685,33 +1686,55 @@ fn untrusted_files_alike_with_trust_on_and_off(requirement: &str, chain: &Chain)
     )
     .unwrap();
     let compiled = compile(&databases, &directory, "no-trace").unwrap();
-    let scanned_with = (compiled.image.as_path(), directory.as_path());
-
-    let padded = tar_archive(&[
-        Entry::file("padded.exe", &padded_with_a_wrong_file_digest(chain)),
-        Entry::file("member", MEMBER),
-    ]);
-    for scan_time in SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED {
-        alike_with_trust_on_and_off(
-            requirement,
-            &format!(
-                "a TAR whose padded certificate set comes before a detected member, at a scan time of {scan_time}"
-            ),
-            scanned_with,
-            &[format!("--limits.scan-time={scan_time}")],
-            &padded,
-        );
-    }
-
-    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
-    alike_with_trust_on_and_off(
-        requirement,
-        "a signed executable at limits.files=1, whose table may not be pushed",
-        scanned_with,
-        &["--limits.files=1".to_owned()],
-        &signed,
+    let mut not_embedded = chain.leaf.clone();
+    not_embedded.serial = vec![0x55];
+    let (blocking_directory, with_a_blocking_rule) = databases_beside(
+        &directory,
+        "with-a-blocking-rule",
+        &[(
+            "blocking.crb",
+            blocking_line(&Rule {
+                name: "Test.Block.NotEmbedded",
+                certificate: &not_embedded,
+                serial: Serial::Compared,
+            }),
+        )],
     );
 
+    let cases = cases_trust_must_leave_no_trace_on(chain);
+    for (image, image_directory, loaded) in [
+        (
+            compiled.image.as_path(),
+            directory.as_path(),
+            "no blocking rule",
+        ),
+        (
+            with_a_blocking_rule.as_path(),
+            blocking_directory.as_path(),
+            "a blocking rule",
+        ),
+    ] {
+        for (case, settings, input) in &cases {
+            alike_with_trust_on_and_off(
+                requirement,
+                &format!("{case}, with {loaded} loaded"),
+                (image, image_directory),
+                settings,
+                input,
+            );
+        }
+    }
+}
+
+type UntrustedCase = (String, Vec<String>, Vec<u8>);
+
+fn cases_trust_must_leave_no_trace_on(chain: &Chain) -> Vec<UntrustedCase> {
+    let padded_executable = padded_with_a_wrong_file_digest(chain);
+    let padded = tar_archive(&[
+        Entry::file("padded.exe", &padded_executable),
+        Entry::file("member", MEMBER),
+    ]);
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
     let mut signing = by_the_leaf(chain);
     signing.unauthenticated = vec![attribute(
         UNKNOWN_ATTRIBUTE,
@@ -1721,15 +1744,39 @@ fn untrusted_files_alike_with_trust_on_and_off(requirement: &str, chain: &Chain)
         ),
     )];
     let armed = signed_with(&[&chain.leaf, &chain.intermediate], &signing);
-    alike_with_trust_on_and_off(
-        requirement,
-        "a signed executable whose table trips a regular expression's step bound",
-        scanned_with,
-        &[format!(
+    let mut cases: Vec<UntrustedCase> = SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED
+        .iter()
+        .map(|scan_time| {
+            (
+                format!("a TAR whose padded certificate set comes before a detected member, at a scan time of {scan_time}"),
+                vec![format!("--limits.scan-time={scan_time}")],
+                padded.clone(),
+            )
+        })
+        .collect();
+    cases.push((
+        "a signed executable at limits.files=1, whose table may not be pushed".to_owned(),
+        vec!["--limits.files=1".to_owned()],
+        signed,
+    ));
+    cases.push((
+        "a signed executable whose table trips a regular expression's step bound".to_owned(),
+        vec![format!(
             "--limits.regular-expression-steps={TIGHTEST_REGULAR_EXPRESSION_STEPS}"
         )],
-        &armed,
-    );
+        armed,
+    ));
+    for reads in READS_PER_SCANNED_BYTE_FROM_TIGHT {
+        cases.push((
+            format!("a padded executable read at most {reads} times its own size"),
+            vec![
+                format!("--limits.scan-size={}B", padded_executable.len()),
+                format!("--limits.reads-per-scanned-byte={reads}"),
+            ],
+            padded_executable.clone(),
+        ));
+    }
+    cases
 }
 
 const COSTLY_EXPRESSION_ARMED_BY_A_TABLE: &str =
@@ -2871,8 +2918,8 @@ fn table_trusted_by_a_hash(directory: &Path, signed: &[u8]) {
         (
             "table-detected",
             vec![table_detection.clone()],
-            sorted(&[MARKER, "Test.Table.UNOFFICIAL"]),
-            "a table detected by its hash leaves the executable untrusted",
+            vec![MARKER.to_owned()],
+            "a table detected by its hash leaves the executable untrusted, the table's own detection unreported",
         ),
         (
             "table-trusted-away",
@@ -2890,6 +2937,18 @@ fn table_trusted_by_a_hash(directory: &Path, signed: &[u8]) {
             names, expected,
             "{REQUIREMENT}: {case}, in every object reported"
         );
+        for matching in ["false", "true"] {
+            alike_with_trust_on_and_off(
+                REQUIREMENT,
+                &format!("{case}, with every match asked for: {matching}"),
+                (&image, &compiled_directory),
+                &[
+                    validity_time_setting(WHILE_VALID),
+                    format!("--matching.every-match={matching}"),
+                ],
+                signed,
+            );
+        }
     }
 }
 

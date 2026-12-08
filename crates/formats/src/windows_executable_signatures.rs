@@ -134,7 +134,7 @@ impl<'o> EmbeddedCertificates<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let trust_work = trust.work.clone();
-        let charged_to_trust = self.object.charging(trust_work.clone());
+        let charged_to_trust = self.object.read_again_on(trust_work.clone());
         match Self::judged(&charged_to_trust, list, trust, context) {
             Err(ModuleError::Input(InputError::WorkSpent)) | Ok(_) if trust_work.ran_out() => {
                 Ok(None)

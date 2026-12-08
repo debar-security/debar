@@ -55,6 +55,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
 - A trusting rule signs an embedded certificate only when the rule may sign certificates and the certificate's validity starts no earlier than the rule's.
 - Judging trust, and scanning the certificate table before it, count against `limits.certificate-trust-time`, never against `limits.scan-time`.
+- They read the scanned file outside `limits.reads-per-scanned-byte`.
 - Once `limits.certificate-trust-time` is spent, the executable is untrusted and scanned as any other, and no limit is named.
 - Once `limits.certificate-trust-time` is spent, including when a regular expression in a certificate table cannot reserve the work it needs, no later executable in the same scan is trusted by its signature.
 - The scan's own work allowance is the same with `matching.certificate-trust` on and off, so blocking and every detection outside an executable trusted by its signature come out alike.
@@ -80,7 +81,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 ## A Trusted Executable's Certificate Table Is Still Scanned
 
 - Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, counted against the limits like any other but for its work, which counts against `limits.certificate-trust-time`.
-- A detection in the table, such as one in bytes the signature does not cover, is reported, and the executable is not trusted and is scanned as any other.
+- A detection in the table, such as one in bytes the signature does not cover, leaves the executable untrusted and scanned as any other; the table's own scan reports nothing, so what is reported is what scanning the executable finds.
 - A table the limits refuse to scan, or whose scan reaches any limit, leaves the executable untrusted, scanned as any other, and no limit is named for it.
 
 ## matching.certificate-trust Turned Off Trusts No Executable By Its Signature

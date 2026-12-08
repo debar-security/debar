@@ -136,6 +136,15 @@ impl<'o> PartSource<'o> for Records<'o> {
     }
 }
 
+fn is_about_certificates(output: &ModuleOutput<'_>) -> bool {
+    matches!(
+        output,
+        ModuleOutput::EmbeddedCertificate(_)
+            | ModuleOutput::EveryEmbeddedCertificateRead
+            | ModuleOutput::ObjectTrusted { .. }
+    )
+}
+
 impl<'o> Records<'o> {
     fn next_record(
         &mut self,
@@ -229,6 +238,9 @@ impl<'o> Records<'o> {
                 END => return Ok(None),
                 _ => return Err(ModuleError::Damaged { at: record_at }),
             };
+            if self.lists_certificates && !is_about_certificates(&output) {
+                continue;
+            }
             return Ok(Some(output));
         }
     }
