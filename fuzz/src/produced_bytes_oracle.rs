@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
+use debar_platform::threads::ThreadCount;
 use debar_scan::{
     AlertClass, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits, MatchedContent, Matching,
     ObjectObserver, ProcessSpill, ScanEnding, ScanReport, ScanSettings, ScanTime, Sight, Sighting,
@@ -24,7 +25,7 @@ const SPILL_DIRECTORY: &str = "/tmp";
 
 fn spill_of_the_process() -> &'static Arc<ProcessSpill> {
     static SPILL: OnceLock<Arc<ProcessSpill>> = OnceLock::new();
-    SPILL.get_or_init(|| ProcessSpill::in_directory(Path::new(SPILL_DIRECTORY)))
+    SPILL.get_or_init(|| ProcessSpill::in_directory(Path::new(SPILL_DIRECTORY), ThreadCount::ONE))
 }
 
 pub fn seen_alike_however_many_produced_bytes_are_held(

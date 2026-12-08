@@ -81,7 +81,7 @@ impl Spill {
                 let keys = match state.keys.as_ref().or(keys_not_yet_proved.as_ref()) {
                     Some(keys) => Arc::clone(keys),
                     None => {
-                        KeyPages::lock(self.scans_at_once).map_err(SpillSetupError::KeyPages)?
+                        KeyPages::up_to(self.scans_at_once).map_err(SpillSetupError::KeyPages)?
                     }
                 };
                 match probe(&directory, &keys) {
@@ -148,6 +148,24 @@ fn probe(
         .map_err(SpillSetupError::ProbeRead)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortage {
+    Disk,
+    FileDescriptors,
+    LockedMemory,
+    SpillKeys,
+}
+
+fn shortage_behind(reason: &io::Error) -> Option<Shortage> {
+    if is_a_shortage_of_disk(reason) {
+        Some(Shortage::Disk)
+    } else if matches!(reason.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) {
+        Some(Shortage::FileDescriptors)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug)]
 pub enum SpillSetupError {
     MakeDirectory {
@@ -192,25 +210,31 @@ impl SpillSetupError {
     }
 
     #[must_use]
-    pub fn is_a_shortage_of_disk(&self) -> bool {
+    pub fn shortage(&self) -> Option<Shortage> {
         match self {
             Self::MakeDirectory { reason, .. }
             | Self::Lock { reason, .. }
-            | Self::SpillFile { reason, .. } => is_a_shortage_of_disk(reason),
-            Self::ProbeWrite(SpillWriteError::DiskFull { .. }) => true,
+            | Self::Sweep { reason, .. }
+            | Self::SpillFile { reason, .. }
+            | Self::NoRenamingWithoutReplacing { reason, .. } => shortage_behind(reason),
+            Self::ProbeWrite(SpillWriteError::DiskFull { .. }) => Some(Shortage::Disk),
+            Self::KeyPages(KeyPagesError::Lock { reason })
+                if matches!(reason.raw_os_error(), Some(libc::EAGAIN | libc::ENOMEM)) =>
+            {
+                Some(Shortage::LockedMemory)
+            }
+            Self::KeyPages(KeyPagesError::EveryKeyTaken { .. }) => Some(Shortage::SpillKeys),
             Self::ProbeWrite(
                 SpillWriteError::Failed { .. }
                 | SpillWriteError::NotSealed(_)
                 | SpillWriteError::SlotBeyondReach { .. },
             )
             | Self::NoUnusedName { .. }
-            | Self::Sweep { .. }
             | Self::KeyPages(_)
             | Self::Randomness(_)
             | Self::ProbeRead(_)
             | Self::PrivateDirectoryKeptVanishing { .. }
-            | Self::NoRenamingWithoutReplacing { .. }
-            | Self::SpillDirectoryNotTrusted { .. } => false,
+            | Self::SpillDirectoryNotTrusted { .. } => None,
         }
     }
 }

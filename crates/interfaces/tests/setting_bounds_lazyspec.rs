@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::Duration;
 
 use debar_formats::{
     Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
@@ -35,10 +36,12 @@ use debar_matching::{
 };
 use debar_platform::filesystem::{publish_read_only_file, write_file_atomically};
 use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
+use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, ObjectBytes, ObjectObserver, ProcessSpill,
-    ScanFailure, ScanReport, ScanSettings, ScanTime, Sight, SpillOfTheProcess, StoreFault,
-    Unobserved, Verdict, matched_content, scan, scan_with_modules,
+    ScanFailure, ScanReport, ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess,
+    StoreFault, Unobserved, Verdict, matched_content, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -165,7 +168,8 @@ fn outputs_image() -> Vec<u8> {
 
 fn spill_of_the_process() -> &'static Arc<ProcessSpill> {
     static SPILL: OnceLock<Arc<ProcessSpill>> = OnceLock::new();
-    SPILL.get_or_init(|| ProcessSpill::in_directory(Path::new("/tmp")))
+    SPILL
+        .get_or_init(|| ProcessSpill::in_directory(Path::new("/tmp"), ThreadCount::new(4).unwrap()))
 }
 
 fn settings(given: &[(&str, String)]) -> ScanSettings<'static> {
@@ -908,14 +912,14 @@ fn a_library_scan_with_the_default_settings_spills_a_large_7z_member_and_reaches
     );
 }
 
-struct ScanningAgainFromAnObserver<'i> {
+struct ScanningAgainFromAnObserver<'i, 's> {
     image: &'i Image<'i>,
     file: &'i [u8],
-    settings: ScanSettings<'static>,
+    settings: ScanSettings<'s>,
     nested: Option<ScanReport>,
 }
 
-impl ObjectObserver for ScanningAgainFromAnObserver<'_> {
+impl ObjectObserver for ScanningAgainFromAnObserver<'_, '_> {
     fn object_finished(&mut self, _object: &FinishedObject<'_>) {
         if self.nested.is_none() {
             self.nested = Some(scan(
@@ -928,31 +932,245 @@ impl ObjectObserver for ScanningAgainFromAnObserver<'_> {
     }
 }
 
-#[test]
-fn a_scan_started_from_an_observer_while_the_outer_scan_holds_the_spill_fails_at_once_and_the_outer_scan_completes()
- {
-    let image = archives_image();
-    let image = Image::open(&image).unwrap();
-    let file = xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), false);
-    let mut observer = ScanningAgainFromAnObserver {
-        image: &image,
-        file: &file,
-        settings: settings(&[("memory.produced-bytes", "0B".to_owned())]),
+struct WaitingForAnotherThreadsScan<'w> {
+    waiting: &'w Mutex<mpsc::Sender<()>>,
+    other_scan: &'w Mutex<mpsc::Receiver<ScanReport>>,
+    waited_for: Option<Result<ScanReport, mpsc::RecvTimeoutError>>,
+}
+
+impl ObjectObserver for WaitingForAnotherThreadsScan<'_> {
+    fn object_finished(&mut self, _object: &FinishedObject<'_>) {
+        if self.waited_for.is_none() {
+            self.waiting.lock().unwrap().send(()).unwrap();
+            self.waited_for = Some(
+                self.other_scan
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(120)),
+            );
+        }
+    }
+}
+
+enum ScanOnItsThread {
+    WaitingInItsObserver,
+    WaitedFor,
+}
+
+fn scanned_with_its_observer_waiting_for_the_other(
+    image: &Image<'_>,
+    file: &[u8],
+    at_0b: &ScanSettings<'_>,
+) -> (ScanReport, ScanReport) {
+    const REQUIREMENT: &str = "memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills";
+    let (finished, other_scan) = mpsc::channel();
+    let finished = Mutex::new(finished);
+    let other_scan = Mutex::new(other_scan);
+    let (waiting, observer_waiting) = mpsc::channel();
+    let waiting = Mutex::new(waiting);
+    let observer_waiting = Mutex::new(observer_waiting);
+    let mut scans = each_in_parallel(
+        &[
+            ScanOnItsThread::WaitingInItsObserver,
+            ScanOnItsThread::WaitedFor,
+        ],
+        ThreadCount::new(2).unwrap(),
+        |on_its_thread| match on_its_thread {
+            ScanOnItsThread::WaitingInItsObserver => {
+                let mut waiting = WaitingForAnotherThreadsScan {
+                    waiting: &waiting,
+                    other_scan: &other_scan,
+                    waited_for: None,
+                };
+                let own = scan(image, &file, at_0b, &mut waiting);
+                let waited_for = waiting.waited_for.unwrap();
+                assert!(
+                    waited_for.is_ok(),
+                    "{REQUIREMENT}: the scan on the other thread never finished"
+                );
+                Some((own, waited_for.ok()))
+            }
+            ScanOnItsThread::WaitedFor => {
+                let observer_is_waiting = observer_waiting
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(120));
+                assert!(
+                    observer_is_waiting.is_ok(),
+                    "{REQUIREMENT}: the observer never began waiting"
+                );
+                let report = scan(image, &file, at_0b, &mut Unobserved);
+                finished.lock().unwrap().send(report).unwrap();
+                None
+            }
+        },
+    )
+    .unwrap();
+
+    let (own, waited_for) = scans.swap_remove(0).unwrap();
+    (own, waited_for.unwrap())
+}
+
+const TRY_AGAIN: i32 = 11;
+const OUT_OF_MEMORY: i32 = 12;
+const TOO_MANY_FILES_OPEN_IN_THE_SYSTEM: i32 = 23;
+const TOO_MANY_FILES_OPEN_IN_THE_PROCESS: i32 = 24;
+
+fn spill_faults_a_nested_scan_can_end_with() -> Vec<(StoreFault, Shortage)> {
+    let spill_file_refused = |error| {
+        StoreFault::SpillNotSetUp(SpillSetupError::SpillFile {
+            path: PathBuf::from("spill"),
+            reason: std::io::Error::from_raw_os_error(error),
+        })
+    };
+    let key_page_lock_refused = |error| {
+        StoreFault::SpillNotSetUp(SpillSetupError::KeyPages(KeyPagesError::Lock {
+            reason: std::io::Error::from_raw_os_error(error),
+        }))
+    };
+    vec![
+        (
+            spill_file_refused(TOO_MANY_FILES_OPEN_IN_THE_PROCESS),
+            Shortage::FileDescriptors,
+        ),
+        (
+            spill_file_refused(TOO_MANY_FILES_OPEN_IN_THE_SYSTEM),
+            Shortage::FileDescriptors,
+        ),
+        (key_page_lock_refused(TRY_AGAIN), Shortage::LockedMemory),
+        (key_page_lock_refused(OUT_OF_MEMORY), Shortage::LockedMemory),
+        (
+            StoreFault::SpillNotWritten(SpillWriteError::DiskFull {
+                reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
+            }),
+            Shortage::Disk,
+        ),
+        (spill_file_refused_for_want_of_disk(), Shortage::Disk),
+    ]
+}
+
+fn spill_file_refused_for_want_of_disk() -> StoreFault {
+    StoreFault::SpillNotSetUp(SpillSetupError::SpillFile {
+        path: PathBuf::from("spill"),
+        reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
+    })
+}
+
+fn a_nested_scan_that_cannot_spill_ends_with_its_fault<'i>(
+    image: &'i Image<'i>,
+    file: &'i [u8],
+    at_0b: &ScanSettings<'_>,
+) {
+    const REQUIREMENT: &str = "memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills";
+    let one_key = ProcessSpill::in_directory(Path::new("/tmp"), ThreadCount::ONE);
+    let with_one_key = ScanSettings {
+        spill: SpillOfTheProcess(&one_key),
+        ..*at_0b
+    };
+    let mut starting = ScanningAgainFromAnObserver {
+        image,
+        file,
+        settings: with_one_key,
         nested: None,
     };
-
-    let settings = observer.settings;
-    let outer = scan(&image, &file.as_slice(), &settings, &mut observer);
-
-    let nested = observer.nested.unwrap();
+    let outer = scan(image, &file, &with_one_key, &mut starting);
+    let nested = starting.nested.unwrap();
     assert!(
         matches!(
             nested.completion,
-            Completion::Incomplete(ScanFailure::Store(StoreFault::SpillHeldByAnOuterScan))
+            Completion::Incomplete(ScanFailure::Store(StoreFault::SpillNotSetUp(
+                SpillSetupError::KeyPages(KeyPagesError::EveryKeyTaken { .. })
+            )))
         ),
-        "{nested:?}"
+        "{REQUIREMENT}: a scan past the spill's keys: {nested:?}"
     );
-    assert_eq!(complete(outer), [IN_A_MEMBER]);
+    if let Completion::Incomplete(ScanFailure::Store(fault)) = &nested.completion {
+        assert_eq!(
+            fault.shortage(),
+            Some(Shortage::SpillKeys),
+            "{REQUIREMENT}: a shortage of spill keys the caller may retry"
+        );
+    }
+    let no_directory = ProcessSpill::in_directory(
+        Path::new("/no-such-directory/for-the-spill"),
+        ThreadCount::ONE,
+    );
+    let mut starting_without_a_spill = ScanningAgainFromAnObserver {
+        image,
+        file,
+        settings: ScanSettings {
+            spill: SpillOfTheProcess(&no_directory),
+            ..*at_0b
+        },
+        nested: None,
+    };
+    let outer_of_it = scan(image, &file, at_0b, &mut starting_without_a_spill);
+    let without_a_spill = starting_without_a_spill.nested.unwrap();
+    assert!(
+        matches!(
+            &without_a_spill.completion,
+            Completion::Incomplete(ScanFailure::Store(fault)) if fault.shortage().is_none()
+        ),
+        "{REQUIREMENT}: a spill fault that is no shortage: {without_a_spill:?}"
+    );
+    assert_eq!(
+        complete(outer_of_it),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: the scan whose observer started it"
+    );
+    for (fault, ran_short) in spill_faults_a_nested_scan_can_end_with() {
+        assert_eq!(
+            fault.shortage(),
+            Some(ran_short),
+            "{REQUIREMENT}: a shortage the caller may retry: {fault:?}"
+        );
+    }
+    assert_eq!(
+        complete(outer),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: the scan holding the only key"
+    );
+}
+
+#[test]
+fn memory_produced_bytes_at_0b_lets_a_scans_observer_start_or_wait_for_another_scan_that_spills() {
+    const REQUIREMENT: &str = "memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills";
+    let image = archives_image();
+    let image = Image::open(&image).unwrap();
+    let file = xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), false);
+    let at_0b = settings(&[("memory.produced-bytes", "0B".to_owned())]);
+
+    let mut starting = ScanningAgainFromAnObserver {
+        image: &image,
+        file: &file,
+        settings: at_0b,
+        nested: None,
+    };
+    let outer = scan(&image, &file.as_slice(), &at_0b, &mut starting);
+    assert_eq!(
+        complete(outer),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: the outer scan"
+    );
+    assert_eq!(
+        complete(starting.nested.unwrap()),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: the scan its observer started"
+    );
+
+    let (own, waited_for) = scanned_with_its_observer_waiting_for_the_other(&image, &file, &at_0b);
+    assert_eq!(
+        complete(own),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: the waiting scan"
+    );
+    assert_eq!(
+        complete(waited_for),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: the scan it waited for"
+    );
+
+    a_nested_scan_that_cannot_spill_ends_with_its_fault(&image, &file, &at_0b);
 }
 
 #[test]
@@ -972,11 +1190,14 @@ fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
         write_comparison_report(&image, &input, &report, None, &settings)
     };
 
-    let into_a_directory_that_exists = report_with(&ProcessSpill::in_directory(Path::new(env!(
-        "CARGO_TARGET_TMPDIR"
-    ))));
-    let into_one_that_cannot_exist =
-        report_with(&ProcessSpill::in_directory(&input.join("under-a-file")));
+    let into_a_directory_that_exists = report_with(&ProcessSpill::in_directory(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        ThreadCount::ONE,
+    ));
+    let into_one_that_cannot_exist = report_with(&ProcessSpill::in_directory(
+        &input.join("under-a-file"),
+        ThreadCount::ONE,
+    ));
 
     assert!(
         into_a_directory_that_exists.is_ok(),

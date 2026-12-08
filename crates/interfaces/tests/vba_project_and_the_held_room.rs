@@ -520,7 +520,10 @@ fn scanned_long_module(
 fn a_vba_project_costs_the_same_work_and_gives_the_same_result_at_any_produced_bytes() {
     let held = scanned_long_module(None, None, None);
     let spilled = scanned_long_module(Some(PRODUCED_BYTES_UNDER_THE_MODULE), None, None);
-    let unspillable = ProcessSpill::in_directory(std::path::Path::new(NO_SUCH_DIRECTORY));
+    let unspillable = ProcessSpill::in_directory(
+        std::path::Path::new(NO_SUCH_DIRECTORY),
+        debar_platform::threads::ThreadCount::ONE,
+    );
     let needing_the_spill = scanned_long_module(
         Some(PRODUCED_BYTES_UNDER_THE_MODULE),
         None,
@@ -554,7 +557,10 @@ fn a_vba_project_costs_the_same_work_and_gives_the_same_result_at_any_produced_b
 
 #[test]
 fn a_vba_project_text_past_the_file_size_names_the_file_size_even_when_nothing_can_be_spilled() {
-    let unspillable = ProcessSpill::in_directory(std::path::Path::new(NO_SUCH_DIRECTORY));
+    let unspillable = ProcessSpill::in_directory(
+        std::path::Path::new(NO_SUCH_DIRECTORY),
+        debar_platform::threads::ThreadCount::ONE,
+    );
 
     let report = scanned_long_module(
         Some(PRODUCED_BYTES_UNDER_THE_MODULE),
@@ -580,7 +586,10 @@ fn a_vba_project_text_past_the_file_size_names_the_file_size_even_when_nothing_c
 
 #[test]
 fn a_vba_project_that_cannot_be_spilled_under_a_small_produced_bytes_is_never_a_clean_result() {
-    let unspillable = ProcessSpill::in_directory(std::path::Path::new(NO_SUCH_DIRECTORY));
+    let unspillable = ProcessSpill::in_directory(
+        std::path::Path::new(NO_SUCH_DIRECTORY),
+        debar_platform::threads::ThreadCount::ONE,
+    );
 
     let report = scanned_long_module(
         Some(PRODUCED_BYTES_UNDER_THE_MODULE),

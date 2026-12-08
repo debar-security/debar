@@ -61,4 +61,4 @@ What Debar writes to disk when a scan's produced bytes do not fit in memory, and
 
 - Each scan's cipher is made once, from a key drawn onto a page of its own, and stays on that page.
 - Those pages are locked, so they are never swapped, and excluded from core dumps.
-- A page is wiped when its scan gives it back.
+- A page is locked when its scan first spills, and wiped and released when its scan gives it back, so a process holds locked pages only for the scans spilling at that moment.

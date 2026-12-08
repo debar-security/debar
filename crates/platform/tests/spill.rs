@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used)]
 
+use std::io;
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 
 use debar_platform::spill::{
     CHUNK_BYTES, ChunkPlace, KeyPages, KeyPagesError, OpeningError, PAGE_BYTES, PAGES_PER_CHUNK,
-    PageInChunk, SLOT_BYTES, SLOTS_PER_STEP, STEP_BYTES, SealedSlot, SealingError, SpilledContent,
+    PageInChunk, SLOT_BYTES, SLOTS_PER_STEP, STEP_BYTES, SealedSlot, SealingError, Shortage,
+    SpillSetupError, SpilledContent,
 };
 
 const PLACE: ChunkPlace = ChunkPlace {
@@ -29,7 +32,7 @@ fn a_page_index_is_within_its_chunk() {
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot lock memory")]
 fn an_empty_or_oversized_chunk_is_not_sealed() {
-    let pages = KeyPages::lock(NonZeroUsize::MIN).unwrap();
+    let pages = KeyPages::up_to(NonZeroUsize::MIN).unwrap();
     let mut key = pages.key_for_a_scan().unwrap();
     let mut sealed = SealedSlot::new();
 
@@ -44,7 +47,7 @@ fn an_empty_or_oversized_chunk_is_not_sealed() {
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot lock memory")]
 fn a_page_is_opened_only_into_room_for_a_page() {
-    let pages = KeyPages::lock(NonZeroUsize::MIN).unwrap();
+    let pages = KeyPages::up_to(NonZeroUsize::MIN).unwrap();
     let mut key = pages.key_for_a_scan().unwrap();
     let mut sealed = SealedSlot::new();
     let seal = key
@@ -67,7 +70,7 @@ fn a_page_is_opened_only_into_room_for_a_page() {
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot lock memory")]
 fn a_page_sealed_under_another_scans_key_does_not_open() {
-    let pages = KeyPages::lock(NonZeroUsize::new(2).unwrap()).unwrap();
+    let pages = KeyPages::up_to(NonZeroUsize::new(2).unwrap()).unwrap();
     let mut sealing = pages.key_for_a_scan().unwrap();
     let other = pages.key_for_a_scan().unwrap();
     let mut sealed = SealedSlot::new();
@@ -87,7 +90,7 @@ fn a_page_sealed_under_another_scans_key_does_not_open() {
 #[cfg_attr(miri, ignore = "Miri cannot lock memory")]
 fn the_key_pages_hold_keys_for_the_scans_they_were_made_for_and_take_back_each_dropped_key() {
     let scans_at_once = NonZeroUsize::new(3).unwrap();
-    let pages = KeyPages::lock(scans_at_once).unwrap();
+    let pages = KeyPages::up_to(scans_at_once).unwrap();
     let keys: Vec<_> = (0..3).map(|_| pages.key_for_a_scan().unwrap()).collect();
 
     assert!(matches!(
@@ -96,4 +99,36 @@ fn the_key_pages_hold_keys_for_the_scans_they_were_made_for_and_take_back_each_d
     ));
     drop(keys);
     pages.key_for_a_scan().unwrap();
+}
+
+#[test]
+fn a_spill_refused_for_want_of_locked_memory_descriptors_or_keys_is_a_shortage_and_other_refusals_are_not()
+ {
+    let lock_refused = |error| {
+        SpillSetupError::KeyPages(KeyPagesError::Lock {
+            reason: io::Error::from_raw_os_error(error),
+        })
+        .shortage()
+    };
+    let file_refused = |error| {
+        SpillSetupError::SpillFile {
+            path: PathBuf::from("spill"),
+            reason: io::Error::from_raw_os_error(error),
+        }
+        .shortage()
+    };
+
+    assert_eq!(lock_refused(libc::EAGAIN), Some(Shortage::LockedMemory));
+    assert_eq!(lock_refused(libc::ENOMEM), Some(Shortage::LockedMemory));
+    assert_eq!(lock_refused(libc::EPERM), None);
+    assert_eq!(file_refused(libc::EMFILE), Some(Shortage::FileDescriptors));
+    assert_eq!(file_refused(libc::ENFILE), Some(Shortage::FileDescriptors));
+    assert_eq!(file_refused(libc::EACCES), None);
+    assert_eq!(
+        SpillSetupError::KeyPages(KeyPagesError::EveryKeyTaken {
+            scans_at_once: NonZeroUsize::MIN
+        })
+        .shortage(),
+        Some(Shortage::SpillKeys)
+    );
 }

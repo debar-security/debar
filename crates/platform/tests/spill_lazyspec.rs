@@ -899,10 +899,15 @@ fn spill_keys_are_locked_in_memory_and_kept_out_of_core_dumps() {
     let spill = set_up_in(&scratch_directory("keys"), 3);
     assert_eq!(
         locked_key_pages().len(),
-        before + 3,
-        "{requirement}: a locked page for each scan at once"
+        before,
+        "{requirement}: no page is locked before a scan spills"
     );
     let files: Vec<SpillFile> = (0..3).map(|_| spill.file_for_a_scan().unwrap()).collect();
+    assert_eq!(
+        locked_key_pages().len(),
+        before + 3,
+        "{requirement}: a locked page for each scan spilling"
+    );
     assert!(
         locked_key_pages().iter().all(
             |page| page.iter().filter(|byte| **byte != 0).count() >= AES_256_KEY_SCHEDULE_BYTES
@@ -910,11 +915,10 @@ fn spill_keys_are_locked_in_memory_and_kept_out_of_core_dumps() {
         "{requirement}: each scan's cipher, its key schedule and not only its key, is on a page of its own"
     );
     drop(files);
-    assert!(
-        locked_key_pages()
-            .iter()
-            .all(|page| page.iter().all(|byte| *byte == 0)),
-        "{requirement}: a page given back is wiped"
+    assert_eq!(
+        locked_key_pages().len(),
+        before,
+        "{requirement}: a page given back is released"
     );
     drop(spill);
 

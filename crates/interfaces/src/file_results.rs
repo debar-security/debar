@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
-use debar_platform::spill::SpillWriteError;
+use debar_platform::spill::Shortage;
 use debar_platform::threads::{Continue, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
@@ -55,6 +55,7 @@ pub enum FileErrorKind {
     Unreadable,
     ChangedWhileScanned,
     SpillDiskFull,
+    SpillShort,
     SpillWriteFailed,
     SpillUnreadable,
     StoreBoundExceeded,
@@ -71,6 +72,7 @@ impl FileErrorKind {
             Self::Unreadable => "unreadable",
             Self::ChangedWhileScanned => "changed-while-scanned",
             Self::SpillDiskFull => "spill-disk-full",
+            Self::SpillShort => "spill-short",
             Self::SpillWriteFailed => "spill-write-failed",
             Self::SpillUnreadable => "spill-unreadable",
             Self::StoreBoundExceeded => "store-bound-exceeded",
@@ -161,14 +163,15 @@ pub fn scan_paths(
     mut finished_after_the_stop: impl FnMut(&FileResult),
 ) -> Result<(), ThreadsError> {
     let command = effective.command_settings();
-    let spill = ProcessSpill::in_directory(&command.spill_directory);
+    let scans_at_once = command.scans_at_once();
+    let spill = ProcessSpill::in_directory(&command.spill_directory, scans_at_once);
     let settings = ScanSettings {
         spill: SpillOfTheProcess(&spill),
         ..effective.scan_settings()
     };
     each_as_it_finishes(
         walk(paths, command.deepest_level),
-        command.scans_at_once(),
+        scans_at_once,
         |walked| match walked {
             Walked::File(opened) => {
                 let path = opened.path().to_path_buf();
@@ -368,25 +371,23 @@ fn failed_in_the_store(
     detections: Vec<String>,
     not_scanned: Vec<NotScanned>,
 ) -> FileResult {
-    let kind = match fault {
-        StoreFault::SpillNotSetUp(error) if error.is_a_shortage_of_disk() => {
-            FileErrorKind::SpillDiskFull
+    let kind = match (fault.shortage(), fault) {
+        (Some(Shortage::Disk), _) => FileErrorKind::SpillDiskFull,
+        (Some(Shortage::FileDescriptors | Shortage::LockedMemory | Shortage::SpillKeys), _) => {
+            FileErrorKind::SpillShort
         }
-        StoreFault::SpillNotWritten(SpillWriteError::DiskFull { .. }) => {
-            FileErrorKind::SpillDiskFull
+        (None, StoreFault::SpillNotSetUp(_) | StoreFault::SpillNotWritten(_)) => {
+            FileErrorKind::SpillWriteFailed
         }
-        StoreFault::SpillNotSetUp(_)
-        | StoreFault::SpillNotWritten(_)
-        | StoreFault::SpillHeldByAnOuterScan => FileErrorKind::SpillWriteFailed,
-        StoreFault::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
-        StoreFault::BoundExceeded { .. } => FileErrorKind::StoreBoundExceeded,
-        StoreFault::ProducedWhileProducing => FileErrorKind::ScanFailed,
+        (None, StoreFault::SpillUnreadable(_)) => FileErrorKind::SpillUnreadable,
+        (None, StoreFault::BoundExceeded { .. }) => FileErrorKind::StoreBoundExceeded,
+        (None, StoreFault::ProducedWhileProducing) => FileErrorKind::ScanFailed,
     };
     FileResult::Failed {
         path,
         kind,
         message: fault.to_string(),
-        retryable: kind == FileErrorKind::SpillDiskFull,
+        retryable: fault.shortage().is_some(),
         detections,
         not_scanned,
     }
@@ -658,6 +659,8 @@ pub fn image_digest(image: &Image<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use debar_platform::spill::{SpillSetupError, SpillWriteError};
+
     use super::*;
 
     const HOSTILE: &str = "a\nb\u{1b}[31m\u{202e}\u{9b}\u{7f}\u{2028}\u{2029}\"c";
@@ -744,6 +747,28 @@ mod tests {
         let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
         assert_eq!(parsed["error"]["kind"], "spill-disk-full");
         assert_eq!(parsed["error"]["retryable"], true);
+    }
+
+    const TOO_MANY_FILES_OPEN_IN_THE_SYSTEM: i32 = 23;
+    const TOO_MANY_FILES_OPEN_IN_THE_PROCESS: i32 = 24;
+
+    #[test]
+    fn a_spill_file_the_process_has_no_descriptor_left_for_is_a_retryable_spill_short_failure() {
+        for limit in [
+            TOO_MANY_FILES_OPEN_IN_THE_PROCESS,
+            TOO_MANY_FILES_OPEN_IN_THE_SYSTEM,
+        ] {
+            let fault = StoreFault::SpillNotSetUp(SpillSetupError::SpillFile {
+                path: PathBuf::from("spill"),
+                reason: std::io::Error::from_raw_os_error(limit),
+            });
+
+            let result = failed_in_the_store(PathBuf::from("p"), &fault, Vec::new(), Vec::new());
+
+            let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
+            assert_eq!(parsed["error"]["kind"], "spill-short");
+            assert_eq!(parsed["error"]["retryable"], true);
+        }
     }
 
     #[test]

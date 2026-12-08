@@ -10,12 +10,13 @@ use debar_formats::{
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{
-    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PageInChunk, SLOT_BYTES, Seal, Slot, SpilledContent,
+    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PageInChunk, SLOT_BYTES, Seal, Slot, SpillFile,
+    SpilledContent,
 };
 
 use crate::byte_store::open_pages::{OPEN_PAGES_BYTES, OpenPages};
 use crate::byte_store::slots::Slots;
-use crate::process_spill::{ProcessSpill, SpillTurn};
+use crate::process_spill::ProcessSpill;
 
 pub const CHUNK_LENGTH: u64 = widened(CHUNK_BYTES);
 const CHUNKS_IN_MEMORY_AT_THE_TOP: usize = 2;
@@ -205,7 +206,7 @@ struct Stack {
 }
 
 struct Spilled {
-    turn: SpillTurn,
+    file: SpillFile,
     slots: Slots,
     open_pages: OpenPages,
 }
@@ -323,10 +324,8 @@ impl Stack {
         };
         let slot = spilled.slots.take();
         let was_held = held.is_some();
-        let Some(file) = spilled.turn.file() else {
-            return Ok(());
-        };
-        let seal = file
+        let seal = spilled
+            .file
             .seal_chunk(slot, place_of(index), bytes)
             .map_err(|error| StoreError::Fault(StoreFault::SpillNotWritten(error)))?;
         if let Some(chunk) = self.chunks.get_mut(index) {
@@ -377,9 +376,9 @@ impl Stack {
         if self.spilled.is_some() {
             return Ok(());
         }
-        let turn = self.spill.turn_to_spill().map_err(StoreError::Fault)?;
+        let file = self.spill.file_for_a_scan().map_err(StoreError::Fault)?;
         self.spilled = Some(Box::new(Spilled {
-            turn,
+            file,
             slots: Slots::default(),
             open_pages: OpenPages::default(),
         }));
@@ -397,10 +396,10 @@ impl Stack {
             }
             Some(&Chunk::Spilled { slot, seal }) => {
                 let mut bytes = vec![0; CHUNK_BYTES];
-                if let Some(spilled) = self.spilled.as_deref_mut()
-                    && let Some(file) = spilled.turn.file()
-                {
-                    file.open_chunk(slot, place_of(index), seal, &mut bytes)
+                if let Some(spilled) = self.spilled.as_deref_mut() {
+                    spilled
+                        .file
+                        .open_chunk(slot, place_of(index), seal, &mut bytes)
                         .map_err(|error| StoreError::Fault(StoreFault::SpillUnreadable(error)))?;
                     spilled.slots.give_back(slot);
                 }
@@ -490,12 +489,9 @@ impl Stack {
             return Ok(0);
         };
         let Some(Spilled {
-            turn, open_pages, ..
+            file, open_pages, ..
         }) = self.spilled.as_deref_mut()
         else {
-            return Ok(0);
-        };
-        let Some(file) = turn.file() else {
             return Ok(0);
         };
         let opened = open_pages.page(seal, page, |bytes| {

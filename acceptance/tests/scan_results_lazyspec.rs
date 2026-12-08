@@ -75,6 +75,34 @@ fn debar_scan(image: &Path) -> Checked<Command> {
     Ok(command)
 }
 
+const FEWEST_DESCRIPTORS_TRIED: u32 = 4;
+const MOST_DESCRIPTORS_TRIED: u32 = 64;
+
+const LOCKED_KIBIBYTES_FOR_SIXTEEN_KEYS: u32 = 64;
+const SCANS_PAST_SIXTEEN_KEYS: usize = 32;
+
+fn debar_scan_within_descriptors(image: &Path, descriptors: u32) -> Checked<Command> {
+    debar_scan_under_a_limit(image, "-n", descriptors)
+}
+
+fn debar_scan_within_locked_memory(image: &Path, kibibytes: u32) -> Checked<Command> {
+    debar_scan_under_a_limit(image, "-l", kibibytes)
+}
+
+fn debar_scan_under_a_limit(image: &Path, limit: &str, value: u32) -> Checked<Command> {
+    let mut command = Command::new("sh");
+    command
+        .env_clear()
+        .arg("-c")
+        .arg(format!(r#"ulimit {limit} "$0" && exec "$@""#))
+        .arg(value.to_string())
+        .arg(&release_binaries()?.debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(image);
+    Ok(command)
+}
+
 fn kill(child_id: u32) {
     let _ = Command::new("kill")
         .arg("-9")
@@ -865,11 +893,90 @@ fn xz_images(test: &str) -> Checked<(PathBuf, CompiledImage)> {
     Ok((files, compiled))
 }
 
+const SPILL_REQUIREMENT: &str =
+    "A File Whose Produced Bytes Cannot Be Spilled Gets An Error Record, And Is Never Clean";
+
+fn is_a_retryable_spill_short(error: &Value) -> bool {
+    text_of(error, "kind").ok() == Some("spill-short")
+        && error.get("retryable").and_then(Value::as_bool) == Some(true)
+}
+
+fn is_detected(record: &Value) -> bool {
+    text_of(record, "verdict").ok() == Some("detected")
+}
+
+fn descriptor_limits_give_spill_short(image: &Path, packed: &Path) -> Checked<()> {
+    let under_each_descriptor_limit = (FEWEST_DESCRIPTORS_TRIED..=MOST_DESCRIPTORS_TRIED)
+        .map(|descriptors| {
+            scanned(
+                debar_scan_within_descriptors(image, descriptors)?
+                    .arg("--memory.produced-bytes=0B")
+                    .arg("--threads.scans=1")
+                    .arg(packed),
+            )
+            .map(|(_, records)| records)
+        })
+        .collect::<Checked<Vec<_>>>()?;
+    let kinds: Vec<&Value> = under_each_descriptor_limit
+        .iter()
+        .flatten()
+        .filter_map(|record| record.get("error"))
+        .collect();
+    assert!(
+        kinds.iter().any(|error| is_a_retryable_spill_short(error)),
+        "{SPILL_REQUIREMENT}: no descriptor limit gave a retryable spill-short: {kinds:?}"
+    );
+    assert!(
+        kinds
+            .iter()
+            .all(|error| text_of(error, "kind").ok() != Some("spill-write-failed")),
+        "{SPILL_REQUIREMENT}: a descriptor limit gave spill-write-failed: {kinds:?}"
+    );
+    Ok(())
+}
+
+fn a_low_memory_lock_limit_scans_the_files_whose_keys_fit(
+    image: &Path,
+    files: &Path,
+    contents: &[u8],
+) -> Checked<()> {
+    let many = files.join("many");
+    std::fs::create_dir(&many)?;
+    for copy in 0..SCANS_PAST_SIXTEEN_KEYS {
+        write_file(
+            &many.join(format!("{copy}.xz")),
+            &xz_file(contents, Check::Crc32),
+        )?;
+    }
+    let (_, under_a_low_lock_limit) = scanned(
+        debar_scan_within_locked_memory(image, LOCKED_KIBIBYTES_FOR_SIXTEEN_KEYS)?
+            .arg("--memory.produced-bytes=0B")
+            .arg(format!("--threads.scans={SCANS_PAST_SIXTEEN_KEYS}"))
+            .arg(&many),
+    )?;
+    assert_eq!(
+        under_a_low_lock_limit.len(),
+        SCANS_PAST_SIXTEEN_KEYS,
+        "{SPILL_REQUIREMENT}: {under_a_low_lock_limit:?}"
+    );
+    assert!(
+        under_a_low_lock_limit
+            .iter()
+            .all(|record| is_detected(record)
+                || record.get("error").is_some_and(is_a_retryable_spill_short)),
+        "{SPILL_REQUIREMENT}: under a 64 KiB memory-lock limit: {under_a_low_lock_limit:?}"
+    );
+    assert!(
+        under_a_low_lock_limit.iter().any(is_detected),
+        "{SPILL_REQUIREMENT}: no file was scanned whole under a 64 KiB memory-lock limit: {under_a_low_lock_limit:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_never_clean()
 -> Checked<()> {
-    const REQUIREMENT: &str =
-        "A File Whose Produced Bytes Cannot Be Spilled Gets An Error Record, And Is Never Clean";
+    const REQUIREMENT: &str = SPILL_REQUIREMENT;
     let (files, compiled) = xz_images("scan-results-spill")?;
     let mut contents: Vec<u8> = (0..DECODED_PAST_A_MEBIBYTE)
         .map(|at| b'a' + u8::try_from(at % 23).unwrap_or(0))
@@ -908,6 +1015,8 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
         "{REQUIREMENT}: {unspilled}"
     );
     assert_eq!(unspilled_exit, Some(3), "{REQUIREMENT}");
+    descriptor_limits_give_spill_short(&compiled.image, &packed)?;
+    a_low_memory_lock_limit_scans_the_files_whose_keys_fit(&compiled.image, &files, &contents)?;
     let (closed_reader, writer) = std::io::pipe()?;
     drop(closed_reader);
     let unwritten = debar_scan(&compiled.image)?
