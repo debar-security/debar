@@ -8,24 +8,10 @@ pub enum MissingFilter {
     SystemCallFilter,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotEnforced {
-    TruncatingFilesOutsideTheFolders,
-    SignalsToOtherProcesses,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confinement {
-    Whole {
-        filesystem_rules_version: i64,
-    },
-    Partial {
-        filesystem_rules_version: i64,
-        not_enforced: Vec<NotEnforced>,
-    },
-    Unconfined {
-        missing: Vec<MissingFilter>,
-    },
+    Whole { filesystem_rules_version: i64 },
+    Unconfined { missing: Vec<MissingFilter> },
 }
 
 #[cfg(target_os = "linux")]
@@ -60,18 +46,11 @@ pub fn confine_this_process(
         }
         None => None,
     };
-    let filter = SystemCallFilter::for_this_machine();
+    let filter = SystemCallFilter::confining(std::process::id());
     forbid_new_privileges().map_err(failed("forbid new privileges"))?;
     let mut missing = Vec::new();
-    let mut not_enforced = Vec::new();
     let filesystem_rules_version = if let Some(ruleset) = ruleset {
         let version = ruleset.version();
-        if !ruleset.restricts_truncation() {
-            not_enforced.push(NotEnforced::TruncatingFilesOutsideTheFolders);
-        }
-        if !ruleset.restricts_signals_to_other_processes() {
-            not_enforced.push(NotEnforced::SignalsToOtherProcesses);
-        }
         ruleset
             .restrict_this_process()
             .map_err(failed("apply the filesystem rules"))?;
@@ -90,19 +69,11 @@ pub fn confine_this_process(
         },
         None => missing.push(MissingFilter::SystemCallFilter),
     }
-    match (
-        filesystem_rules_version,
-        missing.is_empty(),
-        not_enforced.is_empty(),
-    ) {
-        (Some(filesystem_rules_version), true, true) => Ok(Confinement::Whole {
+    match (filesystem_rules_version, missing.is_empty()) {
+        (Some(filesystem_rules_version), true) => Ok(Confinement::Whole {
             filesystem_rules_version,
         }),
-        (Some(filesystem_rules_version), true, false) => Ok(Confinement::Partial {
-            filesystem_rules_version,
-            not_enforced,
-        }),
-        (_, _, _) => Ok(Confinement::Unconfined { missing }),
+        (_, _) => Ok(Confinement::Unconfined { missing }),
     }
 }
 

@@ -157,9 +157,9 @@ pub(super) fn keep_every_descendant_in_the_group(command: &mut Command) -> io::R
     let filter = SystemCallFilter::keeping_every_process_in_its_group()
         .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
     // SAFETY: the closure runs in the child between fork and exec, where only
-    // async-signal-safe calls are sound; it makes two prctl system calls with a filter
-    // built before the fork, allocates nothing, takes no lock and touches no memory shared
-    // with the parent.
+    // async-signal-safe calls are sound; it makes one prctl and one seccomp system call
+    // with a filter built before the fork, allocates nothing, takes no lock and touches no
+    // memory shared with the parent.
     unsafe {
         command.pre_exec(move || {
             forbid_new_privileges()?;

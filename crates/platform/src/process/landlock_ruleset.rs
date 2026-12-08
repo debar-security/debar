@@ -46,7 +46,6 @@ struct PathBeneathAttributes {
 pub(super) struct LandlockRuleset {
     descriptor: OwnedFd,
     handled_filesystem_access: u64,
-    handled_scopes: u64,
     version: i64,
 }
 
@@ -77,21 +76,12 @@ impl LandlockRuleset {
         Ok(Some(Self {
             descriptor,
             handled_filesystem_access: attributes.handled_access_fs,
-            handled_scopes: attributes.scoped,
             version,
         }))
     }
 
     pub(super) fn version(&self) -> i64 {
         self.version
-    }
-
-    pub(super) fn restricts_truncation(&self) -> bool {
-        self.handled_filesystem_access & TRUNCATE != 0
-    }
-
-    pub(super) fn restricts_signals_to_other_processes(&self) -> bool {
-        self.handled_scopes & SCOPE_SIGNAL != 0
     }
 
     pub(super) fn allow_reading_beneath(&mut self, folder: &Path) -> io::Result<()> {

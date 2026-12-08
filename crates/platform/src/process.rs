@@ -26,7 +26,7 @@ use crate::filesystem::PlainFileName;
 use crate::stopwatch::Stopwatch;
 use crate::threads::{ThreadsError, start_thread};
 
-pub use confinement::{Confinement, MissingFilter, NotEnforced, confine_this_process};
+pub use confinement::{Confinement, MissingFilter, confine_this_process};
 
 pub use memory_limit::{MemoryLimit, limit_this_process_memory};
 use process_group::{ChildGroup, TIME_TO_END_THE_GROUP};

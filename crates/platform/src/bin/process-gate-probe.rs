@@ -118,14 +118,11 @@ fn confined(reading: &Path, writing: &Path, outside: &Path) -> Result<ExitCode, 
         confine_this_process(&[reading], &[writing]).map_err(setup("confine this process"))?;
     report(&format!("confinement {confinement:?}"));
     attempt("read inside", std::fs::read(reading.join("given")).is_ok());
-    attempt(
-        "write inside",
-        std::fs::write(writing.join("made"), b"made").is_ok(),
-    );
+    attempt("write inside", made(&writing.join("made")).is_ok());
     attempt("read outside", std::fs::read(outside).is_ok());
     attempt(
         "write where only reading is allowed",
-        std::fs::write(reading.join("made"), b"made").is_ok(),
+        made(&reading.join("made")).is_ok(),
     );
     attempt(
         "change a file's permissions",
@@ -134,6 +131,10 @@ fn confined(reading: &Path, writing: &Path, outside: &Path) -> Result<ExitCode, 
             std::os::unix::fs::PermissionsExt::from_mode(0o600),
         )
         .is_ok(),
+    );
+    attempt(
+        "truncate a file",
+        std::fs::write(writing.join("made"), b"").is_ok(),
     );
     attempt(
         "open a socket",
@@ -148,6 +149,10 @@ fn confined(reading: &Path, writing: &Path, outside: &Path) -> Result<ExitCode, 
             .is_ok(),
     );
     Ok(ExitCode::SUCCESS)
+}
+
+fn made(path: &Path) -> std::io::Result<()> {
+    std::fs::File::create_new(path)?.write_all(b"made")
 }
 
 fn attempt(what: &str, succeeded: bool) {
