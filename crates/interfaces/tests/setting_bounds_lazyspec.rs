@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -36,8 +37,8 @@ use debar_platform::filesystem::{publish_read_only_file, write_file_atomically};
 use debar_platform::input::{InputError, ScannedFile};
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, ObjectBytes, ObjectObserver, ProcessSpill,
-    ScanFailure, ScanReport, ScanSettings, ScanTime, SpillOfTheProcess, StoreFault, Unobserved,
-    Verdict, scan, scan_with_modules,
+    ScanFailure, ScanReport, ScanSettings, ScanTime, Sight, SpillOfTheProcess, StoreFault,
+    Unobserved, Verdict, matched_content, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -1453,6 +1454,44 @@ fn hashes_at_most_its_bound_whatever_the_scan_time(
     }
 }
 
+fn digests_no_more_bytes_than_its_bound_whatever_is_reported(requirement: &str) {
+    let program = OVERLAPPING.program();
+    let listed = OVERLAPPING.image(&program, OVERLAPPING.sections);
+    let image = Image::open(&listed).unwrap();
+    for per_object_byte in [1u64, 4] {
+        let observed = matched_content(|observer| {
+            scan(
+                &image,
+                &Held(&program),
+                &settings(&[(
+                    "limits.section-hash-bytes-per-object-byte",
+                    per_object_byte.to_string(),
+                )]),
+                observer,
+            )
+        });
+        let digested = bytes_digested_for_sections(&observed.seen);
+        assert!(
+            digested > 0 && digested <= per_object_byte * u64::from(OVERLAPPING.length),
+            "{requirement}: {per_object_byte} per object byte: {digested} bytes digested"
+        );
+    }
+}
+
+fn bytes_digested_for_sections(seen: &[debar_scan::Sighting]) -> u64 {
+    let mut longest_from_each_start: BTreeMap<u32, u32> = BTreeMap::new();
+    for sighting in seen {
+        if let Sight::SectionHashed { start, length, .. } = sighting.sight {
+            let longest = longest_from_each_start.entry(start).or_default();
+            *longest = (*longest).max(length);
+        }
+    }
+    longest_from_each_start
+        .values()
+        .map(|length| u64::from(*length))
+        .sum()
+}
+
 type SectionsHashed = (Vec<String>, Vec<Limit>, u64);
 
 fn spends_at_most_the_limit_and_its_room(
@@ -1479,6 +1518,7 @@ fn spends_at_most_the_limit_and_its_room(
 fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_windows_programs_sections()
  {
     const REQUIREMENT: &str = "limits.section-hash-bytes-per-object-byte Bounds The Bytes Hashed For One Windows Program's Sections";
+    digests_no_more_bytes_than_its_bound_whatever_is_reported(REQUIREMENT);
     let program = WIDE.program();
     let listed = WIDE.image(&program, WIDE.sections);
     let image = Image::open(&listed).unwrap();
