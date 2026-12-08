@@ -6,11 +6,14 @@
 
 use std::io::{Read as _, Write as _};
 
-use debar_formats::{LzmaDecoder, LzmaProperties, LzmaStop};
+use debar_formats::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
 use lzma_rust2::{LzmaOptions, LzmaReader, LzmaWriter};
 
 const STREAMS: u32 = 120;
-const HISTORY: usize = 1 << 20;
+const BOUNDS: LzmaBounds = LzmaBounds {
+    most_output: u64::MAX,
+    largest_history: 1 << 20,
+};
 const DICTIONARIES: [u32; 3] = [4096, 1 << 16, 1 << 20];
 
 struct Sequence(u64);
@@ -56,7 +59,7 @@ fn body(sequence: &mut Sequence) -> Vec<u8> {
 }
 
 fn ours(properties: LzmaProperties, stream: &[u8], piece: usize) -> (Vec<u8>, LzmaStop) {
-    let mut decoder = LzmaDecoder::new(properties, HISTORY);
+    let mut decoder = LzmaDecoder::new(properties, BOUNDS).unwrap();
     let mut output = Vec::new();
     let mut held = Vec::new();
     let mut fed = 0;

@@ -95,12 +95,17 @@ impl<'o> CompressedChild<'o> {
                 &self.file,
                 header.declared_length,
                 context.largest_decoder_history(),
+                context.room_to_decode(),
             )? {
                 LzmaOpening::Body(body) => Body::Lzma(body),
                 LzmaOpening::HeaderAlone => Body::HeaderAlone {
                     file_length: self.file.length(),
                 },
                 LzmaOpening::NoChild => return Ok(None),
+                LzmaOpening::HistoryRefused => {
+                    context.reached_silently(Limit::LargestDecoderHistory);
+                    return Ok(None);
+                }
             },
         };
         let mut output = ChildOutput::start(context, &header.uncompressed_header)?;

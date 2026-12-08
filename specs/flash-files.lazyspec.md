@@ -50,4 +50,5 @@ What a scan finds inside a compressed Flash (SWF) file, as a user of the support
 ## memory.decoder Bounds The History An LZMA-Compressed Flash File Is Decoded With
 
 - A body whose matches reach back no further than `memory.decoder` allows is decoded whole.
-- A body with a match reaching back further keeps what was decoded before that match, and the scan reports the `memory.decoder` limit reached.
+- A body with a match reaching back further keeps what was decoded before that match, is not named damaged, and the scan reports the `memory.decoder` limit reached.
+- At `0B` no match is allowed.

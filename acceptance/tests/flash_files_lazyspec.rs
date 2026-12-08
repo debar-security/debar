@@ -40,6 +40,7 @@ const UNCOMPRESSED: &str = "Test.Uncompressed.UNOFFICIAL";
 const ZLIB: &str = "Test.Zlib.UNOFFICIAL";
 const LZMA: &str = "Test.Lzma.UNOFFICIAL";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
+const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const VERSION: u8 = 10;
 const HEADER_BYTES: usize = 8;
 const PIECE: usize = 8192;
@@ -435,6 +436,12 @@ fn memory_decoder_bounds_the_history_an_lzma_compressed_flash_file_is_decoded_wi
             serde_json::json!(limits),
             "{REQUIREMENT}: {window}"
         );
+        assert!(
+            !seen
+                .iter()
+                .any(|line| line.to_string().contains("BrokenStructure")),
+            "{REQUIREMENT}: {window} reports no damage: {seen:?}"
+        );
     }
     let mut near = LzmaSymbols::new();
     let near_before = lcg(NEAR_MATCH_FROM, 43);
@@ -452,6 +459,7 @@ fn memory_decoder_bounds_the_history_an_lzma_compressed_flash_file_is_decoded_wi
     for (window, kept, limits) in [
         ("4KiB", &near_body, Vec::<&str>::new()),
         ("1KiB", &near_before, vec!["LargestDecoderHistory"]),
+        ("0B", &near_before, vec!["LargestDecoderHistory"]),
     ] {
         let seen = seen_with_decoder(&compiled.image, &near_input, window);
         let expected = uncompressed(declared_for(&near_body), kept);
@@ -473,6 +481,12 @@ fn memory_decoder_bounds_the_history_an_lzma_compressed_flash_file_is_decoded_wi
             report["limits"],
             serde_json::json!(limits),
             "{REQUIREMENT}: {window}"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|line| line.to_string().contains("BrokenStructure")),
+            "{REQUIREMENT}: {window} reports no damage: {seen:?}"
         );
     }
 }
@@ -511,9 +525,15 @@ fn a_compressed_flash_files_body_is_cut_to_fit_the_size_limits() {
         cws(declared, &zlib(&body)),
         zws(declared, &lzma(&body, true)),
     ] {
-        for options in [
-            vec!["--max-file-size", limit.as_str(), "--alert-exceeds-max"],
-            vec!["--max-scan-size", limit.as_str(), "--alert-exceeds-max"],
+        for (options, alert) in [
+            (
+                vec!["--max-file-size", limit.as_str(), "--alert-exceeds-max"],
+                MAX_FILE_SIZE,
+            ),
+            (
+                vec!["--max-scan-size", limit.as_str(), "--alert-exceeds-max"],
+                MAX_SCAN_SIZE,
+            ),
         ] {
             let found = objects(&directory, &compiled.image, &file, &options);
             let child = the_child(&found, REQUIREMENT);
@@ -533,24 +553,10 @@ fn a_compressed_flash_files_body_is_cut_to_fit_the_size_limits() {
                 "{REQUIREMENT}"
             );
             assert!(
-                detections(&found[0])
-                    .iter()
-                    .any(|name| name.starts_with("Heuristics.Limits.Exceeded.")),
-                "{REQUIREMENT}: {found:?}"
+                detections(&found[0]).iter().any(|name| name == alert),
+                "{REQUIREMENT}: {alert} under {options:?} in {found:?}"
             );
         }
-        let found = objects(
-            &directory,
-            &compiled.image,
-            &file,
-            &["--max-file-size", limit.as_str(), "--alert-exceeds-max"],
-        );
-        assert!(
-            detections(&found[0])
-                .iter()
-                .any(|name| name == MAX_FILE_SIZE),
-            "{REQUIREMENT}: {found:?}"
-        );
     }
     check_measured(&directory, &compiled.image, SIZE_LIMIT_CASES, REQUIREMENT);
 }
@@ -561,7 +567,6 @@ struct Measured {
     child: Option<(&'static str, u64)>,
 }
 
-#[allow(clippy::unreadable_literal)]
 const MEASURED: [Measured; 120] = [
     Measured {
         case: "c01_bad_distance_bulk",
@@ -573,7 +578,7 @@ const MEASURED: [Measured; 120] = [
         sample_sha256: "5162d745990b61d538c8bcb941c6406262d9f45e64763b54d204153cb0942766",
         child: Some((
             "8fb8a8f9c03536c7dd462937178a6be18c6b33db5a2d157f8420c156a8485e04",
-            16180,
+            16_180,
         )),
     },
     Measured {
@@ -871,7 +876,7 @@ const MEASURED: [Measured; 120] = [
         sample_sha256: "d6e29a5bac0d6208537b35de8b71b43712e85638103845ce0a5a9b3c81175ddf",
         child: Some((
             "204a079ef83377f2c0eca3e62e8c248ffc1e4fadf652495e59ea9ac5cc1c69ec",
-            54546,
+            54_546,
         )),
     },
     Measured {
@@ -879,7 +884,7 @@ const MEASURED: [Measured; 120] = [
         sample_sha256: "9d9bf36a1ac3bded8a25c3d20f0edeed947c7d337f5f2ae91aa947d6d6a27b1e",
         child: Some((
             "e78825a0a122f9c06d0db4976b67e08c16a06aa546c312c8f3b01a7159d3f637",
-            24266,
+            24_266,
         )),
     },
     Measured {
@@ -887,7 +892,7 @@ const MEASURED: [Measured; 120] = [
         sample_sha256: "9d9bf36a1ac3bded8a25c3d20f0edeed947c7d337f5f2ae91aa947d6d6a27b1e",
         child: Some((
             "56a0b45e4cef3770c8a6f9d76df1fbb1a65d9b0fff2cc5d2ca032b32fe119910",
-            40008,
+            40_008,
         )),
     },
     Measured {
@@ -895,7 +900,7 @@ const MEASURED: [Measured; 120] = [
         sample_sha256: "18919b9c4fde1c5fbeade21d06623fcc6cd94f68de8cb5a49b0a2cc7782ba260",
         child: Some((
             "c91122b0debfafddaa0e831f403e7ed92f62c27a60f549059e222e6632600b80",
-            57352,
+            57_352,
         )),
     },
     Measured {
@@ -903,7 +908,7 @@ const MEASURED: [Measured; 120] = [
         sample_sha256: "18919b9c4fde1c5fbeade21d06623fcc6cd94f68de8cb5a49b0a2cc7782ba260",
         child: Some((
             "6b64147af254a4d395ee13ba04241f8a6c151d9acec4f62f9e41b2d713a3921d",
-            112608,
+            112_608,
         )),
     },
     Measured {
@@ -911,7 +916,7 @@ const MEASURED: [Measured; 120] = [
         sample_sha256: "a3caa7345e095981a9873c20d1d76d9729a527e79eb850e55854dabcc1a55620",
         child: Some((
             "cb821d334bc93309fca678d7ac549d5eef83bdc7c6e43cd32481e72ea5445083",
-            48943,
+            48_943,
         )),
     },
     Measured {
@@ -1487,7 +1492,7 @@ const MEASURED: [Measured; 120] = [
         sample_sha256: "2ccf2fe8e1c1dfcfac003c23abfa4f9c9c974b3395b48a7def7312b3897d426e",
         child: Some((
             "5ee779b4a22a2c2cdc317a34107317bc76f79497ed75a87c4ba9460998b47858",
-            16385,
+            16_385,
         )),
     },
     Measured {
@@ -1495,7 +1500,7 @@ const MEASURED: [Measured; 120] = [
         sample_sha256: "d2fca6c76d516822d1fd213be8860bc8751dd078e5289d7400b00b5d6be22cf1",
         child: Some((
             "cab470607aa8feebed4b08f145cf252a08d9bdcb605b3e571a1b8cd90883378f",
-            16305,
+            16_305,
         )),
     },
     Measured {
@@ -1503,7 +1508,7 @@ const MEASURED: [Measured; 120] = [
         sample_sha256: "61f70078c0ce0bef03605546baff3cde4385f3bf9c38960b7c5141711a052d59",
         child: Some((
             "13ce26549cf308dbc144a71828c4aa767eb6cafbef41ccb7463839f63c798f11",
-            24577,
+            24_577,
         )),
     },
     Measured {
@@ -1511,7 +1516,7 @@ const MEASURED: [Measured; 120] = [
         sample_sha256: "4273b9bec5d0f1053699c2a583b459bc55feb79974508602f7a87ac535df61a3",
         child: Some((
             "126c8fe8f585e71d0b390bf169a0499f71c84c7632673528c69e338df0042f97",
-            24557,
+            24_557,
         )),
     },
 ];
@@ -1541,8 +1546,13 @@ fn bad_distance(before: usize, back: isize, after: usize, dictionary: u32) -> Ve
     flash_zws(&symbols.finish(), declared, dictionary)
 }
 
-#[allow(clippy::too_many_lines)]
 fn measured_sample(case: &str) -> Option<(Vec<u8>, Vec<String>)> {
+    size_limit_sample(case)
+        .or_else(|| end_of_data_sample(case))
+        .or_else(|| corrupt_data_sample(case).map(|file| (file, Vec::new())))
+}
+
+fn size_limit_sample(case: &str) -> Option<(Vec<u8>, Vec<String>)> {
     let file_size = |limit: &str| vec!["--max-file-size".to_owned(), limit.to_owned()];
     let scan_size = |limit: String| vec!["--max-scan-size".to_owned(), limit];
     let declared = |length: usize| u32::try_from(length).unwrap();
@@ -1594,6 +1604,25 @@ fn measured_sample(case: &str) -> Option<(Vec<u8>, Vec<String>)> {
             let options = scan_size((file.len() + 50_000).to_string());
             (file, options)
         }
+        _ if case.starts_with('z') => {
+            let (data, block, declared_length, extra) = match case {
+                "z01_stored_one_block_max_scansize" => (lcg(30_000, 31), 30_000, 30_008, 20_000),
+                "z02_stored_1000_blocks_max_scansize" => (lcg(30_000, 31), 1000, 30_008, 20_000),
+                "z03_stored_one_block_max_scansize" => (lcg(60_000, 32), 60_000, 60_008, 30_000),
+                _ => (lcg(60_000, 32), 5000, 60_008, 30_000),
+            };
+            let stream = stored_zlib(&data, block);
+            let file = flash_cws(&stream, declared(declared_length));
+            let options = scan_size((file.len() + extra).to_string());
+            (file, options)
+        }
+        _ => return None,
+    })
+}
+
+fn end_of_data_sample(case: &str) -> Option<(Vec<u8>, Vec<String>)> {
+    let declared = |length: usize| u32::try_from(length).unwrap();
+    Some(match case {
         _ if case.starts_with("e_n") => {
             let count = number_after(case, "e_n");
             let seed = u32::try_from(number_after(case, "_s")).unwrap();
@@ -1622,25 +1651,6 @@ fn measured_sample(case: &str) -> Option<(Vec<u8>, Vec<String>)> {
             };
             (flash_zws(&stream, declared(length), DICTIONARY), Vec::new())
         }
-        "c01_bad_distance_bulk" => (bad_distance(3000, 100, 200, DICTIONARY), Vec::new()),
-        "c02_bad_distance_third_call" => (bad_distance(20_000, 100, 500, DICTIONARY), Vec::new()),
-        "c03_bad_distance_last_symbol" => (bad_distance(3000, 100, 0, DICTIONARY), Vec::new()),
-        "c04_bad_distance_past_dictionary" => (bad_distance(6000, -1000, 300, 4096), Vec::new()),
-        "c05_bad_distance_after_dictionary_boundary" => {
-            (bad_distance(4500, 100, 300, 4096), Vec::new())
-        }
-        "c06_bad_distance_second_read" => (bad_distance(12_000, 100, 300, DICTIONARY), Vec::new()),
-        "c07_rep_at_start" => {
-            let mut symbols = LzmaSymbols::new();
-            symbols.short_rep();
-            symbols.literals(&lcg(100, 7));
-            (flash_zws(&symbols.finish(), 1000, DICTIONARY), Vec::new())
-        }
-        "c08_first_byte_not_zero" => {
-            let (mut stream, _) = literal_stream(100, 8);
-            stream[0] = 1;
-            (flash_zws(&stream, 1000, DICTIONARY), Vec::new())
-        }
         "c09_marker_control" => {
             let mut symbols = LzmaSymbols::new();
             symbols.literals(&lcg(3000, 9));
@@ -1650,29 +1660,49 @@ fn measured_sample(case: &str) -> Option<(Vec<u8>, Vec<String>)> {
                 Vec::new(),
             )
         }
-        _ if case.starts_with('z') => {
-            let (data, block, declared_length, extra) = match case {
-                "z01_stored_one_block_max_scansize" => (lcg(30_000, 31), 30_000, 30_008, 20_000),
-                "z02_stored_1000_blocks_max_scansize" => (lcg(30_000, 31), 1000, 30_008, 20_000),
-                "z03_stored_one_block_max_scansize" => (lcg(60_000, 32), 60_000, 60_008, 30_000),
-                _ => (lcg(60_000, 32), 5000, 60_008, 30_000),
-            };
-            let stream = stored_zlib(&data, block);
-            let file = flash_cws(&stream, declared(declared_length));
-            let options = scan_size((file.len() + extra).to_string());
-            (file, options)
+        _ => return None,
+    })
+}
+
+fn corrupt_data_sample(case: &str) -> Option<Vec<u8>> {
+    Some(match case {
+        "c01_bad_distance_bulk" => bad_distance(3000, 100, 200, DICTIONARY),
+        "c02_bad_distance_third_call" => bad_distance(20_000, 100, 500, DICTIONARY),
+        "c03_bad_distance_last_symbol" => bad_distance(3000, 100, 0, DICTIONARY),
+        "c04_bad_distance_past_dictionary" => bad_distance(6000, -1000, 300, 4096),
+        "c05_bad_distance_after_dictionary_boundary" => bad_distance(4500, 100, 300, 4096),
+        "c06_bad_distance_second_read" => bad_distance(12_000, 100, 300, DICTIONARY),
+        "c07_rep_at_start" => {
+            let mut symbols = LzmaSymbols::new();
+            symbols.short_rep();
+            symbols.literals(&lcg(100, 7));
+            flash_zws(&symbols.finish(), 1000, DICTIONARY)
+        }
+        "c08_first_byte_not_zero" => {
+            let (mut stream, _) = literal_stream(100, 8);
+            stream[0] = 1;
+            flash_zws(&stream, 1000, DICTIONARY)
         }
         _ => return None,
     })
 }
 
-fn check_measured(directory: &Path, image: &Path, prefixes: &[&str], requirement: &str) {
-    let mut checked = 0;
-    for measured in MEASURED.iter().filter(|measured| {
-        prefixes
-            .iter()
-            .any(|prefix| measured.case.starts_with(prefix))
-    }) {
+fn check_measured(
+    directory: &Path,
+    image: &Path,
+    prefixes: &[&str],
+    requirement: &str,
+) -> Vec<&'static str> {
+    let rows: Vec<&'static str> = MEASURED
+        .iter()
+        .map(|measured| measured.case)
+        .filter(|case| prefixes.iter().any(|prefix| case.starts_with(prefix)))
+        .collect();
+    let mut checked = Vec::new();
+    for measured in MEASURED
+        .iter()
+        .filter(|measured| rows.contains(&measured.case))
+    {
         let case = measured.case;
         let built = measured_sample(case);
         assert!(built.is_some(), "{requirement}: no recipe for {case}");
@@ -1692,12 +1722,17 @@ fn check_measured(directory: &Path, image: &Path, prefixes: &[&str], requirement
                 assert_eq!(child["sha256"], child_sha256, "{requirement}: {case}");
             }
         }
-        checked += 1;
+        checked.push(case);
     }
     assert!(
-        checked > 0,
+        !rows.is_empty(),
         "{requirement}: no measured case among {prefixes:?}"
     );
+    assert_eq!(
+        checked, rows,
+        "{requirement}: every row reached its assertions"
+    );
+    checked
 }
 
 const MEASURED_ZLIB_STREAMS: &str = include_str!("measured/flash-zlib-streams.tsv");
@@ -1739,7 +1774,7 @@ fn measured_zlib_streams() -> Vec<MeasuredZlibStream> {
 
 fn check_measured_zlib_cuts(directory: &Path, image: &Path, requirement: &str) {
     let streams = measured_zlib_streams();
-    let mut checked = 0;
+    let mut checked = Vec::new();
     for line in MEASURED_ZLIB_CUTS.lines() {
         let [
             case,
@@ -1771,9 +1806,17 @@ fn check_measured_zlib_cuts(directory: &Path, image: &Path, requirement: &str) {
             "{requirement}: {case}"
         );
         assert_eq!(child["sha256"], child_sha256, "{requirement}: {case}");
-        checked += 1;
+        checked.push(case);
     }
-    assert_eq!(checked, 1201, "{requirement}: measured zlib cut cases");
+    let rows: Vec<&str> = MEASURED_ZLIB_CUTS
+        .lines()
+        .filter_map(|line| line.split('\t').next())
+        .collect();
+    assert_eq!(rows.len(), 1201, "{requirement}: measured zlib cut rows");
+    assert_eq!(
+        checked, rows,
+        "{requirement}: every zlib cut row reached its assertions"
+    );
 }
 
 mod crafted {
@@ -2104,16 +2147,16 @@ mod crafted {
 }
 
 #[test]
-fn every_measured_case_is_checked_by_a_requirement() {
-    let unchecked: Vec<&str> = MEASURED
+fn every_measured_case_reaches_its_scan_and_assertions() {
+    let (directory, compiled) = databases("flash-measured-cases");
+    let mut checked: Vec<&str> = [END_OF_DATA_CASES, CORRUPT_DATA_CASES, SIZE_LIMIT_CASES]
         .iter()
-        .map(|measured| measured.case)
-        .filter(|case| {
-            ![END_OF_DATA_CASES, CORRUPT_DATA_CASES, SIZE_LIMIT_CASES]
-                .concat()
-                .iter()
-                .any(|prefix| case.starts_with(prefix))
+        .flat_map(|prefixes| {
+            check_measured(&directory, &compiled.image, prefixes, "every measured case")
         })
         .collect();
-    assert_eq!(unchecked, Vec::<&str>::new());
+    checked.sort_unstable();
+    let mut measured: Vec<&str> = MEASURED.iter().map(|measured| measured.case).collect();
+    measured.sort_unstable();
+    assert_eq!(checked, measured);
 }

@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 const LONGEST_CODE: usize = 15;
 const END_OF_BLOCK: u16 = 256;
 const FIRST_LENGTH_SYMBOL: u16 = 257;
@@ -38,6 +40,13 @@ const HEADER_CHECK: u16 = 31;
 const PRESET_DICTIONARY_FLAG: u8 = 0x20;
 const ADLER_MODULUS: u32 = 65_521;
 const HISTORY_BYTES: usize = 1 << LARGEST_WINDOW_BITS;
+
+static FIXED_CODES: LazyLock<Option<Codes>> = LazyLock::new(|| {
+    Some(Codes {
+        literals_and_lengths: Code::fixed_literals_and_lengths()?,
+        distances: Code::fixed_distances()?,
+    })
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeflateStop {
@@ -86,14 +95,14 @@ impl Code {
         if incomplete && (kind == CodeKind::CodeLengths || longest != 1) {
             return None;
         }
-        let mut symbols = Vec::new();
-        for wanted in 1..=LONGEST_CODE {
-            for (symbol, length) in lengths.iter().enumerate() {
-                if usize::from(*length) == wanted {
-                    symbols.push(u16::try_from(symbol).ok()?);
-                }
-            }
-        }
+        let mut coded: Vec<(u8, u16)> = lengths
+            .iter()
+            .enumerate()
+            .filter(|(_, length)| **length > 0)
+            .map(|(symbol, length)| Some((*length, u16::try_from(symbol).ok()?)))
+            .collect::<Option<_>>()?;
+        coded.sort_by_key(|(length, _)| *length);
+        let symbols = coded.into_iter().map(|(_, symbol)| symbol).collect();
         Some(Self { counts, symbols })
     }
 
@@ -196,7 +205,8 @@ enum State {
     ZlibHeader,
     BlockHeader,
     StoredData { left: u16 },
-    Coded(Box<Codes>),
+    Fixed,
+    Dynamic(Box<Codes>),
     Trailer,
 }
 
@@ -295,8 +305,17 @@ impl DeflateDecoder {
 
     fn look_ahead(&mut self, input: &[u8], used: &mut usize) -> DeflateStop {
         loop {
-            if matches!(self.state, State::StoredData { .. }) {
-                return DeflateStop::OutputFull;
+            match self.state {
+                State::StoredData { left: 0 } => {
+                    self.state = self.after_the_block();
+                    continue;
+                }
+                State::StoredData { .. } => return DeflateStop::OutputFull,
+                State::ZlibHeader
+                | State::BlockHeader
+                | State::Fixed
+                | State::Dynamic(_)
+                | State::Trailer => {}
             }
             let Some(unit) = self.next_unit(input, used) else {
                 return DeflateStop::InputShort;
@@ -323,11 +342,7 @@ impl DeflateDecoder {
                 None
             }
             Unit::EndOfBlock => {
-                self.state = if self.last_block {
-                    State::Trailer
-                } else {
-                    State::BlockHeader
-                };
+                self.state = self.after_the_block();
                 None
             }
             Unit::BlockStarted(state) => {
@@ -338,6 +353,19 @@ impl DeflateDecoder {
             Unit::Corrupt => Some(self.stop(DeflateStop::Corrupt)),
             Unit::NeedsADictionary => Some(self.stop(DeflateStop::NeedsADictionary)),
         }
+    }
+
+    const fn after_the_block(&self) -> State {
+        if self.last_block {
+            State::Trailer
+        } else {
+            State::BlockHeader
+        }
+    }
+
+    fn reachable(&self) -> u64 {
+        self.produced
+            .min(u64::try_from(HISTORY_BYTES).unwrap_or(u64::MAX))
     }
 
     fn stop(&mut self, stop: DeflateStop) -> DeflateStop {
@@ -355,12 +383,11 @@ impl DeflateDecoder {
         let unit = match &self.state {
             State::ZlibHeader => Self::zlib_header(&mut bits),
             State::BlockHeader => Self::block_header(&mut bits, &mut self.last_block),
-            State::Coded(codes) => Self::coded(
-                &mut bits,
-                codes,
-                self.produced
-                    .min(u64::try_from(HISTORY_BYTES).unwrap_or(u64::MAX)),
-            ),
+            State::Fixed => match FIXED_CODES.as_ref() {
+                Some(codes) => Self::coded(&mut bits, codes, self.reachable()),
+                None => Some(Unit::Corrupt),
+            },
+            State::Dynamic(codes) => Self::coded(&mut bits, codes, self.reachable()),
             State::Trailer => Self::trailer(&mut bits, self.adler),
             State::StoredData { .. } => Some(Unit::Corrupt),
         };
@@ -429,19 +456,9 @@ impl DeflateDecoder {
                 }
                 State::StoredData { left: length }
             }
-            FIXED_BLOCK => {
-                let (Some(literals_and_lengths), Some(distances)) =
-                    (Code::fixed_literals_and_lengths(), Code::fixed_distances())
-                else {
-                    return Some(Unit::Corrupt);
-                };
-                State::Coded(Box::new(Codes {
-                    literals_and_lengths,
-                    distances,
-                }))
-            }
+            FIXED_BLOCK => State::Fixed,
             DYNAMIC_BLOCK => match Self::dynamic_codes(bits)? {
-                DynamicCodes::Read(codes) => State::Coded(Box::new(codes)),
+                DynamicCodes::Read(codes) => State::Dynamic(Box::new(codes)),
                 DynamicCodes::Invalid => return Some(Unit::Corrupt),
             },
             _ => return Some(Unit::Corrupt),
@@ -580,10 +597,7 @@ impl DeflateDecoder {
             self.keep(byte, output);
             left = left.saturating_sub(1);
         }
-        self.state = State::BlockHeader;
-        if self.last_block {
-            self.state = State::Trailer;
-        }
+        self.state = self.after_the_block();
         if output.len() >= limit {
             return Some(self.look_ahead(input, used));
         }
@@ -639,5 +653,77 @@ impl DeflateDecoder {
         let high = high.saturating_add(low) % ADLER_MODULUS;
         self.adler = (low, high);
         output.push(byte);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
+
+    use super::{DeflateDecoder, DeflateStop};
+
+    const ADLER_MODULUS: u32 = 65_521;
+
+    fn adler(bytes: &[u8]) -> [u8; 4] {
+        let (low, high) = bytes.iter().fold((1u32, 0u32), |(low, high), byte| {
+            let low = (low + u32::from(*byte)) % ADLER_MODULUS;
+            (low, (high + low) % ADLER_MODULUS)
+        });
+        ((high << 16) | low).to_be_bytes()
+    }
+
+    fn stored(data: &[u8], last: bool) -> Vec<u8> {
+        let length = u16::try_from(data.len()).unwrap();
+        [
+            vec![u8::from(last)],
+            length.to_le_bytes().to_vec(),
+            (!length).to_le_bytes().to_vec(),
+            data.to_vec(),
+        ]
+        .concat()
+    }
+
+    fn decoded(pieces: &[&[u8]], room: usize) -> (Vec<u8>, DeflateStop) {
+        let mut decoder = DeflateDecoder::zlib();
+        let mut output = Vec::new();
+        let mut held = Vec::new();
+        let mut stop = DeflateStop::InputShort;
+        for piece in pieces {
+            held.extend_from_slice(piece);
+            let left = room.saturating_sub(output.len());
+            let result = decoder.decode(&held, &mut output, left);
+            held.drain(..result.used);
+            stop = result.stop;
+        }
+        (output, stop)
+    }
+
+    #[test]
+    fn an_empty_stored_block_after_a_full_room_ends_the_stream_however_the_input_is_fed() {
+        let data = b"exactly the room";
+        let body = stored(data, false);
+        let ending = [stored(b"", true), adler(data).to_vec()].concat();
+        let stream = [vec![0x78, 0x01], body.clone(), ending.clone()].concat();
+        let prefix = [vec![0x78, 0x01], body].concat();
+
+        let whole = decoded(&[&stream], data.len());
+        let split = decoded(&[&prefix, &ending], data.len());
+        assert_eq!(whole, (data.to_vec(), DeflateStop::StreamEnd));
+        assert_eq!(split, whole);
+    }
+
+    #[test]
+    fn empty_fixed_blocks_decode_to_nothing_and_the_stream_still_ends() {
+        let mut stream = vec![0x78, 0x01];
+        stream.extend_from_slice(&[0x02, 0x0c, 0x00]);
+        stream.extend_from_slice(&adler(b""));
+        assert_eq!(
+            decoded(&[&stream], 64),
+            (Vec::new(), DeflateStop::StreamEnd)
+        );
     }
 }

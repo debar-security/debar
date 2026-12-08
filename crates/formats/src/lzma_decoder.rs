@@ -21,6 +21,7 @@ const END_MARKER_DISTANCE: u32 = u32::MAX;
 const STATES_AFTER_A_LITERAL: usize = 7;
 const RANGE_CODER_START_BYTES: usize = 5;
 pub const LONGEST_SYMBOL_INPUT: usize = 20;
+const LITERAL_CONTEXT_BYTES: usize = 1;
 const SMALLEST_CHECKED_DICTIONARY: u64 = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +57,17 @@ pub enum LzmaStop {
     EndMarker,
     Corrupt,
     HistoryOutgrown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LzmaBounds {
+    pub most_output: u64,
+    pub largest_history: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryNotAllocated {
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,17 +162,27 @@ impl Probabilities {
 
 struct History {
     bytes: Vec<u8>,
+    reach: usize,
     next: usize,
     held: usize,
 }
 
 impl History {
-    fn new(size: usize) -> Self {
-        Self {
-            bytes: vec![0; size.max(1)],
+    fn allocated(reach: usize) -> Option<Self> {
+        let size = reach.max(LITERAL_CONTEXT_BYTES);
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).ok()?;
+        bytes.resize(size, 0);
+        Some(Self {
+            bytes,
+            reach,
             next: 0,
             held: 0,
-        }
+        })
+    }
+
+    fn reaches(&self, distance: u32) -> bool {
+        usize::try_from(distance).is_ok_and(|distance| distance < self.reach.min(self.held))
     }
 
     fn back(&self, distance: u32) -> Option<u8> {
@@ -208,9 +230,19 @@ pub struct LzmaDecoder {
 }
 
 impl LzmaDecoder {
-    #[must_use]
-    pub fn new(properties: LzmaProperties, history_bytes: usize) -> Self {
-        Self {
+    pub fn new(
+        properties: LzmaProperties,
+        bounds: LzmaBounds,
+    ) -> Result<Self, HistoryNotAllocated> {
+        let reach = u64::from(properties.dictionary)
+            .max(SMALLEST_CHECKED_DICTIONARY)
+            .min(bounds.most_output)
+            .min(bounds.largest_history);
+        let history = usize::try_from(reach)
+            .ok()
+            .and_then(History::allocated)
+            .ok_or(HistoryNotAllocated { bytes: reach })?;
+        Ok(Self {
             properties,
             probabilities: Probabilities::new(properties),
             range: u32::MAX,
@@ -218,14 +250,19 @@ impl LzmaDecoder {
             started: false,
             state: 0,
             reps: [0; 4],
-            history: History::new(history_bytes),
+            history,
             produced: 0,
             copy_left: None,
             stopped: None,
             pass_began_at: 0,
             pass_ends_after_the_symbol: false,
             holding_input: false,
-        }
+        })
+    }
+
+    #[must_use]
+    pub const fn history_bytes(&self) -> usize {
+        self.history.reach
     }
 
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> LzmaDecoded {
@@ -490,7 +527,7 @@ impl LzmaDecoder {
         if u64::from(distance) >= reachable {
             return Some(self.stop(LzmaStop::Corrupt));
         }
-        if self.history.back(distance).is_none() {
+        if !self.history.reaches(distance) {
             return Some(self.stop(LzmaStop::HistoryOutgrown));
         }
         self.copy_left = Some((distance, length));
@@ -535,9 +572,12 @@ mod tests {
 
     use lzma_rust2::{LzmaOptions, LzmaWriter};
 
-    use super::{LzmaDecoder, LzmaProperties, LzmaStop};
+    use super::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
 
-    const HISTORY: usize = 1 << 20;
+    const BOUNDS: LzmaBounds = LzmaBounds {
+        most_output: u64::MAX,
+        largest_history: 1 << 20,
+    };
 
     fn body() -> Vec<u8> {
         let mut body = Vec::new();
@@ -563,7 +603,7 @@ mod tests {
         stream: &[u8],
         piece: usize,
     ) -> (Vec<u8>, LzmaStop) {
-        let mut decoder = LzmaDecoder::new(properties, HISTORY);
+        let mut decoder = LzmaDecoder::new(properties, BOUNDS).unwrap();
         let mut output = Vec::new();
         let mut held = Vec::new();
         let mut fed = 0;
@@ -607,7 +647,7 @@ mod tests {
     fn output_room_is_filled_exactly_and_decoding_resumes_inside_a_match() {
         let body = body();
         let (properties, stream) = compressed(&body, true);
-        let mut decoder = LzmaDecoder::new(properties, HISTORY);
+        let mut decoder = LzmaDecoder::new(properties, BOUNDS).unwrap();
         let mut output = Vec::new();
         let mut consumed = 0;
         loop {
@@ -629,7 +669,9 @@ mod tests {
         stream[0] = 1;
         let mut output = Vec::new();
         let decoded =
-            LzmaDecoder::new(properties, HISTORY).decode(&stream, &mut output, usize::MAX);
+            LzmaDecoder::new(properties, BOUNDS)
+                .unwrap()
+                .decode(&stream, &mut output, usize::MAX);
         assert_eq!(decoded.stop, LzmaStop::Corrupt);
         assert_eq!(output, Vec::<u8>::new());
     }

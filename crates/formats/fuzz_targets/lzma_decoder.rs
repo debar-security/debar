@@ -4,13 +4,13 @@
 use std::alloc::System;
 
 use cap::Cap;
-use debar_formats::{LzmaDecoder, LzmaProperties, LzmaStop};
+use debar_formats::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
 const MEMORY_BOUND_BYTES: usize = 32 * 1024 * 1024;
-const LARGEST_HISTORY: usize = 1 << 20;
+const LARGEST_HISTORY: u64 = 1 << 20;
 const LARGEST_OUTPUT: usize = 4 << 20;
 const SETTINGS_BYTES: usize = 6;
 
@@ -19,8 +19,12 @@ struct Run {
     stop: LzmaStop,
 }
 
-fn decoded(properties: LzmaProperties, stream: &[u8], piece: usize, room: usize) -> Run {
-    let mut decoder = LzmaDecoder::new(properties, LARGEST_HISTORY);
+fn decoded(properties: LzmaProperties, stream: &[u8], piece: usize, room: usize) -> Option<Run> {
+    let bounds = LzmaBounds {
+        most_output: u64::try_from(LARGEST_OUTPUT).unwrap_or(u64::MAX),
+        largest_history: LARGEST_HISTORY,
+    };
+    let mut decoder = LzmaDecoder::new(properties, bounds).ok()?;
     let mut output = Vec::new();
     let mut held = Vec::new();
     let mut fed = 0usize;
@@ -46,10 +50,10 @@ fn decoded(properties: LzmaProperties, stream: &[u8], piece: usize, room: usize)
             LzmaStop::InputShort if more_input => {}
             LzmaStop::OutputFull if more_room => {}
             ended => {
-                return Run {
+                return Some(Run {
                     output,
                     stop: ended,
-                };
+                });
             }
         }
     }
@@ -71,10 +75,12 @@ fn fuzzed(input: &[u8]) {
     let piece = usize::from(feeding % 32).saturating_add(1);
     let room = usize::from(feeding).saturating_mul(97).saturating_add(1);
     let pieces = decoded(properties, stream, piece, room);
-    assert!(
-        whole.output == pieces.output && whole.stop == pieces.stop,
-        "decoding in pieces of {piece} with room {room} gave a different result"
-    );
+    if let (Some(whole), Some(pieces)) = (whole, pieces) {
+        assert!(
+            whole.output == pieces.output && whole.stop == pieces.stop,
+            "decoding in pieces of {piece} with room {room} gave a different result"
+        );
+    }
     ALLOCATOR.set_limit(usize::MAX).unwrap_or_default();
 }
 
