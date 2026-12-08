@@ -12,13 +12,6 @@ pub struct Object<'o> {
     start: u64,
     length: u64,
     work: WorkMeter,
-    reads: Reads,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reads {
-    WithinTheReadAllowance,
-    AgainOutsideIt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +53,6 @@ impl<'o> Object<'o> {
             start: 0,
             length,
             work,
-            reads: Reads::WithinTheReadAllowance,
         }
     }
 
@@ -99,19 +91,17 @@ impl<'o> Object<'o> {
             start: self.start.checked_add(offset)?,
             length,
             work: self.work.clone(),
-            reads: self.reads,
         })
     }
 
     #[must_use]
     pub fn read_again_on(&self, work: WorkMeter) -> Self {
         Self {
-            whole: Rc::clone(&self.whole),
+            whole: Rc::new(ReadAgain(Rc::clone(&self.whole))),
             source: self.source,
             start: self.start,
             length: self.length,
             work,
-            reads: Reads::AgainOutsideIt,
         }
     }
 
@@ -128,11 +118,7 @@ impl ObjectBytes for Object<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let at = self.charged_read_within_the_whole(offset, into.len())?;
-        let read = match self.reads {
-            Reads::WithinTheReadAllowance => self.whole.read_at(at, into),
-            Reads::AgainOutsideIt => self.whole.read_again_at(at, into),
-        };
-        match read {
+        match self.whole.read_at(at, into) {
             Ok(()) => Ok(()),
             Err(error) => Err(self.started_over_after(error)),
         }
@@ -226,5 +212,29 @@ impl ObjectBytes for Shared {
 
     fn bytes_in_memory(&self) -> Option<&[u8]> {
         Some(self.0.as_slice())
+    }
+}
+
+struct ReadAgain<'o>(Rc<dyn ObjectBytes + 'o>);
+
+impl ObjectBytes for ReadAgain<'_> {
+    fn length(&self) -> u64 {
+        self.0.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.read_again_at(offset, into)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.read_again_at(offset, into)
+    }
+
+    fn start_over(&self) {
+        self.0.start_over();
+    }
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        self.0.bytes_in_memory()
     }
 }

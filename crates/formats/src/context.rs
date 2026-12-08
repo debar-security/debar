@@ -32,7 +32,7 @@ pub struct ModuleContext<'s> {
     work: WorkMeter,
     refusals: Vec<Reached>,
     produced_bytes_held: ProducedBytesHeld,
-    signature_trust: Option<SignatureTrust>,
+    signature_trust: Option<Rc<SignatureTrust>>,
     store: Option<&'s dyn ByteStore>,
 }
 
@@ -130,13 +130,17 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn with_signature_trust(mut self, signature_trust: Option<SignatureTrust>) -> Self {
-        self.signature_trust = signature_trust;
+        self.signature_trust = signature_trust.map(Rc::new);
         self
     }
 
+    pub fn judging_trust_with(&mut self, signature_trust: Rc<SignatureTrust>) {
+        self.signature_trust = Some(signature_trust);
+    }
+
     #[must_use]
-    pub const fn signature_trust(&self) -> Option<&SignatureTrust> {
-        self.signature_trust.as_ref()
+    pub fn signature_trust(&self) -> Option<&SignatureTrust> {
+        self.signature_trust.as_deref()
     }
 
     #[must_use]

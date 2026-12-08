@@ -133,11 +133,11 @@ pub fn scan_with_modules(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TrustingRulesLoaded {
     NotYet,
-    Loaded(Option<SignatureTrust>),
+    Loaded(Option<Rc<SignatureTrust>>),
 }
 
 impl TrustingRulesLoaded {
-    fn loaded(&self) -> Option<&SignatureTrust> {
+    fn loaded(&self) -> Option<&Rc<SignatureTrust>> {
         match self {
             Self::NotYet | Self::Loaded(None) => None,
             Self::Loaded(Some(trust)) => Some(trust),
@@ -539,7 +539,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         parts: &mut dyn PartSource<'o>,
         run: &mut ModuleRun,
-        trust: Option<&SignatureTrust>,
+        trust: Option<&Rc<SignatureTrust>>,
         counted: bool,
     ) -> Result<Stepped<AfterTheOutput>, ScanFailure> {
         let mut context = self.module_context(run.last_part, trust)?;
@@ -746,7 +746,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn trust_the_module_judges(
         &mut self,
         module: &dyn FormatModule,
-    ) -> Result<Option<SignatureTrust>, ScanFailure> {
+    ) -> Result<Option<Rc<SignatureTrust>>, ScanFailure> {
         if module.engine_feature_needed() != Some(EngineFeature::ExecutableCertificates) {
             return Ok(None);
         }
@@ -756,14 +756,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn module_context(
         &self,
         last_part: Option<PartOutcome>,
-        trust: Option<&SignatureTrust>,
+        trust: Option<&Rc<SignatureTrust>>,
     ) -> Result<ModuleContext<'b>, ScanFailure> {
         let text_normalised_in_pieces_of = self
             .image
             .object_kinds()?
             .and_then(|kinds| kinds.text_normalisation())
             .map(|text| u64::from(text.normalised_in_pieces_of));
-        Ok(ModuleContext::new(
+        let mut context = ModuleContext::new(
             ContextOfTheObject {
                 room: self.ledger.room(),
                 room_to_produce: self.room_beside_what_modules_hold(),
@@ -785,8 +785,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             self.ledger.shared_work(),
             &self.held_by_modules,
         )
-        .with_signature_trust(trust.cloned())
-        .keeping_produced_bytes_in(self.kept))
+        .keeping_produced_bytes_in(self.kept);
+        if let Some(trust) = trust {
+            context.judging_trust_with(Rc::clone(trust));
+        }
+        Ok(context)
     }
 
     fn room_to_produce(&self) -> u64 {
@@ -1042,9 +1045,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(self.blocking_rules.insert(rules))
     }
 
-    fn signature_trust(&mut self) -> Result<Option<&SignatureTrust>, ScanFailure> {
+    fn signature_trust(&mut self) -> Result<Option<&Rc<SignatureTrust>>, ScanFailure> {
         if self.signature_trust == TrustingRulesLoaded::NotYet {
-            self.signature_trust = TrustingRulesLoaded::Loaded(self.signature_trust_to_load()?);
+            self.signature_trust =
+                TrustingRulesLoaded::Loaded(self.signature_trust_to_load()?.map(Rc::new));
         }
         Ok(self.signature_trust.loaded())
     }
