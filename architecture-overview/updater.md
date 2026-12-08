@@ -226,6 +226,7 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
    - **Settings:** `image.path`, `image.copy-directory`, `update.directory`, `update.own-databases`, `update.minimum-versions`, `update.max-age`, `update.compile-memory`, `update.compile-time`, `update.download-size`.
    - **Checked by:**
      - a folder holding an older, a tampered, an unsigned, a locally patched and a too-old database, and an old database under a relabelled header (with its detached signature, renamed to match, and without it), each refused with the current generation unchanged, including when no generation exists;
+     - a database signed only by the older form in its header, accepted with its version and time from the signed contents, and one whose signed contents carry no time copy, accepted with its age unknown;
      - a compile that fails, is killed, or runs out of memory or time;
      - a change to `update.own-databases` alone, which publishes a new generation;
      - a folder read that never returns, which fails the update within `update.download-time` and releases both locks;
