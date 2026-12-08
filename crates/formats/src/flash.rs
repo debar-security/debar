@@ -1,7 +1,8 @@
+mod child_output;
 mod compressed_child;
 mod header;
 mod lzma_body;
-mod pieces;
+mod steps;
 mod zlib_body;
 
 use debar_image::{EngineFeature, ObjectKind};

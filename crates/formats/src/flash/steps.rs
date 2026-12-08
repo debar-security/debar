@@ -2,28 +2,20 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::object::Object;
 
-pub const PIECE_BYTES: usize = 8192;
+pub const DECODING_STEP_BYTES: usize = 8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AfterThePiece {
+pub enum AfterTheStep {
     More,
     Ended,
+    CutShort { at: u64 },
     Damaged { at: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Piece {
-    pub length: usize,
-    pub after: AfterThePiece,
-}
-
-impl Piece {
-    pub const fn ended() -> Self {
-        Self {
-            length: 0,
-            after: AfterThePiece::Ended,
-        }
-    }
+pub struct Step<'s> {
+    pub bytes: &'s [u8],
+    pub after: AfterTheStep,
 }
 
 pub struct FedInput<'o> {
@@ -61,7 +53,7 @@ impl<'o> FedInput<'o> {
 
     fn refill(&mut self) -> Result<(), InputError> {
         let left = self.object.length().saturating_sub(self.next_read_at);
-        let take = left.min(u64::try_from(PIECE_BYTES).unwrap_or(u64::MAX));
+        let take = left.min(u64::try_from(DECODING_STEP_BYTES).unwrap_or(u64::MAX));
         self.held.resize(usize::try_from(take).unwrap_or(0), 0);
         self.object.read_at(self.next_read_at, &mut self.held)?;
         self.next_read_at = self.next_read_at.saturating_add(take);

@@ -21,6 +21,7 @@ const END_MARKER_DISTANCE: u32 = u32::MAX;
 const STATES_AFTER_A_LITERAL: usize = 7;
 const RANGE_CODER_START_BYTES: usize = 5;
 pub const LONGEST_SYMBOL_INPUT: usize = 20;
+const SMALLEST_CHECKED_DICTIONARY: u64 = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LzmaProperties {
@@ -201,6 +202,8 @@ pub struct LzmaDecoder {
     produced: u64,
     copy_left: Option<(u32, u32)>,
     stopped: Option<LzmaStop>,
+    pass_began_at: u64,
+    pass_ends_after_the_symbol: bool,
 }
 
 impl LzmaDecoder {
@@ -218,6 +221,8 @@ impl LzmaDecoder {
             produced: 0,
             copy_left: None,
             stopped: None,
+            pass_began_at: 0,
+            pass_ends_after_the_symbol: false,
         }
     }
 
@@ -237,6 +242,7 @@ impl LzmaDecoder {
         if let Some(stop) = self.stopped {
             return stop;
         }
+        self.pass_began_at = self.produced;
         if !self.started {
             let Some(&[first, c0, c1, c2, c3]) = input.get(..RANGE_CODER_START_BYTES) else {
                 return LzmaStop::InputShort;
@@ -253,12 +259,20 @@ impl LzmaDecoder {
             if let Some(stop) = self.copy(output, limit) {
                 return stop;
             }
+            if std::mem::take(&mut self.pass_ends_after_the_symbol) {
+                self.pass_began_at = self.produced;
+            }
             if output.len() >= limit {
                 return LzmaStop::OutputFull;
             }
             let unread = input.get(*consumed..).unwrap_or_default();
-            if unread.len() < LONGEST_SYMBOL_INPUT && !self.symbol_fits(unread) {
+            let near_the_end = unread.len() < LONGEST_SYMBOL_INPUT;
+            if near_the_end && !self.symbol_fits(unread) {
                 return LzmaStop::InputShort;
+            }
+            let alone = near_the_end;
+            if alone {
+                self.pass_began_at = self.produced;
             }
             let mut coder = BitCoder::new(self.range, self.code, unread, Learning::Learn);
             let Some(symbol) = self.read_symbol(&mut coder) else {
@@ -271,7 +285,22 @@ impl LzmaDecoder {
             if let Some(stop) = self.apply(symbol, output) {
                 return stop;
             }
+            self.pass_ends_after_the_symbol = alone;
         }
+    }
+
+    #[must_use]
+    pub const fn produced(&self) -> u64 {
+        self.produced
+    }
+
+    #[must_use]
+    pub const fn pass_began_at(&self) -> u64 {
+        self.pass_began_at
+    }
+
+    fn checked_dictionary(&self) -> u64 {
+        u64::from(self.properties.dictionary).max(SMALLEST_CHECKED_DICTIONARY)
     }
 
     fn stop(&mut self, stop: LzmaStop) -> LzmaStop {
@@ -448,13 +477,7 @@ impl LzmaDecoder {
 
     fn start_copy(&mut self, length: u32) -> Option<LzmaStop> {
         let distance = self.reps[0];
-        let reachable = if self.properties.dictionary != 0
-            && self.produced >= u64::from(self.properties.dictionary)
-        {
-            u64::from(self.properties.dictionary)
-        } else {
-            self.produced
-        };
+        let reachable = self.produced.min(self.checked_dictionary());
         if u64::from(distance) >= reachable {
             return Some(self.stop(LzmaStop::Corrupt));
         }
@@ -485,6 +508,9 @@ impl LzmaDecoder {
         self.history.push(byte);
         self.produced = self.produced.saturating_add(1);
         output.push(byte);
+        if self.produced.checked_rem(self.checked_dictionary()) == Some(0) {
+            self.pass_began_at = self.produced;
+        }
     }
 }
 

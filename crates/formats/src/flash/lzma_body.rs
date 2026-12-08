@@ -1,20 +1,17 @@
-use std::io::{ErrorKind, Read};
-
 use debar_platform::input::{InputError, ObjectBytes};
-use lzma_rust2::LzmaReader;
 
 use crate::flash::header::HEADER_BYTES;
-use crate::flash::pieces::{AfterThePiece, Piece};
-use crate::lzma_history::refers_back_beyond_the_window;
+use crate::flash::steps::{AfterTheStep, DECODING_STEP_BYTES, Step};
+use crate::lzma_decoder::{LzmaDecoder, LzmaProperties, LzmaStop};
 use crate::object::Object;
 
 const COMPRESSED_LENGTH_BYTES: u64 = 4;
-const PROPERTIES_AT: u64 = HEADER_BYTES + COMPRESSED_LENGTH_BYTES;
+const READS_START_AT: u64 = HEADER_BYTES + COMPRESSED_LENGTH_BYTES;
 const PROPERTIES_BYTES: u64 = 5;
-const DATA_AT: u64 = PROPERTIES_AT + PROPERTIES_BYTES;
+const DATA_AT: u64 = READS_START_AT + PROPERTIES_BYTES;
 const BODY_LENGTH_IN_THE_STREAM_BYTES: u64 = 8;
 const UNKNOWN_BODY_LENGTH: u64 = u64::MAX;
-const LARGEST_PROPERTIES_BYTE: u8 = 224;
+const READ_BYTES: u64 = 8192;
 const LARGEST_DICTIONARY: u32 = 1 << 30;
 const SMALLEST_HISTORY: u64 = 4096;
 
@@ -25,9 +22,15 @@ pub enum LzmaOpening<'o> {
 }
 
 pub struct LzmaBody<'o> {
-    reader: LzmaReader<CompressedData<'o>>,
+    file: Object<'o>,
+    data_at: u64,
+    next_read_at: u64,
+    in_hand: Vec<u8>,
+    needs_a_read: bool,
+    decoder: LzmaDecoder,
     body_left: Option<u64>,
-    history_cut_short: bool,
+    expected_body: Option<u64>,
+    decoded: Vec<u8>,
     history_outgrown: bool,
 }
 
@@ -37,23 +40,26 @@ pub fn lzma_body<'o>(
     largest_history: u64,
 ) -> Result<LzmaOpening<'o>, InputError> {
     let length = file.length();
-    if length <= PROPERTIES_AT {
+    if length <= READS_START_AT {
         return Ok(LzmaOpening::NoChild);
     }
     if length < DATA_AT {
         return Ok(LzmaOpening::HeaderAlone);
     }
     let mut properties = [0u8; 5];
-    file.read_at(PROPERTIES_AT, &mut properties)?;
+    file.read_at(READS_START_AT, &mut properties)?;
     let [lc_lp_pb, d0, d1, d2, d3] = properties;
     let dictionary = u32::from_le_bytes([d0, d1, d2, d3]);
+    let Some(properties) =
+        LzmaProperties::read(lc_lp_pb, dictionary).filter(|_| dictionary <= LARGEST_DICTIONARY)
+    else {
+        return Ok(LzmaOpening::NoChild);
+    };
     let (body_length, data_at) = if declared_length == 0 {
-        let Some(sized_data_at) = DATA_AT
-            .checked_add(BODY_LENGTH_IN_THE_STREAM_BYTES)
-            .filter(|at| *at <= length)
-        else {
+        let sized_data_at = DATA_AT.saturating_add(BODY_LENGTH_IN_THE_STREAM_BYTES);
+        if sized_data_at > length {
             return Ok(LzmaOpening::HeaderAlone);
-        };
+        }
         let mut stated = [0u8; 8];
         file.read_at(DATA_AT, &mut stated)?;
         let stated = u64::from_le_bytes(stated);
@@ -64,34 +70,25 @@ pub fn lzma_body<'o>(
     } else {
         (Some(u64::from(declared_length)), DATA_AT)
     };
-    if lc_lp_pb > LARGEST_PROPERTIES_BYTE || dictionary > LARGEST_DICTIONARY {
-        return Ok(LzmaOpening::NoChild);
-    }
     let history_needed = body_length.map_or(u64::from(dictionary), |body| {
         body.min(u64::from(dictionary))
     });
-    let window = history_needed.min(largest_history).max(SMALLEST_HISTORY);
-    let Ok(window_bytes) = u32::try_from(window) else {
+    let history = history_needed
+        .max(SMALLEST_HISTORY)
+        .min(largest_history.max(SMALLEST_HISTORY));
+    let Ok(history_bytes) = usize::try_from(history) else {
         return Ok(LzmaOpening::NoChild);
     };
-    let data = CompressedData {
-        file: file.clone(),
-        next_read_at: data_at,
-        failure: None,
-    };
-    let mut reader =
-        match LzmaReader::new_with_props(data, UNKNOWN_BODY_LENGTH, lc_lp_pb, window_bytes, None) {
-            Ok(reader) => reader,
-            Err(error) if error.kind() == ErrorKind::UnexpectedEof => {
-                return Ok(LzmaOpening::HeaderAlone);
-            }
-            Err(_) => return Ok(LzmaOpening::NoChild),
-        };
-    reader.set_defer_errors(true);
     Ok(LzmaOpening::Body(Box::new(LzmaBody {
-        reader,
+        file: file.clone(),
+        data_at,
+        next_read_at: READS_START_AT,
+        in_hand: Vec::new(),
+        needs_a_read: true,
+        decoder: LzmaDecoder::new(properties, history_bytes),
         body_left: body_length,
-        history_cut_short: window < history_needed,
+        expected_body: u64::from(declared_length).checked_sub(HEADER_BYTES),
+        decoded: Vec::with_capacity(DECODING_STEP_BYTES),
         history_outgrown: false,
     })))
 }
@@ -101,73 +98,197 @@ impl LzmaBody<'_> {
         self.history_outgrown
     }
 
-    pub fn next_piece(&mut self, into: &mut [u8]) -> Result<Piece, InputError> {
-        let wanted = self.body_left.map_or(into.len(), |left| {
-            usize::try_from(left).unwrap_or(usize::MAX).min(into.len())
+    pub fn next_step(&mut self) -> Result<Step<'_>, InputError> {
+        self.decoded.clear();
+        if self.body_left == Some(0) {
+            return Ok(self.step(AfterTheStep::Ended));
+        }
+        if self.needs_a_read {
+            if self.next_read_at >= self.file.length() {
+                let after = self.ended_by_the_input();
+                return Ok(self.step(after));
+            }
+            self.read_the_next_piece()?;
+        }
+        let room = self.body_left.map_or(DECODING_STEP_BYTES, |left| {
+            usize::try_from(left).map_or(DECODING_STEP_BYTES, |left| left.min(DECODING_STEP_BYTES))
         });
-        let mut filled = 0usize;
-        let mut after = AfterThePiece::More;
-        while let Some(room) = into.get_mut(filled..wanted).filter(|room| !room.is_empty()) {
-            match self.reader.read(room) {
-                Ok(0) => {
-                    after = AfterThePiece::Ended;
-                    break;
-                }
-                Ok(read) => filled = filled.saturating_add(read),
-                Err(error) => {
-                    if let Some(failure) = self.reader.inner_mut().failure.take() {
-                        return Err(failure);
-                    }
-                    if error.kind() == ErrorKind::UnexpectedEof {
-                        after = AfterThePiece::Ended;
-                        break;
-                    }
-                    self.history_outgrown =
-                        self.history_cut_short && refers_back_beyond_the_window(&error);
-                    return Ok(Piece {
-                        length: 0,
-                        after: AfterThePiece::Damaged {
-                            at: self.reader.inner().next_read_at,
-                        },
-                    });
+        let began_at = self.decoder.produced();
+        let result = self.decoder.decode(&self.in_hand, &mut self.decoded, room);
+        self.in_hand
+            .drain(..result.consumed.min(self.in_hand.len()));
+        let after = match result.stop {
+            LzmaStop::OutputFull => AfterTheStep::More,
+            LzmaStop::InputShort => {
+                self.needs_a_read = true;
+                if self.next_read_at >= self.file.length() {
+                    self.ended_by_the_input()
+                } else {
+                    AfterTheStep::More
                 }
             }
-        }
+            LzmaStop::EndMarker => AfterTheStep::Ended,
+            LzmaStop::Corrupt => {
+                let kept = self.decoder.pass_began_at().saturating_sub(began_at);
+                self.decoded
+                    .truncate(usize::try_from(kept).unwrap_or(usize::MAX));
+                self.damaged()
+            }
+            LzmaStop::HistoryOutgrown => {
+                self.history_outgrown = true;
+                self.damaged()
+            }
+        };
         if let Some(left) = &mut self.body_left {
-            *left = left.saturating_sub(u64::try_from(filled).unwrap_or(u64::MAX));
-            if *left == 0 {
-                after = AfterThePiece::Ended;
-            }
+            *left = left.saturating_sub(u64::try_from(self.decoded.len()).unwrap_or(u64::MAX));
         }
-        Ok(Piece {
-            length: filled,
+        let after = if self.body_left == Some(0) && after == AfterTheStep::More {
+            AfterTheStep::Ended
+        } else {
+            after
+        };
+        Ok(self.step(after))
+    }
+
+    fn read_the_next_piece(&mut self) -> Result<(), InputError> {
+        let read_end = self
+            .next_read_at
+            .saturating_add(READ_BYTES)
+            .min(self.file.length());
+        let from = self.next_read_at.max(self.data_at).min(read_end);
+        let mut piece = vec![0u8; usize::try_from(read_end.saturating_sub(from)).unwrap_or(0)];
+        self.file.read_at(from, &mut piece)?;
+        self.in_hand.extend_from_slice(&piece);
+        self.next_read_at = read_end;
+        self.needs_a_read = false;
+        Ok(())
+    }
+
+    fn ended_by_the_input(&self) -> AfterTheStep {
+        let short_of_the_declared_body = self
+            .expected_body
+            .is_some_and(|expected| self.decoder.produced() < expected);
+        if short_of_the_declared_body {
+            AfterTheStep::CutShort {
+                at: self.file.length(),
+            }
+        } else {
+            AfterTheStep::Ended
+        }
+    }
+
+    fn damaged(&self) -> AfterTheStep {
+        AfterTheStep::Damaged {
+            at: self
+                .next_read_at
+                .saturating_sub(u64::try_from(self.in_hand.len()).unwrap_or(u64::MAX)),
+        }
+    }
+
+    fn step(&self, after: AfterTheStep) -> Step<'_> {
+        Step {
+            bytes: &self.decoded,
             after,
-        })
+        }
     }
 }
 
-struct CompressedData<'o> {
-    file: Object<'o>,
-    next_read_at: u64,
-    failure: Option<InputError>,
-}
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
 
-impl Read for CompressedData<'_> {
-    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
-        let left = self.file.length().saturating_sub(self.next_read_at);
-        let take = usize::try_from(left).unwrap_or(usize::MAX).min(into.len());
-        let Some(slot) = into.get_mut(..take) else {
-            return Ok(0);
-        };
-        if let Err(failure) = self.file.read_at(self.next_read_at, slot) {
-            self.failure = Some(failure);
-            return Err(std::io::Error::other(
-                "the compressed data could not be read",
-            ));
+    use std::io;
+
+    use debar_matching::WorkMeter;
+    use debar_platform::input::{InputError, ObjectBytes};
+
+    use super::{LzmaOpening, lzma_body};
+    use crate::object::Object;
+
+    const LARGEST_HISTORY: u64 = 1 << 20;
+
+    struct FailingFrom {
+        bytes: Vec<u8>,
+        failing_from: u64,
+    }
+
+    impl ObjectBytes for FailingFrom {
+        fn length(&self) -> u64 {
+            u64::try_from(self.bytes.len()).unwrap()
         }
-        self.next_read_at = self
-            .next_read_at
-            .saturating_add(u64::try_from(take).unwrap_or(u64::MAX));
-        Ok(take)
+
+        fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            let end = offset + u64::try_from(into.len()).unwrap();
+            if end > self.failing_from {
+                return Err(InputError::Unreadable {
+                    offset,
+                    reason: io::Error::other("the source failed"),
+                });
+            }
+            let start = usize::try_from(offset).unwrap();
+            into.copy_from_slice(&self.bytes[start..start + into.len()]);
+            Ok(())
+        }
+    }
+
+    fn lzma_file(properties: u8) -> Vec<u8> {
+        let mut file = b"ZWS\x0a".to_vec();
+        file.extend_from_slice(&1000u32.to_le_bytes());
+        file.extend_from_slice(&100u32.to_le_bytes());
+        file.push(properties);
+        file.extend_from_slice(&(1u32 << 16).to_le_bytes());
+        file.extend_from_slice(&[0; 100]);
+        file
+    }
+
+    fn opened(source: &FailingFrom) -> Result<&'static str, InputError> {
+        let file = Object::borrowed(source, WorkMeter::unlimited());
+        Ok(match lzma_body(&file, 1000, LARGEST_HISTORY)? {
+            LzmaOpening::Body(mut body) => {
+                body.next_step()?;
+                "a body"
+            }
+            LzmaOpening::HeaderAlone => "the header alone",
+            LzmaOpening::NoChild => "no child",
+        })
+    }
+
+    #[test]
+    fn a_source_failing_under_the_properties_fails_the_opening_whatever_they_hold() {
+        for properties in [0x5D, 225] {
+            let source = FailingFrom {
+                bytes: lzma_file(properties),
+                failing_from: 14,
+            };
+            assert!(
+                matches!(opened(&source), Err(InputError::Unreadable { .. })),
+                "properties {properties:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_source_failing_under_the_data_fails_the_decoding() {
+        let source = FailingFrom {
+            bytes: lzma_file(0x5D),
+            failing_from: 40,
+        };
+        assert!(matches!(
+            opened(&source),
+            Err(InputError::Unreadable { .. })
+        ));
+    }
+
+    #[test]
+    fn refused_properties_on_a_readable_source_give_no_child() {
+        let source = FailingFrom {
+            bytes: lzma_file(225),
+            failing_from: u64::MAX,
+        };
+        assert_eq!(opened(&source).unwrap(), "no child");
     }
 }

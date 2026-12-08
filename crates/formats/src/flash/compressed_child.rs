@@ -1,19 +1,21 @@
 use crate::context::ModuleContext;
+use crate::flash::child_output::{ChildOutput, Taken};
 use crate::flash::header::{Compression, compressed_header};
 use crate::flash::lzma_body::{LzmaBody, LzmaOpening, lzma_body};
-use crate::flash::pieces::{AfterThePiece, PIECE_BYTES, Piece};
+use crate::flash::steps::{AfterTheStep, Step};
 use crate::flash::zlib_body::ZlibBody;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
+use debar_platform::input::ObjectBytes;
 
 pub struct CompressedChild<'o> {
     file: Object<'o>,
-    step: Step,
+    progress: Progress,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
+enum Progress {
     Decompressing,
     Damaged { at: u64 },
     Finished,
@@ -22,22 +24,25 @@ enum Step {
 enum Body<'o> {
     Zlib(ZlibBody<'o>),
     Lzma(Box<LzmaBody<'o>>),
-    HeaderAlone,
+    HeaderAlone { file_length: u64 },
 }
 
 impl Body<'_> {
-    fn next_piece(&mut self, into: &mut [u8]) -> Result<Piece, ModuleError> {
+    fn next_step(&mut self) -> Result<Step<'_>, ModuleError> {
         Ok(match self {
-            Self::Zlib(body) => body.next_piece(into)?,
-            Self::Lzma(body) => body.next_piece(into)?,
-            Self::HeaderAlone => Piece::ended(),
+            Self::Zlib(body) => body.next_step()?,
+            Self::Lzma(body) => body.next_step()?,
+            Self::HeaderAlone { file_length } => Step {
+                bytes: &[],
+                after: AfterTheStep::CutShort { at: *file_length },
+            },
         })
     }
 
-    const fn history_outgrown(&self) -> bool {
+    fn history_outgrown(&self) -> bool {
         match self {
             Self::Lzma(body) => body.history_outgrown(),
-            Self::Zlib(_) | Self::HeaderAlone => false,
+            Self::Zlib(_) | Self::HeaderAlone { .. } => false,
         }
     }
 }
@@ -46,7 +51,7 @@ impl<'o> CompressedChild<'o> {
     pub const fn new(file: Object<'o>) -> Self {
         Self {
             file,
-            step: Step::Decompressing,
+            progress: Progress::Decompressing,
         }
     }
 }
@@ -56,14 +61,14 @@ impl<'o> PartSource<'o> for CompressedChild<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        match self.step {
-            Step::Finished => Ok(None),
-            Step::Damaged { at } => {
-                self.step = Step::Finished;
+        match self.progress {
+            Progress::Finished => Ok(None),
+            Progress::Damaged { at } => {
+                self.progress = Progress::Finished;
                 Err(ModuleError::Damaged { at })
             }
-            Step::Decompressing => {
-                self.step = Step::Finished;
+            Progress::Decompressing => {
+                self.progress = Progress::Finished;
                 let Some(bytes) = self.uncompressed(context)? else {
                     return self.next(context);
                 };
@@ -92,42 +97,35 @@ impl<'o> CompressedChild<'o> {
                 context.largest_decoder_history(),
             )? {
                 LzmaOpening::Body(body) => Body::Lzma(body),
-                LzmaOpening::HeaderAlone => Body::HeaderAlone,
+                LzmaOpening::HeaderAlone => Body::HeaderAlone {
+                    file_length: self.file.length(),
+                },
                 LzmaOpening::NoChild => return Ok(None),
             },
         };
-        let mut production = context.produce()?;
-        production.write(&header.uncompressed_header)?;
-        let mut piece_bytes = vec![0u8; PIECE_BYTES];
-        let mut body_length = 0u64;
-        let damaged_at = loop {
-            let piece = body.next_piece(&mut piece_bytes)?;
-            let fresh = piece_bytes.get(..piece.length).unwrap_or_default();
-            if !fresh.is_empty() {
-                self.file.charge_decoded(fresh.len())?;
-                let fresh_length = u64::try_from(fresh.len()).unwrap_or(u64::MAX);
-                let needed = production.length().saturating_add(fresh_length);
-                if context.admit(needed).is_err() {
-                    break None;
-                }
-                production.write(fresh)?;
-                body_length = body_length.saturating_add(fresh_length);
+        let mut output = ChildOutput::start(context, &header.uncompressed_header)?;
+        let ending = loop {
+            let step = body.next_step()?;
+            if output.take(step.bytes, &self.file, context)? == Taken::RefusedByALimit {
+                break AfterTheStep::Ended;
             }
-            match piece.after {
-                AfterThePiece::More => {}
-                AfterThePiece::Ended => break None,
-                AfterThePiece::Damaged { at } => break Some(at),
+            if step.after != AfterTheStep::More {
+                break step.after;
             }
         };
         if body.history_outgrown() {
             context.reached_silently(Limit::LargestDecoderHistory);
         }
-        if let Some(at) = damaged_at {
-            self.step = Step::Damaged { at };
-            if body_length == 0 {
-                return Ok(None);
+        match ending {
+            AfterTheStep::More | AfterTheStep::Ended => {}
+            AfterTheStep::CutShort { at } => self.progress = Progress::Damaged { at },
+            AfterTheStep::Damaged { at } => {
+                self.progress = Progress::Damaged { at };
+                if output.body_length() == 0 {
+                    return Ok(None);
+                }
             }
         }
-        Ok(Some(PartBytes::Kept(production.finished())))
+        Ok(Some(output.finished()))
     }
 }
