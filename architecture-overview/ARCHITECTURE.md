@@ -187,6 +187,7 @@ Everything Debar knows it did not hand to matching is a **record** with its caus
 | **not built** | required content Debar does not produce yet, a Constitution §1 floor gap tracked per part | as the rest of the scan |
 | **unsupported** | inside a supported structure, content stored by a method no supported format defines a way to open, such as a member compressed by an unknown method | as the rest of the scan |
 | **encrypted** | content that needs a key; whatever the signatures expect to see without one is still matched | as the rest of the scan |
+| **program stop** | a signature program at a hook point stopped a module's walk of an object, as the format lets it, leaving what the module had not handed over | as the rest of the scan |
 | **damage** | a data error that ends a walk or a decode before its object's end, leaving the rest; it also gives a `broken-structure` finding | as the rest of the scan |
 
 - **Not records.** An object of no recognised kind: its own bytes are all it holds, and they are matched whole. Content whose decoding gives only pixels or sound samples: its encoded bytes are the object. Damage a module reads past, losing nothing: only the `broken-structure` finding. A raw-only scan: a scope the user chose, in which every object is matched whole as its own bytes.
