@@ -1,12 +1,16 @@
 use std::path::Path;
 
-use debar_platform::mapped_file::MappedFile;
+use debar_platform::mapped_file::{MappedFile, MappingRules};
 use debar_scan::{Completion, ScanSettings, Unobserved, Verdict, scan};
 
 use crate::comparison_report::ready_image;
 
-pub fn check_image_as_a_scanner_would(image_path: &Path, test_object: &[u8]) -> Result<(), String> {
-    let mapped = MappedFile::open(image_path).map_err(|error| error.to_string())?;
+pub fn check_image_as_a_scanner_would(
+    image_path: &Path,
+    test_object: &[u8],
+    mapping_rules: &MappingRules<'_>,
+) -> Result<(), String> {
+    let mapped = MappedFile::open(image_path, mapping_rules).map_err(|error| error.to_string())?;
     let image = ready_image(&mapped).map_err(|error| error.to_string())?;
     image
         .verify_sections()

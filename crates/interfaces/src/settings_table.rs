@@ -28,9 +28,13 @@ pub const DEFAULT_DOWNLOAD_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
 pub const DEFAULT_IMAGE_SIZE: u64 = 2 << 30;
 pub const DEFAULT_KEEP_PREVIOUS: u64 = 1;
 pub const LARGEST_IMAGE_SIZE: u64 = 1 << 40;
+pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = debar_platform::mapped_file::DEFAULT_COPY_DIRECTORY;
+pub const DEFAULT_LARGEST_IMAGE_COPIED: u64 = debar_platform::mapped_file::DEFAULT_LARGEST_COPIED;
+const LARGEST_IMAGE_COPIED_TAKEN: u64 = 1024 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
+    Image,
     Limits,
     Memory,
     Matching,
@@ -38,7 +42,6 @@ pub enum Scope {
     Spill,
     Threads,
     Walk,
-    Image,
     Update,
     Confinement,
 }
@@ -47,6 +50,7 @@ impl Scope {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Image => "image",
             Self::Limits => "limits",
             Self::Memory => "memory",
             Self::Matching => "matching",
@@ -54,7 +58,6 @@ impl Scope {
             Self::Spill => "spill",
             Self::Threads => "threads",
             Self::Walk => "walk",
-            Self::Image => "image",
             Self::Update => "update",
             Self::Confinement => "confinement",
         }
@@ -133,6 +136,8 @@ pub enum SettingId {
     ImageSize,
     KeepPrevious,
     ConfinementRequired,
+    ImageCopyDirectory,
+    ImageLargestCopied,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,7 +206,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 43] {
+pub fn settings_table() -> [Setting; 45] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -830,6 +835,37 @@ pub fn settings_table() -> [Setting; 43] {
             kind: Kind::Switch { default: true },
             does: "Whether Debar refuses to go on when the operating system cannot confine it. It is on unless the operator turns it off: `debar update` then refuses to compile where the system cannot confine the compile, since an unconfined compiler that a crafted database exploits could open any file this user can, another process's memory among them. Off, the compile runs unconfined and the update says so.",
             bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ImageCopyDirectory,
+            scope: Scope::Image,
+            setting: "copy-directory",
+            kind: Kind::Directory {
+                default: DEFAULT_IMAGE_COPY_DIRECTORY,
+            },
+            does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it.",
+            bound: Bound::Resource {
+                bounds: "the filesystem that holds the copy of an image Debar does not map in place",
+                sizing: "that filesystem needs room for one copy of the image for each Debar process using one; an image on a listed filesystem is never copied",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ImageLargestCopied,
+            scope: Scope::Image,
+            setting: "largest-copied",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_LARGEST_IMAGE_COPIED,
+                largest: LARGEST_IMAGE_COPIED_TAKEN,
+            },
+            does: "The largest image Debar copies into `image.copy-directory` before mapping it; a larger image is refused, naming both sizes, before anything is written there. Only the length the image's header declares is copied: an image longer or shorter than it declares is refused, and so is a copy the filesystem of `image.copy-directory` has no room for, naming the room needed and the room available. It takes no `unbounded`, and a value over 1 TiB is refused. An image on a filesystem Debar maps in place from is never copied, whatever its size.",
+            bound: Bound::Resource {
+                bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
+                sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, and copying takes time in proportion to the image's size",
+            },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },
