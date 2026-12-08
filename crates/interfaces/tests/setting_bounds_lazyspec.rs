@@ -4458,6 +4458,78 @@ fn icon_image_with(
     builder.finish().unwrap()
 }
 
+fn image_of_signatures_like_one_icon(signature: IconSignature, names: &[&str]) -> Vec<u8> {
+    let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
+    builder.describe_object_kind(
+        ObjectKind::WindowsExecutable,
+        KindDescription {
+            executable: true,
+            ..matched_kind(ObjectKind::WindowsExecutable)
+        },
+    );
+    builder.set_engine_features(&[EngineFeature::ExecutableIcons]);
+    builder.set_icon_groups(IconGroups {
+        first: vec![b"G1".to_vec()],
+        second: vec![b"G2".to_vec()],
+        signatures: vec![signature],
+    });
+    let like_the_icon = LogicalConditions {
+        icon_groups: IconGroupNames {
+            first: Some(IconGroup::Named(b"G1".to_vec())),
+            second: None,
+        },
+        ..LogicalConditions::default()
+    };
+    for name in names {
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: RAW,
+                category: Category::Malware,
+                name,
+                indicator: Indicator::Strong,
+                expression: &leaf(0),
+                subsignatures: &[content(b"MZ")],
+                conditions: &like_the_icon,
+            })
+            .unwrap();
+    }
+    builder.finish().unwrap()
+}
+
+fn a_settled_likeness_is_reused_without_measuring_or_comparing_again(requirement: &str) {
+    const FIRST_LIKE_THE_ICON: &str = "Test.LikeTheIcon.First";
+    const SECOND_LIKE_THE_ICON: &str = "Test.LikeTheIcon.Second";
+    let icon_bytes = icon_bitmap([0, 0, 0xff]);
+    let program = program_with_one_icon_group(&[Some(icon_bytes)]);
+    let icon = executable_icons(&program.as_slice(), &WorkMeter::unlimited(), 1)
+        .unwrap()
+        .icons[0];
+    let scanned = |names: &[&str]| {
+        let image = image_of_signatures_like_one_icon(icon_signature_of(&icon), names);
+        let image = Image::open(&image).unwrap();
+        scan(
+            &image,
+            &Held(&program),
+            &settings(&[("matching.every-match", "true".to_owned())]),
+            &mut Unobserved,
+        )
+    };
+    let once = scanned(&[FIRST_LIKE_THE_ICON]);
+    let twice = scanned(&[FIRST_LIKE_THE_ICON, SECOND_LIKE_THE_ICON]);
+    let mut found: Vec<String> = twice.reported.into_iter().map(|found| found.name).collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [FIRST_LIKE_THE_ICON, SECOND_LIKE_THE_ICON],
+        "{requirement}"
+    );
+    assert_eq!(
+        twice.work_spent, once.work_spent,
+        "{requirement}: the second signature's likeness takes no work of its own"
+    );
+}
+
 fn icon_entries_scanned(
     image: &Image<'_>,
     program: &[u8],
@@ -4482,6 +4554,7 @@ fn icon_entries_scanned(
 fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compared() {
     const REQUIREMENT: &str =
         "limits.icon-group-entries Bounds The Icon Group Entries Whose Icons Are Compared";
+    a_settled_likeness_is_reused_without_measuring_or_comparing_again(REQUIREMENT);
     let last_icon = icon_bitmap([0, 0, 0xff]);
     let alone = program_with_one_icon_group(&[Some(last_icon.clone())]);
     let measured = executable_icons(&alone.as_slice(), &WorkMeter::unlimited(), 1).unwrap();

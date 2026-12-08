@@ -207,7 +207,10 @@ impl<'o> Records<'o> {
                 }
                 ENTRY => self.entry()?,
                 TRUSTED_BY_ITS_SIGNATURE => self.trusted_by_its_signature(context)?,
-                KEPT_UNTIL_THE_END => self.kept_until_the_end(context)?,
+                KEPT_UNTIL_THE_END => match self.kept_until_the_end(context)? {
+                    Some(output) => output,
+                    None => return Ok(None),
+                },
                 FACT => {
                     let code = self.byte()?;
                     if !context.facts_wanted() {
@@ -340,10 +343,13 @@ impl<'o> Records<'o> {
 
     fn kept_until_the_end(
         &mut self,
-        context: &ModuleContext,
-    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let byte = self.byte()?;
         let length = self.number()?;
+        if context.admit(length).is_err() {
+            return Ok(None);
+        }
         let mut production = context.produce()?;
         let piece = [byte; 4096];
         let mut left = length;
@@ -358,7 +364,7 @@ impl<'o> Records<'o> {
         }
         let kept = production.finished();
         self.kept_until_the_end.push(std::rc::Rc::clone(&kept));
-        Ok(PartBytes::Kept(kept).into_part(None))
+        Ok(Some(PartBytes::Kept(kept).into_part(None)))
     }
 
     fn counted_bytes(&mut self) -> Result<Vec<u8>, ModuleError> {

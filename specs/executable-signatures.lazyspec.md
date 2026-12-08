@@ -52,7 +52,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - With `matching.certificate-trust` on, the signature trusts the executable when its signer's certificate is embedded and trusted for signing code, the signer's signature over the signed attributes verifies, those attributes give the digest of the signed content, and the signed content gives the executable's Authenticode digest.
 - An embedded certificate is trusted directly by a trusting rule with its subject and the rule's public key, its serial unless the rule does not compare serials, a validity starting no earlier than the rule's, and uses within the rule's.
 - An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
-- Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512; a signature naming any other digest algorithm does not trust the executable.
+- Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512; a signature, countersignature or certificate naming any other digest or signature algorithm does not trust the executable.
 - A signature written with leading zero bytes verifies when, without them, it is at most one byte shorter than the key's modulus.
 - No signature verifies whose value is not below the key's modulus.
 - A trusted executable reports no detection and its verdict is trusted: none of its signatures or hashes are matched and nothing inside it but its certificate table is scanned. An archive holding it is scanned as usual.
@@ -89,6 +89,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - Set to `databases`, it is the newest build time the loaded databases record; with none recorded, the signature does not trust the executable, which is scanned as any other.
 - Set to a fixed moment, the same file, databases and settings give the same verdict on every run.
 - A countersignature by a certificate trusted for time stamping, signed at a time within the signer's validity, trusts the executable at any moment; one that does not verify keeps the signature from trusting it.
+- A countersignature's signing time is read within its field; one written as GeneralizedTime counts only when it falls within the signer's validity both as written and with its year read as its first two digits twice.
 - A timestamp in the RFC 3161 form is not verified: a signature carrying only that needs the validity moment.
 
 ## A Certificate Embedded Again Counts Only As Its Earlier Copy

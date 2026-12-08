@@ -79,9 +79,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## A Scan That Would Exceed Its Time Limit Stops, Keeps What It Found, And Alerts Only When Asked
 
-- The whole scan stops where its time limit is reached; nothing after that point is scanned, except hashing a Windows program's sections, which, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`.
-- Checking a detection against the false-positive lists counts against the limit and stops there; a detection whose check the limit stops is not reported, and the scan names `scan-time` among the limits reached.
-- The scan time limit's own alert is checked only against the digests the scan already took.
+- The whole scan stops where its time limit is reached; nothing after that point is scanned, except two pieces of work that decide something already started: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`; and the trust check of a detection found before the limit always completes, reading the object once through each level that produces it and taking the digests that check needs.
 - Detections found before it stopped are reported with the scan's verdict, and `scan-time` is named among the limits reached.
 - With limit alerts asked for, it is reported as a potentially unwanted detection named for the scan time limit; without, it raises no alert.
 - A scan time limit of 0 switches it off.

@@ -811,7 +811,8 @@ fn section_hashing_stops_at_its_bound_whatever_the_scan_time_limit() -> Outcome 
 }
 
 #[test]
-fn section_detections_whose_trust_check_the_scan_time_limit_stops_are_not_reported() -> Outcome {
+fn sections_hashed_before_the_scan_time_limit_keep_their_detections_when_a_trust_entry_lists_the_programs_size()
+-> Outcome {
     let (object, mut listed) = staggered_sections()?;
     listed.push(Listed {
         purpose: HashPurpose::WholeObjectTrust,
@@ -825,7 +826,7 @@ fn section_detections_whose_trust_check_the_scan_time_limit_stops_are_not_report
 
     assert!(matches!(completion, Completion::LimitReached));
     assert_eq!(limits, [Limit::ScanTime]);
-    assert!(names.is_empty(), "{names:?}");
+    assert_eq!(names.len(), usize::try_from(STAGGERED_SECTIONS)?);
     Ok(())
 }
 

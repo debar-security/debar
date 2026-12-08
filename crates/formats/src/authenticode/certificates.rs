@@ -50,7 +50,7 @@ pub struct ReadCertificate {
     pub validity: Validity,
     pub uses: CertificateUses,
     pub may_issue_certificates: bool,
-    pub digest_algorithm: DigestAlgorithm,
+    pub digest_algorithm: Option<DigestAlgorithm>,
     pub to_be_signed: Span,
     pub signature: Span,
 }
@@ -137,8 +137,9 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
     if inner_algorithm != outer_algorithm {
         return Err(Unread::Structure);
     }
-    let Some(digest_algorithm) = inner_algorithm.digest() else {
-        return Err(Unread::Structure);
+    let digest_algorithm = match inner_algorithm {
+        SignatureAlgorithm::Unknown => None,
+        known => Some(known.digest().ok_or(Unread::Structure)?),
     };
     let signature = encoded.expect(&mut certificate, BIT_STRING)?;
     if signature.contents.length > LONGEST_SIGNATURE || !certificate.is_empty() {
@@ -399,7 +400,7 @@ impl SignatureAlgorithm {
             Self::Sha256WithRsa => Some(DigestAlgorithm::Sha256),
             Self::Sha384WithRsa => Some(DigestAlgorithm::Sha384),
             Self::Sha512WithRsa => Some(DigestAlgorithm::Sha512),
-            Self::Md2WithRsa | Self::BareRsa => None,
+            Self::Md2WithRsa | Self::BareRsa | Self::Unknown => None,
         }
     }
 }

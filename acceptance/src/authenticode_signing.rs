@@ -250,6 +250,21 @@ pub struct Countersigning<'c> {
     pub stamper: &'c Certificate,
     pub key: TestKey,
     pub signed_at: (u8, &'static str),
+    pub digest: SignerDigest,
+    pub signature_algorithm: &'static [u8],
+}
+
+impl<'c> Countersigning<'c> {
+    #[must_use]
+    pub const fn by(stamper: &'c Certificate, key: TestKey, signed_at: (u8, &'static str)) -> Self {
+        Self {
+            stamper,
+            key,
+            signed_at,
+            digest: SignerDigest::Sha256,
+            signature_algorithm: RSA_ENCRYPTION,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +349,13 @@ impl Signing<'_> {
 }
 
 impl Countersigning<'_> {
+    fn digest_of(&self, message: &[u8]) -> Vec<u8> {
+        match self.digest {
+            SignerDigest::Sha256 => Sha256::digest(message).to_vec(),
+            SignerDigest::Sha512 { .. } => Sha512::digest(message).to_vec(),
+        }
+    }
+
     fn signer_info(&self, signed_digest: &[u8]) -> Vec<u8> {
         let attributes = element(
             FIRST_CONTEXT,
@@ -345,19 +367,25 @@ impl Countersigning<'_> {
                 ),
                 attribute(
                     MESSAGE_DIGEST,
-                    &element(OCTET_STRING, &Sha256::digest(signed_digest)),
+                    &element(OCTET_STRING, &self.digest_of(signed_digest)),
                 ),
             ]),
         );
-        let encrypted_digest = self.key.signs_sha256_of(&as_set_of(&attributes));
+        let (digest_algorithm, encrypted_digest) = match self.digest {
+            SignerDigest::Sha256 => (SHA256, self.key.signs_sha256_of(&as_set_of(&attributes))),
+            SignerDigest::Sha512 { written_as } => (
+                written_as,
+                self.key.signs_sha512_of(&as_set_of(&attributes)),
+            ),
+        };
         element(
             SEQUENCE,
             &joined(&[
                 element(INTEGER, &[1]),
                 issuer_and_serial_number(self.stamper),
-                algorithm(SHA256),
+                algorithm(digest_algorithm),
                 attributes,
-                algorithm(RSA_ENCRYPTION),
+                algorithm(self.signature_algorithm),
                 element(OCTET_STRING, &encrypted_digest),
             ]),
         )

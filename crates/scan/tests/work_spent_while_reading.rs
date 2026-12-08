@@ -241,8 +241,8 @@ fn reported_names(report: &ScanReport) -> Vec<&str> {
 }
 
 #[test]
-fn a_detection_whose_trust_check_the_work_runs_out_in_is_not_reported_and_names_the_scan_time_limit()
- {
+fn a_detection_found_before_the_work_ran_out_is_kept_when_a_trust_entry_at_its_size_does_not_match()
+{
     let report = scanned_trusting(
         &container_with_a_stored_part(PART_BODY),
         &[sha256_of(b"another part")],
@@ -258,7 +258,7 @@ fn a_detection_whose_trust_check_the_work_runs_out_in_is_not_reported_and_names_
         report.limits
     );
     assert!(
-        !reported_names(&report).contains(&"Test.Part"),
+        reported_names(&report).contains(&"Test.Part"),
         "{:?}",
         report.reported
     );
@@ -282,7 +282,7 @@ fn a_detection_found_before_the_work_ran_out_is_trusted_away_when_its_trust_entr
 }
 
 #[test]
-fn a_detection_in_a_part_decoded_again_through_filters_whose_trust_check_the_work_runs_out_in_is_not_reported()
+fn a_detection_in_a_part_decoded_again_through_filters_found_before_the_work_ran_out_is_kept_when_a_trust_entry_at_its_size_does_not_match()
  {
     let report = scanned_trusting(
         &container_with_a_part_decoded_again_through_filters(PART_BODY),
@@ -299,7 +299,7 @@ fn a_detection_in_a_part_decoded_again_through_filters_whose_trust_check_the_wor
         report.limits
     );
     assert!(
-        !reported_names(&report).contains(&"Test.Part"),
+        reported_names(&report).contains(&"Test.Part"),
         "{:?}",
         report.reported
     );

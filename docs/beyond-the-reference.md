@@ -108,9 +108,9 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/executables.lazyspec.md`, "A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected".
 - **Never a false positive because**: the icon Debar detects is in the file, as an extraction independent of Debar shows, and the reference scanner detects that same icon under the same signature names and class when an ordinary executable holds it. The proof, run on both of the reference scanner's builds, is recorded in the study folder. Admitted by the owner's decision on pull request #209.
 
-## A signature naming a digest algorithm Debar does not know never trusts
+## A signature naming a digest or signature algorithm Debar does not know never trusts
 
-- **Debar reports**: the detections of a Windows executable whose Authenticode signature would verify through a trusting certificate rule but names a digest algorithm other than MD5, SHA-1, SHA-256, SHA-384 or SHA-512 in its signed data, signer, countersignature or signed content.
+- **Debar reports**: the detections of a Windows executable whose Authenticode signature would verify through a trusting certificate rule but names a digest algorithm other than MD5, SHA-1, SHA-256, SHA-384 or SHA-512 in its signed data, signer, countersignature or signed content, or a signature algorithm other than RSA over one of those in its signer, countersignature or certificates.
 - **The reference scanner reports**: `OK` for the same file when the signature verifies with the unknown algorithm read as SHA-512.
 - **Settings that matter**: trusting certificate rules (`.crb`).
 - **Proved by**: `specs/executable-signatures.lazyspec.md`, "A Windows Executable Whose Signature Verifies Through A Trusting Rule Is Trusted And Not Scanned".

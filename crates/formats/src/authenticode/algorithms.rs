@@ -18,7 +18,6 @@ const SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
 const SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
 const SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
 
-#[expect(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignatureAlgorithm {
     Sha1WithRsa,
@@ -28,6 +27,7 @@ pub enum SignatureAlgorithm {
     Sha256WithRsa,
     Sha384WithRsa,
     Sha512WithRsa,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,8 +76,7 @@ pub fn signature_algorithm(
     encoded: &Encoded<'_>,
     cursor: &mut Cursor,
 ) -> Reading<SignatureAlgorithm> {
-    let (_, the_last) = SIGNATURE_ALGORITHMS.last().ok_or(Unread::Structure)?;
-    Ok(known_in(encoded, cursor, &SIGNATURE_ALGORITHMS)?.unwrap_or(*the_last))
+    Ok(known_in(encoded, cursor, &SIGNATURE_ALGORITHMS)?.unwrap_or(SignatureAlgorithm::Unknown))
 }
 
 pub fn listed_digest_algorithm_if_known(

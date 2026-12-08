@@ -21,11 +21,11 @@ use acceptance::authenticode_signing::{
 use acceptance::database_container::unsigned_container;
 use acceptance::signed_executable::{
     Certificate, CertificateTableHeader, EC_PUBLIC_KEY, FIRST_CONTEXT, GENERALIZED_TIME,
-    INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, OCTET_STRING, SEQUENCE, SET, SHA1_WITH_RSA,
-    SIGNED_DATA, SignedData, UTC_TIME, algorithm, authenticode_sha256, certificate_table, element,
-    element_with_four_length_bytes, executable_signed_by, name_contents, set_security_directory,
-    signed_executable, signed_executable_whose_digest_matches, unsigned_executable,
-    with_certificate_table,
+    INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, OCTET_STRING, RSA_ENCRYPTION, SEQUENCE, SET,
+    SHA1_WITH_RSA, SIGNED_DATA, SignedData, UTC_TIME, algorithm, authenticode_sha256,
+    certificate_table, element, element_with_four_length_bytes, executable_signed_by,
+    name_contents, set_security_directory, signed_executable,
+    signed_executable_whose_digest_matches, unsigned_executable, with_certificate_table,
 };
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::zip_archive::{Member, zip_archive};
@@ -1104,6 +1104,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     );
 
     untrusted_when_broken(REQUIREMENT, &directory, &compiled.image, &chain);
+    countersignatures_only_under_known_algorithms(REQUIREMENT, &chain);
     issued_only_by_an_authority(REQUIREMENT, &directory, &compiled.image, &chain);
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
@@ -1722,11 +1723,7 @@ fn signing_times_read_within_their_field(requirement: &str, chain: &Chain) {
         ),
     ] {
         let signing = Signing {
-            countersigning: Some(Countersigning {
-                stamper: &chain.stamper,
-                key: STAMPING_KEY,
-                signed_at,
-            }),
+            countersigning: Some(Countersigning::by(&chain.stamper, STAMPING_KEY, signed_at)),
             ..by_the_leaf(chain)
         };
         assert_eq!(
@@ -1739,15 +1736,74 @@ fn signing_times_read_within_their_field(requirement: &str, chain: &Chain) {
             "{requirement}: a countersignature with {case}"
         );
     }
+    let mut valid_from_2021 = chain.leaf.clone();
+    valid_from_2021.not_before = (UTC_TIME, "210101000000Z");
+    for (signed_at, trusts, case) in [
+        (
+            (UTC_TIME, "260101120000Z"),
+            true,
+            "2026, written as UTCTime",
+        ),
+        (
+            (GENERALIZED_TIME, "20260101120000Z"),
+            false,
+            "2026, written as GeneralizedTime, whose first two digits twice give 2020",
+        ),
+    ] {
+        let signing = Signing {
+            countersigning: Some(Countersigning::by(&chain.stamper, STAMPING_KEY, signed_at)),
+            ..by_the_leaf_certificate(&valid_from_2021)
+        };
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(
+                    &[&valid_from_2021, &chain.intermediate, &chain.stamper],
+                    &signing
+                )
+            ),
+            trusts,
+            "{requirement}: a signer valid from 2021 countersigned in {case}"
+        );
+    }
+}
+
+fn countersignatures_only_under_known_algorithms(requirement: &str, chain: &Chain) {
+    const UNKNOWN_ALGORITHM: &[u8] = &[0x2a, 0x03, 0x04, 0x05];
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-countersignature-algorithm",
+        chain,
+        Some(BUILT_AFTER_EXPIRY),
+    );
+    let certificates = [&chain.leaf, &chain.intermediate, &chain.stamper];
+    for (signature_algorithm, trusts, case) in [
+        (RSA_ENCRYPTION, true, "RSA"),
+        (UNKNOWN_ALGORITHM, false, "an algorithm Debar does not know"),
+    ] {
+        let signing = Signing {
+            countersigning: Some(Countersigning {
+                digest: SignerDigest::Sha512 { written_as: SHA512 },
+                signature_algorithm,
+                ..Countersigning::by(&chain.stamper, STAMPING_KEY, SIGNED_WHILE_VALID)
+            }),
+            ..by_the_leaf(chain)
+        };
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(&certificates, &signing)
+            ),
+            trusts,
+            "{requirement}: a SHA-512 countersignature signed under {case}"
+        );
+    }
 }
 
 fn countersigned(requirement: &str, chain: &Chain) {
     let stamped_at = |signed_at| Signing {
-        countersigning: Some(Countersigning {
-            stamper: &chain.stamper,
-            key: STAMPING_KEY,
-            signed_at,
-        }),
+        countersigning: Some(Countersigning::by(&chain.stamper, STAMPING_KEY, signed_at)),
         ..by_the_leaf(chain)
     };
     let certificates = [&chain.leaf, &chain.intermediate, &chain.stamper];
@@ -1756,11 +1812,11 @@ fn countersigned(requirement: &str, chain: &Chain) {
     let stamped_unverified = signed_with(
         &certificates,
         &Signing {
-            countersigning: Some(Countersigning {
-                stamper: &chain.stamper,
-                key: LEAF_KEY,
-                signed_at: SIGNED_WHILE_VALID,
-            }),
+            countersigning: Some(Countersigning::by(
+                &chain.stamper,
+                LEAF_KEY,
+                SIGNED_WHILE_VALID,
+            )),
             ..by_the_leaf(chain)
         },
     );

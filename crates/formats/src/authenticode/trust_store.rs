@@ -14,7 +14,13 @@ use crate::authenticode::rsa::{PublicKey, signature_verifies};
 
 const KEY_DIGEST_LENGTH: usize = 32;
 
-type SignedParts = (ReadCertificate, Vec<u8>, Vec<u8>);
+struct SignedParts {
+    algorithm: DigestAlgorithm,
+    signature: Vec<u8>,
+    digest: Vec<u8>,
+    modulus: Vec<u8>,
+    exponent: Vec<u8>,
+}
 const FURTHEST_VALIDITY: SecondsSinceTheEpoch = SecondsSinceTheEpoch(i64::MAX);
 const SIGNATURE_LENGTHS: std::ops::RangeInclusive<usize> = 128..=513;
 
@@ -28,7 +34,7 @@ pub struct HeldCertificate {
     validity: Validity,
     uses: CertificateUses,
     may_issue_certificates: bool,
-    digest_algorithm: DigestAlgorithm,
+    digest_algorithm: Option<DigestAlgorithm>,
     trusting_rule: Option<u32>,
 }
 
@@ -335,10 +341,10 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
                 };
                 child = Some(signed_parts);
             }
-            let Some((read, signature, digest)) = &child else {
+            let Some(signed) = &child else {
                 continue;
             };
-            if !self.key_verifies(entry, signature, read.digest_algorithm, digest)? {
+            if !self.key_verifies(entry, &signed.signature, signed.algorithm, &signed.digest)? {
                 continue;
             }
             let wanted = certificate.uses;
@@ -354,12 +360,12 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
                 best = Some((score, parent));
             }
         }
-        Ok(best.zip(child).map(|((_, uses), (read, _, _))| {
+        Ok(best.zip(child).map(|((_, uses), signed)| {
             (
                 uses,
                 AuthorisedKey::SignedIntoItsCertificate {
-                    modulus: read.modulus,
-                    exponent: read.exponent,
+                    modulus: signed.modulus,
+                    exponent: signed.exponent,
                 },
             )
         }))
@@ -452,9 +458,18 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         if !certificate.describes(&read, self.encoded.work())? {
             return Ok(None);
         }
+        let Some(algorithm) = read.digest_algorithm else {
+            return Ok(None);
+        };
         let signature = signed.bytes(read.signature.at, read.signature.length)?;
-        let digest = signed.digest_of(read.digest_algorithm, &[], &[read.to_be_signed])?;
-        Ok(Some((read, signature, digest.as_slice().to_vec())))
+        let digest = signed.digest_of(algorithm, &[], &[read.to_be_signed])?;
+        Ok(Some(SignedParts {
+            algorithm,
+            signature,
+            digest: digest.as_slice().to_vec(),
+            modulus: read.modulus,
+            exponent: read.exponent,
+        }))
     }
 
     fn held_at(&self, index: usize) -> Reading<HeldCertificate> {

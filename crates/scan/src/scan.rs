@@ -157,12 +157,6 @@ enum CertificatesListed {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TrustDigests {
-    ComputedWithinTheBudget,
-    AlreadyHeld,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
     Continue,
     Abort,
@@ -1459,15 +1453,6 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn alert(&mut self, name: String, indicator: Indicator) -> Result<Flow, ScanFailure> {
-        self.alert_checked_with(name, indicator, TrustDigests::ComputedWithinTheBudget)
-    }
-
-    fn alert_checked_with(
-        &mut self,
-        name: String,
-        indicator: Indicator,
-        digests: TrustDigests,
-    ) -> Result<Flow, ScanFailure> {
         let class = match indicator {
             Indicator::Weak => AlertClass::Weak,
             Indicator::Strong => AlertClass::Strong,
@@ -1481,8 +1466,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             AlertClass::Strong => Some(Alerting::Strong),
             AlertClass::PotentiallyUnwanted => Some(Alerting::PotentiallyUnwanted),
         };
-        let trust_checked =
-            alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up(digests));
+        let trust_checked = alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up());
         if self.observer.records_sightings() {
             self.sighted(Sight::Alert {
                 name: name.clone(),
@@ -1524,10 +1508,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn trusted_by_a_layer_each_from_the_current_up(
-        &mut self,
-        digests: TrustDigests,
-    ) -> Result<bool, ScanFailure> {
+    fn trusted_by_a_layer_each_from_the_current_up(&mut self) -> Result<bool, ScanFailure> {
         let image = self.image;
         let mut trusted_from = None;
         for layer in self.layers.each_from_the_current_up() {
@@ -1536,21 +1517,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             if need.is_empty() {
                 continue;
             }
-            let digests = match digests {
-                TrustDigests::ComputedWithinTheBudget => layer.digests(need)?,
-                TrustDigests::AlreadyHeld => layer.digests,
-            };
-            if let Some((length, id, digests)) = read {
-                if self.observer.records_sightings() {
-                    let sighting = self
-                        .layers
-                        .sighting_from(levels_up, Sight::TrustTested(digests));
-                    self.observer.sighted(sighting);
-                }
-                if whole_object_trust(image, length, &digests)? == Trust::Trusted {
-                    trusted_from = Some(id);
-                    break;
-                }
+            let work = layer.bytes.work();
+            let digests = work.unstopped_while(|| layer.digests(need))?;
+            if whole_object_trust(image, length, &digests)? == Trust::Trusted {
+                trusted_from = Some(layer.id);
+                break;
             }
             levels_up = levels_up.saturating_add(1);
         }
@@ -1619,18 +1590,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if !self.settings.alert_on_limits || self.limit_alerted {
             return Ok(Flow::Continue);
         }
+        self.limit_alerted = true;
         let Some(name) = self.image.engine_alert_name(alert)? else {
-            self.limit_alerted = true;
             return Ok(Flow::Continue);
         };
-        let digests = if limit == Limit::ScanTime {
-            TrustDigests::AlreadyHeld
-        } else {
-            TrustDigests::ComputedWithinTheBudget
-        };
-        let flow = self.alert_checked_with(name.text, name.indicator, digests)?;
-        self.limit_alerted = true;
-        Ok(flow)
+        self.alert(name.text, name.indicator)
     }
 
     fn typing_rules(&self) -> Result<TypingRules, ScanFailure> {

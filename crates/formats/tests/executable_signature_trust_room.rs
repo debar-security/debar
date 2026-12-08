@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    clippy::unreachable
-)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -30,7 +25,7 @@ struct SpillThatFails {
 
 impl ByteStore for SpillThatFails {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-        unreachable!("listing certificates produces no bytes")
+        panic!("listing certificates produces no bytes")
     }
 
     fn memory_it_can_give_back(&self) -> u64 {

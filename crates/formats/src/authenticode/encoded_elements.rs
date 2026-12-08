@@ -121,8 +121,6 @@ impl<'o> Encoded<'o> {
             .room
             .and_then(|room| room.room_for(span.length))
             .ok_or(Unread::Structure)?;
-        self.work
-            .charge_bytes_within_the_budget(ByteWork::Read, span.length)?;
         let mut bytes = vec![0u8; usize::try_from(span.length).map_err(|_| Unread::Structure)?];
         self.read(span.at, &mut bytes)?;
         Ok(HeldStructure {
