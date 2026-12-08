@@ -69,6 +69,23 @@ fn debar_scan(image: &Path) -> Checked<Command> {
     Ok(command)
 }
 
+const FEWEST_DESCRIPTORS_TRIED: u32 = 4;
+const MOST_DESCRIPTORS_TRIED: u32 = 64;
+
+fn debar_scan_within_descriptors(image: &Path, descriptors: u32) -> Checked<Command> {
+    let mut command = Command::new("sh");
+    command
+        .env_clear()
+        .arg("-c")
+        .arg(r#"ulimit -n "$0" && exec "$@""#)
+        .arg(descriptors.to_string())
+        .arg(&release_binaries()?.debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(image);
+    Ok(command)
+}
+
 fn kill(child_id: u32) {
     let _ = Command::new("kill")
         .arg("-9")
@@ -901,6 +918,34 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
         "{REQUIREMENT}: {unspilled}"
     );
     assert_eq!(unspilled_exit, Some(3), "{REQUIREMENT}");
+    let under_each_descriptor_limit = (FEWEST_DESCRIPTORS_TRIED..=MOST_DESCRIPTORS_TRIED)
+        .map(|descriptors| {
+            scanned(
+                debar_scan_within_descriptors(&compiled.image, descriptors)?
+                    .arg("--memory.produced-bytes=0B")
+                    .arg("--threads.scans=1")
+                    .arg(&packed),
+            )
+            .map(|(_, records)| records)
+        })
+        .collect::<Checked<Vec<_>>>()?;
+    let kinds: Vec<&Value> = under_each_descriptor_limit
+        .iter()
+        .flatten()
+        .filter_map(|record| record.get("error"))
+        .collect();
+    assert!(
+        kinds
+            .iter()
+            .any(|error| error["kind"] == "spill-short" && error["retryable"] == true),
+        "{REQUIREMENT}: no descriptor limit gave a retryable spill-short: {kinds:?}"
+    );
+    assert!(
+        kinds
+            .iter()
+            .all(|error| error["kind"] != "spill-write-failed"),
+        "{REQUIREMENT}: a descriptor limit gave spill-write-failed: {kinds:?}"
+    );
     let (closed_reader, writer) = std::io::pipe()?;
     drop(closed_reader);
     let unwritten = debar_scan(&compiled.image)?

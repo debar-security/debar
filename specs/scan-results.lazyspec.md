@@ -42,8 +42,9 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 ## A File Whose Produced Bytes Cannot Be Spilled Gets An Error Record, And Is Never Clean
 
 - The decompressed content of a bzip2, gzip or xz file, a 7z, CAB or ZIP member, a mail part, normalised text or an OLE2 stream that a scan cannot hold within `memory.produced-bytes` is sealed into its spill in `spill.directory`, and the file is scanned whole unless a limit stops the scan: an xz file whose signature lies past its first MiB of content is detected at `0B`.
-- When the spill cannot be made for a reason other than a full disk, as in a `spill.directory` that does not exist, that file gets an error record of kind `spill-write-failed`, not retryable, with no `verdict` when nothing was detected before it, and `debar scan` exits 3 when no file is detected and its results are written.
+- When the spill cannot be made for a reason other than a full disk or the descriptor limit, as in a `spill.directory` that does not exist, that file gets an error record of kind `spill-write-failed`, not retryable, with no `verdict` when nothing was detected before it, and `debar scan` exits 3 when no file is detected and its results are written.
 - When the spill's disk is full, that file gets an error record of kind `spill-disk-full`, retryable, with no `verdict` even after a detection, its detections so far listed and marked `partial`; it counts as an error, not a detection, in the exit code.
+- When the spill cannot be made because the process or the system has no file descriptor left, that file gets an error record of kind `spill-short`, retryable in the same way.
 
 ## debar scan Exits With The Worst Outcome Of Its Files
 
