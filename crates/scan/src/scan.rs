@@ -2015,9 +2015,9 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::AlternateDataStream
         | Limit::ServiceData
         | Limit::Encrypted
-        | Limit::EncryptedExtraContent => true,
+        | Limit::EncryptedExtraContent
+        | Limit::ExtraFiles => true,
         Limit::ExtraSize
-        | Limit::ExtraFiles
         | Limit::AddedScanTime
         | Limit::ExtraContentFailed
         | Limit::ExtraDepth

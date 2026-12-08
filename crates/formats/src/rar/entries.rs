@@ -95,7 +95,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
     }
 }
 
-impl Entries<'_> {
+impl<'o> Entries<'o> {
     fn finish(&mut self) {
         self.state = State::Finished;
         self.tested = None;
@@ -328,15 +328,15 @@ impl Entries<'_> {
         let Some(stored) = self.object.window(comment.data.at, stored_length) else {
             return Ok(());
         };
-        let conversion = conversion_of(format, &stored)?;
-        let text = comment_text(conversion, &stored)?;
-        let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
-        let bytes = if length <= context.room_to_produce_a_part() {
-            PartBytes::Produced(text)
-        } else {
-            PartBytes::Regenerable(Box::new(RegeneratedCommentText::new(
-                stored, conversion, length,
-            )))
+        let bytes = match found_by {
+            FoundBy::TheReference => Self::text_of_a_required_comment(format, stored, context)?,
+            FoundBy::DebarAlone => match Self::text_of_an_extra_comment(format, stored, context) {
+                Err(InputError::WorkSpent) => {
+                    context.reached_silently(Limit::AddedScanTime);
+                    return Ok(());
+                }
+                text => text?,
+            },
         };
         self.pending.push_back(ModuleOutput::Part(Part {
             bytes,
@@ -346,6 +346,39 @@ impl Entries<'_> {
             },
         }));
         Ok(())
+    }
+
+    fn text_of_a_required_comment(
+        format: Format,
+        stored: Object<'o>,
+        context: &ModuleContext,
+    ) -> Result<PartBytes<'o>, InputError> {
+        let conversion = conversion_of(format, &stored)?;
+        let text = comment_text(conversion, &stored)?;
+        let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        Ok(if length <= context.room_to_produce_a_part() {
+            PartBytes::Produced(text)
+        } else {
+            PartBytes::Regenerable(Box::new(RegeneratedCommentText::new(
+                stored, conversion, length,
+            )))
+        })
+    }
+
+    fn text_of_an_extra_comment(
+        format: Format,
+        stored: Object<'o>,
+        context: &ModuleContext,
+    ) -> Result<PartBytes<'o>, InputError> {
+        let stored = match context.work_beyond_the_reference() {
+            Some(work) => stored.read_again_and_metered_by(work),
+            None => stored,
+        };
+        let conversion = conversion_of(format, &stored)?;
+        let length = u64::try_from(comment_text(conversion, &stored)?.len()).unwrap_or(u64::MAX);
+        Ok(PartBytes::Regenerable(Box::new(
+            RegeneratedCommentText::new(stored, conversion, length),
+        )))
     }
 
     fn check_holds(&self, comment: &CommentData) -> Result<bool, ModuleError> {

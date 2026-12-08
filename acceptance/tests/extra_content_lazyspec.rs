@@ -20,6 +20,7 @@ use acceptance::{
 };
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use md5::Md5;
 use rar_archive::{Archive, Entry, Format, rar_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -138,6 +139,49 @@ fn debar_scan(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]
     }
 }
 
+fn a_trusted_file_with_more_extra_content_than_the_count_is_clean(requirement: &str) {
+    let benign = rar_archive(
+        Format::Rar5,
+        &[Entry::file("benign.txt", b"words no signature looks for")],
+    );
+    let carrier = self_extractor(&benign);
+    let directory = scratch_directory("extra-content-trusted-past-the-count").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let listed = format!(
+        "{}:{}:Test.Trusted\n",
+        lowercase_hex(&Md5::digest(&carrier)),
+        carrier.len()
+    );
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    let untrusted = compile(&databases, &directory, "untrusted").unwrap();
+    write_file(&databases.join("local.fp"), listed.as_bytes()).unwrap();
+    let trusted = compile(&databases, &directory, "trusted").unwrap();
+
+    let past_the_count = debar_scan(
+        &directory,
+        &untrusted.image,
+        &carrier,
+        &["--limits.extra-files=0"],
+    );
+    assert_eq!(past_the_count.verdict, "incomplete", "{requirement}");
+    assert!(
+        past_the_count
+            .limits_named
+            .contains(&"extra-files".to_owned()),
+        "{requirement}: {:?}",
+        past_the_count.limits_named
+    );
+
+    let listed = debar_scan(
+        &directory,
+        &trusted.image,
+        &carrier,
+        &["--limits.extra-files=0"],
+    );
+    assert_eq!(listed.verdict, "clean", "{requirement}");
+}
+
 fn an_extra_size_over_a_gibibyte_is_refused(
     directory: &Path,
     image: &Path,
@@ -225,6 +269,91 @@ fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
     }
 }
 
+const LARGEST_COMMENT: usize = 16 * 1024 * 1024 - 4096;
+const ROOM_OVER_THE_REQUIRED_SCAN_TIME: u64 = 5;
+const REGENERATED_ON_EVERY_READ: &str = "--memory.produced-bytes=0B";
+
+fn gzipped_with_its_first_file_header_damaged(archive: &Archive) -> Vec<u8> {
+    let mut bytes = archive.bytes();
+    bytes[archive.entry_offsets()[0]] ^= 0xff;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    std::io::Write::write_all(&mut encoder, &bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn scan_time_the_required_scan_needs(directory: &Path, image: &Path, contents: &[u8]) -> u64 {
+    let fits = |milliseconds: u64| {
+        let scanned = debar_scan(
+            directory,
+            image,
+            contents,
+            &[
+                &format!("--limits.scan-time={milliseconds}ms"),
+                REGENERATED_ON_EVERY_READ,
+            ],
+        );
+        scanned.detections == [INNER] && !scanned.limits_named.contains(&"scan-time".to_owned())
+    };
+    let mut enough = 1;
+    while !fits(enough) {
+        enough *= 2;
+    }
+    let mut short = enough / 2;
+    while enough - short > 1 && enough - short > enough / 32 {
+        let middle = short + (enough - short) / 2;
+        if fits(middle) {
+            enough = middle;
+        } else {
+            short = middle;
+        }
+    }
+    enough
+}
+
+fn a_dropped_comment_is_decoded_beyond_the_required_scan_time(
+    directory: &Path,
+    image: &Path,
+    later: &[u8],
+) {
+    const REQUIREMENT: &str = "Content Found Beyond The Reference Never Takes A Limit's Room From The Reference's Objects";
+    let comment = b"words and words ".repeat(LARGEST_COMMENT / 16);
+    let dropped_comment = gzipped_with_its_first_file_header_damaged(
+        &Archive::new(Format::Rar4, &[Entry::file("later.txt", later)]).with_comment(&comment),
+    );
+    let comment_never_read = gzipped_with_its_first_file_header_damaged(&Archive::new(
+        Format::Rar4,
+        &[
+            Entry::service("ACL", &comment),
+            Entry::file("later.txt", later),
+        ],
+    ));
+    let required = scan_time_the_required_scan_needs(directory, image, &comment_never_read);
+    let allowed = required + required * ROOM_OVER_THE_REQUIRED_SCAN_TIME / 20;
+
+    let scanned = debar_scan(
+        directory,
+        image,
+        &dropped_comment,
+        &[
+            &format!("--limits.scan-time={allowed}ms"),
+            "--limits.added-scan-time=1ms",
+            REGENERATED_ON_EVERY_READ,
+        ],
+    );
+
+    assert_eq!(scanned.detections, [INNER], "{REQUIREMENT}: {required}ms");
+    assert!(
+        !scanned.limits_named.contains(&"scan-time".to_owned()),
+        "{REQUIREMENT}: {required}ms {:?}",
+        scanned.limits_named
+    );
+    assert!(
+        scanned.limits_named.contains(&"added-scan-time".to_owned()),
+        "{REQUIREMENT}: {:?}",
+        scanned.limits_named
+    );
+}
+
 #[test]
 fn content_found_beyond_the_reference_never_takes_a_limits_room_from_the_references_objects() {
     const REQUIREMENT: &str = "Content Found Beyond The Reference Never Takes A Limit's Room From The Reference's Objects";
@@ -279,6 +408,8 @@ fn content_found_beyond_the_reference_never_takes_a_limits_room_from_the_referen
 
     assert_eq!(every_detection(&first_found), [INNER], "{REQUIREMENT}");
 
+    a_dropped_comment_is_decoded_beyond_the_required_scan_time(&directory, &compiled.image, &later);
+
     let only_potentially_unwanted = rar_archive(
         Format::Rar4,
         &[
@@ -324,6 +455,7 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
         &[Entry::file("inside.gz", &encoder.finish().unwrap())],
     ));
     an_extra_size_over_a_gibibyte_is_refused(&directory, &compiled.image, &carrier, REQUIREMENT);
+    a_trusted_file_with_more_extra_content_than_the_count_is_clean(REQUIREMENT);
     let decompressed = debar_scan(&directory, &compiled.image, &carrying_a_gzip_file, &[]);
     assert_eq!(decompressed.verdict, "detected", "{REQUIREMENT}");
     assert_eq!(decompressed.detections, [MEMBER], "{REQUIREMENT}");
