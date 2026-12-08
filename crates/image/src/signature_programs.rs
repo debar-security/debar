@@ -1,6 +1,7 @@
 use zerocopy::little_endian::U32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
+use crate::model::SignatureProgramId;
 use crate::record_codec::{
     FieldReader, RecordFields, RecordMalformed, RecordTooLarge, RecordWriter, Records,
 };
@@ -1078,6 +1079,77 @@ impl<'m> SignaturePrograms<'m> {
             .each()
             .map(|record| record.map_err(ProgramsMalformed::from).and_then(program_of))
     }
+
+    pub fn index(&self) -> Result<ProgramIndex<'m>, ProgramsMalformed> {
+        let programs = self
+            .programs()
+            .map(|program| program.and_then(IndexedProgram::of))
+            .collect::<Result<Vec<_>, _>>()?;
+        if u32::try_from(programs.len()).ok() != Some(self.count()) {
+            return Err(ProgramsMalformed);
+        }
+        Ok(ProgramIndex {
+            rules: self.rules.clone(),
+            programs,
+        })
+    }
+}
+
+pub struct ProgramIndex<'m> {
+    rules: ProgramRules,
+    programs: Vec<IndexedProgram<'m>>,
+}
+
+impl<'m> ProgramIndex<'m> {
+    #[must_use]
+    pub fn rules(&self) -> &ProgramRules {
+        &self.rules
+    }
+
+    #[must_use]
+    pub fn program(&self, id: SignatureProgramId) -> Option<&IndexedProgram<'m>> {
+        self.programs.get(usize::try_from(id.0).ok()?)
+    }
+    pub fn programs(&self) -> impl Iterator<Item = &IndexedProgram<'m>> {
+        self.programs.iter()
+    }
+}
+
+pub struct IndexedProgram<'m> {
+    pub identifier: &'m str,
+    pub kind: ProgramKind,
+    pub from_signed_container: bool,
+    pub triggered: bool,
+    pub code: Option<ProgramCode<'m>>,
+}
+
+impl<'m> IndexedProgram<'m> {
+    fn of(record: ProgramRecord<'m>) -> Result<Self, ProgramsMalformed> {
+        Ok(Self {
+            identifier: record.identifier,
+            kind: record.kind,
+            from_signed_container: record.from_signed_container,
+            triggered: record.triggered,
+            code: record.body.as_ref().map(BodyView::code).transpose()?,
+        })
+    }
+}
+
+pub struct ProgramCode<'m> {
+    pub globals: GlobalsView<'m>,
+    functions: Vec<FunctionView<'m>>,
+}
+
+impl<'m> ProgramCode<'m> {
+    #[must_use]
+    pub fn function(&self, index: u32) -> Option<&FunctionView<'m>> {
+        self.functions.get(usize::try_from(index).ok()?)
+    }
+
+    #[must_use]
+    pub fn function_count(&self) -> usize {
+        self.functions.len()
+    }
 }
 
 fn signed(value: u32) -> i32 {
@@ -1147,6 +1219,19 @@ fn numbering_is_apart(rules: &ProgramRules) -> bool {
         && pointers.globals > 0
         && pointers.first_buffer > 0
         && rules.facts.iter().all(|region| region.number > 0)
+        && numbers_below_buffers_are_distinct(rules)
+}
+
+fn numbers_below_buffers_are_distinct(rules: &ProgramRules) -> bool {
+    let mut numbers: Vec<i32> = rules.facts.iter().map(|region| region.number).collect();
+    numbers.push(rules.pointers.globals);
+    let below_buffers = numbers
+        .iter()
+        .all(|number| *number < rules.pointers.first_buffer);
+    numbers.sort_unstable();
+    let count = numbers.len();
+    numbers.dedup();
+    below_buffers && numbers.len() == count
 }
 
 #[derive(Clone, Copy)]
@@ -1235,6 +1320,13 @@ impl<'m> BodyView<'m> {
             let bytes = fields.bytes().map_err(ProgramsMalformed::from);
             framed = bytes.is_ok();
             Some(bytes.and_then(function_of))
+        })
+    }
+
+    pub fn code(&self) -> Result<ProgramCode<'m>, ProgramsMalformed> {
+        Ok(ProgramCode {
+            globals: self.globals,
+            functions: self.functions().collect::<Result<Vec<_>, _>>()?,
         })
     }
 

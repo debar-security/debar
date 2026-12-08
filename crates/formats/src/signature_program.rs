@@ -3,8 +3,8 @@ mod host_calls;
 mod memory;
 
 use debar_image::{
-    Argument, ArgumentRange, BodyView, Fact, FunctionView, Operand,
-    ProgramInstruction as Instruction, ProgramRules, ProgramsMalformed, Width,
+    Argument, ArgumentRange, Fact, FunctionView, Operand, ProgramCode,
+    ProgramInstruction as Instruction, ProgramRules, Width,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -28,7 +28,7 @@ pub enum ProgramFault {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramLimit {
-    Instructions,
+    Work,
     State,
 }
 
@@ -45,7 +45,7 @@ pub enum RunEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramRun {
     pub end: RunEnd,
-    pub instructions: u64,
+    pub work: u64,
     pub most_state_held: u64,
     pub most_frames_visited_per_lookup: u32,
     pub most_functions_visited_per_lookup: u32,
@@ -59,7 +59,7 @@ pub struct TriggerFacts<'f> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ProgramBounds {
-    pub instructions: u64,
+    pub work: u64,
     pub state_bytes: u64,
 }
 
@@ -78,23 +78,45 @@ impl From<InputError> for RunStop {
 
 const ENTRY_FUNCTION: u32 = 0;
 
+#[derive(Debug, Clone, Copy)]
+enum ByteWork {
+    Fill,
+    Copy,
+    Compare,
+    ObjectRead,
+    ObjectSearch,
+    NumberParse,
+}
+
+impl ByteWork {
+    const fn bytes_per_unit(self) -> u64 {
+        match self {
+            Self::Fill => 293,
+            Self::Copy => 235,
+            Self::Compare => 159,
+            Self::ObjectRead => 123,
+            Self::ObjectSearch => 93,
+            Self::NumberParse => 3,
+        }
+    }
+}
+
 pub fn run_program(
     rules: &ProgramRules,
-    body: &BodyView<'_>,
+    code: &ProgramCode<'_>,
     object: &dyn ObjectBytes,
     facts: TriggerFacts<'_>,
     bounds: ProgramBounds,
 ) -> Result<ProgramRun, InputError> {
     let mut run = Run {
         rules,
-        body,
-        functions: body.functions().collect(),
+        code,
         object,
         memory: None,
         position: 0,
         detection: None,
         result: 0,
-        instructions: 0,
+        work: 0,
         most_state_held: 0,
         most_functions_visited_per_lookup: 0,
         bounds,
@@ -111,7 +133,7 @@ pub fn run_program(
     };
     Ok(ProgramRun {
         end,
-        instructions: run.instructions,
+        work: run.work,
         most_state_held: run.most_state_held,
         most_frames_visited_per_lookup: run
             .memory
@@ -131,14 +153,13 @@ fn end_of(stop: RunStop) -> Result<RunEnd, InputError> {
 
 struct Run<'r> {
     rules: &'r ProgramRules,
-    body: &'r BodyView<'r>,
-    functions: Vec<Result<FunctionView<'r>, ProgramsMalformed>>,
+    code: &'r ProgramCode<'r>,
     object: &'r dyn ObjectBytes,
     memory: Option<Memory>,
     position: u64,
     detection: Option<Pointer>,
     result: u32,
-    instructions: u64,
+    work: u64,
     most_state_held: u64,
     most_functions_visited_per_lookup: u32,
     bounds: ProgramBounds,
@@ -163,10 +184,11 @@ impl<'r> Run<'r> {
         let regions = self.filled_fact_regions(facts)?;
         self.memory = Some(Memory::new(
             self.rules.pointers,
-            self.body.globals,
+            self.code.globals,
             regions,
             self.bounds.state_bytes,
         )?);
+        self.most_state_held = self.memory()?.held_bytes();
         let entry = self.function(ENTRY_FUNCTION)?;
         self.enter(&entry, ENTRY_FUNCTION)?;
         let mut function = entry;
@@ -192,27 +214,28 @@ impl<'r> Run<'r> {
     }
 
     fn function(&mut self, index: u32) -> Result<FunctionView<'r>, RunStop> {
-        let found = usize::try_from(index)
-            .ok()
-            .and_then(|index| self.functions.get(index))
-            .copied();
+        let found = self.code.function(index).copied();
         let visited = u32::from(found.is_some());
         self.most_functions_visited_per_lookup =
             self.most_functions_visited_per_lookup.max(visited);
-        found.ok_or_else(malformed)?.map_err(|_| malformed())
+        found.ok_or_else(malformed)
     }
 
     fn count_instruction(&mut self) -> Result<(), RunStop> {
         self.charge_work(1)
     }
 
-    fn charge_work(&mut self, instructions: u64) -> Result<(), RunStop> {
-        let spent = self.instructions.saturating_add(instructions);
-        if spent > self.bounds.instructions {
-            return Err(RunStop::Limit(ProgramLimit::Instructions));
+    fn charge_work(&mut self, units: u64) -> Result<(), RunStop> {
+        let spent = self.work.saturating_add(units);
+        if spent > self.bounds.work {
+            return Err(RunStop::Limit(ProgramLimit::Work));
         }
-        self.instructions = spent;
+        self.work = spent;
         Ok(())
+    }
+
+    fn charge_bytes(&mut self, kind: ByteWork, bytes: u64) -> Result<(), RunStop> {
+        self.charge_work(bytes.div_ceil(kind.bytes_per_unit()))
     }
 
     fn admit_fixed_state(&self) -> Result<(), RunStop> {
@@ -220,7 +243,7 @@ impl<'r> Run<'r> {
             .rules
             .facts
             .iter()
-            .try_fold(u64::from(self.body.globals.length), |held, region| {
+            .try_fold(u64::from(self.code.globals.length), |held, region| {
                 held.checked_add(u64::from(region.bytes))
             });
         if fixed_state.is_some_and(|held| held <= self.bounds.state_bytes) {
@@ -287,7 +310,7 @@ impl<'r> Run<'r> {
         if function.frame_bytes > self.rules.largest_frame {
             return Err(RunStop::Fault(ProgramFault::FrameTooLarge));
         }
-        self.charge_work(u64::from(function.frame_bytes))?;
+        self.charge_bytes(ByteWork::Fill, u64::from(function.frame_bytes))?;
         let frame = self.memory_mut()?.push_frame(function.frame_bytes, index)?;
         let mut at = usize::try_from(function.constants_at).map_err(|_| malformed())?;
         for constant in function.constants() {
@@ -510,7 +533,7 @@ impl<'r> Run<'r> {
                 let length = low_word(self.value(length, length_width)?);
                 let pointer = self.pointer(address)?;
                 self.memory()?.check(pointer, length)?;
-                self.charge_work(u64::from(length))?;
+                self.charge_bytes(ByteWork::Fill, u64::from(length))?;
                 self.memory_mut()?.bytes_at_mut(pointer, length)?.fill(fill);
             }
             Instruction::CopyMemory {
@@ -523,7 +546,7 @@ impl<'r> Run<'r> {
                 let (to, from) = (self.pointer(to)?, self.pointer(from)?);
                 self.memory()?.check(to, length)?;
                 self.memory()?.check(from, length)?;
-                self.charge_work(u64::from(length))?;
+                self.charge_bytes(ByteWork::Copy, u64::from(length))?;
                 self.memory_mut()?.copy_bytes(to, from, length)?;
             }
             Instruction::CompareMemory {
@@ -539,7 +562,7 @@ impl<'r> Run<'r> {
                 let memory = self.memory()?;
                 memory.check(left, length)?;
                 memory.check(right, length)?;
-                self.charge_work(u64::from(length).saturating_mul(2))?;
+                self.charge_bytes(ByteWork::Compare, u64::from(length))?;
                 let memory = self.memory()?;
                 let order = memory
                     .bytes_at(left, length)?

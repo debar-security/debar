@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_formats::{ProgramBounds, RunEnd, SUBSIGNATURE_FACTS, TriggerFacts, run_program};
-use debar_image::{BodyView, Image, SignaturePrograms};
+use debar_image::{Image, ProgramCode};
 use debar_platform::command_line::arguments;
 use debar_platform::filesystem::{read_file, regular_files_in};
 use debar_platform::mapped_file::MappedFile;
 
-const PROGRAM_INSTRUCTIONS: u64 = 3_200_000_000;
+const PROGRAM_WORK: u64 = 4_400_000_000;
 const PROGRAM_STATE: u64 = 1 << 20;
 
 fn main() -> ExitCode {
@@ -32,21 +32,18 @@ fn main() -> ExitCode {
 }
 
 struct Largest {
-    instructions: u64,
+    work: u64,
     state: u64,
 }
 
-fn runnable_bodies<'m>(
-    programs: &SignaturePrograms<'m>,
-) -> Result<BTreeMap<String, BodyView<'m>>, Box<dyn std::error::Error>> {
-    let mut bodies = BTreeMap::new();
-    for program in programs.programs() {
-        let program = program.map_err(|_| "a malformed program record")?;
-        if let Some(body) = program.body {
-            bodies.insert(program.identifier.to_owned(), body);
-        }
-    }
-    Ok(bodies)
+fn recorded_runs_in(inputs: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let mut files = regular_files_in(inputs)?;
+    files.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == "runs")
+    });
+    files.sort();
+    Ok(files)
 }
 
 fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Error>> {
@@ -55,22 +52,23 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
     let programs = image
         .signature_programs()?
         .ok_or("the image holds no programs")?;
-    let bodies = runnable_bodies(&programs)?;
+    let program_index = programs
+        .index()
+        .map_err(|_| "a malformed program section")?;
+    let bodies: BTreeMap<&str, &ProgramCode<'_>> = program_index
+        .programs()
+        .filter_map(|program| program.code.as_ref().map(|code| (program.identifier, code)))
+        .collect();
     let mut every_agrees = true;
     let mut largest: BTreeMap<String, Largest> = BTreeMap::new();
-    let mut files = regular_files_in(inputs)?;
-    files.sort();
-    for path in files.iter().filter(|path| {
-        path.extension()
-            .is_some_and(|extension| extension == "runs")
-    }) {
+    for path in &recorded_runs_in(inputs)? {
         let stem = path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .ok_or("a runs file with no name")?;
         let program = stem.split_once('.').map_or(stem, |(program, _)| program);
         let identifier = format!("{program}.cbc");
-        let Some(body) = bodies.get(&identifier) else {
+        let Some(body) = bodies.get(identifier.as_str()) else {
             println!("{stem}\tnot runnable in this image");
             continue;
         };
@@ -88,7 +86,7 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
             };
             let (counts, offsets) = facts(&run.facts)?;
             let result = run_program(
-                programs.rules(),
+                program_index.rules(),
                 body,
                 &object.as_slice(),
                 TriggerFacts {
@@ -96,7 +94,7 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
                     first_offsets: &offsets,
                 },
                 ProgramBounds {
-                    instructions: PROGRAM_INSTRUCTIONS,
+                    work: PROGRAM_WORK,
                     state_bytes: PROGRAM_STATE,
                 },
             )?;
@@ -122,24 +120,23 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
             };
             every_agrees &= agrees;
             println!(
-                "{stem} run {}\t{}\t{got}\treference {wanted}\t{:?}\t{} instructions\t{} state bytes",
+                "{stem} run {}\t{}\t{got}\treference {wanted}\t{:?}\t{} work units\t{} state bytes",
                 index.saturating_add(1),
                 if agrees { "same" } else { "DIFFERENT" },
                 result.end,
-                result.instructions,
+                result.work,
                 result.most_state_held
             );
-            let entry = largest.entry(identifier.clone()).or_insert(Largest {
-                instructions: 0,
-                state: 0,
-            });
-            entry.instructions = entry.instructions.max(result.instructions);
+            let entry = largest
+                .entry(identifier.clone())
+                .or_insert(Largest { work: 0, state: 0 });
+            entry.work = entry.work.max(result.work);
             entry.state = entry.state.max(result.most_state_held);
         }
     }
-    println!("\nprogram\tlargest instructions\tlargest state bytes");
+    println!("\nprogram\tlargest work units\tlargest state bytes");
     for (program, most) in &largest {
-        println!("{program}\t{}\t{}", most.instructions, most.state);
+        println!("{program}\t{}\t{}", most.work, most.state);
     }
     println!(
         "\n{} programs run, {} runnable in the image",
