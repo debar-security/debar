@@ -62,7 +62,7 @@ The runtime is a module of `debar-formats`, as ARCHITECTURE gives format modules
     | Byte work | Bytes per unit |
     | --- | ---: |
     | Zeroing a frame when it is entered, and filling memory | 293 |
-    | Copying memory | 235 |
+    | Copying memory, and a search's needle before it searches | 235 |
     | Comparing memory | 159 |
     | Reading the object into a buffer | 123 |
     | Searching the object, whatever the needle | 93 |
