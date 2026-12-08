@@ -158,7 +158,9 @@ impl<'r> Run<'r> {
     }
 
     fn execute(&mut self, facts: TriggerFacts<'_>) -> Result<(), RunStop> {
-        let regions = self.filled_fact_regions(facts);
+        self.admit_fixed_state()?;
+        self.charge_work(self.fact_setup_work())?;
+        let regions = self.filled_fact_regions(facts)?;
         self.memory = Some(Memory::new(
             self.rules.pointers,
             self.body.globals,
@@ -213,8 +215,33 @@ impl<'r> Run<'r> {
         Ok(())
     }
 
-    fn filled_fact_regions(&self, facts: TriggerFacts<'_>) -> Vec<(i32, Vec<u8>)> {
-        let mut regions = fact_regions(&self.rules.facts);
+    fn admit_fixed_state(&self) -> Result<(), RunStop> {
+        let fixed_state = self
+            .rules
+            .facts
+            .iter()
+            .try_fold(u64::from(self.body.globals.length), |held, region| {
+                held.checked_add(u64::from(region.bytes))
+            });
+        if fixed_state.is_some_and(|held| held <= self.bounds.state_bytes) {
+            Ok(())
+        } else {
+            Err(RunStop::Limit(ProgramLimit::State))
+        }
+    }
+
+    fn fact_setup_work(&self) -> u64 {
+        self.rules
+            .facts
+            .iter()
+            .flat_map(|region| &region.fields)
+            .fold(0u64, |work, field| {
+                work.saturating_add(u64::from(field.count))
+            })
+    }
+
+    fn filled_fact_regions(&self, facts: TriggerFacts<'_>) -> Result<Vec<(i32, Vec<u8>)>, RunStop> {
+        let mut regions = fact_regions(&self.rules.facts)?;
         for (region, (_, bytes)) in self.rules.facts.iter().zip(regions.iter_mut()) {
             for field in &region.fields {
                 for index in 0..field.count {
@@ -235,7 +262,7 @@ impl<'r> Run<'r> {
                 }
             }
         }
-        regions
+        Ok(regions)
     }
 
     fn fact_value(&self, facts: TriggerFacts<'_>, fact: Fact, index: u32) -> Option<u64> {

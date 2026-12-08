@@ -62,6 +62,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: &[Argument]) -> Result
             if offset >= run.object.length() {
                 return Ok(FAILED);
             }
+            run.charge_work(1)?;
             let mut byte = [0u8; 1];
             run.object.read_at(offset, &mut byte)?;
             Ok(u32::from(byte[0]))

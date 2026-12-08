@@ -569,14 +569,18 @@ pub fn write_value(into: &mut [u8], value: u64) {
     }
 }
 
-pub fn fact_regions(regions: &[FactRegion]) -> Vec<(i32, Vec<u8>)> {
+pub fn fact_regions(regions: &[FactRegion]) -> Result<Vec<(i32, Vec<u8>)>, RunStop> {
     regions
         .iter()
         .map(|region| {
-            (
-                region.number,
-                vec![0; usize::try_from(region.bytes).unwrap_or(0)],
-            )
+            let length =
+                usize::try_from(region.bytes).map_err(|_| RunStop::Limit(ProgramLimit::State))?;
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(length)
+                .map_err(|_| RunStop::Limit(ProgramLimit::State))?;
+            bytes.resize(length, 0);
+            Ok((region.number, bytes))
         })
         .collect()
 }

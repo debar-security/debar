@@ -441,6 +441,7 @@ pub enum ProgramsNotBuilt {
     OperandBeyondForm,
     GlobalSpanBeyondGlobals,
     RegionNumbersOverlap,
+    FactFieldBeyondRegion,
 }
 
 impl From<RecordTooLarge> for ProgramsNotBuilt {
@@ -999,6 +1000,9 @@ pub fn build(
     if !numbering_is_apart(rules) {
         return Err(ProgramsNotBuilt::RegionNumbersOverlap);
     }
+    if !fields_fit_their_regions(rules) {
+        return Err(ProgramsNotBuilt::FactFieldBeyondRegion);
+    }
     put_rules(&mut header, rules)?;
     writer.record(&header)?;
     for program in programs {
@@ -1117,11 +1121,23 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
         most_active_frames,
         largest_frame,
     };
-    if numbering_is_apart(&rules) {
+    if numbering_is_apart(&rules) && fields_fit_their_regions(&rules) {
         Ok(rules)
     } else {
         Err(ProgramsMalformed)
     }
+}
+
+fn fields_fit_their_regions(rules: &ProgramRules) -> bool {
+    rules.facts.iter().all(|region| {
+        region.fields.iter().all(|field| {
+            field
+                .count
+                .checked_mul(field.width.bytes())
+                .and_then(|span| span.checked_add(field.offset))
+                .is_some_and(|end| end <= region.bytes)
+        })
+    })
 }
 
 fn numbering_is_apart(rules: &ProgramRules) -> bool {

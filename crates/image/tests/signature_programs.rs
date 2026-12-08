@@ -631,3 +631,22 @@ fn frame_numbers_that_could_meet_another_region_are_refused() {
     section[frame_step..frame_step + 4].copy_from_slice(&0i32.to_le_bytes());
     assert!(SignaturePrograms::read(&section).is_err());
 }
+
+#[test]
+fn a_fact_field_reaching_past_its_region_is_refused() {
+    let mut fits = rules();
+    fits.facts[0].fields[0].count = 64;
+    assert!(build_program_section(&fits, &[returning_operand(Operand::Zero)]).is_ok());
+    let mut past = rules();
+    past.facts[0].fields[0].count = 65;
+    assert_eq!(
+        build_program_section(&past, &[returning_operand(Operand::Zero)]),
+        Err(ProgramsNotBuilt::FactFieldBeyondRegion)
+    );
+    let mut endless = rules();
+    endless.facts[0].fields[0].count = u32::MAX;
+    assert_eq!(
+        build_program_section(&endless, &[returning_operand(Operand::Zero)]),
+        Err(ProgramsNotBuilt::FactFieldBeyondRegion)
+    );
+}

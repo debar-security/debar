@@ -15,6 +15,7 @@ use debar_image::{
 use debar_platform::input::{InputError, ObjectBytes};
 
 const GLOBALS: i32 = 7;
+const FACT_SETUP: u64 = 1;
 const NEEDLE_AT: u32 = 8;
 
 fn rules() -> ProgramRules {
@@ -1024,7 +1025,7 @@ fn a_memory_instruction_is_charged_for_every_byte_it_touches() {
     for (instruction, touched) in cases {
         let program = one_memory_instruction(instruction);
         let entry_frame = 40;
-        let whole_run = entry_frame + 1 + touched + 1;
+        let whole_run = FACT_SETUP + entry_frame + 1 + touched + 1;
         assert_eq!(
             program.run_over(b"", whole_run - 1),
             RunEnd::LimitReached(ProgramLimit::Instructions),
@@ -1066,7 +1067,7 @@ fn a_number_read_is_charged_for_its_window_and_every_byte_it_parses() {
     let arguments = 1;
     let window = 16;
     let parsed = 3;
-    let whole_run = entry_frame + call + arguments + window + parsed + 1;
+    let whole_run = FACT_SETUP + entry_frame + call + arguments + window + parsed + 1;
     assert_eq!(returning(program.run_over(&object, whole_run)), 42);
     assert_eq!(
         program.run_over(&object, whole_run - 1),
@@ -1086,7 +1087,7 @@ fn a_read_from_the_object_is_charged_for_every_byte_it_moves() {
     );
     let entry_frame = 24;
     let (call, arguments, moved, return_) = (1, 2, 8, 1);
-    let whole_run = entry_frame + call + arguments + moved + return_;
+    let whole_run = FACT_SETUP + entry_frame + call + arguments + moved + return_;
     assert_eq!(returning(program.run_over(b"0123456789", whole_run)), 8);
     assert_eq!(
         program.run_over(b"0123456789", whole_run - 1),
@@ -1165,7 +1166,7 @@ fn a_call_is_charged_for_every_argument_it_passes() {
         arguments: Vec::new(),
     };
     let (passing_frame, call, arguments, receiving_frame, returns) = (16, 1, 3, 16, 2);
-    let whole_run = passing_frame + call + arguments + receiving_frame + returns;
+    let whole_run = FACT_SETUP + passing_frame + call + arguments + receiving_frame + returns;
     let run = run_functions(
         vec![passing.clone(), receiving.clone()],
         Vec::new(),
@@ -1174,4 +1175,93 @@ fn a_call_is_charged_for_every_argument_it_passes() {
     assert_eq!(returning(run.end), 7);
     let run = run_functions(vec![passing, receiving], Vec::new(), whole_run - 1);
     assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::Instructions));
+}
+
+fn leaf_returning(value: Operand) -> ProgramFunction {
+    ProgramFunction {
+        frame_bytes: 0,
+        constants_at: 0,
+        constants: Vec::new(),
+        instructions: vec![I::Return {
+            width: Width::Word,
+            value,
+        }],
+        arguments: Vec::new(),
+    }
+}
+
+#[test]
+fn fact_regions_larger_than_the_state_budget_are_that_limit_reached_before_any_is_held() {
+    let mut rules = rules();
+    rules.facts.push(FactRegion {
+        number: 9,
+        bytes: u32::MAX,
+        fields: Vec::new(),
+    });
+    let run = run_functions_under(&rules, vec![leaf_returning(Operand::Zero)], Vec::new(), 100);
+    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::State));
+    assert_eq!(run.most_state_held, 0);
+
+    let reading_the_object_length = ProgramFunction {
+        frame_bytes: 16,
+        constants_at: 8,
+        constants: vec![composed(5, 0)],
+        instructions: vec![
+            I::Load {
+                width: Width::Word,
+                destination: 0,
+                address: Operand::Frame(8),
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: Vec::new(),
+    };
+    let run = run_functions(vec![reading_the_object_length], Vec::new(), 100);
+    assert_eq!(returning(run.end), 6);
+}
+
+#[test]
+fn filling_the_fact_regions_is_charged_one_unit_per_field_entry() {
+    let mut rules = rules();
+    rules.facts = vec![FactRegion {
+        number: 1,
+        bytes: 256,
+        fields: vec![FactField {
+            fact: Fact::SubsignatureCount,
+            offset: 0,
+            width: Width::Word,
+            count: 64,
+            absent: 0,
+        }],
+    }];
+    let (setup, entry_frame, return_) = (64, 0, 1);
+    let whole_run = setup + entry_frame + return_;
+    let leaf = || vec![leaf_returning(Operand::Zero)];
+    let run = run_functions_under(&rules, leaf(), Vec::new(), whole_run);
+    assert_eq!(returning(run.end), 0);
+    let run = run_functions_under(&rules, leaf(), Vec::new(), whole_run - 1);
+    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::Instructions));
+}
+
+#[test]
+fn reading_one_byte_of_the_object_is_charged_one_unit_and_a_miss_nothing() {
+    let reading = |offset: u64| {
+        host_then_return(
+            HostCall::ObjectByteAt,
+            vec![argument(Program::constant(0), Width::Word)],
+            vec![offset],
+        )
+    };
+    let (entry_frame, call, arguments, return_) = (24, 1, 1, 1);
+    let missing = FACT_SETUP + entry_frame + call + arguments + return_;
+    let read = missing + 1;
+    assert_eq!(returning(reading(0).run_over(b"a", read)), u32::from(b'a'));
+    assert_eq!(
+        reading(0).run_over(b"a", read - 1),
+        RunEnd::LimitReached(ProgramLimit::Instructions)
+    );
+    assert_eq!(returning(reading(1).run_over(b"a", missing)), u32::MAX);
 }
