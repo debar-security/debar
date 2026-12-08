@@ -23,7 +23,7 @@ use std::sync::Arc;
 use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
 
-use crate::byte_store::{KeptBytes, KeptBytesSettings};
+use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, FoundChild, Layer, Layers, PlaceInTheTree};
@@ -98,10 +98,18 @@ pub fn scan_with_modules(
     let layers = Layers::with_top_level(object, ledger.shared_work());
     let held_by_modules = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
-        Arc::clone(settings.spill.0),
+        WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
         KeptBytesSettings {
             most_held: settings.limits.most_produced_bytes_held,
             kept_bound: settings.kept_bound(),
+        },
+        &held_by_modules,
+    );
+    let extra_kept = KeptBytes::new(
+        WhenMemoryIsFull::Refuse,
+        KeptBytesSettings {
+            most_held: Some(settings.limits.extra_content.most_bytes_held),
+            kept_bound: None,
         },
         &held_by_modules,
     );
@@ -122,6 +130,7 @@ pub fn scan_with_modules(
         not_scanned: Vec::new(),
         held_by_modules,
         kept: &kept,
+        extra_kept: &extra_kept,
         uncounted_outputs: 0,
         uncounted_outputs_allowed: settings.limits.most_uncounted_module_outputs,
         observer,
@@ -207,6 +216,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     not_scanned: Vec<ContentNotScanned>,
     held_by_modules: ProducedBytesHeld,
     kept: &'b KeptBytes,
+    extra_kept: &'b KeptBytes,
     uncounted_outputs: u64,
     uncounted_outputs_allowed: u64,
     observer: &'b mut dyn ObjectObserver,
@@ -230,7 +240,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             Err(failure) => Err(failure),
         };
         let flow = flow.and_then(|flow| self.trust_resolved_before_the_verdict().map(|()| flow));
-        let flow = match self.kept.take_fault() {
+        let not_kept = self
+            .kept
+            .take_fault()
+            .or_else(|| self.extra_kept.take_fault());
+        let flow = match not_kept {
             Some(not_kept) => Err(ScanFailure::Store(not_kept)),
             None => flow,
         };
@@ -253,10 +267,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn each_waiting_object_scanned(&mut self) -> Flow {
         while let Some(waiting) = self.waiting.pop_front() {
+            let held_while_scanned =
+                ChargedRoom::charged_to(&self.held_by_modules, self.extra_bytes_waiting);
             let bytes_held = waiting.bytes_held;
             let parent = waiting.place.parent();
             let scanned = self.waiting_object_scanned(waiting);
             let scanned = self.stopped_if_the_work_was_spent(scanned);
+            drop(held_while_scanned);
             self.extra_bytes_waiting = self.extra_bytes_waiting.saturating_sub(bytes_held);
             match scanned {
                 Ok(Flow::Abort) => return Flow::Abort,
@@ -709,15 +726,19 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             self.ledger.shared_work(),
             &self.held_by_modules,
         );
-        Ok(match self.content {
-            Content::Required => context.keeping_produced_bytes_in(self.kept),
-            Content::Extra => context,
-        })
+        Ok(context.keeping_produced_bytes_in(self.store()))
+    }
+
+    fn store(&self) -> &'b KeptBytes {
+        match self.content {
+            Content::Required => self.kept,
+            Content::Extra => self.extra_kept,
+        }
     }
 
     fn room_to_produce(&self) -> u64 {
         self.room_free_now()
-            .saturating_add(self.kept.memory_it_can_give_back())
+            .saturating_add(self.store().memory_it_can_give_back())
     }
 
     fn room_free_now(&self) -> u64 {
@@ -728,7 +749,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn room_made_for(&self, bytes: u64) -> u64 {
         let free = self.room_free_now();
         if bytes > free {
-            self.kept.give_back_memory(bytes.saturating_sub(free));
+            self.store().give_back_memory(bytes.saturating_sub(free));
         }
         self.room_free_now()
     }
@@ -736,7 +757,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn room_made_for_admitted(&self, bytes: u64) -> Result<u64, ScanFailure> {
         let free = self.room_free_now();
         if bytes > free {
-            self.kept
+            self.store()
                 .make_room_for_admitted(bytes.saturating_sub(free))
                 .map_err(ScanFailure::Store)?;
         }
@@ -750,17 +771,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 .limits
                 .most_produced_bytes_held
                 .unwrap_or(u64::MAX),
-            Content::Extra => self
-                .settings
-                .limits
-                .extra_content
-                .most_bytes_held
-                .saturating_sub(self.extra_bytes_waiting),
+            Content::Extra => self.settings.limits.extra_content.most_bytes_held,
         }
     }
 
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {
-        if let Some(fault) = self.kept.take_fault() {
+        if let Some(fault) = self.store().take_fault() {
             return Err(ScanFailure::Store(fault));
         }
         for reached in context.into_refusals() {

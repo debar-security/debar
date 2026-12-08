@@ -208,7 +208,17 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
         Format::Rar5,
         &[Entry::file("inside.gz", &encoder.finish().unwrap())],
     ));
-    let not_decompressed = debar_scan(&directory, &compiled.image, &carrying_a_gzip_file, &[]);
+    let decompressed = debar_scan(&directory, &compiled.image, &carrying_a_gzip_file, &[]);
+    assert_eq!(decompressed.verdict, "detected", "{REQUIREMENT}");
+    assert_eq!(decompressed.detections, [MEMBER], "{REQUIREMENT}");
+    assert!(decompressed.limits_named.is_empty(), "{REQUIREMENT}");
+
+    let not_decompressed = debar_scan(
+        &directory,
+        &compiled.image,
+        &carrying_a_gzip_file,
+        &["--limits.extra-size=0B"],
+    );
     assert_eq!(not_decompressed.verdict, "incomplete", "{REQUIREMENT}");
     assert!(not_decompressed.detections.is_empty(), "{REQUIREMENT}");
     assert_eq!(

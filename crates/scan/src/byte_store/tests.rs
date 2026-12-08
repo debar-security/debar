@@ -16,7 +16,9 @@ use debar_formats::{ByteStore, ProducedBytesHeld, StoreError, StoreFault};
 use debar_platform::input::ObjectBytes;
 use debar_platform::spill::{KeyPagesError, SpillSetupError};
 
-use super::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings, MEMORY_THE_STORE_WORKS_IN};
+use super::{
+    CHUNK_LENGTH, KeptBytes, KeptBytesSettings, MEMORY_THE_STORE_WORKS_IN, WhenMemoryIsFull,
+};
 
 fn counting(length: usize) -> Vec<u8> {
     (0..length)
@@ -35,7 +37,7 @@ fn a_spill_for(scans_at_once: usize) -> Arc<ProcessSpill> {
 fn kept_within(most_held: u64, spill: Arc<ProcessSpill>) -> (KeptBytes, ProducedBytesHeld) {
     let held = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
-        spill,
+        WhenMemoryIsFull::Spill(spill),
         KeptBytesSettings {
             most_held: Some(most_held),
             kept_bound: None,
@@ -178,7 +180,7 @@ fn a_second_production_while_one_is_being_produced_is_a_defect() {
 fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
     let held = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
-        a_spill(),
+        WhenMemoryIsFull::Spill(a_spill()),
         KeptBytesSettings {
             most_held: None,
             kept_bound: Some(1000),
@@ -202,7 +204,7 @@ fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
 fn bytes_that_could_not_be_kept_fail_nothing_when_their_production_is_dropped_unread() {
     let held = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
-        a_spill(),
+        WhenMemoryIsFull::Spill(a_spill()),
         KeptBytesSettings {
             most_held: None,
             kept_bound: Some(1000),
@@ -457,4 +459,41 @@ fn a_unit_written_over_a_freed_longer_one_keeps_none_of_its_bytes_and_spills_wit
     assert_eq!(chunk.len(), 128 * 1024);
     assert_eq!(chunk[..3000], shorter_bytes[..]);
     assert!(chunk[3000..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn a_store_that_refuses_when_memory_is_full_keeps_within_memory_and_never_spills() {
+    let held = ProducedBytesHeld::default();
+    let most_held = 4 * CHUNK_LENGTH;
+    let kept = KeptBytes::new(
+        WhenMemoryIsFull::Refuse,
+        KeptBytesSettings {
+            most_held: Some(most_held),
+            kept_bound: None,
+        },
+        &held,
+    );
+    let fits = counting(usize::try_from(4 * CHUNK_LENGTH).unwrap());
+
+    let mut production = kept.produce().unwrap();
+    production.write(&fits).unwrap();
+    let unit = production.finished();
+    assert_eq!(read_whole(&*unit), fits);
+    assert_eq!(held.bytes(), 4 * CHUNK_LENGTH);
+    assert_eq!(kept.memory_it_can_give_back(), 0);
+    drop(unit);
+    assert_eq!(held.bytes(), 0);
+
+    let too_much = counting(usize::try_from(5 * CHUNK_LENGTH).unwrap());
+    let mut production = kept.produce().unwrap();
+    assert!(matches!(
+        production.write(&too_much),
+        Err(StoreError::Refused(
+            debar_formats::Limit::MostProducedBytesHeld
+        ))
+    ));
+    drop(production);
+    assert_eq!(kept.chunks_spilled(), 0);
+    assert_eq!(held.bytes(), 0);
+    assert!(kept.take_fault().is_none());
 }
