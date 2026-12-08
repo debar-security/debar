@@ -518,12 +518,16 @@ fn copy_name() -> Result<OsString, CopyRefusal> {
         .map_err(|reason| CopyRefusal::NameNotDrawn { reason })
 }
 
+fn names_to_sweep(listing: io::Result<Vec<OsString>>) -> io::Result<Vec<OsString>> {
+    match listing {
+        Err(refused) if refused.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
+        listed => listed,
+    }
+}
+
 fn sweep_leftover_copies(directory: &DirectoryDescriptor) -> io::Result<()> {
     let this_user = EffectiveUser::of_this_process();
-    let Ok(names) = directory.names() else {
-        return Ok(());
-    };
-    for name in names {
+    for name in names_to_sweep(directory.names())? {
         if !name.as_bytes().starts_with(COPY_NAME_PREFIX.as_bytes()) {
             continue;
         }
@@ -755,5 +759,20 @@ mod tests {
 
         assert_eq!(kept, [false, true, true]);
         assert!(link_kept, "a link is never followed or removed");
+    }
+
+    #[test]
+    fn only_a_refusal_to_list_the_copy_directory_skips_the_sweep() {
+        let refused = io::Error::from_raw_os_error(libc::EACCES);
+        let failed = io::Error::from_raw_os_error(libc::EIO);
+
+        assert_eq!(
+            names_to_sweep(Err(refused)).unwrap(),
+            Vec::<OsString>::new()
+        );
+        assert_eq!(
+            names_to_sweep(Err(failed)).unwrap_err().raw_os_error(),
+            Some(libc::EIO)
+        );
     }
 }
