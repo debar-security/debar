@@ -127,7 +127,7 @@ How this is built is in [ARCHITECTURE.md](./architecture-overview/ARCHITECTURE.m
   - a mirror's database that the publisher did not sign as a whole, which is refused;
   - a mirror key naming the publisher's own servers, which is refused, naming the folder recipe. The recipe keeps the publisher's mirroring tool fetching, and points Debar at its folder.
 
-  Its daemon's `RELOAD` means "check now". `SelfCheck` sets how often a process checks. `ConcurrentDatabaseReload` is accepted, since the swap is always concurrent. `NotifyClamd` needs nothing, since a process finds a new image by itself. Its keys that run a command on an update, an error or an outdated engine start a program, so they are refused at start, as the daemon's `VirusEvent` is, naming `debar update`'s exit code and log as what to act on instead.
+  Its daemon's `RELOAD` means "check now". `SelfCheck` sets how often a process checks. `ConcurrentDatabaseReload` is accepted, since the swap is always concurrent. `NotifyClamd` needs nothing, since a process finds a new image by itself. Its keys that run a command on an update, an error or an outdated engine (`OnUpdateExecute`, `OnErrorExecute`, `OnOutdatedExecute`) start a program, so they are refused at start, as the daemon's `VirusEvent` is, naming `debar update`'s exit code and log as what to act on instead; they are among the package's secure differences, where it is more secure than the scanner it replaces.
 
 How this is built is in [updater.md](./architecture-overview/updater.md).
 
