@@ -12,6 +12,8 @@ use debar_platform::process::{
 
 const NOT_UNDERSTOOD: u8 = 2;
 const SETUP_FAILED: u8 = 1;
+const SHELL: &str = "/bin/sh";
+const REFUSED_AS_NOT_PERMITTED: &str = "Operation not permitted";
 
 enum ProbeError {
     NotUnderstood,
@@ -58,19 +60,31 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
                 std::thread::sleep(Duration::from_secs(60));
             }
         }
-        ["start-a-session"] => {
-            let started = Command::new("/usr/bin/setsid")
+        ["start-a-session", setsid] => {
+            helper(setsid, "start a session")?;
+            let started = Command::new(setsid)
                 .arg("/bin/true")
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map_err(setup("start setsid"))?;
-            attempt("start a session", started.success());
+                .output()
+                .map_err(setup("start a session"))?;
+            let refusal = String::from_utf8_lossy(&started.stderr);
+            if started.status.success() {
+                report("start a session: done");
+            } else if refusal.contains(REFUSED_AS_NOT_PERMITTED) {
+                report("start a session: refused");
+            } else {
+                return Err(ProbeError::Setup {
+                    step: "start a session",
+                    cause: refusal.trim_end().to_owned(),
+                });
+            }
             Ok(ExitCode::SUCCESS)
         }
-        ["leave-the-group"] => {
-            match sleeper().process_group(0).spawn() {
-                Ok(descendant) => report(&format!("leave the group: done {}", descendant.id())),
-                Err(_) => report("leave the group: refused"),
+        ["leave-the-group", sleep] => {
+            helper(sleep, "leave the group")?;
+            let mut descendant = Command::new(sleep);
+            descendant.arg("600").process_group(0);
+            if let Some(descendant) = attempt("leave the group", descendant.spawn())? {
+                report(&format!("descendant {}", descendant.id()));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -130,40 +144,30 @@ fn sleeper() -> Command {
 }
 
 fn confined(reading: &Path, writing: &Path, outside: &Path) -> Result<ExitCode, ProbeError> {
+    helper(SHELL, "start a program")?;
     let confinement =
         confine_this_process(&[reading], &[writing]).map_err(setup("confine this process"))?;
     report(&format!("confinement {confinement:?}"));
-    attempt("read inside", std::fs::read(reading.join("given")).is_ok());
-    attempt("write inside", made(&writing.join("made")).is_ok());
-    attempt("read outside", std::fs::read(outside).is_ok());
+    attempt("read inside", std::fs::read(reading.join("given")))?;
+    attempt("write inside", made(&writing.join("made")))?;
+    attempt("read outside", std::fs::read(outside))?;
     attempt(
         "write where only reading is allowed",
-        made(&reading.join("made")).is_ok(),
-    );
+        made(&reading.join("made")),
+    )?;
     attempt(
         "change a file's permissions",
         std::fs::set_permissions(
             writing.join("made"),
             std::os::unix::fs::PermissionsExt::from_mode(0o600),
-        )
-        .is_ok(),
-    );
-    attempt(
-        "truncate a file",
-        std::fs::write(writing.join("made"), b"").is_ok(),
-    );
-    attempt(
-        "open a socket",
-        std::net::TcpListener::bind("127.0.0.1:0").is_ok(),
-    );
+        ),
+    )?;
+    attempt("truncate a file", std::fs::write(writing.join("made"), b""))?;
+    attempt("open a socket", std::net::TcpListener::bind("127.0.0.1:0"))?;
     attempt(
         "start a program",
-        Command::new("/bin/sh")
-            .arg("-c")
-            .arg("true")
-            .status()
-            .is_ok(),
-    );
+        Command::new(SHELL).arg("-c").arg("true").status(),
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -171,11 +175,35 @@ fn made(path: &Path) -> std::io::Result<()> {
     std::fs::File::create_new(path)?.write_all(b"made")
 }
 
-fn attempt(what: &str, succeeded: bool) {
-    report(&format!(
-        "{what}: {}",
-        if succeeded { "done" } else { "refused" }
-    ));
+fn helper(program: &str, step: &'static str) -> Result<(), ProbeError> {
+    match std::fs::metadata(program) {
+        Ok(found) if found.is_file() => Ok(()),
+        Ok(_) => Err(ProbeError::Setup {
+            step,
+            cause: format!("{program} is not a program"),
+        }),
+        Err(cause) => Err(ProbeError::Setup {
+            step,
+            cause: format!("{program}: {cause}"),
+        }),
+    }
+}
+
+fn attempt<T>(what: &'static str, outcome: std::io::Result<T>) -> Result<Option<T>, ProbeError> {
+    match outcome {
+        Ok(done) => {
+            report(&format!("{what}: done"));
+            Ok(Some(done))
+        }
+        Err(refusal) if refusal.kind() == std::io::ErrorKind::PermissionDenied => {
+            report(&format!("{what}: refused"));
+            Ok(None)
+        }
+        Err(cause) => Err(ProbeError::Setup {
+            step: what,
+            cause: cause.to_string(),
+        }),
+    }
 }
 
 fn report(line: &str) {

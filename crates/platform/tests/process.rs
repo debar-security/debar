@@ -18,6 +18,11 @@ fn child_program() -> Program {
     Program::at(Path::new(env!("CARGO_BIN_EXE_process-gate-probe"))).unwrap()
 }
 
+#[cfg(target_os = "linux")]
+const SETSID: &str = "/usr/bin/setsid";
+#[cfg(target_os = "linux")]
+const SLEEP: &str = "/bin/sleep";
+
 fn run_child(words: &[&str], time_allowed: Duration) -> ChildEnd {
     let arguments: Vec<OsString> = words.iter().map(OsString::from).collect();
     run_to_end(&child_program(), &arguments, time_allowed).unwrap()
@@ -225,8 +230,27 @@ fn a_child_and_its_descendant_still_running_at_its_time_are_ended_and_reaped() {
 #[cfg(target_os = "linux")]
 #[cfg_attr(miri, ignore = "Miri cannot start a process")]
 fn no_member_of_a_child_s_group_can_start_a_session() {
-    let end = run_child(&["start-a-session"], ENOUGH_TIME);
+    let end = run_child(&["start-a-session", SETSID], ENOUGH_TIME);
     assert_eq!(reported_lines(&end), ["start a session: refused"]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_helper_program_that_cannot_start_fails_the_probe_instead_of_reading_as_refused() {
+    for words in [
+        ["start-a-session", "/nonexistent/setsid"],
+        ["leave-the-group", "/nonexistent/sleep"],
+    ] {
+        let end = run_child(&words, ENOUGH_TIME);
+        assert_eq!(end.how, HowItEnded::Exited(1), "{words:?}");
+        let lines = reported_lines(&end);
+        assert_eq!(lines.len(), 1, "{words:?}: {lines:?}");
+        assert!(
+            lines[0].starts_with("cannot ") && !lines[0].contains("refused"),
+            "{words:?}: {lines:?}"
+        );
+    }
 }
 
 #[test]
@@ -255,7 +279,7 @@ fn a_process_running_more_than_one_thread_is_refused_confinement() {
 #[cfg(target_os = "linux")]
 #[cfg_attr(miri, ignore = "Miri cannot start a process")]
 fn no_member_of_a_child_s_group_can_leave_it() {
-    let end = run_child(&["leave-the-group"], ENOUGH_TIME);
+    let end = run_child(&["leave-the-group", SLEEP], ENOUGH_TIME);
     assert_eq!(reported_lines(&end), ["leave the group: refused"]);
 }
 
