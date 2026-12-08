@@ -1490,7 +1490,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
         ),
         (
             "seeded-data-with-planted-arj-and-mbr-marks",
-            with_marks_planted(seeded_bytes(0x9e37_79b9_7f4a_7c15, 4 << 20), 4096),
+            with_marks_planted(seeded_bytes(0x9e37_79b9_7f4a_7c15, 4 << 20), 512 << 10),
         ),
         (
             "random-sectors-with-only-an-mbr-mark",
@@ -1539,7 +1539,16 @@ fn repeating_marks_cost_a_small_multiple_of_the_file(
             .arg(&marks),
     )?;
     let record = record_for(&records, &marks)?;
-    assert_eq!(record["verdict"], "clean", "{requirement}: {record}");
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        content_findings(record)?,
+        [(
+            "object-found-past-the-recorded-count".to_owned(),
+            "limit".to_owned()
+        )],
+        "{requirement}: {record}"
+    );
+    assert_eq!(findings(record)?, [], "{requirement}: {record}");
     let reference = acceptance::comparison_report(image, &marks, files)?;
     assert_eq!(
         reference.get("verdict").and_then(Value::as_str),

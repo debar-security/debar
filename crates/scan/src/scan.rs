@@ -822,14 +822,19 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(shows_its_structure(unopened.shown_by(), &from)?.then(|| unopened.left_unscanned()))
     }
 
-    fn acts_without_a_structure_check(
+    fn would_act_past_the_count(
         &self,
         action: OffsetAction,
         description: &KindView<'m>,
+        kind: ObjectKind,
         passed_as: ObjectKind,
     ) -> bool {
         match action {
-            OffsetAction::Recorded => false,
+            OffsetAction::Recorded => {
+                kind_left_unopened(kind)
+                    .is_some_and(|unopened| unopened.found_inside() == FoundInside::Recorded)
+                    && !self.modules.claim(kind)
+            }
             OffsetAction::RetypesTheObject => {
                 description.acts_in(self.current().kind.unwrap_or(passed_as))
             }
@@ -932,7 +937,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             if cap.is_some_and(|cap| recorded >= cap) {
                 if found.offset > last_taken
                     && self.settings.not_scanned == NotScannedRecords::Kept
-                    && self.acts_without_a_structure_check(action, &description, passed_as)
+                    && self.would_act_past_the_count(action, &description, found.kind, passed_as)
                 {
                     self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
                 }
