@@ -1175,6 +1175,16 @@ fn uses_follow_the_extensions_in_order(
     let signs_no_certificates = key_usage(DIGITAL_SIGNATURE);
     for (extensions, signs, case) in [
         (
+            vec![signs_certificates.clone(), basic_constraints(true)],
+            true,
+            "basic constraints naming an authority after key usage that signs certificates",
+        ),
+        (
+            vec![basic_constraints(true), signs_certificates.clone()],
+            true,
+            "key usage that signs certificates after basic constraints naming an authority",
+        ),
+        (
             vec![signs_certificates.clone(), basic_constraints(false)],
             false,
             "basic constraints after key usage",

@@ -149,6 +149,12 @@ impl TrustingRulesLoaded {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrustToJudge {
+    trust: SignatureTrust,
+    work_kept_for_its_own_pass: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CertificatesListed {
     NeverByThisModule,
@@ -424,7 +430,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         self.uncounted_outputs_allowed = self
             .uncounted_outputs_allowed
             .saturating_add(object.length());
-        let mut context = self.module_context(None)?;
+        let trust = self.trust_the_module_judges(module)?;
+        let mut context = self.module_context(None, trust.as_ref())?;
         let opened = module.open(object, &mut context);
         if self.limits_the_module_reached(context)? == Flow::Abort {
             return Ok(Flow::Abort);
@@ -442,7 +449,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 CertificatesListed::NeverByThisModule
             };
         loop {
-            let mut context = self.module_context(last_part)?;
+            let mut context = self.module_context(last_part, trust.as_ref())?;
             let output = parts.next(&mut context);
             if self.limits_the_module_reached(context)? == Flow::Abort {
                 return Ok(Flow::Abort);
@@ -570,7 +577,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             }
             PartBytes::Produced(produced) => {
                 let length = ObjectBytes::length(produced.as_slice());
-                if length > self.room_free_now() {
+                if length > self.room_made_for(length) {
                     return Ok(None);
                 }
                 Ok(Some((
@@ -607,9 +614,26 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
+    fn trust_the_module_judges(
+        &mut self,
+        module: &dyn FormatModule,
+    ) -> Result<Option<TrustToJudge>, ScanFailure> {
+        if module.engine_feature_needed() != Some(EngineFeature::ExecutableCertificates) {
+            return Ok(None);
+        }
+        let Some(trust) = self.signature_trust()?.cloned() else {
+            return Ok(None);
+        };
+        Ok(Some(TrustToJudge {
+            trust,
+            work_kept_for_its_own_pass: self.work_its_own_pass_needs()?,
+        }))
+    }
+
     fn module_context(
         &self,
         last_part: Option<PartOutcome>,
+        trust: Option<&TrustToJudge>,
     ) -> Result<ModuleContext<'b>, ScanFailure> {
         let text_normalised_in_pieces_of = self
             .image
@@ -638,8 +662,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             self.ledger.shared_work(),
             &self.held_by_modules,
         )
-        .with_signature_trust(self.signature_trust.loaded().cloned())
-        .keeping_work_for_its_own_pass(self.work_its_own_pass_needs()?)
+        .with_signature_trust(trust.map(|judged| judged.trust.clone()))
+        .keeping_work_for_its_own_pass(trust.map_or(0, |judged| judged.work_kept_for_its_own_pass))
         .keeping_produced_bytes_in(self.kept))
     }
 

@@ -252,13 +252,19 @@ fn optional_fields(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<Extens
                     Err(Unread::Structure)
                 };
             }
-            from_the_extensions = uses_from_extensions(encoded, extensions.contents)?;
+            from_the_extensions = extensions_with_the_last_deciding_certificate_signing(
+                encoded,
+                extensions.contents,
+            )?;
         }
     }
     Ok(from_the_extensions)
 }
 
-fn uses_from_extensions(encoded: &Encoded<'_>, extensions: Span) -> Reading<Extensions> {
+fn extensions_with_the_last_deciding_certificate_signing(
+    encoded: &Encoded<'_>,
+    extensions: Span,
+) -> Reading<Extensions> {
     let mut certificate_signing = false;
     let mut key_usage_seen = false;
     let mut every_key_usage_allows_certificate_signing = true;

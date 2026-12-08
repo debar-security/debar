@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use debar_formats::{
-    ByteStore, ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object,
+    ByteStore, ChargedRoom, ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object,
     ProducedBytesHeld, Production, Room, SignatureTrust, StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
@@ -14,35 +14,65 @@ use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
 const SIGNED_WITH_TRUST: &[u8] =
     include_bytes!("../../../fuzz/seeds/executable_signatures/trusted_through_a_rule");
 const SEED_SETTINGS: usize = 2;
-const LESS_ROOM_THAN_THE_HELD_CERTIFICATES_TAKE: u64 = 100;
-const ROOM_THE_STORE_COULD_GIVE_BACK: u64 = 1024 * 1024 * 1024;
+const ROOM_TO_PRODUCE: u64 = 1024 * 1024;
 const JUDGED_AT: SecondsSinceTheEpoch = SecondsSinceTheEpoch(1_780_272_000);
+const TRUSTED_ROOT_SUBJECT: [u8; 20] = [
+    0xe0, 0x47, 0xc2, 0xa6, 0xa6, 0xb6, 0xc8, 0xb4, 0x50, 0xdf, 0x79, 0xca, 0xb9, 0xa7, 0xed, 0x44,
+    0x8d, 0xa2, 0x96, 0x1d,
+];
+const TRUSTED_ROOT_MODULUS: [u8; 128] = [
+    0xca, 0xbb, 0xcb, 0xf9, 0x4c, 0xec, 0x32, 0x32, 0x8d, 0x56, 0xce, 0xd8, 0x36, 0xb9, 0xb1, 0xac,
+    0x69, 0x20, 0xa7, 0x19, 0x92, 0xa3, 0x46, 0xd0, 0xb1, 0x32, 0x9b, 0x78, 0x44, 0x82, 0xd4, 0x72,
+    0xc1, 0xa4, 0xde, 0xf8, 0x29, 0xf8, 0xdd, 0x79, 0x03, 0x46, 0x77, 0xd8, 0xb8, 0x3b, 0x5a, 0xad,
+    0xf0, 0xe8, 0x6a, 0x00, 0x9e, 0x56, 0x0d, 0x3d, 0x38, 0x3c, 0x00, 0x32, 0xdc, 0xf4, 0xab, 0x31,
+    0xbd, 0x32, 0xd3, 0xea, 0x13, 0xd6, 0x45, 0x11, 0xa2, 0x39, 0x19, 0xd2, 0xbe, 0x7a, 0x49, 0xcf,
+    0x17, 0x07, 0x29, 0xf1, 0xef, 0xca, 0xcf, 0xd9, 0x5d, 0xa4, 0x5d, 0xf1, 0x78, 0x87, 0xe8, 0xda,
+    0x7e, 0xb3, 0xc6, 0x5d, 0x7b, 0xcc, 0x25, 0xc9, 0x9a, 0x2b, 0xe9, 0x5e, 0x68, 0xbb, 0xc8, 0x21,
+    0x64, 0x23, 0xa3, 0xe8, 0x9a, 0xb0, 0xac, 0xc8, 0x6c, 0x91, 0x52, 0x85, 0x77, 0x53, 0x63, 0xff,
+];
 
-#[derive(Default)]
-struct SpillThatFails {
+struct StoreHoldingEveryByte {
+    held: RefCell<Vec<ChargedRoom>>,
+    gives_back: bool,
     asked_to_give_back: Cell<u64>,
 }
 
-impl ByteStore for SpillThatFails {
+impl StoreHoldingEveryByte {
+    fn filling(produced_bytes_held: &ProducedBytesHeld, gives_back: bool) -> Self {
+        Self {
+            held: RefCell::new(vec![ChargedRoom::charged_to(
+                produced_bytes_held,
+                ROOM_TO_PRODUCE,
+            )]),
+            gives_back,
+            asked_to_give_back: Cell::new(0),
+        }
+    }
+}
+
+impl ByteStore for StoreHoldingEveryByte {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-        panic!("listing certificates produces no bytes")
+        panic!("judging trust produces no bytes")
     }
 
     fn memory_it_can_give_back(&self) -> u64 {
-        ROOM_THE_STORE_COULD_GIVE_BACK
+        ROOM_TO_PRODUCE
     }
 
     fn give_back_memory(&self, bytes: u64) {
         self.asked_to_give_back
             .set(self.asked_to_give_back.get().saturating_add(bytes));
+        if self.gives_back {
+            self.held.borrow_mut().clear();
+        }
     }
 }
 
-fn any_trusting_rule() -> TrustingRules {
+fn the_trusting_root() -> TrustingRules {
     TrustingRules::listed_newest_first(vec![TrustingRule {
-        subject: [0; 20],
+        subject: TRUSTED_ROOT_SUBJECT,
         serial: None,
-        modulus: vec![1; 128],
+        modulus: TRUSTED_ROOT_MODULUS.to_vec(),
         exponent: 65537,
         uses: CertificateUses {
             code_signing: true,
@@ -53,10 +83,16 @@ fn any_trusting_rule() -> TrustingRules {
     }])
 }
 
-#[test]
-fn room_for_trust_is_taken_only_from_free_room_and_never_by_spilling() {
-    let store = SpillThatFails::default();
+struct Judged {
+    listed: usize,
+    every_one_read: bool,
+    trusted: bool,
+    asked_to_give_back: u64,
+}
+
+fn judged_beside(gives_back: bool) -> Judged {
     let produced_bytes_held = ProducedBytesHeld::default();
+    let store = StoreHoldingEveryByte::filling(&produced_bytes_held, gives_back);
     let mut context = ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -65,7 +101,7 @@ fn room_for_trust_is_taken_only_from_free_room_and_never_by_spilling() {
                 scan_bytes_left: None,
                 files_left: None,
             },
-            room_to_produce: LESS_ROOM_THAN_THE_HELD_CERTIFICATES_TAKE,
+            room_to_produce: ROOM_TO_PRODUCE,
             largest_decoder_history: 0,
             most_files: None,
             deepest_level: 16,
@@ -85,7 +121,7 @@ fn room_for_trust_is_taken_only_from_free_room_and_never_by_spilling() {
     )
     .keeping_produced_bytes_in(&store)
     .with_signature_trust(Some(SignatureTrust {
-        rules: Rc::new(any_trusting_rule()),
+        rules: Rc::new(the_trusting_root()),
         moment: Some(JUDGED_AT),
     }));
     let object = Object::held(
@@ -95,24 +131,42 @@ fn room_for_trust_is_taken_only_from_free_room_and_never_by_spilling() {
     let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
         .open(object, &mut context)
         .unwrap();
-    let mut listed = 0;
-    let mut every_one_read = false;
+    let mut judged = Judged {
+        listed: 0,
+        every_one_read: false,
+        trusted: false,
+        asked_to_give_back: 0,
+    };
     while let Some(output) = certificates.next(&mut context).unwrap() {
         match output {
-            ModuleOutput::EmbeddedCertificate(_) => listed += 1,
-            ModuleOutput::EveryEmbeddedCertificateRead => every_one_read = true,
-            ModuleOutput::ObjectTrusted { .. } => panic!("trust was granted without its room"),
+            ModuleOutput::EmbeddedCertificate(_) => judged.listed = judged.listed.saturating_add(1),
+            ModuleOutput::EveryEmbeddedCertificateRead => judged.every_one_read = true,
+            ModuleOutput::ObjectTrusted { .. } => judged.trusted = true,
             _ => {}
         }
     }
+    judged.asked_to_give_back = store.asked_to_give_back.get();
+    judged
+}
 
-    assert_eq!(
-        store.asked_to_give_back.get(),
-        0,
-        "no room for trust is made by giving back what the store holds"
-    );
+#[test]
+fn room_for_trust_is_made_by_the_store_giving_back_what_it_holds() {
+    let judged = judged_beside(true);
+    assert!(judged.asked_to_give_back > 0, "the store is asked for room");
     assert!(
-        listed >= 2 && every_one_read,
-        "every certificate is still listed for blocking: {listed}"
+        judged.trusted,
+        "trust is granted in the room the store made"
+    );
+}
+
+#[test]
+fn a_store_that_cannot_give_back_room_leaves_the_executable_untrusted_and_listed() {
+    let judged = judged_beside(false);
+    assert!(judged.asked_to_give_back > 0, "the store is asked for room");
+    assert!(!judged.trusted, "trust was granted without its room");
+    assert!(
+        judged.listed >= 2 && judged.every_one_read,
+        "every certificate is still listed for blocking: {}",
+        judged.listed
     );
 }

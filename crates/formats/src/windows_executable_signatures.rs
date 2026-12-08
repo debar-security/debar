@@ -169,11 +169,11 @@ impl<'o> EmbeddedCertificates<'o> {
             }
         }
         let bookkeeping = TrustStore::bookkeeping_bytes(held.trust.rules.len(), held.held.len());
-        let Some(_bookkeeping_room) = context.charge_from_free_room(bookkeeping) else {
+        let Some(_bookkeeping_room) = context.charge(bookkeeping) else {
             context.reached_silently(Limit::MostProducedBytesHeld);
             return Ok(None);
         };
-        let room = FreeRoomOnly {
+        let room = RoomTheStoreMakes {
             context,
             refused: Cell::new(false),
         };
@@ -206,14 +206,14 @@ impl<'o> EmbeddedCertificates<'o> {
     }
 }
 
-struct FreeRoomOnly<'c, 's> {
+struct RoomTheStoreMakes<'c, 's> {
     context: &'c ModuleContext<'s>,
     refused: Cell<bool>,
 }
 
-impl RoomToHold for FreeRoomOnly<'_, '_> {
+impl RoomToHold for RoomTheStoreMakes<'_, '_> {
     fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
-        let room = self.context.charge_from_free_room(bytes);
+        let room = self.context.charge(bytes);
         if room.is_none() {
             self.refused.set(true);
         }
@@ -246,7 +246,7 @@ impl HeldCertificates {
             let more = self.held.capacity().max(FEWEST_HELD_AT_ONCE);
             let bytes =
                 u64::try_from(more.saturating_mul(HELD_CERTIFICATE_BYTES)).unwrap_or(u64::MAX);
-            let Some(room) = context.charge_from_free_room(bytes) else {
+            let Some(room) = context.charge(bytes) else {
                 context.reached_silently(Limit::MostProducedBytesHeld);
                 return Ok(None);
             };

@@ -249,7 +249,7 @@ const MEMORY_THE_STORE_WORKS_IN: u64 =
     2 * STORE_CHUNK_BYTES + 32 * 4096 + STORE_CHUNK_BYTES + 32 * 16;
 
 #[test]
-fn a_certificate_table_is_prepared_from_free_room_and_never_by_spilling() {
+fn a_certificate_table_the_store_cannot_make_room_for_never_trusts() {
     let no_spill_directory = std::path::Path::new("/nonexistent/debar-signature-trust");
     let spill = ProcessSpill::in_directory(no_spill_directory);
     let room = 2 * STORE_CHUNK_BYTES + MEMORY_THE_STORE_WORKS_IN;

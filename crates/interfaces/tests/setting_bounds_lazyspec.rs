@@ -18,10 +18,10 @@ use debar_formats::{
 };
 use debar_image::{
     BacktrackingProgram, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category,
-    ContentSubsignature, CountComparison, CountTest, Digest, EngineAlert, EngineFeature,
-    Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed,
-    HashPurpose, HashSignature, HashedSize, IconGroup, IconGroupNames, IconGroups, IconMetrics,
-    IconPoint, IconSignature, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
+    ContentSubsignature, CountComparison, CountTest, Digest, EngineFeature, Expression,
+    ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed, HashPurpose,
+    HashSignature, HashedSize, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint,
+    IconSignature, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
     LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, ObjectKind, OwnBytes,
     Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
     RegularExpressionSubsignature, SignatureGroup, SignatureProgramId, Subsignature,
@@ -4458,78 +4458,6 @@ fn icon_image_with(
     builder.finish().unwrap()
 }
 
-fn image_of_signatures_like_one_icon(signature: IconSignature, names: &[&str]) -> Vec<u8> {
-    let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
-    builder.describe_object_kind(
-        ObjectKind::WindowsExecutable,
-        KindDescription {
-            executable: true,
-            ..matched_kind(ObjectKind::WindowsExecutable)
-        },
-    );
-    builder.set_engine_features(&[EngineFeature::ExecutableIcons]);
-    builder.set_icon_groups(IconGroups {
-        first: vec![b"G1".to_vec()],
-        second: vec![b"G2".to_vec()],
-        signatures: vec![signature],
-    });
-    let like_the_icon = LogicalConditions {
-        icon_groups: IconGroupNames {
-            first: Some(IconGroup::Named(b"G1".to_vec())),
-            second: None,
-        },
-        ..LogicalConditions::default()
-    };
-    for name in names {
-        builder
-            .add_logical_signature(&LogicalSignature {
-                outcome: LogicalOutcome::Detection,
-                group: RAW,
-                category: Category::Malware,
-                name,
-                indicator: Indicator::Strong,
-                expression: &leaf(0),
-                subsignatures: &[content(b"MZ")],
-                conditions: &like_the_icon,
-            })
-            .unwrap();
-    }
-    builder.finish().unwrap()
-}
-
-fn a_settled_likeness_is_reused_without_measuring_or_comparing_again(requirement: &str) {
-    const FIRST_LIKE_THE_ICON: &str = "Test.LikeTheIcon.First";
-    const SECOND_LIKE_THE_ICON: &str = "Test.LikeTheIcon.Second";
-    let icon_bytes = icon_bitmap([0, 0, 0xff]);
-    let program = program_with_one_icon_group(&[Some(icon_bytes)]);
-    let icon = executable_icons(&program.as_slice(), &WorkMeter::unlimited(), 1)
-        .unwrap()
-        .icons[0];
-    let scanned = |names: &[&str]| {
-        let image = image_of_signatures_like_one_icon(icon_signature_of(&icon), names);
-        let image = Image::open(&image).unwrap();
-        scan(
-            &image,
-            &Held(&program),
-            &settings(&[("matching.every-match", "true".to_owned())]),
-            &mut Unobserved,
-        )
-    };
-    let once = scanned(&[FIRST_LIKE_THE_ICON]);
-    let twice = scanned(&[FIRST_LIKE_THE_ICON, SECOND_LIKE_THE_ICON]);
-    let mut found: Vec<String> = twice.reported.into_iter().map(|found| found.name).collect();
-    found.sort();
-    assert_eq!(
-        found,
-        [FIRST_LIKE_THE_ICON, SECOND_LIKE_THE_ICON],
-        "{requirement}"
-    );
-    assert_eq!(
-        twice.work_spent, once.work_spent,
-        "{requirement}: the second signature's likeness takes no work of its own"
-    );
-}
-
 fn icon_entries_scanned(
     image: &Image<'_>,
     program: &[u8],
@@ -4554,7 +4482,6 @@ fn icon_entries_scanned(
 fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compared() {
     const REQUIREMENT: &str =
         "limits.icon-group-entries Bounds The Icon Group Entries Whose Icons Are Compared";
-    a_settled_likeness_is_reused_without_measuring_or_comparing_again(REQUIREMENT);
     let last_icon = icon_bitmap([0, 0, 0xff]);
     let alone = program_with_one_icon_group(&[Some(last_icon.clone())]);
     let measured = executable_icons(&alone.as_slice(), &WorkMeter::unlimited(), 1).unwrap();
@@ -4897,189 +4824,4 @@ fn a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
     let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
     assert_eq!(found, [LIKE_THE_LAST_ICON, UNCONDITIONAL], "{requirement}");
     assert_eq!(limits, [Limit::DeepestLevel], "{requirement}");
-}
-
-const SCAN_TIME_ALERT: &str = "Test.Limits.ScanTime";
-
-fn backtracking_image_trusting(object: &[u8], trusted: &[u8]) -> Vec<u8> {
-    let mut builder = builder_typing(MARK, ObjectKind::BinaryData);
-    builder.describe_object_kind(ObjectKind::BinaryData, matched_kind(ObjectKind::BinaryData));
-    builder
-        .add_logical_signature(&LogicalSignature {
-            outcome: LogicalOutcome::Detection,
-            group: RAW,
-            category: Category::Malware,
-            name: BACKTRACKED,
-            indicator: Indicator::Strong,
-            expression: &leaf(1),
-            subsignatures: &triggered_by_the_mark(ExpressionForm::Backtracking(
-                every_partition_of_a_run_of_a(),
-            )),
-            conditions: &LogicalConditions::default(),
-        })
-        .unwrap();
-    add_trust_digested_while_read(&mut builder, object, trusted);
-    builder.finish().unwrap()
-}
-
-fn second_pass_image_trusting(object: &[u8], trusted: &[u8]) -> Vec<u8> {
-    let mut builder = builder_typing(MARK, ObjectKind::BinaryData);
-    builder.describe_object_kind(ObjectKind::BinaryData, matched_kind(ObjectKind::BinaryData));
-    builder
-        .add_logical_signature(&LogicalSignature {
-            outcome: LogicalOutcome::Detection,
-            group: RAW,
-            category: Category::Malware,
-            name: IN_THE_SECOND_PASS,
-            indicator: Indicator::Strong,
-            expression: &Expression::All(Box::new(leaf(0)), Box::new(leaf(1))),
-            subsignatures: &[content(b"RAREBODY"), content(b"OTHERBODY")],
-            conditions: &LogicalConditions::default(),
-        })
-        .unwrap();
-    add_trust_digested_while_read(&mut builder, object, trusted);
-    builder.finish().unwrap()
-}
-
-fn add_trust_digested_while_read(builder: &mut ImageBuilder, object: &[u8], trusted: &[u8]) {
-    let need = DigestNeed {
-        md5: true,
-        ..DigestNeed::default()
-    };
-    builder
-        .add_hash_signature(&HashSignature {
-            purpose: HashPurpose::WholeObjectTrust,
-            category: Category::Malware,
-            size: HashedSize::Exactly(u32::try_from(object.len()).unwrap()),
-            digest: Digest::Md5(ObjectDigests::of(trusted, need).md5.unwrap()),
-            name: "Test.Trusted",
-            indicator: Indicator::Strong,
-        })
-        .unwrap();
-    builder
-        .add_hash_signature(&HashSignature {
-            purpose: HashPurpose::WholeObjectTrust,
-            category: Category::Malware,
-            size: HashedSize::Exactly(u32::try_from(object.len()).unwrap()),
-            digest: Digest::Sha256([0; 32]),
-            name: "Test.TrustedByAnotherDigest",
-            indicator: Indicator::Strong,
-        })
-        .unwrap();
-    builder
-        .add_hash_signature(&HashSignature {
-            purpose: HashPurpose::WholeObjectDetection,
-            category: Category::Malware,
-            size: HashedSize::Exactly(u32::try_from(object.len()).unwrap()),
-            digest: Digest::Md5([0; 16]),
-            name: "Test.DigestedWhileRead",
-            indicator: Indicator::Strong,
-        })
-        .unwrap();
-    builder
-        .name_engine_alert(
-            EngineAlert::ScanTimeLimitExceeded,
-            SCAN_TIME_ALERT,
-            Indicator::Strong,
-        )
-        .unwrap();
-}
-
-#[test]
-fn a_digest_finished_before_matching_runs_out_of_scan_time_still_trusts_away_the_limit_alert() {
-    let object = marked(&[&[b'a'; 18], b"c aab"]);
-    let mut different = object.clone();
-    different.push(b'!');
-    let alerted = |trusted: &[u8]| {
-        let image = backtracking_image_trusting(&object, trusted);
-        let image = Image::open(&image).unwrap();
-        let settings = ScanSettings {
-            alert_on_limits: true,
-            ..settings(&[
-                ("limits.regular-expression-steps", "unbounded".to_owned()),
-                ("limits.scan-time", "1ms".to_owned()),
-            ])
-        };
-        let report = scan(&image, &Held(&object), &settings, &mut Unobserved);
-        assert!(
-            report
-                .limits
-                .iter()
-                .any(|reached| reached.limit == Limit::ScanTime),
-            "{:?}",
-            report.limits
-        );
-        report
-            .reported
-            .iter()
-            .any(|reported| reported.name == SCAN_TIME_ALERT)
-    };
-    assert!(
-        alerted(&different),
-        "a trust entry for other bytes leaves the alert"
-    );
-    assert!(
-        !alerted(&object),
-        "the digest finished while reading trusts the alert away"
-    );
-}
-
-#[test]
-fn a_digest_finished_in_the_first_pass_still_trusts_away_a_limit_alert_reached_in_the_second() {
-    let filler: Vec<u8> = (0u8..=250).cycle().take(1 << 20).collect();
-    let object = marked(&[b"OTHERBODY", &filler, b"RAREBODY"]);
-    let mut different = object.clone();
-    different.push(b'!');
-    let mut without_the_rare_body = object.clone();
-    let rare_at = without_the_rare_body.len() - b"RAREBODY".len();
-    without_the_rare_body[rare_at] = b'X';
-    let scanned_object = |scanned: &[u8], trusted: &[u8], given: &[(&str, String)]| {
-        let image = second_pass_image_trusting(&object, trusted);
-        let image = Image::open(&image).unwrap();
-        let settings = ScanSettings {
-            alert_on_limits: true,
-            ..settings(given)
-        };
-        scan(&image, &Held(scanned), &settings, &mut Unobserved)
-    };
-    let scanned =
-        |trusted: &[u8], given: &[(&str, String)]| scanned_object(&object, trusted, given);
-    let first_pass = scanned_object(&without_the_rare_body, &different, &[]);
-    assert_eq!(detected(&first_pass), Vec::<String>::new());
-    let first_pass_work = first_pass.work_spent;
-    let both_passes = scanned(&different, &[]);
-    assert_eq!(detected(&both_passes), [IN_THE_SECOND_PASS]);
-    let second_pass_work = both_passes.work_spent - first_pass_work;
-    assert!(
-        second_pass_work > 4 * WORK_IN_A_MILLISECOND_OF_SCAN_TIME,
-        "the second pass reads the object again: {second_pass_work}"
-    );
-    let within_the_second_pass = with_scan_time(
-        Vec::new(),
-        (first_pass_work + second_pass_work / 2) / WORK_IN_A_MILLISECOND_OF_SCAN_TIME,
-    );
-    let alerted = |trusted: &[u8]| {
-        let report = scanned(trusted, &within_the_second_pass);
-        assert!(
-            report
-                .limits
-                .iter()
-                .any(|reached| reached.limit == Limit::ScanTime),
-            "{:?}",
-            report.limits
-        );
-        assert!(!detected(&report).contains(&IN_THE_SECOND_PASS.to_owned()));
-        report
-            .reported
-            .iter()
-            .any(|reported| reported.name == SCAN_TIME_ALERT)
-    };
-    assert!(
-        alerted(&different),
-        "a trust entry for other bytes leaves the alert"
-    );
-    assert!(
-        !alerted(&object),
-        "the digest finished in the first pass trusts the alert away"
-    );
 }

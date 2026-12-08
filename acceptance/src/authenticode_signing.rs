@@ -160,10 +160,15 @@ fn from_hex(text: &str) -> Vec<u8> {
     text.as_bytes()
         .chunks(2)
         .map(|pair| {
-            std::str::from_utf8(pair)
+            let byte = std::str::from_utf8(pair)
                 .ok()
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                .unwrap_or(0)
+                .filter(|pair| pair.len() == 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+            assert!(
+                byte.is_some(),
+                "a test key holds {pair:?}, which is not a pair of hex digits"
+            );
+            byte.unwrap_or_default()
         })
         .collect()
 }
@@ -437,4 +442,27 @@ pub fn indirect_data_with_digest_field(after_the_algorithm: &[u8]) -> Vec<u8> {
             &joined(&[algorithm(SHA256), after_the_algorithm.to_vec()]),
         ),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{INTERMEDIATE_KEY, LEAF_KEY, ROOT_KEY, STAMPING_KEY, from_hex};
+    use crate::lowercase_hex;
+
+    #[test]
+    #[should_panic(expected = "not a pair of hex digits")]
+    fn a_test_key_holding_a_pair_that_is_not_hex_is_refused() {
+        let _ = from_hex("0g");
+    }
+
+    #[test]
+    fn every_test_key_decodes_to_the_bytes_its_text_names() {
+        for key in [ROOT_KEY, INTERMEDIATE_KEY, LEAF_KEY, STAMPING_KEY] {
+            assert_eq!(lowercase_hex(&from_hex(key.modulus)), key.modulus);
+            assert_eq!(
+                lowercase_hex(&from_hex(key.private_exponent)),
+                key.private_exponent
+            );
+        }
+    }
 }

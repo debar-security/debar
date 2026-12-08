@@ -109,6 +109,7 @@ struct Tally {
     charging: Cell<bool>,
     stopping: Cell<bool>,
     share: Cell<Option<Share>>,
+    most_spent_parts_unchecked: Cell<Option<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,16 +159,18 @@ impl WorkMeter {
     }
 
     fn of(allowed: Option<u64>) -> Self {
+        let allowed_parts = allowed.map(|units| units.saturating_mul(PARTS_OF_A_UNIT));
         Self {
             tally: Rc::new(Tally {
                 spent_parts: Cell::new(0),
                 reserved_parts: Cell::new(0),
                 share: Cell::new(None),
+                most_spent_parts_unchecked: Cell::new(allowed_parts),
                 charging: Cell::new(true),
                 stopping: Cell::new(true),
             }),
             allowed,
-            allowed_parts: allowed.map(|units| units.saturating_mul(PARTS_OF_A_UNIT)),
+            allowed_parts,
         }
     }
 
@@ -192,11 +195,16 @@ impl WorkMeter {
         {
             return WithinAShare::Finished(work());
         }
+        let most_spent_parts = allowed.saturating_sub(kept_parts);
         self.tally.share.set(Some(Share {
-            most_spent_parts: allowed.saturating_sub(kept_parts),
+            most_spent_parts,
             spent: false,
         }));
+        self.tally
+            .most_spent_parts_unchecked
+            .set(Some(most_spent_parts));
         let done = work();
+        self.tally.most_spent_parts_unchecked.set(Some(allowed));
         let share = self.tally.share.take();
         if share.is_some_and(|share| share.spent) {
             return WithinAShare::ShareSpent;
@@ -297,6 +305,21 @@ impl WorkMeter {
             .spent_parts
             .get()
             .saturating_add(bytes.saturating_mul(work.parts_for_a_byte()));
+        if self
+            .tally
+            .most_spent_parts_unchecked
+            .get()
+            .is_some_and(|most| spent > most)
+        {
+            return self.within_the_share_and_the_allowance_or_refused(spent);
+        }
+        self.tally.spent_parts.set(spent);
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn within_the_share_and_the_allowance_or_refused(&self, spent: u64) -> Result<(), InputError> {
         if let Some(share) = self.tally.share.get()
             && spent & !WORK_REFUSED > share.most_spent_parts
         {
