@@ -1,4 +1,5 @@
 use crate::rtf::embedded_objects::{EmbeddedObjects, FinishedObject};
+use crate::rtf::stored_native::StoredNative;
 
 pub const MOST_PAUSED_OBJECT_DATA: usize = 65_536;
 
@@ -7,6 +8,7 @@ pub struct Groups {
     object_word_seen: bool,
     current: Group,
     paused: Vec<Group>,
+    open_production_at_depth: Option<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -24,6 +26,15 @@ enum ObjectData {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooManyPausedObjectData;
+
+impl Group {
+    fn stored_native(&mut self) -> Option<&mut StoredNative> {
+        match &mut self.object_data {
+            ObjectData::Read(Some(objects)) => objects.stored_native(),
+            ObjectData::Read(None) | ObjectData::NotRead => None,
+        }
+    }
+}
 
 pub enum PausedObject {
     Finished(FinishedObject),
@@ -47,9 +58,6 @@ impl Groups {
         }
         if self.paused.len() >= MOST_PAUSED_OBJECT_DATA {
             return Err(TooManyPausedObjectData);
-        }
-        if let ObjectData::Read(Some(objects)) = &mut self.current.object_data {
-            objects.pause();
         }
         self.paused.push(std::mem::take(&mut self.current));
         Ok(())
@@ -98,9 +106,44 @@ impl Groups {
     }
 
     pub fn object_data_being_read(&mut self) -> Option<&mut EmbeddedObjects> {
-        match &mut self.current.object_data {
+        self.object_data_being_read_beside_the_open_production().0
+    }
+
+    pub fn object_data_being_read_beside_the_open_production(
+        &mut self,
+    ) -> (Option<&mut EmbeddedObjects>, Option<&mut StoredNative>) {
+        let paused_holder = self
+            .open_production_at_depth
+            .and_then(|depth| self.paused.get_mut(depth))
+            .and_then(Group::stored_native);
+        let current = match &mut self.current.object_data {
             ObjectData::NotRead => None,
             ObjectData::Read(objects) => Some(objects.get_or_insert_with(EmbeddedObjects::default)),
+        };
+        (current, paused_holder)
+    }
+
+    pub fn note_the_open_production(&mut self) {
+        if self
+            .current
+            .stored_native()
+            .is_some_and(|stored| stored.holds_the_open_production())
+        {
+            self.open_production_at_depth = Some(self.paused.len());
+        }
+    }
+
+    pub fn close_the_open_production(&mut self) {
+        let Some(depth) = self.open_production_at_depth.take() else {
+            return;
+        };
+        let group = if depth == self.paused.len() {
+            Some(&mut self.current)
+        } else {
+            self.paused.get_mut(depth)
+        };
+        if let Some(stored) = group.and_then(Group::stored_native) {
+            stored.close_the_open_piece();
         }
     }
 

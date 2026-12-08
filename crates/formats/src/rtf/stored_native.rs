@@ -6,6 +6,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::byte_store::Production;
 use crate::context::ModuleContext;
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
+use crate::limits::Limit;
 use crate::module::ModuleError;
 
 #[derive(Debug, Default)]
@@ -16,14 +17,22 @@ pub struct ProductionBudget {
 pub struct Writer<'b, 'c> {
     budget: &'b mut ProductionBudget,
     context: &'b mut ModuleContext<'c>,
+    other_holder: Option<&'b mut StoredNative>,
 }
 
 #[derive(Default)]
 pub struct StoredNative {
-    pieces: Vec<Rc<dyn ObjectBytes>>,
+    pieces: Pieces,
     open: Option<Box<dyn Production>>,
     stored: u64,
     written: u64,
+}
+
+#[derive(Default)]
+struct Pieces {
+    bytes: Vec<Rc<dyn ObjectBytes>>,
+    starts: Vec<u64>,
+    length: u64,
 }
 
 pub enum ChildBytes {
@@ -33,10 +42,15 @@ pub enum ChildBytes {
 }
 
 impl ProductionBudget {
-    pub fn writer<'b, 'c>(&'b mut self, context: &'b mut ModuleContext<'c>) -> Writer<'b, 'c> {
+    pub fn writer<'b, 'c>(
+        &'b mut self,
+        context: &'b mut ModuleContext<'c>,
+        other_holder: Option<&'b mut StoredNative>,
+    ) -> Writer<'b, 'c> {
         Writer {
             budget: self,
             context,
+            other_holder,
         }
     }
 
@@ -54,13 +68,18 @@ impl Writer<'_, '_> {
             })
             .saturating_sub(self.budget.stored_and_not_yet_given)
     }
+
+    pub fn content_dropped(&mut self) {
+        self.context.reached_silently(Limit::DamagedStructure);
+    }
 }
 
 impl fmt::Debug for StoredNative {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("StoredNative")
-            .field("pieces", &self.pieces.len())
+            .field("pieces", &self.pieces.bytes.len())
+            .field("open", &self.open.is_some())
             .field("stored", &self.stored)
             .field("written", &self.written)
             .finish_non_exhaustive()
@@ -80,11 +99,15 @@ impl StoredNative {
         if kept.is_empty() {
             return Ok(());
         }
-        let production = match &mut self.open {
-            Some(production) => production,
-            None => self.open.insert(writer.context.produce()?),
-        };
-        production.write(kept)?;
+        if self.open.is_none() {
+            if let Some(other) = writer.other_holder.take() {
+                other.close_the_open_piece();
+            }
+            self.open = Some(writer.context.produce()?);
+        }
+        if let Some(production) = &mut self.open {
+            production.write(kept)?;
+        }
         let kept_length = kept.length();
         self.stored = self.stored.saturating_add(kept_length);
         writer.budget.stored_and_not_yet_given = writer
@@ -94,9 +117,13 @@ impl StoredNative {
         Ok(())
     }
 
-    pub fn pause(&mut self) {
+    pub const fn holds_the_open_production(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub fn close_the_open_piece(&mut self) {
         if let Some(production) = self.open.take() {
-            self.pieces.push(production.finished());
+            self.pieces.add(production.finished());
         }
     }
 
@@ -113,7 +140,7 @@ impl StoredNative {
     }
 
     pub fn child(mut self, start: u64, length: u64) -> ChildBytes {
-        self.pause();
+        self.close_the_open_piece();
         if length == 0 {
             return ChildBytes::Empty;
         }
@@ -123,7 +150,7 @@ impl StoredNative {
         {
             return ChildBytes::NotKept { length };
         }
-        if let [whole] = self.pieces.as_slice()
+        if let [whole] = self.pieces.bytes.as_slice()
             && start == 0
             && length == whole.length()
         {
@@ -142,23 +169,74 @@ pub struct KeptNative<'s> {
 }
 
 impl KeptNative<'_> {
-    pub fn all_written(&self) -> bool {
+    pub const fn all_written(&self) -> bool {
         self.stored.stored == self.stored.written
     }
 }
 
 impl ObjectBytes for KeptNative<'_> {
     fn length(&self) -> u64 {
-        self.stored.stored
+        self.stored.pieces.length
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        read_across(&self.stored.pieces, offset, into)
+        self.stored.pieces.read_at(offset, into)
+    }
+}
+
+impl Pieces {
+    fn add(&mut self, piece: Rc<dyn ObjectBytes>) {
+        let length = piece.length();
+        if length == 0 {
+            return;
+        }
+        self.starts.push(self.length);
+        self.bytes.push(piece);
+        self.length = self.length.saturating_add(length);
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let wanted = into.length();
+        let beyond_the_end = || InputError::BeyondTheEnd {
+            offset,
+            wanted,
+            length: self.length,
+        };
+        if offset
+            .checked_add(wanted)
+            .is_none_or(|end| end > self.length)
+        {
+            return Err(beyond_the_end());
+        }
+        let first = self
+            .starts
+            .partition_point(|&start| start <= offset)
+            .saturating_sub(1);
+        let mut at = offset;
+        let mut rest = into;
+        for (piece, &start) in self.bytes.iter().zip(&self.starts).skip(first) {
+            if rest.is_empty() {
+                break;
+            }
+            let end = start.saturating_add(piece.length());
+            let here = usize::try_from(end.saturating_sub(at))
+                .unwrap_or(usize::MAX)
+                .min(rest.len());
+            let (now, later) = rest.split_at_mut(here);
+            piece.read_at(at.saturating_sub(start), now)?;
+            at = at.saturating_add(now.length());
+            rest = later;
+        }
+        if rest.is_empty() {
+            Ok(())
+        } else {
+            Err(beyond_the_end())
+        }
     }
 }
 
 struct PiecesWindow {
-    pieces: Vec<Rc<dyn ObjectBytes>>,
+    pieces: Pieces,
     start: u64,
     length: u64,
 }
@@ -180,55 +258,21 @@ impl ObjectBytes for PiecesWindow {
                 length: self.length,
             });
         }
-        read_across(&self.pieces, self.start.saturating_add(offset), into)
+        self.pieces.read_at(self.start.saturating_add(offset), into)
     }
 
     fn start_over(&self) {
-        for piece in &self.pieces {
+        for piece in &self.pieces.bytes {
             piece.start_over();
         }
     }
 
     fn bytes_in_memory(&self) -> Option<&[u8]> {
-        let [whole] = self.pieces.as_slice() else {
+        let [whole] = self.pieces.bytes.as_slice() else {
             return None;
         };
         let start = usize::try_from(self.start).ok()?;
         let end = start.checked_add(usize::try_from(self.length).ok()?)?;
         whole.bytes_in_memory()?.get(start..end)
-    }
-}
-
-fn read_across(
-    pieces: &[Rc<dyn ObjectBytes>],
-    offset: u64,
-    into: &mut [u8],
-) -> Result<(), InputError> {
-    let wanted = into.length();
-    let mut piece_start = 0u64;
-    let mut at = offset;
-    let mut rest = into;
-    for piece in pieces {
-        let piece_end = piece_start.saturating_add(piece.length());
-        if !rest.is_empty() && at < piece_end {
-            let within = at.saturating_sub(piece_start);
-            let here = usize::try_from(piece_end.saturating_sub(at))
-                .unwrap_or(usize::MAX)
-                .min(rest.len());
-            let (now, later) = rest.split_at_mut(here);
-            piece.read_at(within, now)?;
-            at = at.saturating_add(now.length());
-            rest = later;
-        }
-        piece_start = piece_end;
-    }
-    if rest.is_empty() {
-        Ok(())
-    } else {
-        Err(InputError::BeyondTheEnd {
-            offset,
-            wanted,
-            length: piece_start,
-        })
     }
 }

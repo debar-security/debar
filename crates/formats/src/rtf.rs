@@ -82,6 +82,7 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
             if let Some(finished) = finished
                 && let Some(bytes) = self.child_of(finished, context)?
             {
+                self.groups.close_the_open_production();
                 return Ok(Some(ModuleOutput::Part(Part {
                     bytes,
                     role: PartRole::Child { kind: None },
@@ -185,15 +186,19 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         if self.taken_from_run == self.decoded_run.len() {
             return Ok(None);
         }
-        let Some(objects) = self.groups.object_data_being_read() else {
+        let (objects, open_production) = self
+            .groups
+            .object_data_being_read_beside_the_open_production();
+        let Some(objects) = objects else {
             self.taken_from_run = self.decoded_run.len();
             return Ok(None);
         };
         let progress = objects.take(
             &self.decoded_run,
             &mut self.taken_from_run,
-            &mut self.budget.writer(context),
+            &mut self.budget.writer(context, open_production),
         )?;
+        self.groups.note_the_open_production();
         Ok(match progress {
             Progress::Finished(finished) => Some(finished),
             Progress::RunUsedUp => None,
@@ -224,7 +229,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
             NativeKind::Packaged if written < u64::from(finished.declared) => {
                 (0, in_whole_blocks(written))
             }
-            NativeKind::Packaged => match packaged_file(&native.kept_bytes())? {
+            NativeKind::Packaged => match packaged_file(&native.kept_bytes(), &self.source)? {
                 PackagedFile::At {
                     start,
                     declared_length,

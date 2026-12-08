@@ -30,6 +30,8 @@ const PACKAGE_CLASS: &[u8] = b"Package\0";
 const OBJECT_DATA_START: &[u8] = b"{\\rtf1{\\object\\objemb{\\*\\objdata ";
 const OBJECT_DATA_END: &[u8] = b"}}}";
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+const AMPLIFIED_BYTES: usize = 2 * 1024 * 1024;
+const AMPLIFIED_DATA_BYTE: &[u8] = b"41";
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 
@@ -126,6 +128,34 @@ fn embedded(native: &[u8]) -> Vec<u8> {
     [OBJECT_DATA_START, &hex, OBJECT_DATA_END].concat()
 }
 
+fn interrupting_every_byte(interruption: &[u8]) -> Vec<u8> {
+    let step = interruption.len().saturating_add(AMPLIFIED_DATA_BYTE.len());
+    let repeats = AMPLIFIED_BYTES.checked_div(step).unwrap_or(0);
+    let native_length = u32::try_from(repeats).unwrap_or(u32::MAX);
+    let header = [
+        OLE1_MAGIC,
+        &u32::try_from(PACKAGE_CLASS.len())
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+        PACKAGE_CLASS,
+        &[0; 8],
+        &native_length.to_le_bytes(),
+    ]
+    .concat();
+    let header_hex: Vec<u8> = header
+        .iter()
+        .flat_map(|byte| [byte.wrapping_shr(4), byte & 0x0f])
+        .filter_map(|digit| HEX_DIGITS.get(usize::from(digit)).copied())
+        .collect();
+    let mut rtf = [OBJECT_DATA_START, &header_hex].concat();
+    for _ in 0..repeats {
+        rtf.extend_from_slice(AMPLIFIED_DATA_BYTE);
+        rtf.extend_from_slice(interruption);
+    }
+    rtf.extend_from_slice(OBJECT_DATA_END);
+    rtf
+}
+
 fn opened_as_rtf(contents: &[u8]) -> Vec<u8> {
     [RTF_MAGIC, contents].concat()
 }
@@ -174,7 +204,9 @@ fn fuzzed(input: &[u8]) {
         return;
     };
     let [flags, file_steps, scan_steps, files] = *chosen;
-    let object = if flags & 1 == 1 {
+    let object = if flags & 0x40 == 0x40 {
+        interrupting_every_byte(object)
+    } else if flags & 1 == 1 {
         embedded(object)
     } else {
         opened_as_rtf(object)

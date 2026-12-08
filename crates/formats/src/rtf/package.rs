@@ -1,10 +1,11 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::object::Object;
 use crate::rtf::stored_native::KeptNative;
 
 const PACKAGE_TYPE_BYTES: u64 = 2;
 const UNREAD_FIELDS_BYTES: u64 = 8;
-const NAME_SEARCH_BYTES: usize = 128;
+const NAME_SEARCH_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackagedFile {
@@ -13,9 +14,13 @@ pub enum PackagedFile {
     BeyondWhatIsKept,
 }
 
-pub fn packaged_file(native: &KeptNative<'_>) -> Result<PackagedFile, InputError> {
+pub fn packaged_file(
+    native: &KeptNative<'_>,
+    charged_to: &Object<'_>,
+) -> Result<PackagedFile, InputError> {
     let mut reader = Reader {
         native,
+        charged_to,
         at: PACKAGE_TYPE_BYTES,
     };
     Ok(match reader.declared_length()? {
@@ -28,12 +33,13 @@ pub fn packaged_file(native: &KeptNative<'_>) -> Result<PackagedFile, InputError
     })
 }
 
-struct Reader<'n, 's> {
+struct Reader<'n, 's, 'o> {
     native: &'n KeptNative<'s>,
+    charged_to: &'n Object<'o>,
     at: u64,
 }
 
-impl Reader<'_, '_> {
+impl Reader<'_, '_, '_> {
     fn declared_length(&mut self) -> Result<Option<u32>, InputError> {
         let label_and_source_path = self.skip_past_a_name()? && self.skip_past_a_name()?;
         if !label_and_source_path {
@@ -56,6 +62,7 @@ impl Reader<'_, '_> {
             let Some(into) = chunk.get_mut(..now) else {
                 return Ok(false);
             };
+            self.charged_to.charge_decoded(now)?;
             self.native.read_at(self.at, into)?;
             if let Some(end) = into.iter().position(|&byte| byte == 0) {
                 self.at = self

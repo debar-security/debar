@@ -112,6 +112,7 @@ impl EmbeddedObjects {
             Header::ClassNameLength(field) => {
                 if let Some(length) = field.read_from(left, taken) {
                     self.header = if length > LONGEST_CLASS_NAME {
+                        writer.content_dropped();
                         Header::ClassNameTooLong
                     } else {
                         Header::ClassName { length, read: 0 }
@@ -133,6 +134,7 @@ impl EmbeddedObjects {
                     *taken = taken.saturating_add(TOPIC_AND_ITEM_LENGTH_BYTES);
                     self.header = Header::NativeSize(LengthField::default());
                 } else {
+                    writer.content_dropped();
                     *taken = taken.saturating_add(left.len());
                 }
             }
@@ -159,9 +161,15 @@ impl EmbeddedObjects {
         Ok(None)
     }
 
-    pub fn pause(&mut self) {
-        if let Header::Native(native) = &mut self.header {
-            native.stored.pause();
+    pub fn stored_native(&mut self) -> Option<&mut StoredNative> {
+        match &mut self.header {
+            Header::Native(native) => Some(&mut native.stored),
+            Header::Magic { .. }
+            | Header::ClassNameLength(_)
+            | Header::ClassName { .. }
+            | Header::ClassNameTooLong
+            | Header::TopicAndItemLengths
+            | Header::NativeSize(_) => None,
         }
     }
 
@@ -199,6 +207,9 @@ impl NativeBeingWritten {
         writer: &mut Writer<'_, '_>,
     ) -> Result<(), ModuleError> {
         if self.kind.is_none() {
+            if left == COMPOUND_FILE_START.get(..1).unwrap_or_default() {
+                writer.content_dropped();
+            }
             self.kind = Some(if left.starts_with(&COMPOUND_FILE_START) {
                 NativeKind::Compound
             } else {
@@ -216,7 +227,7 @@ impl NativeBeingWritten {
     }
 
     fn finished(mut self) -> FinishedObject {
-        self.stored.pause();
+        self.stored.close_the_open_piece();
         FinishedObject {
             kind: self.kind.unwrap_or(NativeKind::Compound),
             declared: self.declared,

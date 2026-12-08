@@ -47,9 +47,40 @@ fn databases(test: &str) -> (PathBuf, CompiledImage) {
 }
 
 fn objects(directory: &Path, image: &Path, contents: &[u8]) -> Vec<Value> {
+    objects_with(directory, image, contents, &[])
+}
+
+fn objects_with(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) -> Vec<Value> {
     let input = directory.join("input");
     write_file(&input, contents).unwrap();
-    comparison_report_objects(image, &["--every-match"], &input, directory).unwrap()
+    let mut all = vec!["--every-match"];
+    all.extend_from_slice(options);
+    comparison_report_objects(image, &all, &input, directory).unwrap()
+}
+
+fn limits_of(object: &Value) -> Vec<String> {
+    let mut limits: Vec<String> = object["limits"].as_array().map_or_else(Vec::new, |limits| {
+        limits
+            .iter()
+            .filter_map(|limit| limit.as_str().map(str::to_owned))
+            .collect()
+    });
+    limits.sort();
+    limits.dedup();
+    limits
+}
+
+fn found_with_limits(
+    directory: &Path,
+    image: &Path,
+    contents: &[u8],
+) -> (Vec<String>, Vec<String>) {
+    let found = objects(directory, image, contents);
+    let hashes = children(&found)
+        .iter()
+        .map(|object| object["sha256"].as_str().unwrap().to_owned())
+        .collect();
+    (hashes, limits_of(&found[0]))
 }
 
 fn children(found: &[Value]) -> Vec<&Value> {
@@ -331,6 +362,17 @@ fn an_rtf_object_header_is_read_only_as_the_reference_reads_it() {
         "{REQUIREMENT}"
     );
 
+    let damaged = vec!["damaged-structure".to_owned()];
+    assert_eq!(
+        found_with_limits(
+            &directory,
+            &compiled.image,
+            &embedding(&hex(&after_a_long_class))
+        ),
+        (vec![], damaged.clone()),
+        "{REQUIREMENT}"
+    );
+
     let object = hex(&packaged(&payload));
     let class_end = 2 * (8 + 4 + b"Package\0".len());
     let split = format!(
@@ -338,11 +380,133 @@ fn an_rtf_object_header_is_read_only_as_the_reference_reads_it() {
         &object[..class_end + 4],
         &object[class_end + 4..]
     );
-    assert!(found_in(&embedding(&split)).is_empty(), "{REQUIREMENT}");
+    assert_eq!(
+        found_with_limits(&directory, &compiled.image, &embedding(&split)),
+        (vec![], damaged.clone()),
+        "{REQUIREMENT}"
+    );
     let before = format!("{}\\par {}", &object[..class_end], &object[class_end..]);
     assert_eq!(
-        found_in(&embedding(&before)),
-        [sha256(&payload)],
+        found_with_limits(&directory, &compiled.image, &embedding(&before)),
+        (vec![sha256(&payload)], vec![]),
+        "{REQUIREMENT}"
+    );
+
+    let opening = b"{\\rtf1 ";
+    let object_start = b"{\\object{\\*\\objdata ";
+    let at_the_boundary = |hex_before_the_boundary: usize| {
+        let padding = 8192 - opening.len() - object_start.len() - hex_before_the_boundary;
+        [
+            opening.as_slice(),
+            &vec![b'x'; padding],
+            object_start,
+            object.as_bytes(),
+            b"}}}",
+        ]
+        .concat()
+    };
+    assert_eq!(
+        found_with_limits(&directory, &compiled.image, &at_the_boundary(class_end + 4)),
+        (vec![], damaged.clone()),
+        "{REQUIREMENT}: the eight bytes cut by the 8,192-byte boundary"
+    );
+    assert_eq!(
+        found_with_limits(&directory, &compiled.image, &at_the_boundary(class_end)),
+        (vec![sha256(&payload)], vec![]),
+        "{REQUIREMENT}: the eight bytes after the 8,192-byte boundary"
+    );
+
+    let compound_start = format!(
+        "{}d0\\par cf{}",
+        hex(&ole1_header(b"Word.Document.8\0", 300)),
+        hex(&text_holding(b"MEMBERBODY", "after a lone first byte", 298))
+    );
+    let (_, limits) = found_with_limits(&directory, &compiled.image, &embedding(&compound_start));
+    assert_eq!(limits, damaged, "{REQUIREMENT}");
+}
+
+#[test]
+fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
+    const REQUIREMENT: &str = "RTF Objects Waiting In Outer Groups Share The Room Left To Scan";
+    let (directory, compiled) = databases("rtf-objects-sharing-the-room");
+    let outer = [
+        [0xd0, 0xcf].as_slice(),
+        &text_holding(b"nothing", "an outer object", 1_200_000),
+    ]
+    .concat();
+    let inner = [
+        [0xd0, 0xcf].as_slice(),
+        &text_holding(b"MEMBERBODY", "an inner object", 20_000),
+    ]
+    .concat();
+    let outer_hex = hex(&ole1_object(b"Word.Document.8\0", &outer));
+    let (first, rest) = outer_hex.split_at(2 * 1_150_000);
+    let object_data = format!(
+        "{first}{{\\objdata {}}}{rest}",
+        hex(&ole1_object(b"Word.Document.8\0", &inner))
+    );
+    let rtf = embedding(&object_data);
+    let room_left_to_scan = 60_000;
+    let scan_size = (rtf.len() + room_left_to_scan).to_string();
+
+    let found = objects_with(
+        &directory,
+        &compiled.image,
+        &rtf,
+        &["--max-scan-size", &scan_size],
+    );
+
+    assert!(children(&found).is_empty(), "{REQUIREMENT}");
+    assert_eq!(limits_of(&found[0]), ["scan-size"], "{REQUIREMENT}");
+
+    let alone = embedding(&hex(&ole1_object(b"Word.Document.8\0", &inner)));
+    let scan_size = (alone.len() + room_left_to_scan).to_string();
+    let found = objects_with(
+        &directory,
+        &compiled.image,
+        &alone,
+        &["--max-scan-size", &scan_size],
+    );
+    assert_eq!(
+        children(&found)
+            .iter()
+            .map(|object| object["sha256"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [sha256(&inner)],
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn rtf_object_data_nested_more_than_65_536_groups_deep_ends_the_reading() {
+    const REQUIREMENT: &str =
+        "RTF Object Data Nested More Than 65,536 Groups Deep Ends The Reading";
+    let (directory, compiled) = databases("rtf-object-data-nested-deep");
+    let outer = [
+        [0xd0, 0xcf].as_slice(),
+        &text_holding(b"INNERBODYTEXT", "an open outer object", 400),
+    ]
+    .concat();
+    let outer_hex = hex(&ole1_header(b"Word.Document.8\0", 4000)) + &hex(&outer);
+    let payload = text_holding(b"MEMBERBODY", "a packaged file", 300);
+    let nested_so_deep = |groups: usize| {
+        format!(
+            "{{\\rtf1{{\\object{{\\*\\objdata {outer_hex}{}{}{}}}}}}}",
+            "{\\objdata ".repeat(groups),
+            hex(&packaged(&payload)),
+            "}".repeat(groups)
+        )
+        .into_bytes()
+    };
+
+    assert_eq!(
+        found_with_limits(&directory, &compiled.image, &nested_so_deep(65_536)),
+        (vec![sha256(&payload), sha256(&outer)], vec![]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        found_with_limits(&directory, &compiled.image, &nested_so_deep(65_537)),
+        (vec![sha256(&outer)], vec!["damaged-structure".to_owned()]),
         "{REQUIREMENT}"
     );
 }

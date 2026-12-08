@@ -39,3 +39,14 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 
 - An object whose class name is longer than 64 bytes yields nothing, and neither does anything after it in the same `\objdata` destination.
 - The eight bytes after the class name are skipped only when the run of hex holding them, up to the next `{`, `}` or `\` or the next 8,192-byte boundary of the file, still has eight bytes to give; otherwise the rest of that run is dropped and eight bytes are skipped from the next.
+- Each such drop, and a native object whose first decoded byte `D0` ends its run, reports damaged structure.
+
+## RTF Objects Waiting In Outer Groups Share The Room Left To Scan
+
+- The bytes kept at once for every object not yet scanned stay within the room left to scan, plus 1 MiB.
+- An object whose bytes were not all kept is not scanned, and the scan reports the limit it passes, or the scan-size limit when it passes none.
+
+## RTF Object Data Nested More Than 65,536 Groups Deep Ends The Reading
+
+- A group opened inside object data while 65,536 such groups are already open ends the reading of the document.
+- The objects ended before it and the objects still open are scanned, and the scan reports damaged structure.
