@@ -168,7 +168,7 @@ fn a_second_production_while_one_is_being_produced_is_a_defect() {
 }
 
 #[test]
-fn bytes_past_the_kept_bound_fail_the_scan_as_a_defect() {
+fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_when_read() {
     let held = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
         a_spill(),
@@ -181,14 +181,51 @@ fn bytes_past_the_kept_bound_fail_the_scan_as_a_defect() {
 
     let mut production = kept.produce().unwrap();
     production.write(&counting(1000)).unwrap();
-    let past = production.write(&[0]);
+    production.write(&[0]).unwrap();
+    let unit = production.finished();
 
+    assert!(kept.take_fault().is_none());
+    assert!(unit.read_at(0, &mut [0u8; 1]).is_err());
     assert!(matches!(
-        past,
-        Err(StoreError::Fault(StoreFault::BoundExceeded {
-            kept_bound: 1000
-        }))
+        kept.take_fault(),
+        Some(StoreFault::BoundExceeded { kept_bound: 1000 })
     ));
+}
+
+#[test]
+fn bytes_that_could_not_be_kept_fail_nothing_when_their_production_is_dropped_unread() {
+    let held = ProducedBytesHeld::default();
+    let kept = KeptBytes::new(
+        a_spill(),
+        KeptBytesSettings {
+            most_held: None,
+            kept_bound: Some(1000),
+        },
+        &held,
+    );
+
+    let mut production = kept.produce().unwrap();
+    production.write(&counting(2000)).unwrap();
+    drop(production);
+
+    assert!(kept.take_fault().is_none());
+}
+
+#[test]
+fn memory_asked_back_when_nothing_can_be_spilled_is_kept_and_fails_nothing() {
+    let unspillable = ProcessSpill::in_directory(Path::new("/no-such-directory/for-the-spill"));
+    let (kept, held) = kept_within(12 * CHUNK_LENGTH, unspillable);
+    let bytes = counting(6 * 128 * 1024 + 3);
+    let mut production = kept.produce().unwrap();
+    production.write(&bytes).unwrap();
+    let unit = production.finished();
+    let held_before = held.bytes();
+
+    kept.give_back_memory(CHUNK_LENGTH + 1);
+
+    assert_eq!(held.bytes(), held_before);
+    assert!(kept.take_fault().is_none());
+    assert_eq!(read_whole(&*unit), bytes);
 }
 
 fn spilled_and_read_back(spill: &Arc<ProcessSpill>) -> bool {
@@ -235,7 +272,7 @@ fn scans_on_several_threads_sharing_one_spill_take_turns_and_each_spills() {
     miri,
     ignore = "the spill locks memory and reads /proc, which Miri cannot"
 )]
-fn a_scan_on_the_thread_holding_the_spill_fails_to_spill_at_once_instead_of_waiting() {
+fn a_scan_on_the_thread_holding_the_spill_does_not_wait_for_it_and_fails_when_its_bytes_are_read() {
     let spill = a_spill();
     let (outer, _outer_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
     let mut production = outer.produce().unwrap();
@@ -244,11 +281,13 @@ fn a_scan_on_the_thread_holding_the_spill_fails_to_spill_at_once_instead_of_wait
     let (inner, _inner_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
 
     let mut production = inner.produce().unwrap();
-    let spilled = production.write(&counting(4 * 128 * 1024));
+    production.write(&counting(4 * 128 * 1024)).unwrap();
+    let inner_unit = production.finished();
 
     assert!(outer.chunks_spilled() > 0);
+    assert!(inner_unit.read_at(0, &mut [0u8; 1]).is_err());
     assert!(matches!(
-        spilled,
-        Err(StoreError::Fault(StoreFault::SpillHeldByAnOuterScan))
+        inner.take_fault(),
+        Some(StoreFault::SpillHeldByAnOuterScan)
     ));
 }

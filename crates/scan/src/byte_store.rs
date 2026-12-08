@@ -150,15 +150,17 @@ impl SharedStack {
             stack,
             unit,
             finished: false,
+            not_kept: None,
         }))
     }
 
     fn give_back_memory(&self, bytes: u64) {
-        let mut stack = self.stack.borrow_mut();
-        if let Err(fault) = stack.give_back_memory(bytes) {
-            stack.fault.get_or_insert(fault);
-            self.faulted.set(true);
-        }
+        self.stack.borrow_mut().give_back_memory(bytes);
+    }
+
+    fn record_the_fault(&self, fault: StoreFault) {
+        self.stack.borrow_mut().fault.get_or_insert(fault);
+        self.faulted.set(true);
     }
 }
 
@@ -304,7 +306,7 @@ impl Stack {
         self.chunks_held.saturating_mul(CHUNK_LENGTH)
     }
 
-    fn give_back_memory(&mut self, bytes: u64) -> Result<(), StoreFault> {
+    fn give_back_memory(&mut self, bytes: u64) {
         let mut given_back = 0u64;
         for index in 0..self.chunks.len() {
             if given_back >= bytes {
@@ -314,15 +316,12 @@ impl Stack {
                 self.chunks.get(index),
                 Some(Chunk::InMemory { held: Some(_), .. })
             ) {
-                match self.spill_chunk(index) {
-                    Ok(()) => {}
-                    Err(StoreError::Fault(fault)) => return Err(fault),
-                    Err(StoreError::Refused(_)) => return Ok(()),
+                if self.spill_chunk(index).is_err() {
+                    return;
                 }
                 given_back = given_back.saturating_add(CHUNK_LENGTH);
             }
         }
-        Ok(())
     }
 
     fn room_to_hold_a_chunk(&self) -> bool {
@@ -493,11 +492,21 @@ struct UnitBeingProduced {
     stack: Rc<SharedStack>,
     unit: UnitIndex,
     finished: bool,
+    not_kept: Option<StoreFault>,
 }
 
 impl Production for UnitBeingProduced {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
-        self.stack.stack.borrow_mut().write(self.unit, bytes)
+        if self.not_kept.is_some() {
+            return Ok(());
+        }
+        match self.stack.stack.borrow_mut().write(self.unit, bytes) {
+            Err(StoreError::Fault(fault)) => {
+                self.not_kept = Some(fault);
+                Ok(())
+            }
+            written => written,
+        }
     }
 
     fn length(&self) -> u64 {
@@ -519,11 +528,14 @@ impl Production for UnitBeingProduced {
             freed: false,
         });
         drop(stack);
+        let not_kept = self.not_kept.take();
         Rc::new(KeptUnit {
             stack: Rc::clone(&self.stack),
             unit: self.unit,
             start: place.start,
             length: place.length,
+            kept: not_kept.is_none(),
+            not_kept: Cell::new(not_kept),
         })
     }
 }
@@ -543,6 +555,8 @@ struct KeptUnit {
     unit: UnitIndex,
     start: u64,
     length: u64,
+    kept: bool,
+    not_kept: Cell<Option<StoreFault>>,
 }
 
 impl ObjectBytes for KeptUnit {
@@ -552,6 +566,16 @@ impl ObjectBytes for KeptUnit {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
+        if !self.kept {
+            if let Some(fault) = self.not_kept.take() {
+                self.stack.record_the_fault(fault);
+            }
+            return Err(InputError::BeyondTheEnd {
+                offset,
+                wanted,
+                length: self.length,
+            });
+        }
         let within = offset
             .checked_add(wanted)
             .is_some_and(|end| end <= self.length);
