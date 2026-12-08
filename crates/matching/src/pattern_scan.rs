@@ -25,7 +25,9 @@ use crate::logical_state::{
 use crate::matching_bounds::MatchingBounds;
 use crate::part_ends::RememberedEnds;
 use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins};
-use crate::released_bytes::{ObjectSource, Reach, each_window_of_released, each_window_of_starts};
+use crate::released_bytes::{
+    ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
+};
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
 use crate::verification::{PositionSet, RetainedBytes, anchor_rules_out, earliest_end};
 use crate::whole_object::{ChargedObjectBytes, WholeObject};
@@ -2162,8 +2164,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Ok(false);
         };
         if let Some(signature) = self.held_behind_its_own_waiting(&candidate)? {
-            self.far_reaching
-                .hold(signature, candidate.anchor, candidate);
+            self.far_reaching.hold(
+                signature,
+                candidate.anchor,
+                candidate.first_start,
+                candidate,
+            );
+            self.give_up_waiting_beyond_their_bound();
             return Ok(true);
         }
         self.verify(&candidate)?;
@@ -2186,6 +2193,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             if let Some(queued) = self.wait_far(candidate)? {
                 self.insert_in_queue(queued);
             }
+            self.give_up_waiting_beyond_their_bound();
         }
         Ok(())
     }
@@ -2217,6 +2225,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let place = Place {
             ready_at: candidate.ready_at,
             anchor: candidate.anchor,
+            first_start: candidate.first_start,
         };
         self.far_reaching.wait(place, signature, candidate);
         Ok(None)
@@ -2291,7 +2300,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Ok(());
         }
         if self.far_reaching.waits_before(signature, place.anchor) {
-            self.far_reaching.hold(signature, place.anchor, candidate);
+            self.far_reaching
+                .hold(signature, place.anchor, place.first_start, candidate);
+            self.give_up_waiting_beyond_their_bound();
             return Ok(());
         }
         self.verify(&candidate)?;
@@ -2380,16 +2391,21 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let Some(first_start) = starts.first() else {
             return Ok(());
         };
-        let reach = self.reach_of(header);
-        let Some(earliest_end) = earliest_end_over_the_object(
-            &program,
-            candidate.program,
-            &bytes,
-            &self.object,
-            reach,
-            &starts,
-        )?
-        else {
+        let earliest = if starts_held(&bytes, u64::from(self.lookback), &starts) {
+            earliest_end(&program, &bytes, &starts)
+                .map_err(|_| GroupMalformed::Program(candidate.program))?
+        } else {
+            let reach = self.reach_of(header);
+            earliest_end_read_again(
+                &program,
+                candidate.program,
+                &bytes,
+                &self.object,
+                reach,
+                &starts,
+            )?
+        };
+        let Some(earliest_end) = earliest else {
             return Ok(());
         };
         if segment.saturating_add(1) < record.segment_count {
@@ -2404,7 +2420,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 candidate.program,
                 &bytes,
                 &self.object,
-                reach,
+                self.reach_of(header),
                 &starts,
                 record.segment_count,
                 counts_each_start,
@@ -2640,6 +2656,18 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         oldest
     }
 
+    fn held_for_waiting_from(&self) -> u64 {
+        self.far_reaching
+            .earliest_first_start()
+            .filter(|first_start| {
+                self.settings
+                    .bounds
+                    .whole_object_bytes
+                    .is_none_or(|most| self.probed_to.saturating_sub(*first_start) <= most)
+            })
+            .unwrap_or(self.probed_to)
+    }
+
     fn release_unneeded(&mut self) {
         let far_reaching = (!self.far_reaching.is_empty()).then_some(&self.far_reaching);
         let next_verified = self
@@ -2656,6 +2684,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .map_or(self.probed_to, |candidate| {
                 candidate.first_start.min(self.probed_to)
             })
+            .min(self.held_for_waiting_from())
             .min(oldest_deferred)
             .saturating_sub(u64::from(self.lookback));
         let releasable = usize::try_from(oldest_needed.saturating_sub(self.first_retained))
@@ -2857,7 +2886,8 @@ fn candidate_starts(
     })))
 }
 
-fn earliest_end_over_the_object(
+#[inline(never)]
+fn earliest_end_read_again(
     program: &ProgramView<'_>,
     program_id: ProgramId,
     retained: &RetainedBytes<'_>,
@@ -2886,7 +2916,36 @@ fn earliest_end_over_the_object(
 }
 
 #[expect(clippy::too_many_arguments)]
+#[inline]
 fn counted_matches_over_the_object(
+    program: &ProgramView<'_>,
+    program_id: ProgramId,
+    retained: &RetainedBytes<'_>,
+    object: &dyn ObjectBytes,
+    reach: Reach,
+    starts: &PositionSet,
+    segment_count: u32,
+    counts_each_start: bool,
+) -> Result<CountedMatches, PatternScanError> {
+    if starts_held(retained, reach.before, starts) {
+        return counted_matches(program, retained, starts, segment_count, counts_each_start)
+            .map_err(|_| GroupMalformed::Program(program_id).into());
+    }
+    counted_matches_read_again(
+        program,
+        program_id,
+        retained,
+        object,
+        reach,
+        starts,
+        segment_count,
+        counts_each_start,
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+#[inline(never)]
+fn counted_matches_read_again(
     program: &ProgramView<'_>,
     program_id: ProgramId,
     retained: &RetainedBytes<'_>,

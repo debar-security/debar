@@ -12,6 +12,13 @@ pub(crate) struct Reach {
     pub(crate) after: u64,
 }
 
+#[inline]
+pub(crate) fn starts_held(retained: &RetainedBytes<'_>, before: u64, starts: &PositionSet) -> bool {
+    starts
+        .first()
+        .is_none_or(|first| first.saturating_sub(before) >= retained.first_position)
+}
+
 pub(crate) fn each_window_of_starts(
     retained: &RetainedBytes<'_>,
     object: &dyn ObjectBytes,
@@ -22,7 +29,7 @@ pub(crate) fn each_window_of_starts(
     let (Some(first), Some(last)) = (starts.first(), starts.last()) else {
         return Ok(());
     };
-    if first.saturating_sub(reach.before) >= retained.first_position {
+    if starts_held(retained, reach.before, starts) {
         let _ = visit(retained, starts);
         return Ok(());
     }
@@ -35,12 +42,13 @@ pub(crate) fn each_window_of_starts(
         let _ = visit(&whole, starts);
         return Ok(());
     }
+    let starts_end = last.saturating_add(1).min(retained.object_length);
     let mut read = Vec::new();
     let mut window_start = first;
-    while window_start <= last {
+    while window_start < starts_end {
         let window_end = window_start
             .saturating_add(STARTS_PER_WINDOW)
-            .min(last.saturating_add(1));
+            .min(starts_end);
         let starts_in_window = starts.within(&(window_start..window_end));
         if !starts_in_window.is_empty() {
             let bytes = read_again(

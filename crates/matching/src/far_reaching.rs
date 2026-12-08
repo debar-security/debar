@@ -6,6 +6,7 @@ pub(crate) struct FarReaching<K, T> {
     waiting_anchors: BTreeMap<K, BTreeMap<u64, usize>>,
     held_in_anchor_order: BTreeMap<K, VecDeque<Held<T>>>,
     anchors: Multiset,
+    first_starts: Multiset,
     entries: u64,
     arrivals: u64,
 }
@@ -13,6 +14,7 @@ pub(crate) struct FarReaching<K, T> {
 pub(crate) struct Place {
     pub(crate) ready_at: u64,
     pub(crate) anchor: u64,
+    pub(crate) first_start: u64,
 }
 
 struct Waiting<K, T> {
@@ -24,6 +26,7 @@ struct Waiting<K, T> {
 
 struct Held<T> {
     anchor: u64,
+    first_start: u64,
     candidate: T,
 }
 
@@ -60,6 +63,7 @@ impl<K, T> Default for FarReaching<K, T> {
             waiting_anchors: BTreeMap::new(),
             held_in_anchor_order: BTreeMap::new(),
             anchors: Multiset::default(),
+            first_starts: Multiset::default(),
             entries: 0,
             arrivals: 0,
         }
@@ -76,7 +80,7 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
             .entry(place.anchor)
             .or_default();
         *count = count.saturating_add(1);
-        self.count_in(place.anchor);
+        self.count_in(place.anchor, place.first_start);
         self.in_ready_order.push(Reverse(Waiting {
             place,
             arrival: self.arrivals,
@@ -112,7 +116,7 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
                 self.waiting_anchors.remove(&first.signature);
             }
         }
-        self.count_out(first.place.anchor);
+        self.count_out(first.place.anchor, first.place.first_start);
         Some((first.signature, first.place, first.candidate))
     }
 
@@ -132,11 +136,18 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
             .map(|(earliest, _)| *earliest)
     }
 
-    pub(crate) fn hold(&mut self, signature: K, anchor: u64, candidate: T) {
-        self.count_in(anchor);
+    pub(crate) fn hold(&mut self, signature: K, anchor: u64, first_start: u64, candidate: T) {
+        self.count_in(anchor, first_start);
         let held = self.held_in_anchor_order.entry(signature).or_default();
         let at = held.partition_point(|earlier| earlier.anchor <= anchor);
-        held.insert(at, Held { anchor, candidate });
+        held.insert(
+            at,
+            Held {
+                anchor,
+                first_start,
+                candidate,
+            },
+        );
     }
 
     pub(crate) fn release(&mut self, signature: K) -> Vec<T> {
@@ -154,7 +165,7 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
         released
             .into_iter()
             .map(|held| {
-                self.count_out(held.anchor);
+                self.count_out(held.anchor, held.first_start);
                 held.candidate
             })
             .collect()
@@ -164,18 +175,24 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
         self.anchors.least()
     }
 
+    pub(crate) fn earliest_first_start(&self) -> Option<u64> {
+        self.first_starts.least()
+    }
+
     pub(crate) fn entries(&self) -> u64 {
         self.entries
     }
 
-    fn count_in(&mut self, anchor: u64) {
+    fn count_in(&mut self, anchor: u64, first_start: u64) {
         self.entries = self.entries.saturating_add(1);
         self.anchors.insert(anchor);
+        self.first_starts.insert(first_start);
     }
 
-    fn count_out(&mut self, anchor: u64) {
+    fn count_out(&mut self, anchor: u64, first_start: u64) {
         self.entries = self.entries.saturating_sub(1);
         self.anchors.remove(anchor);
+        self.first_starts.remove(first_start);
     }
 
     pub(crate) fn clear(&mut self) {

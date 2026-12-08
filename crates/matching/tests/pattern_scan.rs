@@ -1042,6 +1042,21 @@ fn candidates_waiting_beside_the_queue_give_the_detections_of_verifying_in_ancho
                             expected,
                             "reach {reach}, chunks {split:?}, every_match {every_match}, windows {windows:?}, object {object:02x?}"
                         );
+                        assert_eq!(
+                            detections_reading(
+                                &image,
+                                &object,
+                                ObjectSource::Read(&OnlyReadAgain(&object)),
+                                split,
+                                every_match,
+                                &MatchingBounds {
+                                    whole_object_bytes: Some(0),
+                                    ..waiting
+                                },
+                            ),
+                            expected,
+                            "read again: reach {reach}, chunks {split:?}, every_match {every_match}, windows {windows:?}, object {object:02x?}"
+                        );
                     }
                 }
             }
@@ -1122,6 +1137,43 @@ fn a_candidate_waiting_far_ahead_is_verified_from_its_bytes_read_again() {
             let mut found = in_memory.clone();
             found.sort();
             assert_eq!(found, ["Test.FarAhead", "Test.FarAheadInParts"]);
+        }
+    }
+}
+
+#[test]
+fn a_part_whose_gap_reaches_past_the_end_is_matched_alike_read_again() {
+    let released_at_once = MatchingBounds {
+        whole_object_bytes: Some(0),
+        ..MatchingBounds::DEFAULT
+    };
+    let model = two_parts(b"PQRS", 0, Some(200_000), b"Z");
+    let bytes = model.image();
+    let image = Image::open(&bytes).unwrap();
+    let object = object_with(&[(0, b"PQRS")], 10_000);
+    let hidden = OnlyReadAgain(&object);
+    for every_match in [true, false] {
+        let in_memory = engine_detections_within(
+            &image,
+            &object,
+            &[object.len()],
+            every_match,
+            &MatchingBounds::DEFAULT,
+        );
+        assert_eq!(in_memory, Vec::<String>::new());
+        for chunks in [&[1024][..], &[4096][..], &[7, 13][..]] {
+            assert_eq!(
+                detections_reading(
+                    &image,
+                    &object,
+                    ObjectSource::Read(&hidden),
+                    chunks,
+                    every_match,
+                    &released_at_once,
+                ),
+                in_memory,
+                "chunks {chunks:?}, every_match {every_match}"
+            );
         }
     }
 }

@@ -2765,6 +2765,26 @@ fn memory_whole_object_bytes_leaves_detections_unchanged_and_counts_reading_or_p
     a_backreference_across_pages_is_charged_and_never_silently_cut(REQUIREMENT);
     bytes_in_memory_are_matched_where_they_are(REQUIREMENT);
     recognition_spends_the_same_work_at_any_setting(REQUIREMENT);
+    a_candidate_waiting_far_ahead_is_detected_at_any_value(REQUIREMENT);
+}
+
+fn a_candidate_waiting_far_ahead_is_detected_at_any_value(requirement: &str) {
+    let mut builder = logical_builder(&[], &[]);
+    waits_for_the_end(&mut builder);
+    let image = builder.finish().unwrap();
+    let object = found_at_the_end_after_waiting(b"");
+    for value in [Some("0B"), Some("256KiB"), None] {
+        let given: Vec<(&str, String)> = value
+            .map(|value| ("memory.whole-object-bytes", value.to_owned()))
+            .into_iter()
+            .collect();
+        let (found, limits, _) = found_and_limits(&image, &object, &given);
+        assert_eq!(
+            (found, limits),
+            (vec![WAITS_FOR_THE_END.to_owned()], Vec::new()),
+            "{requirement}: a candidate waiting far ahead at {value:?}"
+        );
+    }
 }
 
 fn the_scan_time_is_reached_alike(image: &Image<'_>, path: &std::path::Path, requirement: &str) {
