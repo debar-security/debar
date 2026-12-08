@@ -127,9 +127,9 @@ pub fn update_from_folder(
     let served_image_path = served_image_path(settings, &image_folder)?;
     let mut image_path_record =
         refuse_a_store_serving_another_image_path(settings, &served_image_path)?;
-    publication::sweep_partial_links(&settings.image_path)?;
     let generations = Generations::in_directory(&settings.directory)?;
     generations.sweep_unfinished()?;
+    publication::sweep_partial_links(&settings.image_path, &generations.image_identities()?)?;
     let current = generations.current(&settings.image_path)?;
     if let Some(current) = &current {
         generations.record_as_published(current.name())?;

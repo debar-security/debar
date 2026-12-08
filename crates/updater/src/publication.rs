@@ -1,7 +1,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use debar_platform::filesystem::{hard_link, remove_file, rename, sync_folder};
+use debar_platform::filesystem::{
+    FileIdentity, hard_link, identity_of, remove_file, rename, sync_folder,
+};
 
 use crate::staging::names_that_are_text_in;
 use debar_platform::randomness::fill_with_random_bytes;
@@ -50,14 +52,22 @@ pub(crate) fn publish(
         .collect())
 }
 
-pub(crate) fn sweep_partial_links(image_path: &Path) -> Result<(), UpdateError> {
+pub(crate) fn sweep_partial_links(
+    image_path: &Path,
+    generation_images: &[FileIdentity],
+) -> Result<(), UpdateError> {
     let (Some(folder), Some(image_name)) = (image_path.parent(), image_path.file_name()) else {
         return Err(UpdateError::ImagePathHasNoFolder(image_path.to_path_buf()));
     };
     let image_name = image_name.to_string_lossy();
     for name in names_that_are_text_in(folder)? {
-        if is_a_partial_link_name(&name, &image_name) {
-            remove_file(&folder.join(name)).map_err(UpdateError::Filesystem)?;
+        if !is_a_partial_link_name(&name, &image_name) {
+            continue;
+        }
+        let link = folder.join(name);
+        let identity = identity_of(&link).map_err(UpdateError::Filesystem)?;
+        if identity.is_some_and(|identity| generation_images.contains(&identity)) {
+            remove_file(&link).map_err(UpdateError::Filesystem)?;
         }
     }
     Ok(())

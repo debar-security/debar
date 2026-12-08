@@ -976,17 +976,25 @@ fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
 }
 
 #[test]
-fn the_sweep_of_abandoned_publication_links_removes_only_names_the_publisher_makes() {
+fn the_sweep_of_abandoned_publication_links_removes_only_links_to_this_store_s_generations() {
     let deployment = Deployment::new("partial-link-sweep", &["main.cvd", "main-63.cvd.sign"]);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
     let folder = deployment.image_path.parent().unwrap().to_path_buf();
-    let linked = deployment.root.join("linked");
-    fs::write(&linked, b"an abandoned image").unwrap();
+    let generation_image = deployment
+        .generation_of_the_published_image()
+        .unwrap()
+        .join("compiled")
+        .join("image");
     let abandoned = folder.join(".image.partial-0123456789abcdef");
-    fs::hard_link(&linked, &abandoned).unwrap();
+    fs::hard_link(&generation_image, &abandoned).unwrap();
+    let another_deployment_s = folder.join(".image.partial-fedcba9876543210");
+    fs::write(&another_deployment_s, b"another deployment's image").unwrap();
     let unrelated = folder.join(".image.partial-notes");
     fs::write(&unrelated, b"the operator's own file").unwrap();
     let output = deployment.update(&["--update.max-age=1s"]);
     assert_eq!(output.status.code(), Some(REFUSED), "{output:?}");
     assert!(!abandoned.exists(), "the abandoned link is swept");
+    assert_eq!(fs::read(&another_deployment_s).unwrap(), b"another deployment's image");
     assert_eq!(fs::read(&unrelated).unwrap(), b"the operator's own file");
 }

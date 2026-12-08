@@ -87,6 +87,14 @@ impl Generations {
         Ok(None)
     }
 
+    pub(crate) fn image_identities(&self) -> Result<Vec<FileIdentity>, UpdateError> {
+        let mut identities = Vec::new();
+        for generation in self.finished()? {
+            identities.extend(generation.image_identity()?);
+        }
+        Ok(identities)
+    }
+
     pub(crate) fn record_as_published(&self, name: &str) -> Result<(), UpdateError> {
         let marker = self.published_marker(name);
         if identity_of(&marker)

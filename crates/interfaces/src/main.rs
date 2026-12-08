@@ -505,10 +505,11 @@ fn update_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
+    let settings = effective.update_settings();
     let command_settings = effective.command_settings();
     let mapping_rules = command_settings.mapping_rules();
     match update_from_folder(
-        &effective.update_settings(),
+        &settings,
         &from,
         unaccounted,
         &|image: &Path, test_object: &[u8]| {
