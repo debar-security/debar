@@ -139,7 +139,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## `data:` URIs in web pages
 
 - **What**: The content of a `data:` URI in a web page.
-- **What Debar does instead**: The page is matched as Debar's views of it (the page, without comments, without tags, and its normalised scripts); the URI's content is not decoded and matched as an object of its own. Not yet reported as not wholly scanned: open work, [#323](https://github.com/debar-security/debar/issues/323).
+- **What Debar does instead**: The page is matched as Debar's views of it (the page, without comments, without tags, and its normalised scripts); the URI's content is not decoded and matched as an object of its own. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#323](https://github.com/debar-security/debar/issues/323).
 - **Why**: Not built yet. Roadmap piece 6 lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -153,7 +153,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## Mail bounces found by typing lines
 
 - **What**: A bounced message inside a mail's body that is found by typing the body's lines, not by the message's encoding line.
-- **What Debar does instead**: The body is matched as the part of the message it is; the bounced message is not found and scanned as an object of its own. Not yet reported as not wholly scanned: open work, [#324](https://github.com/debar-security/debar/issues/324).
+- **What Debar does instead**: The body is matched as the part of the message it is; the bounced message is not found and scanned as an object of its own. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#324](https://github.com/debar-security/debar/issues/324).
 - **Why**: Not built yet. Roadmap piece 6 lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -181,20 +181,20 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## Executables embedded in other files
 
 - **What**: A Windows executable embedded in another executable, a ZIP or an OLE2 file, at an offset where it would run as its own object.
-- **What Debar does instead**: The carrier is scanned and the embedded bytes are matched as part of it; the embedded executable is not scanned as an object of its own, so the signatures placed by an executable's layout and the section hashes cannot match it. Not yet reported as not wholly scanned: open work, [#88](https://github.com/debar-security/debar/issues/88).
+- **What Debar does instead**: The carrier is scanned and the embedded bytes are matched as part of it; the embedded executable is not scanned as an object of its own, so the signatures placed by an executable's layout and the section hashes cannot match it. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#88](https://github.com/debar-security/debar/issues/88).
 - **Why**: Not built yet. [#88](https://github.com/debar-security/debar/issues/88) builds it.
 - **Status**: Not yet. [#88](https://github.com/debar-security/debar/issues/88).
 
 ## Image hashes
 
 - **What**: Decoding an image to compute the fuzzy hash that some signatures test.
-- **What Debar does instead**: The image is matched as its encoded bytes; signatures that test an image hash cannot match. Not yet reported as not wholly scanned: open work, [#325](https://github.com/debar-security/debar/issues/325).
+- **What Debar does instead**: The image is matched as its encoded bytes; signatures that test an image hash cannot match. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#325](https://github.com/debar-security/debar/issues/325).
 - **Why**: Not built yet. No piece or issue builds it.
 - **Status**: Not yet. No issue.
 
 ## Signature programs
 
 - **What**: Signature programs: the code a signature runs when its trigger matches, to report a detection or hand back new content.
-- **What Debar does instead**: The programs are compiled into the image and their triggers match, but nothing runs them, so a detection a program would make is missing. Not yet reported as not wholly scanned: open work, [#187](https://github.com/debar-security/debar/issues/187). The design records each program that could have run as content not built ([#194](https://github.com/debar-security/debar/pull/194)).
+- **What Debar does instead**: The programs are compiled into the image and their triggers match, but nothing runs them, so a detection a program would make is missing. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#327](https://github.com/debar-security/debar/issues/327). The design records each program that could have run as content not built ([#194](https://github.com/debar-security/debar/pull/194)).
 - **Why**: Not built yet. Roadmap piece 7.
-- **Status**: Not yet. Roadmap piece 7, [#187](https://github.com/debar-security/debar/issues/187).
+- **Status**: Not yet. Roadmap piece 7, [#292](https://github.com/debar-security/debar/issues/292) and [#327](https://github.com/debar-security/debar/issues/327).
