@@ -70,7 +70,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills
 
 - A scan never waits for another scan to spill or to end.
-- An observer of a scan whose content is spilled at `0B` may start a scan on its own thread, or wait for a scan on another thread that spills, and each of those scans completes with the detections it gives on its own.
+- An observer of a scan whose content is spilled at `0B` may start a scan on its own thread, or wait for a scan on another thread that spills, and each of those scans completes with the detections it gives on its own when a spill key is free for it; otherwise it gets the retryable shortage below.
 - A process's spill holds keys for a set number of scans at once, `threads.scans` for `debar scan`; a scan that spills while every key is taken fails at once, its fault a shortage of spill keys that the caller may retry.
 
 ## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
