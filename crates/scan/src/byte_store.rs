@@ -102,6 +102,17 @@ impl KeptBytes {
     }
 
     #[cfg(test)]
+    fn chunk_spilled_and_read_back(&self, index: usize) -> Option<Vec<u8>> {
+        let mut stack = self.stack.get()?.stack.borrow_mut();
+        stack.spill_chunk(index).ok()?;
+        stack.make_writable(index).ok()?;
+        match stack.chunks.get(index) {
+            Some(Chunk::InMemory { bytes, .. }) => Some(bytes.clone()),
+            Some(Chunk::Spilled { .. }) | None => None,
+        }
+    }
+
+    #[cfg(test)]
     fn chunks_spilled(&self) -> usize {
         self.stack.get().map_or(0, |stack| {
             stack
@@ -201,7 +212,7 @@ struct Spilled {
 
 enum Chunk {
     InMemory {
-        bytes: Box<[u8]>,
+        bytes: Vec<u8>,
         held: Option<ChargedRoom>,
     },
     Spilled {
@@ -249,12 +260,10 @@ impl Stack {
                 self.make_writable(index)?;
                 continue;
             };
-            let free = chunk.get_mut(within..).unwrap_or_default();
-            let copied = free.len().min(rest.len());
+            chunk.resize(within, 0);
+            let copied = CHUNK_BYTES.saturating_sub(within).min(rest.len());
             let (now, later) = rest.split_at(copied);
-            if let Some(into) = free.get_mut(..copied) {
-                into.copy_from_slice(now);
-            }
+            chunk.extend_from_slice(now);
             rest = later;
             self.extent = self
                 .extent
@@ -304,6 +313,9 @@ impl Stack {
             )));
         }
         self.open_the_spill_file()?;
+        if let Some(Chunk::InMemory { bytes, .. }) = self.chunks.get_mut(index) {
+            bytes.resize(CHUNK_BYTES, 0);
+        }
         let (Some(spilled), Some(Chunk::InMemory { bytes, held })) =
             (self.spilled.as_deref_mut(), self.chunks.get(index))
         else {
@@ -378,13 +390,13 @@ impl Stack {
         match self.chunks.get(index) {
             None => {
                 self.chunks.push(Chunk::InMemory {
-                    bytes: vec![0; CHUNK_BYTES].into_boxed_slice(),
+                    bytes: Vec::with_capacity(CHUNK_BYTES),
                     held: None,
                 });
                 self.settle_the_chunk_that_left_the_top()
             }
             Some(&Chunk::Spilled { slot, seal }) => {
-                let mut bytes = vec![0; CHUNK_BYTES].into_boxed_slice();
+                let mut bytes = vec![0; CHUNK_BYTES];
                 if let Some(spilled) = self.spilled.as_deref_mut()
                     && let Some(file) = spilled.turn.file()
                 {
