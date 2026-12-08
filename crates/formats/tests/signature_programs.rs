@@ -229,7 +229,21 @@ fn a_search_is_charged_one_unit_for_every_93_bytes_it_searches_whatever_the_need
             needle.len()
         );
     }
-    assert_eq!(least_for(8_192, b"a"), least_for(8_192, &[b'a'; 1_024]));
+    let needle_copy = |length: u64| length.div_ceil(235);
+    assert_eq!(
+        least_for(8_192, &[b'a'; 1_024]) - least_for(8_192, b"a"),
+        needle_copy(1_024) - needle_copy(1)
+    );
+}
+
+#[test]
+fn a_search_that_fails_before_searching_is_still_charged_for_copying_its_needle() {
+    let least_for =
+        |needle: &[u8]| least_work_to_finish(|work| find_within(0, b"short", needle, work));
+    assert_eq!(
+        least_for(&[b'a'; 1_024]) - least_for(b"longer"),
+        1_024_u64.div_ceil(235) - 6_u64.div_ceil(235)
+    );
 }
 
 fn object_with(at: usize, bytes: &[u8], length: usize) -> Vec<u8> {

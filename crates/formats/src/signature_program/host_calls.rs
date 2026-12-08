@@ -175,6 +175,7 @@ fn find(run: &mut Run<'_>, needle: Pointer, length: u32, limit: i32) -> Result<u
     if length > LONGEST_NEEDLE || length == 0 || limit <= 0 {
         return Ok(FAILED);
     }
+    run.charge_bytes(ByteWork::Copy, u64::from(length))?;
     let needle = run.memory()?.bytes_at(needle, length)?.to_vec();
     let finder = memchr::memmem::Finder::new(&needle);
     let limit = u64::from(limit.cast_unsigned());
