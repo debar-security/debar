@@ -117,7 +117,7 @@ impl Entries<'_> {
             }
             Opening::Rar14 => self.not_scanned(NotScanned::UndecodedCompression, context),
             Opening::LaterFormat => self.not_scanned(NotScanned::LaterFormat, context),
-            Opening::CutShort | Opening::NotFound => {
+            Opening::CutShort | Opening::NotFound | Opening::PastTheReferencesSearch => {
                 self.not_scanned(NotScanned::Damaged, context);
             }
         }

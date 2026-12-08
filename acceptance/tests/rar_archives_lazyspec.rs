@@ -31,6 +31,7 @@ const AT_LEAST_THE_LARGEST_LINE_NUMBER: &str = "4294967295-0";
 const RAR4_MAIN_HEADER_RESERVED_AT: usize = 7 + 7;
 const SEARCH_WINDOW: usize = 2 * 1024 * 1024;
 const MARKER_LENGTH: usize = 7;
+const THE_LAST_MARKER_START_READ: usize = 2_097_136;
 
 fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
@@ -846,8 +847,9 @@ fn a_rar_is_read_from_its_marker() {
     let (directory, compiled) = databases("rar-marker-window", "");
     let archive = rar_archive(Format::Rar4, &[Entry::file("file.txt", &file)]);
     for (marker_at, found_in_the_window) in [
-        (SEARCH_WINDOW - MARKER_LENGTH, true),
-        (SEARCH_WINDOW - MARKER_LENGTH + 1, false),
+        (THE_LAST_MARKER_START_READ, true),
+        (THE_LAST_MARKER_START_READ + 1, false),
+        (SEARCH_WINDOW - MARKER_LENGTH, false),
     ] {
         let mut searched = b"Rar!".to_vec();
         searched.resize(marker_at, b'.');
@@ -863,6 +865,12 @@ fn a_rar_is_read_from_its_marker() {
             expected,
             "{REQUIREMENT} {marker_at}"
         );
+        let named: Vec<String> = if found_in_the_window {
+            Vec::new()
+        } else {
+            vec!["damaged-structure".to_owned()]
+        };
+        assert_eq!(limits(&found[0]), named, "{REQUIREMENT} {marker_at}");
     }
 
     let (directory, compiled) = databases("rar-marker-later-format", "");

@@ -82,5 +82,6 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 ## A RAR Is Read From Its Marker
 
-- An archive that starts with `Rar!` but not with a marker is read from the first marker that lies wholly within its first 2 MiB, found from its seventh byte on.
+- An archive that starts with `Rar!` but not with a marker is read from the first marker found from its seventh byte on that starts at or before offset 2,097,136.
+- A marker found only past that offset, yet wholly within the first 2 MiB, is not read; `damaged-structure` is named among the limits reached.
 - An archive of a RAR format later than RAR 5 is not read; `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.

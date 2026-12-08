@@ -15,10 +15,12 @@ const RAR14_SELF_EXTRACTOR_MARK_AT: usize = 28;
 const SEARCH_STARTS_AT: u64 = 7;
 const SEARCH_ENDS_AT: u64 = 2 * 1024 * 1024;
 const SEARCH_BYTES: u64 = SEARCH_ENDS_AT - SEARCH_STARTS_AT;
+const THE_REFERENCES_LAST_START: u64 = SEARCH_ENDS_AT - 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opening {
     Archive { format: Format, blocks_at: u64 },
+    PastTheReferencesSearch,
     Rar14,
     LaterFormat,
     CutShort,
@@ -84,6 +86,9 @@ fn rar14_counts_at(searched: &[u8], found_at: u64) -> bool {
 }
 
 fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Opening, ModuleError> {
+    if at > THE_REFERENCES_LAST_START && matches!(marker, Marker::Rar4 | Marker::Rar5) {
+        return Ok(Opening::PastTheReferencesSearch);
+    }
     Ok(match marker {
         Marker::Rar4 => Opening::Archive {
             format: Format::Rar4,
