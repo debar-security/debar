@@ -76,7 +76,7 @@ impl Layout {
     pub fn magic_is_zero(self, header: &[u8]) -> bool {
         let magic_bytes = match self {
             Self::OldBinary => 2,
-            Self::Odc | Self::Newc | Self::Crc => 1,
+            Self::Odc | Self::Newc | Self::Crc => ODC_MAGIC.len(),
         };
         header
             .get(..magic_bytes)
@@ -276,9 +276,13 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_magic_is_one_byte_in_text_layouts_and_a_whole_word_in_old_binary() {
-        assert!(Layout::Odc.magic_is_zero(&[0, b'7', 0]));
+    fn a_zero_magic_is_the_whole_magic_of_the_layout_never_only_its_first_byte() {
+        assert!(Layout::Odc.magic_is_zero(&[0; 6]));
+        assert!(Layout::Newc.magic_is_zero(&[0, 0, 0, 0, 0, 0, 7]));
+        assert!(!Layout::Odc.magic_is_zero(&[0, b'7', 0, 0, 0, 0]));
+        assert!(!Layout::Crc.magic_is_zero(&[0, 0, 0, 0, 0, b'1']));
         assert!(Layout::OldBinary.magic_is_zero(&[0, 0, 1]));
         assert!(!Layout::OldBinary.magic_is_zero(&[0, 1, 0]));
+        assert!(!Layout::Odc.magic_is_zero(&[0, 0]));
     }
 }

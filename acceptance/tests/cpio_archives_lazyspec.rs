@@ -260,7 +260,11 @@ fn a_cpio_ends_at_a_header_it_cannot_read() {
     let first = text_holding(b"nothing", "the entry before the damage", 6);
     let never = text_holding(b"nothing", "an entry after the damage", 6);
     for variant in Variant::ALL {
-        let (directory, compiled) = databases("cpio-unreadable-header", "");
+        let signatures = format!(
+            "Test.Next:{}:*:^next\\.txt$:*:*:0:*:*:\n",
+            variant.type_name()
+        );
+        let (directory, compiled) = databases("cpio-unreadable-header", &signatures);
         let before = Entry::file("first.txt", &first).record(variant);
         let after = Entry::file("never.txt", &never).record(variant);
         let mut damaged: Vec<Vec<u8>> = vec![
@@ -303,6 +307,33 @@ fn a_cpio_ends_at_a_header_it_cannot_read() {
                 "{REQUIREMENT} {variant:?}"
             );
         }
+
+        let mut starting_with_zero = after.clone();
+        starting_with_zero[0] = 0;
+        let archive = [
+            before.clone(),
+            Entry::trailer().record(variant),
+            starting_with_zero,
+            Entry::file("next.txt", &never).record(variant),
+        ]
+        .concat();
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(&first)],
+            "{REQUIREMENT} {variant:?}"
+        );
+        assert_eq!(
+            found[0]["limits"],
+            serde_json::json!(["damaged-structure"]),
+            "{REQUIREMENT} {variant:?}"
+        );
+        assert!(
+            !distinct(&found[0]).contains(&"Test.Next.UNOFFICIAL".to_owned()),
+            "{REQUIREMENT} {variant:?}"
+        );
     }
 }
 

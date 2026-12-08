@@ -28,13 +28,13 @@ What a scan finds inside a CPIO archive (old binary in either byte order, `odc`,
 ## A CPIO Is Read Past Its Trailer Until A Header Of Zeros
 
 - The entries after the trailer are scanned too.
-- A header of zeros after the trailer ends the archive.
+- A header whose magic is all zeros after the trailer ends the archive.
 
 ## A CPIO Ends At A Header It Cannot Read
 
 - The entries before that header are still scanned.
 - `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
-- A header whose magic is wrong, even another kind's, whose numbers cannot be read, or whose name runs past the end of the archive cannot be read.
+- A header whose magic is wrong, even another kind's or one that only starts with a zero byte, whose numbers cannot be read, or whose name runs past the end of the archive cannot be read.
 
 ## A CPIO Entry Cut Short By The End Of The Archive Is Scanned As Far As It Goes
 
