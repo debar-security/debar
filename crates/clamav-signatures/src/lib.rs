@@ -30,6 +30,7 @@ mod regular_expression_subsignatures;
 mod regular_expression_syntax;
 mod type_names;
 mod url_lines;
+mod whole_databases;
 
 pub use account::{
     Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
@@ -53,5 +54,10 @@ pub use program_text::MalformedProgram;
 pub use regular_expression_subsignatures::MalformedRegularExpressionSubsignature;
 pub use regular_expression_syntax::{MalformedRegularExpression, UnsupportedConstruct};
 pub use url_lines::MalformedUrlLine;
+pub use whole_databases::{
+    IMAGE_BYTES_PER_DATABASE_BYTE, RELEASE_FLOORS, SignatureForm, TEST_OBJECT, UpdateFile,
+    VerificationError, VerifiedDatabase, detached_signature_name, update_file,
+    verify_whole_database,
+};
 
 pub const FUNCTIONALITY_LEVEL: i64 = 234;

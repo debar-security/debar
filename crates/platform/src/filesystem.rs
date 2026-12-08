@@ -5,6 +5,17 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod folders;
+mod free_space;
+
+pub use folders::{
+    FileIdentity, FolderLock, FolderLockError, FolderRefusal, TimedReadError, hard_link,
+    identity_of, make_folder_read_only, make_private_folder, names_in, on_the_same_filesystem,
+    read_regular_file_within, refuse_unless_only_this_user_may_write, remove_file,
+    remove_folder_and_contents, rename, size_of, sync_folder, write_new_read_only_file,
+};
+pub use free_space::free_bytes_for_this_user;
+
 #[derive(Debug)]
 pub struct FilesystemError {
     pub operation: Operation,
@@ -19,6 +30,12 @@ pub enum Operation {
     Write,
     Sync,
     Rename,
+    Lock,
+    Inspect,
+    MakeFolder,
+    Link,
+    SetPermissions,
+    Remove,
 }
 
 impl fmt::Display for FilesystemError {
@@ -29,6 +46,12 @@ impl fmt::Display for FilesystemError {
             Operation::Write => "write",
             Operation::Sync => "flush to disk",
             Operation::Rename => "move into place",
+            Operation::Lock => "lock",
+            Operation::Inspect => "inspect",
+            Operation::MakeFolder => "make the folder",
+            Operation::Link => "link",
+            Operation::SetPermissions => "set the permissions of",
+            Operation::Remove => "remove",
         };
         write!(
             formatter,

@@ -69,6 +69,6 @@ deny = [
     { crate = "debar-matching", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar-interfaces", "debar-scan", "debar-formats", "debar-fuzz"] },
     { crate = "debar-image", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar-interfaces", "debar-scan", "debar-formats", "debar-matching", "debar-updater", "debar-compiler", "debar-clamav-signatures", "debar-fuzz"] },
     { crate = "debar-platform", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar-interfaces", "debar-scan", "debar-formats", "debar-matching", "debar-image", "debar-updater", "debar-compiler", "debar-fuzz"] },
-    { crate = "debar-compiler", reason = "a tool beside the layers is used only by the tools listed in xtask/src/layers.rs (Constitution §10)", wrappers = ["debar-updater"] },
+    { crate = "debar-updater", reason = "a tool beside the layers is used only by the interfaces layer's update command, as xtask/src/layers.rs allows (Constitution §10)", wrappers = ["debar-interfaces"] },
     { crate = "debar-clamav-signatures", reason = "a signature-format part is used only by the signature compiler (Constitution §10 and §11)", wrappers = ["debar-compiler", "debar-fuzz"] },
 ]

@@ -68,7 +68,7 @@ A **generation** is one image together with every input it was built from: the v
      - each mirror is tried at most `update.attempts` times before the next one in `update.mirrors`.
 
      When a mirror answers with a retry-later status, the updater keeps that time across runs. It stays away from that mirror until then, and reports the wait in its result and its exit status, never as an update made. The staging folder is bounded by `update.disk-space`. HTTP is allowed: integrity rests on the publisher's signature, not on the connection.
-3. **Verify, parsing only what verification needs.** Before a database is verified, only these are parsed, each bounded and fuzzed:
+3. **Verify, parsing only what verification needs.** The updater copies the folder's files into the private staging folder, and the compiler program verifies them in a child of its own, bounded and confined as the compile is (step 4), reading only the staging folder. It reports each database's name, version, signed time and floor, and the format's test object, which the updater reads back bounded and checks against the files it staged. So no format's parsing runs in the updater, and the `debar` program links neither the compiler nor a format part. Before a database is verified, only these are parsed, each bounded and fuzzed:
    - the database's fixed-size header, whose values are only hints until verified;
    - its detached signature container, at most `update.download-size`;
    - a mirror's version answer, which is a header read by range;
@@ -209,7 +209,7 @@ By design, an attacker on the network or in control of a mirror can still withho
 
 ## Build order
 
-Not started. Each build step is one outcome a reviewer can check. It writes its requirements through `/lazyspec` together with the code that meets them, and adds its settings to the settings table with the defaults above. Build steps 1 to 4 meet the piece's done-when; build step 6 completes what the first release promises.
+Build step 1 is built, but for three of its parts: the free-space check has no test, since no test can fill a filesystem without privileges; the image's identity and its signatures' age are not yet read from the image, and come with build step 2; and the private copy of an image outside the allow-list is #26's. A database whose signed contents carry no time copy is handled, but no published database lacks one, so no test shows it. The compile of the pinned databases peaks at 2.55 GiB of address space (2.28 GiB resident) on aarch64 and 3.36 GiB (2.46 GiB resident) on x86_64, and verifying them at 0.56 GiB, so `update.compile-memory` defaults to 5 GiB. Each build step is one outcome a reviewer can check. It writes its requirements through `/lazyspec` together with the code that meets them, and adds its settings to the settings table with the defaults above. Build steps 1 to 4 meet the piece's done-when; build step 6 completes what the first release promises.
 
 1. **Publish a generation from a folder.**
    - **Builds:**

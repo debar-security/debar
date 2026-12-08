@@ -251,6 +251,7 @@ dependencies = [
  "debar-matching",
  "debar-platform",
  "debar-scan",
+ "debar-updater",
  "flate2",
  "lzma-rust2",
  "ppmd-rust",
@@ -293,6 +294,13 @@ dependencies = [
  "debar-formats",
  "debar-image",
  "debar-matching",
+ "debar-platform",
+]
+
+[[package]]
+name = "debar-updater"
+version = "0.0.0"
+dependencies = [
  "debar-platform",
 ]
 

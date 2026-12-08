@@ -10,6 +10,7 @@ members = [
     "crates/matching",
     "crates/platform",
     "crates/scan",
+    "crates/updater",
     "xtask",
 ]
 exclude = ["fuzz"]
@@ -33,6 +34,7 @@ debar-image = { path = "crates/image" }
 debar-matching = { path = "crates/matching" }
 debar-platform = { path = "crates/platform" }
 debar-scan = { path = "crates/scan" }
+debar-updater = { path = "crates/updater" }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 libc = { version = "=0.2.191", default-features = false }
 lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std"] }

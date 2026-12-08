@@ -1,0 +1,364 @@
+use std::fmt::Write as _;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use debar_platform::filesystem::{
+    FileIdentity, hard_link, identity_of, make_folder_read_only, make_private_folder,
+    read_regular_file_within, remove_folder_and_contents, rename, size_of, sync_folder,
+    write_new_read_only_file,
+};
+
+use crate::compiler_child::{CompileConfinement, compile_in_a_child};
+use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
+use crate::staging::{STAGING_PREFIX, random_name, text_names_in};
+use crate::update_error::UpdateError;
+use crate::{ImageCheck, UpdateSettings};
+
+const GENERATIONS_FOLDER: &str = "generations";
+const UNFINISHED_PREFIX: &str = ".building-";
+const DATABASES_FOLDER: &str = "databases";
+const OWN_DATABASES_FOLDER: &str = "own-databases";
+const COMPILED_FOLDER: &str = "compiled";
+const IMAGE_FILE: &str = "image";
+const ACCOUNT_FILE: &str = "account.json";
+const RECORD_FILE: &str = "databases.list";
+const UNKNOWN_TIME: &str = "unknown";
+const NAME_DIGITS: usize = 20;
+
+pub(crate) struct Generations {
+    root: PathBuf,
+}
+
+impl Generations {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+impl Generations {
+    pub(crate) fn in_directory(directory: &Path) -> Result<Self, UpdateError> {
+        let root = directory.join(GENERATIONS_FOLDER);
+        match make_private_folder(&root) {
+            Ok(()) => {}
+            Err(error) if error.reason.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(UpdateError::Filesystem(error)),
+        }
+        Ok(Self { root })
+    }
+
+    pub(crate) fn sweep_unfinished(&self) -> Result<(), UpdateError> {
+        for name in text_names_in(&self.root)? {
+            if name.starts_with(UNFINISHED_PREFIX) || name.starts_with(STAGING_PREFIX) {
+                remove_folder_and_contents(&self.root.join(name))
+                    .map_err(UpdateError::Filesystem)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finished(&self) -> Result<Vec<Generation>, UpdateError> {
+        Ok(text_names_in(&self.root)?
+            .into_iter()
+            .filter(|name| {
+                name.len() == NAME_DIGITS && name.bytes().all(|byte| byte.is_ascii_digit())
+            })
+            .map(|name| Generation {
+                folder: self.root.join(&name),
+                name,
+            })
+            .collect())
+    }
+
+    pub(crate) fn current(&self, image_path: &Path) -> Result<Option<Generation>, UpdateError> {
+        let Some(published) = identity_of(image_path).map_err(UpdateError::Filesystem)? else {
+            return Ok(None);
+        };
+        for generation in self.finished()? {
+            if generation.image_identity()? == Some(published) {
+                return Ok(Some(generation));
+            }
+        }
+        Ok(None)
+    }
+
+    fn next_name(&self) -> Result<String, UpdateError> {
+        let newest = self
+            .finished()?
+            .iter()
+            .filter_map(|generation| generation.name.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        Ok(format!("{:0NAME_DIGITS$}", newest.saturating_add(1)))
+    }
+}
+
+pub(crate) struct Generation {
+    folder: PathBuf,
+    name: String,
+}
+
+impl Generation {
+    fn databases_folder(&self) -> PathBuf {
+        self.folder.join(DATABASES_FOLDER)
+    }
+
+    fn own_databases_folder(&self) -> PathBuf {
+        self.folder.join(OWN_DATABASES_FOLDER)
+    }
+
+    pub(crate) fn image_path(&self) -> PathBuf {
+        self.folder.join(COMPILED_FOLDER).join(IMAGE_FILE)
+    }
+
+    fn image_identity(&self) -> Result<Option<FileIdentity>, UpdateError> {
+        identity_of(&self.image_path()).map_err(UpdateError::Filesystem)
+    }
+
+    pub(crate) fn image_bytes(&self) -> Result<u64, UpdateError> {
+        size_of(&self.image_path()).map_err(UpdateError::Filesystem)
+    }
+
+    pub(crate) fn records(&self) -> Result<Vec<DatabaseRecord>, UpdateError> {
+        let path = self.folder.join(RECORD_FILE);
+        let text = read_regular_file_within(&path, MOST_RECORD_BYTES, RECORD_READ_TIME)
+            .map_err(UpdateError::SourceRead)?;
+        let malformed = || UpdateError::GenerationRecordMalformed { path: path.clone() };
+        let text = String::from_utf8(text).map_err(|_| malformed())?;
+        text.lines()
+            .map(|line| parse_record(line).ok_or_else(malformed))
+            .collect()
+    }
+
+    pub(crate) fn own_databases_match(
+        &self,
+        own: &OwnDatabases,
+        most_bytes: u64,
+    ) -> Result<bool, UpdateError> {
+        let held = OwnDatabases::read_folder(&self.own_databases_folder(), most_bytes)?;
+        Ok(held.files == own.files)
+    }
+}
+
+const MOST_RECORD_BYTES: u64 = 1024 * 1024;
+const RECORD_READ_TIME: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn parse_record(line: &str) -> Option<DatabaseRecord> {
+    let mut fields = line.split(' ');
+    let name = fields.next()?.to_owned();
+    let version = fields.next()?.parse().ok()?;
+    let signed_time = match fields.next()? {
+        UNKNOWN_TIME => SignedTime::Unknown,
+        seconds => SignedTime::SecondsSinceTheEpoch(seconds.parse().ok()?),
+    };
+    let bytes = fields.next()?.parse().ok()?;
+    let files = fields.next()?.split(',').map(str::to_owned).collect();
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(DatabaseRecord {
+        name,
+        version,
+        signed_time,
+        bytes,
+        files,
+    })
+}
+
+fn record_text(records: &[DatabaseRecord]) -> String {
+    records.iter().fold(String::new(), |mut text, record| {
+        let signed_time = match record.signed_time {
+            SignedTime::SecondsSinceTheEpoch(seconds) => seconds.to_string(),
+            SignedTime::Unknown => UNKNOWN_TIME.to_owned(),
+        };
+        let _ = writeln!(
+            text,
+            "{} {} {signed_time} {} {}",
+            record.name,
+            record.version,
+            record.bytes,
+            record.files.join(",")
+        );
+        text
+    })
+}
+
+pub(crate) struct OwnDatabases {
+    files: Vec<(String, Vec<u8>)>,
+}
+
+impl OwnDatabases {
+    pub(crate) fn read(settings: &UpdateSettings) -> Result<Self, UpdateError> {
+        match &settings.own_databases {
+            Some(folder) => Self::read_folder(folder, settings.download_size),
+            None => Ok(Self { files: Vec::new() }),
+        }
+    }
+
+    fn read_folder(folder: &Path, most_bytes: u64) -> Result<Self, UpdateError> {
+        let mut files = Vec::new();
+        for name in text_names_in(folder)? {
+            let contents =
+                read_regular_file_within(&folder.join(&name), most_bytes, RECORD_READ_TIME)
+                    .map_err(UpdateError::SourceRead)?;
+            files.push((name, contents));
+        }
+        Ok(Self { files })
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.files
+            .iter()
+            .map(|(_, contents)| u64::try_from(contents.len()).unwrap_or(u64::MAX))
+            .fold(0, u64::saturating_add)
+    }
+}
+
+pub(crate) struct BuildingGeneration<'a> {
+    generations: &'a Generations,
+    folder: PathBuf,
+}
+
+pub(crate) struct FinishedGeneration {
+    generation: Generation,
+    confinement: CompileConfinement,
+}
+
+impl FinishedGeneration {
+    pub(crate) fn name(&self) -> &str {
+        &self.generation.name
+    }
+
+    pub(crate) fn image_path(&self) -> PathBuf {
+        self.generation.image_path()
+    }
+
+    pub(crate) fn confinement(&self) -> &CompileConfinement {
+        &self.confinement
+    }
+}
+
+impl<'a> BuildingGeneration<'a> {
+    pub(crate) fn start(generations: &'a Generations) -> Result<Self, UpdateError> {
+        let folder = generations.root.join(random_name(UNFINISHED_PREFIX)?);
+        make_private_folder(&folder).map_err(UpdateError::Filesystem)?;
+        Ok(Self {
+            generations,
+            folder,
+        })
+    }
+
+    pub(crate) fn complete(
+        self,
+        current: Option<&Generation>,
+        set: &DatabaseSet,
+        own_databases: &OwnDatabases,
+        settings: &UpdateSettings,
+        test_object: &[u8],
+        check_image_as_a_scanner_would: ImageCheck<'_>,
+    ) -> Result<FinishedGeneration, UpdateError> {
+        match self.fill(
+            current,
+            set,
+            own_databases,
+            settings,
+            test_object,
+            check_image_as_a_scanner_would,
+        ) {
+            Ok(finished) => Ok(finished),
+            Err(error) => match remove_folder_and_contents(&self.folder) {
+                Ok(()) => Err(error),
+                Err(removal) => Err(UpdateError::Discarded {
+                    error: Box::new(error),
+                    removal,
+                }),
+            },
+        }
+    }
+
+    fn fill(
+        &self,
+        current: Option<&Generation>,
+        set: &DatabaseSet,
+        own_databases: &OwnDatabases,
+        settings: &UpdateSettings,
+        test_object: &[u8],
+        check_image_as_a_scanner_would: ImageCheck<'_>,
+    ) -> Result<FinishedGeneration, UpdateError> {
+        let databases = self.folder.join(DATABASES_FOLDER);
+        let own = self.folder.join(OWN_DATABASES_FOLDER);
+        let compiled = self.folder.join(COMPILED_FOLDER);
+        for folder in [&databases, &own, &compiled] {
+            make_private_folder(folder).map_err(UpdateError::Filesystem)?;
+        }
+        if let Some(current) = current {
+            link_kept_databases(current, set.kept(), &databases)?;
+        }
+        link_taken_databases(set, &databases)?;
+        write_own_databases(own_databases, &own)?;
+        write_new_read_only_file(
+            &self.folder.join(RECORD_FILE),
+            record_text(&set.records()).as_bytes(),
+        )
+        .map_err(UpdateError::Filesystem)?;
+        let image = compiled.join(IMAGE_FILE);
+        let confinement = compile_in_a_child(
+            &[&databases, &own],
+            &image,
+            &compiled.join(ACCOUNT_FILE),
+            settings,
+        )?;
+        check_image_as_a_scanner_would(&image, test_object)
+            .map_err(|reason| UpdateError::ImageRefused { reason })?;
+        for folder in [&databases, &own, &compiled] {
+            seal(folder)?;
+        }
+        let name = self.generations.next_name()?;
+        let finished = self.generations.root.join(&name);
+        seal(&self.folder)?;
+        rename(&self.folder, &finished).map_err(UpdateError::Filesystem)?;
+        sync_folder(&self.generations.root).map_err(UpdateError::Filesystem)?;
+        Ok(FinishedGeneration {
+            generation: Generation {
+                folder: finished,
+                name,
+            },
+            confinement,
+        })
+    }
+}
+
+fn seal(folder: &Path) -> Result<(), UpdateError> {
+    sync_folder(folder).map_err(UpdateError::Filesystem)?;
+    make_folder_read_only(folder).map_err(UpdateError::Filesystem)
+}
+
+fn link_kept_databases(
+    current: &Generation,
+    kept: &[DatabaseRecord],
+    into: &Path,
+) -> Result<(), UpdateError> {
+    let from = current.databases_folder();
+    for file_name in kept.iter().flat_map(|record| &record.files) {
+        hard_link(&from.join(file_name), &into.join(file_name)).map_err(UpdateError::Filesystem)?;
+    }
+    Ok(())
+}
+
+fn link_taken_databases(set: &DatabaseSet, into: &Path) -> Result<(), UpdateError> {
+    for taken in set.taken() {
+        for file in &taken.files {
+            let name = file
+                .file_name()
+                .ok_or_else(|| UpdateError::FileNameNotText(file.clone()))?;
+            hard_link(file, &into.join(name)).map_err(UpdateError::Filesystem)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_own_databases(own_databases: &OwnDatabases, into: &Path) -> Result<(), UpdateError> {
+    for (name, contents) in &own_databases.files {
+        write_new_read_only_file(&into.join(name), contents).map_err(UpdateError::Filesystem)?;
+    }
+    Ok(())
+}

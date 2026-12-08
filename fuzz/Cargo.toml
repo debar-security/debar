@@ -54,6 +54,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "whole_databases"
+path = "../crates/clamav-signatures/fuzz_targets/whole_databases.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "signed_container"
 path = "../crates/clamav-signatures/fuzz_targets/signed_container.rs"
 test = false

@@ -2,20 +2,25 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use debar_image::{DECLARED_LENGTH_PREFIX_BYTES, declared_image_length};
 use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
-use debar_platform::mapped_file::{DeclaredLength, MappingRules};
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime};
+use debar_updater::UpdateSettings;
 use sha2::{Digest as _, Sha256};
+use std::time::Duration;
 use toml::{Table, Value as TomlValue};
 
 use crate::comparison_report::lowercase_hex;
-use crate::setting_values::{MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken};
+use crate::setting_values::{
+    Amount, MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken,
+};
 use crate::settings_table::{
-    DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_SPILL_DIRECTORY,
-    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
+    DEFAULT_COMPILE_MEMORY, DEFAULT_COMPILE_TIME_MILLISECONDS, DEFAULT_DOWNLOAD_SIZE,
+    DEFAULT_DOWNLOAD_TIME_MILLISECONDS, DEFAULT_IMAGE_PATH, DEFAULT_MAX_AGE_MILLISECONDS,
+    DEFAULT_SPILL_DIRECTORY, DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX,
+    LARGEST_COMPILE_MEMORY, LARGEST_DOWNLOAD_SIZE, SCOPE_SEPARATOR, Setting, SettingId,
+    settings_table,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,8 +29,6 @@ pub struct CommandSettings {
     pub scans_at_once: Threads,
     pub deepest_level: u64,
     pub spill_directory: PathBuf,
-    pub image_copy_directory: PathBuf,
-    pub image_largest_copied: u64,
 }
 
 impl CommandSettings {
@@ -37,50 +40,28 @@ impl CommandSettings {
                 .unwrap_or(ThreadCount::ONE),
         }
     }
-
-    #[must_use]
-    pub fn mapping_rules(&self) -> MappingRules<'_> {
-        MappingRules {
-            copy_directory: &self.image_copy_directory,
-            largest_copied: self.image_largest_copied,
-            declared_length: IMAGE_DECLARED_LENGTH,
-        }
-    }
 }
-
-const IMAGE_DECLARED_LENGTH: DeclaredLength = DeclaredLength {
-    prefix_bytes: DECLARED_LENGTH_PREFIX_BYTES,
-    of: declared_image_length,
-};
 
 fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) {
     match (id, value) {
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
         (SettingId::ScansAtOnce, Value::Threads(threads)) => command.scans_at_once = threads,
         (SettingId::WalkDepth, Value::Count(levels)) => command.deepest_level = levels,
-        (SettingId::SpillDirectory, Value::Directory(path)) => command.spill_directory = path,
-        (SettingId::ImageCopyDirectory, Value::Directory(path)) => {
-            command.image_copy_directory = path;
-        }
-        (SettingId::ImageLargestCopied, Value::Amount(amount)) => {
-            if let Some(largest) = amount.limit() {
-                command.image_largest_copied = largest;
-            }
-        }
+        (SettingId::SpillDirectory, Value::Path(path)) => command.spill_directory = path,
         (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
-            | SettingId::SpillDirectory
-            | SettingId::ImageCopyDirectory
-            | SettingId::ImageLargestCopied,
+            | SettingId::SpillDirectory,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
             | Value::Threads(_)
-            | Value::Directory(_),
+            | Value::Path(_)
+            | Value::Absent
+            | Value::Versions(_),
         )
         | (
             SettingId::FileSize
@@ -109,7 +90,90 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
-            | SettingId::RawOnly,
+            | SettingId::RawOnly
+            | SettingId::ImagePath
+            | SettingId::UpdateDirectory
+            | SettingId::OwnDatabases
+            | SettingId::MinimumVersions
+            | SettingId::MaxAge
+            | SettingId::CompileMemory
+            | SettingId::CompileTime
+            | SettingId::DownloadSize
+            | SettingId::DownloadTime
+            | SettingId::ConfinementRequired,
+            _,
+        ) => {}
+    }
+}
+
+fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
+    let as_duration = |amount: Amount| amount.limit().map(Duration::from_millis);
+    match (id, value) {
+        (SettingId::ImagePath, Value::Path(path)) => update.image_path = path,
+        (SettingId::UpdateDirectory, Value::Path(path)) => update.directory = path,
+        (SettingId::OwnDatabases, Value::Path(path)) => update.own_databases = Some(path),
+        (SettingId::OwnDatabases, Value::Absent) => update.own_databases = None,
+        (SettingId::MinimumVersions, Value::Versions(versions)) => {
+            update.minimum_versions = versions;
+        }
+        (SettingId::MaxAge, Value::Amount(amount)) => update.max_age = as_duration(amount),
+        (SettingId::CompileMemory, Value::Amount(amount)) => {
+            update.compile_memory = amount.limit().unwrap_or(LARGEST_COMPILE_MEMORY);
+        }
+        (SettingId::CompileTime, Value::Amount(amount)) => {
+            update.compile_time = as_duration(amount).unwrap_or(Duration::MAX);
+        }
+        (SettingId::DownloadSize, Value::Amount(amount)) => {
+            update.download_size = amount.limit().unwrap_or(LARGEST_DOWNLOAD_SIZE);
+        }
+        (SettingId::DownloadTime, Value::Amount(amount)) => {
+            update.download_time = as_duration(amount).unwrap_or(Duration::MAX);
+        }
+        (SettingId::ConfinementRequired, Value::Switch(required)) => {
+            update.confinement_required = required;
+        }
+        (
+            SettingId::ImagePath
+            | SettingId::UpdateDirectory
+            | SettingId::OwnDatabases
+            | SettingId::MinimumVersions
+            | SettingId::MaxAge
+            | SettingId::CompileMemory
+            | SettingId::CompileTime
+            | SettingId::DownloadSize
+            | SettingId::DownloadTime
+            | SettingId::ConfinementRequired
+            | SettingId::FileSize
+            | SettingId::ScanSize
+            | SettingId::Files
+            | SettingId::Depth
+            | SettingId::ScanTime
+            | SettingId::DecodedScriptSize
+            | SettingId::VbaModuleSize
+            | SettingId::RegularExpressionObjectSize
+            | SettingId::NormalisedPageSize
+            | SettingId::PageWithoutTagsSize
+            | SettingId::NormalisedTextSize
+            | SettingId::ModuleOutputs
+            | SettingId::ReadsPerScannedByte
+            | SettingId::SectionHashBytesPerObjectByte
+            | SettingId::IconGroupEntries
+            | SettingId::RegularExpressionSteps
+            | SettingId::RegularExpressionChoices
+            | SettingId::RegularExpressionStack
+            | SettingId::RegularExpressionInstructionsPerStep
+            | SettingId::WholeObjectBytes
+            | SettingId::SecondPassPrograms
+            | SettingId::ProducedBytes
+            | SettingId::Decoder
+            | SettingId::EveryMatch
+            | SettingId::PotentiallyUnwanted
+            | SettingId::HeuristicPrecedence
+            | SettingId::RawOnly
+            | SettingId::OutputFormat
+            | SettingId::ScansAtOnce
+            | SettingId::WalkDepth
+            | SettingId::SpillDirectory,
             _,
         ) => {}
     }
@@ -396,13 +460,31 @@ impl EffectiveSettings {
             scans_at_once: Threads::Auto,
             deepest_level: DEFAULT_WALK_DEPTH,
             spill_directory: PathBuf::from(DEFAULT_SPILL_DIRECTORY),
-            image_copy_directory: PathBuf::from(DEFAULT_IMAGE_COPY_DIRECTORY),
-            image_largest_copied: DEFAULT_LARGEST_IMAGE_COPIED,
         };
         for entry in &self.settings {
             apply_to_command(entry.setting.id, entry.value.clone(), &mut command);
         }
         command
+    }
+
+    #[must_use]
+    pub fn update_settings(&self) -> UpdateSettings {
+        let mut update = UpdateSettings {
+            image_path: PathBuf::from(DEFAULT_IMAGE_PATH),
+            directory: PathBuf::from(DEFAULT_UPDATE_DIRECTORY),
+            own_databases: None,
+            minimum_versions: Vec::new(),
+            max_age: Some(Duration::from_millis(DEFAULT_MAX_AGE_MILLISECONDS)),
+            compile_memory: DEFAULT_COMPILE_MEMORY,
+            compile_time: Duration::from_millis(DEFAULT_COMPILE_TIME_MILLISECONDS),
+            download_size: DEFAULT_DOWNLOAD_SIZE,
+            download_time: Duration::from_millis(DEFAULT_DOWNLOAD_TIME_MILLISECONDS),
+            confinement_required: false,
+        };
+        for entry in &self.settings {
+            apply_to_update(entry.setting.id, entry.value.clone(), &mut update);
+        }
+        update
     }
 
     #[must_use]
@@ -555,15 +637,25 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Switch(_)
             | Value::OutputFormat(_)
             | Value::Threads(_)
-            | Value::Directory(_),
+            | Value::Path(_)
+            | Value::Absent
+            | Value::Versions(_),
         )
         | (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
-            | SettingId::ImageCopyDirectory
-            | SettingId::ImageLargestCopied,
+            | SettingId::ImagePath
+            | SettingId::UpdateDirectory
+            | SettingId::OwnDatabases
+            | SettingId::MinimumVersions
+            | SettingId::MaxAge
+            | SettingId::CompileMemory
+            | SettingId::CompileTime
+            | SettingId::DownloadSize
+            | SettingId::DownloadTime
+            | SettingId::ConfinementRequired,
             _,
         ) => {}
     }
@@ -605,7 +697,11 @@ mod tests {
                 Value::Depth(level) => Value::Depth(
                     debar_scan::DeepestLevel::new(level.level().checked_sub(1).unwrap()).unwrap(),
                 ),
-                Value::OutputFormat(_) | Value::Threads(_) | Value::Directory(_) => continue,
+                Value::OutputFormat(_)
+                | Value::Threads(_)
+                | Value::Path(_)
+                | Value::Absent
+                | Value::Versions(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");
         }

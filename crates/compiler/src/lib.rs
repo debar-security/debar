@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod account_report;
+mod whole_database_folder;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -12,11 +13,15 @@ use debar_platform::filesystem::{
 };
 
 pub use account_report::account_report;
+pub use whole_database_folder::{FolderRefused, verify_whole_database_folder};
+
+pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
 
 #[derive(Debug)]
 pub enum CompileError {
     Filesystem(FilesystemError),
     FileNameNotText(PathBuf),
+    SameNameTwice(String),
     Database(DatabaseError),
     Build(BuildError),
     BuiltImageUnreadable(ImageError),
@@ -28,6 +33,9 @@ impl fmt::Display for CompileError {
             Self::Filesystem(error) => write!(formatter, "{error}"),
             Self::FileNameNotText(path) => {
                 write!(formatter, "{} has a name that is not UTF-8", path.display())
+            }
+            Self::SameNameTwice(name) => {
+                write!(formatter, "two of the folders hold a file named {name}")
             }
             Self::Database(error) => write!(formatter, "cannot compile the databases: {error}"),
             Self::Build(error) => write!(formatter, "cannot build the image: {error}"),
@@ -46,14 +54,23 @@ pub struct Compilation {
 }
 
 pub fn compile_directory(directory: &Path) -> Result<Compilation, CompileError> {
-    let mut contents = Vec::new();
-    for path in regular_files_in(directory).map_err(CompileError::Filesystem)? {
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| CompileError::FileNameNotText(path.clone()))?
-            .to_owned();
-        contents.push((name, read_file(&path).map_err(CompileError::Filesystem)?));
+    compile_directories(&[directory])
+}
+
+pub fn compile_directories(directories: &[&Path]) -> Result<Compilation, CompileError> {
+    let mut contents: Vec<(String, Vec<u8>)> = Vec::new();
+    for directory in directories {
+        for path in regular_files_in(directory).map_err(CompileError::Filesystem)? {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| CompileError::FileNameNotText(path.clone()))?
+                .to_owned();
+            if contents.iter().any(|(held, _)| *held == name) {
+                return Err(CompileError::SameNameTwice(name));
+            }
+            contents.push((name, read_file(&path).map_err(CompileError::Filesystem)?));
+        }
     }
     let files: Vec<DatabaseFile<'_>> = contents
         .iter()
@@ -67,11 +84,11 @@ pub fn compile_directory(directory: &Path) -> Result<Compilation, CompileError> 
 }
 
 pub fn compile_to_files(
-    databases: &Path,
+    databases: &[&Path],
     image_path: &Path,
     report_path: &Path,
 ) -> Result<Compilation, CompileError> {
-    let compilation = compile_directory(databases)?;
+    let compilation = compile_directories(databases)?;
     let report = account_report(&compilation.account, &compilation.image)
         .map_err(CompileError::BuiltImageUnreadable)?;
     publish_read_only_file(image_path, &compilation.image).map_err(CompileError::Filesystem)?;

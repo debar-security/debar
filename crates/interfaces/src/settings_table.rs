@@ -16,13 +16,18 @@ use debar_matching::{
 use crate::setting_values::{Amount, Kind, OutputFormat};
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = debar_scan::DEFAULT_SPILL_DIRECTORY;
-pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = debar_platform::mapped_file::DEFAULT_COPY_DIRECTORY;
-pub const DEFAULT_LARGEST_IMAGE_COPIED: u64 = debar_platform::mapped_file::DEFAULT_LARGEST_COPIED;
-const LARGEST_IMAGE_COPIED_TAKEN: u64 = 1024 * 1024 * 1024 * 1024;
+pub const DEFAULT_IMAGE_PATH: &str = "/var/lib/debar/image";
+pub const DEFAULT_UPDATE_DIRECTORY: &str = "/var/lib/debar/updates";
+pub const DEFAULT_MAX_AGE_MILLISECONDS: u64 = 3 * 24 * 60 * 60 * 1000;
+pub const DEFAULT_COMPILE_MEMORY: u64 = 5 << 30;
+pub const LARGEST_COMPILE_MEMORY: u64 = 1 << 40;
+pub const DEFAULT_COMPILE_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
+pub const DEFAULT_DOWNLOAD_SIZE: u64 = 512 << 20;
+pub const LARGEST_DOWNLOAD_SIZE: u64 = 64 << 30;
+pub const DEFAULT_DOWNLOAD_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
-    Image,
     Limits,
     Memory,
     Matching,
@@ -30,13 +35,15 @@ pub enum Scope {
     Spill,
     Threads,
     Walk,
+    Image,
+    Update,
+    Confinement,
 }
 
 impl Scope {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Image => "image",
             Self::Limits => "limits",
             Self::Memory => "memory",
             Self::Matching => "matching",
@@ -44,6 +51,9 @@ impl Scope {
             Self::Spill => "spill",
             Self::Threads => "threads",
             Self::Walk => "walk",
+            Self::Image => "image",
+            Self::Update => "update",
+            Self::Confinement => "confinement",
         }
     }
 
@@ -51,7 +61,12 @@ impl Scope {
     pub const fn changes_results(self) -> bool {
         match self {
             Self::Limits | Self::Memory | Self::Matching | Self::Walk => true,
-            Self::Image | Self::Output | Self::Spill | Self::Threads => false,
+            Self::Output
+            | Self::Spill
+            | Self::Threads
+            | Self::Image
+            | Self::Update
+            | Self::Confinement => false,
         }
     }
 
@@ -59,7 +74,13 @@ impl Scope {
     pub const fn reaches_the_scan_core(self) -> bool {
         match self {
             Self::Limits | Self::Memory | Self::Matching => true,
-            Self::Image | Self::Output | Self::Spill | Self::Threads | Self::Walk => false,
+            Self::Output
+            | Self::Spill
+            | Self::Threads
+            | Self::Walk
+            | Self::Image
+            | Self::Update
+            | Self::Confinement => false,
         }
     }
 }
@@ -97,8 +118,16 @@ pub enum SettingId {
     ScansAtOnce,
     WalkDepth,
     SpillDirectory,
-    ImageCopyDirectory,
-    ImageLargestCopied,
+    ImagePath,
+    UpdateDirectory,
+    OwnDatabases,
+    MinimumVersions,
+    MaxAge,
+    CompileMemory,
+    CompileTime,
+    DownloadSize,
+    DownloadTime,
+    ConfinementRequired,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +196,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 33] {
+pub fn settings_table() -> [Setting; 41] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -625,33 +654,145 @@ pub fn settings_table() -> [Setting; 33] {
             applies: Applies::AtRestart,
         },
         Setting {
-            id: SettingId::ImageCopyDirectory,
+            id: SettingId::ImagePath,
             scope: Scope::Image,
-            setting: "copy-directory",
-            kind: Kind::Directory {
-                default: DEFAULT_IMAGE_COPY_DIRECTORY,
+            setting: "path",
+            kind: Kind::File {
+                default: DEFAULT_IMAGE_PATH,
             },
-            does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it.",
+            does: "The compiled image `debar update` publishes, by one rename of a whole generation's image over this path. It must be on the same filesystem as `update.directory`, in a folder only this user may write.",
             bound: Bound::Resource {
-                bounds: "the filesystem that holds the copy of an image Debar does not map in place",
-                sizing: "that filesystem needs room for one copy of the image for each Debar process using one; an image on a listed filesystem is never copied",
+                bounds: "where the one published image is",
+                sizing: "the image takes about twice its databases' size on disk, shared by a hard link with its generation",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },
         Setting {
-            id: SettingId::ImageLargestCopied,
-            scope: Scope::Image,
-            setting: "largest-copied",
-            kind: Kind::BoundedSize {
-                default: DEFAULT_LARGEST_IMAGE_COPIED,
-                largest: LARGEST_IMAGE_COPIED_TAKEN,
+            id: SettingId::UpdateDirectory,
+            scope: Scope::Update,
+            setting: "directory",
+            kind: Kind::Directory {
+                default: DEFAULT_UPDATE_DIRECTORY,
             },
-            does: "The largest image Debar copies into `image.copy-directory` before mapping it; a larger image is refused, naming both sizes, before anything is written there. Only the length the image's header declares is copied: an image longer or shorter than it declares is refused, and so is a copy the filesystem of `image.copy-directory` has no room for, naming the room needed and the room available. It takes no `unbounded`, and a value over 1 TiB is refused. An image on a filesystem Debar maps in place from is never copied, whatever its size.",
+            does: "Where `debar update` keeps each generation (an image with the verified databases and the own databases it was built from) and its lock. It must be owned by this user and writable by no other.",
             bound: Bound::Resource {
-                bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
-                sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, and copying takes time in proportion to the image's size",
+                bounds: "the filesystem holding every generation",
+                sizing: "each generation holds its image and the databases that changed; an update refuses to start without room for its downloads and one image",
             },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::OwnDatabases,
+            scope: Scope::Update,
+            setting: "own-databases",
+            kind: Kind::OptionalDirectory,
+            does: "A folder of the operator's own unsigned signature files, copied into each generation and compiled with the publisher's databases. They are taken from nowhere else. It must be owned by this user and writable by no other.",
+            bound: Bound::Resource {
+                bounds: "the operator's own files compiled into each image",
+                sizing: "each file is read whole, up to `update.download-size`, and copied into each generation",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::MinimumVersions,
+            scope: Scope::Update,
+            setting: "minimum-versions",
+            kind: Kind::Versions,
+            does: "The lowest version of each database `debar update` takes, beside the version the current generation holds and the one this release was tested with; a database below any of them is refused.",
+            bound: Bound::Resource {
+                bounds: "how far back a source may take a database",
+                sizing: "it costs nothing; it only refuses",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::MaxAge,
+            scope: Scope::Update,
+            setting: "max-age",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_MAX_AGE_MILLISECONDS),
+            },
+            does: "The oldest the newest signed database in a set may be for `debar update` to take it, by the time its publisher signed it; `unbounded` takes a frozen set on purpose.",
+            bound: Bound::Resource {
+                bounds: "how stale a set of databases may be when it is taken",
+                sizing: "it costs nothing; it only refuses",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::CompileMemory,
+            scope: Scope::Update,
+            setting: "compile-memory",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_COMPILE_MEMORY,
+                largest: LARGEST_COMPILE_MEMORY,
+            },
+            does: "The memory the compiler's own process may reserve; it sets this limit on itself before it reads a byte, and a compile that reaches it fails the update.",
+            bound: Bound::Resource {
+                bounds: "the address space of the compiler's process",
+                sizing: "the compile of the official databases reserves most of it; it is returned when the compile ends",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::CompileTime,
+            scope: Scope::Update,
+            setting: "compile-time",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_COMPILE_TIME_MILLISECONDS),
+            },
+            does: "How long the compiler's process may run before `debar update` ends it and fails the update.",
+            bound: Bound::Resource {
+                bounds: "the time one compile may take",
+                sizing: "the compile takes processor time in proportion to the databases' signatures",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::DownloadSize,
+            scope: Scope::Update,
+            setting: "download-size",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_DOWNLOAD_SIZE,
+                largest: LARGEST_DOWNLOAD_SIZE,
+            },
+            does: "The largest file `debar update` reads from its source; a larger one fails the update.",
+            bound: Bound::Resource {
+                bounds: "the bytes of one file taken in",
+                sizing: "each file taken is held in memory while it is verified",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::DownloadTime,
+            scope: Scope::Update,
+            setting: "download-time",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_DOWNLOAD_TIME_MILLISECONDS),
+            },
+            does: "How long reading one file from the source may take; a read still blocked then, as on a stalled shared filesystem, fails the update and releases its locks.",
+            bound: Bound::Resource {
+                bounds: "the time one file is read for",
+                sizing: "a read left blocked holds one thread until it returns",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ConfinementRequired,
+            scope: Scope::Confinement,
+            setting: "required",
+            kind: Kind::Switch { default: false },
+            does: "Whether Debar refuses to go on when the operating system cannot confine it; `debar update` then refuses to compile unconfined.",
+            bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },

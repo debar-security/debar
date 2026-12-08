@@ -1,0 +1,60 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Updates
+
+What `debar update --from FOLDER` does with a folder the publisher's mirroring tool fills, and what it leaves at `image.path`.
+
+## debar update Publishes A Folder's Signed Databases As One Generation At image.path
+
+- The image at `image.path` is the same file as the image of one generation in `update.directory`, which also holds the databases it was built from.
+- A scan through `image.path` detects the format's test object.
+- It exits 0 and prints the generation and each database's version and signed time.
+- Run again on the same folder, it publishes nothing and says nothing is new.
+
+## An Update Takes Only Whole Databases Their Publisher Signed
+
+- A database changed by one byte is refused, with its detached signature and without it.
+- A folder holding a locally patched, unsigned or loose database is refused.
+- A refused update exits 1, says `image.path` is unchanged, and leaves it as it was: the same file, or none.
+
+## A Database's Version Is Read Only From What Its Signature Covers
+
+- An old database whose header claims a newer version is refused, with its detached signature renamed to match and without it.
+- A database signed only by the signature in its header is taken, with the version its signed contents carry.
+
+## An Update Refuses A Database Below Its Floor
+
+- A database below `update.minimum-versions` is refused, naming the floor.
+
+## An Update Refuses A Set Whose Newest Signature Is Older Than update.max-age
+
+- The age is counted from the newest time a publisher signed a database in the set.
+- `unbounded` takes a set of any age.
+
+## The Compile Runs In Its Own Process Within update.compile-memory And update.compile-time
+
+- A compile that needs more than `update.compile-memory` fails the update.
+- A compile still running at `update.compile-time` is ended and fails the update.
+- Either leaves `image.path` as it was.
+- On a system that can confine it, the update says the compile ran confined.
+
+## A Change To update.own-databases Alone Publishes A New Generation
+
+- The operator's own signatures are detected through the new image.
+
+## A Folder Read That Does Not Return Fails The Update Within update.download-time
+
+- The update ends and exits 1, and the next update runs.
+
+## An Update Refuses Folders Other Users Could Write, And Runs Only Once At A Time
+
+- `update.directory` writable by others is refused, naming it.
+- While another updater holds the lock, an update ends at once, naming the lock.
+
+## An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image
+
+- After the updater is killed at any point, `image.path` is either absent or the image of a generation holding its databases.

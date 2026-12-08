@@ -1,0 +1,197 @@
+#![forbid(unsafe_code)]
+
+mod compiler_child;
+mod database_set;
+mod generations;
+mod publication;
+mod staging;
+mod update_error;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use debar_platform::clock::time_since_the_epoch;
+use debar_platform::filesystem::{
+    FolderLock, free_bytes_for_this_user, on_the_same_filesystem,
+    refuse_unless_only_this_user_may_write,
+};
+
+pub use compiler_child::CompileConfinement;
+pub use database_set::{DatabaseRecord, SignedTime};
+pub use update_error::{ChildWork, UpdateError};
+
+use crate::database_set::{DatabaseSet, MinimumVersions, refuse_a_stale_set};
+use crate::generations::{BuildingGeneration, Generations};
+use crate::staging::Staging;
+
+const LOCK_FILE_NAME: &str = "lock";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateSettings {
+    pub image_path: PathBuf,
+    pub directory: PathBuf,
+    pub own_databases: Option<PathBuf>,
+    pub minimum_versions: Vec<(String, u32)>,
+    pub max_age: Option<Duration>,
+    pub compile_memory: u64,
+    pub compile_time: Duration,
+    pub download_size: u64,
+    pub download_time: Duration,
+    pub confinement_required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    Published {
+        generation: String,
+        databases: Vec<DatabaseRecord>,
+        confinement: CompileConfinement,
+    },
+    NothingNew {
+        databases: Vec<DatabaseRecord>,
+    },
+}
+
+pub type ImageCheck<'a> = &'a dyn Fn(&Path, &[u8]) -> Result<(), String>;
+
+pub fn update_from_folder(
+    settings: &UpdateSettings,
+    source: &Path,
+    check_image_as_a_scanner_would: ImageCheck<'_>,
+) -> Result<UpdateOutcome, UpdateError> {
+    let image_folder = refuse_unsafe_folders(settings)?;
+    let _locks = take_both_locks(settings, &image_folder)?;
+    publication::sweep_partial_links(&settings.image_path)?;
+    let generations = Generations::in_directory(&settings.directory)?;
+    generations.sweep_unfinished()?;
+    let current = generations.current(&settings.image_path)?;
+    let staging = Staging::start(generations.root())?;
+    let outcome = update_through(
+        settings,
+        source,
+        &generations,
+        current.as_ref(),
+        &staging,
+        check_image_as_a_scanner_would,
+    );
+    match (outcome, staging.discard()) {
+        (outcome, Ok(())) => outcome,
+        (Err(error), Err(removal)) => Err(UpdateError::Discarded {
+            error: Box::new(error),
+            removal,
+        }),
+        (Ok(_), Err(removal)) => Err(UpdateError::Filesystem(removal)),
+    }
+}
+
+fn update_through(
+    settings: &UpdateSettings,
+    source: &Path,
+    generations: &Generations,
+    current: Option<&generations::Generation>,
+    staging: &Staging,
+    check_image_as_a_scanner_would: ImageCheck<'_>,
+) -> Result<UpdateOutcome, UpdateError> {
+    refuse_without_room(settings, staging::bytes_in(source)?)?;
+    staging.receive(source, settings)?;
+    let verified = staging.verify(settings)?;
+    let own_databases = generations::OwnDatabases::read(settings)?;
+    let minimum_versions = MinimumVersions::from_settings(&settings.minimum_versions);
+    let set = DatabaseSet::from_current_and_taken(current, verified.taken, &minimum_versions)?;
+    let own_unchanged = match current {
+        Some(current) => current.own_databases_match(&own_databases, settings.download_size)?,
+        None => false,
+    };
+    if !set.takes_anything() && own_unchanged {
+        return Ok(UpdateOutcome::NothingNew {
+            databases: set.records(),
+        });
+    }
+    let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
+    refuse_a_stale_set(&set, settings.max_age, now)?;
+    let image_reckoned = match current {
+        Some(current) => current.image_bytes()?,
+        None => set
+            .every_database_bytes()
+            .saturating_mul(verified.image_bytes_per_database_byte),
+    };
+    refuse_without_room(
+        settings,
+        own_databases.bytes().saturating_add(image_reckoned),
+    )?;
+    let building = BuildingGeneration::start(generations)?;
+    let finished = building.complete(
+        current,
+        &set,
+        &own_databases,
+        settings,
+        &verified.test_object,
+        check_image_as_a_scanner_would,
+    )?;
+    publication::publish(&finished, &settings.image_path)?;
+    Ok(UpdateOutcome::Published {
+        generation: finished.name().to_owned(),
+        databases: set.records(),
+        confinement: finished.confinement().clone(),
+    })
+}
+
+fn refuse_unsafe_folders(settings: &UpdateSettings) -> Result<PathBuf, UpdateError> {
+    let image_folder = settings
+        .image_path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| UpdateError::ImagePathHasNoFolder(settings.image_path.clone()))?;
+    for folder in [
+        Some(&settings.directory),
+        settings.own_databases.as_ref(),
+        Some(&image_folder),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        refuse_unless_only_this_user_may_write(folder).map_err(UpdateError::FolderRefused)?;
+    }
+    if !on_the_same_filesystem(&settings.directory, &image_folder)
+        .map_err(UpdateError::Filesystem)?
+    {
+        return Err(UpdateError::ImageOnAnotherFilesystem {
+            image_path: settings.image_path.clone(),
+            directory: settings.directory.clone(),
+        });
+    }
+    Ok(image_folder)
+}
+
+fn take_both_locks(
+    settings: &UpdateSettings,
+    image_folder: &Path,
+) -> Result<[FolderLock; 2], UpdateError> {
+    let image_lock_name = settings
+        .image_path
+        .file_name()
+        .map(|name| {
+            let mut name = name.to_os_string();
+            name.push(".lock");
+            name
+        })
+        .ok_or_else(|| UpdateError::ImagePathHasNoFolder(settings.image_path.clone()))?;
+    let directory_lock =
+        FolderLock::take(&settings.directory.join(LOCK_FILE_NAME)).map_err(UpdateError::Lock)?;
+    let image_lock =
+        FolderLock::take(&image_folder.join(image_lock_name)).map_err(UpdateError::Lock)?;
+    Ok([directory_lock, image_lock])
+}
+
+fn refuse_without_room(settings: &UpdateSettings, needed: u64) -> Result<(), UpdateError> {
+    let free = free_bytes_for_this_user(&settings.directory).map_err(UpdateError::Filesystem)?;
+    if free < needed {
+        return Err(UpdateError::NoRoom {
+            directory: settings.directory.clone(),
+            needed,
+            free,
+        });
+    }
+    Ok(())
+}

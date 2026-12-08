@@ -326,6 +326,10 @@ const FILE_KINDS: [(&str, FileKind); 37] = [
 
 const LOADED_EARLY: [&str; 4] = ["daily.cld", "daily.cvd", "local.gdb", "daily.cfg"];
 
+pub(crate) fn is_a_database_name(name: &str) -> bool {
+    kind_of(name).is_some()
+}
+
 fn kind_of(name: &str) -> Option<FileKind> {
     let (_, extension) = name.rsplit_once('.')?;
     FILE_KINDS

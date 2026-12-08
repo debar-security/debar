@@ -6,6 +6,7 @@ use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use debar_interfaces::check_image_as_a_scanner_would;
 use debar_interfaces::{
     EffectiveSettings, FileResult, GivenSettings, Listing, Outcome, OutputFormat, Provenance,
     ScanEnd, image_digest, json_line, matched_content_lines, measure_scan, ready_image,
@@ -19,6 +20,9 @@ use debar_platform::threads::ThreadCount;
 use debar_scan::{
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
     NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SpillOfTheProcess,
+};
+use debar_updater::{
+    CompileConfinement, DatabaseRecord, SignedTime, UpdateOutcome, update_from_folder,
 };
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
@@ -39,6 +43,19 @@ const SCAN_USAGE: &str = "usage: debar scan --image IMAGE [--settings-file FILE]
   directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
   could not be scanned; otherwise 2 when any is incomplete; otherwise 0. Exits 4 when the\n\
   options, the settings or the image are refused, and 5 when the results cannot be written.";
+
+const UPDATE_USAGE: &str = "usage: debar update --from FOLDER [--settings-file FILE] [--SCOPE.SETTING=VALUE]...\n\
+  Takes the whole databases their publisher signed from FOLDER, which the publisher's mirroring\n\
+  tool fills, verifies each before it is parsed, refuses one below its floor or a set older than\n\
+  update.max-age, compiles them in a separate process bounded by update.compile-memory and\n\
+  update.compile-time and confined to its folders, checks the new image as a scanner opens it,\n\
+  and publishes it at image.path by one rename, as a new generation in update.directory.\n\
+  Settings are given as debar settings takes them. Exits 0 when it publishes a new image or\n\
+  finds nothing new, 1 when the update is refused or fails, leaving the current image as it\n\
+  was, and 4 when the options or settings are refused.";
+
+const UPDATE_REFUSED: u8 = 1;
+const FROM_OPTION: &str = "--from";
 
 const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
   Scans INPUT as one top-level object with the compiled IMAGE and writes REPORT in the\n\
@@ -164,6 +181,11 @@ fn main() -> ExitCode {
         && command == "scan"
     {
         return scan_command(options);
+    }
+    if let Some((command, options)) = arguments.split_first()
+        && command == "update"
+    {
+        return update_command(options);
     }
     let Some(request) = request_from(&arguments) else {
         eprintln!("{USAGE}");
@@ -396,6 +418,106 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         (Ok(()), None) => ScanEnd::Finished,
     };
     ExitCode::from(scan_exit_code(worst.get(), end))
+}
+
+enum UpdateRequest {
+    Help,
+    Update { from: PathBuf, given: GivenSettings },
+}
+
+fn update_request_from(mut options: &[OsString]) -> Result<UpdateRequest, String> {
+    let mut from = None;
+    let mut given = given_from_the_environment();
+    while let Some((option, rest)) = options.split_first() {
+        options = rest;
+        let option = option_text(option)?;
+        if option == "--help" {
+            return Ok(UpdateRequest::Help);
+        } else if option == FROM_OPTION {
+            if from.is_some() {
+                return Err(format!("{FROM_OPTION} is given more than once"));
+            }
+            let Some((folder, rest)) = options.split_first() else {
+                return Err(format!("{FROM_OPTION} has no folder after it"));
+            };
+            from = Some(PathBuf::from(folder));
+            options = rest;
+        } else if !read_setting_option(option, &mut options, &mut given)? {
+            return Err(format!("{option} is not an option of debar update"));
+        }
+    }
+    let from = from.ok_or_else(|| format!("{FROM_OPTION} FOLDER is needed"))?;
+    Ok(UpdateRequest::Update { from, given })
+}
+
+fn update_command(options: &[OsString]) -> ExitCode {
+    let (from, given) = match update_request_from(options) {
+        Ok(UpdateRequest::Help) => {
+            println!("{UPDATE_USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(UpdateRequest::Update { from, given }) => (from, given),
+        Err(refusal) => {
+            eprintln!("debar: {refusal}\n{UPDATE_USAGE}");
+            return ExitCode::from(SETTINGS_REFUSED);
+        }
+    };
+    let settings = match EffectiveSettings::from_given(&given) {
+        Ok(effective) => effective.update_settings(),
+        Err(error) => {
+            eprintln!("debar: {error}");
+            return ExitCode::from(SETTINGS_REFUSED);
+        }
+    };
+    match update_from_folder(&settings, &from, &check_image_as_a_scanner_would) {
+        Ok(outcome) => {
+            println!("{}", update_outcome_line(&outcome));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!(
+                "debar: the update is refused, and {} is unchanged: {error}",
+                settings.image_path.display()
+            );
+            ExitCode::from(UPDATE_REFUSED)
+        }
+    }
+}
+
+fn update_outcome_line(outcome: &UpdateOutcome) -> String {
+    let versions = |databases: &[DatabaseRecord]| {
+        databases
+            .iter()
+            .map(|database| {
+                let signed = match database.signed_time {
+                    SignedTime::SecondsSinceTheEpoch(seconds) => format!("signed at {seconds}"),
+                    SignedTime::Unknown => "signed at an unknown time".to_owned(),
+                };
+                format!("{} {} ({signed})", database.name, database.version)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match outcome {
+        UpdateOutcome::Published {
+            generation,
+            databases,
+            confinement,
+        } => {
+            let confinement = match confinement {
+                CompileConfinement::Confined => "compiled confined".to_owned(),
+                CompileConfinement::PartlyConfined { reported }
+                | CompileConfinement::Unconfined { reported } => format!("compiled {reported}"),
+            };
+            format!(
+                "debar: published generation {generation}, {confinement}: {}",
+                versions(databases)
+            )
+        }
+        UpdateOutcome::NothingNew { databases } => {
+            format!("debar: nothing new: {}", versions(databases))
+        }
+    }
 }
 
 enum SettingsRequest {

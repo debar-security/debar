@@ -153,9 +153,15 @@ pub struct Container {
 
 pub struct Index {
     listed: Vec<(String, u64, [u8; 32])>,
+    build_seconds: Option<u64>,
 }
 
 impl Index {
+    #[must_use]
+    pub fn build_seconds(&self) -> Option<u64> {
+        self.build_seconds
+    }
+
     pub fn check(&self, member: &Member) -> Result<(), ContainerError> {
         let (_, size, digest) = self
             .listed
@@ -404,6 +410,7 @@ fn read_index(
     if !agrees {
         return Err(ContainerError::IndexHeaderDisagrees);
     }
+    let build_seconds = field(8).and_then(|seconds| u64::try_from(seconds).ok());
     let mut listed = Vec::new();
     for (index, line) in lines {
         let line_number = index.saturating_add(1);
@@ -413,7 +420,10 @@ fn read_index(
             if !index_signature_holds(signed_lines, signature) {
                 return Err(ContainerError::IndexSignatureDoesNotVerify);
             }
-            return Ok(Index { listed });
+            return Ok(Index {
+                listed,
+                build_seconds,
+            });
         }
         let malformed = ContainerError::IndexLineMalformed { line: line_number };
         let parts: Vec<&[u8]> = line.split(|byte| *byte == b':').collect();
@@ -446,6 +456,9 @@ fn read_index(
     if signed {
         Err(ContainerError::IndexUnsigned)
     } else {
-        Ok(Index { listed })
+        Ok(Index {
+            listed,
+            build_seconds,
+        })
     }
 }
