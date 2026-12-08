@@ -908,8 +908,8 @@ fn own_databases_held_beyond_a_lowered_update_download_size_do_not_refuse_the_ne
     let held_bytes = fs::metadata(own.join("own.hdb")).unwrap().len();
 
     fs::write(own.join("own.hdb"), format!("{EICAR_HASH}\n")).unwrap();
-    let lowered = held_bytes / 2;
-    let second = deployment.update(&[&own_setting, &format!("--update.download-size={lowered}")]);
+    let lowered = format!("--update.download-size={}B", held_bytes / 2);
+    let second = deployment.update(&[&own_setting, &lowered]);
     assert_eq!(second.status.code(), Some(0), "{second:?}");
 }
 
@@ -995,6 +995,9 @@ fn the_sweep_of_abandoned_publication_links_removes_only_links_to_this_store_s_g
     let output = deployment.update(&["--update.max-age=1s"]);
     assert_eq!(output.status.code(), Some(REFUSED), "{output:?}");
     assert!(!abandoned.exists(), "the abandoned link is swept");
-    assert_eq!(fs::read(&another_deployment_s).unwrap(), b"another deployment's image");
+    assert_eq!(
+        fs::read(&another_deployment_s).unwrap(),
+        b"another deployment's image"
+    );
     assert_eq!(fs::read(&unrelated).unwrap(), b"the operator's own file");
 }
