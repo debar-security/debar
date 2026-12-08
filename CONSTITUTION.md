@@ -57,8 +57,10 @@ Each resource outside the process is reached through one place in the platform l
 - **The filesystem** (databases, the compiled image, configuration, temporary space) through the filesystem gate.
 - **The network** through the network gate.
 - **Time and randomness** through their gates, so nothing else is non-deterministic.
+- **Threads** through the threads gate.
+- **Child processes**, and the resource limits a process sets on itself, through the process gate.
 
-No other code opens a file, maps memory, opens a socket, reads the clock or draws a random number.
+No other code opens a file, maps memory, opens a socket, reads the clock, draws a random number, starts a thread or a process, or sets a limit on its own process.
 
 ## 10. Layers Depend Downward Only
 
