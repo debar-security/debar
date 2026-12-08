@@ -19,6 +19,7 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 
 - Extra content counts against `limits.depth`, `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`.
 - At `limits.extra-files` 0 no extra content is scanned; `extra-files` is named among the limits reached and the scan is not wholly scanned.
+- At most `limits.extra-files` objects wait to be scanned as extra content; one found while that many wait is left out, and `extra-files` is named.
 - An extra object that is not a span of the scanned file and does not fit `limits.extra-size` is not scanned, and `extra-size` is named.
 - Extra content left when `limits.added-scan-time` is spent is not scanned, and `added-scan-time` is named.
 - What a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory, never spilled, within `limits.extra-size`; what does not fit is not scanned, `extra-size` is named and the scan is not wholly scanned.

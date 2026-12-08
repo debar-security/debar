@@ -116,13 +116,13 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/executables.lazyspec.md`, "A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected".
 - **Never a false positive because**: the icon Debar detects is in the file, as an extraction independent of Debar shows, and the reference scanner detects that same icon under the same signature names and class when an ordinary executable holds it. The proof, run on both of the reference scanner's builds, is recorded in the study folder. Admitted by the owner's decision on pull request #209.
 
-## A RAR marker in the last bytes of the first 2 MiB is named
+## A RAR marker in the last bytes of the first 2 MiB is found
 
-- **Debar reports**: in native mode, not wholly scanned, naming `damaged-structure`, for an object that starts with `Rar!` but not with a marker and holds a marker that starts in the last 16 bytes of the first 2 MiB and lies wholly within them. The archive is not read.
-- **The reference scanner reports**: `OK`.
-- **Settings that matter**: RAR archive scanning on (the default).
+- **Debar reports**: the detections in the stored files of a RAR archive whose marker, in an object that starts with `Rar!` but not with a marker, starts after offset 2,097,136 and lies wholly within the first 2 MiB. The archive is extra content: its entries are not tested against container signatures.
+- **The reference scanner reports**: nothing in that archive.
+- **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time` (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Is Read From Its Marker".
-- **Never a false positive because**: it is not a detection; it names content left unscanned.
+- **Never a false positive because**: each detection is one the reference scanner makes on the same archive when fewer bytes come before its marker.
 
 ## A RAR comment the reference scanner drops is scanned
 
@@ -142,7 +142,7 @@ Each case is one `##` section with the same fields, in this order:
 
 ## RAR entries after one that continues into a missing volume are scanned
 
-- **Debar reports**: the detections in the entries of a RAR archive marked as a volume that follow an entry continuing into a next volume: a file skipped by a limit or by its encryption, a directory, or a file whose data is not extracted.
+- **Debar reports**: the detections in the stored files of a RAR archive marked as a volume that follow an entry continuing into a next volume: a file skipped by a limit or by its encryption, a directory, or a file whose data is not extracted. Those entries are not tested against container signatures.
 - **The reference scanner reports**: nothing for those entries; skipping or extracting that entry asks for the next volume, and without it the reference's walk ends.
 - **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the files are extra content (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Split Across Volumes Is Read As The One Volume Scanned".

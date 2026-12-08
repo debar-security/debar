@@ -274,14 +274,16 @@ impl Entries<'_> {
             return;
         };
         walk.position = walk.position.saturating_add(1);
-        let position = walk.position;
-        self.pending.push_back(ModuleOutput::Entry(ContainerEntry {
-            name: Some(file.name.clone()),
-            compressed_size: file.data.packed_size,
-            real_size: file.data.size_passed(),
-            encrypted: file.encrypted(),
-            position,
-        }));
+        let (position, found_by) = (walk.position, walk.found_by);
+        if found_by == FoundBy::TheReference {
+            self.pending.push_back(ModuleOutput::Entry(ContainerEntry {
+                name: Some(file.name.clone()),
+                compressed_size: file.data.packed_size,
+                real_size: file.data.size_passed(),
+                encrypted: file.encrypted(),
+                position,
+            }));
+        }
         self.tested = Some(file);
     }
 
@@ -359,6 +361,9 @@ impl Entries<'_> {
     }
 
     fn outcome_of(&self, file: &FileHeader, context: &mut ModuleContext) -> EntryOutcome {
+        if self.found_by() == FoundBy::DebarAlone {
+            return self.outcome_beyond_the_reference(file);
+        }
         if context.admit(0).is_err() {
             return EntryOutcome::WalkEnded;
         }
@@ -387,6 +392,22 @@ impl Entries<'_> {
         }
         if file.split_before || file.split_after {
             return walk_ends_or(EntryOutcome::NotScanned(NotScanned::MissingVolume));
+        }
+        match file.data.content {
+            Content::Stored => self.stored(file),
+            Content::Compressed(_) | Content::Refused => {
+                EntryOutcome::NotScanned(NotScanned::UndecodedCompression)
+            }
+        }
+    }
+
+    fn outcome_beyond_the_reference(&self, file: &FileHeader) -> EntryOutcome {
+        let whole_file = match file.entry {
+            EntryKind::File => !file.encrypted && !file.split_before && !file.split_after,
+            EntryKind::Directory | EntryKind::Link => false,
+        };
+        if !whole_file {
+            return EntryOutcome::NothingToScan;
         }
         match file.data.content {
             Content::Stored => self.stored(file),
@@ -440,8 +461,10 @@ impl Entries<'_> {
         match reason {
             NotScanned::RefusedByALimit => {}
             NotScanned::Encrypted => {
-                context.reached_silently(Limit::Encrypted);
-                self.pending.push_back(encrypted_fact());
+                if self.found_by() == FoundBy::TheReference {
+                    context.reached_silently(Limit::Encrypted);
+                    self.pending.push_back(encrypted_fact());
+                }
             }
             NotScanned::EncryptedByAnUnknownVersion => context.reached_silently(Limit::Encrypted),
             NotScanned::MissingVolume => context.reached_silently(Limit::MissingVolume),

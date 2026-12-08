@@ -458,6 +458,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             return;
         }
         let parent = self.current().id;
+        let waiting = u64::try_from(self.waiting.len()).unwrap_or(u64::MAX);
+        if waiting >= self.settings.limits.extra_content.most_files {
+            self.record_the_limit_at(Limit::ExtraFiles, parent);
+            return;
+        }
         let settings = self.settings;
         let work = self
             .extra_ledger

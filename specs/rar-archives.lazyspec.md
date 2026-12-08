@@ -59,7 +59,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - No other file is opened to find another volume.
 - A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned.
 - `missing-volume` is named among the limits reached, and the scan is not wholly scanned.
-- In an archive marked as a volume, an entry that continues into a later volume, a directory included, is where the reference scanner's walk ends; the entries after it are extra content (`extra-content`).
+- In an archive marked as a volume, an entry that continues into a later volume, a directory included, is where the reference scanner's walk ends; the entries after it are not tested against container signatures, and their stored files are extra content (`extra-content`).
 
 ## A RAR Ends At A Header It Cannot Read
 
@@ -94,7 +94,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 ## A RAR Is Read From Its Marker
 
 - An archive that starts with `Rar!` but not with a marker is read from the first marker found from its seventh byte on that starts at or before offset 2,097,136.
-- A marker found only past that offset, yet wholly within the first 2 MiB, is not read; `damaged-structure` is named among the limits reached.
+- A marker found only past that offset, yet wholly within the first 2 MiB, opens an archive that is extra content (`extra-content`): its entries are not tested against container signatures, and its stored files are scanned as extra content.
 - An archive of a RAR format later than RAR 5 is not read; `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
 
 ## A RAR Archive Inside Another File Is Scanned From Its Marker

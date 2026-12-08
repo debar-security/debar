@@ -252,6 +252,19 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
         );
     }
 
+    let many_marks = self_extractor(&rar_archive(Format::Rar5, &[]).repeat(2_000));
+    let queued = debar_scan(
+        &directory,
+        &compiled.image,
+        &many_marks,
+        &["--limits.extra-files=3"],
+    );
+    assert_eq!(queued.verdict, "incomplete", "{REQUIREMENT}");
+    assert!(
+        queued.limits_named.contains(&"extra-files".to_owned()),
+        "{REQUIREMENT}"
+    );
+
     let mut dropped_comment = Archive::new(Format::Rar4, &[Entry::file("file.txt", &file)])
         .with_comment(b"a comment holding MEMBERBODY and words")
         .bytes();

@@ -837,22 +837,41 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
                 .encrypted()
                 .continued_after(),
         ] {
-            let (directory, compiled) = databases("rar-volume-skipped", "");
-            let volume = Archive::new(format, &[skipped, Entry::file("after.txt", &after)])
-                .marked_as_a_volume()
-                .bytes();
+            let (directory, compiled) = databases(
+                "rar-volume-skipped",
+                "Test.After:CL_TYPE_RAR:*:^(after\\.txt|later\\.bin|huge\\.bin)$:*:*:*:*:*:\n",
+            );
+            let volume = Archive::new(
+                format,
+                &[
+                    skipped.clone(),
+                    Entry::file("after.txt", &after),
+                    Entry::file("later.bin", b"encrypted bytes").encrypted(),
+                    Entry::file("huge.bin", b"declared larger").declaring(1_000_000),
+                ],
+            )
+            .marked_as_a_volume()
+            .bytes();
 
             let found = objects(
                 &directory,
                 &compiled.image,
                 &volume,
-                &["--max-file-size", "100000"],
+                &["--max-file-size", "100000", "--alert-exceeds-max"],
             );
 
             assert_eq!(
                 hashes(&members(&found)),
-                [sha256(&after)],
-                "{REQUIREMENT} {format:?}"
+                [sha256(&after), sha256(b"declared larger")],
+                "{REQUIREMENT} {format:?} {skipped:?}"
+            );
+            let reported = every_detection(&found);
+            let alerts_of_its_own = skipped.declared_size.is_some();
+            assert!(
+                !reported.contains(&"Test.After.UNOFFICIAL".to_owned())
+                    && (alerts_of_its_own
+                        || !reported.iter().any(|name| name.starts_with("Heuristics."))),
+                "{REQUIREMENT} {format:?} {skipped:?} {reported:?}"
             );
             assert!(
                 limits(&found[0]).contains(&"missing-volume".to_owned()),
@@ -1316,8 +1335,9 @@ fn a_rar_is_read_from_its_marker() {
     let archive = rar_archive(Format::Rar4, &[Entry::file("file.txt", &file)]);
     for (marker_at, found_in_the_window) in [
         (THE_LAST_MARKER_START_READ, true),
-        (THE_LAST_MARKER_START_READ + 1, false),
-        (SEARCH_WINDOW - MARKER_LENGTH, false),
+        (THE_LAST_MARKER_START_READ + 1, true),
+        (SEARCH_WINDOW - MARKER_LENGTH, true),
+        (SEARCH_WINDOW - MARKER_LENGTH + 1, false),
     ] {
         let mut searched = b"Rar!".to_vec();
         searched.resize(marker_at, b'.');
