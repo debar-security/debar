@@ -36,7 +36,7 @@ use debar_matching::{
 };
 use debar_platform::filesystem::{publish_read_only_file, write_file_atomically};
 use debar_platform::input::{InputError, ScannedFile};
-use debar_platform::spill::{KeyPagesError, SpillSetupError};
+use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, ObjectBytes, ObjectObserver, ProcessSpill,
@@ -1011,6 +1011,51 @@ fn scanned_with_its_observer_waiting_for_the_other(
     (own, waited_for.unwrap())
 }
 
+const TRY_AGAIN: i32 = 11;
+const OUT_OF_MEMORY: i32 = 12;
+const TOO_MANY_FILES_OPEN_IN_THE_SYSTEM: i32 = 23;
+const TOO_MANY_FILES_OPEN_IN_THE_PROCESS: i32 = 24;
+
+fn spill_faults_a_nested_scan_can_end_with() -> Vec<(StoreFault, Shortage)> {
+    let spill_file_refused = |error| {
+        StoreFault::SpillNotSetUp(SpillSetupError::SpillFile {
+            path: PathBuf::from("spill"),
+            reason: std::io::Error::from_raw_os_error(error),
+        })
+    };
+    let key_page_lock_refused = |error| {
+        StoreFault::SpillNotSetUp(SpillSetupError::KeyPages(KeyPagesError::Lock {
+            reason: std::io::Error::from_raw_os_error(error),
+        }))
+    };
+    vec![
+        (
+            spill_file_refused(TOO_MANY_FILES_OPEN_IN_THE_PROCESS),
+            Shortage::FileDescriptors,
+        ),
+        (
+            spill_file_refused(TOO_MANY_FILES_OPEN_IN_THE_SYSTEM),
+            Shortage::FileDescriptors,
+        ),
+        (key_page_lock_refused(TRY_AGAIN), Shortage::LockedMemory),
+        (key_page_lock_refused(OUT_OF_MEMORY), Shortage::LockedMemory),
+        (
+            StoreFault::SpillNotWritten(SpillWriteError::DiskFull {
+                reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
+            }),
+            Shortage::Disk,
+        ),
+        (spill_file_refused_for_want_of_disk(), Shortage::Disk),
+    ]
+}
+
+fn spill_file_refused_for_want_of_disk() -> StoreFault {
+    StoreFault::SpillNotSetUp(SpillSetupError::SpillFile {
+        path: PathBuf::from("spill"),
+        reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
+    })
+}
+
 #[test]
 fn memory_produced_bytes_at_0b_lets_a_scans_observer_start_or_wait_for_another_scan_that_spills() {
     const REQUIREMENT: &str = "memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills";
@@ -1076,6 +1121,13 @@ fn memory_produced_bytes_at_0b_lets_a_scans_observer_start_or_wait_for_another_s
             fault.shortage(),
             Some(Shortage::SpillKeys),
             "{REQUIREMENT}: a shortage of spill keys the caller may retry"
+        );
+    }
+    for (fault, ran_short) in spill_faults_a_nested_scan_can_end_with() {
+        assert_eq!(
+            fault.shortage(),
+            Some(ran_short),
+            "{REQUIREMENT}: a shortage the caller may retry: {fault:?}"
         );
     }
     assert_eq!(
