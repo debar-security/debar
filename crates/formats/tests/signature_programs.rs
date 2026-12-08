@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::cell::Cell;
+
 use debar_formats::{ProgramBounds, ProgramFault, ProgramLimit, RunEnd, TriggerFacts, run_program};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Fact, FactField, FactRegion, GlobalSpan, HostCall,
@@ -8,6 +10,7 @@ use debar_image::{
     ProgramInstruction as I, ProgramKind, ProgramRules, SignatureProgram, SignaturePrograms, Width,
     build_program_section,
 };
+use debar_platform::input::{InputError, ObjectBytes};
 
 const GLOBALS: i32 = 7;
 const NEEDLE_AT: u32 = 8;
@@ -64,6 +67,10 @@ impl Program {
     }
 
     fn run_over(&self, object: &[u8], instructions: u64) -> RunEnd {
+        self.run_over_object(&object, instructions)
+    }
+
+    fn run_over_object(&self, object: &dyn ObjectBytes, instructions: u64) -> RunEnd {
         let section = build_program_section(
             &rules(),
             &[SignatureProgram {
@@ -94,7 +101,7 @@ impl Program {
         run_program(
             programs.rules(),
             &program.body.unwrap(),
-            &object,
+            object,
             TriggerFacts {
                 counts: &[],
                 first_offsets: &[],
@@ -586,4 +593,246 @@ fn a_pointer_into_the_frame_of_a_call_that_has_returned_ends_the_run_as_a_fault(
     )
     .unwrap();
     assert_eq!(run.end, RunEnd::Fault(ProgramFault::OutsideRegion));
+}
+
+fn run_functions(functions: Vec<ProgramFunction>, globals: Vec<u8>, instructions: u64) -> RunEnd {
+    let section = build_program_section(
+        &rules(),
+        &[SignatureProgram {
+            identifier: "test".to_owned(),
+            kind: ProgramKind::Logical,
+            from_signed_container: false,
+            triggered: true,
+            body: Some(ProgramBody {
+                globals: starting_with(globals),
+                functions,
+            }),
+        }],
+    )
+    .unwrap();
+    let programs = SignaturePrograms::read(&section).unwrap();
+    let program = programs.programs().next().unwrap().unwrap();
+    run_program(
+        programs.rules(),
+        &program.body.unwrap(),
+        &b"object".as_slice(),
+        TriggerFacts {
+            counts: &[],
+            first_offsets: &[],
+        },
+        ProgramBounds {
+            instructions,
+            state_bytes: 8 << 20,
+        },
+    )
+    .unwrap()
+    .end
+}
+
+fn calling(function: u32) -> ProgramFunction {
+    ProgramFunction {
+        frame_bytes: 8,
+        constants_at: 8,
+        constants: Vec::new(),
+        instructions: vec![
+            I::Call {
+                function,
+                destination: 0,
+                arguments: ArgumentRange { first: 0, count: 0 },
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: Vec::new(),
+    }
+}
+
+fn word_arithmetic(operation: Arithmetic, destination: u32, left: u32, right: u32) -> I {
+    I::Arithmetic {
+        operation,
+        width: Width::Word,
+        destination,
+        left: Operand::Frame(left),
+        right: Operand::Frame(right),
+    }
+}
+
+fn word_below(destination: u32, left: u32, right: u32) -> I {
+    I::Compare {
+        comparison: debar_image::Comparison::UnsignedLess,
+        width: Width::Word,
+        destination,
+        left: Operand::Frame(left),
+        right: Operand::Frame(right),
+    }
+}
+
+#[test]
+fn a_fact_load_beneath_thousands_of_live_frames_costs_what_it_costs_at_the_top() {
+    const DEPTH: u64 = 9_000;
+    const LOADS: u64 = 100_000;
+    let (counter, condition, loop_index, scratch) = (0, 8, 16, 24);
+    let (to_counter, one, depth, to_fact, loads) = (32, 40, 48, 56, 64);
+    let recursing = ProgramFunction {
+        frame_bytes: 72,
+        constants_at: 32,
+        constants: vec![pointer_to_global(0), 1, DEPTH, composed(5, 0), LOADS],
+        instructions: vec![
+            I::Load {
+                width: Width::Word,
+                destination: counter,
+                address: Operand::Frame(to_counter),
+            },
+            word_arithmetic(Arithmetic::Add, counter, counter, one),
+            I::Store {
+                width: Width::Word,
+                value: Operand::Frame(counter),
+                address: Operand::Frame(to_counter),
+            },
+            word_below(condition, counter, depth),
+            I::Branch {
+                condition: Operand::Frame(condition),
+                if_set: 5,
+                if_clear: 7,
+            },
+            I::Call {
+                function: 1,
+                destination: scratch,
+                arguments: ArgumentRange { first: 0, count: 0 },
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(scratch),
+            },
+            I::Load {
+                width: Width::Word,
+                destination: scratch,
+                address: Operand::Frame(to_fact),
+            },
+            word_arithmetic(Arithmetic::Add, loop_index, loop_index, one),
+            word_below(condition, loop_index, loads),
+            I::Branch {
+                condition: Operand::Frame(condition),
+                if_set: 7,
+                if_clear: 11,
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(scratch),
+            },
+        ],
+        arguments: Vec::new(),
+    };
+    let end = run_functions(vec![calling(1), recursing], vec![0; 8], 10_000_000);
+    assert_eq!(returning(end), 6);
+}
+
+#[test]
+fn a_call_to_the_last_of_thousands_of_functions_costs_what_a_call_to_the_first_costs() {
+    const FUNCTIONS: u32 = 2_000;
+    const CALLS: u64 = 50_000;
+    let (index, condition, one, calls) = (0, 8, 16, 24);
+    let looping = ProgramFunction {
+        frame_bytes: 32,
+        constants_at: 16,
+        constants: vec![1, CALLS],
+        instructions: vec![
+            I::Call {
+                function: FUNCTIONS - 1,
+                destination: condition,
+                arguments: ArgumentRange { first: 0, count: 0 },
+            },
+            word_arithmetic(Arithmetic::Add, index, index, one),
+            word_below(condition, index, calls),
+            I::Branch {
+                condition: Operand::Frame(condition),
+                if_set: 0,
+                if_clear: 4,
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(index),
+            },
+        ],
+        arguments: Vec::new(),
+    };
+    let leaf = ProgramFunction {
+        frame_bytes: 0,
+        constants_at: 0,
+        constants: Vec::new(),
+        instructions: vec![I::Return {
+            width: Width::Word,
+            value: Operand::Zero,
+        }],
+        arguments: Vec::new(),
+    };
+    let mut functions = vec![looping];
+    functions.extend((1..FUNCTIONS).map(|_| leaf.clone()));
+    let end = run_functions(functions, Vec::new(), 10_000_000);
+    assert_eq!(returning(end), u32::try_from(CALLS).unwrap());
+}
+
+struct ObjectOfFourGibibytes {
+    longest_read: Cell<usize>,
+}
+
+impl ObjectBytes for ObjectOfFourGibibytes {
+    fn length(&self) -> u64 {
+        4 << 30
+    }
+
+    fn read_at(&self, _offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.longest_read
+            .set(self.longest_read.get().max(into.len()));
+        into.fill(0);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_read_larger_than_its_frame_variable_faults_before_the_object_is_read() {
+    let object = ObjectOfFourGibibytes {
+        longest_read: Cell::new(0),
+    };
+    let reading = |size: u64| {
+        host_then_return(
+            HostCall::ReadObject,
+            vec![
+                argument(Operand::FrameAddress(8), Width::Double),
+                argument(Program::constant(0), Width::Word),
+            ],
+            vec![size],
+        )
+    };
+    assert_eq!(returning(reading(8).run_over_object(&object, 100)), 8);
+    assert_eq!(object.longest_read.get(), 8);
+    assert_eq!(
+        reading(0x7fff_ffff).run_over_object(&object, 100),
+        RunEnd::Fault(ProgramFault::OutsideRegion)
+    );
+    assert_eq!(object.longest_read.get(), 8);
+}
+
+#[test]
+fn a_write_to_a_destination_past_the_frame_ends_the_run_as_a_fault() {
+    let program = Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: 0,
+        constants: Vec::new(),
+        instructions: vec![
+            I::Constant {
+                width: Width::Word,
+                destination: Program::CONSTANTS_AT,
+                value: 1,
+            },
+            I::ReturnNothing,
+        ],
+        arguments: Vec::new(),
+    };
+    assert_eq!(
+        program.run_over(b"", 100),
+        RunEnd::Fault(ProgramFault::OutsideRegion)
+    );
 }

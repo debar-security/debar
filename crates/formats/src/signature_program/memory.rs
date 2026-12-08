@@ -29,38 +29,45 @@ impl Pointer {
     }
 }
 
-const NUMBER_RUN_BYTES: u64 = 12;
+const NUMBER_RUN_BYTES: u64 = 24;
 
 #[derive(Clone, Copy)]
-struct NumberRun {
-    first: i32,
-    step: i32,
-    count: u32,
+struct IssueRun {
+    first: u64,
+    step: u64,
+    count: u64,
 }
 
-impl NumberRun {
-    fn last(self) -> i32 {
-        self.first.wrapping_add(
-            self.step
-                .wrapping_mul(self.count.wrapping_sub(1).cast_signed()),
-        )
+impl IssueRun {
+    fn starting_at(issue: u64) -> Self {
+        Self {
+            first: issue,
+            step: 0,
+            count: 1,
+        }
     }
 
-    fn holds(self, number: i32) -> bool {
-        let distance = i64::from(number).saturating_sub(i64::from(self.first));
+    fn last(self) -> u64 {
+        self.first
+            .saturating_add(self.step.saturating_mul(self.count.saturating_sub(1)))
+    }
+
+    fn holds(self, issue: u64) -> bool {
+        let Some(distance) = issue.checked_sub(self.first) else {
+            return false;
+        };
         if self.step == 0 {
             return distance == 0;
         }
-        let step = i64::from(self.step);
-        distance.checked_rem(step) == Some(0)
+        distance.is_multiple_of(self.step)
             && distance
-                .checked_div(step)
-                .is_some_and(|index| (0..i64::from(self.count)).contains(&index))
+                .checked_div(self.step)
+                .is_some_and(|index| index < self.count)
     }
 }
 
 pub struct Frame {
-    numbers: Vec<NumberRun>,
+    issues: Vec<IssueRun>,
     pub region: i32,
     pub bytes: Vec<u8>,
     pub function: u32,
@@ -69,21 +76,30 @@ pub struct Frame {
 }
 
 impl Frame {
-    fn renumber(&mut self, region: i32) -> bool {
+    fn first_issue(&self) -> u64 {
+        self.issues.first().map_or(0, |run| run.first)
+    }
+
+    fn last_issue(&self) -> u64 {
+        self.issues.last().map_or(0, |run| run.last())
+    }
+
+    fn holds(&self, issue: u64) -> bool {
+        let run = self.issues.partition_point(|run| run.last() < issue);
+        self.issues.get(run).is_some_and(|run| run.holds(issue))
+    }
+
+    fn renumber(&mut self, issue: u64, region: i32) -> bool {
         self.region = region;
-        if let Some(run) = self.numbers.last_mut() {
-            let step = region.wrapping_sub(run.last());
+        if let Some(run) = self.issues.last_mut() {
+            let step = issue.saturating_sub(run.last());
             if run.count == 1 || run.step == step {
                 run.step = step;
                 run.count = run.count.saturating_add(1);
                 return false;
             }
         }
-        self.numbers.push(NumberRun {
-            first: region,
-            step: 0,
-            count: 1,
-        });
+        self.issues.push(IssueRun::starting_at(issue));
         true
     }
 }
@@ -93,7 +109,7 @@ pub struct Memory {
     globals: Vec<u8>,
     facts: Vec<(i32, Vec<u8>)>,
     pub frames: Vec<Frame>,
-    next_frame_region: i32,
+    issued: u64,
     held: u64,
     state_budget: u64,
 }
@@ -122,7 +138,7 @@ impl Memory {
             globals: starting_globals(globals)?,
             facts,
             frames: Vec::new(),
-            next_frame_region: numbering.first_frame,
+            issued: 0,
             held,
             state_budget,
         })
@@ -132,28 +148,50 @@ impl Memory {
         self.held
     }
 
-    fn fresh_frame_region(&mut self) -> i32 {
-        let region = self.next_frame_region;
-        self.next_frame_region = region.wrapping_add(self.numbering.frame_step);
-        region
+    fn frame_number(&self, issue: u64) -> Option<i32> {
+        let issue = i64::try_from(issue).ok()?;
+        i64::from(self.numbering.frame_step)
+            .checked_mul(issue)?
+            .checked_add(i64::from(self.numbering.first_frame))
+            .and_then(|number| i32::try_from(number).ok())
     }
 
-    pub fn push_frame(&mut self, bytes: Vec<u8>, function: u32) -> Result<(), RunStop> {
-        let held = self
-            .held
-            .saturating_add(bytes_of(bytes.len()))
-            .saturating_add(NUMBER_RUN_BYTES);
+    fn issue_of(&self, region: i32) -> Option<u64> {
+        let step = i64::from(self.numbering.frame_step);
+        let distance = i64::from(region).checked_sub(i64::from(self.numbering.first_frame))?;
+        let issue = if step == 0 {
+            (distance == 0).then_some(0)?
+        } else {
+            (distance.checked_rem(step)? == 0).then(|| distance.checked_div(step))??
+        };
+        u64::try_from(issue)
+            .ok()
+            .filter(|issue| *issue < self.issued)
+    }
+
+    fn issue_frame_number(&mut self) -> Result<(u64, i32), RunStop> {
+        let issue = self.issued;
+        let region = self
+            .frame_number(issue)
+            .ok_or(RunStop::Fault(ProgramFault::FrameNumbersExhausted))?;
+        self.issued = issue.saturating_add(1);
+        Ok((issue, region))
+    }
+
+    fn charge(&mut self, bytes: u64) -> Result<(), RunStop> {
+        let held = self.held.saturating_add(bytes);
         if held > self.state_budget {
             return Err(RunStop::Limit(ProgramLimit::State));
         }
         self.held = held;
-        let region = self.fresh_frame_region();
+        Ok(())
+    }
+
+    pub fn push_frame(&mut self, bytes: Vec<u8>, function: u32) -> Result<(), RunStop> {
+        self.charge(bytes_of(bytes.len()).saturating_add(NUMBER_RUN_BYTES))?;
+        let (issue, region) = self.issue_frame_number()?;
         self.frames.push(Frame {
-            numbers: vec![NumberRun {
-                first: region,
-                step: 0,
-                count: 1,
-            }],
+            issues: vec![IssueRun::starting_at(issue)],
             region,
             bytes,
             function,
@@ -168,22 +206,19 @@ impl Memory {
             .frames
             .pop()
             .ok_or(RunStop::Fault(ProgramFault::Malformed))?;
-        let runs = u64::try_from(frame.numbers.len()).unwrap_or(u64::MAX);
+        let runs = bytes_of(frame.issues.len());
         self.held = self
             .held
             .saturating_sub(bytes_of(frame.bytes.len()))
             .saturating_sub(runs.saturating_mul(NUMBER_RUN_BYTES));
         if self.numbering.renumbered_on_return && !self.frames.is_empty() {
-            let region = self.fresh_frame_region();
+            let (issue, region) = self.issue_frame_number()?;
             let grew = self
                 .frames
                 .last_mut()
-                .is_some_and(|caller| caller.renumber(region));
+                .is_some_and(|caller| caller.renumber(issue, region));
             if grew {
-                self.held = self.held.saturating_add(NUMBER_RUN_BYTES);
-                if self.held > self.state_budget {
-                    return Err(RunStop::Limit(ProgramLimit::State));
-                }
+                self.charge(NUMBER_RUN_BYTES)?;
             }
         }
         Ok(frame)
@@ -206,9 +241,14 @@ impl Memory {
     }
 
     fn frame_holding(&self, region: i32) -> Option<usize> {
+        let issue = self.issue_of(region)?;
+        let frame = self
+            .frames
+            .partition_point(|frame| frame.last_issue() < issue);
         self.frames
-            .iter()
-            .rposition(|frame| frame.numbers.iter().any(|run| run.holds(region)))
+            .get(frame)
+            .filter(|found| found.first_issue() <= issue && found.holds(issue))
+            .map(|_| frame)
     }
 
     fn region_mut(&mut self, region: i32) -> Option<&mut Vec<u8>> {

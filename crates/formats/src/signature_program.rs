@@ -4,7 +4,7 @@ mod memory;
 
 use debar_image::{
     Argument, ArgumentRange, BodyView, Fact, FunctionView, Operand,
-    ProgramInstruction as Instruction, ProgramRules, Width,
+    ProgramInstruction as Instruction, ProgramRules, ProgramsMalformed, Width,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -22,6 +22,7 @@ pub enum ProgramFault {
     FrameTooLarge,
     Abort,
     NameUnreadable,
+    FrameNumbersExhausted,
     Malformed,
 }
 
@@ -85,6 +86,7 @@ pub fn run_program(
     let mut run = Run {
         rules,
         body,
+        functions: body.functions().collect(),
         object,
         memory: None,
         position: 0,
@@ -122,6 +124,7 @@ fn end_of(stop: RunStop) -> Result<RunEnd, InputError> {
 struct Run<'r> {
     rules: &'r ProgramRules,
     body: &'r BodyView<'r>,
+    functions: Vec<Result<FunctionView<'r>, ProgramsMalformed>>,
     object: &'r dyn ObjectBytes,
     memory: Option<Memory>,
     position: u64,
@@ -178,7 +181,12 @@ impl<'r> Run<'r> {
     }
 
     fn function(&self, index: u32) -> Result<FunctionView<'r>, RunStop> {
-        self.body.function(index).map_err(|_| malformed())
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.functions.get(index))
+            .copied()
+            .ok_or_else(malformed)?
+            .map_err(|_| malformed())
     }
 
     fn count_instruction(&mut self) -> Result<(), RunStop> {
