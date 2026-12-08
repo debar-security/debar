@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 87] = [
+pub const LEDGER: [RecordedBound; 89] = [
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
@@ -618,6 +618,20 @@ pub const LEDGER: [RecordedBound; 87] = [
         name: "LONGEST_START_TESTED",
         basis: Basis::Format {
             fact: "a compressed SWF file starts with the three bytes CWS or ZWS, the longest start any kind left unopened is told by",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rtf/embedded_objects.rs",
+        name: "LONGEST_CLASS_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rtf.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rtf/tokens.rs",
+        name: "LONGEST_CONTROL_WORD",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rtf.md",
         },
     },
 ];

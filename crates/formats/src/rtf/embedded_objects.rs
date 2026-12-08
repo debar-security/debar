@@ -2,8 +2,7 @@ use crate::module::ModuleError;
 use crate::rtf::stored_native::{StoredNative, Writer};
 
 const MAGIC_BYTES: usize = 8;
-const LONGEST_CLASS_NAME: u32 = 64;
-const LONGEST_CLASS_NAME_BYTES: usize = 64;
+const LONGEST_CLASS_NAME: usize = 64;
 const TOPIC_AND_ITEM_LENGTH_BYTES: usize = 8;
 const COMPOUND_FILE_START: [u8; 2] = [0xd0, 0xcf];
 const PACKAGE_CLASS_NAME: &[u8] = b"Package";
@@ -41,7 +40,7 @@ struct LengthField {
 struct ClassNameBeingRead {
     length: u32,
     read: u32,
-    name: [u8; LONGEST_CLASS_NAME_BYTES],
+    name: [u8; LONGEST_CLASS_NAME],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,15 +127,17 @@ impl EmbeddedObjects {
             }
             Header::ClassNameLength(field) => {
                 if let Some(length) = field.read_from(left, taken) {
-                    self.header = if length > LONGEST_CLASS_NAME {
-                        writer.content_dropped();
-                        Header::ClassNameTooLong
-                    } else {
+                    self.header = if usize::try_from(length)
+                        .is_ok_and(|length| length <= LONGEST_CLASS_NAME)
+                    {
                         Header::ClassName(ClassNameBeingRead {
                             length,
                             read: 0,
-                            name: [0; LONGEST_CLASS_NAME_BYTES],
+                            name: [0; LONGEST_CLASS_NAME],
                         })
+                    } else {
+                        writer.content_dropped();
+                        Header::ClassNameTooLong
                     };
                 }
             }

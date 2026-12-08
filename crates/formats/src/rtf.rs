@@ -123,7 +123,7 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
                     context.reached_silently(Limit::LargestScan);
                 }
                 ObjectOutcome::NotWhollyKept { length } => {
-                    let _limit_recorded_when_refused = context.admit(length);
+                    context.charge_noting_any_refusal(length);
                 }
             }
         }
