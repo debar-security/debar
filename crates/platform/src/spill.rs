@@ -1,4 +1,3 @@
-mod directory_descriptor;
 mod held_on_page;
 mod key_pages;
 mod private_directory;

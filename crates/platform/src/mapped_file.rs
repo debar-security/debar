@@ -1,19 +1,23 @@
+use std::ffi::OsString;
 use std::fmt;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use memmap2::{Advice, Mmap};
 
+use crate::directory_descriptor::DirectoryDescriptor;
 use crate::effective_user::EffectiveUser;
+use crate::randomness::{RandomnessUnavailable, random_name};
 
 const ANY_WRITE_PERMISSION: u32 = 0o222;
 const PERMISSION_BITS: u32 = 0o7777;
-const ONLY_THIS_USER_READS_AND_WRITES: u32 = 0o600;
+const COPY_NAME_PREFIX: &str = "debar-image-copy-";
+const COPY_NAME_RANDOM_BYTES: usize = 16;
 
 const MAPPED_IN_PLACE_FROM: [(FilesystemType, &str); 6] = [
     (FilesystemType(0xEF53), "ext2, ext3 or ext4"),
@@ -185,6 +189,9 @@ pub enum MappingError {
         needed: u64,
         available: u64,
     },
+    CopyNameNotDrawn {
+        reason: RandomnessUnavailable,
+    },
     RangeOutsideTheFile {
         range: Range<usize>,
         length: usize,
@@ -290,6 +297,10 @@ impl fmt::Display for MappingError {
                 formatter,
                 "copying the image needs {needed} bytes in {}, which has {available} bytes available",
                 copy_directory.display()
+            ),
+            Self::CopyNameNotDrawn { reason } => write!(
+                formatter,
+                "cannot draw a name for the private copy of the image: {reason}"
             ),
             Self::RangeOutsideTheFile { range, length } => write!(
                 formatter,
@@ -437,14 +448,14 @@ impl Mappable {
                 placement: Placement::InPlace,
             })
         } else {
-            Self::copy(&source, filesystem, path, rules)
+            Self::copy(&source, filesystem, path, rules, open_private_copy)
         }
     }
 
     fn copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
         let source = UnchangeableFile::open(path)?;
         let filesystem = filesystem_holding(&source.file, path)?;
-        Self::copy(&source, filesystem, path, rules)
+        Self::copy(&source, filesystem, path, rules, open_private_copy)
     }
 
     fn copy(
@@ -452,6 +463,7 @@ impl Mappable {
         copied_from: FilesystemType,
         path: &Path,
         rules: &MappingRules<'_>,
+        open_copy: OpenCopy,
     ) -> Result<Self, MappingError> {
         if source.length > rules.largest_copied {
             return Err(MappingError::TooLargeToCopy {
@@ -474,13 +486,8 @@ impl Mappable {
             copy_directory: copy_directory.to_path_buf(),
             reason,
         };
-        let mut copy = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .mode(ONLY_THIS_USER_READS_AND_WRITES)
-            .custom_flags(libc::O_TMPFILE | libc::O_EXCL | libc::O_CLOEXEC)
-            .open(copy_directory)
-            .map_err(failed)?;
+        let directory = DirectoryDescriptor::open(copy_directory).map_err(failed)?;
+        let mut copy = open_copy(&directory, &failed)?;
         let room = FilesystemFacts::of(&copy).map_err(failed)?;
         if !room.kind.can_hold_a_private_copy() {
             return Err(MappingError::CopyDirectoryNotListed {
@@ -509,6 +516,22 @@ impl Mappable {
             placement: Placement::PrivateCopy { copied_from },
         })
     }
+}
+
+type OpenCopy =
+    fn(&DirectoryDescriptor, &dyn Fn(io::Error) -> MappingError) -> Result<File, MappingError>;
+
+fn open_private_copy(
+    directory: &DirectoryDescriptor,
+    failed: &dyn Fn(io::Error) -> MappingError,
+) -> Result<File, MappingError> {
+    directory.open_private_file(copy_name, failed)
+}
+
+fn copy_name() -> Result<OsString, MappingError> {
+    random_name(COPY_NAME_RANDOM_BYTES, COPY_NAME_PREFIX)
+        .map(OsString::from)
+        .map_err(|reason| MappingError::CopyNameNotDrawn { reason })
 }
 
 fn declared_length_of(
@@ -575,5 +598,49 @@ mod tests {
             ),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri does not support fstatfs or file-backed memory mappings"
+    )]
+    fn a_copy_where_no_unnamed_file_can_be_made_is_a_file_made_and_unlinked_at_once() {
+        let scratch =
+            std::env::temp_dir().join(format!("debar-copy-unlinked-{}", std::process::id()));
+        let copy_directory = scratch.join("copies");
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        let image = scratch.join("image");
+        let contents: Vec<u8> = 4096u64
+            .to_le_bytes()
+            .into_iter()
+            .chain((0..=255u8).cycle().take(4088))
+            .collect();
+        std::fs::write(&image, &contents).unwrap();
+        std::fs::set_permissions(&image, std::os::unix::fs::PermissionsExt::from_mode(0o444))
+            .unwrap();
+        let rules = MappingRules {
+            copy_directory: &copy_directory,
+            largest_copied: u64::MAX,
+            declared_length: EIGHT_BYTES,
+        };
+
+        let source = UnchangeableFile::open(&image).unwrap();
+        let copied = Mappable::copy(
+            &source,
+            FilesystemType(0),
+            &image,
+            &rules,
+            |directory, failed| directory.open_unlinked_file(copy_name, failed),
+        )
+        .unwrap();
+        let mapped = MappedFile::map(&copied, &image).unwrap();
+        let names_left = std::fs::read_dir(&copy_directory).unwrap().count();
+        let bytes = mapped.bytes().to_vec();
+        drop(mapped);
+        std::fs::remove_dir_all(&scratch).unwrap();
+
+        assert_eq!(bytes, contents);
+        assert_eq!(names_left, 0, "the copy leaves no name");
     }
 }

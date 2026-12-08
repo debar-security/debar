@@ -63,7 +63,7 @@ pub const UNSAFE_BLOCKS: [UnsafeModule; 14] = [
         blocks: 1,
     },
     UnsafeModule {
-        path: "crates/platform/src/spill/directory_descriptor.rs",
+        path: "crates/platform/src/directory_descriptor.rs",
         blocks: 5,
     },
     UnsafeModule {

@@ -8,25 +8,25 @@ use std::path::{Component, Path, PathBuf};
 
 const ONLY_THIS_USER_READS_AND_WRITES: libc::mode_t = 0o600;
 
-pub(super) struct DirectoryDescriptor {
+pub(crate) struct DirectoryDescriptor {
     opened: File,
 }
 
 #[derive(Debug)]
-pub(super) enum NotOpenedWithoutLinks {
+pub(crate) enum NotOpenedWithoutLinks {
     ALinkInItsPath(PathBuf),
     AParentStepInItsPath,
     Failed(io::Error),
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ChildFile {
+pub(crate) enum ChildFile {
     Existing,
     CreatedHere,
 }
 
 impl DirectoryDescriptor {
-    pub(super) fn open_without_links(path: &Path) -> Result<Self, NotOpenedWithoutLinks> {
+    pub(crate) fn open_without_links(path: &Path) -> Result<Self, NotOpenedWithoutLinks> {
         let mut reached = PathBuf::new();
         let mut directory = Self::start(Path::new(".")).map_err(NotOpenedWithoutLinks::Failed)?;
         for component in path.components() {
@@ -68,44 +68,44 @@ impl DirectoryDescriptor {
             .is_ok_and(|found| found.file_type().is_symlink())
     }
 
-    pub(super) fn metadata(&self) -> io::Result<Metadata> {
+    pub(crate) fn metadata(&self) -> io::Result<Metadata> {
         self.opened.metadata()
     }
 
-    pub(super) fn set_mode(&self, mode: libc::mode_t) -> io::Result<()> {
+    pub(crate) fn set_mode(&self, mode: libc::mode_t) -> io::Result<()> {
         let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
         std::fs::set_permissions(through_the_descriptor, Permissions::from_mode(mode))
     }
 
-    pub(super) fn open_child_place(&self, name: &OsStr) -> io::Result<Self> {
+    pub(crate) fn open_child_place(&self, name: &OsStr) -> io::Result<Self> {
         let opened = self.open_at(name, libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)?;
         Ok(Self {
             opened: File::from(opened),
         })
     }
 
-    pub(super) fn opened_for_reading(&self) -> io::Result<Self> {
+    pub(crate) fn opened_for_reading(&self) -> io::Result<Self> {
         let opened = self.open_relative(c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
         Ok(Self {
             opened: File::from(opened),
         })
     }
 
-    pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
+    pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
         let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
         std::fs::read_dir(through_the_descriptor)?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect()
     }
 
-    pub(super) fn open_child_directory(&self, name: &OsStr) -> io::Result<Self> {
+    pub(crate) fn open_child_directory(&self, name: &OsStr) -> io::Result<Self> {
         let opened = self.open_at(name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW)?;
         Ok(Self {
             opened: File::from(opened),
         })
     }
 
-    pub(super) fn open_child_file(&self, name: &OsStr, how: ChildFile) -> io::Result<File> {
+    pub(crate) fn open_child_file(&self, name: &OsStr, how: ChildFile) -> io::Result<File> {
         let creation = match how {
             ChildFile::Existing => 0,
             ChildFile::CreatedHere => libc::O_CREAT | libc::O_EXCL,
@@ -114,12 +114,43 @@ impl DirectoryDescriptor {
             .map(File::from)
     }
 
-    pub(super) fn open_unnamed_file(&self) -> io::Result<File> {
-        self.open_relative(c".", libc::O_TMPFILE | libc::O_RDWR)
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        Self::start(path)
+    }
+
+    pub(crate) fn open_private_file<E>(
+        &self,
+        fallback_name: impl FnOnce() -> Result<OsString, E>,
+        failed: impl Fn(io::Error) -> E,
+    ) -> Result<File, E> {
+        match self.open_unnamed_file() {
+            Ok(file) => Ok(file),
+            Err(unsupported) if has_no_unnamed_files(&unsupported) => {
+                self.open_unlinked_file(fallback_name, failed)
+            }
+            Err(reason) => Err(failed(reason)),
+        }
+    }
+
+    pub(crate) fn open_unlinked_file<E>(
+        &self,
+        fallback_name: impl FnOnce() -> Result<OsString, E>,
+        failed: impl Fn(io::Error) -> E,
+    ) -> Result<File, E> {
+        let named = fallback_name()?;
+        let file = self
+            .open_child_file(&named, ChildFile::CreatedHere)
+            .map_err(&failed)?;
+        self.remove_child(&named, false).map_err(failed)?;
+        Ok(file)
+    }
+
+    fn open_unnamed_file(&self) -> io::Result<File> {
+        self.open_relative(c".", libc::O_TMPFILE | libc::O_EXCL | libc::O_RDWR)
             .map(File::from)
     }
 
-    pub(super) fn make_child_directory(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
+    pub(crate) fn make_child_directory(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
         let name = c_name(name)?;
         // SAFETY: the descriptor is open for as long as self, and name is a
         // NUL-terminated string that outlives the call, which only reads it.
@@ -131,11 +162,11 @@ impl DirectoryDescriptor {
         }
     }
 
-    pub(super) fn child_identity(&self, name: &OsStr) -> io::Result<Metadata> {
+    pub(crate) fn child_identity(&self, name: &OsStr) -> io::Result<Metadata> {
         File::from(self.open_at(name, libc::O_PATH | libc::O_NOFOLLOW)?).metadata()
     }
 
-    pub(super) fn remove_child(&self, name: &OsStr, is_a_directory: bool) -> io::Result<()> {
+    pub(crate) fn remove_child(&self, name: &OsStr, is_a_directory: bool) -> io::Result<()> {
         let name = c_name(name)?;
         let flags = if is_a_directory {
             libc::AT_REMOVEDIR
@@ -152,7 +183,7 @@ impl DirectoryDescriptor {
         }
     }
 
-    pub(super) fn rename_child_without_replacing(
+    pub(crate) fn rename_child_without_replacing(
         &self,
         from: &OsStr,
         to: &OsStr,
@@ -208,6 +239,13 @@ fn c_name(name: &OsStr) -> io::Result<CString> {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
     CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+fn has_no_unnamed_files(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EOPNOTSUPP | libc::EISDIR | libc::EINVAL)
+    )
 }
 
 #[cfg(test)]
