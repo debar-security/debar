@@ -1,4 +1,6 @@
-use debar_clamav_signatures::{Account, FileAccount, LineOutcome};
+use debar_clamav_signatures::{
+    Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
+};
 use debar_image::{
     Image, ImageError, Provenance, RecordedForm, SectionExtent, SectionKind, SignatureGroup,
 };
@@ -42,6 +44,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         })
         .collect();
     Ok(json!({
+        "signature_programs": programs_report(&account.programs),
         "image": {
             "bytes": image.len(),
             "sha256": lowercase_hex(&Sha256::digest(image)),
@@ -114,6 +117,42 @@ fn section_report(
         "bytes": section.range.len(),
         "items": section.item_count,
     })
+}
+
+fn programs_report(programs: &[ProgramAccount]) -> Value {
+    let runnable = programs
+        .iter()
+        .filter(|program| program.readiness == ProgramReadiness::Runnable)
+        .count();
+    let listed: Vec<Value> = programs
+        .iter()
+        .map(|program| match &program.readiness {
+            ProgramReadiness::Runnable => json!({
+                "identifier": program.identifier,
+                "state": "runnable",
+            }),
+            ProgramReadiness::NotYetRunnable(needs) => json!({
+                "identifier": program.identifier,
+                "state": "not yet runnable",
+                "awaits": needs.iter().map(|need| need_name(*need)).collect::<Vec<_>>(),
+            }),
+        })
+        .collect();
+    json!({
+        "runnable": runnable,
+        "not_yet_runnable": programs.len().saturating_sub(runnable),
+        "programs": listed,
+    })
+}
+
+fn need_name(need: ProgramNeed) -> String {
+    match need {
+        ProgramNeed::HookPoint(kind) => format!("hook point: {kind:?}"),
+        ProgramNeed::HostCall(name) => format!("host call: {name}"),
+        ProgramNeed::ExecutableFacts => "executable facts".to_owned(),
+        ProgramNeed::Operation(name) => format!("operation: {name}"),
+        ProgramNeed::LayoutBeyondForm => "a layout the program form cannot hold".to_owned(),
+    }
 }
 
 fn plug_in_report(image: &Image<'_>, group: SignatureGroup) -> Option<Value> {

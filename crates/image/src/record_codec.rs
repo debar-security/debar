@@ -69,6 +69,11 @@ impl RecordFields {
         Ok(self)
     }
 
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub fn count_of(&mut self, length: usize) -> Result<&mut Self, RecordTooLarge> {
         let length = u32::try_from(length).map_err(|_| RecordTooLarge)?;
         Ok(self.u32(length))
@@ -97,6 +102,11 @@ impl<'m> Records<'m> {
 }
 
 impl<'m> Records<'m> {
+    pub fn split_first(mut self) -> Result<(FieldReader<'m>, Self), RecordMalformed> {
+        let first = self.next_record().ok_or(RecordMalformed)??;
+        Ok((first, self))
+    }
+
     pub fn each(self) -> impl Iterator<Item = Result<FieldReader<'m>, RecordMalformed>> {
         let mut records = self;
         std::iter::from_fn(move || records.next_record())
@@ -129,6 +139,16 @@ pub struct FieldReader<'m> {
 }
 
 impl<'m> FieldReader<'m> {
+    #[must_use]
+    pub fn over(bytes: &'m [u8]) -> Self {
+        Self { rest: bytes }
+    }
+
+    #[must_use]
+    pub fn rest(&self) -> &'m [u8] {
+        self.rest
+    }
+
     fn take<const N: usize>(&mut self) -> Result<[u8; N], RecordMalformed> {
         let (value, rest) = self.rest.split_first_chunk::<N>().ok_or(RecordMalformed)?;
         self.rest = rest;

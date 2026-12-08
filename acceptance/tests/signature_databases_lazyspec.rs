@@ -769,6 +769,66 @@ fn every_signature_program_in_the_pinned_databases_is_verified_and_compiled_into
 }
 
 #[test]
+fn every_compiled_signature_program_is_lowered_into_debars_own_form_or_named_not_yet_runnable() {
+    const REQUIREMENT: &str = "Every Compiled Signature Program Is Lowered Into Debar's Own Form Or Named Not Yet Runnable";
+    let compiled = official_image().unwrap();
+    let report = &compiled.account["signature_programs"];
+    assert_eq!(report["runnable"], 65, "{REQUIREMENT}");
+    assert_eq!(report["not_yet_runnable"], 17, "{REQUIREMENT}");
+    let programs = report["programs"].as_array().unwrap();
+    assert_eq!(programs.len(), 82, "{REQUIREMENT}");
+    let state_of = |identifier: &str| {
+        programs
+            .iter()
+            .find(|program| program["identifier"] == identifier)
+            .unwrap()
+    };
+    assert_eq!(
+        state_of("6327695.cbc")["state"],
+        "runnable",
+        "{REQUIREMENT}"
+    );
+    for program in programs {
+        if program["state"] == "runnable" {
+            continue;
+        }
+        assert!(
+            !program["awaits"].as_array().unwrap().is_empty(),
+            "{REQUIREMENT}: {}",
+            program["identifier"]
+        );
+    }
+    let awaits = |identifier: &str| -> Vec<String> {
+        state_of(identifier)["awaits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|need| need.as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        awaits("3986206.cbc"),
+        [
+            "hook point: Pdf",
+            "host call: engine_dconf_level",
+            "host call: pdf_get_flags",
+            "host call: pdf_get_phase"
+        ],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        awaits("3986321.cbc"),
+        ["host call: disasm_x86", "executable facts"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        awaits("5999936.cbc"),
+        ["host call: malloc", "host call: memstr"],
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
 fn every_pinned_database_is_verified_by_its_digital_signature() {
     const REQUIREMENT: &str = "Every Pinned Database Is Verified By Its Digital Signature";
     let compiled = official_image().unwrap();

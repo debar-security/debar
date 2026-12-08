@@ -97,9 +97,10 @@ pub use plug_in_subsignatures::{
 pub use record_codec::RecordMalformed;
 pub use selection_filters::{FiltersMalformed, SelectionFilter};
 pub use signature_programs::{
-    ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramKind,
-    ProgramOperand, ProgramOperation, ProgramType, ProgramValue, SignatureProgram,
-    SignaturePrograms,
+    Argument, ArgumentRange, Arithmetic, BodyView, Comparison, DivisionOverflow, Fact, FactField,
+    FactRegion, FunctionView, HostCall, Instruction as ProgramInstruction, MOST_OPERAND_OFFSET,
+    Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramKind, ProgramRecord,
+    ProgramRules, ProgramsMalformed, Shift, SignatureProgram, SignaturePrograms, Width,
 };
 pub use type_magic::{MagicMalformed, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;

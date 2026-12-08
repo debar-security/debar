@@ -1,3 +1,6 @@
+use zerocopy::little_endian::U32;
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+
 use crate::record_codec::{
     FieldReader, RecordFields, RecordMalformed, RecordTooLarge, RecordWriter, Records,
 };
@@ -28,295 +31,898 @@ impl ProgramKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ProgramOperation {
+pub enum Width {
+    Bit,
+    Byte,
+    Half,
+    Word,
+    Double,
+}
+
+impl Width {
+    pub const ALL: [Self; 5] = [Self::Bit, Self::Byte, Self::Half, Self::Word, Self::Double];
+
+    #[must_use]
+    pub const fn bytes(self) -> u32 {
+        match self {
+            Self::Bit | Self::Byte => 1,
+            Self::Half => 2,
+            Self::Word => 4,
+            Self::Double => 8,
+        }
+    }
+}
+
+pub const MOST_OPERAND_OFFSET: u32 = (1 << 30) - 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operand {
+    Frame(u32),
+    FrameAddress(u32),
+    Global(u32),
+    Zero,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DivisionOverflow {
+    Wraps,
+    Faults,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arithmetic {
     Add,
     Subtract,
     Multiply,
     UnsignedDivide,
-    SignedDivide,
     UnsignedRemainder,
-    SignedRemainder,
-    ShiftLeft,
-    LogicalShiftRight,
-    ArithmeticShiftRight,
+    SignedDivide(DivisionOverflow),
+    SignedRemainder(DivisionOverflow),
     And,
     Or,
     Xor,
-    Truncate,
-    SignExtend,
-    ZeroExtend,
-    Branch,
-    Jump,
-    Return,
-    ReturnVoid,
-    CompareEqual,
-    CompareNotEqual,
-    CompareUnsignedGreater,
-    CompareUnsignedGreaterOrEqual,
-    CompareUnsignedLess,
-    CompareUnsignedLessOrEqual,
-    CompareSignedGreater,
-    CompareSignedGreaterOrEqual,
-    CompareSignedLessOrEqual,
-    CompareSignedLess,
-    Select,
-    CallFunction,
-    CallApi,
-    Copy,
-    ElementPointer,
-    ElementPointerFromStart,
-    ElementPointerNested,
-    Store,
-    Load,
-    MemorySet,
-    MemoryCopy,
-    MemoryMove,
-    MemoryCompare,
-    IsBigEndian,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shift {
+    Left,
+    RightLogical,
+    RightArithmetic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    Equal,
+    NotEqual,
+    UnsignedGreater,
+    UnsignedGreaterOrEqual,
+    UnsignedLess,
+    UnsignedLessOrEqual,
+    SignedGreater,
+    SignedGreaterOrEqual,
+    SignedLess,
+    SignedLessOrEqual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostCall {
+    ReadObject,
+    SeekObject,
+    FindInObject,
+    FindInObjectWithin,
+    ObjectByteAt,
+    ReadNumber,
+    ReportDetection,
+    CheckText,
+    CheckTextNotEmpty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArgumentRange {
+    pub first: u32,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Argument {
+    pub value: Operand,
+    pub width: Width,
+    pub to: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Instruction {
+    Arithmetic {
+        operation: Arithmetic,
+        width: Width,
+        destination: u32,
+        left: Operand,
+        right: Operand,
+    },
+    Shift {
+        shift: Shift,
+        width: Width,
+        widest_amount: u8,
+        destination: u32,
+        value: Operand,
+        amount: Operand,
+    },
+    Compare {
+        comparison: Comparison,
+        width: Width,
+        destination: u32,
+        left: Operand,
+        right: Operand,
+    },
+    Select {
+        width: Width,
+        destination: u32,
+        condition: Operand,
+        if_set: Operand,
+        if_clear: Operand,
+    },
+    Copy {
+        width: Width,
+        destination: u32,
+        source: Operand,
+    },
+    Resize {
+        from: Width,
+        to: Width,
+        destination: u32,
+        source: Operand,
+    },
+    SignExtend {
+        from: Width,
+        sign_bit: u8,
+        to: Width,
+        destination: u32,
+        source: Operand,
+    },
+    Constant {
+        width: Width,
+        destination: u32,
+        value: u32,
+    },
+    ByteSwap {
+        width: Width,
+        destination: u32,
+        source: Operand,
+    },
+    ElementAddress {
+        destination: u32,
+        base: Operand,
+        index: Operand,
+        index_width: Width,
+        scale: u32,
+    },
+    MemberAddress {
+        destination: u32,
+        base: Operand,
+        offset: u32,
+    },
+    Load {
+        width: Width,
+        destination: u32,
+        address: Operand,
+    },
+    Store {
+        width: Width,
+        value: Operand,
+        address: Operand,
+    },
+    FillMemory {
+        address: Operand,
+        value: Operand,
+        length: Operand,
+        length_width: Width,
+    },
+    CopyMemory {
+        to: Operand,
+        from: Operand,
+        length: Operand,
+        length_width: Width,
+    },
+    CompareMemory {
+        width: Width,
+        destination: u32,
+        left: Operand,
+        right: Operand,
+        length: Operand,
+        length_width: Width,
+    },
+    Branch {
+        condition: Operand,
+        if_set: u32,
+        if_clear: u32,
+    },
+    Jump {
+        to: u32,
+    },
+    Call {
+        function: u32,
+        destination: u32,
+        arguments: ArgumentRange,
+    },
+    Host {
+        call: HostCall,
+        width: Width,
+        destination: u32,
+        arguments: ArgumentRange,
+    },
+    Return {
+        width: Width,
+        value: Operand,
+    },
+    ReturnNothing,
     Abort,
-    ByteSwap16,
-    ByteSwap32,
-    ByteSwap64,
-    PointerDifference32,
-    PointerToInteger64,
-}
-
-impl ProgramOperation {
-    pub const ALL: [Self; 50] = [
-        Self::Add,
-        Self::Subtract,
-        Self::Multiply,
-        Self::UnsignedDivide,
-        Self::SignedDivide,
-        Self::UnsignedRemainder,
-        Self::SignedRemainder,
-        Self::ShiftLeft,
-        Self::LogicalShiftRight,
-        Self::ArithmeticShiftRight,
-        Self::And,
-        Self::Or,
-        Self::Xor,
-        Self::Truncate,
-        Self::SignExtend,
-        Self::ZeroExtend,
-        Self::Branch,
-        Self::Jump,
-        Self::Return,
-        Self::ReturnVoid,
-        Self::CompareEqual,
-        Self::CompareNotEqual,
-        Self::CompareUnsignedGreater,
-        Self::CompareUnsignedGreaterOrEqual,
-        Self::CompareUnsignedLess,
-        Self::CompareUnsignedLessOrEqual,
-        Self::CompareSignedGreater,
-        Self::CompareSignedGreaterOrEqual,
-        Self::CompareSignedLessOrEqual,
-        Self::CompareSignedLess,
-        Self::Select,
-        Self::CallFunction,
-        Self::CallApi,
-        Self::Copy,
-        Self::ElementPointer,
-        Self::ElementPointerFromStart,
-        Self::ElementPointerNested,
-        Self::Store,
-        Self::Load,
-        Self::MemorySet,
-        Self::MemoryCopy,
-        Self::MemoryMove,
-        Self::MemoryCompare,
-        Self::IsBigEndian,
-        Self::Abort,
-        Self::ByteSwap16,
-        Self::ByteSwap32,
-        Self::ByteSwap64,
-        Self::PointerDifference32,
-        Self::PointerToInteger64,
-    ];
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProgramType {
-    Function { returns: u16, arguments: Vec<u16> },
-    PackedStruct(Vec<u16>),
-    Struct(Vec<u16>),
-    Array { length: u32, element: u16 },
-    Pointer(u16),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProgramGlobal {
-    pub type_id: u16,
-    pub initial: Vec<u64>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProgramOperand {
-    Value(u32),
-    Constant(u32),
-    Global(u32),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProgramConstant {
-    pub value: u64,
-    pub bits: u8,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProgramValue {
-    pub type_id: u16,
-    pub stack_allocated: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProgramInstruction {
-    pub operation: ProgramOperation,
-    pub result_type: u16,
-    pub destination: u32,
-    pub operands: Vec<ProgramOperand>,
-    pub blocks: Vec<u16>,
-    pub callee: Option<u32>,
-    pub type_operand: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramFunction {
-    pub argument_count: u8,
-    pub return_type: u16,
-    pub values: Vec<ProgramValue>,
-    pub constants: Vec<ProgramConstant>,
-    pub blocks: Vec<Vec<ProgramInstruction>>,
+    pub frame_bytes: u32,
+    pub constants_at: u32,
+    pub constants: Vec<u64>,
+    pub instructions: Vec<Instruction>,
+    pub arguments: Vec<Argument>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramBody {
+    pub globals: Vec<u8>,
+    pub functions: Vec<ProgramFunction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureProgram {
-    pub name: String,
+    pub identifier: String,
     pub kind: ProgramKind,
     pub from_signed_container: bool,
     pub triggered: bool,
-    pub apis: Vec<u16>,
-    pub types: Vec<ProgramType>,
-    pub globals: Vec<ProgramGlobal>,
-    pub functions: Vec<ProgramFunction>,
+    pub body: Option<ProgramBody>,
 }
 
-fn kind_code(kind: ProgramKind) -> u8 {
-    ProgramKind::ALL
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fact {
+    SubsignatureCount,
+    SubsignatureFirstOffset,
+    ObjectLength,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactField {
+    pub fact: Fact,
+    pub offset: u32,
+    pub width: Width,
+    pub count: u32,
+    pub absent: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactRegion {
+    pub number: i32,
+    pub bytes: u32,
+    pub fields: Vec<FactField>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointerNumbering {
+    pub globals: i32,
+    pub first_buffer: i32,
+    pub first_frame: i32,
+    pub frame_step: i32,
+    pub renumbered_on_return: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramRules {
+    pub pointers: PointerNumbering,
+    pub facts: Vec<FactRegion>,
+    pub most_active_frames: u32,
+    pub largest_frame: u32,
+}
+
+const OP_ARITHMETIC: u8 = 1;
+const OP_SHIFT: u8 = 2;
+const OP_COMPARE: u8 = 3;
+const OP_SELECT: u8 = 4;
+const OP_COPY: u8 = 5;
+const OP_RESIZE: u8 = 6;
+const OP_SIGN_EXTEND: u8 = 7;
+const OP_CONSTANT: u8 = 8;
+const OP_BYTE_SWAP: u8 = 9;
+const OP_ELEMENT_ADDRESS: u8 = 10;
+const OP_MEMBER_ADDRESS: u8 = 11;
+const OP_LOAD: u8 = 12;
+const OP_STORE: u8 = 13;
+const OP_FILL_MEMORY: u8 = 14;
+const OP_COPY_MEMORY: u8 = 15;
+const OP_COMPARE_MEMORY: u8 = 16;
+const OP_BRANCH: u8 = 17;
+const OP_JUMP: u8 = 18;
+const OP_CALL: u8 = 19;
+const OP_HOST: u8 = 20;
+const OP_RETURN: u8 = 21;
+const OP_RETURN_NOTHING: u8 = 22;
+const OP_ABORT: u8 = 23;
+
+const ARITHMETIC: [Arithmetic; 12] = [
+    Arithmetic::Add,
+    Arithmetic::Subtract,
+    Arithmetic::Multiply,
+    Arithmetic::UnsignedDivide,
+    Arithmetic::UnsignedRemainder,
+    Arithmetic::SignedDivide(DivisionOverflow::Wraps),
+    Arithmetic::SignedDivide(DivisionOverflow::Faults),
+    Arithmetic::SignedRemainder(DivisionOverflow::Wraps),
+    Arithmetic::SignedRemainder(DivisionOverflow::Faults),
+    Arithmetic::And,
+    Arithmetic::Or,
+    Arithmetic::Xor,
+];
+const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
+const COMPARISONS: [Comparison; 10] = [
+    Comparison::Equal,
+    Comparison::NotEqual,
+    Comparison::UnsignedGreater,
+    Comparison::UnsignedGreaterOrEqual,
+    Comparison::UnsignedLess,
+    Comparison::UnsignedLessOrEqual,
+    Comparison::SignedGreater,
+    Comparison::SignedGreaterOrEqual,
+    Comparison::SignedLess,
+    Comparison::SignedLessOrEqual,
+];
+const HOST_CALLS: [HostCall; 9] = [
+    HostCall::ReadObject,
+    HostCall::SeekObject,
+    HostCall::FindInObject,
+    HostCall::FindInObjectWithin,
+    HostCall::ObjectByteAt,
+    HostCall::ReadNumber,
+    HostCall::ReportDetection,
+    HostCall::CheckText,
+    HostCall::CheckTextNotEmpty,
+];
+const FACTS: [Fact; 3] = [
+    Fact::SubsignatureCount,
+    Fact::SubsignatureFirstOffset,
+    Fact::ObjectLength,
+];
+const KINDS: [ProgramKind; 8] = ProgramKind::ALL;
+
+const OPERAND_FRAME: u32 = 0;
+const OPERAND_FRAME_ADDRESS: u32 = 1 << 30;
+const OPERAND_GLOBAL: u32 = 2 << 30;
+const OPERAND_ZERO: u32 = 3 << 30;
+const OPERAND_TAG: u32 = 3 << 30;
+
+#[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy, Default)]
+#[repr(C)]
+struct InstructionEntry {
+    op: u8,
+    variant: u8,
+    width: u8,
+    extra: u8,
+    destination: U32,
+    a: U32,
+    b: U32,
+    c: U32,
+    d: U32,
+}
+
+#[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy)]
+#[repr(C)]
+struct ArgumentEntry {
+    value: U32,
+    width: u8,
+    reserved: [u8; 3],
+    to: U32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgramsMalformed;
+
+impl From<RecordMalformed> for ProgramsMalformed {
+    fn from(_: RecordMalformed) -> Self {
+        Self
+    }
+}
+
+fn position<T: PartialEq>(table: &[T], wanted: &T) -> u8 {
+    table
         .iter()
-        .position(|known| *known == kind)
-        .and_then(|position| u8::try_from(position).ok())
+        .position(|known| known == wanted)
+        .and_then(|index| u8::try_from(index).ok())
         .unwrap_or(u8::MAX)
 }
 
-fn operation_code(operation: ProgramOperation) -> u8 {
-    ProgramOperation::ALL
-        .iter()
-        .position(|known| *known == operation)
-        .and_then(|position| u8::try_from(position).ok())
-        .unwrap_or(u8::MAX)
+fn decoded<T: Copy>(table: &[T], code: u8) -> Result<T, ProgramsMalformed> {
+    table
+        .get(usize::from(code))
+        .copied()
+        .ok_or(ProgramsMalformed)
 }
 
-fn put_ids(fields: &mut RecordFields, ids: &[u16]) -> Result<(), RecordTooLarge> {
-    fields.count_of(ids.len())?;
-    for id in ids {
-        fields.u16(*id);
+fn width_code(width: Width) -> u8 {
+    position(&Width::ALL, &width)
+}
+
+fn width_of(code: u8) -> Result<Width, ProgramsMalformed> {
+    decoded(&Width::ALL, code)
+}
+
+fn operand_code(operand: Operand) -> u32 {
+    match operand {
+        Operand::Frame(offset) => OPERAND_FRAME | (offset & MOST_OPERAND_OFFSET),
+        Operand::FrameAddress(offset) => OPERAND_FRAME_ADDRESS | (offset & MOST_OPERAND_OFFSET),
+        Operand::Global(offset) => OPERAND_GLOBAL | (offset & MOST_OPERAND_OFFSET),
+        Operand::Zero => OPERAND_ZERO,
+    }
+}
+
+fn operand_of(code: U32) -> Operand {
+    let code = code.get();
+    let offset = code & MOST_OPERAND_OFFSET;
+    match code & OPERAND_TAG {
+        OPERAND_FRAME => Operand::Frame(offset),
+        OPERAND_FRAME_ADDRESS => Operand::FrameAddress(offset),
+        OPERAND_GLOBAL => Operand::Global(offset),
+        _ => Operand::Zero,
+    }
+}
+
+fn entry(op: u8, destination: u32) -> InstructionEntry {
+    InstructionEntry {
+        op,
+        destination: U32::new(destination),
+        ..InstructionEntry::default()
+    }
+}
+
+fn operands(mut entry: InstructionEntry, operands: &[Operand]) -> InstructionEntry {
+    {
+        let mut slots = [&mut entry.a, &mut entry.b, &mut entry.c, &mut entry.d].into_iter();
+        for operand in operands {
+            if let Some(slot) = slots.next() {
+                *slot = U32::new(operand_code(*operand));
+            }
+        }
+    }
+    entry
+}
+
+#[allow(clippy::too_many_lines)]
+fn encode(instruction: &Instruction) -> InstructionEntry {
+    match *instruction {
+        Instruction::Arithmetic {
+            operation,
+            width,
+            destination,
+            left,
+            right,
+        } => InstructionEntry {
+            variant: position(&ARITHMETIC, &operation),
+            width: width_code(width),
+            ..operands(entry(OP_ARITHMETIC, destination), &[left, right])
+        },
+        Instruction::Shift {
+            shift,
+            width,
+            widest_amount,
+            destination,
+            value,
+            amount,
+        } => InstructionEntry {
+            variant: position(&SHIFTS, &shift),
+            width: width_code(width),
+            extra: widest_amount,
+            ..operands(entry(OP_SHIFT, destination), &[value, amount])
+        },
+        Instruction::Compare {
+            comparison,
+            width,
+            destination,
+            left,
+            right,
+        } => InstructionEntry {
+            variant: position(&COMPARISONS, &comparison),
+            width: width_code(width),
+            ..operands(entry(OP_COMPARE, destination), &[left, right])
+        },
+        Instruction::Select {
+            width,
+            destination,
+            condition,
+            if_set,
+            if_clear,
+        } => InstructionEntry {
+            width: width_code(width),
+            ..operands(
+                entry(OP_SELECT, destination),
+                &[condition, if_set, if_clear],
+            )
+        },
+        Instruction::Copy {
+            width,
+            destination,
+            source,
+        } => InstructionEntry {
+            width: width_code(width),
+            ..operands(entry(OP_COPY, destination), &[source])
+        },
+        Instruction::Resize {
+            from,
+            to,
+            destination,
+            source,
+        } => InstructionEntry {
+            width: width_code(to),
+            extra: width_code(from),
+            ..operands(entry(OP_RESIZE, destination), &[source])
+        },
+        Instruction::SignExtend {
+            from,
+            sign_bit,
+            to,
+            destination,
+            source,
+        } => InstructionEntry {
+            width: width_code(to),
+            extra: width_code(from),
+            variant: sign_bit,
+            ..operands(entry(OP_SIGN_EXTEND, destination), &[source])
+        },
+        Instruction::Constant {
+            width,
+            destination,
+            value,
+        } => InstructionEntry {
+            width: width_code(width),
+            a: U32::new(value),
+            ..entry(OP_CONSTANT, destination)
+        },
+        Instruction::ByteSwap {
+            width,
+            destination,
+            source,
+        } => InstructionEntry {
+            width: width_code(width),
+            ..operands(entry(OP_BYTE_SWAP, destination), &[source])
+        },
+        Instruction::ElementAddress {
+            destination,
+            base,
+            index,
+            index_width,
+            scale,
+        } => InstructionEntry {
+            width: width_code(index_width),
+            c: U32::new(scale),
+            ..operands(entry(OP_ELEMENT_ADDRESS, destination), &[base, index])
+        },
+        Instruction::MemberAddress {
+            destination,
+            base,
+            offset,
+        } => InstructionEntry {
+            b: U32::new(offset),
+            ..operands(entry(OP_MEMBER_ADDRESS, destination), &[base])
+        },
+        Instruction::Load {
+            width,
+            destination,
+            address,
+        } => InstructionEntry {
+            width: width_code(width),
+            ..operands(entry(OP_LOAD, destination), &[address])
+        },
+        Instruction::Store {
+            width,
+            value,
+            address,
+        } => InstructionEntry {
+            width: width_code(width),
+            ..operands(entry(OP_STORE, 0), &[value, address])
+        },
+        Instruction::FillMemory {
+            address,
+            value,
+            length,
+            length_width,
+        } => InstructionEntry {
+            width: width_code(length_width),
+            ..operands(entry(OP_FILL_MEMORY, 0), &[address, value, length])
+        },
+        Instruction::CopyMemory {
+            to,
+            from,
+            length,
+            length_width,
+        } => InstructionEntry {
+            width: width_code(length_width),
+            ..operands(entry(OP_COPY_MEMORY, 0), &[to, from, length])
+        },
+        Instruction::CompareMemory {
+            width,
+            destination,
+            left,
+            right,
+            length,
+            length_width,
+        } => InstructionEntry {
+            width: width_code(width),
+            extra: width_code(length_width),
+            ..operands(
+                entry(OP_COMPARE_MEMORY, destination),
+                &[left, right, length],
+            )
+        },
+        Instruction::Branch {
+            condition,
+            if_set,
+            if_clear,
+        } => InstructionEntry {
+            b: U32::new(if_set),
+            c: U32::new(if_clear),
+            ..operands(entry(OP_BRANCH, 0), &[condition])
+        },
+        Instruction::Jump { to } => InstructionEntry {
+            a: U32::new(to),
+            ..entry(OP_JUMP, 0)
+        },
+        Instruction::Call {
+            function,
+            destination,
+            arguments,
+        } => InstructionEntry {
+            a: U32::new(function),
+            b: U32::new(arguments.first),
+            c: U32::new(arguments.count),
+            ..entry(OP_CALL, destination)
+        },
+        Instruction::Host {
+            call,
+            width,
+            destination,
+            arguments,
+        } => InstructionEntry {
+            variant: position(&HOST_CALLS, &call),
+            width: width_code(width),
+            b: U32::new(arguments.first),
+            c: U32::new(arguments.count),
+            ..entry(OP_HOST, destination)
+        },
+        Instruction::Return { width, value } => InstructionEntry {
+            width: width_code(width),
+            ..operands(entry(OP_RETURN, 0), &[value])
+        },
+        Instruction::ReturnNothing => entry(OP_RETURN_NOTHING, 0),
+        Instruction::Abort => entry(OP_ABORT, 0),
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn decode(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
+    let destination = entry.destination.get();
+    let width = || width_of(entry.width);
+    let (a, b, c) = (
+        operand_of(entry.a),
+        operand_of(entry.b),
+        operand_of(entry.c),
+    );
+    let arguments = ArgumentRange {
+        first: entry.b.get(),
+        count: entry.c.get(),
+    };
+    Ok(match entry.op {
+        OP_ARITHMETIC => Instruction::Arithmetic {
+            operation: decoded(&ARITHMETIC, entry.variant)?,
+            width: width()?,
+            destination,
+            left: a,
+            right: b,
+        },
+        OP_SHIFT => Instruction::Shift {
+            shift: decoded(&SHIFTS, entry.variant)?,
+            width: width()?,
+            widest_amount: entry.extra,
+            destination,
+            value: a,
+            amount: b,
+        },
+        OP_COMPARE => Instruction::Compare {
+            comparison: decoded(&COMPARISONS, entry.variant)?,
+            width: width()?,
+            destination,
+            left: a,
+            right: b,
+        },
+        OP_SELECT => Instruction::Select {
+            width: width()?,
+            destination,
+            condition: a,
+            if_set: b,
+            if_clear: c,
+        },
+        OP_COPY => Instruction::Copy {
+            width: width()?,
+            destination,
+            source: a,
+        },
+        OP_RESIZE => Instruction::Resize {
+            from: width_of(entry.extra)?,
+            to: width()?,
+            destination,
+            source: a,
+        },
+        OP_SIGN_EXTEND => Instruction::SignExtend {
+            from: width_of(entry.extra)?,
+            sign_bit: entry.variant,
+            to: width()?,
+            destination,
+            source: a,
+        },
+        OP_CONSTANT => Instruction::Constant {
+            width: width()?,
+            destination,
+            value: entry.a.get(),
+        },
+        OP_BYTE_SWAP => Instruction::ByteSwap {
+            width: width()?,
+            destination,
+            source: a,
+        },
+        OP_ELEMENT_ADDRESS => Instruction::ElementAddress {
+            destination,
+            base: a,
+            index: b,
+            index_width: width()?,
+            scale: entry.c.get(),
+        },
+        OP_MEMBER_ADDRESS => Instruction::MemberAddress {
+            destination,
+            base: a,
+            offset: entry.b.get(),
+        },
+        OP_LOAD => Instruction::Load {
+            width: width()?,
+            destination,
+            address: a,
+        },
+        OP_STORE => Instruction::Store {
+            width: width()?,
+            value: a,
+            address: b,
+        },
+        OP_FILL_MEMORY => Instruction::FillMemory {
+            address: a,
+            value: b,
+            length: c,
+            length_width: width()?,
+        },
+        OP_COPY_MEMORY => Instruction::CopyMemory {
+            to: a,
+            from: b,
+            length: c,
+            length_width: width()?,
+        },
+        OP_COMPARE_MEMORY => Instruction::CompareMemory {
+            width: width()?,
+            destination,
+            left: a,
+            right: b,
+            length: c,
+            length_width: width_of(entry.extra)?,
+        },
+        OP_BRANCH => Instruction::Branch {
+            condition: a,
+            if_set: entry.b.get(),
+            if_clear: entry.c.get(),
+        },
+        OP_JUMP => Instruction::Jump { to: entry.a.get() },
+        OP_CALL => Instruction::Call {
+            function: entry.a.get(),
+            destination,
+            arguments,
+        },
+        OP_HOST => Instruction::Host {
+            call: decoded(&HOST_CALLS, entry.variant)?,
+            width: width()?,
+            destination,
+            arguments,
+        },
+        OP_RETURN => Instruction::Return {
+            width: width()?,
+            value: a,
+        },
+        OP_RETURN_NOTHING => Instruction::ReturnNothing,
+        OP_ABORT => Instruction::Abort,
+        _ => return Err(ProgramsMalformed),
+    })
+}
+
+fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), RecordTooLarge> {
+    let pointers = rules.pointers;
+    fields
+        .u32(pointers.globals.cast_unsigned())
+        .u32(pointers.first_buffer.cast_unsigned())
+        .u32(pointers.first_frame.cast_unsigned())
+        .u32(pointers.frame_step.cast_unsigned())
+        .flag(pointers.renumbered_on_return)
+        .u32(rules.most_active_frames)
+        .u32(rules.largest_frame)
+        .count_of(rules.facts.len())?;
+    for region in &rules.facts {
+        fields
+            .u32(region.number.cast_unsigned())
+            .u32(region.bytes)
+            .count_of(region.fields.len())?;
+        for field in &region.fields {
+            fields
+                .byte(position(&FACTS, &field.fact))
+                .u32(field.offset)
+                .byte(width_code(field.width))
+                .u32(field.count)
+                .u64(field.absent);
+        }
     }
     Ok(())
 }
 
-fn put_type(fields: &mut RecordFields, program_type: &ProgramType) -> Result<(), RecordTooLarge> {
-    match program_type {
-        ProgramType::Function { returns, arguments } => {
-            fields.byte(1).u16(*returns);
-            put_ids(fields, arguments)
-        }
-        ProgramType::PackedStruct(members) => {
-            fields.byte(2);
-            put_ids(fields, members)
-        }
-        ProgramType::Struct(members) => {
-            fields.byte(3);
-            put_ids(fields, members)
-        }
-        ProgramType::Array { length, element } => {
-            fields.byte(4).u32(*length).u16(*element);
-            Ok(())
-        }
-        ProgramType::Pointer(pointee) => {
-            fields.byte(5).u16(*pointee);
-            Ok(())
-        }
-    }
-}
-
-fn put_instruction(
+fn put_function(
     fields: &mut RecordFields,
-    instruction: &ProgramInstruction,
+    function: &ProgramFunction,
 ) -> Result<(), RecordTooLarge> {
+    let instructions: Vec<InstructionEntry> = function.instructions.iter().map(encode).collect();
+    let arguments: Vec<ArgumentEntry> = function
+        .arguments
+        .iter()
+        .map(|argument| ArgumentEntry {
+            value: U32::new(operand_code(argument.value)),
+            width: width_code(argument.width),
+            reserved: [0; 3],
+            to: U32::new(argument.to),
+        })
+        .collect();
+    let constants: Vec<u8> = function
+        .constants
+        .iter()
+        .flat_map(|constant| constant.to_le_bytes())
+        .collect();
     fields
-        .byte(operation_code(instruction.operation))
-        .u16(instruction.result_type)
-        .u32(instruction.destination)
-        .count_of(instruction.operands.len())?;
-    for operand in &instruction.operands {
-        let (kind, index) = match operand {
-            ProgramOperand::Value(index) => (1, *index),
-            ProgramOperand::Constant(index) => (2, *index),
-            ProgramOperand::Global(index) => (3, *index),
-        };
-        fields.byte(kind).u32(index);
-    }
-    put_ids(fields, &instruction.blocks)?;
-    fields
-        .flag(instruction.callee.is_some())
-        .u32(instruction.callee.unwrap_or(0))
-        .flag(instruction.type_operand.is_some())
-        .u32(instruction.type_operand.unwrap_or(0));
+        .u32(function.frame_bytes)
+        .u32(function.constants_at)
+        .bytes(&constants)?
+        .bytes(instructions.as_bytes())?
+        .bytes(arguments.as_bytes())?;
     Ok(())
 }
 
-pub fn build(programs: &[SignatureProgram]) -> Result<Vec<u8>, RecordTooLarge> {
+pub fn build(
+    rules: &ProgramRules,
+    programs: &[SignatureProgram],
+) -> Result<Vec<u8>, RecordTooLarge> {
     let mut writer = RecordWriter::default();
+    let mut header = RecordFields::default();
+    put_rules(&mut header, rules)?;
+    writer.record(&header)?;
     for program in programs {
         let mut fields = RecordFields::default();
         fields
-            .bytes(program.name.as_bytes())?
-            .byte(kind_code(program.kind))
+            .bytes(program.identifier.as_bytes())?
+            .byte(position(&KINDS, &program.kind))
             .flag(program.from_signed_container)
-            .flag(program.triggered);
-        put_ids(&mut fields, &program.apis)?;
-        fields.count_of(program.types.len())?;
-        for program_type in &program.types {
-            put_type(&mut fields, program_type)?;
-        }
-        fields.count_of(program.globals.len())?;
-        for global in &program.globals {
-            fields.u16(global.type_id).count_of(global.initial.len())?;
-            for component in &global.initial {
-                fields.u64(*component);
-            }
-        }
-        fields.count_of(program.functions.len())?;
-        for function in &program.functions {
+            .flag(program.triggered)
+            .flag(program.body.is_some());
+        if let Some(body) = &program.body {
             fields
-                .byte(function.argument_count)
-                .u16(function.return_type)
-                .count_of(function.values.len())?;
-            for value in &function.values {
-                fields.u16(value.type_id).flag(value.stack_allocated);
-            }
-            fields.count_of(function.constants.len())?;
-            for constant in &function.constants {
-                fields.u64(constant.value).byte(constant.bits);
-            }
-            fields.count_of(function.blocks.len())?;
-            for block in &function.blocks {
-                fields.count_of(block.len())?;
-                for instruction in block {
-                    put_instruction(&mut fields, instruction)?;
-                }
+                .bytes(&body.globals)?
+                .count_of(body.functions.len())?;
+            for function in &body.functions {
+                let mut function_fields = RecordFields::default();
+                put_function(&mut function_fields, function)?;
+                fields.bytes(function_fields.as_slice())?;
             }
         }
         writer.record(&fields)?;
@@ -324,14 +930,22 @@ pub fn build(programs: &[SignatureProgram]) -> Result<Vec<u8>, RecordTooLarge> {
     Ok(writer.finish())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct SignaturePrograms<'m> {
+    rules: ProgramRules,
     records: Records<'m>,
 }
 
 impl<'m> SignaturePrograms<'m> {
-    pub fn read(bytes: &'m [u8]) -> Result<Self, RecordMalformed> {
-        Records::read(bytes).map(|records| Self { records })
+    pub fn read(bytes: &'m [u8]) -> Result<Self, ProgramsMalformed> {
+        let (mut header, records) = Records::read(bytes)?.split_first()?;
+        let rules = rules_of(&mut header)?;
+        Ok(Self { rules, records })
+    }
+
+    #[must_use]
+    pub fn rules(&self) -> &ProgramRules {
+        &self.rules
     }
 
     #[must_use]
@@ -339,137 +953,181 @@ impl<'m> SignaturePrograms<'m> {
         self.records.record_count()
     }
 
-    pub fn programs(&self) -> impl Iterator<Item = Result<SignatureProgram, RecordMalformed>> + 'm {
+    pub fn programs(
+        &self,
+    ) -> impl Iterator<Item = Result<ProgramRecord<'m>, ProgramsMalformed>> + 'm {
         self.records
             .each()
-            .map(|record| record.and_then(|mut fields| program_of(&mut fields)))
+            .map(|record| record.map_err(ProgramsMalformed::from).and_then(program_of))
     }
 }
 
-fn ids(fields: &mut FieldReader<'_>) -> Result<Vec<u16>, RecordMalformed> {
-    (0..fields.count(2)?).map(|_| fields.u16()).collect()
+fn signed(value: u32) -> i32 {
+    value.cast_signed()
 }
 
-fn type_of(fields: &mut FieldReader<'_>) -> Result<ProgramType, RecordMalformed> {
-    Ok(match fields.byte()? {
-        1 => ProgramType::Function {
-            returns: fields.u16()?,
-            arguments: ids(fields)?,
-        },
-        2 => ProgramType::PackedStruct(ids(fields)?),
-        3 => ProgramType::Struct(ids(fields)?),
-        4 => ProgramType::Array {
-            length: fields.u32()?,
-            element: fields.u16()?,
-        },
-        5 => ProgramType::Pointer(fields.u16()?),
-        _ => return Err(RecordMalformed),
-    })
-}
-
-fn optional(fields: &mut FieldReader<'_>) -> Result<Option<u32>, RecordMalformed> {
-    let present = fields.flag()?;
-    let value = fields.u32()?;
-    Ok(present.then_some(value))
-}
-
-fn instruction_of(fields: &mut FieldReader<'_>) -> Result<ProgramInstruction, RecordMalformed> {
-    let operation = ProgramOperation::ALL
-        .get(usize::from(fields.byte()?))
-        .copied()
-        .ok_or(RecordMalformed)?;
-    let result_type = fields.u16()?;
-    let destination = fields.u32()?;
-    let operands = (0..fields.count(5)?)
-        .map(|_| {
-            let kind = fields.byte()?;
-            let index = fields.u32()?;
-            match kind {
-                1 => Ok(ProgramOperand::Value(index)),
-                2 => Ok(ProgramOperand::Constant(index)),
-                3 => Ok(ProgramOperand::Global(index)),
-                _ => Err(RecordMalformed),
-            }
-        })
-        .collect::<Result<_, _>>()?;
-    let blocks = ids(fields)?;
-    Ok(ProgramInstruction {
-        operation,
-        result_type,
-        destination,
-        operands,
-        blocks,
-        callee: optional(fields)?,
-        type_operand: optional(fields)?,
-    })
-}
-
-fn program_of(fields: &mut FieldReader<'_>) -> Result<SignatureProgram, RecordMalformed> {
-    let name = fields.text()?.to_owned();
-    let kind = ProgramKind::ALL
-        .get(usize::from(fields.byte()?))
-        .copied()
-        .ok_or(RecordMalformed)?;
-    let from_signed_container = fields.flag()?;
-    let triggered = fields.flag()?;
-    let apis = ids(fields)?;
-    let types = (0..fields.count(1)?)
-        .map(|_| type_of(fields))
-        .collect::<Result<_, _>>()?;
-    let globals = (0..fields.count(6)?)
-        .map(|_| {
-            let type_id = fields.u16()?;
-            let initial = (0..fields.count(8)?)
-                .map(|_| fields.u64())
-                .collect::<Result<_, _>>()?;
-            Ok(ProgramGlobal { type_id, initial })
-        })
-        .collect::<Result<_, RecordMalformed>>()?;
-    let mut functions = Vec::new();
-    for _ in 0..fields.count(11)? {
-        let argument_count = fields.byte()?;
-        let return_type = fields.u16()?;
-        let values = (0..fields.count(3)?)
-            .map(|_| {
-                Ok(ProgramValue {
-                    type_id: fields.u16()?,
-                    stack_allocated: fields.flag()?,
-                })
-            })
-            .collect::<Result<_, RecordMalformed>>()?;
-        let constants = (0..fields.count(9)?)
-            .map(|_| {
-                Ok(ProgramConstant {
-                    value: fields.u64()?,
-                    bits: fields.byte()?,
-                })
-            })
-            .collect::<Result<_, RecordMalformed>>()?;
-        let mut blocks = Vec::new();
-        for _ in 0..fields.count(4)? {
-            blocks.push(
-                (0..fields.count(21)?)
-                    .map(|_| instruction_of(fields))
-                    .collect::<Result<_, _>>()?,
-            );
+fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalformed> {
+    let pointers = PointerNumbering {
+        globals: signed(fields.u32()?),
+        first_buffer: signed(fields.u32()?),
+        first_frame: signed(fields.u32()?),
+        frame_step: signed(fields.u32()?),
+        renumbered_on_return: fields.flag()?,
+    };
+    let most_active_frames = fields.u32()?;
+    let largest_frame = fields.u32()?;
+    let mut facts = Vec::new();
+    for _ in 0..fields.count(12)? {
+        let number = signed(fields.u32()?);
+        let bytes = fields.u32()?;
+        let mut region_fields = Vec::new();
+        for _ in 0..fields.count(18)? {
+            region_fields.push(FactField {
+                fact: decoded(&FACTS, fields.byte()?)?,
+                offset: fields.u32()?,
+                width: width_of(fields.byte()?)?,
+                count: fields.u32()?,
+                absent: fields.u64()?,
+            });
         }
-        functions.push(ProgramFunction {
-            argument_count,
-            return_type,
-            values,
-            constants,
-            blocks,
+        facts.push(FactRegion {
+            number,
+            bytes,
+            fields: region_fields,
         });
     }
     fields.finish()?;
-    Ok(SignatureProgram {
-        name,
+    Ok(ProgramRules {
+        pointers,
+        facts,
+        most_active_frames,
+        largest_frame,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub struct ProgramRecord<'m> {
+    pub identifier: &'m str,
+    pub kind: ProgramKind,
+    pub from_signed_container: bool,
+    pub triggered: bool,
+    pub body: Option<BodyView<'m>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct BodyView<'m> {
+    pub globals: &'m [u8],
+    function_count: u32,
+    functions: &'m [u8],
+}
+
+impl<'m> BodyView<'m> {
+    #[must_use]
+    pub fn function_count(&self) -> u32 {
+        self.function_count
+    }
+
+    pub fn functions(
+        &self,
+    ) -> impl Iterator<Item = Result<FunctionView<'m>, ProgramsMalformed>> + 'm {
+        let mut fields = FieldReader::over(self.functions);
+        (0..self.function_count).map(move |_| {
+            let bytes = fields.bytes()?;
+            function_of(bytes)
+        })
+    }
+
+    pub fn function(&self, index: u32) -> Result<FunctionView<'m>, ProgramsMalformed> {
+        self.functions()
+            .nth(usize::try_from(index).map_err(|_| ProgramsMalformed)?)
+            .ok_or(ProgramsMalformed)?
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct FunctionView<'m> {
+    pub frame_bytes: u32,
+    pub constants_at: u32,
+    constants: &'m [u8],
+    instructions: &'m [InstructionEntry],
+    arguments: &'m [ArgumentEntry],
+}
+
+impl FunctionView<'_> {
+    pub fn constants(&self) -> impl Iterator<Item = u64> + '_ {
+        self.constants
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|chunk| u64::from_le_bytes(*chunk))
+    }
+
+    #[must_use]
+    pub fn instruction_count(&self) -> usize {
+        self.instructions.len()
+    }
+
+    pub fn instruction(&self, index: u32) -> Result<Instruction, ProgramsMalformed> {
+        let index = usize::try_from(index).map_err(|_| ProgramsMalformed)?;
+        decode(self.instructions.get(index).ok_or(ProgramsMalformed)?)
+    }
+
+    pub fn argument(&self, index: u32) -> Result<Argument, ProgramsMalformed> {
+        let index = usize::try_from(index).map_err(|_| ProgramsMalformed)?;
+        let entry = self.arguments.get(index).ok_or(ProgramsMalformed)?;
+        Ok(Argument {
+            value: operand_of(entry.value),
+            width: width_of(entry.width)?,
+            to: entry.to.get(),
+        })
+    }
+}
+
+fn function_of(bytes: &[u8]) -> Result<FunctionView<'_>, ProgramsMalformed> {
+    let mut fields = FieldReader::over(bytes);
+    let frame_bytes = fields.u32()?;
+    let constants_at = fields.u32()?;
+    let constants = fields.bytes()?;
+    if constants.len() % 8 != 0 {
+        return Err(ProgramsMalformed);
+    }
+    let instructions =
+        <[InstructionEntry]>::ref_from_bytes(fields.bytes()?).map_err(|_| ProgramsMalformed)?;
+    let arguments =
+        <[ArgumentEntry]>::ref_from_bytes(fields.bytes()?).map_err(|_| ProgramsMalformed)?;
+    fields.finish()?;
+    Ok(FunctionView {
+        frame_bytes,
+        constants_at,
+        constants,
+        instructions,
+        arguments,
+    })
+}
+
+fn program_of(mut fields: FieldReader<'_>) -> Result<ProgramRecord<'_>, ProgramsMalformed> {
+    let identifier = fields.text()?;
+    let kind = decoded(&KINDS, fields.byte()?)?;
+    let from_signed_container = fields.flag()?;
+    let triggered = fields.flag()?;
+    let body = if fields.flag()? {
+        let globals = fields.bytes()?;
+        let function_count = u32::try_from(fields.count(4)?).map_err(|_| ProgramsMalformed)?;
+        let functions = fields.rest();
+        Some(BodyView {
+            globals,
+            function_count,
+            functions,
+        })
+    } else {
+        fields.finish()?;
+        None
+    };
+    Ok(ProgramRecord {
+        identifier,
         kind,
         from_signed_container,
         triggered,
-        apis,
-        types,
-        globals,
-        functions,
+        body,
     })
 }

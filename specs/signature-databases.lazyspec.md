@@ -80,6 +80,11 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A program's trigger compiles as a logical signature that triggers the program instead of reporting a detection.
 - Each program records whether it came from a signed container.
 
+## Every Compiled Signature Program Is Lowered Into Debar's Own Form Or Named Not Yet Runnable
+
+- 65 of the 82 compiled programs are lowered and runnable, `6327695.cbc` (`Eicar-Signature`) among them.
+- The compiler's account names each of the other 17 with what it waits for: a hook point, a host call, executable facts or an operation.
+
 ## Every Pinned Database Is Verified By Its Digital Signature
 
 - Each pinned database is recorded as verified by its detached signature.

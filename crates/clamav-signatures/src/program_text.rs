@@ -1,12 +1,13 @@
 use std::fmt;
 
-use debar_image::{
-    ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramKind,
-    ProgramOperand, ProgramOperation, ProgramType, ProgramValue,
-};
+use debar_image::ProgramKind;
 
 use crate::FUNCTIONALITY_LEVEL;
 use crate::line_text::{lines, without_line_ending};
+use crate::parsed_program::{
+    ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramOperand,
+    ProgramOperation, ProgramType, ProgramValue,
+};
 use crate::program_interface::{
     FIRST_DEFINED_TYPE, INTERFACE_FUNCTIONS, INTERFACE_TYPES, InterfaceTypeKind,
 };

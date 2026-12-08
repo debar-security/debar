@@ -46,4 +46,19 @@ impl FileAccount {
 pub struct Account {
     pub files: Vec<FileAccount>,
     pub not_databases: Vec<String>,
+    pub programs: Vec<ProgramAccount>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramAccount {
+    pub identifier: String,
+    pub readiness: ProgramReadiness,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramReadiness {
+    Runnable,
+    NotYetRunnable(Vec<ProgramNeed>),
+}
+
+pub use crate::program_lowering::ProgramNeed;

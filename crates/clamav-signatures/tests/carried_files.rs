@@ -568,8 +568,9 @@ fn a_signature_program_compiles_with_its_trigger_as_a_logical_signature() {
     assert_eq!(programs[0].kind, ProgramKind::Logical);
     assert!(programs[0].triggered);
     assert!(!programs[0].from_signed_container);
-    assert_eq!(programs[0].functions.len(), 1);
-    assert_eq!(programs[0].functions[0].blocks[0].len(), 1);
+    let body = programs[0].body.unwrap();
+    assert_eq!(body.function_count(), 1);
+    assert_eq!(body.function(0).unwrap().instruction_count(), 1);
     let logical = image
         .logical_group(debar_image::SignatureGroup(0))
         .unwrap()
