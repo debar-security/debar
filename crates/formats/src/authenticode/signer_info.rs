@@ -43,6 +43,7 @@ pub enum SignerJudgement {
 
 pub fn signer_verifies(
     encoded: &Encoded<'_>,
+    content: &Encoded<'_>,
     signed_data: &SignedData,
     store: &TrustStore<'_, '_, '_>,
     moment: Option<SecondsSinceTheEpoch>,
@@ -61,17 +62,21 @@ pub fn signer_verifies(
     if signer_info.is_empty() {
         return Err(Unread::Structure);
     }
-    let message_digest = signed_attributes(encoded, attributes, algorithm)?;
+    let held_attributes = encoded.held(whole_element(attributes_at, attributes))?;
+    let in_the_attributes = encoded.reading_only(&held_attributes);
+    let message_digest = signed_attributes(&in_the_attributes, attributes, algorithm)?;
     expect_algorithm(encoded, &mut signer_info, &RSA_ENCRYPTION)?;
     let encrypted_digest = encoded.expect(&mut signer_info, OCTET_STRING)?;
     if encrypted_digest.contents.length > LONGEST_FIELD_READ {
         return Err(Unread::Structure);
     }
-    let content_digest = encoded.digest_of(algorithm, &[], &[signed_data.indirect_data])?;
-    if encoded.bytes(message_digest.at, message_digest.length)? != content_digest.as_slice() {
+    let content_digest = content.digest_of(algorithm, &[], &[signed_data.indirect_data])?;
+    if in_the_attributes.bytes(message_digest.at, message_digest.length)?
+        != content_digest.as_slice()
+    {
         return Err(Unread::Structure);
     }
-    let attributes_digest = encoded.digest_of(
+    let attributes_digest = in_the_attributes.digest_of(
         algorithm,
         &SET_OF,
         &[whole_after_its_tag(attributes_at, attributes)],
@@ -98,13 +103,7 @@ pub fn signer_verifies(
         if !signer_info.is_empty() {
             return Err(Unread::Structure);
         }
-        unauthenticated_attributes(
-            encoded,
-            unauthenticated.contents,
-            encrypted_digest.contents,
-            signer,
-            store,
-        )?
+        unauthenticated_attributes(encoded, unauthenticated.contents, &encrypted, signer, store)?
     };
     let in_date = countersigned || moment.is_some_and(|moment| signer.validity.holds_at(moment));
     Ok(if in_date {
@@ -189,6 +188,13 @@ fn issuer_and_serial_number(
     Ok((issuer, serial))
 }
 
+fn whole_element(at: u64, element: Element) -> Span {
+    Span {
+        at,
+        length: element.contents.end().saturating_sub(at),
+    }
+}
+
 fn whole_after_its_tag(at: u64, element: Element) -> Span {
     let start = at.saturating_add(1);
     Span {
@@ -262,7 +268,7 @@ fn only_value_set(encoded: &Encoded<'_>, attribute: &mut Cursor) -> Reading<Curs
 fn unauthenticated_attributes(
     encoded: &Encoded<'_>,
     attributes: Span,
-    encrypted_digest: Span,
+    encrypted_digest: &[u8],
     signer: Signer,
     store: &TrustStore<'_, '_, '_>,
 ) -> Reading<bool> {
@@ -306,7 +312,7 @@ fn unauthenticated_attributes(
 fn countersignature(
     encoded: &Encoded<'_>,
     values: &mut Cursor,
-    signed_message: Span,
+    signed_message: &[u8],
     signer: Signer,
     store: &TrustStore<'_, '_, '_>,
 ) -> Reading<()> {
@@ -325,11 +331,13 @@ fn countersignature(
     }
     let (issuer, serial) = issuer_and_serial_number(encoded, &mut fields)?;
     let algorithm = known_digest_algorithm(encoded, &mut fields)?;
-    let message_digest = encoded.digest_of(algorithm, &[], &[signed_message])?;
+    let message_digest = encoded.digest_of(algorithm, signed_message, &[])?;
     let attributes_at = fields.at;
     let attributes = encoded.expect(&mut fields, AUTHENTICATED_ATTRIBUTES)?;
+    let held_attributes = encoded.held(whole_element(attributes_at, attributes))?;
+    let countersigned = encoded.reading_only(&held_attributes);
     countersigned_attributes(
-        encoded,
+        &countersigned,
         attributes,
         algorithm,
         message_digest.as_slice(),
@@ -345,7 +353,7 @@ fn countersignature(
     if encrypted_digest.contents.length > LONGEST_FIELD_READ || !fields.is_empty() {
         return Err(Unread::Structure);
     }
-    let attributes_digest = encoded.digest_of(
+    let attributes_digest = countersigned.digest_of(
         algorithm,
         &SET_OF,
         &[whole_after_its_tag(attributes_at, attributes)],

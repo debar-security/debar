@@ -1104,6 +1104,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     );
 
     untrusted_when_broken(REQUIREMENT, &directory, &compiled.image, &chain);
+    issued_only_by_an_authority(REQUIREMENT, &directory, &compiled.image, &chain);
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
     uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
@@ -1162,8 +1163,8 @@ fn uses_follow_the_extensions_in_order(
         ),
         (
             vec![basic_constraints(false), signs_certificates.clone()],
-            true,
-            "key usage after basic constraints",
+            false,
+            "key usage after basic constraints that say it is not an authority",
         ),
         (
             vec![signs_certificates.clone(), signs_no_certificates.clone()],
@@ -1171,9 +1172,13 @@ fn uses_follow_the_extensions_in_order(
             "key usage repeated, the later without certificate signing",
         ),
         (
-            vec![signs_no_certificates, signs_certificates],
-            true,
-            "key usage repeated, the later with certificate signing",
+            vec![
+                basic_constraints(true),
+                signs_no_certificates,
+                signs_certificates,
+            ],
+            false,
+            "key usage repeated, only the later with certificate signing",
         ),
     ] {
         let intermediate = Certificate {
@@ -1224,6 +1229,50 @@ fn uses_follow_the_extensions_in_order(
             trusted(directory, image, &signed),
             signs_code,
             "{requirement}: a signer whose extended key usages list {case}"
+        );
+    }
+}
+
+fn issued_only_by_an_authority(requirement: &str, directory: &Path, image: &Path, chain: &Chain) {
+    for (extensions, trusts, case) in [
+        (vec![basic_constraints(true)], true, "names it an authority"),
+        (
+            vec![basic_constraints(true), key_usage(KEY_CERTIFICATE_SIGNING)],
+            true,
+            "names it an authority that may sign certificates",
+        ),
+        (vec![], false, "are absent"),
+        (
+            vec![basic_constraints(false)],
+            false,
+            "say it is not an authority",
+        ),
+        (
+            vec![basic_constraints(true), key_usage(DIGITAL_SIGNATURE)],
+            false,
+            "name it an authority whose key usage does not sign certificates",
+        ),
+        (
+            vec![key_usage(KEY_CERTIFICATE_SIGNING)],
+            false,
+            "allow signing certificates without naming it an authority",
+        ),
+    ] {
+        let issuer = signed_certificate(
+            "Debar Test Intermediate",
+            "Debar Test Root CA",
+            INTERMEDIATE_KEY,
+            ROOT_KEY,
+            extensions,
+        );
+        assert_eq!(
+            trusted(
+                directory,
+                image,
+                &signed_with(&[&chain.leaf, &issuer], &by_the_leaf(chain))
+            ),
+            trusts,
+            "{requirement}: a signer issued by a certificate whose constraints {case}"
         );
     }
 }

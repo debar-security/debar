@@ -15,6 +15,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::authenticode::algorithms::known_digest_algorithm;
 pub use crate::authenticode::certificates::ReadCertificate;
 use crate::authenticode::certificates::{CertificateOutcome, certificate};
+pub use crate::authenticode::encoded_elements::RoomToHold;
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Span, Unread};
 use crate::authenticode::signed_data::{SignedData, signed_data};
 use crate::authenticode::signer_info::{
@@ -36,6 +37,7 @@ const LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE: u64 = 7;
 const TABLE_ALIGNMENT: u64 = 8;
 const PE_IMAGE_DATA: [u8; 10] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x0f];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CertificateList {
     left: Cursor,
     signature: Signature,
@@ -130,8 +132,9 @@ impl CertificateList {
         held: &[HeldCertificate],
         rules: &TrustingRules,
         moment: Option<SecondsSinceTheEpoch>,
+        room: &dyn RoomToHold,
     ) -> Result<Judgement, InputError> {
-        let encoded = Encoded::new(object, work);
+        let encoded = Encoded::holding_within(object, work, room);
         match self.signature.judged(&encoded, held, rules, moment) {
             Ok(judgement) => Ok(judgement),
             Err(Unread::Structure) => Ok(Judgement::NotTrusted),
@@ -154,10 +157,14 @@ impl Signature {
             return Ok(Judgement::NotTrusted);
         }
         let store = TrustStore::built(rules, held, encoded, self.signed.certificates)?;
-        if signer_verifies(encoded, &self.signed, &store, moment)? == SignerJudgement::NotVerified {
+        let held_content = encoded.held(self.signed.indirect_data)?;
+        let content = encoded.reading_only(&held_content);
+        if signer_verifies(encoded, &content, &self.signed, &store, moment)?
+            == SignerJudgement::NotVerified
+        {
             return Ok(Judgement::NotTrusted);
         }
-        self.file_digest_matches(encoded)
+        self.file_digest_matches(&content, encoded)
     }
 
     fn declared_length_agrees(&self) -> bool {
@@ -180,25 +187,25 @@ impl Signature {
         Ok(alignment.iter().all(|byte| *byte == 0))
     }
 
-    fn file_digest_matches(&self, encoded: &Encoded<'_>) -> Reading<Judgement> {
-        let mut content = Cursor::over(self.signed.indirect_data);
-        let image_data = encoded.expect(&mut content, SEQUENCE)?;
+    fn file_digest_matches(&self, content: &Encoded<'_>, file: &Encoded<'_>) -> Reading<Judgement> {
+        let mut fields = Cursor::over(self.signed.indirect_data);
+        let image_data = content.expect(&mut fields, SEQUENCE)?;
         let mut image_data = Cursor::over(image_data.contents);
-        encoded.expect_exactly(&mut image_data, OBJECT_ID, &PE_IMAGE_DATA)?;
-        let digest_info = encoded.expect(&mut content, SEQUENCE)?;
-        if !content.is_empty() {
+        content.expect_exactly(&mut image_data, OBJECT_ID, &PE_IMAGE_DATA)?;
+        let digest_info = content.expect(&mut fields, SEQUENCE)?;
+        if !fields.is_empty() {
             return Err(Unread::Structure);
         }
         let mut digest_info = Cursor::over(digest_info.contents);
-        let algorithm = known_digest_algorithm(encoded, &mut digest_info)?;
-        let written = encoded.expect(&mut digest_info, OCTET_STRING)?;
+        let algorithm = known_digest_algorithm(content, &mut digest_info)?;
+        let written = content.expect(&mut digest_info, OCTET_STRING)?;
         if !digest_info.is_empty()
             || usize::try_from(written.contents.length).ok() != Some(algorithm.length())
         {
             return Ok(Judgement::NotTrusted);
         }
-        let written = encoded.bytes(written.contents.at, written.contents.length)?;
-        let computed = encoded.digest_of(algorithm, &[], &self.digested_regions)?;
+        let written = content.bytes(written.contents.at, written.contents.length)?;
+        let computed = file.digest_of(algorithm, &[], &self.digested_regions)?;
         Ok(if computed.as_slice() == written.as_slice() {
             Judgement::Trusted
         } else {

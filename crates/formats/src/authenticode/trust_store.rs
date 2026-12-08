@@ -13,6 +13,8 @@ use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, SHA1_LENGT
 use crate::authenticode::rsa::{PublicKey, signature_verifies};
 
 const KEY_DIGEST_LENGTH: usize = 32;
+
+type SignedParts = (ReadCertificate, Vec<u8>, Vec<u8>);
 const FURTHEST_VALIDITY: SecondsSinceTheEpoch = SecondsSinceTheEpoch(i64::MAX);
 const SIGNATURE_LENGTHS: std::ops::RangeInclusive<usize> = 128..=513;
 
@@ -25,6 +27,7 @@ pub struct HeldCertificate {
     key: [u8; KEY_DIGEST_LENGTH],
     validity: Validity,
     uses: CertificateUses,
+    may_issue_certificates: bool,
     digest_algorithm: DigestAlgorithm,
     trusting_rule: Option<u32>,
 }
@@ -46,6 +49,7 @@ impl HeldCertificate {
             key: key_digest(&read.modulus, &read.exponent, work)?,
             validity: read.validity,
             uses: read.uses,
+            may_issue_certificates: read.may_issue_certificates,
             digest_algorithm: read.digest_algorithm,
             trusting_rule: rules
                 .newest_first()
@@ -61,6 +65,17 @@ impl HeldCertificate {
         moment: SecondsSinceTheEpoch,
     ) -> bool {
         self.issuer == issuer && self.serial == serial && self.validity.holds_at(moment)
+    }
+
+    fn describes(&self, read: &ReadCertificate, work: &WorkMeter) -> Result<bool, InputError> {
+        Ok(self.subject == read.subject
+            && self.issuer == read.issuer
+            && self.serial == read.serial
+            && self.validity == read.validity
+            && self.uses == read.uses
+            && self.may_issue_certificates == read.may_issue_certificates
+            && self.digest_algorithm == read.digest_algorithm
+            && self.key == key_digest(&read.modulus, &read.exponent, work)?)
     }
 
     pub fn repeats(&self, earlier: &Self) -> bool {
@@ -304,21 +319,20 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         certificate: HeldCertificate,
     ) -> Reading<Option<(CertificateUses, AuthorisedKey<'r>)>> {
         self.charge_comparisons(self.back_to_front.len())?;
-        let mut child: Option<(ReadCertificate, Vec<u8>, Vec<u8>)> = None;
+        let mut child: Option<SignedParts> = None;
         let mut best: Option<(u8, CertificateUses)> = None;
         for entry in self.front_to_back() {
             let parent = entry.uses();
-            if !parent.certificate_signing || self.subject_of(entry) != Some(certificate.issuer) {
+            if !parent.certificate_signing
+                || !self.may_issue_certificates(entry)
+                || self.subject_of(entry) != Some(certificate.issuer)
+            {
                 continue;
             }
             if child.is_none() {
-                let signed_parts = self.signed_parts_of(certificate)?;
-                let (read, _, _) = &signed_parts;
-                if key_digest(&read.modulus, &read.exponent, self.encoded.work())?
-                    != certificate.key
-                {
+                let Some(signed_parts) = self.signed_parts_of(certificate)? else {
                     return Ok(None);
-                }
+                };
                 child = Some(signed_parts);
             }
             let Some((read, signature, digest)) = &child else {
@@ -390,6 +404,16 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         self.back_to_front.iter().rev()
     }
 
+    fn may_issue_certificates(&self, entry: &Entry<'_>) -> bool {
+        match entry {
+            Entry::Rule(_) => true,
+            Entry::Held { index, .. } => self
+                .held
+                .get(*index)
+                .is_some_and(|held| held.may_issue_certificates),
+        }
+    }
+
     fn subject_of(&self, entry: &Entry<'_>) -> Option<[u8; SHA1_LENGTH]> {
         match entry {
             Entry::Rule(rule) => Some(rule.subject),
@@ -413,29 +437,24 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         }
     }
 
-    fn signed_parts_of(
-        &self,
-        certificate: HeldCertificate,
-    ) -> Reading<(ReadCertificate, Vec<u8>, Vec<u8>)> {
-        let read = self.read_again(certificate)?;
-        let signature = self
-            .encoded
-            .bytes(read.signature.at, read.signature.length)?;
-        let digest = self
-            .encoded
-            .digest_of(read.digest_algorithm, &[], &[read.to_be_signed])?;
-        Ok((read, signature, digest.as_slice().to_vec()))
-    }
-
-    fn read_again(&self, held: HeldCertificate) -> Reading<ReadCertificate> {
-        let mut at = Cursor {
-            at: held.at,
-            left: self.certificates.end().saturating_sub(held.at),
+    fn signed_parts_of(&self, certificate: HeldCertificate) -> Reading<Option<SignedParts>> {
+        let mut whole = Cursor {
+            at: certificate.at,
+            left: self.certificates.end().saturating_sub(certificate.at),
         };
-        match certificate(self.encoded, &mut at)? {
-            CertificateOutcome::Read(read) => Ok(read),
-            CertificateOutcome::Skipped => Err(Unread::Structure),
+        let element = self.encoded.next(&mut whole)?;
+        let held = self.encoded.held(Span {
+            at: certificate.at,
+            length: element.contents.end().saturating_sub(certificate.at),
+        })?;
+        let signed = self.encoded.reading_only(&held);
+        let read = read_at(&signed, certificate.at, element.contents.end())?;
+        if !certificate.describes(&read, self.encoded.work())? {
+            return Ok(None);
         }
+        let signature = signed.bytes(read.signature.at, read.signature.length)?;
+        let digest = signed.digest_of(read.digest_algorithm, &[], &[read.to_be_signed])?;
+        Ok(Some((read, signature, digest.as_slice().to_vec())))
     }
 
     fn held_at(&self, index: usize) -> Reading<HeldCertificate> {
@@ -448,5 +467,16 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             .work()
             .charge_bytes_within_the_budget(ByteWork::Read, bytes)?;
         Ok(())
+    }
+}
+
+fn read_at(encoded: &Encoded<'_>, at: u64, end: u64) -> Reading<ReadCertificate> {
+    let mut cursor = Cursor {
+        at,
+        left: end.saturating_sub(at),
+    };
+    match certificate(encoded, &mut cursor)? {
+        CertificateOutcome::Read(read) => Ok(read),
+        CertificateOutcome::Skipped => Err(Unread::Structure),
     }
 }

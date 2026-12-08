@@ -94,7 +94,7 @@ impl Encoded<'_> {
         hashing.update(leading);
         let mut chunk = [0u8; DIGEST_CHUNK];
         for span in spans {
-            if span.end() > self.object().length() || span.at.checked_add(span.length).is_none() {
+            if span.end() > self.length() || span.at.checked_add(span.length).is_none() {
                 return Err(Unread::Structure);
             }
             self.work()
@@ -104,7 +104,7 @@ impl Encoded<'_> {
                 let wanted = usize::try_from(span.end().saturating_sub(at))
                     .map_or(DIGEST_CHUNK, |left| left.min(DIGEST_CHUNK));
                 let piece = chunk.get_mut(..wanted).ok_or(Unread::Structure)?;
-                self.object().read_at(at, piece)?;
+                self.read(at, piece)?;
                 hashing.update(piece);
                 at = at.saturating_add(u64::try_from(wanted).unwrap_or(u64::MAX));
             }

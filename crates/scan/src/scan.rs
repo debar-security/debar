@@ -528,7 +528,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let PartRole::Child { kind } = certificate_table.role else {
             return Ok(TableExamination::NotWholeOrNotClean);
         };
-        let (bytes, produced) = self.part_bytes(certificate_table.bytes)?;
+        let Some((bytes, produced)) = self.certificate_table_bytes(certificate_table.bytes)? else {
+            self.limit_reached_silently(Limit::MostProducedBytesHeld);
+            return Ok(TableExamination::NotWholeOrNotClean);
+        };
         let _held_while_examined =
             (produced > 0).then(|| ChargedRoom::charged_to(&self.held_by_modules, produced));
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
@@ -560,6 +563,30 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         } else {
             TableExamination::NotWholeOrNotClean
         })
+    }
+
+    fn certificate_table_bytes(
+        &self,
+        bytes: PartBytes<'o>,
+    ) -> Result<Option<(Object<'o>, u64)>, ScanFailure> {
+        match bytes {
+            PartBytes::Window { offset, length } => {
+                Ok(Some((self.window_of_the_current(offset, length)?, 0)))
+            }
+            PartBytes::Produced(produced) => {
+                let length = ObjectBytes::length(produced.as_slice());
+                if length > self.room_free_now() {
+                    return Ok(None);
+                }
+                Ok(Some((
+                    Object::held(produced, self.ledger.shared_work()),
+                    length,
+                )))
+            }
+            bytes @ (PartBytes::HeldElsewhere { .. }
+            | PartBytes::Regenerable(_)
+            | PartBytes::Kept(_)) => self.part_bytes(bytes).map(Some),
+        }
     }
 
     fn trust_the_current_by_its_signature(&mut self) {
@@ -709,16 +736,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn part_bytes(&self, bytes: PartBytes<'o>) -> Result<(Object<'o>, u64), ScanFailure> {
         match bytes {
             PartBytes::Window { offset, length } => {
-                let object = &self.current().bytes;
-                let window =
-                    object
-                        .window(offset, length)
-                        .ok_or(ScanFailure::PartOutsideItsObject {
-                            offset,
-                            length,
-                            object_length: object.length(),
-                        })?;
-                if object.is_regenerated() {
+                let window = self.window_of_the_current(offset, length)?;
+                if self.current().bytes.is_regenerated() {
                     return self.held_if_it_fits(window);
                 }
                 Ok((window, 0))
@@ -751,6 +770,17 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             }
             PartBytes::Kept(kept) => Ok((Object::kept(kept, self.ledger.shared_work()), 0)),
         }
+    }
+
+    fn window_of_the_current(&self, offset: u64, length: u64) -> Result<Object<'o>, ScanFailure> {
+        let object = &self.current().bytes;
+        object
+            .window(offset, length)
+            .ok_or(ScanFailure::PartOutsideItsObject {
+                offset,
+                length,
+                object_length: object.length(),
+            })
     }
 
     fn held_if_it_fits(&self, window: Object<'o>) -> Result<(Object<'o>, u64), ScanFailure> {

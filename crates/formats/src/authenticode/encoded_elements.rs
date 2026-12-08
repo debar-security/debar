@@ -2,6 +2,8 @@ use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use sha1::{Digest as _, Sha1};
 
+use crate::held_bytes::ChargedRoom;
+
 const LONGEST_HEADER: u64 = 6;
 const SHORTEST_HEADER: u64 = 2;
 const LONG_LENGTH: u8 = 0x80;
@@ -61,18 +63,101 @@ impl Cursor {
     }
 }
 
+pub trait RoomToHold {
+    fn room_for(&self, bytes: u64) -> Option<ChargedRoom>;
+}
+
+pub struct HeldStructure {
+    at: u64,
+    bytes: Vec<u8>,
+    _room: ChargedRoom,
+}
+
+#[derive(Clone, Copy)]
+struct ReadFromHeld<'h> {
+    at: u64,
+    bytes: &'h [u8],
+}
+
 pub struct Encoded<'o> {
     object: &'o dyn ObjectBytes,
     work: &'o WorkMeter,
+    room: Option<&'o dyn RoomToHold>,
+    read_from_held: Option<ReadFromHeld<'o>>,
 }
 
 impl<'o> Encoded<'o> {
     pub fn new(object: &'o dyn ObjectBytes, work: &'o WorkMeter) -> Self {
-        Self { object, work }
+        Self {
+            object,
+            work,
+            room: None,
+            read_from_held: None,
+        }
     }
 
-    pub fn object(&self) -> &'o dyn ObjectBytes {
-        self.object
+    pub fn holding_within(
+        object: &'o dyn ObjectBytes,
+        work: &'o WorkMeter,
+        room: &'o dyn RoomToHold,
+    ) -> Self {
+        Self {
+            object,
+            work,
+            room: Some(room),
+            read_from_held: None,
+        }
+    }
+
+    pub fn length(&self) -> u64 {
+        self.object.length()
+    }
+
+    pub fn held(&self, span: Span) -> Reading<HeldStructure> {
+        if span.at.checked_add(span.length).is_none() || span.end() > self.object.length() {
+            return Err(Unread::Structure);
+        }
+        let room = self
+            .room
+            .and_then(|room| room.room_for(span.length))
+            .ok_or(Unread::Structure)?;
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Read, span.length)?;
+        let mut bytes = vec![0u8; usize::try_from(span.length).map_err(|_| Unread::Structure)?];
+        self.read(span.at, &mut bytes)?;
+        Ok(HeldStructure {
+            at: span.at,
+            bytes,
+            _room: room,
+        })
+    }
+
+    pub fn reading_only<'h>(&'h self, held: &'h HeldStructure) -> Encoded<'h> {
+        Encoded {
+            object: self.object,
+            work: self.work,
+            room: self.room,
+            read_from_held: Some(ReadFromHeld {
+                at: held.at,
+                bytes: &held.bytes,
+            }),
+        }
+    }
+
+    pub fn read(&self, at: u64, into: &mut [u8]) -> Reading<()> {
+        let Some(held) = self.read_from_held else {
+            return Ok(self.object.read_at(at, into)?);
+        };
+        let from = at
+            .checked_sub(held.at)
+            .and_then(|from| usize::try_from(from).ok())
+            .ok_or(Unread::Structure)?;
+        let piece = from
+            .checked_add(into.len())
+            .and_then(|to| held.bytes.get(from..to))
+            .ok_or(Unread::Structure)?;
+        into.copy_from_slice(piece);
+        Ok(())
     }
 
     pub fn work(&self) -> &'o WorkMeter {
@@ -151,7 +236,7 @@ impl<'o> Encoded<'o> {
         }
         let length = usize::try_from(length).map_err(|_| Unread::Structure)?;
         let mut bytes = vec![0u8; length];
-        self.object.read_at(at, &mut bytes)?;
+        self.read(at, &mut bytes)?;
         Ok(bytes)
     }
 
@@ -168,7 +253,7 @@ impl<'o> Encoded<'o> {
             let wanted = usize::try_from(span.end().saturating_sub(at))
                 .map_or(DIGEST_CHUNK, |left| left.min(DIGEST_CHUNK));
             let piece = chunk.get_mut(..wanted).ok_or(Unread::Structure)?;
-            self.object.read_at(at, piece)?;
+            self.read(at, piece)?;
             digest.update(&*piece);
             at = at.saturating_add(u64::try_from(wanted).unwrap_or(u64::MAX));
         }

@@ -43,6 +43,7 @@ pub const FACT: u8 = b'F';
 pub const ADMIT: u8 = b'A';
 pub const QUIET_LIMIT: u8 = b'Q';
 pub const TRUSTED_BY_ITS_SIGNATURE: u8 = b'T';
+pub const KEPT_UNTIL_THE_END: u8 = b'K';
 pub const END: u8 = b'.';
 
 pub struct TestContainer {
@@ -90,6 +91,7 @@ impl FormatModule for TestContainer {
             entries: 0,
             lists_certificates: self.lists_certificates,
             trusted_next: None,
+            kept_until_the_end: Vec::new(),
         }))
     }
 
@@ -118,6 +120,7 @@ struct Records<'o> {
     entries: u64,
     lists_certificates: bool,
     trusted_next: Option<ModuleOutput<'o>>,
+    kept_until_the_end: Vec<std::rc::Rc<dyn ObjectBytes>>,
 }
 
 impl<'o> PartSource<'o> for Records<'o> {
@@ -166,20 +169,7 @@ impl<'o> Records<'o> {
                     let viewed_as = (role == INVERTED_VIEW).then_some(VIEWED_AS);
                     within_the_room(inverted, context).into_part(viewed_as)
                 }
-                REPEATED => {
-                    let unit_length = self.short()?;
-                    let unit = self.bytes(unit_length)?;
-                    let times = self.number()?;
-                    let length = unit_length
-                        .checked_mul(times)
-                        .ok_or(ModuleError::Damaged { at: record_at })?;
-                    let bytes = if length <= context.room_to_produce_a_part() {
-                        PartBytes::Produced(Repeated { unit, length }.all()?)
-                    } else {
-                        PartBytes::Regenerable(Box::new(Repeated { unit, length }))
-                    };
-                    bytes.into_part(None)
-                }
+                REPEATED => self.repeated(record_at, context)?,
                 STORED => {
                     let length = self.number()?;
                     let offset = self.at;
@@ -217,6 +207,7 @@ impl<'o> Records<'o> {
                 }
                 ENTRY => self.entry()?,
                 TRUSTED_BY_ITS_SIGNATURE => self.trusted_by_its_signature(context)?,
+                KEPT_UNTIL_THE_END => self.kept_until_the_end(context)?,
                 FACT => {
                     let code = self.byte()?;
                     if !context.facts_wanted() {
@@ -326,6 +317,48 @@ impl<'o> Records<'o> {
         }
         self.trusted_next = Some(trusted);
         Ok(ModuleOutput::EveryEmbeddedCertificateRead)
+    }
+
+    fn repeated(
+        &mut self,
+        record_at: u64,
+        context: &ModuleContext,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        let unit_length = self.short()?;
+        let unit = self.bytes(unit_length)?;
+        let times = self.number()?;
+        let length = unit_length
+            .checked_mul(times)
+            .ok_or(ModuleError::Damaged { at: record_at })?;
+        let bytes = if length <= context.room_to_produce_a_part() {
+            PartBytes::Produced(Repeated { unit, length }.all()?)
+        } else {
+            PartBytes::Regenerable(Box::new(Repeated { unit, length }))
+        };
+        Ok(bytes.into_part(None))
+    }
+
+    fn kept_until_the_end(
+        &mut self,
+        context: &ModuleContext,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        let byte = self.byte()?;
+        let length = self.number()?;
+        let mut production = context.produce()?;
+        let piece = [byte; 4096];
+        let mut left = length;
+        while left > 0 {
+            let now = left.min(4096);
+            production.write(
+                piece
+                    .get(..usize::try_from(now).unwrap_or(0))
+                    .unwrap_or_default(),
+            )?;
+            left = left.saturating_sub(now);
+        }
+        let kept = production.finished();
+        self.kept_until_the_end.push(std::rc::Rc::clone(&kept));
+        Ok(PartBytes::Kept(kept).into_part(None))
     }
 
     fn counted_bytes(&mut self) -> Result<Vec<u8>, ModuleError> {
@@ -656,6 +689,12 @@ impl ContainerWriter {
         self.bytes.push(TRUSTED_BY_ITS_SIGNATURE);
         self.number(certificate_table.length())
             .raw(certificate_table)
+    }
+
+    #[must_use]
+    pub fn kept_until_the_end(mut self, byte: u8, length: u64) -> Self {
+        self.bytes.extend_from_slice(&[KEPT_UNTIL_THE_END, byte]);
+        self.number(length)
     }
 
     #[must_use]

@@ -1,9 +1,11 @@
+use std::cell::Cell;
+
 use debar_image::{EngineFeature, ObjectKind};
 use debar_matching::ByteWork;
 
 use crate::authenticode::{
     CertificateList, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement, ListedCertificate,
-    ReadCertificate, TrustStore,
+    ReadCertificate, RoomToHold, TrustStore,
 };
 use crate::context::{ModuleContext, SignatureTrust};
 use crate::held_bytes::ChargedRoom;
@@ -44,17 +46,17 @@ impl FormatModule for WindowsExecutableSignatures {
                 step: Step::Done,
             }));
         };
-        let held = context
+        let trust = context
             .signature_trust()
             .filter(|trust| !trust.rules.is_empty())
-            .map(|trust| HeldCertificates {
-                trust: trust.clone(),
-                held: Vec::new(),
-                rooms: Vec::new(),
-            });
+            .cloned();
         Ok(Box::new(EmbeddedCertificates {
             object,
-            step: Step::Listing { list, held },
+            step: Step::ListingForBlocking {
+                list,
+                listed_again_for_trust: list,
+                trust,
+            },
         }))
     }
 }
@@ -65,13 +67,14 @@ struct EmbeddedCertificates<'o> {
 }
 
 enum Step {
-    Listing {
+    ListingForBlocking {
         list: CertificateList,
-        held: Option<HeldCertificates>,
+        listed_again_for_trust: CertificateList,
+        trust: Option<SignatureTrust>,
     },
-    Judging {
+    JudgingTrust {
         list: CertificateList,
-        held: HeldCertificates,
+        trust: SignatureTrust,
     },
     Done,
 }
@@ -88,58 +91,115 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         match std::mem::replace(&mut self.step, Step::Done) {
-            Step::Listing { mut list, mut held } => {
-                match list.next(&self.object, &self.object.work())? {
-                    ListedCertificate::Read { certificate, at } => {
-                        if let Some(holding) = held.take() {
-                            held = holding.holding(&certificate, at, &self.object, context)?;
-                        }
-                        self.step = Step::Listing { list, held };
-                        Ok(Some(ModuleOutput::EmbeddedCertificate(
-                            certificate.as_embedded(),
-                        )))
-                    }
-                    ListedCertificate::EveryOneRead => {
-                        if let Some(held) = held {
-                            self.step = Step::Judging { list, held };
-                        }
-                        Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead))
-                    }
-                    ListedCertificate::ListUnreadable { at } => Err(ModuleError::Damaged { at }),
+            Step::ListingForBlocking {
+                mut list,
+                listed_again_for_trust,
+                trust,
+            } => match list.next(&self.object, &self.object.work())? {
+                ListedCertificate::Read { certificate, .. } => {
+                    self.step = Step::ListingForBlocking {
+                        list,
+                        listed_again_for_trust,
+                        trust,
+                    };
+                    Ok(Some(ModuleOutput::EmbeddedCertificate(
+                        certificate.as_embedded(),
+                    )))
                 }
-            }
-            Step::Judging { list, held } => {
-                let bookkeeping =
-                    TrustStore::bookkeeping_bytes(held.trust.rules.len(), held.held.len());
-                let Some(_bookkeeping_room) = context.charge_from_free_room(bookkeeping) else {
-                    context.reached_silently(Limit::MostProducedBytesHeld);
-                    return Ok(None);
-                };
-                let judgement = list.judge(
-                    &self.object,
-                    &self.object.work(),
-                    &held.held,
-                    &held.trust.rules,
-                    held.trust.moment,
-                )?;
-                Ok(match judgement {
-                    Judgement::Trusted => {
-                        let table = list.certificate_table();
-                        Some(ModuleOutput::ObjectTrusted {
-                            certificate_table: Part {
-                                bytes: PartBytes::Window {
-                                    offset: table.offset,
-                                    length: table.length,
-                                },
-                                role: PartRole::Child { kind: None },
-                            },
-                        })
+                ListedCertificate::EveryOneRead => {
+                    if let Some(trust) = trust {
+                        self.step = Step::JudgingTrust {
+                            list: listed_again_for_trust,
+                            trust,
+                        };
                     }
-                    Judgement::NotTrusted => None,
-                })
-            }
+                    Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead))
+                }
+                ListedCertificate::ListUnreadable { at } => Err(ModuleError::Damaged { at }),
+            },
+            Step::JudgingTrust { list, trust } => self.judged(list, trust, context),
             Step::Done => Ok(None),
         }
+    }
+}
+
+impl<'o> EmbeddedCertificates<'o> {
+    fn judged(
+        &self,
+        mut list: CertificateList,
+        trust: SignatureTrust,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let mut held = HeldCertificates {
+            trust,
+            held: Vec::new(),
+            rooms: Vec::new(),
+        };
+        loop {
+            match list.next(&self.object, &self.object.work())? {
+                ListedCertificate::Read { certificate, at } => {
+                    let Some(holding) = held.holding(&certificate, at, &self.object, context)?
+                    else {
+                        return Ok(None);
+                    };
+                    held = holding;
+                }
+                ListedCertificate::EveryOneRead => break,
+                ListedCertificate::ListUnreadable { at } => {
+                    return Err(ModuleError::Damaged { at });
+                }
+            }
+        }
+        let bookkeeping = TrustStore::bookkeeping_bytes(held.trust.rules.len(), held.held.len());
+        let Some(_bookkeeping_room) = context.charge_from_free_room(bookkeeping) else {
+            context.reached_silently(Limit::MostProducedBytesHeld);
+            return Ok(None);
+        };
+        let room = FreeRoomOnly {
+            context,
+            refused: Cell::new(false),
+        };
+        let judgement = list.judge(
+            &self.object,
+            &self.object.work(),
+            &held.held,
+            &held.trust.rules,
+            held.trust.moment,
+            &room,
+        )?;
+        if room.refused.get() {
+            context.reached_silently(Limit::MostProducedBytesHeld);
+        }
+        Ok(match judgement {
+            Judgement::Trusted => {
+                let table = list.certificate_table();
+                Some(ModuleOutput::ObjectTrusted {
+                    certificate_table: Part {
+                        bytes: PartBytes::Window {
+                            offset: table.offset,
+                            length: table.length,
+                        },
+                        role: PartRole::Child { kind: None },
+                    },
+                })
+            }
+            Judgement::NotTrusted => None,
+        })
+    }
+}
+
+struct FreeRoomOnly<'c, 's> {
+    context: &'c ModuleContext<'s>,
+    refused: Cell<bool>,
+}
+
+impl RoomToHold for FreeRoomOnly<'_, '_> {
+    fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
+        let room = self.context.charge_from_free_room(bytes);
+        if room.is_none() {
+            self.refused.set(true);
+        }
+        room
     }
 }
 

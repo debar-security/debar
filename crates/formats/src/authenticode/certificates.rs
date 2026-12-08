@@ -49,6 +49,7 @@ pub struct ReadCertificate {
     pub exponent: Vec<u8>,
     pub validity: Validity,
     pub uses: CertificateUses,
+    pub may_issue_certificates: bool,
     pub digest_algorithm: DigestAlgorithm,
     pub to_be_signed: Span,
     pub signature: Span,
@@ -118,11 +119,17 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
     if version == Version::One && !fields.is_empty() {
         return Err(Unread::Structure);
     }
-    let uses = match version {
-        Version::One => CertificateUses {
-            code_signing: false,
-            time_stamping: true,
-            certificate_signing: true,
+    let Extensions {
+        uses,
+        may_issue_certificates,
+    } = match version {
+        Version::One => Extensions {
+            uses: CertificateUses {
+                code_signing: false,
+                time_stamping: true,
+                certificate_signing: true,
+            },
+            may_issue_certificates: false,
         },
         Version::Three => optional_fields(encoded, &mut fields)?,
     };
@@ -145,6 +152,7 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
         exponent,
         validity,
         uses,
+        may_issue_certificates,
         digest_algorithm,
         to_be_signed: Span {
             at: to_be_signed_at,
@@ -211,11 +219,20 @@ fn rsa_key(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<(Vec<u8>, Vec<
     Ok((modulus_bytes, exponent_bytes))
 }
 
-fn optional_fields(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<CertificateUses> {
-    let mut uses = CertificateUses {
-        code_signing: false,
-        time_stamping: false,
-        certificate_signing: false,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Extensions {
+    uses: CertificateUses,
+    may_issue_certificates: bool,
+}
+
+fn optional_fields(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<Extensions> {
+    let mut from_the_extensions = Extensions {
+        uses: CertificateUses {
+            code_signing: false,
+            time_stamping: false,
+            certificate_signing: false,
+        },
+        may_issue_certificates: false,
     };
     let mut last_tag = VERSION_FIELD;
     while !fields.is_empty() {
@@ -229,20 +246,23 @@ fn optional_fields(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<Certif
             let extensions = encoded.expect(&mut holder, SEQUENCE)?;
             if !holder.is_empty() {
                 return if fields.is_empty() {
-                    Ok(uses)
+                    Ok(from_the_extensions)
                 } else {
                     Err(Unread::Structure)
                 };
             }
-            uses = uses_from_extensions(encoded, extensions.contents)?;
+            from_the_extensions = uses_from_extensions(encoded, extensions.contents)?;
         }
     }
-    Ok(uses)
+    Ok(from_the_extensions)
 }
 
-fn uses_from_extensions(encoded: &Encoded<'_>, extensions: Span) -> Reading<CertificateUses> {
+fn uses_from_extensions(encoded: &Encoded<'_>, extensions: Span) -> Reading<Extensions> {
     let mut certificate_signing = false;
     let mut key_usage_seen = false;
+    let mut every_key_usage_allows_certificate_signing = true;
+    let mut basic_constraints_seen = false;
+    let mut every_basic_constraint_names_an_authority = true;
     let mut purposes: Option<Purposes> = None;
     let mut extensions = Cursor::over(extensions);
     while !extensions.is_empty() {
@@ -266,6 +286,7 @@ fn uses_from_extensions(encoded: &Encoded<'_>, extensions: Span) -> Reading<Cert
         if identifier == KEY_USAGE {
             key_usage_seen = true;
             certificate_signing = key_usage_allows_certificate_signing(encoded, value.contents)?;
+            every_key_usage_allows_certificate_signing &= certificate_signing;
         } else if identifier == EXTENDED_KEY_USAGE {
             let seen = extended_key_usage(encoded, value.contents)?;
             let before = purposes.unwrap_or_default();
@@ -276,16 +297,23 @@ fn uses_from_extensions(encoded: &Encoded<'_>, extensions: Span) -> Reading<Cert
         } else if identifier == BASIC_CONSTRAINTS {
             certificate_signing =
                 basic_constraints_allow_certificate_signing(encoded, value.contents)?;
+            basic_constraints_seen = true;
+            every_basic_constraint_names_an_authority &= certificate_signing;
         }
     }
     let purposes = purposes.unwrap_or(Purposes {
         code_signing: true,
         time_stamping: true,
     });
-    Ok(CertificateUses {
-        code_signing: purposes.code_signing,
-        time_stamping: purposes.time_stamping,
-        certificate_signing: certificate_signing || !key_usage_seen,
+    Ok(Extensions {
+        uses: CertificateUses {
+            code_signing: purposes.code_signing,
+            time_stamping: purposes.time_stamping,
+            certificate_signing: certificate_signing || !key_usage_seen,
+        },
+        may_issue_certificates: basic_constraints_seen
+            && every_basic_constraint_names_an_authority
+            && every_key_usage_allows_certificate_signing,
     })
 }
 

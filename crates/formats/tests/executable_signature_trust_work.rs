@@ -2,7 +2,8 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::panic
 )]
 
 use std::rc::Rc;
@@ -322,6 +323,7 @@ fn a_signer_out_of_date_is_judged_without_digesting_the_file_or_verifying_a_key(
     let executable = signed_executable();
     let file_digest_work = authenticode_digested_bytes(&executable) / BYTES_DIGESTED_FOR_A_UNIT;
     let skipped_work = file_digest_work.min(LEAST_KEY_VERIFICATION_WORK);
+    let listing_again_for_trust = work_walking(executable.clone(), None, Some(JUDGED_AT));
     let in_date = judged_at(executable.clone(), Some(JUDGED_AT));
     assert!(in_date.trusted);
     assert!(
@@ -336,9 +338,38 @@ fn a_signer_out_of_date_is_judged_without_digesting_the_file_or_verifying_a_key(
         let out_of_date = judged_at(executable.clone(), moment);
         assert!(!out_of_date.trusted, "{case}");
         assert!(
-            out_of_date.work_after_listing < skipped_work,
-            "{case}: judging spends {} units, less than one file digest ({file_digest_work}) or one key verification ({LEAST_KEY_VERIFICATION_WORK})",
-            out_of_date.work_after_listing
+            out_of_date.work_after_listing - listing_again_for_trust < skipped_work,
+            "{case}: judging spends {} units beside listing the certificates again ({listing_again_for_trust}), less than one file digest ({file_digest_work}) or one key verification ({LEAST_KEY_VERIFICATION_WORK})",
+            out_of_date.work_after_listing - listing_again_for_trust
         );
     }
+}
+
+#[test]
+fn every_certificate_is_listed_for_blocking_before_any_trust_work() {
+    let listing_alone = work_walking(signed_executable(), None, Some(JUDGED_AT));
+    let work = WorkMeter::allowing(listing_alone + 1);
+    let mut context = context(Some(the_trusting_root()), Some(JUDGED_AT));
+    let object = Object::held(signed_executable(), work);
+    let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
+        .open(object, &mut context)
+        .unwrap();
+    let mut listed = 0;
+    loop {
+        match certificates.next(&mut context) {
+            Ok(Some(ModuleOutput::EmbeddedCertificate(_))) => listed += 1,
+            Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead)) => break,
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the listing ended before every certificate was read"),
+            Err(error) => panic!("listing for blocking ran out of work after {listed}: {error}"),
+        }
+    }
+    assert!(
+        listed >= 2,
+        "every embedded certificate is listed: {listed}"
+    );
+    assert!(
+        certificates.next(&mut context).is_err(),
+        "trust work past the allowance stops after the listing"
+    );
 }

@@ -12,8 +12,8 @@ use debar_image::{
 };
 use debar_platform::input::InputError;
 use debar_scan::{
-    FormatModules, Matching, ObjectBytes, ScanReport, ScanSettings, Unobserved, Verdict,
-    scan_with_modules,
+    Completion, FormatModules, Matching, ObjectBytes, ProcessSpill, ScanReport, ScanSettings,
+    SpillOfTheProcess, Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
     ContainerWriter, RECOGNITION, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER,
@@ -242,4 +242,49 @@ fn a_certificate_table_of_a_kind_whose_own_bytes_are_not_matched_never_trusts() 
 
     assert_eq!(report.verdict, Verdict::StrongIndicator);
     assert_eq!(reported_names(&report), vec![DETECTION]);
+}
+
+const STORE_CHUNK_BYTES: u64 = 128 * 1024;
+const MEMORY_THE_STORE_WORKS_IN: u64 =
+    2 * STORE_CHUNK_BYTES + 32 * 4096 + STORE_CHUNK_BYTES + 32 * 16;
+
+#[test]
+fn a_certificate_table_is_prepared_from_free_room_and_never_by_spilling() {
+    let no_spill_directory = std::path::Path::new("/nonexistent/debar-signature-trust");
+    let spill = ProcessSpill::in_directory(no_spill_directory);
+    let room = 2 * STORE_CHUNK_BYTES + MEMORY_THE_STORE_WORKS_IN;
+    let table_past_the_free_room =
+        vec![0u8; usize::try_from(room - STORE_CHUNK_BYTES / 2).unwrap()];
+    let file = ContainerWriter::new()
+        .stored(&detected_part())
+        .kept_until_the_end(b'k', 3 * STORE_CHUNK_BYTES + 4096)
+        .trusted_by_its_signature(&table_past_the_free_room)
+        .end()
+        .finish();
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        spill: SpillOfTheProcess(&spill),
+        ..ScanSettings::default()
+    };
+    settings.limits.most_produced_bytes_held = Some(room);
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&file),
+        &settings,
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut Unobserved,
+    );
+
+    assert!(
+        !matches!(report.completion, Completion::Incomplete(_)),
+        "{:?}",
+        report.completion
+    );
+    assert_eq!(report.verdict, Verdict::StrongIndicator);
+    assert_eq!(reported_names(&report), vec![DETECTION, DETECTION]);
 }
