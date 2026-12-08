@@ -10,7 +10,7 @@ use debar_platform::filesystem::{
 
 use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
 use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
-use crate::staging::{Intake, STAGING_PREFIX, names_that_are_text_in, random_name};
+use crate::staging::{Intake, STAGING_PREFIX, names_that_are_text_in, random_name, text_names_in};
 use crate::update_error::UpdateError;
 use crate::{ImageCheck, UpdateSettings};
 
@@ -207,7 +207,7 @@ impl Generation {
 
     pub(crate) fn own_databases_match(&self, own: &OwnDatabases) -> Result<bool, UpdateError> {
         let folder = self.own_databases_folder();
-        let held_names = names_that_are_text_in(&folder)?;
+        let held_names = text_names_in(&folder)?;
         if !held_names.iter().eq(own.files.iter().map(|(name, _)| name)) {
             return Ok(false);
         }

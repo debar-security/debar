@@ -914,6 +914,37 @@ fn own_databases_held_beyond_a_lowered_update_download_size_do_not_refuse_the_ne
 }
 
 #[test]
+fn a_held_own_database_whose_name_is_not_text_refuses_the_update() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let deployment = Deployment::new("own-name-not-text", &["main.cvd", "main-63.cvd.sign"]);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        own.join("own.hdb"),
+        format!("{}:1:{OWN_SIGNATURE_NAME}\n", "0".repeat(32)),
+    )
+    .unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    let first = deployment.update(&[&own_setting]);
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let before = deployment.published();
+
+    let held = deployment
+        .generation_of_the_published_image()
+        .unwrap()
+        .join("own-databases");
+    fs::set_permissions(&held, Permissions::from_mode(0o755)).unwrap();
+    fs::write(held.join(std::ffi::OsStr::from_bytes(b"own-\xff.hdb")), b"").unwrap();
+    fs::set_permissions(&held, Permissions::from_mode(0o555)).unwrap();
+
+    let refused = deployment.update(&[&own_setting]);
+    assert_refused_and_unchanged(&deployment, &refused, before, "a held own name not text");
+    assert!(text(&refused.stderr).contains("not UTF-8"), "{refused:?}");
+}
+
+#[test]
 fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
     let deployment = Deployment::new("publication-refused", &EVERY_PINNED_FILE);
     fs::create_dir(&deployment.image_path).unwrap();
