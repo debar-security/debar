@@ -1,19 +1,121 @@
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
+use std::mem::MaybeUninit;
 use std::ops::Range;
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use memmap2::{Advice, Mmap};
 
+use crate::directory_descriptor::{DirectoryDescriptor, PrivateFileFault};
 use crate::effective_user::EffectiveUser;
+use crate::randomness::{RandomnessUnavailable, random_name};
 
 const ANY_WRITE_PERMISSION: u32 = 0o222;
 const PERMISSION_BITS: u32 = 0o7777;
+const COPY_NAME_PREFIX: &str = "debar-image-copy-";
+const COPY_NAME_RANDOM_BYTES: usize = 16;
+const MOST_ENTRIES_EXAMINED_BY_A_SWEEP: usize = 4096;
+
+const MAPPED_IN_PLACE_FROM: [(FilesystemType, &str); 6] = [
+    (FilesystemType(0xEF53), "ext2, ext3 or ext4"),
+    (FilesystemType(0x5846_5342), "XFS"),
+    (FilesystemType(0x9123_683E), "Btrfs"),
+    (FilesystemType(0xF2F5_2010), "F2FS"),
+    (FilesystemType(0x2FC1_2FC1), "ZFS"),
+    (FilesystemType(0x0102_1994), "tmpfs"),
+];
+
+const OVERLAY: (FilesystemType, &str) = (FilesystemType(0x794C_7630), "overlay");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilesystemType(pub i64);
+
+pub const DEFAULT_COPY_DIRECTORY: &str = "/var/tmp";
+pub const DEFAULT_LARGEST_COPIED: u64 = 4 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+pub struct DeclaredLength {
+    pub prefix_bytes: usize,
+    pub of: fn(&[u8]) -> Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MappingRules<'d> {
+    pub copy_directory: &'d Path,
+    pub largest_copied: u64,
+    pub declared_length: DeclaredLength,
+}
+
+struct FilesystemFacts {
+    kind: FilesystemType,
+    available_bytes: u64,
+}
+
+impl FilesystemFacts {
+    fn of(file: &File) -> io::Result<Self> {
+        let mut found = MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: the descriptor is open for as long as file, and found is room for
+        // one statfs, which fstatfs only writes.
+        let outcome = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
+        if outcome != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fstatfs returned 0, so it filled every field of found.
+        let found = unsafe { found.assume_init() };
+        let block_bytes = u64::try_from(found.f_bsize).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the filesystem reports a block size of {}", found.f_bsize),
+            )
+        })?;
+        Ok(Self {
+            kind: FilesystemType(found.f_type),
+            available_bytes: found.f_bavail.saturating_mul(block_bytes),
+        })
+    }
+}
+
+impl FilesystemType {
+    #[must_use]
+    pub fn is_mapped_in_place(self) -> bool {
+        MAPPED_IN_PLACE_FROM
+            .iter()
+            .any(|(listed, _)| *listed == self)
+    }
+
+    #[must_use]
+    pub fn can_hold_a_private_copy(self) -> bool {
+        self.is_mapped_in_place() || self == OVERLAY.0
+    }
+}
+
+fn able_to_hold_a_private_copy() -> impl Iterator<Item = &'static (FilesystemType, &'static str)> {
+    MAPPED_IN_PLACE_FROM.iter().chain(std::iter::once(&OVERLAY))
+}
+
+impl fmt::Display for FilesystemType {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match able_to_hold_a_private_copy().find(|(listed, _)| listed == self) {
+            Some((_, name)) => write!(formatter, "{name}"),
+            None => write!(formatter, "a filesystem of type {:#x}", self.0),
+        }
+    }
+}
 
 pub struct MappedFile {
     contents: Contents,
+    placement: Placement,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    InPlace,
+    PrivateCopy { copied_from: FilesystemType },
 }
 
 enum Contents {
@@ -30,13 +132,110 @@ pub enum ExpectedAccess {
 
 #[derive(Debug)]
 pub enum MappingError {
-    Open { path: PathBuf, reason: io::Error },
-    NotARegularFile { path: PathBuf },
-    Writable { path: PathBuf, mode: u32 },
-    OwnedByAnotherUser { path: PathBuf, owner: u32 },
-    Map { path: PathBuf, reason: io::Error },
-    RangeOutsideTheFile { range: Range<usize>, length: usize },
-    Advise { reason: io::Error },
+    Open {
+        path: PathBuf,
+        reason: io::Error,
+    },
+    NotARegularFile {
+        path: PathBuf,
+    },
+    Writable {
+        path: PathBuf,
+        mode: u32,
+    },
+    OwnedByAnotherUser {
+        path: PathBuf,
+        owner: u32,
+    },
+    Map {
+        path: PathBuf,
+        reason: io::Error,
+    },
+    Filesystem {
+        path: PathBuf,
+        reason: io::Error,
+    },
+    NotCopied {
+        path: PathBuf,
+        copy_directory: PathBuf,
+        refusal: CopyRefusal,
+    },
+    RangeOutsideTheFile {
+        range: Range<usize>,
+        length: usize,
+    },
+    Advise {
+        reason: io::Error,
+    },
+}
+
+#[derive(Debug)]
+pub enum CopyRefusal {
+    TooLarge { length: u64, largest: u64 },
+    DeclaresNoLength,
+    ReadingTheHeader { reason: io::Error },
+    DeclaredLengthDisagrees { declared: u64, length: u64 },
+    DirectoryNotListed { filesystem: FilesystemType },
+    NoRoom { needed: u64, available: u64 },
+    NameNotDrawn { reason: RandomnessUnavailable },
+    StillNamed { links: u64 },
+    ShortenedWhileCopied { expected: u64, copied: u64 },
+    Failed { reason: io::Error },
+}
+
+impl CopyRefusal {
+    fn describe(
+        &self,
+        path: &Path,
+        copy_directory: &Path,
+        formatter: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        let path = path.display();
+        let copy_directory = copy_directory.display();
+        match self {
+            Self::TooLarge { length, largest } => write!(
+                formatter,
+                "{path} is {length} bytes, more than the {largest} bytes image.largest-copied lets Debar copy before mapping it"
+            ),
+            Self::DeclaresNoLength => write!(
+                formatter,
+                "{path} does not begin with an image header declaring its length, so it is not copied"
+            ),
+            Self::ReadingTheHeader { reason } => write!(
+                formatter,
+                "cannot read the image header of {path} before copying it: {reason}"
+            ),
+            Self::DeclaredLengthDisagrees { declared, length } => write!(
+                formatter,
+                "{path} declares {declared} bytes but is {length} bytes long, so it is not copied"
+            ),
+            Self::DirectoryNotListed { filesystem } => write!(
+                formatter,
+                "{path} must be copied before it is mapped, but the copy directory {copy_directory} is on {filesystem}, where another party could change the copy; choose an image.copy-directory on {}",
+                listed_filesystems()
+            ),
+            Self::NoRoom { needed, available } => write!(
+                formatter,
+                "copying {path} needs {needed} bytes in {copy_directory}, which has {available} bytes available"
+            ),
+            Self::NameNotDrawn { reason } => write!(
+                formatter,
+                "cannot draw a name for the private copy of {path} in {copy_directory}: {reason}"
+            ),
+            Self::StillNamed { links } => write!(
+                formatter,
+                "the private copy of {path} made in {copy_directory} still has {links} names after it was unlinked, so another party could reach it; it is not used"
+            ),
+            Self::ShortenedWhileCopied { expected, copied } => write!(
+                formatter,
+                "{path} held {copied} bytes when copied, not the {expected} it held when opened"
+            ),
+            Self::Failed { reason } => write!(
+                formatter,
+                "cannot copy {path} into {copy_directory} before mapping it: {reason}"
+            ),
+        }
+    }
 }
 
 impl fmt::Display for MappingError {
@@ -65,6 +264,16 @@ impl fmt::Display for MappingError {
                     path.display()
                 )
             }
+            Self::Filesystem { path, reason } => write!(
+                formatter,
+                "cannot tell which filesystem holds {}: {reason}",
+                path.display()
+            ),
+            Self::NotCopied {
+                path,
+                copy_directory,
+                refusal,
+            } => refusal.describe(path, copy_directory, formatter),
             Self::RangeOutsideTheFile { range, length } => write!(
                 formatter,
                 "the range {range:?} is outside a mapped file of {length} bytes"
@@ -82,23 +291,43 @@ impl fmt::Display for MappingError {
 impl std::error::Error for MappingError {}
 
 impl MappedFile {
-    pub fn open(path: &Path) -> Result<Self, MappingError> {
-        let file = UnchangeableFile::open(path)?;
-        if file.length == 0 {
+    pub fn open(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
+        Self::map(&Mappable::in_place_or_copied(path, rules)?, path)
+    }
+
+    pub fn open_copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
+        Self::map(&Mappable::copied(path, rules)?, path)
+    }
+
+    #[must_use]
+    pub fn placement(&self) -> Placement {
+        self.placement
+    }
+
+    fn map(mappable: &Mappable, path: &Path) -> Result<Self, MappingError> {
+        let placement = mappable.placement;
+        if mappable.length == 0 {
             return Ok(Self {
                 contents: Contents::Empty,
+                placement,
             });
         }
-        // SAFETY: an UnchangeableFile is a regular file no one may write, owned by this
-        // user or the administrator, so no other user can change or shorten the bytes
-        // beneath the returned slices while they are mapped. The administrator, or this
-        // user after first making the file writable, still could.
-        let mapping = unsafe { Mmap::map(&file.file) }.map_err(|reason| MappingError::Map {
+        // SAFETY: a Mappable is either a regular file opened read-only, whose mode gave no
+        // one write permission when it was opened and whose owner is this process's user
+        // or root, on a filesystem whose type is on MAPPED_IN_PLACE_FROM; or a copy only
+        // this process holds, on such a filesystem or in an overlay's own upper layer. The
+        // copy is made unnamed with O_TMPFILE, or, where the directory refuses that with
+        // EOPNOTSUPP, EISDIR or EINVAL, created exclusively with mode 0600 under a random
+        // name, unlinked, and used only once fstat counts zero links left. Only the file's
+        // owner or root, the operator Debar trusts, can make it writable and change or
+        // shorten it while it is mapped.
+        let mapping = unsafe { Mmap::map(&mappable.file) }.map_err(|reason| MappingError::Map {
             path: path.to_path_buf(),
             reason,
         })?;
         Ok(Self {
             contents: Contents::Mapped(mapping),
+            placement,
         })
     }
 
@@ -167,5 +396,425 @@ impl UnchangeableFile {
             file,
             length: metadata.len(),
         })
+    }
+}
+
+struct Mappable {
+    file: File,
+    length: u64,
+    placement: Placement,
+}
+
+impl Mappable {
+    fn in_place_or_copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
+        let source = UnchangeableFile::open(path)?;
+        if source.length == 0 {
+            return Ok(Self {
+                file: source.file,
+                length: 0,
+                placement: Placement::InPlace,
+            });
+        }
+        let filesystem = filesystem_holding(&source.file, path)?;
+        if filesystem.is_mapped_in_place() {
+            Ok(Self {
+                file: source.file,
+                length: source.length,
+                placement: Placement::InPlace,
+            })
+        } else {
+            Self::copy(&source, filesystem, path, rules, open_private_copy)
+        }
+    }
+
+    fn copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
+        let source = UnchangeableFile::open(path)?;
+        let filesystem = filesystem_holding(&source.file, path)?;
+        Self::copy(&source, filesystem, path, rules, open_private_copy)
+    }
+
+    fn copy(
+        source: &UnchangeableFile,
+        copied_from: FilesystemType,
+        path: &Path,
+        rules: &MappingRules<'_>,
+        open_copy: OpenCopy,
+    ) -> Result<Self, MappingError> {
+        Self::copy_or_refuse(source, copied_from, rules, open_copy).map_err(|refusal| {
+            MappingError::NotCopied {
+                path: path.to_path_buf(),
+                copy_directory: rules.copy_directory.to_path_buf(),
+                refusal,
+            }
+        })
+    }
+
+    fn copy_or_refuse(
+        source: &UnchangeableFile,
+        copied_from: FilesystemType,
+        rules: &MappingRules<'_>,
+        open_copy: OpenCopy,
+    ) -> Result<Self, CopyRefusal> {
+        if source.length > rules.largest_copied {
+            return Err(CopyRefusal::TooLarge {
+                length: source.length,
+                largest: rules.largest_copied,
+            });
+        }
+        let declared = declared_length_of(&source.file, rules.declared_length)?;
+        if declared != source.length {
+            return Err(CopyRefusal::DeclaredLengthDisagrees {
+                declared,
+                length: source.length,
+            });
+        }
+        let failed = |reason| CopyRefusal::Failed { reason };
+        let directory = DirectoryDescriptor::open(rules.copy_directory).map_err(failed)?;
+        let mut copy = open_copy(&directory)?;
+        let room = FilesystemFacts::of(&copy).map_err(failed)?;
+        if !room.kind.can_hold_a_private_copy() {
+            return Err(CopyRefusal::DirectoryNotListed {
+                filesystem: room.kind,
+            });
+        }
+        if room.available_bytes < declared {
+            return Err(CopyRefusal::NoRoom {
+                needed: declared,
+                available: room.available_bytes,
+            });
+        }
+        let copied = io::copy(&mut (&source.file).take(declared), &mut copy).map_err(failed)?;
+        if copied != declared {
+            return Err(CopyRefusal::ShortenedWhileCopied {
+                expected: declared,
+                copied,
+            });
+        }
+        Ok(Self {
+            file: copy,
+            length: copied,
+            placement: Placement::PrivateCopy { copied_from },
+        })
+    }
+}
+
+type OpenCopy = fn(&DirectoryDescriptor) -> Result<File, CopyRefusal>;
+
+fn open_private_copy(directory: &DirectoryDescriptor) -> Result<File, CopyRefusal> {
+    directory.open_private_file(|| swept_then_named(directory), refusal_of)
+}
+
+fn swept_then_named(directory: &DirectoryDescriptor) -> Result<OsString, CopyRefusal> {
+    sweep_leftover_copies(directory).map_err(|reason| CopyRefusal::Failed { reason })?;
+    copy_name()
+}
+
+fn refusal_of(fault: PrivateFileFault) -> CopyRefusal {
+    match fault {
+        PrivateFileFault::Failed(reason) => CopyRefusal::Failed { reason },
+        PrivateFileFault::StillLinked { links } => CopyRefusal::StillNamed { links },
+    }
+}
+
+fn copy_name() -> Result<OsString, CopyRefusal> {
+    random_name(COPY_NAME_RANDOM_BYTES, COPY_NAME_PREFIX)
+        .map(OsString::from)
+        .map_err(|reason| CopyRefusal::NameNotDrawn { reason })
+}
+
+fn names_to_sweep(listing: io::Result<Vec<OsString>>) -> io::Result<Vec<OsString>> {
+    match listing {
+        Err(refused) if refused.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
+        listed => listed,
+    }
+}
+
+fn sweep_leftover_copies(directory: &DirectoryDescriptor) -> io::Result<()> {
+    sweep_leftover_copies_among_the_first(directory, MOST_ENTRIES_EXAMINED_BY_A_SWEEP)
+}
+
+fn sweep_leftover_copies_among_the_first(
+    directory: &DirectoryDescriptor,
+    most_entries: usize,
+) -> io::Result<()> {
+    let this_user = EffectiveUser::of_this_process();
+    for name in names_to_sweep(directory.first_names(most_entries))? {
+        if !name.as_bytes().starts_with(COPY_NAME_PREFIX.as_bytes()) {
+            continue;
+        }
+        let found = match directory.child_identity(&name) {
+            Ok(found) => found,
+            Err(gone) if gone.kind() == io::ErrorKind::NotFound => continue,
+            Err(reason) => return Err(reason),
+        };
+        let left_by_a_crash =
+            found.file_type().is_file() && found.len() == 0 && this_user.is(found.uid());
+        if left_by_a_crash {
+            match directory.remove_child(&name, false) {
+                Ok(()) => {}
+                Err(gone) if gone.kind() == io::ErrorKind::NotFound => {}
+                Err(reason) => return Err(reason),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn declared_length_of(file: &File, declared_length: DeclaredLength) -> Result<u64, CopyRefusal> {
+    let mut prefix = vec![0; declared_length.prefix_bytes];
+    match file.read_exact_at(&mut prefix, 0) {
+        Ok(()) => (declared_length.of)(&prefix).ok_or(CopyRefusal::DeclaresNoLength),
+        Err(reason) if reason.kind() == io::ErrorKind::UnexpectedEof => {
+            Err(CopyRefusal::DeclaresNoLength)
+        }
+        Err(reason) => Err(CopyRefusal::ReadingTheHeader { reason }),
+    }
+}
+
+fn filesystem_holding(file: &File, path: &Path) -> Result<FilesystemType, MappingError> {
+    FilesystemFacts::of(file)
+        .map(|facts| facts.kind)
+        .map_err(|reason| MappingError::Filesystem {
+            path: path.to_path_buf(),
+            reason,
+        })
+}
+
+fn listed_filesystems() -> String {
+    able_to_hold_a_private_copy()
+        .map(|(_, name)| *name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn any_eight_bytes(prefix: &[u8]) -> Option<u64> {
+        Some(u64::from_le_bytes(prefix.try_into().ok()?))
+    }
+
+    const EIGHT_BYTES: DeclaredLength = DeclaredLength {
+        prefix_bytes: 8,
+        of: any_eight_bytes,
+    };
+
+    const ANOTHER_USER: u32 = 54_321;
+    const IMAGE_TO_COPY: &str = "DEBAR_TEST_IMAGE_TO_COPY";
+    const COPY_DIRECTORY_TO_USE: &str = "DEBAR_TEST_COPY_DIRECTORY";
+    const COPIED_AS_ANOTHER_USER: &str =
+        "mapped_file::tests::copies_into_the_directory_it_is_handed_as_another_user";
+
+    fn open_unlinked_copy(directory: &DirectoryDescriptor) -> Result<File, CopyRefusal> {
+        directory.open_unlinked_file(|| swept_then_named(directory), refusal_of)
+    }
+
+    fn declaring_its_length(length: u64) -> Vec<u8> {
+        length
+            .to_le_bytes()
+            .into_iter()
+            .chain((0..=255u8).cycle())
+            .take(usize::try_from(length).unwrap())
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "run only by a_directory_this_user_may_not_list_still_holds_a_copy"]
+    fn copies_into_the_directory_it_is_handed_as_another_user() {
+        let image = PathBuf::from(std::env::var_os(IMAGE_TO_COPY).unwrap());
+        let copy_directory = PathBuf::from(std::env::var_os(COPY_DIRECTORY_TO_USE).unwrap());
+        let rules = MappingRules {
+            copy_directory: &copy_directory,
+            largest_copied: u64::MAX,
+            declared_length: EIGHT_BYTES,
+        };
+        let both_ways: [OpenCopy; 2] = [open_private_copy, open_unlinked_copy];
+        for open_copy in both_ways {
+            let source = UnchangeableFile::open(&image).unwrap();
+            let copied =
+                Mappable::copy(&source, FilesystemType(0), &image, &rules, open_copy).unwrap();
+            let mapped = MappedFile::map(&copied, &image).unwrap();
+            assert_eq!(mapped.bytes(), declaring_its_length(4096).as_slice());
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot start a process or tell the filesystem")]
+    fn a_directory_this_user_may_not_list_still_holds_a_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+
+        let base = std::env::temp_dir().join(format!("debar-unlisted-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let test_binary = base.join("tests");
+        std::fs::copy(std::env::current_exe().unwrap(), &test_binary).unwrap();
+        std::fs::set_permissions(&test_binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let image = base.join("image");
+        std::fs::write(&image, declaring_its_length(4096)).unwrap();
+        std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let copy_directory = base.join("copies");
+        std::fs::create_dir(&copy_directory).unwrap();
+        std::os::unix::fs::chown(&copy_directory, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
+        std::fs::set_permissions(&copy_directory, std::fs::Permissions::from_mode(0o333)).unwrap();
+
+        let copied = std::process::Command::new(&test_binary)
+            .args(["--exact", COPIED_AS_ANOTHER_USER, "--ignored"])
+            .env(IMAGE_TO_COPY, &image)
+            .env(COPY_DIRECTORY_TO_USE, &copy_directory)
+            .uid(ANOTHER_USER)
+            .gid(ANOTHER_USER)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+
+        let report = String::from_utf8_lossy(&copied.stdout);
+        assert!(
+            copied.status.success(),
+            "{report}{}",
+            String::from_utf8_lossy(&copied.stderr)
+        );
+        assert!(
+            report.contains("test result: ok. 1 passed;"),
+            "the child ran exactly one test: {report}"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot open a directory as a file")]
+    fn a_header_that_cannot_be_read_is_reported_with_its_reason() {
+        let directory = std::env::temp_dir();
+        let unreadable = File::open(&directory).unwrap();
+
+        let refused = declared_length_of(&unreadable, EIGHT_BYTES);
+
+        assert!(
+            matches!(
+                &refused,
+                Err(CopyRefusal::ReadingTheHeader { reason })
+                    if reason.raw_os_error() == Some(libc::EISDIR)
+            ),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri does not support fstatfs or file-backed memory mappings"
+    )]
+    fn a_copy_where_no_unnamed_file_can_be_made_is_a_file_made_and_unlinked_at_once() {
+        let scratch =
+            std::env::temp_dir().join(format!("debar-copy-unlinked-{}", std::process::id()));
+        let copy_directory = scratch.join("copies");
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        let image = scratch.join("image");
+        let contents: Vec<u8> = 4096u64
+            .to_le_bytes()
+            .into_iter()
+            .chain((0..=255u8).cycle().take(4088))
+            .collect();
+        std::fs::write(&image, &contents).unwrap();
+        std::fs::set_permissions(&image, std::os::unix::fs::PermissionsExt::from_mode(0o444))
+            .unwrap();
+        let rules = MappingRules {
+            copy_directory: &copy_directory,
+            largest_copied: u64::MAX,
+            declared_length: EIGHT_BYTES,
+        };
+
+        let source = UnchangeableFile::open(&image).unwrap();
+        let copied = Mappable::copy(
+            &source,
+            FilesystemType(0),
+            &image,
+            &rules,
+            open_unlinked_copy,
+        )
+        .unwrap();
+        let mapped = MappedFile::map(&copied, &image).unwrap();
+        let names_left = std::fs::read_dir(&copy_directory).unwrap().count();
+        let bytes = mapped.bytes().to_vec();
+        drop(mapped);
+        std::fs::remove_dir_all(&scratch).unwrap();
+
+        assert_eq!(bytes, contents);
+        assert_eq!(names_left, 0, "the copy leaves no name");
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH or list a descriptor through /proc"
+    )]
+    fn a_copy_sweeps_only_empty_leftover_copies_this_user_owns() {
+        let copy_directory =
+            std::env::temp_dir().join(format!("debar-copy-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        let leftover = copy_directory.join(format!("{COPY_NAME_PREFIX}left-by-a-crash"));
+        let holding_bytes = copy_directory.join(format!("{COPY_NAME_PREFIX}holding-bytes"));
+        let a_link = copy_directory.join(format!("{COPY_NAME_PREFIX}a-link"));
+        let unrelated = copy_directory.join("unrelated");
+        std::fs::write(&leftover, b"").unwrap();
+        std::fs::write(&holding_bytes, b"bytes").unwrap();
+        std::fs::write(&unrelated, b"").unwrap();
+        std::os::unix::fs::symlink(&unrelated, &a_link).unwrap();
+
+        sweep_leftover_copies(&DirectoryDescriptor::open(&copy_directory).unwrap()).unwrap();
+        let kept = [&leftover, &holding_bytes, &unrelated]
+            .map(|path| std::fs::symlink_metadata(path).is_ok());
+        let link_kept = std::fs::symlink_metadata(&a_link).is_ok();
+        std::fs::remove_dir_all(&copy_directory).unwrap();
+
+        assert_eq!(kept, [false, true, true]);
+        assert!(link_kept, "a link is never followed or removed");
+    }
+
+    #[test]
+    fn only_a_refusal_to_list_the_copy_directory_skips_the_sweep() {
+        let refused = io::Error::from_raw_os_error(libc::EACCES);
+        let failed = io::Error::from_raw_os_error(libc::EIO);
+
+        assert_eq!(
+            names_to_sweep(Err(refused)).unwrap(),
+            Vec::<OsString>::new()
+        );
+        assert_eq!(
+            names_to_sweep(Err(failed)).unwrap_err().raw_os_error(),
+            Some(libc::EIO)
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH or list a descriptor through /proc"
+    )]
+    fn a_sweep_examines_no_more_entries_than_its_bound() {
+        let copy_directory =
+            std::env::temp_dir().join(format!("debar-copy-sweep-bound-{}", std::process::id()));
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        for leftover in 0..10 {
+            std::fs::write(
+                copy_directory.join(format!("{COPY_NAME_PREFIX}{leftover}")),
+                b"",
+            )
+            .unwrap();
+        }
+
+        sweep_leftover_copies_among_the_first(
+            &DirectoryDescriptor::open(&copy_directory).unwrap(),
+            3,
+        )
+        .unwrap();
+        let left = std::fs::read_dir(&copy_directory).unwrap().count();
+        std::fs::remove_dir_all(&copy_directory).unwrap();
+
+        assert_eq!(
+            left, 7,
+            "three entries examined, the rest left for the next load"
+        );
     }
 }

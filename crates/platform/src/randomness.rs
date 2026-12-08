@@ -27,6 +27,20 @@ pub fn fill_with_random_bytes(destination: &mut [u8]) -> Result<(), RandomnessUn
     Ok(())
 }
 
+pub(crate) fn random_name(
+    random_bytes: usize,
+    prefix: &str,
+) -> Result<String, RandomnessUnavailable> {
+    let mut drawn = vec![0; random_bytes];
+    fill_with_random_bytes(&mut drawn)?;
+    let mut name = String::from(prefix);
+    for byte in drawn {
+        name.extend(char::from_digit(u32::from(byte >> 4), 16));
+        name.extend(char::from_digit(u32::from(byte & 0xf), 16));
+    }
+    Ok(name)
+}
+
 struct EntropyDraw;
 
 impl EntropyDraw {

@@ -1,0 +1,233 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use debar_platform::filesystem::publish_read_only_file;
+use debar_platform::mapped_file::{
+    CopyRefusal, DeclaredLength, FilesystemType, MappedFile, MappingError, MappingRules, Placement,
+};
+
+const MAPPED_IN_PLACE: [(&str, i64); 6] = [
+    ("ext2, ext3 or ext4", 0xEF53),
+    ("XFS", 0x5846_5342),
+    ("Btrfs", 0x9123_683E),
+    ("F2FS", 0xF2F5_2010),
+    ("ZFS", 0x2FC1_2FC1),
+    ("tmpfs", 0x0102_1994),
+];
+
+const OVERLAY: i64 = 0x794C_7630;
+
+const COPIED_FIRST: [(&str, i64); 8] = [
+    ("overlay", OVERLAY),
+    ("NFS", 0x6969),
+    ("SMB", 0x517B),
+    ("SMB2", 0xFE53_4D42),
+    ("FUSE", 0x6573_5546),
+    ("9p", 0x0102_1997),
+    ("virtiofs", 0x6A65_6A63),
+    ("vboxsf", 0x786F_4256),
+];
+
+const TMPFS: &str = "/dev/shm";
+const TEBIBYTE: u64 = 1024 * 1024 * 1024 * 1024;
+
+fn scratch_directory(under: &Path, test: &str) -> PathBuf {
+    let directory = under.join(format!("debar-image-mapping-{}-{test}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+fn length_in_its_first_eight_bytes(prefix: &[u8]) -> Option<u64> {
+    Some(u64::from_le_bytes(prefix.get(..8)?.try_into().ok()?))
+}
+
+fn rules(copy_directory: &Path) -> MappingRules<'_> {
+    MappingRules {
+        copy_directory,
+        largest_copied: u64::MAX,
+        declared_length: DeclaredLength {
+            prefix_bytes: 8,
+            of: length_in_its_first_eight_bytes,
+        },
+    }
+}
+
+fn declaring(declared: u64, length: usize) -> Vec<u8> {
+    let mut contents: Vec<u8> = (0..=255u8).cycle().take(length).collect();
+    contents[..8].copy_from_slice(&declared.to_le_bytes());
+    contents
+}
+
+fn an_image(contents: &[u8], test: &str) -> PathBuf {
+    let image = scratch_directory(&std::env::temp_dir(), test).join("image");
+    publish_read_only_file(&image, contents).unwrap();
+    image
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not support file-backed memory mappings or fstatfs"
+)]
+fn an_image_is_mapped_in_place_only_from_a_local_filesystem_and_otherwise_from_a_private_copy() {
+    let requirement = "An Image Is Mapped In Place Only From A Local Filesystem, And Otherwise From A Private Copy";
+    for (name, filesystem) in MAPPED_IN_PLACE {
+        assert!(
+            FilesystemType(filesystem).is_mapped_in_place(),
+            "{requirement}: {name}"
+        );
+    }
+    for (name, filesystem) in COPIED_FIRST {
+        assert!(
+            !FilesystemType(filesystem).is_mapped_in_place(),
+            "{requirement}: {name}"
+        );
+    }
+    for (name, filesystem) in MAPPED_IN_PLACE {
+        assert!(
+            FilesystemType(filesystem).can_hold_a_private_copy(),
+            "{requirement}: a copy on {name}"
+        );
+    }
+    assert!(
+        FilesystemType(OVERLAY).can_hold_a_private_copy(),
+        "{requirement}: a copy on overlay"
+    );
+    for (name, filesystem) in COPIED_FIRST.iter().skip(1) {
+        assert!(
+            !FilesystemType(*filesystem).can_hold_a_private_copy(),
+            "{requirement}: a copy on {name}"
+        );
+    }
+
+    let contents = declaring(3 * 4096 + 17, 3 * 4096 + 17);
+    let on_tmpfs_directory = scratch_directory(Path::new(TMPFS), "in-place");
+    let on_tmpfs = on_tmpfs_directory.join("image");
+    publish_read_only_file(&on_tmpfs, &contents).unwrap();
+    let in_place = MappedFile::open(&on_tmpfs, &rules(&std::env::temp_dir())).unwrap();
+    let in_place_bytes = in_place.bytes().to_vec();
+    let in_place_placement = in_place.placement();
+    drop(in_place);
+    std::fs::remove_dir_all(&on_tmpfs_directory).unwrap();
+    assert_eq!(
+        in_place_placement,
+        Placement::InPlace,
+        "{requirement}: tmpfs"
+    );
+    assert_eq!(in_place_bytes, contents, "{requirement}");
+
+    let image = an_image(&contents, "copied");
+    let copy_directory = scratch_directory(&std::env::temp_dir(), "copy-directory");
+    std::fs::set_permissions(&copy_directory, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    let copied = MappedFile::open_copied(&image, &rules(&copy_directory)).unwrap();
+    assert!(
+        matches!(copied.placement(), Placement::PrivateCopy { .. }),
+        "{requirement}"
+    );
+    assert_eq!(copied.bytes(), contents.as_slice(), "{requirement}");
+    assert_eq!(
+        std::fs::read_dir(&copy_directory).unwrap().count(),
+        0,
+        "{requirement}: the copy leaves no name"
+    );
+    assert_eq!(
+        std::fs::metadata(&copy_directory)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777,
+        0o1777,
+        "{requirement}: a copy directory other users can write, as a sticky /var/tmp"
+    );
+
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&image, vec![0u8; contents.len()]).unwrap();
+    assert_eq!(
+        copied.bytes(),
+        contents.as_slice(),
+        "{requirement}: a change to the image after it is copied"
+    );
+    std::fs::File::options()
+        .write(true)
+        .open(&image)
+        .unwrap()
+        .set_len(10)
+        .unwrap();
+    assert_eq!(
+        copied.bytes(),
+        contents.as_slice(),
+        "{requirement}: the image shortened after it is copied"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not support file-backed memory mappings or fstatfs"
+)]
+fn a_copied_image_is_only_the_length_its_header_declares_into_a_directory_with_room_for_it() {
+    let requirement =
+        "A Copied Image Is Only The Length Its Header Declares, Into A Directory With Room For It";
+    let absent =
+        std::env::temp_dir().join(format!("debar-image-mapping-{}-absent", std::process::id()));
+    let _ = std::fs::remove_dir_all(&absent);
+
+    let no_header = an_image(b"DEB", "no-header");
+    assert!(
+        matches!(
+            MappedFile::open_copied(&no_header, &rules(&absent)),
+            Err(MappingError::NotCopied {
+                refusal: CopyRefusal::DeclaresNoLength,
+                ..
+            })
+        ),
+        "{requirement}: no header"
+    );
+    for (test, declared) in [("longer", 4096), ("shorter", 8192)] {
+        let image = an_image(&declaring(declared, 6000), test);
+        assert!(
+            matches!(
+                MappedFile::open_copied(&image, &rules(&absent)),
+                Err(MappingError::NotCopied {
+                    refusal: CopyRefusal::DeclaredLengthDisagrees { length: 6000, .. },
+                    ..
+                })
+            ),
+            "{requirement}: {test} than it declares"
+        );
+    }
+    assert!(!absent.exists(), "{requirement}: nothing is made");
+
+    let huge = scratch_directory(&std::env::temp_dir(), "no-room").join("image");
+    std::fs::write(&huge, TEBIBYTE.to_le_bytes()).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&huge)
+        .unwrap()
+        .set_len(TEBIBYTE)
+        .unwrap();
+    std::fs::set_permissions(&huge, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let on_tmpfs = scratch_directory(Path::new(TMPFS), "no-room");
+    let refused = MappedFile::open_copied(&huge, &rules(&on_tmpfs));
+    let left_in_the_copy_directory = std::fs::read_dir(&on_tmpfs).unwrap().count();
+    std::fs::remove_dir_all(&on_tmpfs).unwrap();
+    std::fs::remove_dir_all(huge.parent().unwrap()).unwrap();
+    let Err(MappingError::NotCopied {
+        refusal: CopyRefusal::NoRoom { needed, available },
+        ..
+    }) = &refused
+    else {
+        panic!("{requirement}: {:?}", refused.err());
+    };
+    assert_eq!(*needed, TEBIBYTE, "{requirement}");
+    let message = refused.as_ref().err().unwrap().to_string();
+    assert!(
+        message.contains(&needed.to_string()) && message.contains(&available.to_string()),
+        "{requirement}: {message}"
+    );
+    assert_eq!(left_in_the_copy_directory, 0, "{requirement}");
+}

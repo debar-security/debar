@@ -5,12 +5,12 @@ use std::io;
 use std::os::unix::fs::FileExt;
 
 use super::SpillSetupError;
-use super::directory_descriptor::ChildFile;
 use super::private_directory::{PrivateDirectory, random_name};
 use super::sealing::{
     CHUNK_BYTES, ChunkPlace, OpeningError, PageInChunk, SLOT_BYTES, ScanKey, Seal, SealedSlot,
     SealingError, ciphertext_offset_in_slot, tag_offset_in_slot,
 };
+use crate::directory_descriptor::PrivateFileFault;
 
 const NAMED_FILE_PREFIX: &str = "spill-";
 const RANDOM_NAME_BYTES: usize = 16;
@@ -189,23 +189,14 @@ fn unnamed_file_in(private: &PrivateDirectory) -> Result<File, SpillSetupError> 
     if !private.still_holds_its_lock().map_err(failed)? {
         return Err(failed(io::Error::from(io::ErrorKind::NotFound)));
     }
-    let directory = private.descriptor();
-    match directory.open_unnamed_file() {
-        Ok(file) => return Ok(file),
-        Err(unsupported) if has_no_unnamed_files(&unsupported) => {}
-        Err(reason) => return Err(failed(reason)),
-    }
-    let named = OsString::from(random_name(RANDOM_NAME_BYTES, NAMED_FILE_PREFIX)?);
-    let file = directory
-        .open_child_file(&named, ChildFile::CreatedHere)
-        .map_err(failed)?;
-    directory.remove_child(&named, false).map_err(failed)?;
-    Ok(file)
-}
-
-fn has_no_unnamed_files(error: &io::Error) -> bool {
-    matches!(
-        error.raw_os_error(),
-        Some(libc::EOPNOTSUPP | libc::EISDIR | libc::EINVAL)
+    private.descriptor().open_private_file(
+        || random_name(RANDOM_NAME_BYTES, NAMED_FILE_PREFIX).map(OsString::from),
+        |fault| match fault {
+            PrivateFileFault::Failed(reason) => failed(reason),
+            PrivateFileFault::StillLinked { links } => SpillSetupError::SpillFileStillNamed {
+                path: private.path().to_path_buf(),
+                links,
+            },
+        },
     )
 }

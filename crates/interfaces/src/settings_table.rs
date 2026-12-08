@@ -16,9 +16,13 @@ use debar_matching::{
 use crate::setting_values::{Amount, Kind, OutputFormat};
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = debar_scan::DEFAULT_SPILL_DIRECTORY;
+pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = debar_platform::mapped_file::DEFAULT_COPY_DIRECTORY;
+pub const DEFAULT_LARGEST_IMAGE_COPIED: u64 = debar_platform::mapped_file::DEFAULT_LARGEST_COPIED;
+const LARGEST_IMAGE_COPIED_TAKEN: u64 = 1024 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
+    Image,
     Limits,
     Memory,
     Matching,
@@ -32,6 +36,7 @@ impl Scope {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Image => "image",
             Self::Limits => "limits",
             Self::Memory => "memory",
             Self::Matching => "matching",
@@ -46,7 +51,7 @@ impl Scope {
     pub const fn changes_results(self) -> bool {
         match self {
             Self::Limits | Self::Memory | Self::Matching | Self::Walk => true,
-            Self::Output | Self::Spill | Self::Threads => false,
+            Self::Image | Self::Output | Self::Spill | Self::Threads => false,
         }
     }
 
@@ -54,7 +59,7 @@ impl Scope {
     pub const fn reaches_the_scan_core(self) -> bool {
         match self {
             Self::Limits | Self::Memory | Self::Matching => true,
-            Self::Output | Self::Spill | Self::Threads | Self::Walk => false,
+            Self::Image | Self::Output | Self::Spill | Self::Threads | Self::Walk => false,
         }
     }
 }
@@ -92,6 +97,8 @@ pub enum SettingId {
     ScansAtOnce,
     WalkDepth,
     SpillDirectory,
+    ImageCopyDirectory,
+    ImageLargestCopied,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,7 +167,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 31] {
+pub fn settings_table() -> [Setting; 33] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -613,6 +620,37 @@ pub fn settings_table() -> [Setting; 31] {
             bound: Bound::Resource {
                 bounds: "the filesystem that holds the bytes scans spill",
                 sizing: "that filesystem needs room for what scans spill at once; where it is kept in memory, the spill is memory beside the scans' own",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ImageCopyDirectory,
+            scope: Scope::Image,
+            setting: "copy-directory",
+            kind: Kind::Directory {
+                default: DEFAULT_IMAGE_COPY_DIRECTORY,
+            },
+            does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it.",
+            bound: Bound::Resource {
+                bounds: "the filesystem that holds the copy of an image Debar does not map in place",
+                sizing: "that filesystem needs room for one copy of the image for each Debar process using one; an image on a listed filesystem is never copied",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ImageLargestCopied,
+            scope: Scope::Image,
+            setting: "largest-copied",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_LARGEST_IMAGE_COPIED,
+                largest: LARGEST_IMAGE_COPIED_TAKEN,
+            },
+            does: "The largest image Debar copies into `image.copy-directory` before mapping it; a larger image is refused, naming both sizes, before anything is written there. Only the length the image's header declares is copied: an image longer or shorter than it declares is refused, and so is a copy the filesystem of `image.copy-directory` has no room for, naming the room needed and the room available. It takes no `unbounded`, and a value over 1 TiB is refused. An image on a filesystem Debar maps in place from is never copied, whatever its size.",
+            bound: Bound::Resource {
+                bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
+                sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, and copying takes time in proportion to the image's size",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

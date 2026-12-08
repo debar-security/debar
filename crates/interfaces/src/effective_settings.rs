@@ -2,8 +2,10 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use debar_image::{DECLARED_LENGTH_PREFIX_BYTES, declared_image_length};
 use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
+use debar_platform::mapped_file::{DeclaredLength, MappingRules};
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime};
 use sha2::{Digest as _, Sha256};
@@ -12,8 +14,8 @@ use toml::{Table, Value as TomlValue};
 use crate::comparison_report::lowercase_hex;
 use crate::setting_values::{MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken};
 use crate::settings_table::{
-    DEFAULT_SPILL_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, SCOPE_SEPARATOR, Setting,
-    SettingId, settings_table,
+    DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_SPILL_DIRECTORY,
+    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +24,8 @@ pub struct CommandSettings {
     pub scans_at_once: Threads,
     pub deepest_level: u64,
     pub spill_directory: PathBuf,
+    pub image_copy_directory: PathBuf,
+    pub image_largest_copied: u64,
 }
 
 impl CommandSettings {
@@ -33,7 +37,21 @@ impl CommandSettings {
                 .unwrap_or(ThreadCount::ONE),
         }
     }
+
+    #[must_use]
+    pub fn mapping_rules(&self) -> MappingRules<'_> {
+        MappingRules {
+            copy_directory: &self.image_copy_directory,
+            largest_copied: self.image_largest_copied,
+            declared_length: IMAGE_DECLARED_LENGTH,
+        }
+    }
 }
+
+const IMAGE_DECLARED_LENGTH: DeclaredLength = DeclaredLength {
+    prefix_bytes: DECLARED_LENGTH_PREFIX_BYTES,
+    of: declared_image_length,
+};
 
 fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) {
     match (id, value) {
@@ -41,11 +59,21 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
         (SettingId::ScansAtOnce, Value::Threads(threads)) => command.scans_at_once = threads,
         (SettingId::WalkDepth, Value::Count(levels)) => command.deepest_level = levels,
         (SettingId::SpillDirectory, Value::Directory(path)) => command.spill_directory = path,
+        (SettingId::ImageCopyDirectory, Value::Directory(path)) => {
+            command.image_copy_directory = path;
+        }
+        (SettingId::ImageLargestCopied, Value::Amount(amount)) => {
+            if let Some(largest) = amount.limit() {
+                command.image_largest_copied = largest;
+            }
+        }
         (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
-            | SettingId::SpillDirectory,
+            | SettingId::SpillDirectory
+            | SettingId::ImageCopyDirectory
+            | SettingId::ImageLargestCopied,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
@@ -368,6 +396,8 @@ impl EffectiveSettings {
             scans_at_once: Threads::Auto,
             deepest_level: DEFAULT_WALK_DEPTH,
             spill_directory: PathBuf::from(DEFAULT_SPILL_DIRECTORY),
+            image_copy_directory: PathBuf::from(DEFAULT_IMAGE_COPY_DIRECTORY),
+            image_largest_copied: DEFAULT_LARGEST_IMAGE_COPIED,
         };
         for entry in &self.settings {
             apply_to_command(entry.setting.id, entry.value.clone(), &mut command);
@@ -531,7 +561,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
-            | SettingId::SpillDirectory,
+            | SettingId::SpillDirectory
+            | SettingId::ImageCopyDirectory
+            | SettingId::ImageLargestCopied,
             _,
         ) => {}
     }

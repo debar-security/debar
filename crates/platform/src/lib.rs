@@ -1,4 +1,5 @@
 pub mod command_line;
+mod directory_descriptor;
 mod effective_user;
 pub mod filesystem;
 pub mod input;
