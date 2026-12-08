@@ -16,6 +16,8 @@ use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use rar_archive::{Archive, Entry, Format, rar_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -23,6 +25,7 @@ use sha2::{Digest as _, Sha256};
 const FILE_TYPES: &str = "\
 0:0:52617221:RAR:CL_TYPE_ANY:CL_TYPE_RAR
 1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX
+0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
 ";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const INNER: &str = "Test.Inner.UNOFFICIAL";
@@ -198,6 +201,26 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
         Format::Rar5,
         &[Entry::file("inside.txt", &inside)],
     ));
+
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    std::io::Write::write_all(&mut encoder, &inside).unwrap();
+    let carrying_a_gzip_file = self_extractor(&rar_archive(
+        Format::Rar5,
+        &[Entry::file("inside.gz", &encoder.finish().unwrap())],
+    ));
+    let not_decompressed = debar_scan(&directory, &compiled.image, &carrying_a_gzip_file, &[]);
+    assert_eq!(not_decompressed.verdict, "incomplete", "{REQUIREMENT}");
+    assert!(not_decompressed.detections.is_empty(), "{REQUIREMENT}");
+    assert_eq!(
+        not_decompressed.limits_named,
+        ["extra-size"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        not_decompressed.finding_kinds,
+        ["extra-not-scanned"],
+        "{REQUIREMENT}"
+    );
 
     let at_the_defaults = debar_scan(&directory, &compiled.image, &carrier, &[]);
     assert_eq!(at_the_defaults.verdict, "detected", "{REQUIREMENT}");

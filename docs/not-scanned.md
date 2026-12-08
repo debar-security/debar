@@ -75,6 +75,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A defect: content Debar does not scan passes silently. [#326](https://github.com/debar-security/debar/issues/326) tracks finding the archive and naming it.
 - **Status**: Not yet. [#326](https://github.com/debar-security/debar/issues/326).
 
+## Compressed files inside extra content
+
+- **What**: A gzip, bzip2 or xz file, a 7z member or a CAB file found inside extra content: an object only Debar finds, such as a RAR 5 archive inside another file, or anything inside one.
+- **What Debar does instead**: The file is not decompressed. The scan names `extra-size` among the limits reached, gives an `extra-not-scanned` finding and is not wholly scanned (`specs/extra-content.lazyspec.md`, "limits.extra-files, limits.extra-size And limits.added-scan-time Leave Extra Content Out And Name Themselves"). No detection the reference scanner makes depends on it: the reference scanner never scans extra content.
+- **Why**: Debar keeps such decompressed content in the scan's spill, and extra content never spills, so that it never takes disk room required content needs.
+- **Status**: Planned. Lifted when extra content gets a spill of its own, bounded apart from required content's.
+
 ## CAB folders compressed with LZX
 
 - **What**: The files of a cabinet folder compressed with the LZX method.
