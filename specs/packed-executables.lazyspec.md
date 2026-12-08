@@ -11,9 +11,8 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 ## A UPX-Packed Windows Executable's Unpacked Image Is Scanned As One Object
 
 - A 32-bit Windows executable is unpacked when its first section with no bytes in the file and room in memory is followed by one with both, and that second section's data decodes as an NRV2B, NRV2D or NRV2E stream.
-- The decoder the code at the entry point names is tried first, then the others, as the reference scanner tries them.
-- When every one of those tries fails, each decoder is also tried from where the code at the entry point loads the packed data.
-- The packed data may start up to 4,095 bytes into its section, where the code at the entry point loads it from.
+- It is unpacked whichever of the three decoders the code at the entry point names, and when it names none.
+- The packed data may start at its section's start, or where the code at the entry point loads it from, up to 4,095 bytes in.
 - The unpacked image is one object one level below the executable, typed from its bytes.
 - A detection in the unpacked image is reported on that object.
 
