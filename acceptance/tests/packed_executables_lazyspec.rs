@@ -1155,6 +1155,17 @@ fn long_run_cut_short() -> UpxPacked {
     }
 }
 
+fn lzma_short_under_a_long_declared_length() -> UpxPacked {
+    UpxPacked {
+        packed: lzma_compressed_with_an_end_marker(&headerless_data()),
+        decompressor: Decompressor::Lzma {
+            output_length: LONG_RUN_ROOM,
+        },
+        room_in_memory: LONG_RUN_ROOM,
+        ..packed(NrvStream::TwoB, Decompressor::Unnamed, &headerless_data())
+    }
+}
+
 fn decoding_counts_against_the_scan_time(requirement: &str) {
     let (directory, compiled) = databases("upx-scan-time", None, None);
     let contents = long_run_cut_short().bytes();
@@ -1174,6 +1185,24 @@ fn decoding_counts_against_the_scan_time(requirement: &str) {
         found[0]["limits"],
         json!(["scan-time"]),
         "{requirement}: decoding past the scan time"
+    );
+    let short_decode = lzma_short_under_a_long_declared_length().bytes();
+    let found = objects(&directory, &compiled.image, &short_decode, &[]);
+    assert_eq!(
+        found[0]["limits"],
+        json!(["damaged-structure"]),
+        "{requirement}: a short LZMA decode under a long declared length, within the scan time"
+    );
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &short_decode,
+        &["--max-scan-time", "1"],
+    );
+    assert_eq!(
+        found[0]["limits"],
+        json!(["scan-time"]),
+        "{requirement}: searching a short LZMA decode's declared length for its header past the scan time"
     );
 }
 

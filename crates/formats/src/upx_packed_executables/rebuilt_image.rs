@@ -28,6 +28,7 @@ const TIME_DATE_STAMP_AT: usize = 8;
 const SECTION_ALIGNMENT_AT: usize = 0x38;
 const FILE_ALIGNMENT_AT: usize = 0x3c;
 const SECTION_TABLE_AT: u32 = 0xf8;
+const SEARCHED_BETWEEN_CHARGES: u64 = 64 * 1024;
 const SECTION_ENTRY_BYTES: u32 = 0x28;
 const LENGTH_IN_MEMORY_AT: usize = 8;
 const ADDRESS_AT: usize = 12;
@@ -165,26 +166,68 @@ pub fn rebuilt(
     image: &mut WorkingImage<'_, '_>,
     room: u32,
 ) -> Option<UnpackedImage> {
-    let unpacked = rebuilt_in(decoded, image.bytes_mut(), room)?;
+    let unpacked = image.lent(|mut bytes, charge| {
+        let unpacked = rebuilt_in(decoded, &mut bytes, room, &mut SearchMeter::new(charge));
+        (bytes, unpacked)
+    })?;
     image.charge(u64::from(unpacked.length()))?;
     Some(unpacked)
 }
 
-fn rebuilt_in(decoded: &Decoded<'_>, image: &mut [u8], room: u32) -> Option<UnpackedImage> {
-    let after_the_imports = import_pointer(decoded)
-        .and_then(|imports_at| header_after_the_imports(image, room, imports_at));
+struct SearchMeter<'c> {
+    charge: &'c mut dyn FnMut(u64) -> Option<()>,
+    uncharged: u64,
+}
+
+impl<'c> SearchMeter<'c> {
+    fn new(charge: &'c mut dyn FnMut(u64) -> Option<()>) -> Self {
+        Self {
+            charge,
+            uncharged: 0,
+        }
+    }
+
+    fn searched_one_place(&mut self) -> Option<()> {
+        self.uncharged = self.uncharged.saturating_add(1);
+        if self.uncharged >= SEARCHED_BETWEEN_CHARGES {
+            (self.charge)(std::mem::take(&mut self.uncharged))?;
+        }
+        Some(())
+    }
+}
+
+enum HeaderSearch<T> {
+    Found(T),
+    NotFound,
+    WorkRanOut,
+}
+
+fn rebuilt_in(
+    decoded: &Decoded<'_>,
+    image: &mut [u8],
+    room: u32,
+    meter: &mut SearchMeter<'_>,
+) -> Option<UnpackedImage> {
+    let after_the_imports = match import_pointer(decoded) {
+        Some(imports_at) => header_after_the_imports(image, room, imports_at, meter),
+        None => HeaderSearch::NotFound,
+    };
     let (header, data_length) = match after_the_imports {
-        Some(found) => found,
-        None => match header_searched_backwards(image, room, decoded.end_of_the_data) {
-            Some(header) => {
-                let data_length = header.at;
-                (header, data_length)
+        HeaderSearch::Found(found) => found,
+        HeaderSearch::WorkRanOut => return None,
+        HeaderSearch::NotFound => {
+            match header_searched_backwards(image, room, decoded.end_of_the_data, meter) {
+                HeaderSearch::Found(header) => {
+                    let data_length = header.at;
+                    (header, data_length)
+                }
+                HeaderSearch::WorkRanOut => return None,
+                HeaderSearch::NotFound => {
+                    return behind_the_fixed_headers(image, decoded.end_of_the_data)
+                        .map(|length| UnpackedImage::InTheWorkingImage { length });
+                }
             }
-            None => {
-                return behind_the_fixed_headers(image, decoded.end_of_the_data)
-                    .map(|length| UnpackedImage::InTheWorkingImage { length });
-            }
-        },
+        }
     };
     Some(
         laid_out(image, room, &header, data_length, decoded.unpacked_address).map_or(
@@ -245,9 +288,10 @@ fn header_after_the_imports(
     image: &[u8],
     room: u32,
     imports_at: u32,
-) -> Option<(ProgramHeader, u32)> {
+    meter: &mut SearchMeter<'_>,
+) -> HeaderSearch<(ProgramHeader, u32)> {
     if imports_at >= room {
-        return None;
+        return HeaderSearch::NotFound;
     }
     let mut at = i64::from(imports_at);
     while import_entry_at(image, room, at) {
@@ -255,14 +299,22 @@ fn header_after_the_imports(
         while name_byte_at(image, room, at) {
             at = at.saturating_add(1);
             while name_byte_at(image, room, at) {
+                if meter.searched_one_place().is_none() {
+                    return HeaderSearch::WorkRanOut;
+                }
                 at = at.saturating_add(1);
             }
             at = at.saturating_add(1);
         }
+        if meter.searched_one_place().is_none() {
+            return HeaderSearch::WorkRanOut;
+        }
         at = at.saturating_add(1);
     }
-    let header = program_header_at(image, room, at.saturating_add(AFTER_THE_IMPORTS))?;
-    Some((header, imports_at))
+    match program_header_at(image, room, at.saturating_add(AFTER_THE_IMPORTS)) {
+        Some(header) => HeaderSearch::Found((header, imports_at)),
+        None => HeaderSearch::NotFound,
+    }
 }
 
 fn import_entry_at(image: &[u8], room: u32, at: i64) -> bool {
@@ -285,12 +337,23 @@ fn header_searched_backwards(
     image: &[u8],
     room: u32,
     end_of_the_data: u32,
-) -> Option<ProgramHeader> {
-    let last_place =
-        end_of_the_data.checked_sub(SECTION_TABLE_AT.checked_add(SECTION_ENTRY_BYTES)?)?;
-    (1..=last_place)
-        .rev()
-        .find_map(|at| program_header_at(image, room, i64::from(at)))
+    meter: &mut SearchMeter<'_>,
+) -> HeaderSearch<ProgramHeader> {
+    let Some(last_place) = SECTION_TABLE_AT
+        .checked_add(SECTION_ENTRY_BYTES)
+        .and_then(|header_bytes| end_of_the_data.checked_sub(header_bytes))
+    else {
+        return HeaderSearch::NotFound;
+    };
+    for at in (1..=last_place).rev() {
+        if let Some(header) = program_header_at(image, room, i64::from(at)) {
+            return HeaderSearch::Found(header);
+        }
+        if meter.searched_one_place().is_none() {
+            return HeaderSearch::WorkRanOut;
+        }
+    }
+    HeaderSearch::NotFound
 }
 
 fn program_header_at(image: &[u8], room: u32, at: i64) -> Option<ProgramHeader> {
