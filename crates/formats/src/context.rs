@@ -32,6 +32,11 @@ pub struct ModuleContext<'s> {
     refusals: Vec<Reached>,
     produced_bytes_held: ProducedBytesHeld,
     store: Option<&'s dyn ByteStore>,
+    work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
+}
+
+pub trait WorkBeyondTheReference {
+    fn meter(&self) -> WorkMeter;
 }
 
 impl fmt::Debug for ModuleContext<'_> {
@@ -102,7 +107,23 @@ impl<'s> ModuleContext<'s> {
             refusals: Vec::new(),
             produced_bytes_held: produced_bytes_held.clone(),
             store: None,
+            work_beyond_the_reference: None,
         }
+    }
+
+    #[must_use]
+    pub fn metering_work_beyond_the_reference_by(
+        mut self,
+        work: &'s dyn WorkBeyondTheReference,
+    ) -> Self {
+        self.work_beyond_the_reference = Some(work);
+        self
+    }
+
+    #[must_use]
+    pub fn work_beyond_the_reference(&self) -> Option<WorkMeter> {
+        self.work_beyond_the_reference
+            .map(WorkBeyondTheReference::meter)
     }
 
     #[must_use]

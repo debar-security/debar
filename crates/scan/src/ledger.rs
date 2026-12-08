@@ -21,15 +21,20 @@ impl Ledger {
         }
     }
 
-    pub(crate) fn for_extra_content(limits: &Limits) -> Self {
+    pub(crate) fn for_extra_content(limits: &Limits, work: WorkMeter) -> Self {
         let extra = limits.extra_content;
-        Self::new(&Limits {
-            longest_scan: Some(extra.longest_added_scan),
-            largest_file: None,
-            largest_scan: None,
-            most_files: Some(extra.most_files),
-            ..*limits
-        })
+        Self {
+            limits: Limits {
+                longest_scan: Some(extra.longest_added_scan),
+                largest_file: None,
+                largest_scan: None,
+                most_files: Some(extra.most_files),
+                ..*limits
+            },
+            files: 0,
+            scanned_bytes: 0,
+            work,
+        }
     }
 
     pub(crate) fn admits_a_level_below(&self, depth: u32) -> Result<(), Limit> {

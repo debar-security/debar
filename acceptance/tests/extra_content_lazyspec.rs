@@ -30,6 +30,7 @@ const FILE_TYPES: &str = "\
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const INNER: &str = "Test.Inner.UNOFFICIAL";
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
+const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 
 fn databases(test: &str, member: &[u8], inner: &[u8]) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
@@ -186,6 +187,29 @@ fn content_found_beyond_the_reference_never_takes_a_limits_room_from_the_referen
     let first_found = comparison_report_objects(&compiled.image, &[], &input, &directory).unwrap();
 
     assert_eq!(every_detection(&first_found), [INNER], "{REQUIREMENT}");
+
+    let only_potentially_unwanted = rar_archive(
+        Format::Rar4,
+        &[
+            Entry::file("holding.exe", &holding_extra),
+            Entry::file("big.bin", b"declared larger than allowed").declaring(1_000_000),
+        ],
+    );
+    let input = directory.join("only-potentially-unwanted");
+    write_file(&input, &only_potentially_unwanted).unwrap();
+    let first_found = comparison_report_objects(
+        &compiled.image,
+        &["--max-file-size", "100000", "--alert-exceeds-max"],
+        &input,
+        &directory,
+    )
+    .unwrap();
+
+    assert_eq!(
+        every_detection(&first_found),
+        [MAX_FILE_SIZE],
+        "{REQUIREMENT}"
+    );
 }
 
 #[test]

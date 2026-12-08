@@ -25,6 +25,7 @@ use debar_platform::input::InputError;
 
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::evidence::{Alert, Alerting};
+use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, FoundChild, Layer, Layers, PlaceInTheTree};
 use crate::ledger::Ledger;
@@ -43,6 +44,7 @@ use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{
     TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
 };
+use debar_formats::WorkBeyondTheReference as _;
 
 pub use debar_formats::LARGEST_OBJECT_LEFT_UNSCANNED;
 
@@ -68,6 +70,10 @@ pub trait ObjectObserver {
 
     fn sighted(&mut self, sighting: Sighting) {
         let _ = sighting;
+    }
+
+    fn extra_content_waiting(&mut self, waiting: usize) {
+        let _ = waiting;
     }
 }
 
@@ -104,6 +110,7 @@ pub fn scan_with_modules(
         },
         &held_by_modules,
     );
+    let extra_work = ExtraWork::allowing(settings.limits.extra_content.longest_added_scan);
     let extra_kept = KeptBytes::new(
         WhenMemoryIsFull::Refuse,
         KeptBytesSettings {
@@ -118,6 +125,7 @@ pub fn scan_with_modules(
         modules,
         ledger,
         extra_ledger: None,
+        extra_work: &extra_work,
         content: Content::Required,
         waiting: VecDeque::new(),
         extra_bytes_waiting: 0,
@@ -204,6 +212,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     modules: FormatModules<'r>,
     ledger: Ledger,
     extra_ledger: Option<Ledger>,
+    extra_work: &'b ExtraWork,
     content: Content,
     waiting: VecDeque<WaitingObject<'o>>,
     extra_bytes_waiting: u64,
@@ -227,11 +236,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let flow = self.top_level_steps();
         let flow = self.stopped_if_the_work_was_spent(flow);
         let flow = match flow {
-            Ok(Flow::Abort)
-                if self.settings.matching == Matching::FirstMatch && !self.reported.is_empty() =>
-            {
-                Ok(Flow::Abort)
-            }
+            Ok(required) if self.required_content_answers_the_first_match() => Ok(required),
             Ok(required) => Ok(match self.extra_content_scanned() {
                 Flow::Abort => Flow::Abort,
                 Flow::Continue => required,
@@ -249,6 +254,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         };
         self.finish_layer_after(&flow);
         flow
+    }
+
+    fn required_content_answers_the_first_match(&self) -> bool {
+        self.settings.matching == Matching::FirstMatch
+            && (!self.reported.is_empty()
+                || self.layers.top_level().verdict() != Verdict::NothingFound)
     }
 
     fn extra_content_scanned(&mut self) -> Flow {
@@ -464,9 +475,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             return;
         }
         let settings = self.settings;
+        let extra_work = self.extra_work;
         let work = self
             .extra_ledger
-            .get_or_insert_with(|| Ledger::for_extra_content(&settings.limits))
+            .get_or_insert_with(|| Ledger::for_extra_content(&settings.limits, extra_work.meter()))
             .shared_work();
         match self.trusted_above_without_charge_to_required_content(&work) {
             Ok(false) => {}
@@ -503,6 +515,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             bytes_held,
             place: Rc::new(self.layers.place_of_a_child()),
         });
+        self.observer.extra_content_waiting(self.waiting.len());
     }
 
     fn held_while_it_waits(
@@ -736,7 +749,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             self.ledger.shared_work(),
             &self.held_by_modules,
         );
-        Ok(context.keeping_produced_bytes_in(self.store()))
+        Ok(context
+            .keeping_produced_bytes_in(self.store())
+            .metering_work_beyond_the_reference_by(self.extra_work))
     }
 
     fn store(&self) -> &'b KeptBytes {
@@ -1882,7 +1897,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             work_spent: self
                 .ledger
                 .work_spent()
-                .saturating_add(self.extra_ledger.as_ref().map_or(0, Ledger::work_spent)),
+                .saturating_add(self.extra_work.spent()),
         }
     }
 

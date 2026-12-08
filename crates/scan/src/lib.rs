@@ -2,6 +2,7 @@
 
 mod byte_store;
 mod evidence;
+mod extra_work;
 mod format_modules;
 mod layers;
 mod ledger;

@@ -13,7 +13,7 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 - Extra content is an object only Debar finds, such as a RAR 5 archive inside another file or a RAR comment the reference drops, and every object found inside one.
 - It is scanned after every other object of the file, at whatever depth it is found, and counts against neither `limits.scan-size`, `limits.files` nor `limits.scan-time`, so no object the reference scanner finds is refused for its sake.
 - It is reported where it was found: its parent is the object it was found in.
-- When one detection is asked for, a detection in extra content is reported only when the file's other objects gave none.
+- When one detection is asked for, extra content is scanned only when the file's other objects gave no detection and no alert, a potentially unwanted one included.
 
 ## limits.extra-files, limits.extra-size And limits.added-scan-time Leave Extra Content Out And Name Themselves
 

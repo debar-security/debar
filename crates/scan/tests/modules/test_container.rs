@@ -36,6 +36,7 @@ pub const REGENERATED: u8 = b'G';
 pub const CHARGED: u8 = b'C';
 pub const DECODED: u8 = b'D';
 pub const STORED: u8 = b'S';
+pub const BEYOND_THE_REFERENCE: u8 = b'B';
 pub const VIEW: u8 = b'V';
 pub const ENTRY: u8 = b'E';
 pub const FACT: u8 = b'F';
@@ -158,6 +159,7 @@ impl<'o> PartSource<'o> for Records<'o> {
                         .ok_or(ModuleError::Damaged { at: record_at })?;
                     self.part(PartBytes::Window { offset, length }, None)
                 }
+                BEYOND_THE_REFERENCE => self.found_beyond_the_reference(record_at)?,
                 REGENERATED => {
                     let bytes = self.counted_bytes()?;
                     PartBytes::Regenerable(Box::new(ReadsCounted {
@@ -246,6 +248,24 @@ impl<'o> IntoPart<'o> for PartBytes<'o> {
 }
 
 impl<'o> Records<'o> {
+    fn found_beyond_the_reference(
+        &mut self,
+        record_at: u64,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        let length = self.number()?;
+        let offset = self.at;
+        self.at = offset
+            .checked_add(length)
+            .ok_or(ModuleError::Damaged { at: record_at })?;
+        Ok(ModuleOutput::Part(Part {
+            bytes: PartBytes::Window { offset, length },
+            role: PartRole::Child {
+                kind: None,
+                found_by: FoundBy::DebarAlone,
+            },
+        }))
+    }
+
     fn part(&self, bytes: PartBytes<'o>, viewed_as: Option<ObjectKind>) -> ModuleOutput<'o> {
         if let PartBytes::Window { offset, length } = bytes
             && self.object.window(offset, length).is_none()
@@ -613,6 +633,12 @@ impl ContainerWriter {
     #[must_use]
     pub fn stored(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(STORED);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn beyond_the_reference(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(BEYOND_THE_REFERENCE);
         self.number(bytes.length()).raw(bytes)
     }
 

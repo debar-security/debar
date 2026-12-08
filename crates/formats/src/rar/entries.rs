@@ -120,8 +120,11 @@ impl Entries<'_> {
                     comment: CommentState::StillLooking,
                     position: 0,
                     broken_while_opening: false,
-                    found_by,
+                    found_by: FoundBy::TheReference,
                 });
+                if found_by == FoundBy::DebarAlone {
+                    self.walked_beyond_the_reference(context);
+                }
             }
             Opening::Rar14 => self.not_scanned(NotScanned::UndecodedCompression, context),
             Opening::LaterFormat => self.not_scanned(NotScanned::LaterFormat, context),
@@ -452,9 +455,7 @@ impl Entries<'_> {
                     self.not_scanned(reason, context);
                 }
                 self.not_scanned(NotScanned::MissingVolume, context);
-                if let Some(walk) = self.walk_mut() {
-                    walk.found_by = FoundBy::DebarAlone;
-                }
+                self.walked_beyond_the_reference(context);
             }
             EntryOutcome::WalkEnded => self.finish(),
         }
@@ -490,6 +491,15 @@ impl Entries<'_> {
             NotScanned::ServiceData(ServiceData::Other) => {
                 context.reached_silently(Limit::ServiceData);
             }
+        }
+    }
+
+    fn walked_beyond_the_reference(&mut self, context: &ModuleContext) {
+        if let Some(walk) = self.walk_mut() {
+            walk.found_by = FoundBy::DebarAlone;
+        }
+        if let Some(work) = context.work_beyond_the_reference() {
+            self.object = self.object.clone().read_again_and_metered_by(work);
         }
     }
 
