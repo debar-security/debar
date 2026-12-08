@@ -21,15 +21,17 @@ use debar_matching::{
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const OTHER: SignatureGroup = SignatureGroup(1);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
-const WHOLE_AND_SPLIT: [Option<&[usize]>; 7] = [
+const WHOLE_AND_SPLIT: [Option<&[usize]>; 8] = [
     None,
     Some(&[1]),
     Some(&[2]),
     Some(&[5]),
     Some(&[7, 3]),
     Some(&[13, 1]),
+    Some(&[16]),
     Some(&[4096]),
 ];
+const FOUND_KINDS: [ObjectKind; 3] = [ObjectKind::Rar, ObjectKind::Zip, ObjectKind::PosixTar];
 const ALPHABET: [u8; 5] = [0x41, 0x42, 0x43, 0x2e, 0x00];
 const ROUNDS: u32 = 1_000;
 
@@ -379,7 +381,7 @@ fn random_part(random: &mut Random) -> Vec<PatternElement> {
     elements
 }
 
-fn random_signature(random: &mut Random) -> Pattern {
+fn random_signature(random: &mut Random, shared_last_parts: [[u8; 2]; 2]) -> Pattern {
     let mut elements = random_part(random);
     for _ in 1..2 + random.below(2) {
         let minimum = random.below(4) as u32;
@@ -388,6 +390,13 @@ fn random_signature(random: &mut Random) -> Pattern {
             maximum: (random.below(5) != 0).then(|| minimum + random.below(20) as u32),
         });
         elements.extend(random_part(random));
+    }
+    if random.below(2) == 0 {
+        elements.push(PatternElement::PartBreak {
+            minimum: 0,
+            maximum: (random.below(3) != 0).then(|| 20 + random.below(60) as u32),
+        });
+        elements.extend(exact_run(&shared_last_parts[random.below(2) as usize]));
     }
     pattern(elements)
 }
@@ -413,11 +422,20 @@ fn random_image(random: &mut Random) -> Vec<u8> {
             }
         },
     );
-    let names = ["Test.Chained-0", "Test.Chained-1", "Test.Chained-2"];
-    for name in names.iter().take(1 + random.below(3) as usize) {
+    let shared_last_parts = [
+        [random.byte(), random.byte()],
+        [random.byte(), random.byte()],
+    ];
+    let names = [
+        "Test.Chained-0",
+        "Test.Chained-1",
+        "Test.Chained-2",
+        "Test.Chained-3",
+    ];
+    for (index, name) in names.iter().enumerate().take(1 + random.below(4) as usize) {
         let outcome = if finds_types {
             PatternOutcome::TypeFound(TypeFinding {
-                found: ObjectKind::Rar,
+                found: FOUND_KINDS[index % FOUND_KINDS.len()],
                 required: None,
             })
         } else {
@@ -432,7 +450,7 @@ fn random_image(random: &mut Random) -> Vec<u8> {
                 category: Category::Malware,
                 placement: Placement::Anywhere,
                 report_rank: 0,
-                pattern: &random_signature(random),
+                pattern: &random_signature(random, shared_last_parts),
                 outcome,
             })
             .unwrap();
@@ -471,4 +489,46 @@ fn chained_signatures_give_the_whole_object_outcome_whatever_the_chunks() {
             }
         }
     }
+}
+
+#[test]
+fn a_shared_last_part_of_two_signatures_is_verified_in_one_order_however_it_was_found() {
+    let mut builder = ImageBuilder::new();
+    for (first_part, found) in [(b"ABAB", ObjectKind::Rar), (b"BABA", ObjectKind::Zip)] {
+        let mut elements = exact_run(first_part);
+        elements.push(PatternElement::PartBreak {
+            minimum: 0,
+            maximum: Some(40),
+        });
+        elements.extend(exact_run(b"C."));
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RECOGNITION,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &pattern(elements),
+                outcome: PatternOutcome::TypeFound(TypeFinding {
+                    found,
+                    required: None,
+                }),
+            })
+            .unwrap();
+    }
+    recognising(&mut builder);
+    let bytes = builder.finish().unwrap();
+    let image = Image::open(&bytes).unwrap();
+    let mut object = vec![b'-'; 32];
+    object[2..6].copy_from_slice(b"BABA");
+    object[10..14].copy_from_slice(b"ABAB");
+    object[30..32].copy_from_slice(b"C.");
+    let whole = outcomes_described(
+        &image,
+        &object,
+        &[object.len()],
+        true,
+        &MatchingBounds::DEFAULT,
+    );
+    assert!(whole.contains("Rar") && whole.contains("Zip"), "{whole}");
+    assert_the_same_whatever_the_chunks(&image, &object, &whole);
 }

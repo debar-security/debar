@@ -314,14 +314,39 @@ pub fn scan_object_within(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FoundAs {
+    OnItsOwn,
+    FollowingPart,
+}
+
 #[derive(Debug, Clone)]
 struct Candidate {
     group: usize,
     anchor: u64,
     program: ProgramId,
+    found_as: FoundAs,
     first_start: u64,
     last_start: u64,
     ready_at: u64,
+}
+
+impl Candidate {
+    fn verified_before_or_with(&self, later: &Self) -> bool {
+        self.verification_order() <= later.verification_order()
+    }
+
+    fn verification_order(&self) -> (u64, FoundAs, usize, u32) {
+        match self.found_as {
+            FoundAs::OnItsOwn => (self.anchor, FoundAs::OnItsOwn, 0, 0),
+            FoundAs::FollowingPart => (
+                self.anchor,
+                FoundAs::FollowingPart,
+                self.group,
+                self.program.0,
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1570,6 +1595,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                         first_start,
                         last_start,
                         ready_at: ready_at(program, last_start),
+                        found_as: FoundAs::OnItsOwn,
                     });
                 }
             }
@@ -1631,33 +1657,17 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.search_armed_signatures(pass_end, &mut hits);
         self.probe_positions(pass_end, &mut hits, &mut armed_hits);
         hits.sort_by_key(|(position, group, _)| (*position, *group));
-        if !armed_hits.is_empty() {
-            hits = with_armed_hits_after(hits, &mut armed_hits);
-        }
         self.probed_to = pass_end;
-        for (position, group_index, hit) in hits.drain(..) {
+        for &(position, group_index, hit) in &hits {
             self.admit_positional_up_to(position);
-            let group = self
-                .groups
-                .get_mut(group_index)
-                .ok_or(GroupMalformed::UnknownProgram(hit.program))?;
-            let program = group.view.program_header(hit.program)?;
-            if predecessor_never_a_candidate(group, program, hit.program) {
-                continue;
+            if let Some(candidate) =
+                self.candidate_from_hit(position, group_index, hit, FoundAs::OnItsOwn)?
+            {
+                self.queue.push_back(candidate);
             }
-            let Some(last_start) = position.checked_sub(u64::from(hit.displacement.nearest)) else {
-                continue;
-            };
-            group.note_candidate(program, hit.program);
-            let first_start = position.saturating_sub(u64::from(hit.displacement.farthest));
-            self.queue.push_back(Candidate {
-                group: group_index,
-                anchor: position,
-                program: hit.program,
-                first_start,
-                last_start,
-                ready_at: ready_at(program, last_start),
-            });
+        }
+        if !armed_hits.is_empty() {
+            self.queue_following_parts(&mut armed_hits)?;
         }
         self.hits = ProbedHits {
             table: hits,
@@ -1667,6 +1677,54 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.admit_probed_parts();
         self.armed.expire_before(self.probed_to);
         Ok(())
+    }
+
+    #[inline(never)]
+    fn queue_following_parts(
+        &mut self,
+        following_parts: &mut [(u64, usize, AnchoredProgram)],
+    ) -> Result<(), PatternScanError> {
+        following_parts.sort_by_key(|(position, group, part)| (*position, *group, part.program.0));
+        for &(position, group_index, part) in &*following_parts {
+            self.admit_positional_up_to(position);
+            if let Some(candidate) =
+                self.candidate_from_hit(position, group_index, part, FoundAs::FollowingPart)?
+            {
+                self.insert_in_order(candidate);
+            }
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn candidate_from_hit(
+        &mut self,
+        position: u64,
+        group_index: usize,
+        hit: AnchoredProgram,
+        found_as: FoundAs,
+    ) -> Result<Option<Candidate>, PatternScanError> {
+        let group = self
+            .groups
+            .get_mut(group_index)
+            .ok_or(GroupMalformed::UnknownProgram(hit.program))?;
+        let program = group.view.program_header(hit.program)?;
+        if predecessor_never_a_candidate(group, program, hit.program) {
+            return Ok(None);
+        }
+        let Some(last_start) = position.checked_sub(u64::from(hit.displacement.nearest)) else {
+            return Ok(None);
+        };
+        group.note_candidate(program, hit.program);
+        Ok(Some(Candidate {
+            group: group_index,
+            anchor: position,
+            program: hit.program,
+            first_start: position.saturating_sub(u64::from(hit.displacement.farthest)),
+            last_start,
+            ready_at: ready_at(program, last_start),
+            found_as,
+        }))
     }
 
     fn arm_next_part(
@@ -1726,6 +1784,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 first_start,
                 last_start: last,
                 ready_at: ready_at(program.header, last),
+                found_as: FoundAs::FollowingPart,
             });
         } else {
             {
@@ -1745,6 +1804,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                         first_start: position.saturating_sub(u64::from(displacement.farthest)),
                         last_start: last,
                         ready_at: ready_at(program.header, last),
+                        found_as: FoundAs::FollowingPart,
                     });
                 }
             }
@@ -1811,7 +1871,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     fn insert_in_order(&mut self, candidate: Candidate) {
         let at = self
             .queue
-            .partition_point(|queued| queued.anchor <= candidate.anchor);
+            .partition_point(|queued| queued.verified_before_or_with(&candidate));
         self.queue.insert(at, candidate);
     }
 
@@ -2389,25 +2449,6 @@ fn end_adds_nothing(
             .is_some_and(|earliest| {
                 first_start.saturating_add(u64::from(program.shortest.get())) >= earliest
             })
-}
-
-fn with_armed_hits_after(
-    table_hits: Vec<(u64, usize, AnchoredProgram)>,
-    armed_hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-) -> Vec<(u64, usize, AnchoredProgram)> {
-    armed_hits.sort_by_key(|(position, group, hit)| (*position, *group, hit.program.0));
-    let mut merged = Vec::with_capacity(table_hits.len().saturating_add(armed_hits.len()));
-    let mut armed = armed_hits.drain(..).peekable();
-    for table_hit in table_hits {
-        while let Some(armed_hit) =
-            armed.next_if(|(position, group, _)| (*position, *group) < (table_hit.0, table_hit.1))
-        {
-            merged.push(armed_hit);
-        }
-        merged.push(table_hit);
-    }
-    merged.extend(armed);
-    merged
 }
 
 fn predecessor_never_a_candidate(
