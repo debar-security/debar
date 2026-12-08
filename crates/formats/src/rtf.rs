@@ -86,17 +86,6 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        let output = self.next_output(context);
-        context.hold_scan_room(self.budget.scan_room_held());
-        output
-    }
-}
-
-impl<'o> EmbeddedObjectsOfAnRtf<'o> {
-    fn next_output(
-        &mut self,
-        context: &mut ModuleContext,
-    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
             let finished = match self.step {
                 Step::Reading => self.read_on(context)?,
@@ -251,7 +240,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
         let native = finished.native;
-        self.budget.released(native.stored());
+        self.budget.released(native.stored(), context);
         let written = native.written();
         let (start, length) = match finished.kind {
             NativeKind::Compound => (0, written),

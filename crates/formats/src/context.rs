@@ -5,8 +5,10 @@ use debar_matching::WorkMeter;
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
+use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
 use crate::limits::{Limit, Reached, Room};
+use crate::scan_room::ScanRoom;
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 
@@ -31,7 +33,8 @@ pub struct ModuleContext<'s> {
     last_part: Option<PartOutcome>,
     work: WorkMeter,
     refusals: Vec<Reached>,
-    scan_room_held: Option<u64>,
+    held_without_a_live_room: u64,
+    live_room: Option<&'s dyn ScanRoom>,
     produced_bytes_held: ProducedBytesHeld,
     store: Option<&'s dyn ByteStore>,
 }
@@ -103,10 +106,17 @@ impl<'s> ModuleContext<'s> {
             last_part,
             work,
             refusals: Vec::new(),
-            scan_room_held: None,
+            held_without_a_live_room: 0,
+            live_room: None,
             produced_bytes_held: produced_bytes_held.clone(),
             store: None,
         }
+    }
+
+    #[must_use]
+    pub fn watching_the_room_of(mut self, live_room: &'s dyn ScanRoom) -> Self {
+        self.live_room = Some(live_room);
+        self
     }
 
     #[must_use]
@@ -166,8 +176,8 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn largest_file(&self) -> Option<u64> {
-        self.room.largest_file
+    pub fn largest_file(&self) -> Option<u64> {
+        self.room().largest_file
     }
 
     #[must_use]
@@ -181,13 +191,13 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn scan_bytes_left(&self) -> Option<u64> {
-        self.room.scan_bytes_left
+    pub fn scan_bytes_left(&self) -> Option<u64> {
+        self.room().scan_bytes_left
     }
 
     #[must_use]
-    pub const fn files_left(&self) -> Option<u64> {
-        self.room.files_left
+    pub fn files_left(&self) -> Option<u64> {
+        self.room().files_left
     }
 
     #[must_use]
@@ -210,7 +220,7 @@ impl<'s> ModuleContext<'s> {
     }
 
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
-        let admitted = self.room.admit(needed);
+        let admitted = self.room().admit(needed);
         if let Err(limit) = admitted {
             self.refusals.push(Reached::Alerting(limit));
         }
@@ -225,7 +235,7 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn room_to_decode(&self) -> Option<u64> {
-        self.room.largest_admitted()
+        self.room().largest_admitted()
     }
 
     #[must_use]
@@ -302,13 +312,26 @@ impl<'s> ModuleContext<'s> {
         self.last_part
     }
 
-    pub const fn hold_scan_room(&mut self, bytes: u64) {
-        self.scan_room_held = Some(bytes);
+    pub fn hold_scan_room(&mut self, bytes: u64) {
+        match self.live_room {
+            Some(live) => live.hold(bytes),
+            None => self.held_without_a_live_room = bytes,
+        }
     }
 
     #[must_use]
-    pub const fn scan_room_held(&self) -> Option<u64> {
-        self.scan_room_held
+    pub fn room_to_hold(&self) -> Option<u64> {
+        match self.live_room {
+            Some(live) => live.room_to_hold(),
+            None => self.room.scan_bytes_left.map(|left| {
+                left.saturating_add(LARGEST_WRITE_PAST_A_LIMIT)
+                    .saturating_sub(self.held_without_a_live_room)
+            }),
+        }
+    }
+
+    fn room(&self) -> Room {
+        self.live_room.map_or(self.room, ScanRoom::room)
     }
 
     #[must_use]

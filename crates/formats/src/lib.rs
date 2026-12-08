@@ -38,6 +38,7 @@ mod plain_text;
 mod prefix_codes;
 mod pulled;
 mod rtf;
+mod scan_room;
 mod seven_zip;
 mod signature_program;
 mod tar;
@@ -68,6 +69,7 @@ pub use module::{
     PartBytes, PartRole, PartSource, Stage,
 };
 pub use object::Object;
+pub use scan_room::ScanRoom;
 
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};

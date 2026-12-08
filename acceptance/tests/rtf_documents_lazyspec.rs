@@ -476,6 +476,8 @@ fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
 
     a_partly_kept_object_names_scan_size(&directory, &compiled.image, REQUIREMENT);
     a_waiting_objects_room_is_not_given_to_others(&directory, &compiled.image, REQUIREMENT);
+    room_held_across_pulls_is_granted_once(&directory, &compiled.image, REQUIREMENT);
+    descendants_spend_the_room_a_waiting_object_is_left(&directory, &compiled.image, REQUIREMENT);
 
     let alone = embedding(&hex(&ole1_object(b"Word.Document.8\0", &inner)));
     let scan_size = (alone.len() + room_left_to_scan).to_string();
@@ -607,3 +609,89 @@ fn rtf_object_data_nested_deeper_than_its_setting_ends_the_reading() {
         "{REQUIREMENT}"
     );
 }
+
+fn sha256s(found: &[Value]) -> Vec<String> {
+    children(found)
+        .iter()
+        .map(|object| object["sha256"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn package_with_a_long_label(label_bytes: usize, payload: &[u8]) -> Vec<u8> {
+    [
+        b"\x02\x00".as_slice(),
+        &vec![b'L'; label_bytes],
+        b"\x00C:\\source\x00\x00\x00\x03\x00\x00\x00\x00\x00C:\\temp\x00",
+        &u32::try_from(payload.len()).unwrap().to_le_bytes(),
+        payload,
+    ]
+    .concat()
+}
+
+fn room_held_across_pulls_is_granted_once(directory: &Path, image: &Path, requirement: &str) {
+    let payload = text_holding(b"MEMBERBODY", "a packaged file past the allowance", 300);
+    let native = package_with_a_long_label(1_150_000, &payload);
+    let object_hex = hex(&ole1_object(b"Package\0", &native));
+    let header_hex = 2 * (8 + 4 + b"Package\0".len() + 8 + 4);
+    let (before, after) = object_hex.split_at(header_hex + 2 * 1_090_000);
+    let ending_a_pull = hex(&ole1_object(b"Tiny\0", &[0xd0, 0xcf, 0x41, 0x41, 0x41]));
+    let rtf = embedding(&format!("{before}{{\\objdata {ending_a_pull}}}{after}"));
+    let scan_size = (rtf.len() + 60_000).to_string();
+
+    let found = objects_with(directory, image, &rtf, &["--max-scan-size", &scan_size]);
+
+    assert!(
+        sha256s(&found).is_empty(),
+        "{requirement}: a pull that ends while bytes are held grants no second allowance past the room left"
+    );
+    assert_eq!(limits_of(&found[0]), ["scan-size"], "{requirement}");
+}
+
+fn descendants_spend_the_room_a_waiting_object_is_left(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let waiting = [[0xd0, 0xcf].as_slice(), &vec![BINARY_FILLER; 50_000]].concat();
+    let with_descendants = ole2_document(&[
+        Node::stream("First", &vec![BINARY_FILLER; 15_000]),
+        Node::stream("Second", &vec![BINARY_FILLER; 15_000]),
+    ]);
+    let without_descendants = [
+        [0xd0, 0xcf].as_slice(),
+        &vec![BINARY_FILLER; with_descendants.len() - 2],
+    ]
+    .concat();
+    let around = |inner: &[u8]| {
+        let waiting_hex = hex(&ole1_object(b"Word.Document.8\0", &waiting));
+        let (first, rest) = waiting_hex.split_at(waiting_hex.len() - 2 * 20_000);
+        embedding(&format!(
+            "{first}{{\\objdata {}}}{rest}",
+            hex(&ole1_object(b"Word.Document.8\0", inner))
+        ))
+    };
+    let scanned_within = |rtf: &[u8]| {
+        let scan_size = (rtf.len() + 100_000).to_string();
+        objects_with(directory, image, rtf, &["--max-scan-size", &scan_size])
+    };
+
+    let found = scanned_within(&around(&with_descendants));
+    assert_eq!(
+        sha256s(&found),
+        [sha256(&with_descendants)],
+        "{requirement}: the room its descendants spent is not left for the waiting object"
+    );
+    let inner = children(&found)[0]["id"].clone();
+    assert_eq!(children_of(&found, &inner).len(), 2, "{requirement}");
+    assert_eq!(limits_of(&found[0]), ["scan-size"], "{requirement}");
+
+    let found = scanned_within(&around(&without_descendants));
+    assert_eq!(
+        sha256s(&found),
+        [sha256(&without_descendants), sha256(&waiting)],
+        "{requirement}: without descendants the waiting object fits what is left"
+    );
+    assert!(limits_of(&found[0]).is_empty(), "{requirement}");
+}
+
+const BINARY_FILLER: u8 = 0x01;
