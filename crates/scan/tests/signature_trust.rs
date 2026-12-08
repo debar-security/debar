@@ -14,7 +14,7 @@ use debar_image::{
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
-    CertificateTrust, Completion, FinishedObject, FormatModules, LayerId, Limit, Matching,
+    CertificateTrust, Completion, Facts, FinishedObject, FormatModules, LayerId, Limit, Matching,
     ObjectBytes, ObjectObserver, ProcessSpill, ScanReport, ScanSettings, ScanTime,
     SpillOfTheProcess, Unobserved, Verdict, scan_with_modules,
 };
@@ -449,6 +449,14 @@ fn a_certificate_table_cut_short_by_a_limit_is_never_cacheable() {
 }
 
 fn scanned_with_trust(file: &[u8], certificate_trust: CertificateTrust) -> ScanReport {
+    scanned_with_trust_and_facts(file, certificate_trust, Facts::NotGathered)
+}
+
+fn scanned_with_trust_and_facts(
+    file: &[u8],
+    certificate_trust: CertificateTrust,
+    facts: Facts,
+) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
     let image = builder.finish().unwrap();
@@ -456,6 +464,7 @@ fn scanned_with_trust(file: &[u8], certificate_trust: CertificateTrust) -> ScanR
     let mut settings = ScanSettings {
         matching: Matching::EveryMatch,
         certificate_trust,
+        facts,
         ..ScanSettings::default()
     };
     settings.limits.most_files = Some(MOST_FILES_WITH_THE_TABLE_COUNTED);
@@ -599,5 +608,41 @@ fn an_executable_left_untrusted_because_the_trust_time_ran_out_is_never_cacheabl
         vec![false],
         "the later executable, untrusted only because the trust time ran out, is not cacheable: {:?}",
         cacheability.finished
+    );
+}
+
+fn signed_container_whose_table_leaves_content_unscanned() -> Vec<u8> {
+    let table = ContainerWriter::new()
+        .fact(FACT_OF_AN_ENCRYPTED_ARCHIVE)
+        .end()
+        .raw(&[0u8; 64])
+        .finish();
+    ContainerWriter::new()
+        .stored(&detected_part())
+        .trusted_by_its_signature(&table)
+        .end()
+        .finish()
+}
+
+const FACT_OF_AN_ENCRYPTED_ARCHIVE: u8 = 1;
+
+#[test]
+fn a_certificate_table_that_leaves_content_unscanned_never_trusts_and_leaves_no_record() {
+    let file = signed_container_whose_table_leaves_content_unscanned();
+
+    let trusting =
+        scanned_with_trust_and_facts(&file, CertificateTrust::ByTrustingRules, Facts::Gathered);
+    let not_trusting =
+        scanned_with_trust_and_facts(&file, CertificateTrust::Never, Facts::Gathered);
+
+    assert_ne!(trusting.verdict, Verdict::Trusted);
+    assert!(reported_names(&trusting).contains(&DETECTION));
+    assert_eq!(trusting.verdict, not_trusting.verdict);
+    assert_eq!(reported_names(&trusting), reported_names(&not_trusting));
+    assert_eq!(limits_named(&trusting), limits_named(&not_trusting));
+    assert_eq!(trusting.facts, not_trusting.facts);
+    assert_eq!(
+        trusting.not_scanned, not_trusting.not_scanned,
+        "the table's own scan leaves no content-not-scanned record"
     );
 }

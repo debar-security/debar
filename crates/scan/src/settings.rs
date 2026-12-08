@@ -77,6 +77,13 @@ pub enum ValidityMoment {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NotScannedRecords {
+    #[default]
+    Kept,
+    Dropped,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ObjectSteps {
     #[default]
     Every,

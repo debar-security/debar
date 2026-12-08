@@ -117,6 +117,7 @@ fn context(
             largest_vba_module: None,
             found_inside_another: false,
             facts_wanted: false,
+            records_wanted: false,
             current_kind: ObjectKind::WindowsExecutable,
             text_normalised_in_pieces_of: None,
         },

@@ -46,6 +46,7 @@ mod windows_executable_signatures;
 mod xz;
 mod zip;
 
+pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{

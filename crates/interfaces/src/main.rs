@@ -18,7 +18,8 @@ use debar_platform::threads::Continue;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     CertificateTrust, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits,
-    Matching, ObjectSteps, ScanSettings, ScanTime, SpillOfTheProcess, ValidityMoment,
+    Matching, NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SpillOfTheProcess,
+    ValidityMoment,
 };
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;

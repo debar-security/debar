@@ -2,7 +2,7 @@ use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, Fact, FormatModule,
     HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
     PartOutcome, PartRole, PartSource, ProducedBytesHeld, Reached, SignatureTrust, Stage,
-    StoreError, executable_icons,
+    StoreError, executable_icons, holds_an_mbr_partition_table, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, Indicator, KindView, ObjectKind, OffsetAction,
@@ -28,6 +28,10 @@ use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers, OwnBytesPass};
 use crate::ledger::Ledger;
+use crate::not_scanned::{
+    ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
+    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, kind_left_unopened, left_unscanned_by,
+};
 use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
 use crate::report::{
@@ -36,7 +40,7 @@ use crate::report::{
 use crate::scan_time::work_meter_for;
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{
-    CertificateTrust, Facts, Matching, ObjectSteps, ScanSettings, ValidityMoment,
+    CertificateTrust, Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings, ValidityMoment,
 };
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{
@@ -180,6 +184,12 @@ enum CertificatesListed {
     NotYet,
     NoneBlocked,
     SomeBlocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrustWork {
+    UnstoppedForADetection,
+    Charged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1113,6 +1123,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
         if self.ledger.charges_signature_trust() {
+            if left_unscanned_by(fact).is_some() {
+                self.layers.mark_each_from_the_current_up_not_to_be_cached();
+                self.ledger.end_signature_trusts_work();
+                return Ok(Flow::Abort);
+            }
             if alerted_for(fact).is_some() {
                 self.ledger.end_signature_trusts_work();
                 return Ok(Flow::Abort);
@@ -1203,6 +1218,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             return;
         }
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        if self.ledger.charges_signature_trust() {
+            self.ledger.end_signature_trusts_work();
+            return;
+        }
         if let Some(record) = self
             .not_scanned
             .iter_mut()
@@ -1645,7 +1664,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             }
             return Ok(Flow::Continue);
         }
-        let trust_checked = alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up());
+        let trust_checked = alerting.map(|_| {
+            self.trusted_by_a_layer_each_from_the_current_up(TrustWork::UnstoppedForADetection)
+        });
         if self.observer.records_sightings() {
             self.sighted(Sight::Alert {
                 name: name.clone(),
@@ -1687,7 +1708,24 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn trusted_by_a_layer_each_from_the_current_up(&mut self) -> Result<bool, ScanFailure> {
+    fn trust_resolved_before_the_verdict(&mut self) -> Result<(), ScanFailure> {
+        let nothing_else_decides = self.layers.top_level().verdict() == Verdict::NothingFound;
+        if !nothing_else_decides || self.not_scanned.is_empty() {
+            return Ok(());
+        }
+        match self.trusted_by_a_layer_each_from_the_current_up(TrustWork::Charged) {
+            Err(failure) if failure.is_work_spent() => {
+                self.limit_reached(Limit::ScanTime)?;
+                Ok(())
+            }
+            checked => checked.map(|_| ()),
+        }
+    }
+
+    fn trusted_by_a_layer_each_from_the_current_up(
+        &mut self,
+        work: TrustWork,
+    ) -> Result<bool, ScanFailure> {
         let image = self.image;
         let mut trusted_from = None;
         for layer in self.layers.each_from_the_current_up() {
@@ -1696,8 +1734,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             if need.is_empty() {
                 continue;
             }
-            let work = layer.bytes.work();
-            let digests = work.unstopped_while(|| layer.digests(need))?;
+            let digests = match work {
+                TrustWork::UnstoppedForADetection => {
+                    let meter = layer.bytes.work();
+                    meter.unstopped_while(|| layer.digests(need))?
+                }
+                TrustWork::Charged => layer.digests(need)?,
+            };
             if whole_object_trust(image, length, &digests)? == Trust::Trusted {
                 trusted_from = Some(layer.id);
                 break;
