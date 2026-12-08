@@ -183,6 +183,22 @@ fn a_descendant_holding_the_error_output_is_ended_and_reaped_with_the_child_s_gr
 #[test]
 #[cfg(target_os = "linux")]
 #[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_and_its_descendant_still_running_at_its_time_are_ended_and_reaped() {
+    let started = Instant::now();
+    let end = run_child(&["leave-a-writer-and-wait"], Duration::from_millis(500));
+    assert_eq!(end.how, HowItEnded::OutOfTime);
+    assert!(started.elapsed() < Duration::from_secs(15));
+    let lines = reported_lines(&end);
+    let descendant = lines[0].strip_prefix("descendant ").unwrap();
+    assert!(
+        !Path::new("/proc").join(descendant).exists(),
+        "the descendant {descendant} still exists after the child ran out of time"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
 fn no_member_of_a_child_s_group_can_leave_it() {
     let end = run_child(&["leave-the-group"], ENOUGH_TIME);
     assert_eq!(reported_lines(&end), ["leave the group: refused"]);

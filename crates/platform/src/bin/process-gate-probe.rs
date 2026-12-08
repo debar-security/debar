@@ -49,6 +49,13 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
             report(&format!("descendant {}", descendant.id()));
             Ok(ExitCode::SUCCESS)
         }
+        ["leave-a-writer-and-wait"] => {
+            let descendant = sleeper().spawn().map_err(setup("start a descendant"))?;
+            report(&format!("descendant {}", descendant.id()));
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
         ["leave-the-group"] => {
             match sleeper().process_group(0).spawn() {
                 Ok(descendant) => report(&format!("leave the group: done {}", descendant.id())),
