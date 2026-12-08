@@ -25,7 +25,8 @@ use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
 use crate::ledger::Ledger;
 use crate::not_scanned::{
-    ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned, kind_left_unopened, left_unscanned_by,
+    ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned, OBJECT_FOUND_PAST_THE_RECORDED_COUNT,
+    kind_left_unopened, left_unscanned_by,
 };
 use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
@@ -33,7 +34,7 @@ use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::section_digests::{SectionWindow, WindowsToHash};
-use crate::settings::{Facts, Matching, ObjectSteps, ScanSettings};
+use crate::settings::{Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings};
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{
     TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
@@ -463,6 +464,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 largest_vba_module: self.settings.limits.largest_vba_module,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
                 facts_wanted: self.settings.facts == Facts::Gathered,
+                records_wanted: self.settings.not_scanned == NotScannedRecords::Kept,
                 current_kind: self.current().kind.unwrap_or(ObjectKind::Untyped),
                 text_normalised_in_pieces_of,
             },
@@ -765,6 +767,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn note_a_kind_left_unopened(&mut self, kind: ObjectKind) -> Result<(), ScanFailure> {
+        if self.settings.not_scanned == NotScannedRecords::Dropped {
+            return Ok(());
+        }
         let Some(unopened) = kind_left_unopened(kind) else {
             return Ok(());
         };
@@ -784,15 +789,33 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
+    fn note_a_found_kind_left_unopened(&mut self, kind: ObjectKind) {
+        let found = kind_left_unopened(kind).filter(|unopened| !unopened.depends_on_its_start());
+        if let Some(left) = found.and_then(|unopened| unopened.left_unscanned_when_it_starts(&[]))
+            && !self.modules.claim(kind)
+        {
+            self.record_left_unscanned(left);
+        }
+    }
+
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
-        let record = ContentNotScanned {
-            layer: self.layers.nearest_object_and_its_parent().0,
+        if self.settings.not_scanned == NotScannedRecords::Dropped {
+            return;
+        }
+        if let Some(record) = self
+            .not_scanned
+            .iter_mut()
+            .find(|record| record.what == left.what && record.cause == left.cause)
+        {
+            record.count = record.count.saturating_add(1);
+            return;
+        }
+        self.not_scanned.push(ContentNotScanned {
+            first: self.layers.nearest_object_and_its_parent().0,
             what: left.what,
             cause: left.cause,
-        };
-        if !self.not_scanned.contains(&record) {
-            self.not_scanned.push(record);
-        }
+            count: 1,
+        });
     }
 
     fn record_fact(&mut self, fact: Fact) {
@@ -867,6 +890,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 | OffsetAction::Embedded(_) => Some(most_recorded),
             };
             if cap.is_some_and(|cap| recorded >= cap) {
+                if action != OffsetAction::Recorded || kind_left_unopened(found.kind).is_some() {
+                    self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
+                }
                 continue;
             }
             recorded = recorded.saturating_add(1);
@@ -876,7 +902,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             last_taken = found.offset;
             let current_kind = self.current().kind.unwrap_or(passed_as);
             match action {
-                OffsetAction::Recorded => {}
+                OffsetAction::Recorded => self.note_a_found_kind_left_unopened(found.kind),
                 OffsetAction::RetypesTheObject => {
                     if description.acts_in(current_kind) && self.retype(found.kind)? == Flow::Abort
                     {

@@ -153,6 +153,7 @@ fn findings(record: &Value) -> Checked<Vec<(String, Option<String>)>> {
     findings
         .iter()
         .filter(|finding| finding.get("kind").and_then(Value::as_str) == Some("not-scanned"))
+        .filter(|finding| finding.get("limit").is_some())
         .map(|finding| {
             Ok((
                 text_of(finding, "limit")?.to_owned(),
@@ -966,6 +967,9 @@ const CONTAINER_TYPES: &str = "\
 0:0:377abcaf271c:7Z:CL_TYPE_ANY:CL_TYPE_7Z
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF
+0:0:4d5a:DOS/W32 executable:CL_TYPE_ANY:CL_TYPE_MSEXE
+1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX
+1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
 ";
 
 fn tag_of(index: usize) -> Vec<u8> {
@@ -1018,6 +1022,94 @@ fn left(name: &str, contents: Vec<u8>, what: &'static str, cause: &'static str) 
         what,
         cause,
     }
+}
+
+fn ole2_documents_left_encrypted() -> Vec<LeftUnopened> {
+    let mut files = Vec::new();
+    for (name, streams) in [
+        (
+            "ole2-encrypted-before-its-other-streams",
+            vec![
+                Node::stream("EncryptionInfo", &clean_contents()),
+                Node::stream("Alpha", &clean_contents()),
+                Node::stream("Beta", &clean_contents()),
+            ],
+        ),
+        (
+            "ole2-encrypted-after-its-other-streams",
+            vec![
+                Node::stream("Alpha", &clean_contents()),
+                Node::stream("Beta", &clean_contents()),
+                Node::stream("EncryptionInfo", &clean_contents()),
+            ],
+        ),
+        (
+            "ole2-encrypted-word-header-before-a-plain-one",
+            vec![
+                Node::stream("WordDocument", &word_header(true)),
+                Node::stream("PowerPoint Document", &word_header(false)),
+            ],
+        ),
+        (
+            "ole2-encrypted-word-header-after-a-plain-one",
+            vec![
+                Node::stream("PowerPoint Document", &word_header(false)),
+                Node::stream("WordDocument", &word_header(true)),
+            ],
+        ),
+    ] {
+        files.push(left(
+            name,
+            ole2_document(&streams),
+            "encrypted-document",
+            "encrypted",
+        ));
+    }
+    files
+}
+
+fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
+    vec![
+        left(
+            "hwp-document-in-an-ole2-file",
+            ole2_document(&[Node::stream(
+                "FileHeader",
+                b"HWP Document File V5.00 \x1a\x01\x02\x03\x04\x05 and the rest of its header",
+            )]),
+            "hwp-ole2-document",
+            "not-built",
+        ),
+        left(
+            "rar-self-extractor-in-an-executable",
+            executable_carrying(b"Rar!\x1a\x07\x00"),
+            "rar-archive",
+            "not-built",
+        ),
+        left(
+            "arj-self-extractor-in-an-executable",
+            executable_carrying(b"\x60\xea\x01\x02\x03\x04\x05\x06\x07\x00\x02"),
+            "arj-archive",
+            "not-built",
+        ),
+        left(
+            "pdf-encrypted-behind-a-malformed-startxref",
+            pdf_with_a_trailer_behind_a_malformed_start_of_its_cross_reference(),
+            "encrypted-document",
+            "encrypted",
+        ),
+        left(
+            "pdf-encrypted-in-its-trailer",
+            pdf_with_a_trailer(b"<< /Root 1 0 R /Encrypt 2 0 R >>"),
+            "encrypted-document",
+            "encrypted",
+        ),
+        left(
+            "pdf-encrypted-in-its-cross-reference-stream",
+            pdf_with_an_encrypting_cross_reference_stream_far_from_its_end(),
+            "encrypted-document",
+            "encrypted",
+        ),
+    ]
 }
 
 fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
@@ -1085,18 +1177,8 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
         "excel-4-macro-sheet",
         "not-built",
     ));
-    files.push(left(
-        "pdf-encrypted-in-its-trailer",
-        pdf_with_a_trailer(b"<< /Root 1 0 R /Encrypt 2 0 R >>"),
-        "encrypted-document",
-        "encrypted",
-    ));
-    files.push(left(
-        "pdf-encrypted-in-its-cross-reference-stream",
-        pdf_with_an_encrypting_cross_reference_stream_far_from_its_end(),
-        "encrypted-document",
-        "encrypted",
-    ));
+    files.extend(ole2_documents_left_encrypted());
+    files.extend(content_found_by_modules_and_at_offsets());
     Ok(files)
 }
 
@@ -1123,6 +1205,31 @@ fn pdf_with_an_encrypting_cross_reference_stream_far_from_its_end() -> Vec<u8> {
     document
 }
 
+fn pdf_with_a_trailer_behind_a_malformed_start_of_its_cross_reference() -> Vec<u8> {
+    let mut document = PDF_CATALOGUE.to_vec();
+    document.extend_from_slice(b"trailer\n<< /Root 1 0 R /Encrypt 2 0 R >>\n");
+    for _ in 0..60 {
+        document.extend_from_slice(b"% a comment line that keeps the end of the file away\n");
+    }
+    document.extend_from_slice(b"startxref\nnot-an-offset\n%%EOF\n");
+    document
+}
+
+fn word_header(encrypted: bool) -> Vec<u8> {
+    let flags_high_byte = u8::from(encrypted);
+    let mut header = vec![0xec, 0xa5, 0, 0, 0, 0, 0, 0, 0, 0, 0, flags_high_byte];
+    header.extend_from_slice(&clean_contents());
+    header
+}
+
+fn executable_carrying(found: &[u8]) -> Vec<u8> {
+    let mut executable = b"MZ".to_vec();
+    executable.extend_from_slice(&[0u8; 126]);
+    executable.extend_from_slice(found);
+    executable.extend_from_slice(&clean_contents());
+    executable
+}
+
 fn content_findings(record: &Value) -> Checked<Vec<(String, String)>> {
     let findings = record
         .get("findings")
@@ -1131,6 +1238,7 @@ fn content_findings(record: &Value) -> Checked<Vec<(String, String)>> {
     findings
         .iter()
         .filter(|finding| finding.get("kind").and_then(Value::as_str) == Some("not-scanned"))
+        .filter(|finding| finding.get("what").is_some())
         .map(|finding| {
             Ok((
                 text_of(finding, "what")?.to_owned(),
@@ -1138,6 +1246,68 @@ fn content_findings(record: &Value) -> Checked<Vec<(String, String)>> {
             ))
         })
         .collect()
+}
+
+fn a_limit_leaves_the_encryption_named(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let encrypted_pdf_holding_a_stream = files.join("encrypted-pdf-holding-a-stream");
+    let mut pdf = PDF_CATALOGUE.to_vec();
+    pdf.extend_from_slice(b"2 0 obj\n<< /Length 36 >>\nstream\n");
+    pdf.extend_from_slice(&clean_contents());
+    pdf.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R /Encrypt 3 0 R >>\n");
+    pdf.extend_from_slice(b"startxref\n0\n%%EOF\n");
+    write_file(&encrypted_pdf_holding_a_stream, &pdf)?;
+    let (_, records) = scanned(
+        debar_scan(image)?
+            .arg("--limits.depth=0")
+            .arg(&encrypted_pdf_holding_a_stream),
+    )?;
+    let record = record_for(&records, &encrypted_pdf_holding_a_stream)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        content_findings(record)?,
+        [("encrypted-document".to_owned(), "encrypted".to_owned())],
+        "{requirement}: {record}"
+    );
+    assert!(
+        findings(record)?
+            .iter()
+            .any(|(_, setting)| setting.as_deref() == Some("limits.depth")),
+        "{requirement}: {record}"
+    );
+    Ok(())
+}
+
+fn a_detection_leaves_unopened_content_named(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let detected_with_unopened_content = files.join("detected-rar-archive");
+    let mut contents = tagged(0);
+    contents.extend_from_slice(ANYWHERE);
+    write_file(&detected_with_unopened_content, &contents)?;
+    for every_match in [false, true] {
+        let mut command = debar_scan(image)?;
+        if every_match {
+            command.arg("--matching.every-match=true");
+        }
+        let (_, records) = scanned(command.arg(&detected_with_unopened_content))?;
+        let record = record_for(&records, &detected_with_unopened_content)?;
+        assert_eq!(
+            record["verdict"], "detected",
+            "{requirement}: every match {every_match}: {record}"
+        );
+        assert_eq!(
+            content_findings(record)?,
+            [("rar-archive".to_owned(), "not-built".to_owned())],
+            "{requirement}: every match {every_match}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -1208,5 +1378,8 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
         pdf_record["verdict"], "clean",
         "{REQUIREMENT}: {pdf_record}"
     );
+
+    a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
+    a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     Ok(())
 }

@@ -7,6 +7,7 @@ use crate::report::LayerId;
 pub enum NotScannedCause {
     NotBuilt,
     Encrypted,
+    Limit,
 }
 
 impl NotScannedCause {
@@ -15,15 +16,17 @@ impl NotScannedCause {
         match self {
             Self::NotBuilt => "not-built",
             Self::Encrypted => "encrypted",
+            Self::Limit => "limit",
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContentNotScanned {
-    pub layer: LayerId,
+    pub first: LayerId,
     pub what: &'static str,
     pub cause: NotScannedCause,
+    pub count: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +41,11 @@ pub(crate) struct KindLeftUnopened {
     only_when_it_starts_with: &'static [&'static [u8]],
 }
 
+pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnscanned {
+    what: "object-found-past-the-recorded-count",
+    cause: NotScannedCause::Limit,
+};
+
 const ANY_START: &[&[u8]] = &[];
 const COMPRESSED_FLASH_STARTS: &[&[u8]] = &[b"CWS", b"ZWS"];
 pub(crate) const LONGEST_START_TESTED: u64 = 3;
@@ -50,12 +58,15 @@ const fn unopened(kind: ObjectKind, what: &'static str) -> KindLeftUnopened {
     }
 }
 
-const KINDS_LEFT_UNOPENED: [KindLeftUnopened; 38] = [
+const KINDS_LEFT_UNOPENED: [KindLeftUnopened; 41] = [
     unopened(ObjectKind::Rar, "rar-archive"),
+    unopened(ObjectKind::RarSelfExtracting, "rar-archive"),
     unopened(ObjectKind::Arj, "arj-archive"),
+    unopened(ObjectKind::ArjSelfExtracting, "arj-archive"),
     unopened(ObjectKind::Lha, "lha-archive"),
     unopened(ObjectKind::Alz, "alz-archive"),
     unopened(ObjectKind::Egg, "egg-archive"),
+    unopened(ObjectKind::EggSelfExtracting, "egg-archive"),
     unopened(ObjectKind::Xar, "xar-archive"),
     unopened(ObjectKind::CpioOld, "cpio-archive"),
     unopened(ObjectKind::CpioOdc, "cpio-archive"),
@@ -135,6 +146,10 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         }),
         Fact::Unsupported(Unsupported::CompressionMethod) => Some(LeftUnscanned {
             what: "zip-member-compression-method",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::HangulDocument) => Some(LeftUnscanned {
+            what: "hwp-ole2-document",
             cause: NotScannedCause::NotBuilt,
         }),
         Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(LeftUnscanned {

@@ -119,14 +119,15 @@ impl<'o> PartSource<'o> for Members<'o> {
 
 impl<'o> Members<'o> {
     fn extract(&mut self, record: Record, context: &mut ModuleContext) -> Result<u64, ModuleError> {
-        if record.compressed_size == 0 || record.end() > self.object.length() {
-            return Ok(0);
-        }
-        if record.encrypted {
+        let records_wanted = context.records_wanted() || context.facts_wanted();
+        if record.encrypted && records_wanted {
             self.pending.push_back(ModuleOutput::Fact(Fact::Encrypted {
                 content: EncryptedContent::Archive,
                 decryptable: false,
             }));
+        }
+        if record.compressed_size == 0 || record.end() > self.object.length() {
+            return Ok(0);
         }
         let Some(data) = self
             .object
@@ -153,9 +154,11 @@ impl<'o> Members<'o> {
                 literal_code: record.flags & IMPLODED_LITERAL_CODE != 0,
             }),
             _ => {
-                self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
-                    Unsupported::CompressionMethod,
-                )));
+                if records_wanted {
+                    self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
+                        Unsupported::CompressionMethod,
+                    )));
+                }
                 return Ok(0);
             }
         };

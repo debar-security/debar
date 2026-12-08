@@ -20,7 +20,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - `path` is the file's path as it was reached.
 - `verdict` is `clean`, `detected` or `incomplete`.
 - `detections` lists each detection's `name`.
-- `findings` lists each part not scanned as `not-scanned`, naming the `limit` reached and, where one bounds it, the `setting`.
+- `findings` lists each part not scanned as `not-scanned`: a part a limit left names the `limit` reached and, where one bounds it, the `setting`; content Debar does not open names `what` it is and its `cause`.
 - `image` is the digest the compiler wrote into the image's header, over that header and the digest of each section: it names the image as compiled, and is the same for the same image and different for a different one.
 - `settings` is a digest of the effective settings that can change a result: `walk.depth` changes it, and output and thread settings leave it unchanged.
 
@@ -35,8 +35,10 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 ## A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content
 
 - A file with no detection that holds content Debar recognises but does not unpack or decode is `incomplete`, never `clean`, whether that content is the file itself or found inside it.
-- Its result names that content in a `not-scanned` finding, with `what` naming the kind of content and `cause` saying why: `not-built` for content Debar does not open yet, and `encrypted` for content that needs a password.
-- This holds for a RAR, ARJ, LHA, ALZ, EGG, XAR, CPIO, CHM, SZDD, TNEF, BinHex or SIS file; an ISO 9660, UDF or DMG image, an HFS+ partition and a GPT, Apple or MBR partition table; an NSIS, AutoIt or InstallShield installer; a Word or Excel 2003 XML document, an XDP package, an HWP document, a OneNote file or an RTF document; a compressed Flash file; a UTF-16 web page; a uuencoded file, an encoded script or a CryptFF file; an encrypted ZIP member, 7z folder or OLE2 document; a PDF whose trailer or cross-reference stream names an `/Encrypt` dictionary; a ZIP member compressed by a method Debar does not read; and an Excel 4 macro sheet.
+- Its result names that content in a `not-scanned` finding, with `what` naming the kind of content and `cause` saying why: `not-built` for content Debar does not open yet, `encrypted` for content that needs a password, and `limit` for an object found inside the file past the count of found objects acted on.
+- This holds for a RAR, ARJ, LHA, ALZ, EGG, XAR, CPIO, CHM, SZDD, TNEF, BinHex or SIS file; an ISO 9660, UDF or DMG image, an HFS+ partition and a GPT, Apple or MBR partition table; an NSIS, AutoIt or InstallShield installer; a RAR or ARJ self-extractor found inside an executable; a Word or Excel 2003 XML document, an XDP package, an HWP document, including one in an OLE2 file, a OneNote file or an RTF document; a compressed Flash file; a UTF-16 web page; a uuencoded file, an encoded script or a CryptFF file; an encrypted ZIP member or 7z folder; an encrypted OLE2 document, wherever its marks of encryption lie among its streams; a PDF that names an `/Encrypt` dictionary in its last 2 KiB or anywhere in the bytes of it Debar reads; a ZIP member compressed by a method Debar does not read; and an Excel 4 macro sheet.
+- A file that also has a detection is `detected` and still names that content, both when every detection is asked for and when the scan stops at its first, for content it met before that detection.
+- A limit that stops the scan of the file's other content leaves that content named beside the limit.
 - An uncompressed Flash file and an unencrypted PDF with nothing detected are `clean`.
 - The reference's report (`debar comparison-report`) gives each of these files nothing found.
 

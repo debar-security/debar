@@ -61,6 +61,13 @@ pub enum Facts {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NotScannedRecords {
+    #[default]
+    Kept,
+    Dropped,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ObjectSteps {
     #[default]
     Every,
@@ -145,6 +152,7 @@ pub struct ScanSettings<'s> {
     pub limits: Limits,
     pub alert_on_limits: bool,
     pub facts: Facts,
+    pub not_scanned: NotScannedRecords,
     pub object_steps: ObjectSteps,
     pub spill: SpillOfTheProcess<'s>,
 }
