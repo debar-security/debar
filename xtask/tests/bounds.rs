@@ -2,8 +2,9 @@
 #![allow(clippy::panic)]
 
 use xtask::bound_ledger::{Basis, RecordedBound, UNSETTLED, UnsettledBound};
-use xtask::bounds::{BoundFinding, SETTINGS_TABLE, bound_findings, is_a_study_note};
+use xtask::bounds::{BoundFinding, bound_findings, is_a_study_note};
 use xtask::requirements::TextFile;
+use xtask::setting_defaults::SETTINGS_TABLE;
 
 const FORMAT_PATH: &str = "crates/formats/src/archive.rs";
 const SCAN_PATH: &str = "crates/scan/src/walk.rs";
@@ -25,7 +26,7 @@ fn format_bound(path: &'static str, name: &'static str) -> RecordedBound {
     }
 }
 
-const SETTINGS_TABLE_TEXT: &str = "pub fn settings_table() -> [Setting; 2] {\n    [\n        Setting { setting: \"files\", kind: Kind::Count { default: Amount::Bounded(DEFAULT_MOST_FILES) } },\n        Setting { setting: \"time\", kind: Kind::Time { default: DEFAULT_HEADER_SEARCHED_WITHIN.milliseconds() } },\n    ]\n}\nconst NOT_A_SETTING: Other = Other { default: DEFAULT_MAX_FILES };\n";
+const SETTINGS_TABLE_TEXT: &str = "use debar_formats::archive::{DEFAULT_HEADER_SEARCHED_WITHIN, DEFAULT_MAX_FILES, DEFAULT_MOST_FILES};\npub fn settings_table() -> [Setting; 2] {\n    [\n        Setting { setting: \"files\", kind: Kind::Count { default: Amount::Bounded(DEFAULT_MOST_FILES) } },\n        Setting { setting: \"time\", kind: Kind::Time { default: DEFAULT_HEADER_SEARCHED_WITHIN.milliseconds() } },\n    ]\n}\nconst NOT_A_SETTING: Other = Other { default: DEFAULT_MAX_FILES };\n";
 
 fn settings_table() -> TextFile {
     source(SETTINGS_TABLE, SETTINGS_TABLE_TEXT)
@@ -626,28 +627,125 @@ fn everything_inside_a_test_module_is_left_alone_at_any_depth() {
     );
 }
 
+fn checked_against(table: &str, sources: &[TextFile]) -> Vec<BoundFinding> {
+    bound_findings(sources, &source(SETTINGS_TABLE, table), &[], &[])
+}
+
+fn unregistered(path: &str, name: &str) -> BoundFinding {
+    BoundFinding::UnregisteredDefault {
+        path: path.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+fn table_with_default(imports: &str, default: &str) -> String {
+    format!(
+        "{imports}\npub fn settings_table() -> [Setting; 1] {{\n    [Setting {{ setting: \"files\", kind: Kind::Count {{ default: {default} }} }}]\n}}\n"
+    )
+}
+
+const SCAN_LIB: &str = "crates/scan/src/lib.rs";
+const SCAN_SETTINGS: &str = "crates/scan/src/settings.rs";
+const DEFAULT_IN_SCAN_SETTINGS: &str = "pub const DEFAULT_MOST_FILES: u64 = 10_000;\n";
+
 #[test]
-fn a_setting_default_the_settings_table_uses_is_never_a_bound_whatever_its_name_ends_with() {
-    for name in ["DEFAULT_HEADER_SEARCHED_WITHIN", "DEFAULT_MOST_FILES"] {
-        assert_eq!(
-            checked(
-                &[source(FORMAT_PATH, &format!("const {name}: u64 = 7;\n"))],
-                &[]
+fn a_default_the_settings_table_names_is_exempt_at_the_path_it_resolves_to_through_reexports() {
+    let table = table_with_default(
+        "use debar_scan::DEFAULT_MOST_FILES;",
+        "Amount::Bounded(DEFAULT_MOST_FILES)",
+    );
+    let found = checked_against(
+        &table,
+        &[
+            source(
+                SCAN_LIB,
+                "mod settings;\npub use settings::DEFAULT_MOST_FILES;\n",
             ),
-            Vec::new(),
-            "{name}"
+            source(SCAN_SETTINGS, DEFAULT_IN_SCAN_SETTINGS),
+        ],
+    );
+
+    assert_eq!(found, Vec::new());
+}
+
+#[test]
+fn a_default_named_by_its_full_path_or_a_method_on_it_is_exempt_too() {
+    for default in [
+        "debar_scan::settings::DEFAULT_MOST_FILES",
+        "DEFAULT_MOST_FILES.milliseconds()",
+    ] {
+        let table = table_with_default("use debar_scan::settings::DEFAULT_MOST_FILES;", default);
+        let found = checked_against(&table, &[source(SCAN_SETTINGS, DEFAULT_IN_SCAN_SETTINGS)]);
+
+        assert_eq!(found, Vec::new(), "{default}");
+    }
+}
+
+#[test]
+fn a_constant_of_the_same_name_anywhere_else_is_not_exempt() {
+    let table = table_with_default(
+        "use debar_scan::DEFAULT_MOST_FILES;",
+        "Amount::Bounded(DEFAULT_MOST_FILES)",
+    );
+    let found = checked_against(
+        &table,
+        &[
+            source(
+                SCAN_LIB,
+                "mod settings;\npub use settings::DEFAULT_MOST_FILES;\n",
+            ),
+            source(SCAN_SETTINGS, DEFAULT_IN_SCAN_SETTINGS),
+            source(FORMAT_PATH, DEFAULT_IN_SCAN_SETTINGS),
+            source(
+                "crates/scan/src/walk.rs",
+                "mod inner { pub const DEFAULT_MOST_FILES: u64 = 1; }\n",
+            ),
+        ],
+    );
+
+    assert_eq!(
+        found,
+        vec![
+            unregistered(FORMAT_PATH, "DEFAULT_MOST_FILES"),
+            unregistered("crates/scan/src/walk.rs", "DEFAULT_MOST_FILES"),
+        ]
+    );
+}
+
+#[test]
+fn a_name_in_a_default_that_is_not_a_default_earns_no_exemption() {
+    let table = table_with_default(
+        "use debar_scan::settings::MOST_FILES;",
+        "Amount::Bounded(MOST_FILES)",
+    );
+    let found = checked_against(
+        &table,
+        &[source(
+            SCAN_SETTINGS,
+            "pub const MOST_FILES: u64 = 10_000;\n",
+        )],
+    );
+
+    assert_eq!(found, vec![unrecorded(SCAN_SETTINGS, "MOST_FILES")]);
+}
+
+#[test]
+fn a_default_named_only_by_a_setting_built_for_tests_or_never_imported_earns_no_exemption() {
+    for table in [
+        format!(
+            "use debar_scan::settings::DEFAULT_MOST_FILES;\n#[cfg(test)]\n{}",
+            table_with_default("", "DEFAULT_MOST_FILES")
+        ),
+        table_with_default("", "DEFAULT_MOST_FILES"),
+    ] {
+        let found = checked_against(&table, &[source(SCAN_SETTINGS, DEFAULT_IN_SCAN_SETTINGS)]);
+
+        assert_eq!(
+            found,
+            vec![unregistered(SCAN_SETTINGS, "DEFAULT_MOST_FILES")],
+            "{table}"
         );
     }
-    assert_eq!(
-        checked(
-            &[source(
-                FORMAT_PATH,
-                "const HEADER_SEARCHED_WITHIN: u64 = 7;\n"
-            )],
-            &[]
-        ),
-        vec![unrecorded(FORMAT_PATH, "HEADER_SEARCHED_WITHIN")]
-    );
 }
 
 #[test]

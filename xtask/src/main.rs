@@ -7,7 +7,7 @@ use std::process::{Command, ExitCode};
 
 use xtask::borrowed_pieces::release_blockers;
 use xtask::bound_ledger::{LEDGER, UNSETTLED};
-use xtask::bounds::{SETTINGS_TABLE, bound_findings, is_checked_source};
+use xtask::bounds::{bound_findings, is_checked_source};
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_roots::{WorkspaceMember, fuzz_roots, pinned_channel};
@@ -21,6 +21,7 @@ use xtask::lint_tables::{
 };
 use xtask::reference_mentions::mentions;
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
+use xtask::setting_defaults::SETTINGS_TABLE;
 use xtask::task_outcome::{TaskError, TaskReport};
 use xtask::unsafe_code::{
     UNSAFE_BLOCKS, crate_roots, roots_without_the_promise, unsafe_inventory_findings, unsafe_uses,

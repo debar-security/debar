@@ -3,19 +3,27 @@ use std::fmt;
 use std::path::Path;
 
 use proc_macro2::{TokenStream, TokenTree};
-use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Expr, ExprAssign, ExprCall, ExprMethodCall, ExprStruct, FieldValue, File,
-    Ident, ImplItem, ImplItemConst, Item, ItemConst, ItemMod, ItemStatic, Lit, Macro, Member, Meta,
-    Pat, Stmt, Token, TraitItem, TraitItemConst,
+    Attribute, Block, Expr, ExprAssign, ExprCall, ExprMethodCall, File, Ident, ImplItem,
+    ImplItemConst, Item, ItemConst, ItemMod, ItemStatic, ItemUse, Lit, Macro, Meta, Pat, Stmt,
+    TraitItem, TraitItemConst, Visibility,
 };
 
 use crate::bound_ledger::{Basis, RecordedBound, UNSETTLED_HELD_BY, UnsettledBound};
 use crate::requirements::TextFile;
+use crate::setting_defaults::{
+    ItemPath, Reexport, SETTING_DEFAULT_PREFIX, SETTINGS_TABLE, setting_default_paths, written_uses,
+};
+use crate::test_only_code::{
+    attributes_of_impl_item, attributes_of_item, attributes_of_trait_item, is_only_for_tests,
+};
 
-pub const SOURCE_ROOTS: [&str; 2] = ["crates/formats/src/", "crates/scan/src/"];
+pub const CHECKED_CRATES: [(&str, &str); 2] = [
+    ("crates/formats/src/", "debar_formats"),
+    ("crates/scan/src/", "debar_scan"),
+];
 pub const BOUND_PREFIXES: [&str; 7] = [
     "MOST_",
     "LARGEST_",
@@ -25,10 +33,6 @@ pub const BOUND_PREFIXES: [&str; 7] = [
     "MAX_",
     "MAXIMUM_",
 ];
-pub const SETTING_DEFAULT_PREFIX: &str = "DEFAULT_";
-pub const SETTINGS_TABLE: &str = "crates/interfaces/src/settings_table.rs";
-const SETTING_TYPE: &str = "Setting";
-const DEFAULT_FIELD: &str = "default";
 pub const BOUND_SUFFIXES: [&str; 1] = ["_WITHIN"];
 pub const STUDY_NOTES_ROOT: &str = "knowledge";
 const ADMISSION: &str = "admit";
@@ -49,7 +53,23 @@ fn has_extension(path: &str, wanted: &str) -> bool {
 
 #[must_use]
 pub fn is_checked_source(path: &str) -> bool {
-    has_extension(path, "rs") && SOURCE_ROOTS.iter().any(|root| path.starts_with(root))
+    has_extension(path, "rs") && module_of(path).is_some()
+}
+
+#[must_use]
+pub fn module_of(path: &str) -> Option<ItemPath> {
+    let (root, crate_name) = CHECKED_CRATES
+        .iter()
+        .find(|(root, _)| path.starts_with(root))?;
+    let within = path.strip_prefix(root)?.strip_suffix(".rs")?;
+    let mut module: ItemPath = vec![(*crate_name).to_owned()];
+    module.extend(within.split('/').map(str::to_owned));
+    let is_a_root =
+        within == "lib" || within == "main" || module.last().is_some_and(|last| last == "mod");
+    if is_a_root {
+        module.pop();
+    }
+    Some(module)
 }
 
 #[must_use]
@@ -59,55 +79,6 @@ pub fn is_a_bound_name(name: &str) -> bool {
         .iter()
         .any(|prefix| named.starts_with(prefix))
         || BOUND_SUFFIXES.iter().any(|suffix| named.ends_with(suffix))
-}
-
-#[must_use]
-pub fn settings_defaults(table: &syn::File) -> BTreeSet<String> {
-    let mut defaults = SettingsDefaults::default();
-    defaults.visit_file(table);
-    defaults.names
-}
-
-#[derive(Default)]
-struct SettingsDefaults {
-    names: BTreeSet<String>,
-    inside_a_setting: bool,
-}
-
-impl<'ast> Visit<'ast> for SettingsDefaults {
-    fn visit_expr_struct(&mut self, literal: &'ast ExprStruct) {
-        let is_a_setting = literal
-            .path
-            .segments
-            .last()
-            .is_some_and(|segment| segment.ident == SETTING_TYPE);
-        let outer = self.inside_a_setting;
-        self.inside_a_setting |= is_a_setting;
-        visit::visit_expr_struct(self, literal);
-        self.inside_a_setting = outer;
-    }
-
-    fn visit_field_value(&mut self, field: &'ast FieldValue) {
-        let is_a_default =
-            matches!(&field.member, Member::Named(member) if member == DEFAULT_FIELD);
-        if self.inside_a_setting && is_a_default {
-            let mut named = NamedIn::default();
-            named.visit_expr(&field.expr);
-            self.names.extend(named.names);
-        }
-        visit::visit_field_value(self, field);
-    }
-}
-
-#[derive(Default)]
-struct NamedIn {
-    names: BTreeSet<String>,
-}
-
-impl Visit<'_> for NamedIn {
-    fn visit_ident(&mut self, ident: &Ident) {
-        self.names.insert(ident.to_string());
-    }
 }
 
 #[must_use]
@@ -183,16 +154,6 @@ pub fn bound_findings(
     unsettled: &[UnsettledBound],
 ) -> Vec<BoundFinding> {
     let mut findings = Vec::new();
-    let registered_defaults = match syn::parse_file(&settings_table.text) {
-        Ok(table) => settings_defaults(&table),
-        Err(error) => {
-            findings.push(BoundFinding::NotParsed {
-                path: settings_table.path.clone(),
-                reason: error.to_string(),
-            });
-            BTreeSet::new()
-        }
-    };
     let mut readings = Vec::new();
     for source in sources
         .iter()
@@ -211,17 +172,49 @@ pub fn bound_findings(
         }
     }
     let test_modules = test_module_paths(&readings);
-    let mut present: BTreeSet<(String, String)> = BTreeSet::new();
-    for (path, reading) in readings
+    let readings: Vec<(&str, ItemPath, Reading)> = readings
         .into_iter()
         .filter(|(path, _)| !test_modules.contains(path))
-    {
-        for name in reading
-            .bounds
-            .into_iter()
-            .filter(|name| !registered_defaults.contains(name))
-        {
-            present.insert((path.to_owned(), name));
+        .filter_map(|(path, reading)| Some((path, module_of(path)?, reading)))
+        .collect();
+    let crates: Vec<&str> = CHECKED_CRATES.iter().map(|(_, name)| *name).collect();
+    let reexports: Vec<Reexport> = readings
+        .iter()
+        .flat_map(|(_, module, reading)| {
+            reading
+                .reexports
+                .iter()
+                .map(|(inline, written, exported_as)| Reexport {
+                    module: module.iter().chain(inline).cloned().collect(),
+                    written: written.clone(),
+                    exported_as: exported_as.clone(),
+                })
+        })
+        .collect();
+    let setting_defaults = match syn::parse_file(&settings_table.text) {
+        Ok(table) => setting_default_paths(&table, &reexports, &crates),
+        Err(error) => {
+            findings.push(BoundFinding::NotParsed {
+                path: settings_table.path.clone(),
+                reason: error.to_string(),
+            });
+            BTreeSet::new()
+        }
+    };
+    let mut present: BTreeSet<(String, String)> = BTreeSet::new();
+    for (path, module, reading) in readings {
+        for (inline, name) in reading.bounds {
+            let defined_at: ItemPath = module
+                .iter()
+                .chain(&inline)
+                .chain([&name])
+                .cloned()
+                .collect();
+            let is_a_setting_default =
+                name.starts_with(SETTING_DEFAULT_PREFIX) && setting_defaults.contains(&defined_at);
+            if !is_a_setting_default {
+                present.insert((path.to_owned(), name));
+            }
         }
         for line in reading.discarded_admissions {
             findings.push(BoundFinding::DiscardedAdmission {
@@ -378,7 +371,8 @@ struct TestOnlyChild {
 
 #[derive(Default)]
 struct Reading {
-    bounds: Vec<String>,
+    bounds: Vec<(ItemPath, String)>,
+    reexports: Vec<(ItemPath, ItemPath, String)>,
     discarded_admissions: Vec<usize>,
     test_only_children: Vec<TestOnlyChild>,
     inline_modules: Vec<String>,
@@ -389,7 +383,7 @@ impl Reading {
     fn note_name(&mut self, name: &Ident) {
         let name = name.to_string();
         if is_a_bound_name(&name) {
-            self.bounds.push(name);
+            self.bounds.push((self.inline_modules.clone(), name));
         }
     }
 
@@ -398,80 +392,6 @@ impl Reading {
             self.discarded_admissions
                 .push(expression.span().start().line);
         }
-    }
-}
-
-fn is_only_for_tests(attributes: &[Attribute]) -> bool {
-    attributes.iter().any(|attribute| match &attribute.meta {
-        Meta::Path(path) => path.is_ident("test"),
-        Meta::List(list) => {
-            list.path.is_ident("cfg")
-                && list
-                    .parse_args::<Meta>()
-                    .is_ok_and(|predicate| requires_test(&predicate))
-        }
-        Meta::NameValue(_) => false,
-    })
-}
-
-fn attributes_of_item(item: &Item) -> &[Attribute] {
-    match item {
-        Item::Const(inner) => &inner.attrs,
-        Item::Enum(inner) => &inner.attrs,
-        Item::ExternCrate(inner) => &inner.attrs,
-        Item::Fn(inner) => &inner.attrs,
-        Item::ForeignMod(inner) => &inner.attrs,
-        Item::Impl(inner) => &inner.attrs,
-        Item::Macro(inner) => &inner.attrs,
-        Item::Mod(inner) => &inner.attrs,
-        Item::Static(inner) => &inner.attrs,
-        Item::Struct(inner) => &inner.attrs,
-        Item::Trait(inner) => &inner.attrs,
-        Item::TraitAlias(inner) => &inner.attrs,
-        Item::Type(inner) => &inner.attrs,
-        Item::Union(inner) => &inner.attrs,
-        Item::Use(inner) => &inner.attrs,
-        _ => &[],
-    }
-}
-
-fn attributes_of_impl_item(item: &ImplItem) -> &[Attribute] {
-    match item {
-        ImplItem::Const(inner) => &inner.attrs,
-        ImplItem::Fn(inner) => &inner.attrs,
-        ImplItem::Type(inner) => &inner.attrs,
-        ImplItem::Macro(inner) => &inner.attrs,
-        _ => &[],
-    }
-}
-
-fn attributes_of_trait_item(item: &TraitItem) -> &[Attribute] {
-    match item {
-        TraitItem::Const(inner) => &inner.attrs,
-        TraitItem::Fn(inner) => &inner.attrs,
-        TraitItem::Type(inner) => &inner.attrs,
-        TraitItem::Macro(inner) => &inner.attrs,
-        _ => &[],
-    }
-}
-
-fn requires_test(predicate: &Meta) -> bool {
-    match predicate {
-        Meta::Path(path) => path.is_ident("test"),
-        Meta::List(list) => {
-            let Ok(parts) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            else {
-                return false;
-            };
-            if list.path.is_ident("all") {
-                parts.iter().any(requires_test)
-            } else if list.path.is_ident("any") {
-                !parts.is_empty() && parts.iter().all(requires_test)
-            } else {
-                false
-            }
-        }
-        Meta::NameValue(_) => false,
     }
 }
 
@@ -595,6 +515,15 @@ impl<'ast> Visit<'ast> for Reading {
     fn visit_trait_item(&mut self, item: &'ast TraitItem) {
         if !is_only_for_tests(attributes_of_trait_item(item)) {
             visit::visit_trait_item(self, item);
+        }
+    }
+
+    fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        if !matches!(item.vis, Visibility::Inherited) {
+            for (written, exported_as) in written_uses(&item.tree) {
+                self.reexports
+                    .push((self.inline_modules.clone(), written, exported_as));
+            }
         }
     }
 
