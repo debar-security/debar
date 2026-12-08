@@ -7,8 +7,9 @@ use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
-    ByteStore, CABINET_ARCHIVES, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule, Limit, ModuleContext,
-    ModuleError, ModuleOutput, Object, ProducedBytesHeld, Production, Reached, Room, StoreError,
+    ByteStore, CABINET_ARCHIVES, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule,
+    Limit, ModuleContext, ModuleError, ModuleOutput, Object, ProducedBytesHeld, Production,
+    Reached, Room, StoreError,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;

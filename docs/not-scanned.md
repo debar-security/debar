@@ -122,13 +122,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 (format modules) is in progress and has no issue for these yet.
 - **Status**: Not yet. Roadmap piece 6.
 
-## Objects embedded in RTF documents
-
-- **What**: The objects an RTF document embeds.
-- **What Debar does instead**: The document is matched as its own bytes; the embedded objects are not extracted. Every RTF document is reported, whether or not it embeds an object, since Debar does not read its structure: with nothing detected, the file is reported not wholly scanned, naming `rtf-document` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
-- **Why**: Not built yet. [#249](https://github.com/debar-security/debar/issues/249) builds it.
-- **Status**: Not yet. [#249](https://github.com/debar-security/debar/issues/249).
-
 ## Uuencoded files, encoded scripts and CryptFF files
 
 - **What**: A uuencoded file, a script encoded by the Windows Script Encoder, and a CryptFF file.

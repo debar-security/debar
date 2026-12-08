@@ -4901,7 +4901,11 @@ fn rtf_image() -> Vec<u8> {
     });
     builder.add_type_magic(MagicTable::Files, 0, b"{\\rt", ObjectKind::RichText);
     builder.set_engine_features(&[EngineFeature::DocumentRtf]);
-    for kind in [ObjectKind::Text, ObjectKind::BinaryData, ObjectKind::RichText] {
+    for kind in [
+        ObjectKind::Text,
+        ObjectKind::BinaryData,
+        ObjectKind::RichText,
+    ] {
         builder.describe_object_kind(
             kind,
             KindDescription {
@@ -4919,7 +4923,12 @@ fn rtf_image() -> Vec<u8> {
             },
         );
     }
-    add_body(&mut builder, RTF_TEST_GROUP, IN_AN_RTF_OBJECT, b"PACKAGEDBODY");
+    add_body(
+        &mut builder,
+        RTF_TEST_GROUP,
+        IN_AN_RTF_OBJECT,
+        b"PACKAGEDBODY",
+    );
     builder.finish().unwrap()
 }
 
@@ -4957,7 +4966,11 @@ fn rtf_with_object_data_groups_open(groups: usize) -> Vec<u8> {
     .into_bytes()
 }
 
-fn rtf_object_data_scanned(image: &Image<'_>, groups: usize, depth: &str) -> (Vec<String>, Vec<Limit>) {
+fn rtf_object_data_scanned(
+    image: &Image<'_>,
+    groups: usize,
+    depth: &str,
+) -> (Vec<String>, Vec<Limit>) {
     let rtf = rtf_with_object_data_groups_open(groups);
     let report = scan(
         image,
@@ -4997,7 +5010,10 @@ fn limits_rtf_object_data_depth_bounds_the_groups_open_inside_rtf_object_data() 
         let given = EffectiveSettings::from_given(&GivenSettings {
             settings_file: None,
             environment: Vec::new(),
-            command_line: vec![("limits.rtf-object-data-depth".to_owned(), refused.to_owned())],
+            command_line: vec![(
+                "limits.rtf-object-data-depth".to_owned(),
+                refused.to_owned(),
+            )],
         });
         assert!(given.is_err(), "{REQUIREMENT}: {refused}");
     }

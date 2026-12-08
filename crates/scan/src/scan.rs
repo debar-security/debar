@@ -1413,7 +1413,6 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
             | Limit::IconGroupEntries
-        | Limit::RtfObjectDataDepth
             | Limit::RtfObjectDataDepth
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes

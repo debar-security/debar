@@ -6,8 +6,8 @@ use std::io::Write as _;
 
 use cap::Cap;
 use debar_formats::{
-    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule, ModuleContext, ModuleOutput, Object, PDF_DOCUMENTS,
-    PartBytes, ProducedBytesHeld, Room,
+    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule, ModuleContext, ModuleOutput,
+    Object, PDF_DOCUMENTS, PartBytes, ProducedBytesHeld, Room,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;

@@ -232,11 +232,11 @@ mod tests {
 
     use super::DocumentParts;
     use crate::context::{ContextOfTheObject, ModuleContext};
-    use crate::rtf::DEFAULT_DEEPEST_RTF_OBJECT_DATA;
     use crate::held_bytes::ProducedBytesHeld;
     use crate::limits::Room;
     use crate::module::{ModuleOutput, PartBytes, PartSource};
     use crate::object::Object;
+    use crate::rtf::DEFAULT_DEEPEST_RTF_OBJECT_DATA;
 
     const ROOM: u64 = 64 * 1024;
     const SCRIPT_BYTES: usize = 40 * 1024;

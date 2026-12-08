@@ -45,7 +45,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 
 - The bytes kept at once for every object not yet scanned stay within the room left to scan, plus 1 MiB.
 - An object whose bytes were not all kept names `scan-size` among the limits reached, with no limit alert, even when the packaged file it hands on lies within what was kept.
-- A child not wholly kept is not scanned, and the scan names the limit the child passes, or `scan-size` when it passes none.
+- A child not wholly kept is not scanned, and the scan also names any limit the child itself passes.
 
 ## RTF Object Data Nested Deeper Than Its Setting Ends The Reading
 

@@ -277,7 +277,11 @@ fn fuzzed(input: &[u8]) {
         &mut bounds,
     );
     drop(report);
-    if amplified && !interruption.iter().any(|byte| matches!(byte, b'{' | b'}' | b'\\')) {
+    if amplified
+        && !interruption
+            .iter()
+            .any(|byte| matches!(byte, b'{' | b'}' | b'\\'))
+    {
         assert!(
             bounds.finished >= ROOT_AND_ITS_EMBEDDED_OBJECT,
             "amplified object data reached the RTF parser yet only {} objects finished",

@@ -96,6 +96,9 @@ impl StoredNative {
         }
         let room = usize::try_from(writer.room()).unwrap_or(usize::MAX);
         let kept = bytes.get(..room.min(bytes.len())).unwrap_or_default();
+        if kept.len() < bytes.len() {
+            writer.context.reached_silently(Limit::LargestScan);
+        }
         if kept.is_empty() {
             return Ok(());
         }

@@ -447,7 +447,6 @@ mod tests {
 
     use super::{Decoding, FoundObjects, ObjectStreamLayout, ObjectStreams, ObjectText};
     use crate::context::{ContextOfTheObject, ModuleContext};
-    use crate::rtf::DEFAULT_DEEPEST_RTF_OBJECT_DATA;
     use crate::held_bytes::{HeldBytes, ProducedBytesHeld};
     use crate::limits::Room;
     use crate::pdf::filters::Decoded;
@@ -456,6 +455,7 @@ mod tests {
     use crate::pdf::objects::ObjectTable;
     use crate::pdf::searchable::Searchable;
     use crate::pulled::Pull;
+    use crate::rtf::DEFAULT_DEEPEST_RTF_OBJECT_DATA;
 
     const PIECE: usize = 64 * 1024;
     const PARTS_OF_A_WORK_UNIT: u64 = 1024;

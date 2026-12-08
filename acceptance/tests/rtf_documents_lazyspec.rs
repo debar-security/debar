@@ -461,7 +461,11 @@ fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
 
     let payload = text_holding(b"MEMBERBODY", "a packaged file before much else", 300);
     let mut native = package("payload.txt", &payload);
-    native.extend_from_slice(&text_holding(b"nothing", "after the packaged file", 1_200_000));
+    native.extend_from_slice(&text_holding(
+        b"nothing",
+        "after the packaged file",
+        1_200_000,
+    ));
     let partly_kept = embedding(&hex(&ole1_object(b"Package\0", &native)));
     let scan_size = (partly_kept.len() + room_left_to_scan).to_string();
     let found = objects_with(
@@ -506,8 +510,7 @@ fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
 
 #[test]
 fn rtf_object_data_nested_deeper_than_its_setting_ends_the_reading() {
-    const REQUIREMENT: &str =
-        "RTF Object Data Nested Deeper Than Its Setting Ends The Reading";
+    const REQUIREMENT: &str = "RTF Object Data Nested Deeper Than Its Setting Ends The Reading";
     let (directory, compiled) = databases("rtf-object-data-nested-deep");
     let outer = [
         [0xd0, 0xcf].as_slice(),
@@ -533,7 +536,10 @@ fn rtf_object_data_nested_deeper_than_its_setting_ends_the_reading() {
     );
     assert_eq!(
         found_with_limits(&directory, &compiled.image, &nested_so_deep(65_537)),
-        (vec![sha256(&outer)], vec!["rtf-object-data-depth".to_owned()]),
+        (
+            vec![sha256(&outer)],
+            vec!["rtf-object-data-depth".to_owned()]
+        ),
         "{REQUIREMENT}"
     );
 }

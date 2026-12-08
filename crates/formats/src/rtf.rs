@@ -230,7 +230,6 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         let native = finished.native;
         self.budget.released(native.stored());
         let written = native.written();
-        let wholly_kept = native.stored() == written;
         let (start, length) = match finished.kind {
             NativeKind::Compound => (0, written),
             NativeKind::Packaged if written < u64::from(finished.declared) => {
@@ -253,20 +252,14 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 PackagedFile::BeyondWhatIsKept => (0, written),
             },
         };
-        let child = match native.child(start, length) {
+        Ok(match native.child(start, length) {
             ChildBytes::Kept(bytes) => Some(PartBytes::Kept(bytes)),
             ChildBytes::Empty => None,
             ChildBytes::NotKept { length } => {
-                if context.admit(length).is_err() {
-                    return Ok(None);
-                }
+                let _limit_recorded_when_refused = context.admit(length);
                 None
             }
-        };
-        if !wholly_kept {
-            context.reached_silently(Limit::LargestScan);
-        }
-        Ok(child)
+        })
     }
 }
 
