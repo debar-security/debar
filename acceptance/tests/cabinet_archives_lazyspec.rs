@@ -1136,6 +1136,11 @@ fn offsets_beyond_the_window_refer_back_only_as_far_as_they_copy(
         &loaded_offset_cabinet(16, &past_a_wrapped_64k_window, 40_000, copied),
         "offset-far.cab",
     );
+    let unwrapped_in_a_128k_window = noise(79, 100_000);
+    let far_without_a_wrap = seen(
+        &loaded_offset_cabinet(17, &unwrapped_in_a_128k_window, 40_000, copied),
+        "offset-far-unwrapped.cab",
+    );
     let report_of = |lines: &[Value]| {
         let [.., report, _ending] = lines else {
             panic!("{requirement}: the scan printed no report");
@@ -1157,6 +1162,17 @@ fn offsets_beyond_the_window_refer_back_only_as_far_as_they_copy(
         far.iter()
             .any(|line| line["sight"] == "matched" && line["length"] == json!(3 * BLOCK_BYTES)),
         "{requirement}: the folder keeps the whole frames before the refused match"
+    );
+    assert_eq!(
+        report_of(&far_without_a_wrap),
+        (json!("NotWhollyScanned"), json!(["LargestDecoderHistory"])),
+        "{requirement}: a copy 40,000 bytes back that does not wrap the window is beyond a 32 KiB history too"
+    );
+    assert!(
+        far_without_a_wrap
+            .iter()
+            .any(|line| line["sight"] == "matched" && line["length"] == json!(3 * BLOCK_BYTES)),
+        "{requirement}: the folder keeps the whole frames before the refused unwrapped match"
     );
 }
 

@@ -373,6 +373,26 @@ fn the_lzx_test_encoder_refuses_a_copy_longer_than_one_match_or_a_raw_run_past_i
     assert_eq!(member_hashes(&found), [sha256(&expected)]);
 }
 
+#[test]
+fn the_cabinet_builder_refuses_a_layout_whose_block_holds_more_than_a_cab_data_block() {
+    let contents = records_and_phrases(40_000);
+    let (folder, stream) = uncompressed_lzx_folder(&contents);
+    let with_blocks = |lengths: Vec<usize>| {
+        cabinet(&[folder
+            .clone()
+            .with_packed_frames(vec![stream.clone()])
+            .with_packed_blocks_of(lengths)])
+    };
+
+    let one_block_decoding_past_32_kib = with_blocks(vec![stream.len()]);
+    let packed_past_the_largest_block = with_blocks(vec![8, stream.len() - 8]);
+    let within_both = with_blocks(vec![BLOCK_BYTES + 16, stream.len() - BLOCK_BYTES - 16]);
+
+    assert!(one_block_decoding_past_32_kib.is_err());
+    assert!(packed_past_the_largest_block.is_err());
+    assert!(within_both.is_ok());
+}
+
 fn uncompressed_lzx_folder(contents: &[u8]) -> (Folder, Vec<u8>) {
     let stream = acceptance::lzx_compression::lzx_frames(
         contents,
@@ -394,12 +414,12 @@ fn uncompressed_lzx_folder(contents: &[u8]) -> (Folder, Vec<u8>) {
 #[test]
 fn an_lzx_uncompressed_run_continues_across_cfdata_block_boundaries() {
     let (directory, compiled) = lzx_databases("cab-lzx-run-across-blocks");
-    let contents = records_and_phrases(40_000);
+    let contents = records_and_phrases(70_000);
     for split_at in [8, 5_000] {
         let (folder, stream) = uncompressed_lzx_folder(&contents);
         let archive = cabinet(&[folder
             .with_packed_frames(vec![stream.clone()])
-            .with_packed_blocks_of(vec![split_at, stream.len() - split_at])])
+            .with_packed_blocks_of(vec![split_at, 35_000, stream.len() - split_at - 35_000])])
         .unwrap();
 
         let found = files_of(&directory, &compiled, &archive, &[]);

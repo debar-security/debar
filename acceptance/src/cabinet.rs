@@ -20,6 +20,7 @@ const WINDOW_BITS_SHIFT: u32 = 8;
 const LZX_WINDOW_BITS: std::ops::RangeInclusive<u32> = 15..=21;
 const MSZIP_MARK: &[u8] = b"CK";
 pub const BLOCK_BYTES: usize = 32 * 1024;
+pub const LARGEST_PACKED_BLOCK_BYTES: usize = BLOCK_BYTES + 6 * 1024;
 const ARCHIVE_ATTRIBUTE: u16 = 0x20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,6 +288,14 @@ fn blocks_of(folder: &Folder, joined: &[u8], packed: &[Vec<u8>]) -> io::Result<V
     let mut taken = 0usize;
     let mut decoded_left = joined.len();
     for (index, length) in lengths.iter().enumerate() {
+        if *length > LARGEST_PACKED_BLOCK_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "a packed block of {length} bytes is over the {LARGEST_PACKED_BLOCK_BYTES} a CAB data block holds"
+                ),
+            ));
+        }
         let end = sum([taken, *length])?;
         let Some(packed_block) = stream.get(taken..end) else {
             return Err(not_a_partition(stream.len()));
@@ -297,6 +306,14 @@ fn blocks_of(folder: &Folder, joined: &[u8], packed: &[Vec<u8>]) -> io::Result<V
         } else {
             decoded_left.min(BLOCK_BYTES)
         };
+        if decoded > BLOCK_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "the last block would decode to {decoded} bytes, over the {BLOCK_BYTES} a CAB data block holds"
+                ),
+            ));
+        }
         decoded_left = decoded_left.saturating_sub(decoded);
         blocks.push(data_block(packed_block, decoded)?);
         taken = end;
