@@ -18,12 +18,12 @@ const SEARCH_STARTS_AT: u64 = 7;
 const SEARCH_ENDS_AT: u64 = 2 * 1024 * 1024;
 const SEARCH_PIECE: u64 = 64 * 1024;
 const PIECE_OVERLAP: u64 = MARKER_LENGTH - 1;
-const THE_REFERENCES_LAST_START: u64 = SEARCH_ENDS_AT - 16;
+const LAST_OPENED_MARKER_START: u64 = SEARCH_ENDS_AT - 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opening {
     Archive { format: Format, blocks_at: u64 },
-    PastTheReferencesSearch,
+    MarkerStartsPastTheLastOpened,
     Rar14,
     LaterFormat,
     CutShort,
@@ -103,8 +103,8 @@ fn marked_as_a_rar14_self_extractor(object: &Object<'_>) -> Result<bool, ModuleE
 }
 
 fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Opening, ModuleError> {
-    if at > THE_REFERENCES_LAST_START && matches!(marker, Marker::Rar4 | Marker::Rar5) {
-        return Ok(Opening::PastTheReferencesSearch);
+    if at > LAST_OPENED_MARKER_START && matches!(marker, Marker::Rar4 | Marker::Rar5) {
+        return Ok(Opening::MarkerStartsPastTheLastOpened);
     }
     Ok(match marker {
         Marker::Rar4 => Opening::Archive {

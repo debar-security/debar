@@ -110,7 +110,7 @@ Each case is one `##` section with the same fields, in this order:
 
 ## A RAR marker in the last bytes of the first 2 MiB is named
 
-- **Debar reports**: in native mode, not wholly scanned, naming `damaged-structure`, for an object that starts with `Rar!` but not with a marker and holds a marker that starts past offset 2,097,136 yet lies wholly within the first 2 MiB. The archive is not read.
+- **Debar reports**: in native mode, not wholly scanned, naming `damaged-structure`, for an object that starts with `Rar!` but not with a marker and holds a marker that starts in the last 16 bytes of the first 2 MiB and lies wholly within them. The archive is not read.
 - **The reference scanner reports**: `OK`.
 - **Settings that matter**: RAR archive scanning on (the default).
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Is Read From Its Marker".
