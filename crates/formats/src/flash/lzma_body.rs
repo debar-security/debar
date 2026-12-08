@@ -75,7 +75,8 @@ pub fn lzma_body<'o>(
     });
     let history = history_needed
         .max(SMALLEST_HISTORY)
-        .min(largest_history.max(SMALLEST_HISTORY));
+        .min(largest_history)
+        .max(1);
     let Ok(history_bytes) = usize::try_from(history) else {
         return Ok(LzmaOpening::NoChild);
     };
