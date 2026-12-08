@@ -68,8 +68,13 @@ impl<'h> HeaderReader<'h> {
         }
     }
 
-    fn fields_end_at(&mut self, end: usize) {
-        self.fields_end = Some(end);
+    fn record(&self, size: usize) -> Self {
+        Self {
+            bytes: self.bytes.get(self.at..).unwrap_or_default(),
+            at: 0,
+            fields_end: Some(size),
+            fields_missing: false,
+        }
     }
 
     fn read_within_the_fields(&mut self) {
@@ -374,31 +379,31 @@ impl Records {
             if size == 0 || left == 0 || size > left || i64::try_from(size).is_err() {
                 break;
             }
-            let Some(next) = usize::try_from(size)
+            let Some((size, next)) = usize::try_from(size)
                 .ok()
-                .and_then(|size| records.at.checked_add(size))
+                .and_then(|size| Some((size, records.at.checked_add(size)?)))
             else {
                 break;
             };
-            records.fields_end_at(next);
-            let record_type = records.number();
-            if records.at > next {
+            let mut record = records.record(size);
+            let record_type = record.number();
+            if record.at > size {
                 break;
             }
             match record_type {
                 ENCRYPTION_RECORD => {
-                    found.encrypted |= records.number() == DECRYPTED_ENCRYPTION_VERSION;
+                    found.encrypted |= record.number() == DECRYPTED_ENCRYPTION_VERSION;
                 }
                 VERSION_RECORD => {
-                    let _flags = records.number();
-                    found.version = Some(records.number());
+                    let _flags = record.number();
+                    found.version = Some(record.number());
                 }
                 REDIRECTION_RECORD => found.redirected = true,
                 _ => {}
             }
+            found.fields_overrun |= record.fields_missing;
             records.at = next;
         }
-        found.fields_overrun = records.fields_missing;
         found
     }
 }
@@ -463,6 +468,47 @@ mod tests {
     #[test]
     fn a_block_shorter_than_seven_bytes_is_refused() {
         assert_eq!(read(block(&[1])), Read::Refused);
+    }
+
+    #[test]
+    fn several_whole_extra_records_parse_cleanly() {
+        let encryption = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let version = [3, VERSION_RECORD.try_into().unwrap(), 0, 3];
+        let unknown = [2, 9, 0];
+        for records in [
+            [&encryption[..], &version[..]].concat(),
+            [&encryption[..], &version[..], &unknown[..]].concat(),
+        ] {
+            let extra_size = u8::try_from(records.len()).unwrap();
+            let read = read(block(&file_header(extra_size, &records)));
+            let Read::Block(parsed) = read.clone() else {
+                panic!("refused");
+            };
+            assert!(!parsed.fields_missing, "{records:?}");
+            assert!(encrypted(read));
+            let BlockKind::File(file) = parsed.kind else {
+                panic!("not a file header");
+            };
+            assert_eq!(file.name, b"a;3");
+        }
+    }
+
+    #[test]
+    fn the_block_after_a_damaged_header_is_read() {
+        let past_its_size = [1, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let damaged = block(&file_header(3, &past_its_size));
+        let whole = block(&file_header(0, &[]));
+        let object = Object::held([damaged.clone(), whole].concat(), WorkMeter::unlimited());
+        let Read::Block(first) = block_at(&object, 0).unwrap() else {
+            panic!("refused");
+        };
+        assert!(first.fields_missing);
+        assert_eq!(first.next_at, u64::try_from(damaged.len()).unwrap());
+        let Read::Block(second) = block_at(&object, first.next_at).unwrap() else {
+            panic!("refused");
+        };
+        assert!(!second.fields_missing);
+        assert!(matches!(second.kind, BlockKind::File(_)));
     }
 
     #[test]
