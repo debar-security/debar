@@ -14,8 +14,8 @@ pub struct ZlibBody<'o> {
 impl<'o> ZlibBody<'o> {
     pub fn new(file: Object<'o>) -> Self {
         Self {
+            decoder: DeflateDecoder::zlib(file.work()),
             input: FedInput::from(file, HEADER_BYTES),
-            decoder: DeflateDecoder::zlib(),
             inflated: Vec::with_capacity(DECODING_STEP_BYTES),
         }
     }
@@ -40,6 +40,7 @@ impl<'o> ZlibBody<'o> {
             DeflateStop::StreamEnd => AfterTheStep::Ended,
             DeflateStop::OutputFull | DeflateStop::InputShort => AfterTheStep::More,
             DeflateStop::Corrupt | DeflateStop::NeedsADictionary => AfterTheStep::Damaged { at },
+            DeflateStop::WorkSpent => return Err(InputError::WorkSpent),
         };
         Ok(Step {
             bytes: &self.inflated,

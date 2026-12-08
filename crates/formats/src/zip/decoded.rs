@@ -1,11 +1,11 @@
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
-use flate2::{Decompress, FlushDecompress};
 
 use crate::byte_store::{Production, write_within};
 use crate::bzip2_stream::Bzip2;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoding::{Decoding, Filled};
+use crate::inflater::{Inflated, InflatedFormat, Inflater};
 use crate::limits::Extent;
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -156,14 +156,14 @@ impl<'o> Stream<'o> {
 
 struct Deflate<'o> {
     input: CompressedBytes<'o>,
-    decoder: Decompress,
+    decoder: Box<Inflater>,
 }
 
 impl<'o> Deflate<'o> {
     fn new(compressed: Object<'o>) -> Self {
         Self {
+            decoder: Box::new(Inflater::new(InflatedFormat::Raw, compressed.work())),
             input: CompressedBytes::new(compressed),
-            decoder: Decompress::new(false),
         }
     }
 
@@ -177,17 +177,18 @@ impl<'o> Deflate<'o> {
         }
         let in_before = self.decoder.total_in();
         let out_before = self.decoder.total_out();
-        let outcome = self.decoder.decompress(input, into, FlushDecompress::None);
+        let outcome = self.decoder.inflate(input, into);
         let consumed = self.decoder.total_in().saturating_sub(in_before);
         let made = self.decoder.total_out().saturating_sub(out_before);
         self.input
             .consume(usize::try_from(consumed).unwrap_or(usize::MAX));
         let written = usize::try_from(made).unwrap_or(usize::MAX);
         let decoding = match outcome {
-            Ok(flate2::Status::Ok) => Decoding::Going,
-            Ok(flate2::Status::BufError) if consumed > 0 || made > 0 => Decoding::Going,
-            Ok(flate2::Status::StreamEnd | flate2::Status::BufError) => Decoding::Ended,
-            Err(_) => Decoding::Failed,
+            Inflated::Progressed => Decoding::Going,
+            Inflated::Stalled if consumed > 0 || made > 0 => Decoding::Going,
+            Inflated::Ended | Inflated::Stalled => Decoding::Ended,
+            Inflated::Corrupt => Decoding::Failed,
+            Inflated::WorkSpent => return Err(InputError::WorkSpent),
         };
         Ok(Filled { written, decoding })
     }

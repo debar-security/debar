@@ -19,7 +19,7 @@ use test_container::{
 
 const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
 const SCAN_TIME: ScanTime = ScanTime::from_milliseconds(1);
-const MOST_ONE_BYTE_READS_A_UNIT_OF_WORK_BUYS: u64 = 1;
+const LEAST_UNITS_A_ONE_BYTE_READ_COSTS: u64 = 4;
 
 struct Held<'b>(&'b [u8]);
 
@@ -34,7 +34,7 @@ impl ObjectBytes for Held<'_> {
 }
 
 #[test]
-fn a_loop_of_one_byte_reads_ends_at_the_scan_time_limit_within_one_read_a_unit_of_its_work() {
+fn a_loop_of_one_byte_reads_ends_at_the_scan_time_limit_paying_at_least_four_units_a_read() {
     let container = ContainerWriter::new()
         .one_byte_reads(u32::MAX)
         .end()
@@ -71,7 +71,7 @@ fn a_loop_of_one_byte_reads_ends_at_the_scan_time_limit_within_one_read_a_unit_o
         report.limits
     );
     assert!(
-        reads_done <= SCAN_TIME.work_allowed() * MOST_ONE_BYTE_READS_A_UNIT_OF_WORK_BUYS,
+        reads_done * LEAST_UNITS_A_ONE_BYTE_READ_COSTS <= SCAN_TIME.work_allowed(),
         "{reads_done} one-byte reads within an allowance of {} units",
         SCAN_TIME.work_allowed()
     );

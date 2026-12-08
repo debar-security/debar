@@ -225,7 +225,7 @@ mod tests {
     use std::io::Write as _;
 
     use debar_image::ObjectKind;
-    use debar_matching::WorkMeter;
+    use debar_matching::{SetupWork, WorkMeter};
     use debar_platform::input::ObjectBytes;
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
@@ -420,14 +420,17 @@ mod tests {
             }
         }
 
-        let one_decoding = u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
+        let one_block = WorkMeter::unlimited();
+        one_block.charge_setup(SetupWork::InflatedBlock);
+        let one_decoding = u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT
+            + one_block.spent();
         assert_eq!(
             produced, 2,
             "the content and its page text are both handed on"
         );
         assert!(
             work.spent() < 2 * one_decoding,
-            "{} work units charged, for {one_decoding} a decoding of the content",
+            "{} work units charged, for {one_decoding} a decoding of the content and its one block",
             work.spent()
         );
     }

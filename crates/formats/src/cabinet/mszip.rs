@@ -1,3 +1,6 @@
+use std::rc::Rc;
+
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
@@ -81,11 +84,15 @@ pub struct MszipFrames<'o> {
     window: Vec<u8>,
     window_position: usize,
     flushed: usize,
+    fixed: Option<Rc<Codes>>,
+    work: WorkMeter,
 }
 
 impl<'o> MszipFrames<'o> {
     pub fn new(cabinet: Object<'o>, blocks: DataBlocks) -> Self {
         Self {
+            work: cabinet.work(),
+            fixed: None,
             cabinet,
             blocks,
             input: Vec::with_capacity(INPUT_HELD_BYTES),
@@ -177,9 +184,15 @@ impl<'o> MszipFrames<'o> {
     fn inflate(&mut self) -> Step<()> {
         loop {
             let last_block = self.bits(1)? == 1;
-            match self.bits(2)? {
+            let kind = self.bits(2)?;
+            self.work
+                .charge_setup_within_the_budget(SetupWork::DeflateBlock)?;
+            match kind {
                 STORED_BLOCK => self.stored_block()?,
-                FIXED_BLOCK => self.coded_block(&fixed_codes())?,
+                FIXED_BLOCK => {
+                    let codes = self.fixed_codes()?;
+                    self.coded_block(&codes)?;
+                }
                 DYNAMIC_BLOCK => {
                     let codes = self.dynamic_codes()?;
                     self.coded_block(&codes)?;
@@ -194,6 +207,15 @@ impl<'o> MszipFrames<'o> {
             self.flush(self.window_position)?;
         }
         Ok(())
+    }
+
+    fn fixed_codes(&mut self) -> Step<Rc<Codes>> {
+        if let Some(fixed) = &self.fixed {
+            return Ok(Rc::clone(fixed));
+        }
+        let fixed = Rc::new(fixed_codes(&self.work)?);
+        self.fixed = Some(Rc::clone(&fixed));
+        Ok(fixed)
     }
 
     fn stored_block(&mut self) -> Step<()> {
@@ -270,7 +292,7 @@ impl<'o> MszipFrames<'o> {
                 *slot = u8::try_from(length).unwrap_or(0);
             }
         }
-        let code_length_code = complete(&code_length_lengths)?;
+        let code_length_code = complete(&code_length_lengths, &self.work)?;
         let total = literal_count.saturating_add(distance_count);
         let mut lengths = Vec::with_capacity(total);
         let mut last_length = 0u8;
@@ -304,8 +326,8 @@ impl<'o> MszipFrames<'o> {
             *slot = *length;
         }
         Ok(Codes {
-            literal: complete(&literal)?,
-            distance: complete(&distance)?,
+            literal: complete(&literal, &self.work)?,
+            distance: complete(&distance, &self.work)?,
         })
     }
 
@@ -408,8 +430,8 @@ impl<'o> MszipFrames<'o> {
     }
 }
 
-fn complete(lengths: &[u8]) -> Step<PrefixCode> {
-    let code = PrefixCode::canonical(lengths);
+fn complete(lengths: &[u8], work: &WorkMeter) -> Step<PrefixCode> {
+    let code = PrefixCode::canonical(lengths, work)?;
     if code.shape() == Shape::Complete {
         Ok(code)
     } else {
@@ -417,7 +439,7 @@ fn complete(lengths: &[u8]) -> Step<PrefixCode> {
     }
 }
 
-fn fixed_codes() -> Codes {
+fn fixed_codes(work: &WorkMeter) -> Result<Codes, InputError> {
     let mut literal = [8u8; LITERAL_SYMBOLS];
     for (symbol, length) in literal.iter_mut().enumerate() {
         *length = match symbol {
@@ -426,8 +448,8 @@ fn fixed_codes() -> Codes {
             _ => 8,
         };
     }
-    Codes {
-        literal: PrefixCode::canonical(&literal),
-        distance: PrefixCode::canonical(&[5u8; DISTANCE_SYMBOLS]),
-    }
+    Ok(Codes {
+        literal: PrefixCode::canonical(&literal, work)?,
+        distance: PrefixCode::canonical(&[5u8; DISTANCE_SYMBOLS], work)?,
+    })
 }

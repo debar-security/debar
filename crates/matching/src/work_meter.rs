@@ -11,6 +11,17 @@ const PARTS_FOR_A_BYTE_READ: u64 = PARTS_OF_A_UNIT / BYTES_READ_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
+const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
+const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
+const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
+const INSTRUCTIONS_FOR_A_SORTED_CODE_LENGTH: u64 = 27;
+const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 60;
+const INSTRUCTIONS_FOR_A_BZIP2_BLOCK: u64 = 5_000;
+const INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER: u64 = 4_000;
+const INSTRUCTIONS_FOR_AN_XZ_BLOCK: u64 = 6_200;
+const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
+const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
+const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
 const WORK_REFUSED: u64 = 1 << 63;
 const PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ: u64 = PARTS_OF_A_UNIT - PARTS_FOR_A_BYTE_READ;
 
@@ -39,6 +50,53 @@ impl ByteWork {
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupWork {
+    InflatedBlock,
+    DeflateBlock,
+    SortedCodeTable { lengths: usize },
+    CanonicalCodeTable { lengths: usize },
+    Bzip2Block,
+    CompressedMember,
+    XzBlock,
+    Lzma2Chunk,
+    LzmaModel { literal_coders: u64 },
+}
+
+impl SetupWork {
+    fn parts(self) -> u64 {
+        match self {
+            Self::InflatedBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_INFLATED_BLOCK),
+            Self::DeflateBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_DEFLATE_BLOCK),
+            Self::SortedCodeTable { lengths } => parts_for_instructions(
+                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_SORTED_CODE_LENGTH),
+            ),
+            Self::CanonicalCodeTable { lengths } => parts_for_instructions(
+                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH),
+            ),
+            Self::Bzip2Block => parts_for_instructions(INSTRUCTIONS_FOR_A_BZIP2_BLOCK),
+            Self::CompressedMember => parts_for_instructions(INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER),
+            Self::XzBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_XZ_BLOCK),
+            Self::Lzma2Chunk => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZMA2_CHUNK),
+            Self::LzmaModel { literal_coders } => parts_for_instructions(
+                literal_coders
+                    .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
+                    .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
+            ),
+        }
+    }
+}
+
+const fn parts_for_instructions(instructions: u64) -> u64 {
+    instructions
+        .saturating_mul(PARTS_OF_A_UNIT)
+        .div_ceil(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS)
+}
+
+fn as_count(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -168,14 +226,23 @@ impl WorkMeter {
         work: ByteWork,
         bytes: u64,
     ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(work.parts_for_one_charge_of(bytes))
+    }
+
+    pub fn charge_setup(&self, setup: SetupWork) {
+        self.charge_parts(setup.parts());
+    }
+
+    pub fn charge_setup_within_the_budget(&self, setup: SetupWork) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(setup.parts())
+    }
+
+    #[inline]
+    fn charge_parts_within_the_budget(&self, parts: u64) -> Result<(), InputError> {
         if !self.tally.charging.get() {
             return Ok(());
         }
-        let spent = self
-            .tally
-            .spent_parts
-            .get()
-            .saturating_add(work.parts_for_one_charge_of(bytes));
+        let spent = self.tally.spent_parts.get().saturating_add(parts);
         if self.spent_past_the_allowance(spent) && self.tally.stopping.get() {
             return self.drawn_from_the_reservation_or_refused(spent);
         }

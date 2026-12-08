@@ -226,6 +226,7 @@ dependencies = [
  "flate2",
  "lzma-rust2",
  "memchr",
+ "miniz_oxide",
  "ppmd-rust",
  "sha1",
  "sha2",

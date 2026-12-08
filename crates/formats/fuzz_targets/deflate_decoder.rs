@@ -5,6 +5,7 @@ use std::alloc::System;
 
 use cap::Cap;
 use debar_formats::{DeflateDecoder, DeflateStop};
+use debar_matching::WorkMeter;
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -18,7 +19,7 @@ struct Run {
 }
 
 fn decoded(stream: &[u8], piece: usize, room: usize) -> Run {
-    let mut decoder = DeflateDecoder::zlib();
+    let mut decoder = DeflateDecoder::zlib(WorkMeter::unlimited());
     let mut output = Vec::new();
     let mut held = Vec::new();
     let mut fed = 0usize;
