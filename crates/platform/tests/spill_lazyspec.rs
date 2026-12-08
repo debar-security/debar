@@ -490,6 +490,7 @@ fn substitutions_at_its_being_made_name_draw_another(requirement: &str) {
         );
     }
     everything_put_is_kept_as_it_was(requirement, &places, &put);
+    std::fs::remove_dir_all(places.spill_directory.parent().unwrap()).unwrap();
 }
 
 fn substitute_while_set_up(
@@ -848,28 +849,31 @@ fn a_spill_directory_another_user_could_rearrange_is_refused() {
         set_up_in(&spill_directory, 1);
     }
 
-    for target in [Path::new("/dev/shm"), Path::new("/")] {
-        let links = scratch_directory("trust-links");
-        let link = links.join("planted");
-        std::os::unix::fs::symlink(target, &link).unwrap();
-        let through_the_last = Spill::in_directory(&link, NonZeroUsize::MIN);
-        let through_one_inside = Spill::in_directory(&link.join("tmp"), NonZeroUsize::MIN);
-        for (spill, named) in [(&through_the_last, &link), (&through_one_inside, &link)] {
-            match spill.set_up() {
-                Err(SpillSetupError::SpillDirectoryNotTrusted {
-                    because: NotTrustedBecause::ALinkInItsPath(found),
-                    ..
-                }) => assert_eq!(&found, named, "{requirement}"),
-                other => panic!("{requirement}: a link to {}: {other:?}", target.display()),
-            }
+    let target = scratch_directory("trust-link-target");
+    std::fs::create_dir(target.join("inside")).unwrap();
+    let unrelated = target.with_file_name("debar-spill-unrelated-to-this-target");
+    let _ = std::fs::create_dir(&unrelated);
+    let links = scratch_directory("trust-links");
+    let link = links.join("planted");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    for through in [link.clone(), link.join("inside")] {
+        match Spill::in_directory(&through, NonZeroUsize::MIN).set_up() {
+            Err(SpillSetupError::SpillDirectoryNotTrusted {
+                because: NotTrustedBecause::ALinkInItsPath(found),
+                ..
+            }) => assert_eq!(found, link, "{requirement}"),
+            other => panic!("{requirement}: through {}: {other:?}", through.display()),
         }
+    }
+    for reached in [target.clone(), target.join("inside")] {
+        let made: Vec<_> = std::fs::read_dir(&reached)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name != "inside")
+            .collect();
         assert!(
-            std::fs::read_dir(target).unwrap().all(|entry| !entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("debar-spill-")),
-            "{requirement}: nothing is made where a link points"
+            made.is_empty(),
+            "{requirement}: nothing is made where a link points: {made:?}"
         );
     }
 
