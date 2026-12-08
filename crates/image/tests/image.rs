@@ -282,6 +282,22 @@ fn a_changed_byte_in_the_header_is_refused_at_opening() {
     );
 }
 
+const LAYOUT_BEFORE_DATABASE_BUILD_TIMES: u32 = 11;
+const LAYOUT_VERSION_AT: std::ops::Range<usize> = 8..12;
+
+#[test]
+fn an_image_of_the_layout_before_database_build_times_is_refused_at_opening() {
+    let mut bytes = image_of(&[]);
+    bytes[LAYOUT_VERSION_AT].copy_from_slice(&LAYOUT_BEFORE_DATABASE_BUILD_TIMES.to_le_bytes());
+
+    assert_eq!(
+        Image::open(&bytes).err(),
+        Some(ImageError::UnsupportedLayout {
+            found: LAYOUT_BEFORE_DATABASE_BUILD_TIMES
+        })
+    );
+}
+
 #[test]
 fn a_truncated_image_is_refused() {
     let bytes = image_of(&[]);

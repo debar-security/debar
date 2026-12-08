@@ -5,17 +5,19 @@
 #[allow(dead_code)]
 mod test_container;
 
-use debar_formats::FormatModule;
+use debar_formats::{
+    Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
+};
 use debar_image::{
-    Category, Digest, HashPurpose, HashSignature, HashedSize, Image, Indicator, KindDescription,
-    ObjectKind, OwnBytes, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    TypeFinding,
+    Category, Digest, EngineAlert, HashPurpose, HashSignature, HashedSize, Image, Indicator,
+    KindDescription, ObjectKind, OwnBytes, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, TypeFinding,
 };
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
     CertificateTrust, Completion, Facts, FinishedObject, FormatModules, LayerId, Limit, Matching,
-    ObjectBytes, ObjectObserver, ProcessSpill, ScanReport, ScanSettings, ScanTime,
+    ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime,
     SpillOfTheProcess, Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
@@ -449,13 +451,31 @@ fn a_certificate_table_cut_short_by_a_limit_is_never_cacheable() {
 }
 
 fn scanned_with_trust(file: &[u8], certificate_trust: CertificateTrust) -> ScanReport {
-    scanned_with_trust_and_facts(file, certificate_trust, Facts::NotGathered)
+    scanned_with_trust_within(
+        file,
+        certificate_trust,
+        Facts::NotGathered,
+        Some(MOST_FILES_WITH_THE_TABLE_COUNTED),
+    )
+}
+
+fn scanned_with_trust_and_room(file: &[u8], certificate_trust: CertificateTrust) -> ScanReport {
+    scanned_with_trust_within(file, certificate_trust, Facts::NotGathered, None)
 }
 
 fn scanned_with_trust_and_facts(
     file: &[u8],
     certificate_trust: CertificateTrust,
     facts: Facts,
+) -> ScanReport {
+    scanned_with_trust_within(file, certificate_trust, facts, None)
+}
+
+fn scanned_with_trust_within(
+    file: &[u8],
+    certificate_trust: CertificateTrust,
+    facts: Facts,
+    most_files: Option<u64>,
 ) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
@@ -467,7 +487,7 @@ fn scanned_with_trust_and_facts(
         facts,
         ..ScanSettings::default()
     };
-    settings.limits.most_files = Some(MOST_FILES_WITH_THE_TABLE_COUNTED);
+    settings.limits.most_files = most_files;
     scan_with_modules(
         &image,
         &Held(file),
@@ -535,7 +555,7 @@ fn an_executable_whose_bytes_are_produced_again_is_never_judged_for_trust() {
         .end()
         .finish();
     let file = ContainerWriter::new().regenerated(&signed).end().finish();
-    let held_whole = scanned_with_trust(&signed, CertificateTrust::ByTrustingRules);
+    let held_whole = scanned_with_trust_and_room(&signed, CertificateTrust::ByTrustingRules);
     assert_eq!(
         held_whole.verdict,
         Verdict::Trusted,
@@ -543,11 +563,12 @@ fn an_executable_whose_bytes_are_produced_again_is_never_judged_for_trust() {
         held_whole.limits
     );
 
-    let trusting = scanned_with_trust(&file, CertificateTrust::ByTrustingRules);
-    let not_trusting = scanned_with_trust(&file, CertificateTrust::Never);
+    let trusting = scanned_with_trust_and_room(&file, CertificateTrust::ByTrustingRules);
+    let not_trusting = scanned_with_trust_and_room(&file, CertificateTrust::Never);
 
     assert_ne!(trusting.verdict, Verdict::Trusted);
     assert!(reported_names(&trusting).contains(&DETECTION));
+    assert_eq!(limits_named(&trusting), Vec::<Limit>::new());
     assert_eq!(trusting.verdict, not_trusting.verdict);
     assert_eq!(reported_names(&trusting), reported_names(&not_trusting));
     assert_eq!(limits_named(&trusting), limits_named(&not_trusting));
@@ -645,4 +666,191 @@ fn a_certificate_table_that_leaves_content_unscanned_never_trusts_and_leaves_no_
         trusting.not_scanned, not_trusting.not_scanned,
         "the table's own scan leaves no content-not-scanned record"
     );
+}
+
+const FACT_OF_OVERLAPPING_PARTS: u8 = 2;
+const OVERLAPPING_PARTS_ALERT: &str = "Test.Heuristics.OverlappingParts";
+
+fn scanned_with_overlapping_parts(file: &[u8], alert_named: bool) -> ScanReport {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    if alert_named {
+        builder
+            .name_engine_alert(
+                EngineAlert::OverlappingParts,
+                OVERLAPPING_PARTS_ALERT,
+                Indicator::Strong,
+            )
+            .unwrap();
+    }
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    scan_with_modules(
+        &image,
+        &Held(file),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            facts: Facts::Gathered,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut Unobserved,
+    )
+}
+
+#[test]
+fn a_fact_in_a_certificate_table_ends_trust_only_when_the_image_names_its_alert() {
+    let table = ContainerWriter::new()
+        .fact(FACT_OF_OVERLAPPING_PARTS)
+        .end()
+        .raw(&[0u8; 64])
+        .finish();
+    let file = ContainerWriter::new()
+        .trusted_by_its_signature(&table)
+        .end()
+        .finish();
+
+    let unnamed = scanned_with_overlapping_parts(&file, false);
+    let named = scanned_with_overlapping_parts(&file, true);
+
+    assert_eq!(unnamed.verdict, Verdict::Trusted, "{:?}", unnamed.limits);
+    assert_ne!(named.verdict, Verdict::Trusted);
+    assert_eq!(reported_names(&named), Vec::<&str>::new());
+}
+
+#[test]
+fn a_certificate_table_whose_examination_ends_on_a_detection_is_never_cacheable() {
+    let mut table = CLEAN_TABLE.to_vec();
+    table.extend_from_slice(DETECTED_BODY);
+    let file = ContainerWriter::new()
+        .trusted_by_its_signature(&table)
+        .end()
+        .finish();
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut cacheability = Cacheability::default();
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&file),
+        &ScanSettings::default(),
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut cacheability,
+    );
+
+    assert_ne!(report.verdict, Verdict::Trusted);
+    let table_length = ObjectBytes::length(table.as_slice());
+    let tables: Vec<bool> = cacheability
+        .finished
+        .iter()
+        .filter(|(_, _, length)| *length == table_length)
+        .map(|(_, cacheable, _)| *cacheable)
+        .collect();
+    assert_eq!(
+        tables,
+        vec![false],
+        "a table whose examination a detection ended is not cacheable: {:?}",
+        cacheability.finished
+    );
+}
+
+struct FactsBeyondOnePerByte;
+
+static FACTS_BEYOND_ONE_PER_BYTE: FactsBeyondOnePerByte = FactsBeyondOnePerByte;
+
+const OUTPUTS_BEYOND_ANY_ALLOWANCE: u64 = 1 << 32;
+
+struct UnalertedFacts {
+    left: u64,
+}
+
+impl FormatModule for FactsBeyondOnePerByte {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::BinaryData]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        _object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(UnalertedFacts {
+            left: OUTPUTS_BEYOND_ANY_ALLOWANCE,
+        }))
+    }
+}
+
+impl<'o> PartSource<'o> for UnalertedFacts {
+    fn next(
+        &mut self,
+        _context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if self.left == 0 {
+            return Ok(None);
+        }
+        self.left = self.left.saturating_sub(1);
+        Ok(Some(ModuleOutput::Fact(Fact::ExternalLink)))
+    }
+}
+
+const LISTING_CERTIFICATES_AND_EMITTING_FACTS: &[&dyn FormatModule] = &[
+    &TEST_CONTAINER_MODULE,
+    &SIGNED_TEST_CONTAINER_MODULE,
+    &FACTS_BEYOND_ONE_PER_BYTE,
+];
+
+fn output_allowance_reached(file: &[u8], certificate_trust: CertificateTrust) -> Option<u64> {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        certificate_trust,
+        ..ScanSettings::default()
+    };
+    settings.limits.most_uncounted_module_outputs = 0;
+    let report = scan_with_modules(
+        &image,
+        &Held(file),
+        &settings,
+        FormatModules::new(LISTING_CERTIFICATES_AND_EMITTING_FACTS),
+        &mut Unobserved,
+    );
+    match report.completion {
+        Completion::Incomplete(ScanFailure::ModuleOutputsBeyondBound { most }) => Some(most),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_rejected_certificate_table_leaves_the_output_allowance_as_with_trust_off() {
+    let table_holding_more_than_its_signature = ContainerWriter::new()
+        .stored(&[b't'; 4096])
+        .raw(DETECTED_BODY)
+        .end()
+        .finish();
+    let signed = ContainerWriter::new()
+        .trusted_by_its_signature(&table_holding_more_than_its_signature)
+        .end()
+        .finish();
+    let file = ContainerWriter::new()
+        .stored(&signed)
+        .stored(&detected_part())
+        .end()
+        .finish();
+
+    let trusting = output_allowance_reached(&file, CertificateTrust::ByTrustingRules);
+    let not_trusting = output_allowance_reached(&file, CertificateTrust::Never);
+
+    assert!(
+        not_trusting.is_some(),
+        "the member's facts pass the allowance"
+    );
+    assert_eq!(trusting, not_trusting);
 }

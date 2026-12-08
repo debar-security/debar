@@ -416,6 +416,7 @@ const fn fact_of(code: u8) -> Fact {
             content: EncryptedContent::Archive,
             decryptable: false,
         },
+        2 => Fact::OverlappingParts,
         _ => Fact::ExecutableContent,
     }
 }

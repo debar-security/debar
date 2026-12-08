@@ -535,6 +535,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         work: impl FnOnce(&mut Self) -> Result<T, ScanFailure>,
     ) -> Result<(T, TrustsWork), ScanFailure> {
         let the_scans_ledger = self.ledger.charging_trust_instead(trust_work.clone());
+        let outputs_before = (self.uncounted_outputs, self.uncounted_outputs_allowed);
         let done = work(self);
         let ended_or_not = if self.ledger.signature_trusts_work_ended() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
@@ -546,6 +547,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if self.current().trusted_by_its_signature {
             self.ledger
                 .count_the_admissions_of(&signature_trusts_ledger);
+        } else {
+            (self.uncounted_outputs, self.uncounted_outputs_allowed) = outputs_before;
         }
         Ok((done?, ended_or_not))
     }
@@ -688,6 +691,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         self.layers.push(Arrival::Part, bytes);
         let flow = self.object_steps(kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
+        if self.ledger.signature_trusts_work_ended() {
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        }
         self.finish_layer_after(&flow);
         let table = self.layers.pop();
         if flow? == Flow::Abort {
@@ -1122,21 +1128,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
-        if self.ledger.charges_signature_trust() {
-            if left_unscanned_by(fact).is_some() {
-                self.layers.mark_each_from_the_current_up_not_to_be_cached();
-                self.ledger.end_signature_trusts_work();
-                return Ok(Flow::Abort);
-            }
-            if alerted_for(fact).is_some() {
-                self.ledger.end_signature_trusts_work();
-                return Ok(Flow::Abort);
-            }
-            return Ok(Flow::Continue);
-        }
         self.record_fact(fact);
         if let Some(left) = left_unscanned_by(fact) {
             self.record_left_unscanned(left);
+            if self.ledger.charges_signature_trust() {
+                return Ok(Flow::Abort);
+            }
         }
         let Some(alert) = alerted_for(fact) else {
             return Ok(Flow::Continue);
@@ -1214,14 +1211,15 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
+        if self.ledger.charges_signature_trust() {
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
+            self.ledger.end_signature_trusts_work();
+            return;
+        }
         if self.settings.not_scanned == NotScannedRecords::Dropped {
             return;
         }
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
-        if self.ledger.charges_signature_trust() {
-            self.ledger.end_signature_trusts_work();
-            return;
-        }
         if let Some(record) = self
             .not_scanned
             .iter_mut()
