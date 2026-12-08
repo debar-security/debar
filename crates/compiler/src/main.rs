@@ -8,8 +8,7 @@ use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{CONFINEMENT_LINE_PREFIX, compile_to_files};
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
-    Confinement, MemoryLimit, MissingFilter, NotEnforced, confine_this_process,
-    limit_this_process_memory,
+    Confinement, MemoryLimit, MissingFilter, confine_this_process, limit_this_process_memory,
 };
 
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
@@ -119,17 +118,6 @@ fn bound_this_process(request: &Request) -> Result<(), ExitCode> {
             eprintln!("{CONFINEMENT_LINE_PREFIX}confined");
             Ok(())
         }
-        Ok(Confinement::Partial { not_enforced, .. }) => {
-            let not_enforced: Vec<&str> = not_enforced
-                .iter()
-                .map(|right| not_enforced_name(*right))
-                .collect();
-            eprintln!(
-                "{CONFINEMENT_LINE_PREFIX}partly confined, not enforcing {}",
-                not_enforced.join(" and ")
-            );
-            refuse_unless_optional(request.confinement)
-        }
         Ok(Confinement::Unconfined { missing }) => {
             let missing: Vec<&str> = missing.iter().map(|filter| missing_name(*filter)).collect();
             eprintln!(
@@ -150,13 +138,6 @@ fn refuse_unless_optional(asked: ConfinementAsked) -> Result<(), ExitCode> {
         Err(ExitCode::from(CONFINEMENT_REFUSED))
     } else {
         Ok(())
-    }
-}
-
-fn not_enforced_name(right: NotEnforced) -> &'static str {
-    match right {
-        NotEnforced::TruncatingFilesOutsideTheFolders => "truncating files outside its folders",
-        NotEnforced::SignalsToOtherProcesses => "signals to other processes",
     }
 }
 

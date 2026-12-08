@@ -529,8 +529,7 @@ fn update_outcome_line(outcome: &UpdateOutcome) -> String {
         } => {
             let confinement = match confinement {
                 CompileConfinement::Confined => "compiled confined".to_owned(),
-                CompileConfinement::PartlyConfined { reported }
-                | CompileConfinement::Unconfined { reported } => format!("compiled {reported}"),
+                CompileConfinement::Unconfined { reported } => format!("compiled {reported}"),
             };
             format!(
                 "debar: published generation {generation}, {confinement}: {}",

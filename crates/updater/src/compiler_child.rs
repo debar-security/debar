@@ -11,12 +11,10 @@ const COMPILER_PROGRAM: &str = "debar-compiler";
 const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
 const CONFINEMENT_REFUSED: i32 = 3;
 const CONFINED: &str = "confined";
-const PARTLY_CONFINED: &str = "partly confined";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompileConfinement {
     Confined,
-    PartlyConfined { reported: String },
     Unconfined { reported: String },
 }
 
@@ -72,11 +70,6 @@ fn confinement_reported(error_output: &str) -> CompileConfinement {
         .find_map(|line| line.strip_prefix(CONFINEMENT_LINE_PREFIX));
     match reported {
         Some(CONFINED) => CompileConfinement::Confined,
-        Some(partial) if partial.starts_with(PARTLY_CONFINED) => {
-            CompileConfinement::PartlyConfined {
-                reported: partial.to_owned(),
-            }
-        }
         Some(other) => CompileConfinement::Unconfined {
             reported: other.to_owned(),
         },
