@@ -33,14 +33,14 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## PDF streams filtered only by LZWDecode or RunLengthDecode
 
-- **What**: A PDF stream whose filters are only `LZWDecode` or `RunLengthDecode`.
+- **What**: A PDF stream whose filters are only `LZWDecode` or `RunLengthDecode`, unless its object is also marked as an embedded file, page contents, a script, an open action or a launch action: those are decoded as child objects.
 - **What Debar does instead**: The stream is not an object of its own and is not decoded; its stored bytes stay part of the PDF, which is matched as its own bytes. No record is made: no signature observes such a stream as an object (`specs/pdf-documents.lazyspec.md`, "A PDF's Streams Are Scanned As Their Decoded Bytes").
 - **Why**: Signatures were written against objects that do not include these streams, and Debar produces the same objects (Constitution §2). Adding them would change what a signature can match, which needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-11-28.
 
 ## PDF image streams that are not JPEG
 
-- **What**: A PDF image stream that is not a JPEG (`DCTDecode`).
+- **What**: A PDF image stream with neither the `DCTDecode` filter (JPEG) nor the `JBIG2Decode` filter. An image stream with either is a child object holding its stored bytes.
 - **What Debar does instead**: The stream is not an object of its own; its stored bytes stay part of the PDF, which is matched as its own bytes. No record is made: no signature observes such a stream as an object (`specs/pdf-documents.lazyspec.md`, "A PDF's Streams Are Scanned As Their Decoded Bytes").
 - **Why**: As above: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-11-28.
@@ -95,7 +95,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: Nothing is decrypted.
   - A stored ZIP member flagged as encrypted is matched as the bytes the archive stores for it.
   - A compressed ZIP member flagged as encrypted, a deflated one for example, is decoded as if it were not encrypted. When that decoding fails, the member produces no object and nothing of it is matched on its own.
-  - No file of an encrypted 7z folder is scanned, and an archive with an encrypted header has no entry scanned; its other folders are.
+  - An archive with an encrypted header has no entry tested or scanned. In an archive with a readable header, no file of an encrypted folder is scanned, and the files of its other folders are.
   - A protected OLE2 document's streams are matched as stored.
   - Native mode reports nothing about the encryption, and the verdict does not change: with nothing detected the file is reported nothing found, a defect, [#170](https://github.com/debar-security/debar/issues/170) and [#255](https://github.com/debar-security/debar/issues/255).
 - **Why**: Not built yet. Debar tries no password: reading a password database is listed as not built (`architecture-overview/ARCHITECTURE.md`, "What is not scanned").
@@ -103,10 +103,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## 7z folders compressed by a method Debar does not read
 
-- **What**: A 7z folder compressed by a method other than copy, LZMA, LZMA2 and PPMd (with the x86 and ARM branch filters and BCJ2), such as Deflate.
+- **What**: A 7z folder that is not one of these: a single copy, LZMA, LZMA2 or PPMd coder; one of them followed by the x86 or ARM branch filter; or BCJ2 with its main, call and jump streams each copy, LZMA, LZMA2 or PPMd. That leaves out other methods such as Deflate, and other filters such as Delta and the PowerPC, IA-64, SPARC, ARM Thumb and ARM64 branch filters, alone or after LZMA2.
 - **What Debar does instead**: The file that starts the folder's decoding is not scanned. Each later file of that folder is cut from what was decoded before the failure, followed by zeros, and is scanned when its own check holds or it has none. The scan names `damaged-structure` among the limits reached, and with nothing detected is reported not wholly scanned (`specs/seven-zip-archives.lazyspec.md`).
-- **Why**: Not built yet. No piece or issue builds these methods.
-- **Status**: Not yet. No issue.
+- **Why**: Not built yet. [#263](https://github.com/debar-security/debar/issues/263) is where it is decided which of them to build.
+- **Status**: Not yet. [#263](https://github.com/debar-security/debar/issues/263).
 
 ## PDF decryption
 
