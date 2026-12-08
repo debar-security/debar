@@ -303,6 +303,14 @@ fn allowing_only(
 
 fn refusing(architecture: Architecture, refused: &[u32]) -> Option<Vec<Instruction>> {
     let mut program = Program::checking_the_architecture(architecture);
+    if let Some(first_foreign) = architecture.first_foreign_number {
+        program.jump_to(
+            JUMP_IF_AT_LEAST,
+            first_foreign,
+            Target::Refuse,
+            Branch::IfTrue,
+        );
+    }
     for number in refused {
         program.jump_to(JUMP_IF_EQUAL, *number, Target::Refuse, Branch::IfTrue);
     }
@@ -516,6 +524,33 @@ mod tests {
             for allowed in [0, 1, 108, 110, 111, 113, 470] {
                 assert_eq!(verdict(&program, architecture.audit_code, allowed), ALLOW);
             }
+        }
+    }
+
+    #[test]
+    fn the_group_filter_refuses_the_numbers_of_a_foreign_calling_convention() {
+        let program = refusing(X86_64, &[109, 112]).unwrap();
+        for foreign in [0x4000_0000, 0x4000_006d, 0x4000_0070, u32::MAX] {
+            assert_eq!(
+                verdict(&program, X86_64.audit_code, foreign),
+                REFUSE_AS_NOT_PERMITTED,
+                "{foreign:#x}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn this_machine_s_group_filter_refuses_leaving_the_group_by_a_foreign_number() {
+        let architecture = THIS_ARCHITECTURE.unwrap();
+        let program = installed(&SystemCallFilter::keeping_every_process_in_its_group().unwrap());
+        for call in [libc::SYS_setsid, libc::SYS_setpgid] {
+            let foreign = 0x4000_0000 | u32::try_from(call).unwrap();
+            assert_eq!(
+                verdict(&program, architecture.audit_code, foreign),
+                REFUSE_AS_NOT_PERMITTED,
+                "{foreign:#x}"
+            );
         }
     }
 
