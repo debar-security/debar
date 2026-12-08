@@ -268,8 +268,20 @@ pub struct ProgramFunction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalSpan {
+    pub offset: u32,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramGlobals {
+    pub length: u32,
+    pub spans: Vec<GlobalSpan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramBody {
-    pub globals: Vec<u8>,
+    pub globals: ProgramGlobals,
     pub functions: Vec<ProgramFunction>,
 }
 
@@ -427,6 +439,7 @@ pub struct ProgramsMalformed;
 pub enum ProgramsNotBuilt {
     TooLarge,
     OperandBeyondForm,
+    GlobalSpanBeyondGlobals,
 }
 
 impl From<RecordTooLarge> for ProgramsNotBuilt {
@@ -942,7 +955,8 @@ pub fn build(
             .flag(program.body.is_some());
         if let Some(body) = &program.body {
             fields
-                .bytes(&body.globals)?
+                .u32(body.globals.length)
+                .bytes(globals_spans(&body.globals)?.as_slice())?
                 .count_of(body.functions.len())?;
             for function in &body.functions {
                 let mut function_fields = RecordFields::default();
@@ -953,6 +967,25 @@ pub fn build(
         writer.record(&fields)?;
     }
     Ok(writer.finish())
+}
+
+fn globals_spans(globals: &ProgramGlobals) -> Result<RecordFields, ProgramsNotBuilt> {
+    let mut fields = RecordFields::default();
+    fields.count_of(globals.spans.len())?;
+    for span in &globals.spans {
+        if !span_within(globals.length, span.offset, span.bytes.len()) {
+            return Err(ProgramsNotBuilt::GlobalSpanBeyondGlobals);
+        }
+        fields.u32(span.offset).bytes(&span.bytes)?;
+    }
+    Ok(fields)
+}
+
+fn span_within(length: u32, offset: u32, bytes: usize) -> bool {
+    u32::try_from(bytes)
+        .ok()
+        .and_then(|bytes| offset.checked_add(bytes))
+        .is_some_and(|end| end <= length)
 }
 
 #[derive(Clone)]
@@ -1040,8 +1073,60 @@ pub struct ProgramRecord<'m> {
 }
 
 #[derive(Clone, Copy)]
+pub struct GlobalsView<'m> {
+    pub length: u32,
+    span_count: usize,
+    spans: &'m [u8],
+}
+
+impl<'m> GlobalsView<'m> {
+    pub fn spans(&self) -> impl Iterator<Item = Result<(u32, &'m [u8]), ProgramsMalformed>> + 'm {
+        let mut fields = FieldReader::over(self.spans);
+        let length = self.length;
+        let mut framed = true;
+        (0..self.span_count).map_while(move |_| {
+            if !framed {
+                return None;
+            }
+            let span = span_of(&mut fields, length);
+            framed = span.is_ok();
+            Some(span)
+        })
+    }
+}
+
+fn span_of<'m>(
+    fields: &mut FieldReader<'m>,
+    length: u32,
+) -> Result<(u32, &'m [u8]), ProgramsMalformed> {
+    let offset = fields.u32()?;
+    let bytes = fields.bytes()?;
+    if span_within(length, offset, bytes.len()) {
+        Ok((offset, bytes))
+    } else {
+        Err(ProgramsMalformed)
+    }
+}
+
+fn globals_of(length: u32, spans: &[u8]) -> Result<GlobalsView<'_>, ProgramsMalformed> {
+    let mut fields = FieldReader::over(spans);
+    let span_count = fields.count(8)?;
+    let globals = GlobalsView {
+        length,
+        span_count,
+        spans: fields.rest(),
+    };
+    let mut walked = FieldReader::over(globals.spans);
+    for _ in 0..span_count {
+        span_of(&mut walked, length)?;
+    }
+    walked.finish()?;
+    Ok(globals)
+}
+
+#[derive(Clone, Copy)]
 pub struct BodyView<'m> {
-    pub globals: &'m [u8],
+    pub globals: GlobalsView<'m>,
     function_count: u32,
     functions: &'m [u8],
 }
@@ -1146,7 +1231,8 @@ fn program_of(mut fields: FieldReader<'_>) -> Result<ProgramRecord<'_>, Programs
     let from_signed_container = fields.flag()?;
     let triggered = fields.flag()?;
     let body = if fields.flag()? {
-        let globals = fields.bytes()?;
+        let length = fields.u32()?;
+        let globals = globals_of(length, fields.bytes()?)?;
         let function_count = u32::try_from(fields.count(4)?).map_err(|_| ProgramsMalformed)?;
         let functions = fields.rest();
         let mut framing = FieldReader::over(functions);

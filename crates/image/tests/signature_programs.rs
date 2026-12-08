@@ -3,9 +3,10 @@
 
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    HostCall, Image, ImageBuilder, ImageError, MOST_OPERAND_OFFSET, Operand, PointerNumbering,
-    ProgramBody, ProgramFunction, ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt,
-    Shift, SignatureProgram, SignaturePrograms, Width, build_program_section,
+    GlobalSpan, HostCall, Image, ImageBuilder, ImageError, MOST_OPERAND_OFFSET, Operand,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
+    ProgramKind, ProgramRules, ProgramsNotBuilt, Shift, SignatureProgram, SignaturePrograms, Width,
+    build_program_section,
 };
 
 fn rules() -> ProgramRules {
@@ -344,6 +345,26 @@ fn return_value(seed: &mut Seeded) -> ProgramInstruction {
     }
 }
 
+fn globals(seed: &mut Seeded) -> ProgramGlobals {
+    let length = seed.below(1 << 31);
+    let spans = (0..seed.below(4))
+        .map(|_| {
+            let bytes: Vec<u8> = (0..seed.below(16)).map(|_| seed.byte()).collect();
+            let room = length.saturating_sub(u32::try_from(bytes.len()).unwrap());
+            GlobalSpan {
+                offset: seed.below(u64::from(room).checked_add(1).unwrap()),
+                bytes,
+            }
+        })
+        .filter(|span| {
+            span.offset
+                .checked_add(u32::try_from(span.bytes.len()).unwrap())
+                .is_some_and(|end| end <= length)
+        })
+        .collect();
+    ProgramGlobals { length, spans }
+}
+
 fn program(seed: &mut Seeded) -> SignatureProgram {
     let functions = (0..seed.below(4))
         .map(|_| ProgramFunction {
@@ -366,9 +387,7 @@ fn program(seed: &mut Seeded) -> SignatureProgram {
         from_signed_container: seed.below(2) == 1,
         triggered: seed.below(2) == 1,
         body: (seed.below(4) != 0).then(|| ProgramBody {
-            globals: (0..seed.below(64))
-                .map(|_| seed.word().to_le_bytes()[0])
-                .collect(),
+            globals: globals(seed),
             functions,
         }),
     }
@@ -387,7 +406,20 @@ fn read_back(programs: &[SignatureProgram]) -> Vec<SignatureProgram> {
                 from_signed_container: record.from_signed_container,
                 triggered: record.triggered,
                 body: record.body.map(|body| ProgramBody {
-                    globals: body.globals.to_vec(),
+                    globals: ProgramGlobals {
+                        length: body.globals.length,
+                        spans: body
+                            .globals
+                            .spans()
+                            .map(|span| {
+                                let (offset, bytes) = span.unwrap();
+                                GlobalSpan {
+                                    offset,
+                                    bytes: bytes.to_vec(),
+                                }
+                            })
+                            .collect(),
+                    },
                     functions: body
                         .functions()
                         .map(|function| {
@@ -429,7 +461,10 @@ fn returning_operand(operand: Operand) -> SignatureProgram {
         from_signed_container: false,
         triggered: true,
         body: Some(ProgramBody {
-            globals: Vec::new(),
+            globals: ProgramGlobals {
+                length: 0,
+                spans: Vec::new(),
+            },
             functions: vec![ProgramFunction {
                 frame_bytes: 8,
                 constants_at: 8,
@@ -454,6 +489,29 @@ fn the_largest_operand_offset_reads_back_and_the_next_is_refused() {
             &[returning_operand(Operand::Global(MOST_OPERAND_OFFSET + 1))]
         ),
         Err(ProgramsNotBuilt::OperandBeyondForm)
+    );
+}
+
+#[test]
+fn a_global_span_reaching_past_the_globals_is_refused() {
+    let mut fits = returning_operand(Operand::Zero);
+    if let Some(body) = &mut fits.body {
+        body.globals = ProgramGlobals {
+            length: 8,
+            spans: vec![GlobalSpan {
+                offset: 4,
+                bytes: vec![1; 4],
+            }],
+        };
+    }
+    assert_eq!(read_back(std::slice::from_ref(&fits)), vec![fits.clone()]);
+    let mut past = fits;
+    if let Some(body) = &mut past.body {
+        body.globals.spans[0].offset = 5;
+    }
+    assert_eq!(
+        build_program_section(&rules(), &[past]),
+        Err(ProgramsNotBuilt::GlobalSpanBeyondGlobals)
     );
 }
 

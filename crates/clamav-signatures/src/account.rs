@@ -51,7 +51,9 @@ pub struct Account {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramAccount {
+    pub container: String,
     pub identifier: String,
+    pub image_program: debar_image::SignatureProgramId,
     pub readiness: ProgramReadiness,
 }
 

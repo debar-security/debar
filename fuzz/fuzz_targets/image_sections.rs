@@ -6,7 +6,7 @@ use debar_image::{
     ExecutableAnchor, HashPurpose, HashSignature, HashedSize, IconGroups, IconMetrics,
     IconSignature, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, PartMemory, PartitionKey, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
+    PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction, ProgramKind, ProgramRules, ProgramsMalformed, RecognitionRank,
     SignatureGroup, SignatureProgram, SignaturePrograms, TypeFinding, TypingRules, UrlList,
     UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
@@ -86,7 +86,10 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         from_signed_container: false,
         triggered: true,
         body: Some(ProgramBody {
-            globals: vec![0; 8],
+            globals: ProgramGlobals {
+                length: 8,
+                spans: Vec::new(),
+            },
             functions: vec![ProgramFunction {
                 frame_bytes: 8,
                 constants_at: 0,
@@ -374,6 +377,9 @@ fn every_part_of(programs: &SignaturePrograms<'_>) -> Result<(), ProgramsMalform
         let Some(body) = program?.body else {
             continue;
         };
+        for span in body.globals.spans() {
+            span?;
+        }
         for function in body.functions() {
             let function = function?;
             let _ = function.constants().count();

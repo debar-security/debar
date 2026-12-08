@@ -1,7 +1,8 @@
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    HostCall, MOST_OPERAND_OFFSET, Operand, PointerNumbering, ProgramBody, ProgramFunction,
-    ProgramInstruction as Lowered, ProgramKind, ProgramRules, Shift, Width,
+    GlobalSpan, HostCall, MOST_OPERAND_OFFSET, Operand, PointerNumbering, ProgramBody,
+    ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules,
+    Shift, Width,
 };
 
 use crate::parsed_program::{
@@ -18,7 +19,6 @@ const POINTER_BYTES: u32 = 8;
 const STRUCT_ALIGNMENT: u32 = 8;
 const CONSTANT_BYTES: u32 = 8;
 const FRAME_ALIGNMENT: u32 = 8;
-const DEEPEST_TYPE: usize = 64;
 const ENGINE_GLOBALS: u64 = 0x8000;
 const FUNCTIONALITY_LEVEL_ANSWER: u32 = 234;
 const LITTLE_ENDIAN_ANSWER: u32 = 0;
@@ -39,7 +39,6 @@ const SUBSIGNATURE_SLOTS: u32 = 64;
 const NEVER_MATCHED: u64 = 0xffff_fffe;
 const MOST_ACTIVE_FRAMES: u32 = 10_001;
 const LARGEST_FRAME: u32 = 65_535;
-const LARGEST_GLOBALS: u32 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProgramNeed {
@@ -135,7 +134,7 @@ pub fn lower(program: &ParsedProgram<'_>, triggered: bool) -> Lowering {
     let lowered = lower_functions(&types, &globals, &program.functions);
     match lowered {
         Ok(functions) if needs.is_empty() => Lowering::Runnable(ProgramBody {
-            globals: globals.bytes,
+            globals: globals.starting,
             functions,
         }),
         Ok(_) => Lowering::NotYetRunnable(needs),
@@ -234,9 +233,21 @@ fn integer_type_layout(id: u16) -> Option<Layout> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum LayoutState {
+    Unvisited,
+    InProgress,
+    Known(Result<Layout, ProgramNeed>),
+}
+
+enum Visit {
+    Enter(usize),
+    Leave(usize),
+}
+
 struct Types<'t> {
     defined: &'t [ProgramType],
-    layouts: Vec<Option<Result<Layout, ProgramNeed>>>,
+    layouts: Vec<LayoutState>,
     member_offsets: Vec<Vec<u32>>,
 }
 
@@ -244,22 +255,23 @@ impl<'t> Types<'t> {
     fn new(defined: &'t [ProgramType]) -> Self {
         let mut types = Self {
             defined,
-            layouts: vec![None; defined.len()],
+            layouts: vec![LayoutState::Unvisited; defined.len()],
             member_offsets: vec![Vec::new(); defined.len()],
         };
         for index in 0..defined.len() {
-            if let Some(id) = u16::try_from(index)
-                .ok()
-                .and_then(|index| FIRST_DEFINED_TYPE.checked_add(index))
-            {
-                let _ = types.compute(id, 0);
-            }
+            types.lay_out_from(index);
         }
         types
     }
 
     fn defined_index(id: u16) -> Option<usize> {
         id.checked_sub(FIRST_DEFINED_TYPE).map(usize::from)
+    }
+
+    fn defined_id(index: usize) -> Option<u16> {
+        u16::try_from(index)
+            .ok()
+            .and_then(|index| FIRST_DEFINED_TYPE.checked_add(index))
     }
 
     fn shape(&self, id: u16) -> Option<Shape<'t>> {
@@ -283,35 +295,46 @@ impl<'t> Types<'t> {
         })
     }
 
-    fn compute(&mut self, id: u16, depth: usize) -> Result<Layout, ProgramNeed> {
-        if let Some(layout) = integer_type_layout(id) {
-            return Ok(layout);
+    fn held_within(&self, index: usize) -> &'t [u16] {
+        match self.defined.get(index) {
+            Some(ProgramType::PackedStruct(members) | ProgramType::Struct(members)) => members,
+            Some(ProgramType::Array { element, .. }) => std::slice::from_ref(element),
+            Some(ProgramType::Pointer(_) | ProgramType::Function { .. }) | None => &[],
         }
-        let Some(index) = Self::defined_index(id) else {
-            return self
-                .shape(id)
-                .map(|_| integer_layout(POINTER_BYTES))
-                .ok_or(ProgramNeed::LayoutBeyondForm);
-        };
-        if let Some(known) = self.layouts.get(index).copied().flatten() {
-            return known;
-        }
-        let slot = self
-            .layouts
-            .get_mut(index)
-            .ok_or(ProgramNeed::LayoutBeyondForm)?;
-        *slot = Some(Err(ProgramNeed::LayoutBeyondForm));
-        if depth > DEEPEST_TYPE {
-            return Err(ProgramNeed::LayoutBeyondForm);
-        }
-        let layout = self.computed(id, index, depth.saturating_add(1));
-        if let Some(slot) = self.layouts.get_mut(index) {
-            *slot = Some(layout);
-        }
-        layout
     }
 
-    fn computed(&mut self, id: u16, index: usize, depth: usize) -> Result<Layout, ProgramNeed> {
+    fn lay_out_from(&mut self, root: usize) {
+        let mut pending = vec![Visit::Enter(root)];
+        while let Some(visit) = pending.pop() {
+            match visit {
+                Visit::Enter(index) => {
+                    let Some(state) = self.layouts.get_mut(index) else {
+                        continue;
+                    };
+                    if !matches!(state, LayoutState::Unvisited) {
+                        continue;
+                    }
+                    *state = LayoutState::InProgress;
+                    pending.push(Visit::Leave(index));
+                    pending.extend(
+                        self.held_within(index)
+                            .iter()
+                            .filter_map(|held| Self::defined_index(*held))
+                            .map(Visit::Enter),
+                    );
+                }
+                Visit::Leave(index) => {
+                    let layout = self.laid_out(index);
+                    if let Some(state) = self.layouts.get_mut(index) {
+                        *state = LayoutState::Known(layout);
+                    }
+                }
+            }
+        }
+    }
+
+    fn laid_out(&mut self, index: usize) -> Result<Layout, ProgramNeed> {
+        let id = Self::defined_id(index).ok_or(ProgramNeed::LayoutBeyondForm)?;
         Ok(match self.shape(id).ok_or(ProgramNeed::LayoutBeyondForm)? {
             Shape::Pointer(_) | Shape::Function => integer_layout(POINTER_BYTES),
             Shape::Members(members) => {
@@ -320,7 +343,7 @@ impl<'t> Types<'t> {
                 for member in members {
                     offsets.push(size);
                     size = size
-                        .checked_add(self.compute(*member, depth)?.size)
+                        .checked_add(self.layout(*member)?.size)
                         .ok_or(ProgramNeed::LayoutBeyondForm)?;
                 }
                 if let Some(slot) = self.member_offsets.get_mut(index) {
@@ -332,7 +355,7 @@ impl<'t> Types<'t> {
                 }
             }
             Shape::Array { length, element } => {
-                let element = self.compute(element, depth)?;
+                let element = self.layout(element)?;
                 Layout {
                     size: element
                         .size
@@ -353,12 +376,12 @@ impl<'t> Types<'t> {
                 .shape(id)
                 .map(|_| integer_layout(POINTER_BYTES))
                 .ok_or(ProgramNeed::LayoutBeyondForm),
-            Some(index) => self
-                .layouts
-                .get(index)
-                .copied()
-                .flatten()
-                .unwrap_or(Err(ProgramNeed::LayoutBeyondForm)),
+            Some(index) => match self.layouts.get(index) {
+                Some(LayoutState::Known(layout)) => *layout,
+                Some(LayoutState::Unvisited | LayoutState::InProgress) | None => {
+                    Err(ProgramNeed::LayoutBeyondForm)
+                }
+            },
         }
     }
 
@@ -425,7 +448,7 @@ fn width_class(type_id: u16) -> Width {
 
 struct GlobalLayout {
     offsets: Vec<u32>,
-    bytes: Vec<u8>,
+    starting: ProgramGlobals,
 }
 
 fn composed_pointer(region: i32, offset: u32) -> u64 {
@@ -444,12 +467,12 @@ impl GlobalLayout {
                 .ok_or(ProgramNeed::LayoutBeyondForm)?;
             offsets.push(offset);
         }
-        if end > LARGEST_GLOBALS {
-            return Err(ProgramNeed::LayoutBeyondForm);
-        }
         let mut layout = Self {
             offsets,
-            bytes: vec![0; usize::try_from(end).map_err(|_| ProgramNeed::LayoutBeyondForm)?],
+            starting: ProgramGlobals {
+                length: end,
+                spans: Vec::new(),
+            },
         };
         for (global, offset) in globals.iter().zip(layout.offsets.clone()) {
             layout.initialise(types, globals.len(), global, offset)?;
@@ -481,12 +504,11 @@ impl GlobalLayout {
         global: &ProgramGlobal,
         offset: u32,
     ) -> Result<(), ProgramNeed> {
-        let start = usize::try_from(offset).map_err(|_| ProgramNeed::LayoutBeyondForm)?;
         if global.type_id >= BUILT_IN_POINTERS && types.is_pointer(global.type_id) {
             let value = self
                 .pointer_target(global_count, global)
                 .map_or(0, |(region, at)| composed_pointer(region, at));
-            return self.write(start, &value.to_le_bytes());
+            return self.write(offset, value.to_le_bytes().to_vec());
         }
         let Some(Shape::Array { element, .. }) = types.shape(global.type_id) else {
             return Ok(());
@@ -498,25 +520,26 @@ impl GlobalLayout {
             33..=64 => 8,
             _ => return Ok(()),
         };
-        for (index, component) in global.initial.iter().enumerate() {
-            let at = index
-                .checked_mul(element_bytes)
-                .and_then(|at| at.checked_add(start))
-                .ok_or(ProgramNeed::LayoutBeyondForm)?;
-            let bytes = component.to_le_bytes();
-            self.write(at, bytes.get(..element_bytes).unwrap_or_default())?;
+        if global.initial.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let elements = global
+            .initial
+            .iter()
+            .flat_map(|component| component.to_le_bytes().into_iter().take(element_bytes))
+            .collect();
+        self.write(offset, elements)
     }
 
-    fn write(&mut self, at: usize, value: &[u8]) -> Result<(), ProgramNeed> {
-        let end = at
-            .checked_add(value.len())
+    fn write(&mut self, offset: u32, bytes: Vec<u8>) -> Result<(), ProgramNeed> {
+        let end = u32::try_from(bytes.len())
+            .ok()
+            .and_then(|length| offset.checked_add(length))
             .ok_or(ProgramNeed::LayoutBeyondForm)?;
-        self.bytes
-            .get_mut(at..end)
-            .ok_or(ProgramNeed::LayoutBeyondForm)?
-            .copy_from_slice(value);
+        if end > self.starting.length {
+            return Err(ProgramNeed::LayoutBeyondForm);
+        }
+        self.starting.spans.push(GlobalSpan { offset, bytes });
         Ok(())
     }
 
@@ -653,9 +676,67 @@ struct FunctionLowering<'l> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Position {
-    Value,
-    Pointer,
+enum StackValueRead {
+    Contents,
+    Address,
+}
+
+fn stack_value_read(operation: ProgramOperation, position: usize) -> StackValueRead {
+    use ProgramOperation as Op;
+    let address = match operation {
+        Op::Load | Op::ElementPointerFromStart | Op::PointerToInteger64 => position == 0,
+        Op::MemorySet
+        | Op::MemoryCopy
+        | Op::MemoryMove
+        | Op::MemoryCompare
+        | Op::PointerDifference32 => position < 2,
+        Op::CallFunction | Op::CallApi => true,
+        Op::Add
+        | Op::Subtract
+        | Op::Multiply
+        | Op::UnsignedDivide
+        | Op::SignedDivide
+        | Op::UnsignedRemainder
+        | Op::SignedRemainder
+        | Op::ShiftLeft
+        | Op::LogicalShiftRight
+        | Op::ArithmeticShiftRight
+        | Op::And
+        | Op::Or
+        | Op::Xor
+        | Op::Truncate
+        | Op::SignExtend
+        | Op::ZeroExtend
+        | Op::Branch
+        | Op::Jump
+        | Op::Return
+        | Op::ReturnVoid
+        | Op::CompareEqual
+        | Op::CompareNotEqual
+        | Op::CompareUnsignedGreater
+        | Op::CompareUnsignedGreaterOrEqual
+        | Op::CompareUnsignedLess
+        | Op::CompareUnsignedLessOrEqual
+        | Op::CompareSignedGreater
+        | Op::CompareSignedGreaterOrEqual
+        | Op::CompareSignedLessOrEqual
+        | Op::CompareSignedLess
+        | Op::Select
+        | Op::Copy
+        | Op::ElementPointer
+        | Op::ElementPointerNested
+        | Op::Store
+        | Op::IsBigEndian
+        | Op::Abort
+        | Op::ByteSwap16
+        | Op::ByteSwap32
+        | Op::ByteSwap64 => false,
+    };
+    if address {
+        StackValueRead::Address
+    } else {
+        StackValueRead::Contents
+    }
 }
 
 impl FunctionLowering<'_> {
@@ -689,7 +770,11 @@ impl FunctionLowering<'_> {
         }
     }
 
-    fn operand(&self, operand: ProgramOperand, position: Position) -> Result<Operand, ProgramNeed> {
+    fn operand(
+        &self,
+        operand: ProgramOperand,
+        read: StackValueRead,
+    ) -> Result<Operand, ProgramNeed> {
         match operand {
             ProgramOperand::Value(id) => {
                 let offset = within_form(self.frame.slot(id)?)?;
@@ -698,7 +783,7 @@ impl FunctionLowering<'_> {
                     .values
                     .get(usize::try_from(id).map_err(|_| ProgramNeed::LayoutBeyondForm)?)
                     .is_some_and(|value| value.stack_allocated);
-                Ok(if alloca && position == Position::Pointer {
+                Ok(if alloca && read == StackValueRead::Address {
                     Operand::FrameAddress(offset)
                 } else {
                     Operand::Frame(offset)
@@ -715,17 +800,12 @@ impl FunctionLowering<'_> {
         }
     }
 
-    fn nth(
-        &self,
-        instruction: &ProgramInstruction,
-        index: usize,
-        position: Position,
-    ) -> Result<Operand, ProgramNeed> {
+    fn nth(&self, instruction: &ProgramInstruction, index: usize) -> Result<Operand, ProgramNeed> {
         let operand = *instruction
             .operands
             .get(index)
             .ok_or(ProgramNeed::LayoutBeyondForm)?;
-        self.operand(operand, position)
+        self.operand(operand, stack_value_read(instruction.operation, index))
     }
 
     fn destination(&self, instruction: &ProgramInstruction) -> Result<u32, ProgramNeed> {
@@ -745,18 +825,17 @@ impl FunctionLowering<'_> {
 
     #[allow(clippy::too_many_lines)]
     fn instruction(&mut self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
-        use Position::{Pointer, Value};
         let width = width_class(instruction.result_type);
-        let first = |this: &Self, position| this.nth(instruction, 0, position);
-        let second = |this: &Self, position| this.nth(instruction, 1, position);
-        let third = |this: &Self, position| this.nth(instruction, 2, position);
+        let first = |this: &Self| this.nth(instruction, 0);
+        let second = |this: &Self| this.nth(instruction, 1);
+        let third = |this: &Self| this.nth(instruction, 2);
         let arithmetic = |this: &Self, operation| -> Result<Lowered, ProgramNeed> {
             Ok(Lowered::Arithmetic {
                 operation,
                 width,
                 destination: this.destination(instruction)?,
-                left: first(this, Value)?,
-                right: second(this, Value)?,
+                left: first(this)?,
+                right: second(this)?,
             })
         };
         let shift = |this: &Self, shift| -> Result<Lowered, ProgramNeed> {
@@ -766,8 +845,8 @@ impl FunctionLowering<'_> {
                 widest_amount: u8::try_from(instruction.result_type)
                     .map_err(|_| ProgramNeed::LayoutBeyondForm)?,
                 destination: this.destination(instruction)?,
-                value: first(this, Value)?,
-                amount: second(this, Value)?,
+                value: first(this)?,
+                amount: second(this)?,
             })
         };
         let compare = |this: &Self, comparison| -> Result<Lowered, ProgramNeed> {
@@ -775,8 +854,8 @@ impl FunctionLowering<'_> {
                 comparison,
                 width,
                 destination: this.destination(instruction)?,
-                left: first(this, Value)?,
-                right: second(this, Value)?,
+                left: first(this)?,
+                right: second(this)?,
             })
         };
         let overflow = if width == Width::Double {
@@ -813,7 +892,7 @@ impl FunctionLowering<'_> {
                     from: width_class(source),
                     to: width,
                     destination: self.destination(instruction)?,
-                    source: first(self, Value)?,
+                    source: first(self)?,
                 }
             }
             ProgramOperation::SignExtend => {
@@ -823,11 +902,11 @@ impl FunctionLowering<'_> {
                     sign_bit: u8::try_from(source).map_err(|_| ProgramNeed::LayoutBeyondForm)?,
                     to: width,
                     destination: self.destination(instruction)?,
-                    source: first(self, Value)?,
+                    source: first(self)?,
                 }
             }
             ProgramOperation::Branch => Lowered::Branch {
-                condition: first(self, Value)?,
+                condition: first(self)?,
                 if_set: self.block(instruction, 0)?,
                 if_clear: self.block(instruction, 1)?,
             },
@@ -836,7 +915,7 @@ impl FunctionLowering<'_> {
             },
             ProgramOperation::Return => Lowered::Return {
                 width,
-                value: first(self, Value)?,
+                value: first(self)?,
             },
             ProgramOperation::ReturnVoid => Lowered::ReturnNothing,
             ProgramOperation::CompareEqual => compare(self, Comparison::Equal)?,
@@ -860,9 +939,9 @@ impl FunctionLowering<'_> {
             ProgramOperation::Select => Lowered::Select {
                 width,
                 destination: self.destination(instruction)?,
-                condition: first(self, Value)?,
-                if_set: second(self, Value)?,
-                if_clear: third(self, Value)?,
+                condition: first(self)?,
+                if_set: second(self)?,
+                if_clear: third(self)?,
             },
             ProgramOperation::CallFunction => self.call(instruction)?,
             ProgramOperation::CallApi => self.host_call(instruction, HOST_RESULT_WIDTH)?,
@@ -880,7 +959,7 @@ impl FunctionLowering<'_> {
                 Lowered::Copy {
                     width: width_class(declared),
                     destination: within_form(self.frame.slot(target)?)?,
-                    source: first(self, Value)?,
+                    source: first(self)?,
                 }
             }
             ProgramOperation::ElementPointer => {
@@ -890,8 +969,8 @@ impl FunctionLowering<'_> {
                     .ok_or(ProgramNeed::LayoutBeyondForm)?;
                 Lowered::ElementAddress {
                     destination: self.destination(instruction)?,
-                    base: first(self, Value)?,
-                    index: second(self, Value)?,
+                    base: first(self)?,
+                    index: second(self)?,
                     index_width: Width::Word,
                     scale: self.types.size(pointee)?,
                 }
@@ -913,14 +992,14 @@ impl FunctionLowering<'_> {
                         .value;
                     Lowered::MemberAddress {
                         destination: self.destination(instruction)?,
-                        base: first(self, Pointer)?,
+                        base: first(self)?,
                         offset: self.types.member_offset(pointee, member)?,
                     }
                 } else {
                     Lowered::ElementAddress {
                         destination: self.destination(instruction)?,
-                        base: first(self, Pointer)?,
-                        index: second(self, Value)?,
+                        base: first(self)?,
+                        index: second(self)?,
                         index_width: Width::Word,
                         scale: 1,
                     }
@@ -934,33 +1013,33 @@ impl FunctionLowering<'_> {
                     .map_or(width, width_class);
                 Lowered::Store {
                     width,
-                    value: first(self, Value)?,
-                    address: second(self, Value)?,
+                    value: first(self)?,
+                    address: second(self)?,
                 }
             }
             ProgramOperation::Load => Lowered::Load {
                 width,
                 destination: self.destination(instruction)?,
-                address: first(self, Pointer)?,
+                address: first(self)?,
             },
             ProgramOperation::MemorySet => Lowered::FillMemory {
-                address: first(self, Pointer)?,
-                value: second(self, Pointer)?,
-                length: third(self, Pointer)?,
+                address: first(self)?,
+                value: second(self)?,
+                length: third(self)?,
                 length_width: Width::Double,
             },
             ProgramOperation::MemoryCopy => Lowered::CopyMemory {
-                to: first(self, Pointer)?,
-                from: second(self, Pointer)?,
-                length: third(self, Pointer)?,
+                to: first(self)?,
+                from: second(self)?,
+                length: third(self)?,
                 length_width: Width::Word,
             },
             ProgramOperation::MemoryCompare => Lowered::CompareMemory {
                 width: MEMORY_COMPARISON_WIDTH,
                 destination: self.destination(instruction)?,
-                left: first(self, Pointer)?,
-                right: second(self, Pointer)?,
-                length: third(self, Pointer)?,
+                left: first(self)?,
+                right: second(self)?,
+                length: third(self)?,
                 length_width: Width::Word,
             },
             ProgramOperation::IsBigEndian => Lowered::Constant {
@@ -993,7 +1072,7 @@ impl FunctionLowering<'_> {
         Ok(Lowered::ByteSwap {
             width,
             destination: self.destination(instruction)?,
-            source: self.nth(instruction, 0, Position::Value)?,
+            source: self.nth(instruction, 0)?,
         })
     }
 
@@ -1044,7 +1123,7 @@ impl FunctionLowering<'_> {
                 .ok_or(ProgramNeed::LayoutBeyondForm)?;
             let width = self.types.transfer_width(parameter.type_id)?;
             arguments.push(Argument {
-                value: self.operand(*operand, Position::Value)?,
+                value: self.operand(*operand, stack_value_read(instruction.operation, position))?,
                 width,
                 to: *target_frame
                     .value_offsets
@@ -1091,9 +1170,11 @@ impl FunctionLowering<'_> {
             return Err(ProgramNeed::Operation("a host call with other arguments"));
         }
         let mut arguments = Vec::new();
-        for (operand, parameter) in instruction.operands.iter().zip(parameters) {
+        for (position, (operand, parameter)) in
+            instruction.operands.iter().zip(parameters).enumerate()
+        {
             arguments.push(Argument {
-                value: self.operand(*operand, Position::Pointer)?,
+                value: self.operand(*operand, stack_value_read(instruction.operation, position))?,
                 width: width_class(*parameter),
                 to: 0,
             });
@@ -1118,10 +1199,43 @@ mod tests {
         ProgramOperation, ProgramType, ProgramValue,
     };
     use crate::program_text::ParsedProgram;
-    use debar_image::{ProgramInstruction as Lowered, ProgramKind, Width};
+    use debar_image::{Operand, ProgramBody, ProgramInstruction as Lowered, ProgramKind, Width};
 
+    const I8: u16 = 8;
     const I32: u16 = 32;
     const POINTER_TO_I16: u16 = 66;
+    const FIRST_DEFINED: u16 = 69;
+
+    fn value(type_id: u16, stack_allocated: bool) -> ProgramValue {
+        ProgramValue {
+            type_id,
+            stack_allocated,
+        }
+    }
+
+    fn operation(
+        operation: ProgramOperation,
+        result_type: u16,
+        destination: u32,
+        operands: Vec<ProgramOperand>,
+    ) -> ProgramInstruction {
+        ProgramInstruction {
+            operation,
+            result_type,
+            destination,
+            operands,
+            blocks: Vec::new(),
+            callee: None,
+            type_operand: None,
+        }
+    }
+
+    fn runnable(program: &ParsedProgram<'_>) -> ProgramBody {
+        match lower(program, true) {
+            Lowering::Runnable(body) => body,
+            Lowering::NotYetRunnable(needs) => panic!("not runnable: {needs:?}"),
+        }
+    }
 
     fn returning(
         values: Vec<ProgramValue>,
@@ -1279,5 +1393,122 @@ mod tests {
             lower(&shared, true),
             Lowering::NotYetRunnable(needs) if needs.contains(&ProgramNeed::LayoutBeyondForm)
         ));
+    }
+
+    #[test]
+    fn a_stack_value_stands_for_its_address_only_where_the_reference_reads_one() {
+        let slot = ProgramOperand::Value(0);
+        let pointer = ProgramOperand::Value(1);
+        let body = runnable(&program(
+            Vec::new(),
+            Vec::new(),
+            vec![returning(
+                vec![value(I32, true), value(65, false), value(I32, false)],
+                vec![
+                    operation(ProgramOperation::Store, I32, 0, vec![slot, slot]),
+                    operation(ProgramOperation::Load, I32, 2, vec![slot]),
+                    operation(ProgramOperation::MemorySet, 0, 0, vec![pointer, slot, slot]),
+                ],
+            )],
+        ));
+        let instructions = &body.functions[0].instructions;
+        assert!(matches!(
+            instructions[0],
+            Lowered::Store {
+                value: Operand::Frame(0),
+                address: Operand::Frame(0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            instructions[1],
+            Lowered::Load {
+                address: Operand::FrameAddress(0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            instructions[2],
+            Lowered::FillMemory {
+                value: Operand::FrameAddress(0),
+                length: Operand::Frame(0),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_copy_of_a_type_above_65_runs_in_the_one_bit_class() {
+        let body = runnable(&program(
+            Vec::new(),
+            Vec::new(),
+            vec![returning(
+                vec![value(POINTER_TO_I16, false), value(POINTER_TO_I16, false)],
+                vec![operation(
+                    ProgramOperation::Copy,
+                    0,
+                    0,
+                    vec![ProgramOperand::Value(0), ProgramOperand::Value(1)],
+                )],
+            )],
+        ));
+        assert!(matches!(
+            body.functions[0].instructions[0],
+            Lowered::Copy {
+                width: Width::Bit,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_shallow_type_stays_lowerable_behind_a_long_chain_of_types_holding_it() {
+        let links = 60_000u16;
+        let mut types: Vec<ProgramType> = (1..links)
+            .map(|next| ProgramType::Struct(vec![FIRST_DEFINED + next]))
+            .collect();
+        types.push(ProgramType::Struct(vec![I32]));
+        let used = FIRST_DEFINED + links - 6;
+        let body = runnable(&program(
+            types,
+            vec![ProgramGlobal {
+                type_id: used,
+                initial: Vec::new(),
+            }],
+            vec![returning(Vec::new(), Vec::new())],
+        ));
+        assert_eq!(body.globals.length, 4);
+    }
+
+    #[test]
+    fn a_global_block_is_carried_as_its_length_and_its_initialised_bytes() {
+        let body = runnable(&program(
+            vec![
+                ProgramType::Array {
+                    length: (1 << 20) + 1,
+                    element: I8,
+                },
+                ProgramType::Array {
+                    length: 2,
+                    element: I32,
+                },
+            ],
+            vec![
+                ProgramGlobal {
+                    type_id: FIRST_DEFINED,
+                    initial: Vec::new(),
+                },
+                ProgramGlobal {
+                    type_id: FIRST_DEFINED + 1,
+                    initial: vec![0x0102_0304, 5],
+                },
+            ],
+            vec![returning(Vec::new(), Vec::new())],
+        ));
+        let initialised_at = 1_048_580;
+        assert_eq!(body.globals.length, initialised_at + 8);
+        assert_eq!(body.globals.spans.len(), 1);
+        assert_eq!(body.globals.spans[0].offset, initialised_at);
+        assert_eq!(body.globals.spans[0].bytes, [4, 3, 2, 1, 5, 0, 0, 0]);
     }
 }

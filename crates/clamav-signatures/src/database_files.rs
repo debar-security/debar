@@ -1194,21 +1194,25 @@ impl Loader<'_> {
             Lowering::Runnable(body) => (Some(body), ProgramReadiness::Runnable),
             Lowering::NotYetRunnable(needs) => (None, ProgramReadiness::NotYetRunnable(needs)),
         };
-        self.account.programs.push(ProgramAccount {
-            identifier: identifier.clone(),
-            readiness,
-        });
         self.image
             .set_program_rules(program_lowering::program_rules());
-        self.image
+        let image_program = self
+            .image
             .add_signature_program(SignatureProgram {
-                identifier,
+                identifier: identifier.clone(),
                 kind: parsed.kind,
                 from_signed_container: source.signed,
                 triggered,
                 body,
             })
-            .map_err(DatabaseError::Image)
+            .map_err(DatabaseError::Image)?;
+        self.account.programs.push(ProgramAccount {
+            container: source.file_name(),
+            identifier,
+            image_program,
+            readiness,
+        });
+        Ok(image_program)
     }
 
     fn load_program_trigger(

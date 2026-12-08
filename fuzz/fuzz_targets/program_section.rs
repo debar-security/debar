@@ -10,6 +10,9 @@ fn every_part_of(bytes: &[u8]) -> Result<(), ProgramsMalformed> {
         let Some(body) = program?.body else {
             continue;
         };
+        for span in body.globals.spans() {
+            span?;
+        }
         for function in body.functions() {
             let function = function?;
             let _ = function.constants().count();

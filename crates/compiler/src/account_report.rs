@@ -44,7 +44,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         })
         .collect();
     Ok(json!({
-        "signature_programs": programs_report(&account.programs, &programs_with_code(&opened)),
+        "signature_programs": programs_report(&account.programs, &programs_carrying_code(&opened)),
         "image": {
             "bytes": image.len(),
             "sha256": lowercase_hex(&Sha256::digest(image)),
@@ -119,7 +119,7 @@ fn section_report(
     })
 }
 
-fn programs_with_code(image: &Image<'_>) -> Vec<String> {
+fn programs_carrying_code(image: &Image<'_>) -> Vec<bool> {
     image
         .signature_programs()
         .ok()
@@ -127,14 +127,19 @@ fn programs_with_code(image: &Image<'_>) -> Vec<String> {
         .map_or_else(Vec::new, |programs| {
             programs
                 .programs()
-                .filter_map(Result::ok)
-                .filter(|program| program.body.is_some())
-                .map(|program| program.identifier.to_owned())
+                .map(|program| program.is_ok_and(|program| program.body.is_some()))
                 .collect()
         })
 }
 
-fn programs_report(programs: &[ProgramAccount], with_code: &[String]) -> Value {
+fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value {
+    let code_in_image = |program: &ProgramAccount| {
+        usize::try_from(program.image_program.0)
+            .ok()
+            .and_then(|record| carrying_code.get(record))
+            .copied()
+            .unwrap_or(false)
+    };
     let runnable = programs
         .iter()
         .filter(|program| program.readiness == ProgramReadiness::Runnable)
@@ -143,15 +148,17 @@ fn programs_report(programs: &[ProgramAccount], with_code: &[String]) -> Value {
         .iter()
         .map(|program| match &program.readiness {
             ProgramReadiness::Runnable => json!({
+                "container": program.container,
                 "identifier": program.identifier,
                 "state": "runnable",
-                "code_in_image": with_code.contains(&program.identifier),
+                "code_in_image": code_in_image(program),
             }),
             ProgramReadiness::NotYetRunnable(needs) => json!({
+                "container": program.container,
                 "identifier": program.identifier,
                 "state": "not yet runnable",
                 "awaits": needs.iter().map(|need| need_name(*need)).collect::<Vec<_>>(),
-                "code_in_image": with_code.contains(&program.identifier),
+                "code_in_image": code_in_image(program),
             }),
         })
         .collect();
@@ -273,4 +280,37 @@ fn lowercase_hex(bytes: &[u8]) -> String {
         let _ = write!(text, "{byte:02x}");
         text
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::indexing_slicing, clippy::unwrap_used)]
+
+    use super::programs_report;
+    use debar_clamav_signatures::{ProgramAccount, ProgramNeed, ProgramReadiness};
+    use debar_image::SignatureProgramId;
+
+    #[test]
+    fn programs_sharing_a_member_name_are_told_apart_by_their_image_record() {
+        let account = |container: &str, record, readiness| ProgramAccount {
+            container: container.to_owned(),
+            identifier: "x.cbc".to_owned(),
+            image_program: SignatureProgramId(record),
+            readiness,
+        };
+        let programs = [
+            account(
+                "first.cvd",
+                0,
+                ProgramReadiness::NotYetRunnable(vec![ProgramNeed::ExecutableFacts]),
+            ),
+            account("second.cvd", 1, ProgramReadiness::Runnable),
+        ];
+        let report = programs_report(&programs, &[false, true]);
+        let listed = &report["programs"];
+        assert_eq!(listed[0]["container"], "first.cvd");
+        assert_eq!(listed[0]["code_in_image"], false);
+        assert_eq!(listed[1]["container"], "second.cvd");
+        assert_eq!(listed[1]["code_in_image"], true);
+    }
 }
