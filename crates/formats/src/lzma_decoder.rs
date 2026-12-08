@@ -35,6 +35,22 @@ pub struct LzmaProperties {
 impl LzmaProperties {
     const LARGEST_COMBINED: u8 = 224;
 
+    fn literal_probabilities(self) -> usize {
+        let literal_states = 1usize
+            .checked_shl(
+                self.literal_context_bits
+                    .saturating_add(self.literal_position_bits),
+            )
+            .unwrap_or(1);
+        LITERAL_PROBABILITIES.saturating_mul(literal_states)
+    }
+
+    #[must_use]
+    pub fn probability_bytes(self) -> u64 {
+        let count = FIXED_PROBABILITIES.saturating_add(self.literal_probabilities());
+        u64::try_from(count.saturating_mul(std::mem::size_of::<u16>())).unwrap_or(u64::MAX)
+    }
+
     #[must_use]
     pub fn read(lc_lp_pb: u8, dictionary: u32) -> Option<Self> {
         if lc_lp_pb > Self::LARGEST_COMBINED {
@@ -108,15 +124,32 @@ struct LengthProbabilities {
     high: Vec<u16>,
 }
 
+fn probabilities(count: usize) -> Option<Vec<u16>> {
+    let mut table = Vec::new();
+    table.try_reserve_exact(count).ok()?;
+    table.resize(count, PROBABILITY_START);
+    Some(table)
+}
+
+const LENGTH_PROBABILITIES: usize = (LARGEST_POSITION_STATES << LOW_LENGTH_BITS)
+    + (LARGEST_POSITION_STATES << MIDDLE_LENGTH_BITS)
+    + (1 << HIGH_LENGTH_BITS);
+const FIXED_PROBABILITIES: usize = 2 * CONTEXTS
+    + 4 * STATES
+    + (LENGTH_STATES << SLOT_BITS)
+    + MODELLED_DISTANCE_PROBABILITIES
+    + (1 << ALIGN_BITS)
+    + 2 * LENGTH_PROBABILITIES;
+
 impl LengthProbabilities {
-    fn new() -> Self {
-        Self {
+    fn new() -> Option<Self> {
+        Some(Self {
             choice: PROBABILITY_START,
             second_choice: PROBABILITY_START,
-            low: vec![PROBABILITY_START; LARGEST_POSITION_STATES << LOW_LENGTH_BITS],
-            middle: vec![PROBABILITY_START; LARGEST_POSITION_STATES << MIDDLE_LENGTH_BITS],
-            high: vec![PROBABILITY_START; 1 << HIGH_LENGTH_BITS],
-        }
+            low: probabilities(LARGEST_POSITION_STATES << LOW_LENGTH_BITS)?,
+            middle: probabilities(LARGEST_POSITION_STATES << MIDDLE_LENGTH_BITS)?,
+            high: probabilities(1 << HIGH_LENGTH_BITS)?,
+        })
     }
 
     fn length(&mut self, coder: &mut BitCoder<'_>, position_state: usize) -> Option<u32> {
@@ -135,28 +168,21 @@ impl LengthProbabilities {
 }
 
 impl Probabilities {
-    fn new(properties: LzmaProperties) -> Self {
-        let literal_states = 1usize
-            .checked_shl(
-                properties
-                    .literal_context_bits
-                    .saturating_add(properties.literal_position_bits),
-            )
-            .unwrap_or(1);
-        Self {
-            is_match: vec![PROBABILITY_START; CONTEXTS],
-            is_rep: vec![PROBABILITY_START; STATES],
-            is_rep_g0: vec![PROBABILITY_START; STATES],
-            is_rep_g1: vec![PROBABILITY_START; STATES],
-            is_rep_g2: vec![PROBABILITY_START; STATES],
-            is_rep0_long: vec![PROBABILITY_START; CONTEXTS],
-            literals: vec![PROBABILITY_START; LITERAL_PROBABILITIES.saturating_mul(literal_states)],
-            slots: vec![PROBABILITY_START; LENGTH_STATES << SLOT_BITS],
-            modelled_distances: vec![PROBABILITY_START; MODELLED_DISTANCE_PROBABILITIES],
-            align: vec![PROBABILITY_START; 1 << ALIGN_BITS],
-            match_lengths: LengthProbabilities::new(),
-            rep_lengths: LengthProbabilities::new(),
-        }
+    fn new(properties: LzmaProperties) -> Option<Self> {
+        Some(Self {
+            is_match: probabilities(CONTEXTS)?,
+            is_rep: probabilities(STATES)?,
+            is_rep_g0: probabilities(STATES)?,
+            is_rep_g1: probabilities(STATES)?,
+            is_rep_g2: probabilities(STATES)?,
+            is_rep0_long: probabilities(CONTEXTS)?,
+            literals: probabilities(properties.literal_probabilities())?,
+            slots: probabilities(LENGTH_STATES << SLOT_BITS)?,
+            modelled_distances: probabilities(MODELLED_DISTANCE_PROBABILITIES)?,
+            align: probabilities(1 << ALIGN_BITS)?,
+            match_lengths: LengthProbabilities::new()?,
+            rep_lengths: LengthProbabilities::new()?,
+        })
     }
 }
 
@@ -255,7 +281,9 @@ impl LzmaDecoder {
             .ok()
             .and_then(History::allocated)
             .ok_or(HistoryNotAllocated { bytes: reach })?;
-        Ok(Self::with_history(properties, history))
+        Self::with_history(properties, history).ok_or(HistoryNotAllocated {
+            bytes: properties.probability_bytes(),
+        })
     }
 
     pub fn writing_into(
@@ -264,7 +292,10 @@ impl LzmaDecoder {
         output_length: usize,
     ) -> Result<Self, Vec<u8>> {
         let history = History::lent(buffer, output_length)?;
-        let mut decoder = Self::with_history(properties, history);
+        let Some(probabilities) = Probabilities::new(properties) else {
+            return Err(history.bytes);
+        };
+        let mut decoder = Self::with_parts(properties, probabilities, history);
         decoder.output_ends_at = u64::try_from(output_length).ok();
         Ok(decoder)
     }
@@ -274,10 +305,22 @@ impl LzmaDecoder {
         self.history.bytes
     }
 
-    fn with_history(properties: LzmaProperties, history: History) -> Self {
+    fn with_history(properties: LzmaProperties, history: History) -> Option<Self> {
+        Some(Self::with_parts(
+            properties,
+            Probabilities::new(properties)?,
+            history,
+        ))
+    }
+
+    fn with_parts(
+        properties: LzmaProperties,
+        probabilities: Probabilities,
+        history: History,
+    ) -> Self {
         Self {
             properties,
-            probabilities: Probabilities::new(properties),
+            probabilities,
             range: u32::MAX,
             code: 0,
             started: false,

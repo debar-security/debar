@@ -188,13 +188,14 @@ fn unpacked_image(
     };
     let held = u64::try_from(working_image_bytes)
         .unwrap_or(u64::MAX)
-        .saturating_add(u64::try_from(packed_and_what_follows.len()).unwrap_or(u64::MAX));
+        .saturating_add(u64::from(packed_length))
+        .saturating_add(BYTES_READ_PAST_THE_PACKED_DATA);
     let mut image = WorkingImage::zeroed(working_image_bytes, object);
     let outcome = unpacked(
         &PackedExecutable {
             packed,
             packed_and_what_follows: &packed_and_what_follows,
-            room_left_for_a_copy: context.largest_decoder_history().saturating_sub(held),
+            room_left_under_the_bound: context.largest_decoder_history().saturating_sub(held),
             room,
             entry_code: &entry_code,
             entry_point_address: layout.entry_point_address,

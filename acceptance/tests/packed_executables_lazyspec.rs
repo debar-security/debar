@@ -159,6 +159,16 @@ fn lzma_fixed_properties() -> UpxPacked {
     )
 }
 
+fn nrv_under_a_later_lzma_stub() -> UpxPacked {
+    packed(
+        NrvStream::TwoB,
+        Decompressor::LaterLzma {
+            output_length: 0x1000,
+        },
+        &rebuilt_program(),
+    )
+}
+
 fn later_lzma() -> UpxPacked {
     lzma_packed(
         Decompressor::LaterLzma {
@@ -264,12 +274,8 @@ fn the_unpacked_image(requirement: &str, objects: &[Value]) -> Value {
     unpacked[0].clone()
 }
 
-#[test]
-fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
-    const REQUIREMENT: &str =
-        "A UPX-Packed Windows Executable's Unpacked Image Is Scanned As One Object";
-    let (directory, compiled) = databases("upx-scanned-as-one-object", None, None);
-    for (case, executable, kind) in [
+fn unpacked_as_one_object() -> Vec<(&'static str, UpxPacked, &'static str)> {
+    vec![
         ("NRV2B, named", rebuilt(), "CL_TYPE_MSEXE"),
         (
             "NRV2D, NRV2B named",
@@ -322,6 +328,11 @@ fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
             "CL_TYPE_MSEXE",
         ),
         (
+            "NRV2B, the later LZMA stub declaring a shorter output",
+            nrv_under_a_later_lzma_stub(),
+            "CL_TYPE_MSEXE",
+        ),
+        (
             "NRV2B, LZMA named with a longer output",
             packed(
                 NrvStream::TwoB,
@@ -332,7 +343,15 @@ fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
             ),
             "CL_TYPE_MSEXE",
         ),
-    ] {
+    ]
+}
+
+#[test]
+fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
+    const REQUIREMENT: &str =
+        "A UPX-Packed Windows Executable's Unpacked Image Is Scanned As One Object";
+    let (directory, compiled) = databases("upx-scanned-as-one-object", None, None);
+    for (case, executable, kind) in unpacked_as_one_object() {
         let contents = executable.bytes();
         assert!(
             !contents
@@ -420,6 +439,12 @@ fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_sc
             lzma_fixed_properties(),
             0x4000,
             LZMA_REBUILT_OVER_THE_DATA_SHA256,
+        ),
+        (
+            "NRV2B under the later LZMA stub, which the reference scanner does not read",
+            nrv_under_a_later_lzma_stub(),
+            0x3000,
+            REBUILT_IMAGE_SHA256,
         ),
         (
             "LZMA as UPX 3.94 and later write it, as the reference scanner unpacks the same data",
@@ -750,6 +775,7 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
     );
     refused_by_the_bound_whatever_the_entry_point_holds(REQUIREMENT, &compiled.image, &input);
     the_copy_before_lzma_counts_against_the_bound(REQUIREMENT, &compiled.image, &input);
+    the_lzma_probability_tables_count_against_the_bound(REQUIREMENT, &compiled.image, &input);
     write_file(&input, &contents).unwrap();
     let unpacked = matched_content_ending(&compiled.image, &input, &["--memory.decoder=2MiB"]);
     assert_eq!(unpacked["limits"], json!([]), "{REQUIREMENT}");
@@ -760,6 +786,42 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
 
     decoding_counts_against_the_scan_time(REQUIREMENT);
     unpacking_holds_only_the_packed_data_and_its_working_image(REQUIREMENT);
+}
+
+const LZMA_PROBABILITY_BYTES_AT_LC3_LP0_PB2: u64 = 15_974;
+
+fn the_lzma_probability_tables_count_against_the_bound(
+    requirement: &str,
+    image: &Path,
+    input: &Path,
+) {
+    let lzma = lzma_fixed_properties();
+    write_file(input, &lzma.bytes()).unwrap();
+    let unpacking = u64::from(lzma.room_in_memory_together())
+        + 8192
+        + u64::from(lzma.packed_data_length())
+        + BYTES_READ_PAST_THE_PACKED_DATA;
+    let with_the_tables = unpacking + LZMA_PROBABILITY_BYTES_AT_LC3_LP0_PB2;
+    let one_short = matched_content_ending(
+        image,
+        input,
+        &[&format!("--memory.decoder={}B", with_the_tables - 1)],
+    );
+    assert_eq!(
+        one_short["limits"],
+        json!(["LargestDecoderHistory"]),
+        "{requirement}: no room for the LZMA probability tables"
+    );
+    let enough = matched_content_ending(
+        image,
+        input,
+        &[&format!("--memory.decoder={with_the_tables}B")],
+    );
+    assert_eq!(
+        (&enough["limits"], &enough["verdict"]),
+        (&json!([]), &json!("StrongIndicator")),
+        "{requirement}: room for the LZMA probability tables: {enough}"
+    );
 }
 
 fn the_copy_before_lzma_counts_against_the_bound(requirement: &str, image: &Path, input: &Path) {
@@ -783,10 +845,14 @@ fn the_copy_before_lzma_counts_against_the_bound(requirement: &str, image: &Path
         "{requirement}: no room to copy the rebuilt image before LZMA"
     );
     let rebuilt_image = 0x3000;
+    let room_for_the_copy_and_the_tables = rebuilt_image.max(LZMA_PROBABILITY_BYTES_AT_LC3_LP0_PB2);
     let room_for_the_copy = matched_content_ending(
         image,
         input,
-        &[&format!("--memory.decoder={}B", unpacking + rebuilt_image)],
+        &[&format!(
+            "--memory.decoder={}B",
+            unpacking + room_for_the_copy_and_the_tables
+        )],
     );
     assert_eq!(
         room_for_the_copy["limits"],

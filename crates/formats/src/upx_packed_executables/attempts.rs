@@ -1,6 +1,7 @@
 use crate::upx_packed_executables::image_fields::u32_at;
 use crate::upx_packed_executables::lzma_streams::{
-    LZMA_IMPORT_POINTER_PLACES, LzmaDecoding, LzmaStub, lzma_decoded, lzma_skew, lzma_stub,
+    LZMA_IMPORT_POINTER_PLACES, LzmaDecoding, LzmaStub, LzmaStubForm, lzma_decoded, lzma_skew,
+    lzma_stub,
 };
 use crate::upx_packed_executables::nrv_streams::{EVERY_NRV_STREAM, NrvStream, decoded_length};
 use crate::upx_packed_executables::rebuilt_image::{Decoded, UnpackedImage, rebuilt};
@@ -11,7 +12,7 @@ pub const ENTRY_CODE_BYTES: usize = 168;
 pub struct PackedExecutable<'p> {
     pub packed: &'p [u8],
     pub packed_and_what_follows: &'p [u8],
-    pub room_left_for_a_copy: u64,
+    pub room_left_under_the_bound: u64,
     pub room: u32,
     pub entry_code: &'p [u8; ENTRY_CODE_BYTES],
     pub entry_point_address: u32,
@@ -70,6 +71,7 @@ pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, 
         .map_or(executable.room, UnpackedImage::length);
     if let Some(stub) = lzma_stub(executable.entry_code)
         && stub.output_length <= current_length
+        && (stub.form == LzmaStubForm::TheReferenceRecognises || unpacked.is_none())
     {
         return lzma_unpacked(executable, image, &stub, unpacked.as_ref(), current_length);
     }
@@ -176,8 +178,9 @@ fn lzma_unpacked(
     unpacked: Option<&UnpackedImage>,
     current_length: u32,
 ) -> Outcome {
+    let room_left_under_the_bound = executable.room_left_under_the_bound;
     if let Some(earlier) = unpacked {
-        match copied_over_the_working_image(earlier, image, executable.room_left_for_a_copy) {
+        match copied_over_the_working_image(earlier, image, room_left_under_the_bound) {
             CopyOver::Copied => {}
             CopyOver::PastTheDecoderBound => return Outcome::PastTheDecoderBound,
             CopyOver::NotCopied if image.work_ran_out() => return Outcome::WorkRanOut,
@@ -197,9 +200,10 @@ fn lzma_unpacked(
         .packed_and_what_follows
         .get(skew_at..)
         .unwrap_or_default();
-    match lzma_decoded(stub, stream, image) {
+    match lzma_decoded(stub, stream, image, room_left_under_the_bound) {
         LzmaDecoding::Decoded => {}
         LzmaDecoding::Failed => return Outcome::NamedButNotDecoded,
+        LzmaDecoding::PastTheDecoderBound => return Outcome::PastTheDecoderBound,
         LzmaDecoding::WorkRanOut => return Outcome::WorkRanOut,
     }
     let decoded = Decoded {
@@ -228,12 +232,12 @@ enum CopyOver {
 fn copied_over_the_working_image(
     earlier: &UnpackedImage,
     image: &mut WorkingImage<'_, '_>,
-    room_left_for_a_copy: u64,
+    room_left_under_the_bound: u64,
 ) -> CopyOver {
     if matches!(earlier, UnpackedImage::InTheWorkingImage { .. }) {
         return CopyOver::Copied;
     }
-    if u64::from(earlier.length()) > room_left_for_a_copy {
+    if u64::from(earlier.length()) > room_left_under_the_bound {
         return CopyOver::PastTheDecoderBound;
     }
     let mut copy = Vec::new();

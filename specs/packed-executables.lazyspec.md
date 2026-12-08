@@ -23,7 +23,7 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 - When the decoded data holds no header, the image is the decoded data behind a fixed header, its length rounded up to 4,096 bytes.
 - When the program's header lists a section outside the decoded data, the image is the decoded data, as long as both sections' room in memory together, with the table entries of the sections before that one already rewritten, as the reference scanner leaves them.
 - An image LZMA decodes is as long as the image the three streams gave or, when they gave none, both sections' room in memory together: the image built from the decoded data as above, then the decoded data and the bytes left past it.
-- The LZMA decompressor UPX 3.94 and later write unpacks to the bytes the reference scanner unpacks from the same data under the form it recognises.
+- The LZMA decompressor UPX 3.94 and later write unpacks to the bytes the reference scanner unpacks from the same data under the form it recognises; it is read only when the three streams give no image, so the image they give is kept, as the reference scanner keeps it.
 - A hash signature of the unpacked image's bytes detects it.
 
 ## A Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone
@@ -42,7 +42,7 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 - An executable whose room in memory or packed data is larger than the file-size limit or what remains of the scan-size limit is not unpacked, and names that limit.
 - The size limits are checked first: an executable they refuse names the size limit and not `decoder`.
 - With limit alerts asked for, that limit's alert is reported.
-- Unpacking holds the executable's packed data and the 2 bytes after it, and a working image of its room in memory plus 8,192 bytes, together never more than `memory.decoder`.
+- Unpacking holds the executable's packed data and the 2 bytes after it, a working image of its room in memory plus 8,192 bytes and, while LZMA decodes, its probability tables, together never more than `memory.decoder`; tables that do not fit leave the executable packed and name `decoder`.
 - Before LZMA decodes over an image the three streams rebuilt, that image is copied over the working image; a copy that would take the total past `memory.decoder` is not made, nothing is unpacked, and `decoder` is named.
 - An executable laid out as a UPX-packed one whose room in memory and packed data need more than that is not unpacked, whatever its size, whatever its entry point holds and however few bytes follow it, so long as its entry point lies in the file; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - Packed data under 26 bytes, or no smaller than the room in memory, is refused before that bound: a named decompressor there names `damaged-structure`, not `decoder`.

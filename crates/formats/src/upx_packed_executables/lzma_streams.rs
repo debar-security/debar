@@ -36,11 +36,19 @@ const DECODED_BETWEEN_CHARGES: usize = 64 * 1024;
 pub struct LzmaStub {
     pub output_length: u32,
     properties: u32,
+    pub form: LzmaStubForm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LzmaStubForm {
+    TheReferenceRecognises,
+    WrittenByLaterUpx,
 }
 
 pub enum LzmaDecoding {
     Decoded,
     Failed,
+    PastTheDecoderBound,
     WorkRanOut,
 }
 
@@ -54,12 +62,14 @@ pub fn lzma_stub(entry_code: &[u8]) -> Option<LzmaStub> {
         return Some(LzmaStub {
             output_length: u32_at(entry_code, FIXED_PROPERTIES_OUTPUT_LENGTH_AT)?,
             properties: FIXED_PROPERTIES,
+            form: LzmaStubForm::TheReferenceRecognises,
         });
     }
     if holds(FIXED_PROPERTIES_AT, &LATER_DECOMPRESSOR) {
         return Some(LzmaStub {
             output_length: u32_at(entry_code, FIXED_PROPERTIES_OUTPUT_LENGTH_AT)?,
             properties: FIXED_PROPERTIES,
+            form: LzmaStubForm::WrittenByLaterUpx,
         });
     }
     if holds(READ_PROPERTIES_START_AT, &READ_PROPERTIES_START)
@@ -68,6 +78,7 @@ pub fn lzma_stub(entry_code: &[u8]) -> Option<LzmaStub> {
         return Some(LzmaStub {
             output_length: u32_at(entry_code, READ_PROPERTIES_OUTPUT_LENGTH_AT)?,
             properties: u32_at(entry_code, READ_PROPERTIES_AT)?,
+            form: LzmaStubForm::TheReferenceRecognises,
         });
     }
     None
@@ -101,10 +112,14 @@ pub fn lzma_decoded(
     stub: &LzmaStub,
     stream: &[u8],
     image: &mut WorkingImage<'_, '_>,
+    room_left_under_the_bound: u64,
 ) -> LzmaDecoding {
     let Some(properties) = properties_of(stub) else {
         return LzmaDecoding::Failed;
     };
+    if properties.probability_bytes() > room_left_under_the_bound {
+        return LzmaDecoding::PastTheDecoderBound;
+    }
     let Ok(output_length) = usize::try_from(stub.output_length) else {
         return LzmaDecoding::Failed;
     };
@@ -115,7 +130,7 @@ pub fn lzma_decoded(
                 let decoding = decoded_through(&mut decoder, input, charge);
                 (decoder.into_buffer(), decoding)
             }
-            Err(bytes) => (bytes, LzmaDecoding::Failed),
+            Err(bytes) => (bytes, LzmaDecoding::PastTheDecoderBound),
         },
     )
 }
