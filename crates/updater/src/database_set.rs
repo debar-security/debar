@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use debar_clamav_update_rules::RELEASE_FLOORS;
+use debar_clamav_update_rules::{DATABASES_EXPECTED_TO_MOVE, RELEASE_FLOORS};
 
 use crate::UpdateSettings;
 use crate::generations::Generation;
@@ -212,6 +212,24 @@ pub(crate) fn refuse_a_stale_set(
             max_age,
         });
     }
+    for record in set.records() {
+        if !DATABASES_EXPECTED_TO_MOVE.contains(&record.name.as_str()) {
+            continue;
+        }
+        let SignedTime::SecondsSinceTheEpoch(seconds) = record.signed_time else {
+            return Err(UpdateError::NoSignedTimeFor {
+                database: record.name,
+            });
+        };
+        let age = now.saturating_sub(Duration::from_secs(seconds));
+        if age > max_age {
+            return Err(UpdateError::DatabaseTooOld {
+                database: record.name,
+                age,
+                max_age,
+            });
+        }
+    }
     Ok(())
 }
 
@@ -219,7 +237,9 @@ pub(crate) fn refuse_a_stale_set(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{DatabaseRecord, DatabaseSet, MinimumVersions, SignedTime};
+    use std::time::Duration;
+
+    use super::{DatabaseRecord, DatabaseSet, MinimumVersions, SignedTime, refuse_a_stale_set};
     use crate::UpdateSettings;
     use crate::staging::TakenDatabase;
     use crate::update_error::UpdateError;
@@ -240,11 +260,15 @@ mod tests {
     }
 
     fn offered(name: &str, version: u32) -> TakenDatabase {
+        offered_signed_at(name, version, 1)
+    }
+
+    fn offered_signed_at(name: &str, version: u32, seconds: u64) -> TakenDatabase {
         TakenDatabase {
             record: DatabaseRecord {
                 name: name.to_owned(),
                 version,
-                signed_time: SignedTime::SecondsSinceTheEpoch(1),
+                signed_time: SignedTime::SecondsSinceTheEpoch(seconds),
                 bytes: 1,
                 files: vec![format!("{name}.cvd")],
             },
@@ -278,5 +302,57 @@ mod tests {
             refused,
             Err(UpdateError::BelowItsFloor { database, .. }) if database == "main"
         ));
+    }
+
+    #[test]
+    fn a_stale_daily_beside_a_fresh_database_is_refused() {
+        const DAY: u64 = 24 * 60 * 60;
+        let now = 1_000 * DAY;
+        let set = DatabaseSet::from_current_and_taken(
+            None,
+            vec![
+                offered_signed_at("daily", 28_165, now - 30 * DAY),
+                offered_signed_at("main", 64, now - DAY),
+            ],
+            &MinimumVersions::from_settings(&[]),
+            &settings(),
+        )
+        .unwrap();
+
+        let refused = refuse_a_stale_set(
+            &set,
+            Some(Duration::from_secs(3 * DAY)),
+            Duration::from_secs(now),
+        );
+
+        assert!(matches!(
+            refused,
+            Err(UpdateError::DatabaseTooOld { database, .. }) if database == "daily"
+        ));
+    }
+
+    #[test]
+    fn a_database_not_expected_to_move_may_be_older_than_update_max_age() {
+        const DAY: u64 = 24 * 60 * 60;
+        let now = 1_000 * DAY;
+        let set = DatabaseSet::from_current_and_taken(
+            None,
+            vec![
+                offered_signed_at("daily", 28_165, now - DAY),
+                offered_signed_at("main", 64, now - 300 * DAY),
+            ],
+            &MinimumVersions::from_settings(&[]),
+            &settings(),
+        )
+        .unwrap();
+
+        assert!(
+            refuse_a_stale_set(
+                &set,
+                Some(Duration::from_secs(3 * DAY)),
+                Duration::from_secs(now)
+            )
+            .is_ok()
+        );
     }
 }

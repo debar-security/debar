@@ -14,6 +14,8 @@ const PATCH_SIGNATURE_SUFFIX: &str = ".cdiff.sign";
 
 pub const RELEASE_FLOORS: [(&str, u32); 3] = [("bytecode", 339), ("daily", 28_165), ("main", 63)];
 
+pub const DATABASES_EXPECTED_TO_MOVE: [&str; 1] = ["daily"];
+
 pub const IMAGE_BYTES_PER_DATABASE_BYTE: u64 = 4;
 
 pub const TEST_OBJECT: &[u8] =

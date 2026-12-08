@@ -217,6 +217,29 @@ fn an_update_takes_only_whole_databases_their_publisher_signed() {
         assert!(text(&output.stderr).contains(name), "{REQUIREMENT}");
     }
 
+    let deployment = Deployment::new("symbolic-link", &[]);
+    std::os::unix::fs::symlink(
+        pinned_databases().unwrap().join("daily.cvd"),
+        deployment.source.join("daily.cvd"),
+    )
+    .unwrap();
+    let output = deployment.update(&[]);
+    assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("is not a regular file or a pipe, so it is not opened"),
+        "{REQUIREMENT}: {output:?}"
+    );
+
+    let deployment = Deployment::new("socket", &[]);
+    let _listening =
+        std::os::unix::net::UnixListener::bind(deployment.source.join("daily.cvd")).unwrap();
+    let output = deployment.update(&[]);
+    assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("is not a regular file or a pipe, so it is not opened"),
+        "{REQUIREMENT}: {output:?}"
+    );
+
     let deployment = Deployment::new("control-characters", &["daily.cvd"]);
     fs::write(
         deployment.source.join("local\u{1b}[2J\nforged.hdb"),
@@ -410,17 +433,34 @@ fn a_folder_read_that_does_not_return_fails_the_update_within_update_download_ti
         "{REQUIREMENT}: {next:?}"
     );
 
-    let deployment = Deployment::new("several-stalled", &[]);
+    let deployment = Deployment::new("several-slow", &[]);
+    let pinned = pinned_databases().unwrap();
+    let mut writers = Vec::new();
     for database in ["main.cvd", "daily.cvd", "bytecode.cvd"] {
-        run(Command::new("mkfifo").arg(deployment.source.join(database))).unwrap();
+        let pipe = deployment.source.join(database);
+        run(Command::new("mkfifo").arg(&pipe)).unwrap();
+        let writing_a_header_two_seconds_after_it_is_opened = format!(
+            "exec 3> '{}'; sleep 2; head -c 512 '{}' >&3",
+            pipe.display(),
+            pinned.join(database).display()
+        );
+        writers.push(
+            Command::new("sh")
+                .arg("-c")
+                .arg(writing_a_header_two_seconds_after_it_is_opened)
+                .spawn()
+                .unwrap(),
+        );
     }
-    let started = Instant::now();
     let output = deployment.update(&["--update.download-time=3s"]);
+    for mut writer in writers {
+        let _ = writer.kill();
+        let _ = writer.wait();
+    }
     assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
     assert!(
-        started.elapsed() < Duration::from_secs(9),
-        "{REQUIREMENT}: three stalled reads took {:?}",
-        started.elapsed()
+        text(&output.stderr).contains("did not finish within 3 s"),
+        "{REQUIREMENT}: each read finishes within update.download-time, but not all of them: {output:?}"
     );
 
     let deployment = Deployment::new("unread-files", EVERY_PINNED_FILE.as_slice());

@@ -7,7 +7,7 @@ use debar_clamav_update_rules::{
 };
 use debar_platform::filesystem::{
     FilesystemError, TimedReadError, make_private_folder, names_in, names_in_within, read_file,
-    read_regular_file_within, remove_folder_and_contents, size_of, write_new_read_only_file,
+    read_file_or_pipe_within, remove_folder_and_contents, size_of, write_new_read_only_file,
 };
 use debar_platform::randomness::fill_with_random_bytes;
 use debar_platform::stopwatch::Stopwatch;
@@ -194,13 +194,23 @@ impl<'a> Intake<'a> {
         }
     }
 
-    pub(crate) fn names_in(&self, folder: &Path) -> Result<Vec<String>, UpdateError> {
-        text_names_in_within(folder, self.time_left(folder)?)
-            .map_err(|error| self.against_the_whole_deadline(error))
+    pub(crate) fn names_in(&mut self, folder: &Path) -> Result<Vec<String>, UpdateError> {
+        let names = text_names_in_within(folder, self.bytes_left, self.time_left(folder)?)
+            .map_err(|error| self.against_the_whole_deadline(error))?;
+        let name_bytes = names
+            .iter()
+            .map(|name| {
+                u64::try_from(name.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1)
+            })
+            .fold(0, u64::saturating_add);
+        self.bytes_left = self.bytes_left.saturating_sub(name_bytes);
+        Ok(names)
     }
 
     pub(crate) fn read(&mut self, path: &Path) -> Result<Vec<u8>, UpdateError> {
-        let contents = read_regular_file_within(path, self.bytes_left, self.time_left(path)?)
+        let contents = read_file_or_pipe_within(path, self.bytes_left, self.time_left(path)?)
             .map_err(|error| self.against_the_whole_deadline(UpdateError::SourceRead(error)))?;
         self.bytes_left = self
             .bytes_left
@@ -209,8 +219,12 @@ impl<'a> Intake<'a> {
     }
 }
 
-fn text_names_in_within(folder: &Path, time: Duration) -> Result<Vec<String>, UpdateError> {
-    names_in_within(folder, time)
+fn text_names_in_within(
+    folder: &Path,
+    most_name_bytes: u64,
+    time: Duration,
+) -> Result<Vec<String>, UpdateError> {
+    names_in_within(folder, most_name_bytes, time)
         .map_err(UpdateError::SourceRead)?
         .into_iter()
         .map(|name| {

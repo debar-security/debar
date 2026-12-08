@@ -39,6 +39,14 @@ pub enum UpdateError {
     },
     NoDatabases,
     NoSignedTime,
+    NoSignedTimeFor {
+        database: String,
+    },
+    DatabaseTooOld {
+        database: String,
+        age: Duration,
+        max_age: Duration,
+    },
     TooOld {
         newest_age: Duration,
         max_age: Duration,
@@ -122,6 +130,12 @@ impl fmt::Display for UpdateError {
                 formatter,
                 "no database in the set carries a signed time, so its age is unknown; update.max-age refuses it unless it is unbounded"
             ),
+            Self::NoSignedTimeFor { database } => write_a_database_s_age(formatter, database, None),
+            Self::DatabaseTooOld {
+                database,
+                age,
+                max_age,
+            } => write_a_database_s_age(formatter, database, Some((*age, *max_age))),
             Self::TooOld {
                 newest_age,
                 max_age,
@@ -168,6 +182,25 @@ impl fmt::Display for UpdateError {
 }
 
 impl std::error::Error for UpdateError {}
+
+fn write_a_database_s_age(
+    formatter: &mut fmt::Formatter<'_>,
+    database: &str,
+    signed_ago_and_most: Option<(Duration, Duration)>,
+) -> fmt::Result {
+    match signed_ago_and_most {
+        None => write!(
+            formatter,
+            "{database} is expected to move and carries no signed time, so update.max-age refuses it unless that is unbounded"
+        ),
+        Some((age, max_age)) => write!(
+            formatter,
+            "{database}, which its publisher moves often, was signed {} s ago, older than update.max-age ({} s)",
+            age.as_secs(),
+            max_age.as_secs()
+        ),
+    }
+}
 
 fn write_child_failure(
     formatter: &mut fmt::Formatter<'_>,

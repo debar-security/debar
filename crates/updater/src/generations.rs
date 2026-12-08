@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{
     FileIdentity, hard_link, identity_of, make_folder_read_only, make_private_folder,
-    read_regular_file_within, remove_folder_and_contents, rename, size_of, sync_folder,
+    read_file_or_pipe_within, remove_folder_and_contents, rename, size_of, sync_folder,
     write_new_read_only_file,
 };
 
@@ -123,7 +123,7 @@ impl Generation {
         settings: &UpdateSettings,
     ) -> Result<Vec<DatabaseRecord>, UpdateError> {
         let path = self.folder.join(RECORD_FILE);
-        let text = read_regular_file_within(&path, settings.download_size, settings.download_time)
+        let text = read_file_or_pipe_within(&path, settings.download_size, settings.download_time)
             .map_err(UpdateError::SourceRead)?;
         let malformed = || UpdateError::GenerationRecordMalformed { path: path.clone() };
         let text = String::from_utf8(text).map_err(|_| malformed())?;

@@ -2,8 +2,10 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read as _};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{
-    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+    DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _,
+    PermissionsExt as _,
 };
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -14,6 +16,7 @@ use crate::effective_user::EffectiveUser;
 use crate::threads::{ThreadsError, start_thread};
 
 const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
+const OPEN_DESCRIPTORS: &str = "/proc/self/fd";
 const ONLY_THIS_USER: u32 = 0o700;
 const LOCK_FILE_PERMISSIONS: u32 = 0o600;
 const READ_ONLY_FILE: u32 = 0o444;
@@ -174,7 +177,8 @@ pub fn names_in(folder: &Path) -> Result<Vec<OsString>, FilesystemError> {
 #[derive(Debug)]
 pub enum TimedReadError {
     Read(BoundedReadError),
-    NotARegularFile { path: PathBuf },
+    NotAFileOrPipe { path: PathBuf },
+    ListingLargerThan { folder: PathBuf, most_bytes: u64 },
     OutOfTime { path: PathBuf, time: Duration },
     ReaderNotStarted { path: PathBuf, reason: ThreadsError },
     ReaderLost { path: PathBuf },
@@ -185,9 +189,16 @@ impl fmt::Display for TimedReadError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Read(error) => write!(formatter, "{error}"),
-            Self::NotARegularFile { path } => {
-                write!(formatter, "{} is not a regular file", path.display())
-            }
+            Self::NotAFileOrPipe { path } => write!(
+                formatter,
+                "{} is not a regular file or a pipe, so it is not opened",
+                path.display()
+            ),
+            Self::ListingLargerThan { folder, most_bytes } => write!(
+                formatter,
+                "the names in {} take more than {most_bytes} bytes, the room left in update.download-size",
+                folder.display()
+            ),
             Self::OutOfTime { path, time } => write!(
                 formatter,
                 "reading {} did not finish within {} s",
@@ -209,21 +220,25 @@ impl fmt::Display for TimedReadError {
 
 impl std::error::Error for TimedReadError {}
 
-pub fn read_regular_file_within(
+pub fn read_file_or_pipe_within(
     path: &Path,
     most_bytes: u64,
     time: Duration,
 ) -> Result<Vec<u8>, TimedReadError> {
     let reading = path.to_path_buf();
     finish_within(path, time, move || {
-        read_regular_file_of_at_most(&reading, most_bytes)
+        read_file_or_pipe_of_at_most(&reading, most_bytes)
     })
 }
 
-pub fn names_in_within(folder: &Path, time: Duration) -> Result<Vec<OsString>, TimedReadError> {
+pub fn names_in_within(
+    folder: &Path,
+    most_name_bytes: u64,
+    time: Duration,
+) -> Result<Vec<OsString>, TimedReadError> {
     let listing = folder.to_path_buf();
     finish_within(folder, time, move || {
-        names_in(&listing).map_err(TimedReadError::Filesystem)
+        names_of_at_most(&listing, most_name_bytes)
     })
 }
 
@@ -252,18 +267,37 @@ fn finish_within<T: Send + 'static>(
     }
 }
 
-fn read_regular_file_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>, TimedReadError> {
+fn read_file_or_pipe_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>, TimedReadError> {
     let unreadable = |reason| {
         TimedReadError::Read(BoundedReadError::Unreadable(failed(Operation::Read, path)(
             reason,
         )))
     };
-    let file = File::open(path).map_err(unreadable)?;
-    if !file.metadata().map_err(unreadable)?.is_file() {
-        return Err(TimedReadError::NotARegularFile {
-            path: path.to_path_buf(),
-        });
+    let not_a_file_or_pipe = || TimedReadError::NotAFileOrPipe {
+        path: path.to_path_buf(),
+    };
+    let seen = std::fs::symlink_metadata(path).map_err(unreadable)?;
+    let is_a_pipe = seen.file_type().is_fifo();
+    if !(seen.file_type().is_file() || is_a_pipe) {
+        return Err(not_a_file_or_pipe());
     }
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(unreadable)?;
+    let held = opened.metadata().map_err(unreadable)?;
+    if (held.dev(), held.ino()) != (seen.dev(), seen.ino())
+        || held.file_type().is_fifo() != is_a_pipe
+    {
+        return Err(not_a_file_or_pipe());
+    }
+    let file = if is_a_pipe {
+        File::open(Path::new(OPEN_DESCRIPTORS).join(opened.as_raw_fd().to_string()))
+            .map_err(unreadable)?
+    } else {
+        opened
+    };
     let mut contents = Vec::new();
     file.take(most_bytes.saturating_add(1))
         .read_to_end(&mut contents)
@@ -275,6 +309,28 @@ fn read_regular_file_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>,
         }));
     }
     Ok(contents)
+}
+
+fn names_of_at_most(folder: &Path, most_name_bytes: u64) -> Result<Vec<OsString>, TimedReadError> {
+    let unlistable =
+        |reason| TimedReadError::Filesystem(failed(Operation::ListDirectory, folder)(reason));
+    let mut names = Vec::new();
+    let mut name_bytes = 0u64;
+    for entry in std::fs::read_dir(folder).map_err(unlistable)? {
+        let name = entry.map_err(unlistable)?.file_name();
+        name_bytes = name_bytes
+            .saturating_add(u64::try_from(name.len()).unwrap_or(u64::MAX))
+            .saturating_add(1);
+        if name_bytes > most_name_bytes {
+            return Err(TimedReadError::ListingLargerThan {
+                folder: folder.to_path_buf(),
+                most_bytes: most_name_bytes,
+            });
+        }
+        names.push(name);
+    }
+    names.sort();
+    Ok(names)
 }
 
 pub fn make_private_folder(folder: &Path) -> Result<(), FilesystemError> {

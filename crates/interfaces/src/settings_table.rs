@@ -716,7 +716,7 @@ pub fn settings_table() -> [Setting; 41] {
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_MAX_AGE_MILLISECONDS),
             },
-            does: "The oldest the newest signed database in a set may be for `debar update` to take it, by the time its publisher signed it; `unbounded` takes a frozen set on purpose.",
+            does: "The oldest the newest signed database in a set, and each database its publisher moves often (daily), may be for `debar update` to take the set, by the time its publisher signed it; `unbounded` takes a frozen set on purpose.",
             bound: Bound::Resource {
                 bounds: "how stale a set of databases may be when it is taken",
                 sizing: "it costs nothing; it only refuses",
