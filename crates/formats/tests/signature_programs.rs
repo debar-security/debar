@@ -7,10 +7,10 @@ use debar_formats::{
     ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, TriggerFacts, run_program,
 };
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Fact, FactField, FactRegion, GlobalSpan, HostCall,
-    Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction as I, ProgramKind, ProgramRules, SignatureProgram, SignaturePrograms, Width,
-    build_program_section,
+    Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
+    HostCall, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction as I, ProgramKind, ProgramRules, SignatureProgram, SignatureProgramId,
+    SignaturePrograms, Width, build_program_section,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -100,10 +100,16 @@ impl Program {
         )
         .unwrap();
         let programs = SignaturePrograms::read(&section).unwrap();
-        let program = programs.programs().next().unwrap().unwrap();
+        let index = programs.index().unwrap();
+        let code = index
+            .program(SignatureProgramId(0))
+            .unwrap()
+            .code
+            .as_ref()
+            .unwrap();
         run_program(
-            programs.rules(),
-            &program.body.unwrap(),
+            index.rules(),
+            code,
             object,
             TriggerFacts {
                 counts: &[],
@@ -527,10 +533,16 @@ fn a_pointer_to_a_frame_variable_taken_before_a_call_still_reaches_it_after_the_
     )
     .unwrap();
     let programs = SignaturePrograms::read(&section).unwrap();
-    let program = programs.programs().next().unwrap().unwrap();
+    let index = programs.index().unwrap();
+    let code = index
+        .program(SignatureProgramId(0))
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap();
     let run = run_program(
-        programs.rules(),
-        &program.body.unwrap(),
+        index.rules(),
+        code,
         &b"".as_slice(),
         TriggerFacts {
             counts: &[],
@@ -601,10 +613,16 @@ fn a_pointer_into_the_frame_of_a_call_that_has_returned_ends_the_run_as_a_fault(
     )
     .unwrap();
     let programs = SignaturePrograms::read(&section).unwrap();
-    let program = programs.programs().next().unwrap().unwrap();
+    let index = programs.index().unwrap();
+    let code = index
+        .program(SignatureProgramId(0))
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap();
     let run = run_program(
-        programs.rules(),
-        &program.body.unwrap(),
+        index.rules(),
+        code,
         &b"".as_slice(),
         TriggerFacts {
             counts: &[],
@@ -658,10 +676,16 @@ fn run_functions_within(
     )
     .unwrap();
     let programs = SignaturePrograms::read(&section).unwrap();
-    let program = programs.programs().next().unwrap().unwrap();
+    let index = programs.index().unwrap();
+    let code = index
+        .program(SignatureProgramId(0))
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap();
     run_program(
-        programs.rules(),
-        &program.body.unwrap(),
+        index.rules(),
+        code,
         &b"object".as_slice(),
         TriggerFacts {
             counts: &[],
@@ -1194,7 +1218,7 @@ fn leaf_returning(value: Operand) -> ProgramFunction {
 fn fact_regions_larger_than_the_state_budget_are_that_limit_reached_before_any_is_held() {
     let mut rules = rules();
     rules.facts.push(FactRegion {
-        number: 9,
+        number: 4,
         bytes: u32::MAX,
         fields: Vec::new(),
     });
@@ -1264,4 +1288,70 @@ fn reading_one_byte_of_the_object_is_charged_one_unit_and_a_miss_nothing() {
         RunEnd::LimitReached(ProgramLimit::Instructions)
     );
     assert_eq!(returning(reading(1).run_over(b"a", missing)), u32::MAX);
+}
+
+#[test]
+fn a_run_stopped_entering_its_first_frame_reports_the_globals_and_facts_it_held() {
+    let large = ProgramFunction {
+        frame_bytes: 4_096,
+        constants_at: 0,
+        constants: Vec::new(),
+        instructions: vec![I::ReturnNothing],
+        arguments: Vec::new(),
+    };
+    let (globals, facts) = (8, 4);
+    let run = run_functions_within(&rules(), vec![large], vec![0; globals], 100_000, 4_096);
+    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::State));
+    assert_eq!(run.most_state_held, u64::try_from(globals + facts).unwrap());
+}
+
+fn signed_word(operation: Arithmetic, left: u64, right: u64) -> RunEnd {
+    Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: 0,
+        constants: vec![left, right],
+        instructions: vec![
+            I::Arithmetic {
+                operation,
+                width: Width::Word,
+                destination: 0,
+                left: Program::constant(0),
+                right: Program::constant(1),
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: Vec::new(),
+    }
+    .run_over(b"", 100)
+}
+
+#[test]
+fn a_signed_word_division_that_overflows_faults_or_wraps_as_its_variant_says() {
+    let least = u64::from(i32::MIN.cast_unsigned());
+    let minus_one = u64::from(u32::MAX);
+    let overflowing = |operation| signed_word(operation, least, minus_one);
+    for faulting in [
+        Arithmetic::SignedDivide(DivisionOverflow::Faults),
+        Arithmetic::SignedRemainder(DivisionOverflow::Faults),
+    ] {
+        assert_eq!(
+            overflowing(faulting),
+            RunEnd::Fault(ProgramFault::DivisionOverflow)
+        );
+    }
+    assert_eq!(
+        returning(overflowing(Arithmetic::SignedDivide(
+            DivisionOverflow::Wraps
+        ))),
+        0x8000_0000
+    );
+    assert_eq!(
+        returning(overflowing(Arithmetic::SignedRemainder(
+            DivisionOverflow::Wraps
+        ))),
+        0
+    );
 }

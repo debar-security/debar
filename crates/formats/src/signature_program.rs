@@ -3,8 +3,8 @@ mod host_calls;
 mod memory;
 
 use debar_image::{
-    Argument, ArgumentRange, BodyView, Fact, FunctionView, Operand,
-    ProgramInstruction as Instruction, ProgramRules, ProgramsMalformed, Width,
+    Argument, ArgumentRange, Fact, FunctionView, Operand, ProgramCode,
+    ProgramInstruction as Instruction, ProgramRules, Width,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -80,15 +80,14 @@ const ENTRY_FUNCTION: u32 = 0;
 
 pub fn run_program(
     rules: &ProgramRules,
-    body: &BodyView<'_>,
+    code: &ProgramCode<'_>,
     object: &dyn ObjectBytes,
     facts: TriggerFacts<'_>,
     bounds: ProgramBounds,
 ) -> Result<ProgramRun, InputError> {
     let mut run = Run {
         rules,
-        body,
-        functions: body.functions().collect(),
+        code,
         object,
         memory: None,
         position: 0,
@@ -131,8 +130,7 @@ fn end_of(stop: RunStop) -> Result<RunEnd, InputError> {
 
 struct Run<'r> {
     rules: &'r ProgramRules,
-    body: &'r BodyView<'r>,
-    functions: Vec<Result<FunctionView<'r>, ProgramsMalformed>>,
+    code: &'r ProgramCode<'r>,
     object: &'r dyn ObjectBytes,
     memory: Option<Memory>,
     position: u64,
@@ -163,10 +161,11 @@ impl<'r> Run<'r> {
         let regions = self.filled_fact_regions(facts)?;
         self.memory = Some(Memory::new(
             self.rules.pointers,
-            self.body.globals,
+            self.code.globals,
             regions,
             self.bounds.state_bytes,
         )?);
+        self.most_state_held = self.memory()?.held_bytes();
         let entry = self.function(ENTRY_FUNCTION)?;
         self.enter(&entry, ENTRY_FUNCTION)?;
         let mut function = entry;
@@ -192,14 +191,11 @@ impl<'r> Run<'r> {
     }
 
     fn function(&mut self, index: u32) -> Result<FunctionView<'r>, RunStop> {
-        let found = usize::try_from(index)
-            .ok()
-            .and_then(|index| self.functions.get(index))
-            .copied();
+        let found = self.code.function(index).copied();
         let visited = u32::from(found.is_some());
         self.most_functions_visited_per_lookup =
             self.most_functions_visited_per_lookup.max(visited);
-        found.ok_or_else(malformed)?.map_err(|_| malformed())
+        found.ok_or_else(malformed)
     }
 
     fn count_instruction(&mut self) -> Result<(), RunStop> {
@@ -220,7 +216,7 @@ impl<'r> Run<'r> {
             .rules
             .facts
             .iter()
-            .try_fold(u64::from(self.body.globals.length), |held, region| {
+            .try_fold(u64::from(self.code.globals.length), |held, region| {
                 held.checked_add(u64::from(region.bytes))
             });
         if fixed_state.is_some_and(|held| held <= self.bounds.state_bytes) {

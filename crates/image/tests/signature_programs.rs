@@ -5,8 +5,8 @@ use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
     GlobalSpan, HostCall, Image, ImageBuilder, ImageError, MOST_OPERAND_OFFSET, Operand,
     PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
-    ProgramKind, ProgramRules, ProgramsNotBuilt, Shift, SignatureProgram, SignaturePrograms, Width,
-    build_program_section,
+    ProgramKind, ProgramRules, ProgramsNotBuilt, Shift, SignatureProgram, SignatureProgramId,
+    SignaturePrograms, Width, build_program_section,
 };
 
 fn rules() -> ProgramRules {
@@ -649,4 +649,53 @@ fn a_fact_field_reaching_past_its_region_is_refused() {
         build_program_section(&endless, &[returning_operand(Operand::Zero)]),
         Err(ProgramsNotBuilt::FactFieldBeyondRegion)
     );
+}
+
+#[test]
+fn region_numbers_that_could_name_two_regions_are_refused() {
+    let numbered = |change: fn(&mut ProgramRules)| {
+        let mut rules = rules();
+        change(&mut rules);
+        build_program_section(&rules, &[returning_operand(Operand::Zero)])
+    };
+    let changes: [fn(&mut ProgramRules); 3] = [
+        |rules| rules.facts[0].number = rules.pointers.globals,
+        |rules| {
+            let mut twin = rules.facts[0].clone();
+            twin.fields.clear();
+            rules.facts.push(twin);
+        },
+        |rules| rules.facts[0].number = rules.pointers.first_buffer,
+    ];
+    for change in changes {
+        assert_eq!(
+            numbered(change),
+            Err(ProgramsNotBuilt::RegionNumbersOverlap)
+        );
+    }
+}
+
+#[test]
+fn an_index_reaches_every_program_and_function_directly() {
+    let (section, _) = two_function_section();
+    let read = SignaturePrograms::read(&section).unwrap();
+    let index = read.index().unwrap();
+    assert_eq!(index.rules(), &rules());
+    let program = index.program(SignatureProgramId(0)).unwrap();
+    assert_eq!(program.identifier, "edge.cbc");
+    let code = program.code.as_ref().unwrap();
+    assert_eq!(code.function_count(), 2);
+    assert!(code.function(1).is_some());
+    assert!(code.function(2).is_none());
+    assert!(index.program(SignatureProgramId(1)).is_none());
+}
+
+#[test]
+fn a_section_holding_a_function_that_does_not_decode_is_not_indexed() {
+    let (mut damaged, first_function) = two_function_section();
+    let constants_length = first_function + 4 + 8;
+    damaged[constants_length..constants_length + 4].copy_from_slice(&1u32.to_le_bytes());
+    let read = SignaturePrograms::read(&damaged).unwrap();
+    assert!(read.programs().next().unwrap().is_ok());
+    assert!(read.index().is_err());
 }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_formats::{ProgramBounds, RunEnd, SUBSIGNATURE_FACTS, TriggerFacts, run_program};
-use debar_image::{BodyView, Image, SignaturePrograms};
+use debar_image::{Image, ProgramCode};
 use debar_platform::command_line::arguments;
 use debar_platform::filesystem::{read_file, regular_files_in};
 use debar_platform::mapped_file::MappedFile;
@@ -36,17 +36,14 @@ struct Largest {
     state: u64,
 }
 
-fn runnable_bodies<'m>(
-    programs: &SignaturePrograms<'m>,
-) -> Result<BTreeMap<String, BodyView<'m>>, Box<dyn std::error::Error>> {
-    let mut bodies = BTreeMap::new();
-    for program in programs.programs() {
-        let program = program.map_err(|_| "a malformed program record")?;
-        if let Some(body) = program.body {
-            bodies.insert(program.identifier.to_owned(), body);
-        }
-    }
-    Ok(bodies)
+fn recorded_runs_in(inputs: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let mut files = regular_files_in(inputs)?;
+    files.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == "runs")
+    });
+    files.sort();
+    Ok(files)
 }
 
 fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Error>> {
@@ -55,22 +52,23 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
     let programs = image
         .signature_programs()?
         .ok_or("the image holds no programs")?;
-    let bodies = runnable_bodies(&programs)?;
+    let program_index = programs
+        .index()
+        .map_err(|_| "a malformed program section")?;
+    let bodies: BTreeMap<&str, &ProgramCode<'_>> = program_index
+        .programs()
+        .filter_map(|program| program.code.as_ref().map(|code| (program.identifier, code)))
+        .collect();
     let mut every_agrees = true;
     let mut largest: BTreeMap<String, Largest> = BTreeMap::new();
-    let mut files = regular_files_in(inputs)?;
-    files.sort();
-    for path in files.iter().filter(|path| {
-        path.extension()
-            .is_some_and(|extension| extension == "runs")
-    }) {
+    for path in &recorded_runs_in(inputs)? {
         let stem = path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .ok_or("a runs file with no name")?;
         let program = stem.split_once('.').map_or(stem, |(program, _)| program);
         let identifier = format!("{program}.cbc");
-        let Some(body) = bodies.get(&identifier) else {
+        let Some(body) = bodies.get(identifier.as_str()) else {
             println!("{stem}\tnot runnable in this image");
             continue;
         };
@@ -88,7 +86,7 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
             };
             let (counts, offsets) = facts(&run.facts)?;
             let result = run_program(
-                programs.rules(),
+                program_index.rules(),
                 body,
                 &object.as_slice(),
                 TriggerFacts {
