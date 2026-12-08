@@ -53,6 +53,62 @@ pub enum ProgramOperation {
 }
 
 impl ProgramOperation {
+    #[must_use]
+    pub fn writes_destination(self) -> bool {
+        match self {
+            Self::Add
+            | Self::Subtract
+            | Self::Multiply
+            | Self::UnsignedDivide
+            | Self::SignedDivide
+            | Self::UnsignedRemainder
+            | Self::SignedRemainder
+            | Self::ShiftLeft
+            | Self::LogicalShiftRight
+            | Self::ArithmeticShiftRight
+            | Self::And
+            | Self::Or
+            | Self::Xor
+            | Self::Truncate
+            | Self::SignExtend
+            | Self::ZeroExtend
+            | Self::CompareEqual
+            | Self::CompareNotEqual
+            | Self::CompareUnsignedGreater
+            | Self::CompareUnsignedGreaterOrEqual
+            | Self::CompareUnsignedLess
+            | Self::CompareUnsignedLessOrEqual
+            | Self::CompareSignedGreater
+            | Self::CompareSignedGreaterOrEqual
+            | Self::CompareSignedLessOrEqual
+            | Self::CompareSignedLess
+            | Self::Select
+            | Self::CallFunction
+            | Self::CallApi
+            | Self::ElementPointer
+            | Self::ElementPointerFromStart
+            | Self::ElementPointerNested
+            | Self::Load
+            | Self::MemoryCompare
+            | Self::IsBigEndian
+            | Self::ByteSwap16
+            | Self::ByteSwap32
+            | Self::ByteSwap64
+            | Self::PointerDifference32
+            | Self::PointerToInteger64 => true,
+            Self::Branch
+            | Self::Jump
+            | Self::Return
+            | Self::ReturnVoid
+            | Self::Copy
+            | Self::Store
+            | Self::MemorySet
+            | Self::MemoryCopy
+            | Self::MemoryMove
+            | Self::Abort => false,
+        }
+    }
+
     pub const ALL: [Self; 50] = [
         Self::Add,
         Self::Subtract,

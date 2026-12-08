@@ -1127,7 +1127,12 @@ fn prepare(
             .len()
             .saturating_add(function.constants.len());
         for instruction in function.blocks.iter().flatten() {
-            if usize::try_from(instruction.destination).unwrap_or(usize::MAX) >= slots.max(1) {
+            let destinations = if instruction.operation.writes_destination() {
+                slots
+            } else {
+                slots.max(1)
+            };
+            if usize::try_from(instruction.destination).unwrap_or(usize::MAX) >= destinations {
                 return Err(MalformedProgram::NotPrepared("a destination out of range"));
             }
             for operand in &instruction.operands {

@@ -583,6 +583,7 @@ fn within_form(offset: u32) -> Result<u32, ProgramNeed> {
 
 struct FrameLayout {
     value_offsets: Vec<u32>,
+    constant_count: usize,
     constants_at: u32,
     frame_bytes: u32,
 }
@@ -610,6 +611,7 @@ impl FrameLayout {
         within_form(frame_bytes)?;
         Ok(Self {
             value_offsets,
+            constant_count: function.constants.len(),
             constants_at,
             frame_bytes,
         })
@@ -622,6 +624,7 @@ impl FrameLayout {
         }
         let constant = id
             .checked_sub(self.value_offsets.len())
+            .filter(|index| *index < self.constant_count)
             .and_then(|index| u32::try_from(index).ok())
             .ok_or(ProgramNeed::LayoutBeyondForm)?;
         constant
@@ -1571,5 +1574,34 @@ mod tests {
         assert_eq!(body.globals.spans.len(), 1);
         assert_eq!(body.globals.spans[0].offset, initialised_at);
         assert_eq!(body.globals.spans[0].bytes, [4, 3, 2, 1, 5, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_destination_past_every_slot_of_its_function_is_never_lowered() {
+        let function = |instructions: Vec<ProgramInstruction>| ProgramFunction {
+            argument_count: 0,
+            return_type: 0,
+            values: Vec::new(),
+            constants: Vec::new(),
+            blocks: vec![instructions],
+        };
+        let return_nothing = operation(ProgramOperation::ReturnVoid, 0, 0, Vec::new());
+        let answer = operation(ProgramOperation::IsBigEndian, I8, 0, Vec::new());
+        runnable(&program(
+            Vec::new(),
+            Vec::new(),
+            vec![function(vec![return_nothing.clone()])],
+        ));
+        assert!(matches!(
+            lower(
+                &program(
+                    Vec::new(),
+                    Vec::new(),
+                    vec![function(vec![answer, return_nothing])]
+                ),
+                true
+            ),
+            Lowering::NotYetRunnable(needs) if needs.contains(&ProgramNeed::LayoutBeyondForm)
+        ));
     }
 }

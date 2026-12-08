@@ -47,7 +47,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
     Ok(json!({
         "signature_programs": programs_report(
             &account.programs,
-            &programs_carrying_code(opened.signature_programs()?)?,
+            &programs_carrying_code(program_section(&opened)?)?,
         ),
         "image": {
             "bytes": image.len(),
@@ -98,7 +98,7 @@ fn section_report(
         .then(|| plug_in_report(opened, SignatureGroup(section.qualifier)))
         .flatten();
     let triggered_programs = if section.kind == SectionKind::SignaturePrograms {
-        triggered_program_count(opened.signature_programs()?)?
+        triggered_program_count(program_section(opened)?)?
     } else {
         None
     };
@@ -120,6 +120,21 @@ fn section_report(
 
 fn program_record_unreadable() -> ImageError {
     ImageError::CarriedSectionMalformed(SectionKind::SignaturePrograms)
+}
+
+fn program_section<'m>(image: &Image<'m>) -> Result<Option<SignaturePrograms<'m>>, ImageError> {
+    let Some(programs) = image.signature_programs()? else {
+        return Ok(None);
+    };
+    let listed = image
+        .sections()
+        .iter()
+        .find(|section| section.kind == SectionKind::SignaturePrograms)
+        .map(|section| section.item_count);
+    if listed != Some(u64::from(programs.count())) {
+        return Err(program_record_unreadable());
+    }
+    Ok(Some(programs))
 }
 
 fn triggered_program_count(
@@ -307,11 +322,13 @@ fn lowercase_hex(bytes: &[u8]) -> String {
 mod tests {
     #![allow(clippy::indexing_slicing, clippy::unwrap_used)]
 
-    use super::{programs_carrying_code, programs_report};
-    use debar_clamav_signatures::{ProgramAccount, ProgramNeed, ProgramReadiness};
+    use std::ops::Range;
+
+    use super::{account_report, programs_report};
+    use debar_clamav_signatures::{Account, ProgramAccount, ProgramNeed, ProgramReadiness};
     use debar_image::{
-        ImageError, PointerNumbering, ProgramKind, ProgramRules, SectionKind, SignatureProgram,
-        SignatureProgramId, SignaturePrograms, build_program_section,
+        Image, ImageBuilder, ImageError, PointerNumbering, ProgramKind, ProgramRules, SectionKind,
+        SignatureProgram, SignatureProgramId,
     };
 
     fn rules() -> ProgramRules {
@@ -329,35 +346,89 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_program_record_that_does_not_decode_fails_the_account() {
-        let program = SignatureProgram {
-            identifier: "x.cbc".to_owned(),
-            kind: ProgramKind::Logical,
-            from_signed_container: false,
-            triggered: true,
-            body: None,
-        };
-        let section = build_program_section(&rules(), &[program]).unwrap();
-        let read = SignaturePrograms::read(&section).unwrap();
-        assert_eq!(programs_carrying_code(Some(read)).unwrap(), [false]);
+    fn image_with_one_program() -> Vec<u8> {
+        let mut builder = ImageBuilder::new();
+        builder.set_program_rules(rules());
+        builder
+            .add_signature_program(SignatureProgram {
+                identifier: "x.cbc".to_owned(),
+                kind: ProgramKind::Logical,
+                from_signed_container: false,
+                triggered: true,
+                body: None,
+            })
+            .unwrap();
+        builder.finish().unwrap()
+    }
 
-        let mut damaged = section;
-        damaged.push(0);
-        let rules_record =
-            usize::try_from(u32::from_le_bytes(damaged[4..8].try_into().unwrap())).unwrap();
-        let length_at = rules_record.checked_add(8).unwrap();
-        let length_bytes = length_at..length_at.checked_add(4).unwrap();
-        let length = u32::from_le_bytes(damaged[length_bytes.clone()].try_into().unwrap());
-        damaged[length_bytes].copy_from_slice(&length.checked_add(1).unwrap().to_le_bytes());
-        let read = SignaturePrograms::read(&damaged).unwrap();
-        assert!(matches!(
-            programs_carrying_code(Some(read)),
+    fn program_section_range(image: &[u8]) -> Range<usize> {
+        Image::open(image)
+            .unwrap()
+            .sections()
+            .iter()
+            .find(|section| section.kind == SectionKind::SignaturePrograms)
+            .unwrap()
+            .range
+            .clone()
+    }
+
+    fn word_at(image: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(image[at..at.checked_add(4).unwrap()].try_into().unwrap())
+    }
+
+    fn set_word(image: &mut [u8], at: usize, value: u32) {
+        image[at..at.checked_add(4).unwrap()].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn refused(image: &[u8]) -> bool {
+        matches!(
+            account_report(&Account::default(), image),
             Err(ImageError::CarriedSectionMalformed(
                 SectionKind::SignaturePrograms
             ))
-        ));
-        assert_eq!(programs_carrying_code(None).unwrap(), Vec::<bool>::new());
+        )
+    }
+
+    #[test]
+    fn an_unreadable_program_section_fails_the_account() {
+        let image = image_with_one_program();
+        let report = account_report(&Account::default(), &image).unwrap();
+        let listed = report["image"]["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|section| section["kind"] == "signature programs")
+            .cloned()
+            .unwrap();
+        assert_eq!(listed["triggered_programs"], 1);
+
+        let section = program_section_range(&image);
+        let mut miscounted = image.clone();
+        set_word(&mut miscounted, section.start, 1);
+        assert!(
+            refused(&miscounted),
+            "a record count the directory disagrees with"
+        );
+
+        let rules_length =
+            usize::try_from(word_at(&image, section.start.checked_add(4).unwrap())).unwrap();
+        let program_length_at = section
+            .start
+            .checked_add(8)
+            .unwrap()
+            .checked_add(rules_length)
+            .unwrap();
+        let mut damaged = image;
+        let program_length = word_at(&damaged, program_length_at);
+        set_word(
+            &mut damaged,
+            program_length_at,
+            program_length.checked_sub(1).unwrap(),
+        );
+        assert!(refused(&damaged), "a program record that does not decode");
+
+        let without_programs = ImageBuilder::new().finish().unwrap();
+        assert!(account_report(&Account::default(), &without_programs).is_ok());
     }
 
     #[test]
