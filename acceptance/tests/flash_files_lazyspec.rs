@@ -300,6 +300,8 @@ fn a_zlib_compressed_flash_files_body_is_everything_its_stream_inflates_to() {
 
     let short = found(&header(*b"CWS", 8)[..7]);
     no_child(&short, REQUIREMENT);
+
+    check_measured_zlib_cuts(&directory, &compiled.image, REQUIREMENT);
 }
 
 #[test]
@@ -1696,6 +1698,82 @@ fn check_measured(directory: &Path, image: &Path, prefixes: &[&str], requirement
         checked > 0,
         "{requirement}: no measured case among {prefixes:?}"
     );
+}
+
+const MEASURED_ZLIB_STREAMS: &str = include_str!("measured/flash-zlib-streams.tsv");
+const MEASURED_ZLIB_CUTS: &str = include_str!("measured/flash-zlib-cut-cases.tsv");
+
+struct MeasuredZlibStream {
+    name: &'static str,
+    body_length: u32,
+    stream: Vec<u8>,
+}
+
+fn from_hex(hex: &str) -> Vec<u8> {
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+fn measured_zlib_streams() -> Vec<MeasuredZlibStream> {
+    MEASURED_ZLIB_STREAMS
+        .lines()
+        .map(|line| {
+            let [name, stream_sha256, body_length, hex] =
+                <[&str; 4]>::try_from(line.split('\t').collect::<Vec<_>>()).unwrap();
+            let stream = from_hex(hex);
+            assert_eq!(
+                sha256(&stream),
+                stream_sha256,
+                "measured zlib stream {name}"
+            );
+            MeasuredZlibStream {
+                name,
+                body_length: body_length.parse().unwrap(),
+                stream,
+            }
+        })
+        .collect()
+}
+
+fn check_measured_zlib_cuts(directory: &Path, image: &Path, requirement: &str) {
+    let streams = measured_zlib_streams();
+    let mut checked = 0;
+    for line in MEASURED_ZLIB_CUTS.lines() {
+        let [
+            case,
+            stream_name,
+            cut,
+            sample_sha256,
+            child_length,
+            child_sha256,
+        ] = <[&str; 6]>::try_from(line.split('\t').collect::<Vec<_>>()).unwrap();
+        let measured = streams
+            .iter()
+            .find(|stream| stream.name == stream_name)
+            .unwrap();
+        let cut: usize = cut.parse().unwrap();
+        let sample = cws(
+            u32::try_from(HEADER_BYTES).unwrap() + measured.body_length,
+            &measured.stream[..cut],
+        );
+        assert_eq!(
+            sha256(&sample),
+            sample_sha256,
+            "{requirement}: {case} rebuilt"
+        );
+        let found = objects(directory, image, &sample, &[]);
+        let child = the_child(&found, &format!("{requirement}: {case}"));
+        assert_eq!(
+            child["size"],
+            child_length.parse::<u64>().unwrap(),
+            "{requirement}: {case}"
+        );
+        assert_eq!(child["sha256"], child_sha256, "{requirement}: {case}");
+        checked += 1;
+    }
+    assert_eq!(checked, 1201, "{requirement}: measured zlib cut cases");
 }
 
 mod crafted {

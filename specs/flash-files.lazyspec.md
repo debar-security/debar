@@ -20,6 +20,7 @@ What a scan finds inside a compressed Flash (SWF) file, as a user of the support
 - The zlib stream starts at offset 8; the declared length neither cuts nor pads the body.
 - Bytes after the end of the stream are not part of the body.
 - A stream that is damaged or ends early gives what was inflated before; a damaged stream that inflated nothing gives no object.
+- Where a stream ends early, output its decoder still holds when a step leaves no data in hand is not part of the body.
 - A file of 8 bytes, or a stream that inflates to nothing without damage, gives the 8 header bytes alone.
 - A file shorter than 8 bytes gives no object.
 
@@ -36,12 +37,12 @@ What a scan finds inside a compressed Flash (SWF) file, as a user of the support
 
 - Data is corrupt where its first byte is not zero, where a repeated match comes before any byte is decoded, or where a match reaches back past the bytes decoded so far or past the dictionary, taken as at least 4,096 bytes.
 - The body keeps what was decoded before the pass the corruption falls in; with nothing kept, there is no object.
-- A pass begins with each decoding step, at each multiple of the dictionary's length in the body, and with each symbol decoded from fewer than 20 bytes of data in hand.
+- A pass begins with each decoding step, at each multiple of the dictionary's length in the body, and with each symbol decoded from fewer than 20 bytes of data in hand or from bytes held over from the previous read.
 
 ## A Compressed Flash File's Body Is Cut To Fit The Size Limits
 
 - The body is decoded in steps, from data read 8,192 bytes at a time from offset 8 (zlib) or 12 (LZMA), a read made only once the data in hand is used up.
-- A zlib step inflates the data in hand into at most 8,192 bytes.
+- A zlib step inflates the data in hand into at most 8,192 bytes. A step whose room fills at the end of a symbol still decodes the next one, holding its output for the next step.
 - An LZMA step decodes into at most 8,192 bytes, or into what remains of the declared length, and stops early when the data in hand holds no further whole symbol, whose bytes are then held over and joined to the next read.
 - The object keeps the steps that leave it within the file-size limit and what remains of the scan-size limit; the step that would pass one is left out, with every step after it.
 - The limit is reported when limit alerts are asked for.

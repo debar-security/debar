@@ -11,6 +11,7 @@ mod context;
 mod cpio;
 mod decoded_child;
 mod decoding;
+mod deflate_decoder;
 mod executable_layout;
 mod facts;
 mod filter_chain;
@@ -42,6 +43,7 @@ mod zip;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
+pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use executable_layout::{ExecutableIcons, executable_icons, executable_layout};
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,

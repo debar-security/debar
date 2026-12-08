@@ -204,6 +204,7 @@ pub struct LzmaDecoder {
     stopped: Option<LzmaStop>,
     pass_began_at: u64,
     pass_ends_after_the_symbol: bool,
+    holding_input: bool,
 }
 
 impl LzmaDecoder {
@@ -223,6 +224,7 @@ impl LzmaDecoder {
             stopped: None,
             pass_began_at: 0,
             pass_ends_after_the_symbol: false,
+            holding_input: false,
         }
     }
 
@@ -255,6 +257,7 @@ impl LzmaDecoder {
             *consumed = RANGE_CODER_START_BYTES;
         }
         let limit = output.len().saturating_add(room);
+        let mut completing_held_input = std::mem::take(&mut self.holding_input);
         loop {
             if let Some(stop) = self.copy(output, limit) {
                 return stop;
@@ -268,14 +271,15 @@ impl LzmaDecoder {
             let unread = input.get(*consumed..).unwrap_or_default();
             let near_the_end = unread.len() < LONGEST_SYMBOL_INPUT;
             if near_the_end && !self.symbol_fits(unread) {
+                self.holding_input = !unread.is_empty();
                 return LzmaStop::InputShort;
             }
-            let alone = near_the_end;
+            let alone = near_the_end || std::mem::take(&mut completing_held_input);
             if alone {
                 self.pass_began_at = self.produced;
             }
             let mut coder = BitCoder::new(self.range, self.code, unread, Learning::Learn);
-            let Some(symbol) = self.read_symbol(&mut coder) else {
+            let Some(symbol) = self.normalised_symbol(&mut coder) else {
                 return LzmaStop::InputShort;
             };
             let (range, code, read) = coder.finish();
@@ -310,7 +314,12 @@ impl LzmaDecoder {
 
     fn symbol_fits(&mut self, unread: &[u8]) -> bool {
         let mut coder = BitCoder::new(self.range, self.code, unread, Learning::Look);
-        self.read_symbol(&mut coder).is_some() && coder.normalised_after_the_symbol()
+        self.normalised_symbol(&mut coder).is_some()
+    }
+
+    fn normalised_symbol(&mut self, coder: &mut BitCoder<'_>) -> Option<Symbol> {
+        let symbol = self.read_symbol(coder)?;
+        coder.normalised_after_the_symbol().then_some(symbol)
     }
 
     fn position_state(&self) -> usize {

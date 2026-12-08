@@ -22,7 +22,7 @@ enum Progress {
 }
 
 enum Body<'o> {
-    Zlib(ZlibBody<'o>),
+    Zlib(Box<ZlibBody<'o>>),
     Lzma(Box<LzmaBody<'o>>),
     HeaderAlone { file_length: u64 },
 }
@@ -90,7 +90,7 @@ impl<'o> CompressedChild<'o> {
             return Ok(None);
         };
         let mut body = match header.compression {
-            Compression::Zlib => Body::Zlib(ZlibBody::new(self.file.clone())),
+            Compression::Zlib => Body::Zlib(Box::new(ZlibBody::new(self.file.clone()))),
             Compression::Lzma => match lzma_body(
                 &self.file,
                 header.declared_length,

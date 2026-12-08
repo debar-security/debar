@@ -1,36 +1,13 @@
 use debar_platform::input::InputError;
-use flate2::{Decompress, DecompressError, FlushDecompress, Status};
 
+use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
 use crate::flash::header::HEADER_BYTES;
 use crate::flash::steps::{AfterTheStep, DECODING_STEP_BYTES, FedInput, Step};
 use crate::object::Object;
 
-const ZLIB_HEADER: bool = true;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Inflation {
-    StreamEnded,
-    Progressed,
-    Stalled,
-    NeedsADictionary,
-    Corrupt,
-}
-
-fn inflation(outcome: &Result<Status, DecompressError>, progressed: bool) -> Inflation {
-    match outcome {
-        Ok(Status::StreamEnd) => Inflation::StreamEnded,
-        Ok(Status::Ok | Status::BufError) if progressed => Inflation::Progressed,
-        Ok(Status::Ok | Status::BufError) => Inflation::Stalled,
-        Err(error) => match error.needs_dictionary() {
-            Some(_) => Inflation::NeedsADictionary,
-            None => Inflation::Corrupt,
-        },
-    }
-}
-
 pub struct ZlibBody<'o> {
     input: FedInput<'o>,
-    inflater: Decompress,
+    decoder: DeflateDecoder,
     inflated: Vec<u8>,
 }
 
@@ -38,37 +15,34 @@ impl<'o> ZlibBody<'o> {
     pub fn new(file: Object<'o>) -> Self {
         Self {
             input: FedInput::from(file, HEADER_BYTES),
-            inflater: Decompress::new(ZLIB_HEADER),
-            inflated: vec![0; DECODING_STEP_BYTES],
+            decoder: DeflateDecoder::zlib(),
+            inflated: Vec::with_capacity(DECODING_STEP_BYTES),
         }
     }
 
     pub fn next_step(&mut self) -> Result<Step<'_>, InputError> {
+        self.inflated.clear();
         let pending = self.input.pending()?;
-        let input_ended = pending.is_empty();
-        let in_before = self.inflater.total_in();
-        let out_before = self.inflater.total_out();
-        let outcome = self
-            .inflater
-            .decompress(pending, &mut self.inflated, FlushDecompress::Sync);
-        let consumed = self.inflater.total_in().saturating_sub(in_before);
-        let made = self.inflater.total_out().saturating_sub(out_before);
-        self.input
-            .consume(usize::try_from(consumed).unwrap_or(usize::MAX));
+        if pending.is_empty() {
+            return Ok(Step {
+                bytes: &[],
+                after: AfterTheStep::CutShort {
+                    at: self.input.taken(),
+                },
+            });
+        }
+        let decoded = self
+            .decoder
+            .decode(pending, &mut self.inflated, DECODING_STEP_BYTES);
+        self.input.consume(decoded.used);
         let at = self.input.taken();
-        let after = match inflation(&outcome, consumed > 0 || made > 0) {
-            Inflation::StreamEnded => AfterTheStep::Ended,
-            Inflation::Progressed => AfterTheStep::More,
-            Inflation::Stalled if input_ended => AfterTheStep::CutShort { at },
-            Inflation::Stalled | Inflation::NeedsADictionary | Inflation::Corrupt => {
-                AfterTheStep::Damaged { at }
-            }
+        let after = match decoded.stop {
+            DeflateStop::StreamEnd => AfterTheStep::Ended,
+            DeflateStop::OutputFull | DeflateStop::InputShort => AfterTheStep::More,
+            DeflateStop::Corrupt | DeflateStop::NeedsADictionary => AfterTheStep::Damaged { at },
         };
-        let length = usize::try_from(made)
-            .unwrap_or(usize::MAX)
-            .min(self.inflated.len());
         Ok(Step {
-            bytes: self.inflated.get(..length).unwrap_or_default(),
+            bytes: &self.inflated,
             after,
         })
     }
@@ -85,10 +59,10 @@ mod tests {
     use std::io::Write as _;
 
     use debar_matching::WorkMeter;
+    use flate2::Compression;
     use flate2::write::{DeflateEncoder, ZlibEncoder};
-    use flate2::{Compression, Decompress, FlushDecompress, Status};
 
-    use super::{Inflation, ZlibBody, inflation};
+    use super::ZlibBody;
     use crate::flash::steps::AfterTheStep;
     use crate::object::Object;
 
@@ -122,13 +96,14 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_stream_ends_with_its_body() {
-        let body = body();
-        let (output, after) = inflated(&file_of(&zlib(&body)));
-        let first_difference = output.iter().zip(&body).position(|(a, b)| a != b);
-        assert_eq!((output.len(), first_difference), (body.len(), None));
-        assert_eq!(output, body);
-        assert_eq!(after, AfterTheStep::Ended);
+    fn a_whole_stream_ends_with_its_body_whatever_its_length() {
+        for length in [1, 8191, 8192, 8193, 70_000, 108_890] {
+            let body: Vec<u8> = body().into_iter().cycle().take(length).collect();
+            let (output, after) = inflated(&file_of(&zlib(&body)));
+            assert_eq!(output.len(), body.len(), "{length}");
+            assert_eq!(output, body, "{length}");
+            assert_eq!(after, AfterTheStep::Ended, "{length}");
+        }
     }
 
     #[test]
@@ -169,6 +144,17 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_check_value_is_damage_after_the_whole_body() {
+        let body = body();
+        let mut stream = zlib(&body);
+        let check_at = stream.len() - 4;
+        stream[check_at..].fill(0);
+        let (output, after) = inflated(&file_of(&stream));
+        assert_eq!(output, body);
+        assert!(matches!(after, AfterTheStep::Damaged { .. }), "{after:?}");
+    }
+
+    #[test]
     fn a_stream_without_a_zlib_header_is_damaged_with_nothing_inflated() {
         let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
         encoder.write_all(&body()).unwrap();
@@ -183,36 +169,5 @@ mod tests {
         let (output, after) = inflated(&file_of(&stream));
         assert_eq!(output, Vec::<u8>::new());
         assert!(matches!(after, AfterTheStep::Damaged { .. }), "{after:?}");
-    }
-
-    #[test]
-    fn output_the_decoder_still_holds_when_the_input_ends_is_inflated() {
-        for length in [1, 8191, 8192, 8193, 70_000, 108_890] {
-            let body: Vec<u8> = body().into_iter().cycle().take(length).collect();
-            let (output, after) = inflated(&file_of(&zlib(&body)));
-            assert_eq!(output.len(), body.len(), "{length}");
-            assert_eq!(output, body, "{length}");
-            assert_eq!(after, AfterTheStep::Ended, "{length}");
-        }
-    }
-
-    #[test]
-    fn every_decoder_status_without_progress_is_a_stall_and_with_progress_goes_on() {
-        assert_eq!(inflation(&Ok(Status::Ok), false), Inflation::Stalled);
-        assert_eq!(inflation(&Ok(Status::BufError), false), Inflation::Stalled);
-        assert_eq!(inflation(&Ok(Status::Ok), true), Inflation::Progressed);
-        assert_eq!(
-            inflation(&Ok(Status::BufError), true),
-            Inflation::Progressed
-        );
-        assert_eq!(
-            inflation(&Ok(Status::StreamEnd), false),
-            Inflation::StreamEnded
-        );
-        let mut out = [0u8; 64];
-        let mut inflater = Decompress::new(true);
-        let corrupt =
-            inflater.decompress(&[0x78, 0x9c, 0xff, 0xff], &mut out, FlushDecompress::Sync);
-        assert_eq!(inflation(&corrupt, false), Inflation::Corrupt);
     }
 }
