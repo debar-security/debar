@@ -3,22 +3,30 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 const WAIT_BETWEEN_REAPS: Duration = Duration::from_millis(5);
+pub(super) const TIME_TO_END_THE_GROUP: Duration = Duration::from_secs(5);
 
-pub(super) struct ProcessGroup {
-    leader: libc::pid_t,
+pub(super) struct ChildGroup {
+    leader: Child,
+    ended: bool,
 }
 
-impl ProcessGroup {
-    pub(super) fn led_by(child: &Child) -> io::Result<Self> {
-        let leader = libc::pid_t::try_from(child.id())
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-        Ok(Self { leader })
+impl ChildGroup {
+    pub(super) fn led_by(leader: Child) -> Self {
+        Self {
+            leader,
+            ended: false,
+        }
     }
 
-    pub(super) fn end_and_reap_every_member(&self, within: Duration) -> io::Result<()> {
-        let group = self
-            .leader
-            .checked_neg()
+    pub(super) fn leader(&mut self) -> &mut Child {
+        &mut self.leader
+    }
+
+    pub(super) fn end_and_reap_every_member(&mut self, within: Duration) -> io::Result<()> {
+        self.ended = true;
+        let group = libc::pid_t::try_from(self.leader.id())
+            .ok()
+            .and_then(libc::pid_t::checked_neg)
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
         // SAFETY: kill reads no memory; a negative process number sends the signal to every
         // process of that group, which the child leads from its start, which no member can
@@ -34,6 +42,14 @@ impl ProcessGroup {
     }
 }
 
+impl Drop for ChildGroup {
+    fn drop(&mut self) {
+        if !self.ended {
+            let _ = self.end_and_reap_every_member(TIME_TO_END_THE_GROUP);
+        }
+    }
+}
+
 fn reap_every_member(group: libc::pid_t, within: Duration) -> io::Result<()> {
     let started_at = Instant::now();
     loop {
@@ -41,24 +57,22 @@ fn reap_every_member(group: libc::pid_t, within: Duration) -> io::Result<()> {
         // SAFETY: waitpid writes one int into `status`, which lives for the whole call; a
         // negative process number reaps only this process's children in that group.
         let reaped = unsafe { libc::waitpid(group, &raw mut status, libc::WNOHANG) };
-        if reaped > 0 {
-            continue;
+        if reaped < 0 {
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::ECHILD) => return Ok(()),
+                Some(libc::EINTR) => {}
+                _ => return Err(error),
+            }
+        }
+        if started_at.elapsed() >= within {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "a member of the child's process group had not ended",
+            ));
         }
         if reaped == 0 {
-            if started_at.elapsed() >= within {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "a member of the child's process group had not ended",
-                ));
-            }
             std::thread::sleep(WAIT_BETWEEN_REAPS);
-            continue;
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::ECHILD) => return Ok(()),
-            Some(libc::EINTR) => {}
-            _ => return Err(error),
         }
     }
 }
@@ -107,4 +121,43 @@ pub(super) fn keep_every_descendant_in_the_group(command: &mut Command) -> io::R
 #[cfg(not(target_os = "linux"))]
 pub(super) fn keep_every_descendant_in_the_group(_command: &mut Command) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::zombie_processes)]
+
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use super::reap_every_member;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot start a process")]
+    fn reaping_stops_at_its_bound_even_while_members_are_still_being_reaped() {
+        let member = Command::new("/bin/true").process_group(0).spawn().unwrap();
+        let leader = libc::pid_t::try_from(member.id()).unwrap();
+        let stat = format!("/proc/{leader}/stat");
+        let started = Instant::now();
+        while !std::fs::read_to_string(&stat)
+            .unwrap()
+            .rsplit(')')
+            .next()
+            .unwrap()
+            .trim_start()
+            .starts_with('Z')
+        {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let reaped = reap_every_member(-leader, Duration::ZERO);
+
+        assert_eq!(
+            reaped.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::TimedOut)
+        );
+        assert!(!std::path::Path::new(&stat).exists());
+    }
 }

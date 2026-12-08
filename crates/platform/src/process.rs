@@ -23,18 +23,18 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::filesystem::PlainFileName;
+use crate::threads::{ThreadsError, start_thread};
 
 pub use confinement::{Confinement, MissingFilter, NotEnforced, confine_this_process};
 
 pub use memory_limit::{MemoryLimit, limit_this_process_memory};
-use process_group::ProcessGroup;
+use process_group::{ChildGroup, TIME_TO_END_THE_GROUP};
 use readable_pipe::ReadablePipe;
 
 pub const MOST_ERROR_OUTPUT_KEPT: usize = 64 * 1024;
 
 const WAIT_BETWEEN_LOOKS: Duration = Duration::from_millis(5);
 const GRACE_FOR_ERROR_OUTPUT: Duration = Duration::from_secs(1);
-const TIME_TO_END_THE_GROUP: Duration = Duration::from_secs(5);
 const LONGEST_WAIT_FOR_ERROR_OUTPUT: Duration = Duration::from_millis(50);
 const OWN_PROCESS_GROUP: i32 = 0;
 
@@ -104,6 +104,10 @@ pub enum ProcessError {
     ErrorOutputReaderLost {
         program: PathBuf,
     },
+    ErrorOutputReaderNotStarted {
+        program: PathBuf,
+        reason: ThreadsError,
+    },
     ExitUnexplained {
         program: PathBuf,
     },
@@ -147,6 +151,11 @@ impl fmt::Display for ProcessError {
                 "the thread reading the error output of {} ended without its result",
                 program.display()
             ),
+            Self::ErrorOutputReaderNotStarted { program, reason } => write!(
+                formatter,
+                "cannot read the error output of {}: {reason}",
+                program.display()
+            ),
             Self::ExitUnexplained { program } => write!(
                 formatter,
                 "{} ended with neither an exit code nor a signal",
@@ -164,13 +173,29 @@ impl fmt::Display for ProcessError {
 
 impl std::error::Error for ProcessError {}
 
+type ReaderWork = Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>;
+type ReaderHandle = JoinHandle<io::Result<Vec<u8>>>;
+
 pub fn run_to_end(
     program: &Program,
     arguments: &[OsString],
     time_allowed: Duration,
 ) -> Result<ChildEnd, ProcessError> {
+    run_to_end_starting_the_reader_by(program, arguments, time_allowed, start_thread)
+}
+
+fn run_to_end_starting_the_reader_by(
+    program: &Program,
+    arguments: &[OsString],
+    time_allowed: Duration,
+    start_reader: impl FnOnce(ReaderWork) -> Result<ReaderHandle, ThreadsError>,
+) -> Result<ChildEnd, ProcessError> {
     let started_at = Instant::now();
     let start_failed = |reason| ProcessError::Start {
+        program: program.path.clone(),
+        reason,
+    };
+    let end_failed = |reason| ProcessError::End {
         program: program.path.clone(),
         reason,
     };
@@ -186,26 +211,26 @@ pub fn run_to_end(
         .process_group(OWN_PROCESS_GROUP);
     inherited_descriptors::keep_only_the_standard_streams(&mut command);
     process_group::keep_every_descendant_in_the_group(&mut command).map_err(start_failed)?;
-    let mut child = command.spawn().map_err(start_failed)?;
-    let error_output = child.stderr.take().map(ErrorOutput::read_aside);
-    let group = match ProcessGroup::led_by(&child) {
-        Ok(group) => group,
-        Err(reason) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ProcessError::End {
-                program: program.path.clone(),
-                reason,
-            });
-        }
+    let mut group = ChildGroup::led_by(command.spawn().map_err(start_failed)?);
+    let error_output = match group.leader().stderr.take() {
+        Some(stream) => match ErrorOutput::read_aside(stream, start_reader) {
+            Ok(reader) => Some(reader),
+            Err(reason) => {
+                group
+                    .end_and_reap_every_member(TIME_TO_END_THE_GROUP)
+                    .map_err(end_failed)?;
+                return Err(ProcessError::ErrorOutputReaderNotStarted {
+                    program: program.path.clone(),
+                    reason,
+                });
+            }
+        },
+        None => None,
     };
-    let waited = wait_within(&mut child, &program.path, started_at, time_allowed);
+    let waited = wait_within(group.leader(), &program.path, started_at, time_allowed);
     let ended = group
         .end_and_reap_every_member(TIME_TO_END_THE_GROUP)
-        .map_err(|reason| ProcessError::End {
-            program: program.path.clone(),
-            reason,
-        });
+        .map_err(end_failed);
     let how = waited?;
     ended?;
     let error_output = match error_output {
@@ -226,20 +251,23 @@ struct ErrorOutput {
 }
 
 impl ErrorOutput {
-    fn read_aside(stream: std::process::ChildStderr) -> Self {
+    fn read_aside(
+        stream: std::process::ChildStderr,
+        start_reader: impl FnOnce(ReaderWork) -> Result<ReaderHandle, ThreadsError>,
+    ) -> Result<Self, ThreadsError> {
         let stop = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
         let (stop_seen, finished_told) = (Arc::clone(&stop), Arc::clone(&finished));
-        let reader = std::thread::spawn(move || {
+        let reader = start_reader(Box::new(move || {
             let read = read_until_closed_or_stopped(ReadablePipe::new(stream), &stop_seen);
             finished_told.store(true, Ordering::Release);
             read
-        });
-        Self {
+        }))?;
+        Ok(Self {
             stop,
             finished,
             reader: Some(reader),
-        }
+        })
     }
 
     fn finish_by(
@@ -322,4 +350,59 @@ fn how_it_ended(status: ExitStatus, program: &Path) -> Result<HowItEnded, Proces
         .ok_or_else(|| ProcessError::ExitUnexplained {
             program: program.to_path_buf(),
         })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use super::{ProcessError, Program, run_to_end_starting_the_reader_by};
+    use crate::threads::ThreadsError;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot start a process")]
+    fn a_reader_that_cannot_start_ends_and_reaps_the_child_s_group_and_fails() {
+        let folder =
+            std::env::temp_dir().join(format!("debar-reader-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let started_file = folder.join("started");
+        let script = format!(
+            "sleep 600 & echo $$ $! > {0}.partial && mv {0}.partial {0}; wait",
+            started_file.display()
+        );
+        let arguments: Vec<OsString> = ["-c", script.as_str()].iter().map(OsString::from).collect();
+
+        let ended = run_to_end_starting_the_reader_by(
+            &Program::at(Path::new("/bin/sh")).unwrap(),
+            &arguments,
+            Duration::from_secs(60),
+            |_| {
+                let waiting_since = Instant::now();
+                while !started_file.exists() {
+                    assert!(waiting_since.elapsed() < Duration::from_secs(30));
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(ThreadsError::CannotStart(std::io::Error::from(
+                    std::io::ErrorKind::WouldBlock,
+                )))
+            },
+        );
+
+        assert!(matches!(
+            ended,
+            Err(ProcessError::ErrorOutputReaderNotStarted { .. })
+        ));
+        let started = std::fs::read_to_string(&started_file).unwrap();
+        for member in started.split_whitespace() {
+            assert!(
+                !Path::new("/proc").join(member).exists(),
+                "member {member} of the child's group still exists"
+            );
+        }
+    }
 }
