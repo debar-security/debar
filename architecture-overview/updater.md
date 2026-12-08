@@ -39,7 +39,7 @@ A **generation** is one image together with every input it was built from: the v
 - Generations live in `update.directory`, each a folder of its own holding its `databases`, its `own-databases` copy and its `image`, read-only.
 - **The current generation is the one whose image is the file at `image.path`**: the same file, by a hard link, so one rename publishes a generation whole, and nothing else records which generation is current. `image.path` must be on the same filesystem as `update.directory`, or the updater refuses to start, naming both.
 - A new generation starts from hard links to the current generation's databases, with the newly verified databases beside them. It is complete, its image built and checked, before it is published.
-- The updater keeps `update.keep-previous` generations beside the current one, and removes the oldest beyond that after a publish. A process still mapping a removed image keeps a whole, unchanging file until it unmaps it: removing a name never touches the file a mapping holds, on the filesystems an image is mapped from in place ("Local only, or copied" below).
+- The updater keeps the newest `update.keep-previous` generations that are eligible rollback targets beside the current one, and removes the rest after a publish. A generation holding a held version is not eligible ("Rollback" below), so it never counts towards them, and a hold can never leave a rollback with no target the setting promised. A process still mapping a removed image keeps a whole, unchanging file until it unmaps it: removing a name never touches the file a mapping holds, on the filesystems an image is mapped from in place ("Local only, or copied" below).
 
 ## The steps of an update
 
@@ -117,7 +117,7 @@ A **generation** is one image together with every input it was built from: the v
 The format-neutral swap belongs to piece 8, in the interfaces layer's image handle. The library and the daemon both use it, and a long-running program linking the library gets it as the daemon does. Piece 9's daemon calls it, and a compatibility package's reload command means "check now".
 
 - **One image per scan.** A process holds its current image as one shared handle. Each scan takes the handle when it starts and keeps it to its end.
-- **The signal.** A new image is ready exactly when the identity of the file at `image.path` (its device and file number, read through the filesystem gate) differs from the identity of the file the process opened its image from. For an image copied before it is mapped, that is the source it copied, kept with the copy, never the copy's own identity, so an unchanged source is never copied again. Between scans, and at most once each `image.check-interval`, the process reads that identity. Nothing is sent to a process, so the updater needs no route into one, and the daemon changes no state from any endpoint.
+- **The signal.** A new image is ready exactly when the identity of the file at `image.path` (its device and file number, read through the filesystem gate) differs from the identity of the file the process opened its image from. For an image copied before it is mapped, that is the source it copied, never the copy's own identity, so an unchanged source is never copied again; and the process keeps that source open for as long as its copy is current, so the source's file number cannot be reused by a later image after retention removes the source's name, and a new image never looks unchanged. Between scans, and at most once each `image.check-interval`, the process reads that identity. Nothing is sent to a process, so the updater needs no route into one, and the daemon changes no state from any endpoint.
 - **Opening.** On the signal, the process opens the new image off the scan path, as a scanner opens one at start. It reads the header and the start tables and verifies their checksums. The open has a budget of its own, measured while scans run, not as a start: build step 2 writes it as a requirement, "A Newer Image Is Opened Within Its Budget While Scans Continue", beside the memory one. It does not read every section: the updater verified those before publishing, and every access is still bounds-checked. Then the process swaps the handle.
 - **Draining.** Scans admitted before the swap finish on the old image, and every scan admitted after takes the new one. No scan is lost, waits or is refused. The old image is unmapped when its last scan ends. A process holds at most two images: it does not open a third while scans still hold the oldest, and checks again once they have ended.
 - **A new image that will not open** (damaged, refused, or for a newer engine) is reported in the process's health. The process keeps the image it has and tries again at the next check.
@@ -223,7 +223,7 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
      - the image's identity and its signatures' age read from it;
      - the filesystem allow-list, and the private copy of an image from any other filesystem.
    - **Records** the compile's peak memory on the pinned databases, on both architectures, beside the requirement that bounds it, and sets `update.compile-memory`'s default from it.
-   - **Settings:** `image.path`, `image.copy-directory`, `update.directory`, `update.own-databases`, `update.minimum-versions`, `update.max-age`, `update.compile-memory`, `update.compile-time`, `update.download-size`.
+   - **Settings:** `image.path`, `image.copy-directory`, `update.directory`, `update.own-databases`, `update.minimum-versions`, `update.max-age`, `update.compile-memory`, `update.compile-time`, `update.download-size`, `update.download-time` (which bounds a folder read's time).
    - **Checked by:**
      - a folder holding an older, a tampered, an unsigned, a locally patched and a too-old database, and an old database under a relabelled header (with its detached signature, renamed to match, and without it), each refused with the current generation unchanged, including when no generation exists;
      - a database signed only by the older form in its header, accepted with its version and time from the signed contents, and one whose signed contents carry no time copy, accepted with its age unknown;
@@ -239,7 +239,7 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
    - **Measures** an open's private memory and its time while scans run, on both architectures, before the memory requirement is written.
    - **Setting:** `image.check-interval`.
    - **Checked by:**
-     - an image copied from a filesystem outside the allow-list, unchanged across several checks, and copied once;
+     - an image copied from a filesystem outside the allow-list, unchanged across several checks, and copied once; and a new image published after retention removed the copied source's name, which is noticed;
      - concurrent scans across a publish: `debar scan` over a tree at several `threads.scans`, and the library under a test harness, every scan getting a result that names one image and the detections that image gives it;
      - "Switching To A Newer Image Holds Private Memory Within Its Budget" and "A Newer Image Is Opened Within Its Budget While Scans Continue";
      - a run of publishes faster than a long scan, never holding a third image;
@@ -252,6 +252,7 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
      - a rollback during concurrent scans, which swaps them back;
      - a rollback with no older generation (a second rollback at the default depth among them), or one whose image will not open, which fails loud and changes nothing;
      - a rollback followed by another database's update, after which the held version is not in the new generation or its image, and a second rollback that skips the generation holding it;
+     - retention with a held generation, after which `update.keep-previous` eligible targets remain;
      - a crash between the hold and the rename, after which a second `--rollback` completes it and `--release` undoes it.
 4. **The network gate, and whole databases from a mirror.**
    - **Builds:**
@@ -267,7 +268,7 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
      - a fuzz target over the part's reading of a mirror's version answer.
 5. **Incremental patches.**
    - **Before anything else,** confirm on a real official patch, recorded in the study folder, whether patches keep the signed index of a database's contents, so that a patched database can be verified before it is used.
-     - **If they do:** the format part applies its format's patches and verifies the signed index before it reads anything else of the result: only the archive's framing (its compression and member headers, bounded and fuzzed) is parsed to reach the index, the index's signature is checked, and only then is any other member read, each checked against the index before it is used. That framing is the one exception to "verified before parsed", stated there in PRODUCT.md. The whole database is fetched when a patch is missing, fails or is too far behind.
+     - **If they do:** the format part applies its format's patches and verifies the signed index before it reads anything else of the result. The index lies inside the compressed archive, so the archive is decompressed, and its member headers parsed, only as far as the index: bounded by `update.download-size` of output and `update.download-time`, fuzzed, and run in the confined compiler child once the process gate exists. The index's signature is checked, and only then is any other member read, each checked against the index before it is used. That decompression is the one exception to "verified before parsed", stated there in PRODUCT.md. The whole database is fetched when a patch is missing, fails or is too far behind.
      - **If they do not:** patches are not used, `update.incremental` is removed, and every update takes whole signed databases.
    - **Setting:** `update.incremental`.
    - **Checked by:**
