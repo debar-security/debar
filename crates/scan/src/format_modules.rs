@@ -72,7 +72,7 @@ impl<'r> FormatModules<'r> {
         self.claiming(kind).next().is_some()
     }
 
-    pub(crate) fn claiming(self, kind: ObjectKind) -> impl Iterator<Item = &'r dyn FormatModule> {
+    fn claiming(self, kind: ObjectKind) -> impl Iterator<Item = &'r dyn FormatModule> {
         self.modules
             .iter()
             .copied()

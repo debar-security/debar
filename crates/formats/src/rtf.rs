@@ -5,7 +5,7 @@ mod stored_native;
 mod tokens;
 
 use debar_image::{EngineFeature, ObjectKind};
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
@@ -42,18 +42,19 @@ impl FormatModule for RtfDocuments {
         Some(EngineFeature::DocumentRtf)
     }
 
+    fn left_unopened_when_switched_off(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<Option<Unsupported>, InputError> {
+        Ok(signed(object)?.then_some(Unsupported::RtfDocument))
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
         _context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        let mut start = [0u8; RTF_SIGNATURE.len()];
-        let signed = if object.length() >= start.length() {
-            object.read_at(0, &mut start)?;
-            start == *RTF_SIGNATURE
-        } else {
-            false
-        };
+        let signed = signed(&object)?;
         let mut objects = EmbeddedObjectsOfAnRtf::new(object);
         if !signed {
             objects.step = Step::Finished;
@@ -105,7 +106,7 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
             }
             let finished = match self.step {
                 Step::Reading => self.read_on(context)?,
-                Step::FinishingPausedObjects => self.finish_a_paused_object(),
+                Step::FinishingPausedObjects => self.finish_a_paused_object(context),
                 Step::Finished => return Ok(None),
             };
             let Some(finished) = finished else {
@@ -203,19 +204,19 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
     }
 
     fn open_a_group(&mut self, context: &mut ModuleContext) -> Result<(), Limit> {
-        let records_before = self.groups.records_open();
         if self.groups.opening_a_group_keeps_a_record()
-            && !self.budget.has_room_for_a_group_record(context)
+            && !self.budget.has_room_for_group_records(
+                self.groups.bytes_of_records_kept_once_one_more_is_opened(),
+                context,
+            )
         {
             return Err(Limit::LargestScan);
         }
         self.groups
             .open_a_group(context.deepest_rtf_object_data())
             .map_err(|_| Limit::RtfObjectDataDepth)?;
-        if self.groups.records_open() > records_before {
-            self.budget
-                .hold_group_records(self.groups.records_open(), context);
-        }
+        self.budget
+            .hold_group_records(self.groups.bytes_of_records_kept(), context);
         Ok(())
     }
 
@@ -243,7 +244,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
             Token::GroupClosed => {
                 let after = self.groups.close_a_group();
                 self.budget
-                    .hold_group_records(self.groups.records_open(), context);
+                    .hold_group_records(self.groups.bytes_of_records_kept(), context);
                 Ok(match after {
                     AfterTheClose::Finished(finished) => Some(finished),
                     AfterTheClose::NothingFinished => None,
@@ -290,8 +291,11 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         })
     }
 
-    fn finish_a_paused_object(&mut self) -> Option<FinishedObject> {
-        match self.groups.finish_the_innermost_paused_object() {
+    fn finish_a_paused_object(&mut self, context: &mut ModuleContext) -> Option<FinishedObject> {
+        let paused = self.groups.finish_the_innermost_paused_object();
+        self.budget
+            .hold_group_records(self.groups.bytes_of_records_kept(), context);
+        match paused {
             PausedObject::Finished(finished) => Some(finished),
             PausedObject::NothingFinished => None,
             PausedObject::NoneLeft => {
@@ -369,6 +373,15 @@ enum ObjectOutcome<'o> {
     NoPackagedFile,
     PackagedFileBeyondWhatIsKept,
     NotWhollyKept { length: u64 },
+}
+
+fn signed(object: &Object<'_>) -> Result<bool, InputError> {
+    let mut start = [0u8; RTF_SIGNATURE.len()];
+    if object.length() < start.length() {
+        return Ok(false);
+    }
+    object.read_at(0, &mut start)?;
+    Ok(start == *RTF_SIGNATURE)
 }
 
 fn in_whole_blocks(bytes: u64, context: &mut ModuleContext) -> u64 {

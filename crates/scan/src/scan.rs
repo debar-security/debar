@@ -361,12 +361,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn run_modules(&mut self, kind: ObjectKind, stage: Stage) -> Result<Flow, ScanFailure> {
         for module in self.modules.for_kind(kind, stage) {
-            if !self.image_uses_the_output_of(module)? {
-                continue;
-            }
-            if module.engine_feature_needed() == Some(EngineFeature::ExecutableCertificates)
-                && self.blocking_rules()?.is_empty()
-            {
+            if !self.module_runs(module)? {
+                self.note_what_a_switched_off_module_leaves_unopened(module)?;
                 continue;
             }
             if self.run_module(module)? == Flow::Abort {
@@ -752,13 +748,30 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(Flow::Continue)
     }
 
-    fn a_module_opens(&self, kind: ObjectKind) -> Result<bool, ScanFailure> {
-        for module in self.modules.claiming(kind) {
-            if self.image_uses_the_output_of(module)? {
-                return Ok(true);
-            }
+    fn module_runs(&mut self, module: &dyn FormatModule) -> Result<bool, ScanFailure> {
+        if !self.image_uses_the_output_of(module)? {
+            return Ok(false);
         }
-        Ok(false)
+        Ok(
+            module.engine_feature_needed() != Some(EngineFeature::ExecutableCertificates)
+                || !self.blocking_rules()?.is_empty(),
+        )
+    }
+
+    fn note_what_a_switched_off_module_leaves_unopened(
+        &mut self,
+        module: &dyn FormatModule,
+    ) -> Result<(), ScanFailure> {
+        if self.settings.not_scanned == NotScannedRecords::Dropped {
+            return Ok(());
+        }
+        let object = self.current().bytes.clone();
+        if let Some(unopened) = module.left_unopened_when_switched_off(&object)?
+            && let Some(left) = left_unscanned_by(Fact::Unsupported(unopened))
+        {
+            self.record_left_unscanned(left);
+        }
+        Ok(())
     }
 
     fn image_uses_the_output_of(&self, module: &dyn FormatModule) -> Result<bool, ScanFailure> {
@@ -799,7 +812,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let Some(unopened) = kind_left_unopened(kind) else {
             return Ok(());
         };
-        if self.a_module_opens(kind)? {
+        if self.modules.claim(kind) {
             return Ok(());
         }
         let mut start = Vec::new();
@@ -829,7 +842,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let Some(unopened) = kind_left_unopened(found.kind) else {
             return Ok(None);
         };
-        if unopened.found_inside() != FoundInside::Recorded || self.a_module_opens(found.kind)? {
+        if unopened.found_inside() != FoundInside::Recorded || self.modules.claim(found.kind) {
             return Ok(None);
         }
         let Some(from) = self.current().bytes.onward_from(found.offset) else {

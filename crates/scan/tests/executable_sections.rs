@@ -14,8 +14,8 @@ use debar_image::{
 use debar_matching::{DigestNeed, ExecutableSection, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, FinishedObject, FormatModules, LayerId, Limit, Limits, Matching, ObjectBytes,
-    ObjectObserver, ScanReport, ScanSettings, ScanTime, Sight, Unobserved, Verdict,
+    Completion, FinishedObject, FormatModules, LayerId, Limit, Limits, Matching, NotScannedRecords,
+    ObjectBytes, ObjectObserver, ScanReport, ScanSettings, ScanTime, Sight, Unobserved, Verdict,
     matched_content, scan, scan_with_modules,
 };
 
@@ -1262,13 +1262,11 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
             bytes: &object,
             read: Cell::new(0),
         };
-        let report = scan_with_modules(
-            &image,
-            &counting,
-            &ScanSettings::default(),
-            modules,
-            &mut Unobserved,
-        );
+        let settings = ScanSettings {
+            not_scanned: NotScannedRecords::Dropped,
+            ..ScanSettings::default()
+        };
+        let report = scan_with_modules(&image, &counting, &settings, modules, &mut Unobserved);
         assert!(
             matches!(report.completion, Completion::Complete),
             "{:?}",

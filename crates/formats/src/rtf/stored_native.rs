@@ -10,7 +10,6 @@ use crate::limits::Limit;
 use crate::module::ModuleError;
 
 const PIECE_BOOKKEEPING_BYTES: u64 = 128;
-const GROUP_RECORD_BYTES: u64 = 128;
 
 #[derive(Debug, Default)]
 pub struct ProductionBudget {
@@ -64,12 +63,12 @@ impl ProductionBudget {
         context.hold_scan_room(self.held());
     }
 
-    pub fn has_room_for_a_group_record(&self, context: &ModuleContext) -> bool {
-        self.room(context) >= GROUP_RECORD_BYTES
+    pub fn has_room_for_group_records(&self, bytes: u64, context: &ModuleContext) -> bool {
+        self.room(context) >= bytes.saturating_sub(self.group_records)
     }
 
-    pub fn hold_group_records(&mut self, open: u64, context: &mut ModuleContext) {
-        self.group_records = open.saturating_mul(GROUP_RECORD_BYTES);
+    pub fn hold_group_records(&mut self, bytes: u64, context: &mut ModuleContext) {
+        self.group_records = bytes;
         context.hold_scan_room(self.held());
     }
 

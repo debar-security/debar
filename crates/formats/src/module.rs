@@ -7,7 +7,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
-use crate::facts::Fact;
+use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::HeldBytes;
 use crate::object::Object;
 
@@ -31,6 +31,14 @@ pub trait FormatModule: Sync {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError>;
+
+    fn left_unopened_when_switched_off(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<Option<Unsupported>, InputError> {
+        let _ = object;
+        Ok(None)
+    }
 
     fn header_check(
         &self,

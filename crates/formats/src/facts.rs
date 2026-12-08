@@ -54,4 +54,6 @@ pub enum Unsupported {
     CompressionMethod,
     HangulDocument,
     RtfContentOutsideObjectData,
+    RtfDocument,
+    UpxPackedImage,
 }

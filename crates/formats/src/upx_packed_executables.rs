@@ -10,6 +10,7 @@ use debar_platform::input::InputError;
 
 use crate::context::ModuleContext;
 use crate::executable_layout::{PackingLayout, PackingSection, narrow_packing_layout};
+use crate::facts::Unsupported;
 use crate::limits::Limit;
 use crate::little_endian::read_within;
 use crate::module::{
@@ -41,6 +42,21 @@ impl FormatModule for UpxPackedExecutables {
 
     fn engine_feature_needed(&self) -> Option<EngineFeature> {
         Some(EngineFeature::UnpackUpx)
+    }
+
+    fn left_unopened_when_switched_off(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<Option<Unsupported>, InputError> {
+        let Some(layout) = narrow_packing_layout(object)? else {
+            return Ok(None);
+        };
+        if packed_pair(&layout).is_none() {
+            return Ok(None);
+        }
+        let names_upx =
+            entry_code_of(object, &layout)?.is_some_and(|code| names_a_decompressor(&code));
+        Ok(names_upx.then_some(Unsupported::UpxPackedImage))
     }
 
     fn open<'o>(

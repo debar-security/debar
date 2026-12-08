@@ -26,6 +26,12 @@ enum ObjectData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooManyGroupsInsideObjectData;
 
+const FEWEST_RECORDS_KEPT: usize = 4;
+
+fn bytes_of_records(records: usize) -> u64 {
+    u64::try_from(records.saturating_mul(std::mem::size_of::<Group>())).unwrap_or(u64::MAX)
+}
+
 impl Group {
     fn stored_native(&mut self) -> Option<&mut StoredNative> {
         match &mut self.object_data {
@@ -61,6 +67,10 @@ impl Groups {
                 .saturating_add(1);
             return Ok(());
         }
+        if self.paused.len() == self.paused.capacity() {
+            self.paused
+                .reserve_exact(self.records_once_grown().saturating_sub(self.paused.len()));
+        }
         self.paused.push(std::mem::take(&mut self.current));
         Ok(())
     }
@@ -78,6 +88,7 @@ impl Groups {
             self.current.object_data = ObjectData::NotRead;
         } else if let Some(outer) = self.paused.pop() {
             self.current = outer;
+            self.give_back_unused_records();
         } else {
             *self = Self::default();
         }
@@ -87,8 +98,31 @@ impl Groups {
         }
     }
 
-    pub fn records_open(&self) -> u64 {
-        u64::try_from(self.paused.len()).unwrap_or(u64::MAX)
+    pub fn bytes_of_records_kept(&self) -> u64 {
+        bytes_of_records(self.paused.capacity())
+    }
+
+    pub fn bytes_of_records_kept_once_one_more_is_opened(&self) -> u64 {
+        if self.paused.len() < self.paused.capacity() {
+            return self.bytes_of_records_kept();
+        }
+        bytes_of_records(self.records_once_grown())
+    }
+
+    fn records_once_grown(&self) -> usize {
+        self.paused
+            .capacity()
+            .saturating_mul(2)
+            .max(FEWEST_RECORDS_KEPT)
+    }
+
+    fn give_back_unused_records(&mut self) {
+        let capacity = self.paused.capacity();
+        if self.paused.is_empty() {
+            self.paused = Vec::new();
+        } else if capacity > FEWEST_RECORDS_KEPT && self.paused.len() <= capacity / 4 {
+            self.paused.shrink_to(capacity / 2);
+        }
     }
 
     pub const fn opening_a_group_keeps_a_record(&self) -> bool {
@@ -175,6 +209,7 @@ impl Groups {
         let Some(group) = self.paused.pop() else {
             return PausedObject::NoneLeft;
         };
+        self.give_back_unused_records();
         let finished = match group.object_data {
             ObjectData::Read(objects) => objects.and_then(EmbeddedObjects::finished),
             ObjectData::NotRead => None,
