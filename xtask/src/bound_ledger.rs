@@ -10,7 +10,21 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 87] = [
+pub const LEDGER: [RecordedBound; 89] = [
+    RecordedBound {
+        path: "crates/formats/src/authenticode.rs",
+        name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
+        basis: Basis::Format {
+            fact: "the PE format aligns each attribute certificate to 8 bytes, so at most 7 bytes of padding follow one",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/digests.rs",
+        name: "LONGEST_DIGEST",
+        basis: Basis::Format {
+            fact: "SHA-512, the longest digest Authenticode names that Debar supports, is 64 bytes",
+        },
+    },
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",

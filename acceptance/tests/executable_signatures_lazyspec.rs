@@ -2134,6 +2134,11 @@ fn judged_at_the_scan_time_by_default(chain: &Chain) {
         not_after: (UTC_TIME, "100101000000Z"),
         ..chain.leaf.clone()
     };
+    let issuer_valid_for_both = Certificate {
+        not_before: (UTC_TIME, "990101000000Z"),
+        not_after: (GENERALIZED_TIME, "21500101000000Z"),
+        ..chain.intermediate.clone()
+    };
     let before_and_after_2010 = ["2005-01-01T00:00:00Z", "2011-01-01T00:00:00Z"];
     for (leaf, verdict, at_the_build_time, at_the_fixed_moments, case) in [
         (
@@ -2151,7 +2156,10 @@ fn judged_at_the_scan_time_by_default(chain: &Chain) {
             "expired at the scan time",
         ),
     ] {
-        let signed = signed_with(&[leaf, &chain.intermediate], &by_the_leaf_certificate(leaf));
+        let signed = signed_with(
+            &[leaf, &issuer_valid_for_both],
+            &by_the_leaf_certificate(leaf),
+        );
         let image = &built_before_either_leaf_changed.image;
         assert_eq!(
             native_scan_as_set(image, &directory, &[], &signed)["verdict"],

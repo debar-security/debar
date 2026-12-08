@@ -117,8 +117,8 @@ fn within_the_rules_validity(rule: &TrustingRule, validity: Validity) -> bool {
     })
 }
 
-fn issued_while_its_issuer_was_valid(issuer: Validity, issued: Validity) -> bool {
-    issuer.holds_at(issued.not_before)
+fn issued_while_its_issuer_was_valid(issuers_validity: Validity, its_validity: Validity) -> bool {
+    issuers_validity.holds_at(its_validity.not_before)
 }
 
 fn key_digest(
