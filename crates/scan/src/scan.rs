@@ -118,7 +118,9 @@ pub fn scan_with_modules(
         observer,
         blocking_rules: None,
     };
-    let finished = scan.scan_top_level();
+    let finished = scan
+        .scan_top_level()
+        .and_then(|flow| scan.trust_resolved_before_the_verdict().map(|()| flow));
     let completion = match (finished, scan.kept.take_fault()) {
         (_, Some(not_kept)) => Completion::Incomplete(ScanFailure::Store(not_kept)),
         (Ok(Flow::Continue | Flow::Abort), None) if scan.limits.is_empty() => Completion::Complete,
@@ -890,9 +892,15 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 | OffsetAction::Embedded(_) => Some(most_recorded),
             };
             if cap.is_some_and(|cap| recorded >= cap) {
-                if action != OffsetAction::Recorded
-                    || (kind_left_unopened(found.kind).is_some() && !self.modules.claim(found.kind))
-                {
+                let current_kind = self.current().kind.unwrap_or(passed_as);
+                let would_act = match action {
+                    OffsetAction::Recorded => {
+                        kind_left_unopened(found.kind).is_some() && !self.modules.claim(found.kind)
+                    }
+                    OffsetAction::RetypesTheObject => description.acts_in(current_kind),
+                    OffsetAction::Embedded(_) => description.acts_in(passed_as),
+                };
+                if would_act {
                     self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
                 }
                 continue;
@@ -1259,6 +1267,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         } else {
             Flow::Continue
         })
+    }
+
+    fn trust_resolved_before_the_verdict(&mut self) -> Result<(), ScanFailure> {
+        let nothing_else_decides = self.layers.top_level().verdict() == Verdict::NothingFound;
+        if nothing_else_decides && !self.not_scanned.is_empty() {
+            self.trusted_by_a_layer_each_from_the_current_up()?;
+        }
+        Ok(())
     }
 
     fn trusted_by_a_layer_each_from_the_current_up(&mut self) -> Result<bool, ScanFailure> {

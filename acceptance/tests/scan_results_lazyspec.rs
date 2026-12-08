@@ -969,6 +969,8 @@ const CONTAINER_TYPES: &str = "\
 0:0:4d5a:DOS/W32 executable:CL_TYPE_ANY:CL_TYPE_MSEXE
 1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX
 1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
+1:*:a3484bbe986c4aa9994c530a86d6487d4155332145413035:AUTOIT:CL_TYPE_ANY:CL_TYPE_AUTOIT
+1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 ";
 
 fn tag_of(index: usize) -> Vec<u8> {
@@ -1069,6 +1071,24 @@ fn ole2_documents_left_encrypted() -> Vec<LeftUnopened> {
 
 fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
     vec![
+        left(
+            "pdf-with-a-full-object-table-and-its-encrypt-key-on-the-next-page",
+            pdf_with_a_full_object_table_and_an_encrypt_key_pages_later(0),
+            "encrypted-document",
+            "encrypted",
+        ),
+        left(
+            "pdf-with-a-full-object-table-and-its-encrypt-key-after-an-unread-page",
+            pdf_with_a_full_object_table_and_an_encrypt_key_pages_later(1),
+            "encrypted-document",
+            "encrypted",
+        ),
+        left(
+            "eleventh-cab-self-extractor-past-the-count",
+            holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 11),
+            "object-found-past-the-recorded-count",
+            "limit",
+        ),
         left(
             "hwp-document-in-an-ole2-file",
             ole2_document(&[Node::stream(
@@ -1221,6 +1241,56 @@ fn word_header(encrypted: bool) -> Vec<u8> {
     header
 }
 
+const PDF_PAGE_BYTES: usize = 16 * 1024;
+const MOST_PDF_OBJECTS: usize = 64 * 1024;
+const AUTOIT_MARK: &[u8] =
+    b"\xa3\x48\x4b\xbe\x98\x6c\x4a\xa9\x99\x4c\x53\x0a\x86\xd6\x48\x7dAU3!EA05";
+const CAB_SELF_EXTRACTOR_MARK: &[u8] = b"MSCF\0\0\0\0";
+
+fn pdf_padded_to(document: &mut Vec<u8>, length: usize) {
+    while document.len() < length {
+        let left = length.saturating_sub(document.len());
+        let line = b"% padding that holds no object\n";
+        if left > line.len() {
+            document.extend_from_slice(line);
+        } else {
+            document.extend(std::iter::repeat_n(b' ', left));
+        }
+    }
+}
+
+fn pdf_with_a_full_object_table_and_an_encrypt_key_pages_later(pages_skipped: usize) -> Vec<u8> {
+    let mut document = PDF_CATALOGUE.to_vec();
+    for number in 2..MOST_PDF_OBJECTS + 2 {
+        document.extend_from_slice(format!("{number} 0 obj\nnull\nendobj\n").as_bytes());
+    }
+    let next_page = document.len().div_ceil(PDF_PAGE_BYTES).saturating_add(1);
+    let key_page_start = next_page
+        .saturating_add(pages_skipped)
+        .saturating_mul(PDF_PAGE_BYTES);
+    pdf_padded_to(&mut document, key_page_start.saturating_add(100));
+    document.extend_from_slice(b"\ntrailer\n<< /Root 1 0 R /Encrypt 3 0 R >>\n");
+    pdf_padded_to(&mut document, key_page_start.saturating_add(6000));
+    document.extend_from_slice(b"\n%%EOF\n");
+    document
+}
+
+fn holding_marks(start: &[u8], mark: &[u8], count: usize) -> Vec<u8> {
+    let mut contents = start.to_vec();
+    for _ in 0..count {
+        contents.extend_from_slice(&[0x01, 0x02, 0x03, 0xfe, 0xff, 0x00, 0x10, 0x11]);
+        contents.extend_from_slice(mark);
+    }
+    contents.extend_from_slice(&[0x01, 0x02, 0x03, 0xfe, 0xff, 0x00]);
+    contents
+}
+
+fn listed_as_a_false_positive() -> Vec<u8> {
+    let mut contents = tagged(0);
+    contents.extend_from_slice(b" and listed as a false positive");
+    contents
+}
+
 fn executable_carrying(found: &[u8]) -> Vec<u8> {
     let mut executable = b"MZ".to_vec();
     executable.extend_from_slice(&[0u8; 126]);
@@ -1280,6 +1350,49 @@ fn a_limit_leaves_the_encryption_named(
     Ok(())
 }
 
+fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Checked<()> {
+    let mut flash = b"FWS\x0a".to_vec();
+    flash.extend_from_slice(&clean_contents());
+    let clean = [
+        ("uncompressed-flash-file", flash),
+        (
+            "unencrypted-pdf",
+            pdf_with_a_trailer(b"<< /Root 1 0 R /EncryptMetadata false >>"),
+        ),
+        (
+            "pdf-with-ten-autoit-marks",
+            holding_marks(PDF_CATALOGUE, AUTOIT_MARK, 10),
+        ),
+        (
+            "pdf-with-eleven-autoit-marks",
+            holding_marks(PDF_CATALOGUE, AUTOIT_MARK, 11),
+        ),
+        (
+            "ten-cab-self-extractors",
+            holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
+        ),
+        (
+            "rar-archive-listed-as-a-false-positive",
+            listed_as_a_false_positive(),
+        ),
+    ];
+    let mut command = debar_scan(image)?;
+    for (name, contents) in &clean {
+        let path = files.join(name);
+        write_file(&path, contents)?;
+        command.arg(&path);
+    }
+    let (_, records) = scanned(&mut command)?;
+    for (name, _) in &clean {
+        let record = record_for(&records, &files.join(name))?;
+        assert_eq!(
+            record["verdict"], "clean",
+            "{requirement}: {name}: {record}"
+        );
+    }
+    Ok(())
+}
+
 fn a_detection_leaves_unopened_content_named(
     requirement: &str,
     image: &Path,
@@ -1318,6 +1431,16 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;
     write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
+    let listed = listed_as_a_false_positive();
+    write_file(
+        &databases.join("local.fp"),
+        format!(
+            "{}:{}:Test.Listed\n",
+            lowercase_hex(&Md5::digest(&listed)),
+            listed.len()
+        )
+        .as_bytes(),
+    )?;
     write_file(
         &databases.join("types.ftm"),
         unopened_type_rules()?.as_bytes(),
@@ -1332,18 +1455,6 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
         write_file(&path, &unopened.contents)?;
         command.arg(&path);
     }
-    let uncompressed_flash = files.join("uncompressed-flash-file");
-    let mut flash = b"FWS\x0a".to_vec();
-    flash.extend_from_slice(&clean_contents());
-    write_file(&uncompressed_flash, &flash)?;
-    command.arg(&uncompressed_flash);
-    let unencrypted_pdf = files.join("unencrypted-pdf");
-    write_file(
-        &unencrypted_pdf,
-        &pdf_with_a_trailer(b"<< /Root 1 0 R /EncryptMetadata false >>"),
-    )?;
-    command.arg(&unencrypted_pdf);
-
     let (_, records) = scanned(&mut command)?;
 
     for LeftUnopened {
@@ -1367,17 +1478,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
             "{REQUIREMENT}: {name}"
         );
     }
-    let flash_record = record_for(&records, &uncompressed_flash)?;
-    assert_eq!(
-        flash_record["verdict"], "clean",
-        "{REQUIREMENT}: {flash_record}"
-    );
-    let pdf_record = record_for(&records, &unencrypted_pdf)?;
-    assert_eq!(
-        pdf_record["verdict"], "clean",
-        "{REQUIREMENT}: {pdf_record}"
-    );
-
+    files_that_stay_clean(REQUIREMENT, &compiled.image, &files)?;
     a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     Ok(())

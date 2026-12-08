@@ -122,8 +122,10 @@ fn open<'o>(
             break;
         }
     }
-    let encrypted =
-        encryption_wanted && (document.encrypt_key_seen() || ends_with_an_encrypt_key(&document));
+    let encrypted = encryption_wanted && {
+        let in_the_trailer_window = ends_with_an_encrypt_key(&document);
+        in_the_trailer_window || document.encrypt_key_seen()
+    };
     document.take_failure()?;
     Ok(Some(OpenDocument {
         document,
