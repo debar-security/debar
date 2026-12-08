@@ -82,6 +82,24 @@ impl Generations {
         Ok(None)
     }
 
+    pub(crate) fn remove_all_but_the_current_and_the_previous(
+        &self,
+        current: &str,
+        keep_previous: u64,
+    ) -> Result<(), UpdateError> {
+        let mut earlier: Vec<Generation> = self
+            .finished()?
+            .into_iter()
+            .filter(|generation| generation.name != current)
+            .collect();
+        earlier.sort_by(|newer, older| older.name.cmp(&newer.name));
+        let kept = usize::try_from(keep_previous).unwrap_or(usize::MAX);
+        for generation in earlier.iter().skip(kept) {
+            remove_folder_and_contents(&generation.folder).map_err(UpdateError::Filesystem)?;
+        }
+        Ok(())
+    }
+
     fn next_name(&self) -> Result<String, UpdateError> {
         let newest = self
             .finished()?

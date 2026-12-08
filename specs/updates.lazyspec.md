@@ -79,6 +79,16 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - Without `--image`, `debar scan` maps the image at `image.path`.
 - With no image there, it refuses, naming `image.path` and `debar update --from FOLDER`.
 
+## An Update Refuses To Publish Over An Image No Generation In update.directory Accounts For
+
+- The refusal names `--replace-unaccounted-image`, and `image.path` is left as it was.
+- With `--replace-unaccounted-image`, the update publishes over it.
+
+## An Update Keeps The Current Generation And The Newest update.keep-previous Before It
+
+- After each publish, `update.directory` holds the current generation and at most `update.keep-previous` earlier ones, the newest.
+- A generation left unpublished by a crash is one of the earlier ones, removed once it is not among the newest.
+
 ## An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image
 
 - After the updater is killed at any point, `image.path` is either absent or the image of a generation holding its databases.

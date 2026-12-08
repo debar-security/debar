@@ -420,6 +420,13 @@ fn debar_scan_maps_the_image_at_image_path_unless_image_names_another() {
         refusal.contains("image.path") && refusal.contains("debar update --from FOLDER"),
         "{REQUIREMENT}: {refusal}"
     );
+    let named = deployment.scan(EICAR);
+    assert_eq!(named.status.code(), Some(4), "{REQUIREMENT}: {named:?}");
+    let refusal = text(&named.stderr);
+    assert!(
+        refusal.contains("--image names") && !refusal.contains("debar update"),
+        "{REQUIREMENT}: {refusal}"
+    );
 
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
@@ -625,6 +632,60 @@ fn an_update_refuses_folders_other_users_could_write_and_runs_only_once_at_a_tim
 }
 
 #[test]
+fn an_update_keeps_the_current_generation_and_the_newest_update_keep_previous_before_it() {
+    const REQUIREMENT: &str =
+        "An Update Keeps The Current Generation And The Newest update.keep-previous Before It";
+    let deployment = Deployment::new("keep-previous", &["main.cvd", "main-63.cvd.sign"]);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    let generations_folder = deployment.directory.join("generations");
+    let generations = || {
+        let mut names: Vec<String> = fs::read_dir(&generations_folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let unpublished = "00000000000000000000";
+    let mut previous: Option<PathBuf> = None;
+    for round in 0..4_usize {
+        fs::write(
+            own.join("own.hdb"),
+            format!(
+                "{}:{}:{OWN_SIGNATURE_NAME}.{round}\n",
+                "0".repeat(32),
+                round + 1
+            ),
+        )
+        .unwrap();
+        if round == 2 {
+            fs::create_dir(generations_folder.join(unpublished)).unwrap();
+        }
+        let output = deployment.update(&[&own_setting]);
+        assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+        let current = deployment
+            .generation_of_the_published_image()
+            .expect(REQUIREMENT);
+        let names = generations();
+        assert!(names.len() <= 2, "{REQUIREMENT}: round {round}: {names:?}");
+        assert!(current.is_dir(), "{REQUIREMENT}");
+        if let Some(previous) = &previous {
+            assert!(previous.is_dir(), "{REQUIREMENT}: round {round}: {names:?}");
+        }
+        if round >= 2 {
+            assert!(
+                !names.iter().any(|name| name == unpublished),
+                "{REQUIREMENT}: round {round}: {names:?}"
+            );
+        }
+        previous = Some(current);
+    }
+}
+
+#[test]
 fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s_image() {
     const REQUIREMENT: &str =
         "An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image";
@@ -673,12 +734,44 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
 }
 
 #[test]
+fn an_update_refuses_to_publish_over_an_image_no_generation_in_update_directory_accounts_for() {
+    const REQUIREMENT: &str =
+        "An Update Refuses To Publish Over An Image No Generation In update.directory Accounts For";
+    let first = Deployment::new("first-store", &EVERY_PINNED_FILE);
+    let output = first.update(&[]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    let published = first.published();
+
+    let second = Deployment::new("second-store", &EVERY_PINNED_FILE);
+    let shared_image_path = format!("--image.path={}", first.image_path.display());
+    let refused = second.update(&[&shared_image_path]);
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert!(
+        text(&refused.stderr).contains("--replace-unaccounted-image"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert_eq!(first.published(), published, "{REQUIREMENT}");
+
+    let replaced = second.update(&[&shared_image_path, "--replace-unaccounted-image"]);
+    assert_eq!(
+        replaced.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {replaced:?}"
+    );
+    assert_ne!(first.published(), published, "{REQUIREMENT}");
+}
+
+#[test]
 fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
     let deployment = Deployment::new("publication-refused", &EVERY_PINNED_FILE);
     fs::create_dir(&deployment.image_path).unwrap();
     fs::write(deployment.image_path.join("in-the-way"), b"").unwrap();
     let before = deployment.published();
-    let output = deployment.update(&[]);
+    let output = deployment.update(&["--replace-unaccounted-image"]);
     assert_refused_and_unchanged(&deployment, &output, before, "publication refused");
     assert!(
         text(&output.stderr).contains("move into place"),
@@ -691,6 +784,15 @@ fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
     assert!(
         generations.is_empty(),
         "no unpublished generation is kept: {generations:?}"
+    );
+    let left_links: Vec<String> = fs::read_dir(deployment.image_path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with(".image.partial-"))
+        .collect();
+    assert!(
+        left_links.is_empty(),
+        "the link made for the rename is removed: {left_links:?}"
     );
 }
 

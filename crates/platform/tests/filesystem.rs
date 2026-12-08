@@ -150,6 +150,7 @@ fn a_bounded_read_returns_a_file_of_at_most_its_bound_and_refuses_a_larger_one()
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri cannot open with O_NONBLOCK")]
 fn a_file_made_read_only_by_all_loses_every_other_mode_bit_and_a_link_is_refused() {
     use std::os::unix::fs::PermissionsExt as _;
 

@@ -26,6 +26,7 @@ pub const DEFAULT_DOWNLOAD_SIZE: u64 = 512 << 20;
 pub const LARGEST_DOWNLOAD_SIZE: u64 = 64 << 30;
 pub const DEFAULT_DOWNLOAD_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
 pub const DEFAULT_IMAGE_SIZE: u64 = 2 << 30;
+pub const DEFAULT_KEEP_PREVIOUS: u64 = 1;
 pub const LARGEST_IMAGE_SIZE: u64 = 1 << 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +131,7 @@ pub enum SettingId {
     DownloadSize,
     DownloadTime,
     ImageSize,
+    KeepPrevious,
     ConfinementRequired,
 }
 
@@ -199,7 +201,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 42] {
+pub fn settings_table() -> [Setting; 43] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -801,6 +803,22 @@ pub fn settings_table() -> [Setting; 42] {
             bound: Bound::Resource {
                 bounds: "the size of each file the compile writes, the image among them",
                 sizing: "the official databases compile to an image of about 493MiB; each generation holds one image",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::KeepPrevious,
+            scope: Scope::Update,
+            setting: "keep-previous",
+            kind: Kind::BoundedCount {
+                unit: "generations",
+                default: DEFAULT_KEEP_PREVIOUS,
+            },
+            does: "How many earlier generations `debar update` keeps beside the current one, the newest first, as rollback targets; after each publish it removes every other generation in `update.directory`, an unpublished one left by a crash among them.",
+            bound: Bound::Resource {
+                bounds: "the generations kept in `update.directory`",
+                sizing: "each generation holds its image, about 493MiB for the official databases, and the databases that changed",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

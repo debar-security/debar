@@ -34,8 +34,15 @@ pub(crate) fn publish(
         });
     let partial = folder.join(partial_name);
     hard_link(&finished.image_path(), &partial).map_err(UpdateError::Filesystem)?;
-    sync_folder(folder).map_err(UpdateError::Filesystem)?;
-    rename(&partial, image_path).map_err(UpdateError::Filesystem)?;
+    if let Err(error) = sync_folder(folder).and_then(|()| rename(&partial, image_path)) {
+        return Err(match remove_file(&partial) {
+            Ok(()) => UpdateError::Filesystem(error),
+            Err(removal) => UpdateError::Discarded {
+                error: Box::new(UpdateError::Filesystem(error)),
+                removal,
+            },
+        });
+    }
     Ok(sync_folder(folder)
         .err()
         .map(AfterPublishing::NotSyncedAfterTheRename)

@@ -249,6 +249,7 @@ mod tests {
             download_size: 0,
             download_time: std::time::Duration::ZERO,
             image_size: 0,
+            keep_previous: 0,
             confinement_required: false,
         }
     }

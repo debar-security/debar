@@ -14,7 +14,7 @@ use std::time::Duration;
 use debar_clamav_update_rules::TEST_OBJECT;
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
-    FilesystemError, FolderLock, free_bytes_for_this_user, on_the_same_filesystem,
+    FilesystemError, FolderLock, free_bytes_for_this_user, identity_of, on_the_same_filesystem,
     refuse_unless_only_this_user_may_write,
 };
 
@@ -40,6 +40,7 @@ pub struct UpdateSettings {
     pub download_size: u64,
     pub download_time: Duration,
     pub image_size: u64,
+    pub keep_previous: u64,
     pub confinement_required: bool,
 }
 
@@ -54,6 +55,7 @@ pub struct Publication {
 pub enum AfterPublishing {
     NotSyncedAfterTheRename(FilesystemError),
     StagingNotRemoved(FilesystemError),
+    EarlierGenerationsNotRemoved(Box<UpdateError>),
 }
 
 impl fmt::Display for AfterPublishing {
@@ -62,6 +64,10 @@ impl fmt::Display for AfterPublishing {
             Self::NotSyncedAfterTheRename(error) => write!(
                 formatter,
                 "the folder of image.path could not be synced after the rename, so the publication may not survive a crash: {error}"
+            ),
+            Self::EarlierGenerationsNotRemoved(error) => write!(
+                formatter,
+                "the generations past update.keep-previous could not be removed: {error}"
             ),
             Self::StagingNotRemoved(error) => {
                 write!(
@@ -87,9 +93,16 @@ pub enum UpdateOutcome {
 
 pub type ImageCheck<'a> = &'a dyn Fn(&Path, &[u8]) -> Result<(), String>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaccountedImage {
+    Refuse,
+    Replace,
+}
+
 pub fn update_from_folder(
     settings: &UpdateSettings,
     source: &Path,
+    unaccounted: UnaccountedImage,
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
     let image_folder = refuse_unsafe_folders(settings)?;
@@ -98,6 +111,7 @@ pub fn update_from_folder(
     let generations = Generations::in_directory(&settings.directory)?;
     generations.sweep_unfinished()?;
     let current = generations.current(&settings.image_path)?;
+    refuse_an_image_no_generation_accounts_for(settings, current.as_ref(), unaccounted)?;
     let staging = Staging::start(generations.root())?;
     let outcome = update_through(
         settings,
@@ -172,10 +186,17 @@ fn update_through(
         TEST_OBJECT,
         check_image_as_a_scanner_would,
     )?;
-    let warnings = match publication::publish(&finished, &settings.image_path) {
+    let mut warnings = match publication::publish(&finished, &settings.image_path) {
         Ok(warnings) => warnings,
         Err(error) => return Err(finished.discard(error)),
     };
+    if let Err(error) = generations
+        .remove_all_but_the_current_and_the_previous(finished.name(), settings.keep_previous)
+    {
+        warnings.push(AfterPublishing::EarlierGenerationsNotRemoved(Box::new(
+            error,
+        )));
+    }
     let publication = Publication {
         generation: finished.name().to_owned(),
         databases: set.records(),
@@ -189,6 +210,21 @@ fn update_through(
             warnings,
         }
     })
+}
+
+fn refuse_an_image_no_generation_accounts_for(
+    settings: &UpdateSettings,
+    current: Option<&generations::Generation>,
+    unaccounted: UnaccountedImage,
+) -> Result<(), UpdateError> {
+    let published = identity_of(&settings.image_path).map_err(UpdateError::Filesystem)?;
+    match (current, published, unaccounted) {
+        (None, Some(_), UnaccountedImage::Refuse) => Err(UpdateError::ImageNotFromThisStore {
+            image_path: settings.image_path.clone(),
+            directory: settings.directory.clone(),
+        }),
+        (Some(_), _, _) | (None, None, _) | (None, Some(_), UnaccountedImage::Replace) => Ok(()),
+    }
 }
 
 fn refuse_unsafe_folders(settings: &UpdateSettings) -> Result<PathBuf, UpdateError> {
@@ -245,8 +281,16 @@ fn refuse_without_room_to_compile(
     settings: &UpdateSettings,
     own_databases_bytes: u64,
 ) -> Result<(), UpdateError> {
-    let compiled_bytes = settings.image_size.saturating_mul(FILES_THE_COMPILE_WRITES);
-    refuse_without_room(settings, own_databases_bytes.saturating_add(compiled_bytes))
+    let free = free_bytes_for_this_user(&settings.directory).map_err(UpdateError::Filesystem)?;
+    refuse_unless_room(
+        &settings.directory,
+        free,
+        room_to_compile(own_databases_bytes, settings.image_size),
+    )
+}
+
+fn room_to_compile(own_databases_bytes: u64, image_size: u64) -> u64 {
+    own_databases_bytes.saturating_add(image_size.saturating_mul(FILES_THE_COMPILE_WRITES))
 }
 
 pub(crate) fn refuse_without_room(
@@ -254,9 +298,13 @@ pub(crate) fn refuse_without_room(
     needed: u64,
 ) -> Result<(), UpdateError> {
     let free = free_bytes_for_this_user(&settings.directory).map_err(UpdateError::Filesystem)?;
+    refuse_unless_room(&settings.directory, free, needed)
+}
+
+fn refuse_unless_room(directory: &Path, free: u64, needed: u64) -> Result<(), UpdateError> {
     if free < needed {
         return Err(UpdateError::NoRoom {
-            directory: settings.directory.clone(),
+            directory: directory.to_path_buf(),
             needed,
             free,
         });
@@ -266,38 +314,21 @@ pub(crate) fn refuse_without_room(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::arithmetic_side_effects)]
 
     use super::*;
 
-    fn settings_in(directory: &Path, image_size: u64) -> UpdateSettings {
-        UpdateSettings {
-            image_path: directory.join("image"),
-            directory: directory.to_path_buf(),
-            own_databases: None,
-            minimum_versions: Vec::new(),
-            max_age: None,
-            compile_memory: 0,
-            compile_time: Duration::ZERO,
-            download_size: 0,
-            download_time: Duration::ZERO,
-            image_size,
-            confinement_required: true,
-        }
-    }
-
     #[test]
     fn a_compile_needs_room_for_both_files_it_writes_each_as_large_as_update_image_size() {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let free = free_bytes_for_this_user(directory).unwrap();
-        let room_for_one_not_two = free / 10 * 6;
-        assert!(free > room_for_one_not_two);
-        let refused =
-            refuse_without_room_to_compile(&settings_in(directory, room_for_one_not_two), 0);
-        assert!(
-            matches!(refused, Err(UpdateError::NoRoom { needed, .. }) if needed == room_for_one_not_two * 2),
-            "{refused:?}"
-        );
-        assert!(refuse_without_room_to_compile(&settings_in(directory, free / 10), 0).is_ok());
+        let directory = Path::new("/updates");
+        let (own, image_size) = (1_000, 1 << 20);
+        let needed = room_to_compile(own, image_size);
+        assert_eq!(needed, own + 2 * image_size);
+        assert!(refuse_unless_room(directory, needed, needed).is_ok());
+        assert!(matches!(
+            refuse_unless_room(directory, needed - 1, needed),
+            Err(UpdateError::NoRoom { needed: refused, free, .. })
+                if refused == needed && free == needed - 1
+        ));
     }
 }

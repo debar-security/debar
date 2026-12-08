@@ -102,7 +102,7 @@ A **generation** is one image together with every input it was built from: the v
 
    Why the compile needs a child process and a limit it sets on itself is in "Child processes and resource limits" below.
 5. **Check the new image as a scanner would.** The updater opens the new image through the same path a scanner uses, verifies every section's checksum, and scans the format part's test object, which must be detected. An image that fails any of these is never published, and its generation is removed.
-6. **Publish whole.** The updater hard-links the new generation's image under a partial name in `image.path`'s folder, flushes the generation and the folder to disk, and moves the link over `image.path` by one rename. That rename is the only commit: a step after it that fails, such as the second flush or removing the staging folder, reports the image as published with a warning and exit code 2, never as refused. A crash at any point leaves `image.path` naming one whole generation's image, never part of one, and never an image without the databases it was built from.
+6. **Publish whole.** The updater publishes over an image at `image.path` only when one of its generations accounts for it; an image another update directory published, which could hold newer databases than this one's set, is refused, naming `--replace-unaccounted-image`, which replaces it for that run. The updater hard-links the new generation's image under a partial name in `image.path`'s folder, flushes the generation and the folder to disk, and moves the link over `image.path` by one rename. That rename is the only commit: a step after it that fails, such as the second flush or removing the staging folder, reports the image as published with a warning and exit code 2, never as refused. A crash at any point leaves `image.path` naming one whole generation's image, never part of one, and never an image without the databases it was built from.
 
 ## Rollback
 
@@ -226,7 +226,7 @@ Build step 1 is built, but for three of its parts: the free-space check has no t
      - the image's identity and its signatures' age read from it;
      - the filesystem allow-list, and the private copy of an image from any other filesystem.
    - **Records** the compile's peak memory on the pinned databases, on both architectures, beside the requirement that bounds it, and sets `update.compile-memory`'s default from it.
-   - **Settings:** `image.path`, `image.copy-directory`, `update.directory`, `update.own-databases`, `update.minimum-versions`, `update.max-age`, `update.compile-memory`, `update.compile-time`, `update.image-size`, `update.download-size`, `update.download-time` (which bounds a folder read's time).
+   - **Settings:** `image.path`, `image.copy-directory`, `update.directory`, `update.own-databases`, `update.minimum-versions`, `update.max-age`, `update.compile-memory`, `update.compile-time`, `update.image-size`, `update.keep-previous`, `update.download-size`, `update.download-time` (which bounds a folder read's time).
    - **Checked by:**
      - a folder holding an older, a tampered, an unsigned, a locally patched and a too-old database, and an old database under a relabelled header (with its detached signature, renamed to match, and without it), each refused with the current generation unchanged, including when no generation exists;
      - a database signed only by the older form in its header, accepted with its version and time from the signed contents, and one whose signed contents carry no time copy, accepted with its age unknown;
@@ -250,7 +250,7 @@ Build step 1 is built, but for three of its parts: the free-space check has no t
 
    This build step and build step 1 bring a running scanner from one published set of databases to the next.
 3. **Rollback and the hold.**
-   - **Builds:** `--rollback`, `--release`, the held versions, and `update.keep-previous` generations kept, with the oldest removed after a publish.
+   - **Builds:** `--rollback`, `--release`, and the held versions, a generation holding one no longer counting towards `update.keep-previous`.
    - **Checked by:**
      - a rollback during concurrent scans, which swaps them back;
      - a rollback with no older generation (a second rollback at the default depth among them), or one whose image will not open, which fails loud and changes nothing;

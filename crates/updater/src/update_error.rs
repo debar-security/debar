@@ -18,6 +18,10 @@ use crate::database_set::FloorSource;
 pub enum UpdateError {
     ImagePathHasNoFolder(PathBuf),
     FolderRefused(FolderRefusal),
+    ImageNotFromThisStore {
+        image_path: PathBuf,
+        directory: PathBuf,
+    },
     ImageOnAnotherFilesystem {
         image_path: PathBuf,
         directory: PathBuf,
@@ -84,6 +88,15 @@ impl fmt::Display for UpdateError {
                 path.display()
             ),
             Self::FolderRefused(refusal) => write!(formatter, "{refusal}"),
+            Self::ImageNotFromThisStore {
+                image_path,
+                directory,
+            } => write!(
+                formatter,
+                "image.path {} holds an image no generation in update.directory {} accounts for, so publishing could put older databases over it; give --replace-unaccounted-image to replace it",
+                image_path.display(),
+                directory.display()
+            ),
             Self::ImageOnAnotherFilesystem {
                 image_path,
                 directory,

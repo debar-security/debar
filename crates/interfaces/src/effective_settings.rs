@@ -18,9 +18,9 @@ use crate::setting_values::{
 use crate::settings_table::{
     DEFAULT_COMPILE_MEMORY, DEFAULT_COMPILE_TIME_MILLISECONDS, DEFAULT_DOWNLOAD_SIZE,
     DEFAULT_DOWNLOAD_TIME_MILLISECONDS, DEFAULT_IMAGE_PATH, DEFAULT_IMAGE_SIZE,
-    DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_SPILL_DIRECTORY, DEFAULT_UPDATE_DIRECTORY,
-    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY, LARGEST_DOWNLOAD_SIZE,
-    LARGEST_IMAGE_SIZE, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
+    DEFAULT_KEEP_PREVIOUS, DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_SPILL_DIRECTORY,
+    DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY,
+    LARGEST_DOWNLOAD_SIZE, LARGEST_IMAGE_SIZE, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +101,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::DownloadSize
             | SettingId::DownloadTime
             | SettingId::ImageSize
+            | SettingId::KeepPrevious
             | SettingId::ConfinementRequired,
             _,
         ) => {}
@@ -127,6 +128,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
         (SettingId::DownloadSize, Value::Amount(amount)) => {
             update.download_size = amount.limit().unwrap_or(LARGEST_DOWNLOAD_SIZE);
         }
+        (SettingId::KeepPrevious, Value::Count(count)) => update.keep_previous = count,
         (SettingId::ImageSize, Value::Amount(amount)) => {
             update.image_size = amount.limit().unwrap_or(LARGEST_IMAGE_SIZE);
         }
@@ -147,6 +149,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::DownloadSize
             | SettingId::DownloadTime
             | SettingId::ImageSize
+            | SettingId::KeepPrevious
             | SettingId::ConfinementRequired
             | SettingId::FileSize
             | SettingId::ScanSize
@@ -485,6 +488,7 @@ impl EffectiveSettings {
             download_size: DEFAULT_DOWNLOAD_SIZE,
             download_time: Duration::from_millis(DEFAULT_DOWNLOAD_TIME_MILLISECONDS),
             image_size: DEFAULT_IMAGE_SIZE,
+            keep_previous: DEFAULT_KEEP_PREVIOUS,
             confinement_required: true,
         };
         for entry in &self.settings {
@@ -662,6 +666,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::DownloadSize
             | SettingId::DownloadTime
             | SettingId::ImageSize
+            | SettingId::KeepPrevious
             | SettingId::ConfinementRequired,
             _,
         ) => {}
