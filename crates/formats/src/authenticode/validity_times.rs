@@ -35,10 +35,14 @@ impl SigningTime {
 pub fn signing_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SigningTime> {
     let read = time_read(encoded, cursor, TimeWindow::TheFieldsDeclaredLength)?;
     match read.moment_as_written {
-        Some(as_written) if read.declared_length == read.parsed_length => Ok(SigningTime {
-            as_written,
-            as_the_reference_reads_it: read.moment,
-        }),
+        Some(as_written)
+            if read.declared_length == read.parsed_length && read.every_reading_a_calendar_day =>
+        {
+            Ok(SigningTime {
+                as_written,
+                as_the_reference_reads_it: read.moment,
+            })
+        }
         _ => Err(Unread::Structure),
     }
 }
@@ -48,6 +52,7 @@ struct TimeRead {
     moment_as_written: Option<SecondsSinceTheEpoch>,
     declared_length: u64,
     parsed_length: u64,
+    every_reading_a_calendar_day: bool,
 }
 
 fn time_read(encoded: &Encoded<'_>, cursor: &mut Cursor, window: TimeWindow) -> Reading<TimeRead> {
@@ -99,21 +104,23 @@ fn time_read(encoded: &Encoded<'_>, cursor: &mut Cursor, window: TimeWindow) -> 
         }
         second
     };
-    let moment_in = |year: i64| {
-        SecondsSinceTheEpoch::of_civil_time(CivilTime {
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            second,
-        })
+    let civil_time_in = |year: i64| CivilTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
     };
+    let moment_in = |year: i64| SecondsSinceTheEpoch::of_civil_time(civil_time_in(year));
+    let a_calendar_day_in = |year: i64| moment_in(year).civil_time() == civil_time_in(year);
     Ok(TimeRead {
         moment: moment_in(year),
         moment_as_written: year_as_written.map(moment_in),
         declared_length: element.contents.length,
         parsed_length: u64::try_from(digits.at.saturating_add(1)).unwrap_or(u64::MAX),
+        every_reading_a_calendar_day: a_calendar_day_in(year)
+            && year_as_written.is_none_or(a_calendar_day_in),
     })
 }
 

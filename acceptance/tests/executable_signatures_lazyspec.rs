@@ -1124,6 +1124,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     issued_only_by_an_authority(REQUIREMENT, &directory, &compiled.image, &chain);
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     judged_only_within_its_share_of_the_scan_time(REQUIREMENT, &chain);
+    blocked_alike_with_trust_on_and_off(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
     uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
     only_the_whole_digest_trusts(REQUIREMENT, &directory, &compiled.image, &chain);
@@ -1594,6 +1595,62 @@ fn judged_only_within_its_share_of_the_scan_time(requirement: &str, chain: &Chai
     }
 }
 
+const SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED: [&str; 7] =
+    ["1ms", "2ms", "3ms", "5ms", "10ms", "50ms", "unbounded"];
+
+fn blocked_alike_with_trust_on_and_off(requirement: &str, chain: &Chain) {
+    let mut blocked_leaf = chain.leaf.clone();
+    blocked_leaf.serial = vec![0x77];
+    let block = Rule {
+        name: "Test.Block.Leaf",
+        certificate: &blocked_leaf,
+        serial: Serial::Compared,
+    };
+    let (directory, compiled) = trust_databases(
+        "executable-signatures-trust-blocked-alike",
+        &format!(
+            "{}{}",
+            trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+            blocking_line(&block)
+        ),
+        Some(BUILT_WHILE_VALID),
+    );
+    let costly = costly_to_judge_yet_valid(chain);
+    let blocked = signed_with(&[&blocked_leaf, &chain.intermediate], &by_the_leaf(chain));
+    let archive = tar_archive(&[
+        Entry::file("costly.exe", &costly),
+        Entry::file("blocked.exe", &blocked),
+    ]);
+    for (input, case) in [
+        (&blocked, "an executable"),
+        (
+            &archive,
+            "a TAR whose blocked member follows one costly to judge",
+        ),
+    ] {
+        for scan_time in SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED {
+            let blocked_with_trust = |trust: &str| {
+                let scanned = native_scan(
+                    &compiled.image,
+                    &directory,
+                    &[
+                        format!("--matching.certificate-trust={trust}"),
+                        "--matching.every-match=true".to_owned(),
+                        format!("--limits.scan-time={scan_time}"),
+                    ],
+                    input,
+                );
+                native_detections(&scanned).contains(&block.name.to_owned())
+            };
+            assert_eq!(
+                blocked_with_trust("true"),
+                blocked_with_trust("false"),
+                "{requirement}: {case} is blocked alike with trust on and off at a scan time of {scan_time}"
+            );
+        }
+    }
+}
+
 fn held_and_blocked(requirement: &str, chain: &Chain) {
     let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
     let block = Rule {
@@ -1872,6 +1929,87 @@ fn judged_at_the_signed_databases_build_time(requirement: &str, chain: &Chain, s
     }
 }
 
+const SIGNING_TIMES_AND_WHETHER_THEY_TRUST: [((u8, &str), bool, &str); 18] = [
+    ((UTC_TIME, "250101000000Z"), true, "a whole signing time"),
+    (
+        (UTC_TIME, "2501010000Z"),
+        true,
+        "a signing time without seconds",
+    ),
+    (
+        (UTC_TIME, "250101000000Z0"),
+        false,
+        "a signing time with a byte after it",
+    ),
+    (
+        (UTC_TIME, "250101000000"),
+        false,
+        "a signing time without its Z",
+    ),
+    ((UTC_TIME, "2501010000"), false, "a signing time cut short"),
+    ((UTC_TIME, ""), false, "an empty signing time"),
+    (
+        (GENERALIZED_TIME, "20250101120000Z"),
+        true,
+        "a generalized signing time within the signer's validity",
+    ),
+    (
+        (GENERALIZED_TIME, "202501011200Z"),
+        true,
+        "a generalized signing time without seconds",
+    ),
+    (
+        (GENERALIZED_TIME, "20350101120000Z"),
+        false,
+        "a generalized signing time after the signer's validity, in the same century",
+    ),
+    (
+        (GENERALIZED_TIME, "20AB0101120000Z"),
+        false,
+        "a generalized signing time whose year is not digits",
+    ),
+    (
+        (UTC_TIME, "240229120000Z"),
+        true,
+        "a signing time on 29 February of a leap year",
+    ),
+    (
+        (UTC_TIME, "250228235959Z"),
+        true,
+        "a signing time on the last moment of February",
+    ),
+    (
+        (UTC_TIME, "250229120000Z"),
+        false,
+        "a signing time on 29 February of a common year",
+    ),
+    (
+        (UTC_TIME, "250230120000Z"),
+        false,
+        "a signing time on 30 February",
+    ),
+    (
+        (UTC_TIME, "250431120000Z"),
+        false,
+        "a signing time on 31 April",
+    ),
+    (
+        (UTC_TIME, "251301120000Z"),
+        false,
+        "a signing time in a thirteenth month",
+    ),
+    (
+        (UTC_TIME, "250101240000Z"),
+        false,
+        "a signing time at hour 24",
+    ),
+    (
+        (GENERALIZED_TIME, "20250230120000Z"),
+        false,
+        "a generalized signing time on 30 February",
+    ),
+];
+
 fn signing_times_read_within_their_field(requirement: &str, chain: &Chain) {
     let (directory, compiled) = root_trusted(
         "executable-signatures-signing-time-field",
@@ -1879,46 +2017,7 @@ fn signing_times_read_within_their_field(requirement: &str, chain: &Chain) {
         Some(BUILT_AFTER_EXPIRY),
     );
     let certificates = [&chain.leaf, &chain.intermediate, &chain.stamper];
-    for (signed_at, trusts, case) in [
-        ((UTC_TIME, "250101000000Z"), true, "a whole signing time"),
-        (
-            (UTC_TIME, "2501010000Z"),
-            true,
-            "a signing time without seconds",
-        ),
-        (
-            (UTC_TIME, "250101000000Z0"),
-            false,
-            "a signing time with a byte after it",
-        ),
-        (
-            (UTC_TIME, "250101000000"),
-            false,
-            "a signing time without its Z",
-        ),
-        ((UTC_TIME, "2501010000"), false, "a signing time cut short"),
-        ((UTC_TIME, ""), false, "an empty signing time"),
-        (
-            (GENERALIZED_TIME, "20250101120000Z"),
-            true,
-            "a generalized signing time within the signer's validity",
-        ),
-        (
-            (GENERALIZED_TIME, "202501011200Z"),
-            true,
-            "a generalized signing time without seconds",
-        ),
-        (
-            (GENERALIZED_TIME, "20350101120000Z"),
-            false,
-            "a generalized signing time after the signer's validity, in the same century",
-        ),
-        (
-            (GENERALIZED_TIME, "20AB0101120000Z"),
-            false,
-            "a generalized signing time whose year is not digits",
-        ),
-    ] {
+    for (signed_at, trusts, case) in SIGNING_TIMES_AND_WHETHER_THEY_TRUST {
         let signing = Signing {
             countersigning: Some(Countersigning::by(&chain.stamper, STAMPING_KEY, signed_at)),
             ..by_the_leaf(chain)

@@ -7,13 +7,15 @@ mod test_container;
 
 use debar_formats::FormatModule;
 use debar_image::{
-    Category, Image, KindDescription, ObjectKind, OwnBytes, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, TypeFinding,
+    Category, Digest, HashPurpose, HashSignature, HashedSize, Image, Indicator, KindDescription,
+    ObjectKind, OwnBytes, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    TypeFinding,
 };
+use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, FormatModules, Matching, ObjectBytes, ProcessSpill, ScanReport, ScanSettings,
-    SpillOfTheProcess, Unobserved, Verdict, scan_with_modules,
+    Completion, FormatModules, Limit, Matching, ObjectBytes, ProcessSpill, ScanReport,
+    ScanSettings, ScanTime, SpillOfTheProcess, Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
     ContainerWriter, RECOGNITION, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER,
@@ -281,10 +283,105 @@ fn a_certificate_table_the_store_cannot_make_room_for_never_trusts() {
     );
 
     assert!(
-        !matches!(report.completion, Completion::Incomplete(_)),
+        matches!(report.completion, Completion::LimitReached),
         "{:?}",
         report.completion
     );
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::MostProducedBytesHeld),
+        "{:?}",
+        report.limits
+    );
     assert_eq!(report.verdict, Verdict::StrongIndicator);
     assert_eq!(reported_names(&report), vec![DETECTION, DETECTION]);
+}
+
+const COSTLY_TABLE_BYTES: usize = 400_000;
+const WHOLE_FILE_DETECTION: &str = "Test.WholeFile";
+const ROOM_FOR_THE_OWN_PASS_BUT_NOT_THE_TABLE_TOO: ScanTime = ScanTime::from_milliseconds(20);
+
+fn signed_container_with_a_costly_table() -> Vec<u8> {
+    let mut table = b"\x00\x00\x00\x00".to_vec();
+    table.resize(COSTLY_TABLE_BYTES, b't');
+    ContainerWriter::new()
+        .trusted_by_its_signature(&table)
+        .end()
+        .finish()
+}
+
+fn scanned_with_a_whole_file_hash(file: &[u8], longest_scan: Option<ScanTime>) -> ScanReport {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    let need = DigestNeed {
+        sha256: true,
+        ..DigestNeed::default()
+    };
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectDetection,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(file.len()).unwrap()),
+            digest: Digest::Sha256(ObjectDigests::of(file, need).sha256.unwrap()),
+            name: WHOLE_FILE_DETECTION,
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        ..ScanSettings::default()
+    };
+    settings.limits.longest_scan = longest_scan;
+    scan_with_modules(
+        &image,
+        &Held(file),
+        &settings,
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut Unobserved,
+    )
+}
+
+#[test]
+fn a_certificate_table_that_runs_out_of_its_share_leaves_its_object_scanned_whole() {
+    let file = signed_container_with_a_costly_table();
+
+    let report =
+        scanned_with_a_whole_file_hash(&file, Some(ROOM_FOR_THE_OWN_PASS_BUT_NOT_THE_TABLE_TOO));
+
+    assert_eq!(
+        report.verdict,
+        Verdict::StrongIndicator,
+        "{:?} {:?} {:?}",
+        report.completion,
+        report.limits,
+        reported_names(&report)
+    );
+    assert_eq!(reported_names(&report), vec![WHOLE_FILE_DETECTION]);
+    assert!(
+        matches!(report.completion, Completion::Complete),
+        "{:?} {:?}",
+        report.completion,
+        report.limits
+    );
+    assert!(
+        report
+            .limits
+            .iter()
+            .all(|reached| reached.limit != Limit::ScanTime),
+        "{:?}",
+        report.limits
+    );
+}
+
+#[test]
+fn a_certificate_table_examined_within_its_share_trusts_its_object() {
+    let file = signed_container_with_a_costly_table();
+
+    let report = scanned_with_a_whole_file_hash(&file, None);
+
+    assert_eq!(report.verdict, Verdict::Trusted);
+    assert_eq!(reported_names(&report), Vec::<&str>::new());
 }

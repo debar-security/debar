@@ -212,6 +212,11 @@ impl WorkMeter {
         WithinAShare::Finished(done)
     }
 
+    #[must_use]
+    pub fn share_spent(&self) -> bool {
+        self.tally.share.get().is_some_and(|share| share.spent)
+    }
+
     pub fn charge(&self, units: u64) {
         self.charge_parts(units.saturating_mul(PARTS_OF_A_UNIT));
     }

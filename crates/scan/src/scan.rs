@@ -11,7 +11,7 @@ use debar_image::{
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, Trust, TrustingRules, TypeFound, WorkMeter,
+    PatternRequest, PatternSettings, Trust, TrustingRules, TypeFound, WithinAShare, WorkMeter,
     container_entry_detections, executable_section_detections, executable_section_digest_need,
     whole_object_detections, whole_object_digest_need, whole_object_trust,
     whole_object_trust_digest_need,
@@ -28,11 +28,7 @@ use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers, OwnBytesPass};
 use crate::ledger::Ledger;
-use crate::not_scanned::{
-    ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
-    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, kind_left_unopened, left_unscanned_by,
-};
-use crate::object_bytes::ObjectBytes;
+use crate::object_bytes::{CHUNK_LENGTH, ObjectBytes};
 use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
@@ -544,6 +540,19 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             Some(_) => return Ok(TableExamination::NotWholeOrNotClean),
             None => {}
         }
+        let kept = self.work_kept_while_its_certificate_table_is_scanned()?;
+        let work = self.ledger.shared_work();
+        match work.within_a_share(kept, || self.table_scanned(kind, bytes)) {
+            WithinAShare::Finished(examined) => examined,
+            WithinAShare::ShareSpent => Ok(TableExamination::NotWholeOrNotClean),
+        }
+    }
+
+    fn table_scanned(
+        &mut self,
+        kind: Option<ObjectKind>,
+        bytes: Object<'o>,
+    ) -> Result<TableExamination, ScanFailure> {
         let alerts_before = self.current().evidence.alerts_recorded();
         let limits_before = self.limits_reached;
         let reported_before = self.reported.len();
@@ -665,6 +674,16 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         .with_signature_trust(trust.map(|judged| judged.trust.clone()))
         .keeping_work_for_its_own_pass(trust.map_or(0, |judged| judged.work_kept_for_its_own_pass))
         .keeping_produced_bytes_in(self.kept))
+    }
+
+    fn work_kept_while_its_certificate_table_is_scanned(&self) -> Result<u64, ScanFailure> {
+        let one_chunk_matched_past_the_share = WorkMeter::parts_to_read_match_and_digest(
+            u64::try_from(CHUNK_LENGTH).unwrap_or(u64::MAX),
+            0,
+        );
+        Ok(self
+            .work_its_own_pass_needs()?
+            .saturating_add(one_chunk_matched_past_the_share))
     }
 
     fn work_its_own_pass_needs(&self) -> Result<u64, ScanFailure> {
@@ -1577,6 +1596,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_the_limit(&mut self, limit: Limit) {
+        if self.only_the_share_of_the_work_spent(limit) {
+            return;
+        }
         if self.observer.records_sightings() {
             self.sighted(Sight::Limit(limit));
         }
@@ -1623,7 +1645,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
+    fn only_the_share_of_the_work_spent(&self, limit: Limit) -> bool {
+        limit == Limit::ScanTime && self.ledger.share_of_the_work_spent()
+    }
+
     fn alert_the_limit(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+        if self.only_the_share_of_the_work_spent(limit) {
+            return Ok(Flow::Abort);
+        }
         let Some(alert) = exceeded(limit) else {
             return Ok(Flow::Continue);
         };

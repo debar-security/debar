@@ -47,6 +47,10 @@ impl Ledger {
         self.work.clone()
     }
 
+    pub(crate) fn share_of_the_work_spent(&self) -> bool {
+        self.work.share_spent()
+    }
+
     pub(crate) fn scan_time_spent(&self) -> bool {
         self.work.ran_out()
     }
