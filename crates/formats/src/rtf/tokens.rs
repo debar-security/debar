@@ -11,7 +11,7 @@ pub enum Token {
     GroupClosed,
     ObjectWord,
     ObjectDataWord,
-    WordDroppedByAnOverflowingParameter,
+    ControlWordDropped,
     Text { start: usize, end: usize },
 }
 
@@ -96,7 +96,7 @@ impl Tokeniser {
     fn in_a_control_word(&mut self, read: &mut usize, byte: u8) -> Option<Token> {
         if self.letters_read == LONGEST_CONTROL_WORD {
             self.reading = Reading::Between;
-            return None;
+            return Some(Token::ControlWordDropped);
         }
         if byte.is_ascii_alphabetic() {
             if let Some(letter) = self.letters.get_mut(self.letters_read) {
@@ -133,7 +133,7 @@ impl Tokeniser {
                 .and_then(|tens| tens.checked_add(digit))
             else {
                 self.reading = Reading::Between;
-                return Some(Token::WordDroppedByAnOverflowingParameter);
+                return Some(Token::ControlWordDropped);
             };
             self.parameter = parameter;
             *read = read.saturating_add(1);

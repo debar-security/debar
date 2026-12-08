@@ -23,6 +23,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - A `}` without its `{` forgets every `\object` before it.
 - Control words are matched whatever their case.
 - A control word whose parameter overflows is dropped, and reports damaged structure.
+- A control word is read up to its 32nd letter; one with more letters is dropped and reports damaged structure, and the letters after the 32nd are read as text.
 
 ## RTF Object Data Is Read Through Whatever Interrupts Its Hex
 

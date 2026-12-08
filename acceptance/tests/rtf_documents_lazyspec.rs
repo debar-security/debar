@@ -305,6 +305,26 @@ fn rtf_object_data_starts_only_where_the_reference_starts_it() {
         (json!("NotWhollyScanned"), json!(["DamagedStructure"])),
         "{REQUIREMENT}: a word dropped by an overflowing parameter"
     );
+
+    let matching_nothing = text_holding(b"nothing", "before an over-long word", 300);
+    let over_long_word = embedding(&format!(
+        "{}\\{}0",
+        hex(&packaged(&matching_nothing)),
+        "x".repeat(33)
+    ));
+    assert_eq!(
+        found_with_limits(&directory, &compiled.image, &over_long_word),
+        (
+            vec![sha256(&matching_nothing)],
+            vec!["damaged-structure".to_owned()]
+        ),
+        "{REQUIREMENT}: a control word of 33 letters is dropped at its 32nd and named"
+    );
+    assert_eq!(
+        native_verdict(&directory, &compiled.image, &over_long_word),
+        (json!("NotWhollyScanned"), json!(["DamagedStructure"])),
+        "{REQUIREMENT}: a control word of 33 letters"
+    );
 }
 
 #[test]

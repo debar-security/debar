@@ -193,7 +193,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
     ) -> Result<Option<FinishedObject>, ModuleError> {
         match token {
             Token::GroupOpened => Ok(None),
-            Token::WordDroppedByAnOverflowingParameter => {
+            Token::ControlWordDropped => {
                 context.reached_silently(Limit::DamagedStructure);
                 Ok(None)
             }
