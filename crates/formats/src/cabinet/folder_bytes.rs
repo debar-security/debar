@@ -89,7 +89,7 @@ pub enum Frame {
 pub trait FolderFrames {
     fn next_frame(&mut self) -> Result<Frame, InputError>;
 
-    fn decoded(&self, length: usize) -> &[u8];
+    fn decoded(&self, length: usize) -> Option<&[u8]>;
 
     fn read_up_to(&self) -> u64;
 
@@ -171,7 +171,11 @@ impl<F: FolderFrames> DecodedFolder<F> {
             }
             let (from, to) = self.advance(left);
             left = left.saturating_sub(u64::try_from(to.saturating_sub(from)).unwrap_or(u64::MAX));
-            if take(self.frames.decoded(to).get(from..).unwrap_or_default())? == Wanted::Enough {
+            let Some(bytes) = self.frames.decoded(to).and_then(|frame| frame.get(from..)) else {
+                self.no_more = true;
+                return Ok(());
+            };
+            if take(bytes)? == Wanted::Enough {
                 return Ok(());
             }
         }

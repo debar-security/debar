@@ -14,7 +14,7 @@ use acceptance::cabinet::{
     cabinet_listing,
 };
 use acceptance::lzx_compression::{LzxBlocks, LzxSettings};
-use acceptance::produced_bytes::seen_by_signatures;
+use acceptance::produced_bytes::{seen_by_signatures, seen_by_signatures_with};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
@@ -49,6 +49,7 @@ const DEFLATE_BLOCK_TYPE_BITS: u8 = 0b110;
 const DEFLATE_FINAL_BIT: u8 = 0b1;
 const DECODED_BEFORE_THE_FAILURE: usize = 64;
 const INPUT_REQUEST_BYTES: usize = 4096;
+const LARGEST_FILE_END: u32 = 32_768 * 65_535;
 
 fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
@@ -864,6 +865,97 @@ fn a_file_that_spends_the_scan_size_limit_exactly(
         ),
         "{requirement}: a file left unscanned because the scan-size limit is spent names scan-size among the limits reached, unless it is empty, when the file-count limit is spent on the same file"
     );
+}
+
+#[test]
+fn a_cab_file_whose_lzx_folder_refers_back_beyond_memory_decoder_keeps_the_frames_before_it() {
+    const REQUIREMENT: &str =
+        "A CAB File Whose LZX Folder Refers Back Beyond memory.decoder Keeps The Frames Before It";
+    let (directory, compiled) = databases("cab-lzx-history", "");
+    let repeated: Vec<u8> = (0..64 * 1024u32)
+        .map(|at| u8::try_from(at.wrapping_mul(2_654_435_761) >> 24).unwrap())
+        .collect();
+    let between = noise(99, 100 * 1024);
+    let contents = [repeated.as_slice(), &between, &repeated].concat();
+    let later = text_of_length("a later file", 100);
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::lzx(21, LzxBlocks::Verbatim),
+            vec![
+                File::new("far.bin", &contents),
+                File::new("later.txt", &later),
+            ],
+        )],
+        &[(0, 0)],
+    )
+    .unwrap();
+    let only_far = built.bytes;
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::lzx(21, LzxBlocks::Verbatim),
+            vec![
+                File::new("far.bin", &contents),
+                File::new("later.txt", &later),
+            ],
+        )],
+        &[(0, 0), (0, 1)],
+    )
+    .unwrap();
+    let mut with_a_file_past_the_end = built.bytes;
+    let offset_at = built.layout.file_entries_at[1] + 4;
+    with_a_file_past_the_end[offset_at..offset_at + 4]
+        .copy_from_slice(&LARGEST_FILE_END.to_le_bytes());
+
+    let whole = objects(&directory, &compiled.image, &only_far, &[]);
+    let bounded = |archive: &[u8], name: &str| {
+        let input = directory.join(name);
+        write_file(&input, archive).unwrap();
+        seen_by_signatures_with(&compiled.image, &input, &["--memory.decoder=128KiB"]).unwrap()
+    };
+    let only_far_bounded = bounded(&only_far, "far.cab");
+    let past_the_end_bounded = bounded(&with_a_file_past_the_end, "past-the-end.cab");
+
+    assert_eq!(member_hashes(&whole), [sha256(&contents)], "{REQUIREMENT}");
+    let frames_before_the_reference = (repeated.len() + between.len()) / BLOCK_BYTES * BLOCK_BYTES;
+    let matched_files: Vec<&Value> = only_far_bounded
+        .iter()
+        .filter(|line| line["sight"] == "matched" && line["depth"] == 1)
+        .collect();
+    assert_eq!(
+        matched_files
+            .iter()
+            .map(|line| &line["length"])
+            .collect::<Vec<_>>(),
+        [&json!(frames_before_the_reference)],
+        "{REQUIREMENT}: the whole frames before the reference"
+    );
+    for (bounded, expected) in [
+        (&only_far_bounded, vec!["LargestDecoderHistory"]),
+        (
+            &past_the_end_bounded,
+            vec!["DamagedStructure", "LargestDecoderHistory"],
+        ),
+    ] {
+        let [.., report, _ending] = bounded.as_slice() else {
+            panic!("{REQUIREMENT}: the scan printed no report");
+        };
+        let limits: BTreeSet<&str> = report["limits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|limit| limit.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            report["verdict"],
+            json!("NotWhollyScanned"),
+            "{REQUIREMENT}"
+        );
+        assert_eq!(
+            limits,
+            expected.into_iter().collect::<BTreeSet<_>>(),
+            "{REQUIREMENT}"
+        );
+    }
 }
 
 #[test]

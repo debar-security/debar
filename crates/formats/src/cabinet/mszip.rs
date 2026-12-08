@@ -88,8 +88,8 @@ impl FolderFrames for MszipFrames<'_> {
         false
     }
 
-    fn decoded(&self, length: usize) -> &[u8] {
-        self.window.get(..length).unwrap_or_default()
+    fn decoded(&self, length: usize) -> Option<&[u8]> {
+        self.window.get(..length)
     }
 
     fn next_frame(&mut self) -> Result<Frame, InputError> {

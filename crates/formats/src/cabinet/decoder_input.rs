@@ -53,7 +53,7 @@ impl<'o> DecoderInput<'o> {
         if self.used >= self.held.len() {
             self.read()?;
         }
-        let byte = self.held.get(self.used).copied().unwrap_or(0);
+        let byte = self.held.get(self.used).copied().ok_or(InputHalt::Failed)?;
         self.used = self.used.saturating_add(1);
         Ok(byte)
     }

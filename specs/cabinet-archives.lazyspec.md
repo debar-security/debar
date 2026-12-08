@@ -46,6 +46,13 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - An LZX folder whose last data block is first read after its last frame has begun decodes that frame as a whole 32 KiB, so the frame is lost however valid its data, and the file names `damaged-structure`; split so that the last block is read sooner, the same data decodes whole.
 - A file left shorter than it declares, or empty, or decoded at or after an MSZIP block that failed to decode, names `damaged-structure` among the limits reached.
 
+## A CAB File Whose LZX Folder Refers Back Beyond memory.decoder Keeps The Frames Before It
+
+- An LZX folder whose window is larger than `memory.decoder` is decoded holding no more history than `memory.decoder`.
+- A match that refers back further than that history ends the folder at the frame that holds it, and its files keep the whole 32 KiB frames decoded before it.
+- A file of that folder left short or empty by this names `decoder` among the limits reached, and the scan is not wholly scanned.
+- A later file of that folder cut short for another reason names that reason, such as `damaged-structure` for a file reaching past the largest file end.
+
 ## A CAB File Over A Size Limit Is Cut To Fit
 
 - A file larger than the file-size limit, or than what remains of the scan-size limit, is cut to fit, and those bytes are scanned.

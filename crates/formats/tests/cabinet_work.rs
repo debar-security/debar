@@ -560,3 +560,108 @@ fn the_file_count_limit_ends_a_cabinet_before_its_next_file_is_decoded() -> Outc
     assert_eq!(reached, [Reached::Alerting(Limit::MostFiles)]);
     Ok(())
 }
+
+const LZX_WINDOW_15: u16 = 0x0f03;
+const LZX_UNCOMPRESSED_BLOCK: u32 = 3;
+const LZX_REPEATED_OFFSETS_AT_START: [u32; 3] = [1, 1, 1];
+const INPUT_REQUEST_BYTES: usize = 4096;
+const REQUESTS_READ_BEFORE_THE_FAILURE: usize = 3;
+const BYTES_DECODED_FOR_A_UNIT: usize = 256;
+const LZX_BYTES_BEFORE_THE_RAW_BYTES: usize = 16;
+
+fn lzx_uncompressed_frame(raw: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let block_size = u32::try_from(raw.len())?;
+    let header = (LZX_UNCOMPRESSED_BLOCK << 28) | (block_size << 4);
+    let mut packed = Vec::with_capacity(raw.len().saturating_add(16));
+    for word in [header >> 16, header & 0xffff] {
+        packed.extend_from_slice(&u16::try_from(word)?.to_le_bytes());
+    }
+    for offset in LZX_REPEATED_OFFSETS_AT_START {
+        packed.extend_from_slice(&offset.to_le_bytes());
+    }
+    packed.extend_from_slice(raw);
+    Ok(packed)
+}
+
+struct UnreadablePast<'b> {
+    bytes: &'b [u8],
+    readable_up_to: u64,
+}
+
+impl ObjectBytes for UnreadablePast<'_> {
+    fn length(&self) -> u64 {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let end = offset.saturating_add(u64::try_from(into.len()).unwrap_or(u64::MAX));
+        if end > self.readable_up_to {
+            return Err(InputError::Unreadable {
+                offset,
+                reason: std::io::Error::other("the test makes these bytes unreadable"),
+            });
+        }
+        self.bytes.read_at(offset, into)
+    }
+}
+
+#[test]
+fn lzx_bytes_decoded_before_an_input_error_are_charged_and_the_error_is_handed_on() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let raw = incompressible(BLOCK_DATA_BYTES, 11);
+    let payload = lzx_uncompressed_frame(&raw)?;
+    let payload_length = payload.len();
+    let cabinet = one_folder_cabinet(
+        LZX_WINDOW_15,
+        &[Block {
+            payload,
+            decoded_length: BLOCK_DATA_BYTES,
+        }],
+        &[Member {
+            offset: 0,
+            length: u32::try_from(BLOCK_DATA_BYTES)?,
+        }],
+    )?;
+    let readable_payload = REQUESTS_READ_BEFORE_THE_FAILURE * INPUT_REQUEST_BYTES;
+    let bytes = UnreadablePast {
+        bytes: &cabinet,
+        readable_up_to: u64::try_from(
+            cabinet
+                .len()
+                .saturating_sub(payload_length)
+                .saturating_add(readable_payload),
+        )?,
+    };
+    let work = WorkMeter::unlimited();
+    let held = ProducedBytesHeld::default();
+    let mut files =
+        CABINET_ARCHIVES.open(Object::borrowed(&bytes, work.clone()), &mut context(&held))?;
+
+    let ended = loop {
+        match files.next(&mut context(&held)) {
+            Ok(Some(_)) => {}
+            Ok(None) => break None,
+            Err(error) => break Some(error),
+        }
+    };
+
+    assert!(
+        matches!(
+            ended,
+            Some(ModuleError::Input(InputError::Unreadable { .. }))
+        ),
+        "the input error is handed on: {ended:?}"
+    );
+    let decoded_before_the_error = readable_payload
+        .saturating_sub(INPUT_REQUEST_BYTES)
+        .saturating_sub(LZX_BYTES_BEFORE_THE_RAW_BYTES);
+    let charged_at_least = u64::try_from(decoded_before_the_error / BYTES_DECODED_FOR_A_UNIT)?;
+    assert!(
+        work.spent() >= charged_at_least,
+        "{} units spent, fewer than the {charged_at_least} the {decoded_before_the_error} decoded bytes cost",
+        work.spent()
+    );
+    Ok(())
+}

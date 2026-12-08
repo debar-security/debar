@@ -122,26 +122,21 @@ impl FolderFrames for LzxFrames<'_> {
         }
         match self.decoded_frame() {
             Ok(0) => Ok(Frame::NoMore),
-            Ok(length) => {
-                self.input.cabinet().charge_decoded(length)?;
-                Ok(Frame::Decoded { length })
-            }
+            Ok(length) => Ok(Frame::Decoded { length }),
             Err(Halt::Input(error)) => Err(error),
             Err(Halt::InputFailed | Halt::Malformed) => {
                 self.ending = Ending::Failed;
-                self.charge_the_failed_frame()?;
                 Ok(Frame::NoMore)
             }
             Err(Halt::HistoryOutgrown) => {
                 self.ending = Ending::HistoryOutgrown;
-                self.charge_the_failed_frame()?;
                 Ok(Frame::NoMore)
             }
         }
     }
 
-    fn decoded(&self, length: usize) -> &[u8] {
-        self.frame.get(..length).unwrap_or_default()
+    fn decoded(&self, length: usize) -> Option<&[u8]> {
+        self.frame.get(..length)
     }
 
     fn read_up_to(&self) -> u64 {
@@ -214,6 +209,11 @@ impl<'o> LzxFrames<'o> {
                 .saturating_add(LONGEST_MATCH),
         );
         if self.window.len() < held {
+            let grown = held
+                .max(self.window.len().saturating_mul(2))
+                .min(self.history);
+            self.window
+                .reserve_exact(grown.saturating_sub(self.window.len()));
             self.window.resize(held, 0);
         }
         let frame_end = self.frame_start.saturating_add(frame_size);
@@ -519,7 +519,11 @@ impl<'o> LzxFrames<'o> {
         }
         let mut source = from;
         for _ in 0..length {
-            let byte = self.window.get(self.held_at(source)).copied().unwrap_or(0);
+            let byte = self
+                .window
+                .get(self.held_at(source))
+                .copied()
+                .ok_or(Halt::Malformed)?;
             self.put(byte)?;
             source = source.saturating_add(1);
             if source == self.window_size {
@@ -527,12 +531,6 @@ impl<'o> LzxFrames<'o> {
             }
         }
         Ok(())
-    }
-
-    fn charge_the_failed_frame(&self) -> Result<(), InputError> {
-        self.input
-            .cabinet()
-            .charge_decoded(self.window_position.saturating_sub(self.frame_start))
     }
 
     fn held_at(&self, position: usize) -> usize {
@@ -547,6 +545,10 @@ impl<'o> LzxFrames<'o> {
     }
 
     fn put(&mut self, byte: u8) -> Step<()> {
+        self.input
+            .cabinet()
+            .charge_decoded(1)
+            .map_err(Halt::Input)?;
         let held_at = self.held_at(self.window_position);
         let slot = self.window.get_mut(held_at).ok_or(Halt::Malformed)?;
         *slot = byte;

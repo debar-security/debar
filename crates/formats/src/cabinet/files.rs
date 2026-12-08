@@ -55,11 +55,12 @@ enum Step<'o> {
 enum Extraction<'o> {
     NoFile,
     Empty,
-    Lost,
+    Lost(Limit),
     NotYetDecoded,
     Bytes {
         bytes: PartBytes<'o>,
-        whole: bool,
+        short_by: Option<Limit>,
+        cut_at_the_largest_file_end: bool,
         cut: bool,
     },
 }
@@ -170,22 +171,13 @@ impl<'o> Walking<'o> {
         }
         let room = context.room_to_decode().unwrap_or(u64::MAX);
         let extraction = self.extract(cabinet, file, room, context)?;
-        let short_by = if self
-            .active
-            .as_ref()
-            .is_some_and(|active| active.decoder.history_outgrown())
-        {
-            Limit::LargestDecoderHistory
-        } else {
-            Limit::DamagedStructure
-        };
         Ok(match extraction {
             Extraction::NoFile => {
                 context.reached_silently(Limit::DamagedStructure);
                 Step::NothingToHandOn
             }
-            Extraction::Lost => {
-                context.reached_silently(short_by);
+            Extraction::Lost(limit) => {
+                context.reached_silently(limit);
                 Step::NothingToHandOn
             }
             Extraction::Empty => Step::NothingToHandOn,
@@ -193,9 +185,17 @@ impl<'o> Walking<'o> {
                 context.reached_silently(Limit::UndecodedCompression);
                 Step::NothingToHandOn
             }
-            Extraction::Bytes { bytes, whole, cut } => {
-                if !whole {
-                    context.reached_silently(short_by);
+            Extraction::Bytes {
+                bytes,
+                short_by,
+                cut_at_the_largest_file_end,
+                cut,
+            } => {
+                if let Some(limit) = short_by {
+                    context.reached_silently(limit);
+                }
+                if cut_at_the_largest_file_end {
+                    context.reached_silently(Limit::DamagedStructure);
                 }
                 if cut {
                     context.reached_silently(cut_by(context));
@@ -272,7 +272,7 @@ impl<'o> Walking<'o> {
         }
         if length == 0 {
             return Ok(if cut_at_the_largest_file_end {
-                Extraction::Lost
+                Extraction::Lost(Limit::DamagedStructure)
             } else {
                 Extraction::Empty
             });
@@ -287,9 +287,15 @@ impl<'o> Walking<'o> {
             Decoder::NotYetDecoded => Extraction::NotYetDecoded,
         };
         Ok(match extraction {
-            Extraction::Bytes { bytes, whole, cut } => Extraction::Bytes {
+            Extraction::Bytes {
                 bytes,
-                whole: whole && !cut_at_the_largest_file_end,
+                short_by,
+                cut,
+                ..
+            } => Extraction::Bytes {
+                bytes,
+                short_by,
+                cut_at_the_largest_file_end,
                 cut,
             },
             other => other,
@@ -335,13 +341,6 @@ impl Decoder<'_> {
         }
     }
 
-    fn history_outgrown(&self) -> bool {
-        match self {
-            Self::Lzx(stream) => stream.history_outgrown(),
-            Self::Stored(_) | Self::Mszip(_) | Self::NotYetDecoded => false,
-        }
-    }
-
     fn read_up_to(&self) -> u64 {
         match self {
             Self::Stored(stored) => stored.read_up_to(),
@@ -362,7 +361,7 @@ fn stored_file<'o>(
 ) -> Result<Extraction<'o>, ModuleError> {
     let skipped = offset.saturating_sub(stored.at());
     if skipped > 0 && !stored.copied(cabinet, skipped, None)? {
-        return Ok(Extraction::Lost);
+        return Ok(Extraction::Lost(Limit::DamagedStructure));
     }
     let mut pieces = Vec::new();
     stored.copied(cabinet, length, Some(&mut pieces))?;
@@ -373,19 +372,22 @@ fn stored_file<'o>(
         cut: copied > room,
     };
     cut_to(&mut pieces, room);
+    let short_by = (!output.whole).then_some(Limit::DamagedStructure);
     Ok(match pieces.as_slice() {
-        [] => Extraction::Lost,
+        [] => Extraction::Lost(Limit::DamagedStructure),
         [only] => Extraction::Bytes {
             bytes: PartBytes::Window {
                 offset: only.offset,
                 length: only.length,
             },
-            whole: output.whole,
+            short_by,
+            cut_at_the_largest_file_end: false,
             cut: output.cut,
         },
         _ => Extraction::Bytes {
             bytes: kept_pieces(cabinet, &pieces, context)?,
-            whole: output.whole,
+            short_by,
+            cut_at_the_largest_file_end: false,
             cut: output.cut,
         },
     })
@@ -414,7 +416,7 @@ fn decoded_file<'o>(
     context: &ModuleContext,
 ) -> Result<Extraction<'o>, ModuleError> {
     if !stream.reached(offset)? {
-        return Ok(Extraction::Lost);
+        return Ok(Extraction::Lost(folder_ended_by(stream)));
     }
     let wanted = length.min(room.saturating_add(1));
     let mut production = context.produce()?;
@@ -448,13 +450,22 @@ fn decoded_file<'o>(
         cut: emitted > room,
     };
     if output.length == 0 {
-        return Ok(Extraction::Lost);
+        return Ok(Extraction::Lost(folder_ended_by(stream)));
     }
     Ok(Extraction::Bytes {
         bytes: PartBytes::Kept(production.finished()),
-        whole: output.whole,
+        short_by: (!output.whole).then(|| folder_ended_by(stream)),
+        cut_at_the_largest_file_end: false,
         cut: output.cut,
     })
+}
+
+fn folder_ended_by(stream: &DecodedFolder<impl FolderFrames>) -> Limit {
+    if stream.history_outgrown() {
+        Limit::LargestDecoderHistory
+    } else {
+        Limit::DamagedStructure
+    }
 }
 
 fn cut_by(context: &ModuleContext) -> Limit {

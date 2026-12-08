@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use acceptance::cabinet::{BLOCK_BYTES, Compression, File, Folder, cabinet};
-use acceptance::lzx_compression::{LzxBlocks, LzxSettings, lzx_coded};
-use acceptance::produced_bytes::{
-    NONE_HELD, UNBOUNDED, first_difference, seen_by_signatures, seen_by_signatures_with,
-};
+use acceptance::lzx_compression::{LzxBlocks, LzxSettings, lzx_coded, lzx_copying_at_offset_zero};
+use acceptance::produced_bytes::{NONE_HELD, UNBOUNDED, first_difference, seen_by_signatures};
 use acceptance::{comparison_report_objects, compile, scratch_directory, write_file};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -252,50 +255,85 @@ fn lzx_repeated_offsets_tree_runs_and_an_uneven_aligned_tree_decode_to_their_fil
 }
 
 #[test]
-fn an_lzx_reference_beyond_the_decoder_history_ends_the_folder_naming_decoder() {
-    let (directory, compiled) = lzx_databases("cab-lzx-history");
-    let repeated: Vec<u8> = (0..64 * 1024u32)
-        .map(|at| u8::try_from(at.wrapping_mul(2_654_435_761) >> 24).unwrap())
-        .collect();
-    let mut state = 99u32;
-    let between: Vec<u8> = (0..100 * 1024u32)
-        .map(|_| {
-            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            state.to_be_bytes()[0]
-        })
-        .collect();
-    let contents = [repeated.as_slice(), &between, &repeated].concat();
+fn an_lzx_match_at_offset_zero_copies_what_the_window_already_held() {
+    let (directory, compiled) = lzx_databases("cab-lzx-offset-zero");
+    let raw = records_and_phrases(1_000);
+    let copied = 100;
+    let decoded = [raw.as_slice(), &vec![0; copied]].concat();
     let archive = cabinet(&[Folder::of(
-        Compression::lzx(21, LzxBlocks::Verbatim),
-        vec![File::new("far.bin", &contents)],
-    )])
+        Compression::lzx(15, LzxBlocks::Verbatim),
+        vec![File::new("zero.bin", &decoded)],
+    )
+    .with_packed_frames(vec![lzx_copying_at_offset_zero(&raw, copied)])])
     .unwrap();
 
-    let whole = files_of(&directory, &compiled, &archive, &[]);
-    let input = directory.join("far.cab");
-    write_file(&input, &archive).unwrap();
-    let bounded =
-        seen_by_signatures_with(&compiled.image, &input, &["--memory.decoder=128KiB"]).unwrap();
+    let found = files_of(&directory, &compiled, &archive, &[]);
 
-    assert_eq!(member_hashes(&whole), [sha256(&contents)]);
-    let frames_before_the_reference = (repeated.len() + between.len()) / BLOCK_BYTES * BLOCK_BYTES;
-    let file_lengths: Vec<&Value> = bounded
-        .iter()
-        .filter(|line| line["sight"] == "matched" && line["depth"] == 1)
-        .map(|line| &line["length"])
-        .collect();
-    assert_eq!(
-        file_lengths,
-        [&serde_json::json!(frames_before_the_reference)]
-    );
-    let [.., report, _ending] = bounded.as_slice() else {
-        panic!("the scan printed no report");
-    };
-    assert_eq!(
-        (&report["verdict"], &report["limits"]),
-        (
-            &serde_json::json!("NotWhollyScanned"),
-            &serde_json::json!(["LargestDecoderHistory"])
+    assert_eq!(member_hashes(&found), [sha256(&decoded)]);
+    assert_eq!(found[0]["limits"], serde_json::json!([]));
+}
+
+#[test]
+fn the_cabinet_builder_refuses_an_lzx_window_lzx_does_not_have() {
+    let file = || vec![File::new("a.bin", b"a short file")];
+
+    let refused = cabinet(&[Folder::of(
+        Compression::lzx(271, LzxBlocks::Uncompressed),
+        file(),
+    )]);
+    let accepted = cabinet(&[Folder::of(
+        Compression::lzx(15, LzxBlocks::Uncompressed),
+        file(),
+    )]);
+
+    assert!(refused.is_err());
+    assert!(accepted.is_ok());
+}
+
+#[test]
+fn the_cabinet_builder_refuses_block_lengths_that_do_not_split_the_packed_stream_exactly() {
+    let contents = vec![b'x'; 100];
+    let folder = || {
+        Folder::of(
+            Compression::lzx(15, LzxBlocks::Uncompressed),
+            vec![File::new("a.bin", &contents)],
         )
+    };
+    let packed = acceptance::lzx_compression::lzx_frames(
+        &contents,
+        LzxSettings {
+            window_bits: 15,
+            blocks: LzxBlocks::Uncompressed,
+            translation_size: None,
+        },
+    )
+    .concat()
+    .len();
+
+    let short = cabinet(&[folder().with_packed_blocks_of(vec![80])]);
+    let over = cabinet(&[folder().with_packed_blocks_of(vec![80, packed])]);
+    let exact = cabinet(&[folder().with_packed_blocks_of(vec![80, packed - 80])]).unwrap();
+    let whole = cabinet(&[folder()]).unwrap();
+
+    assert!(short.is_err());
+    assert!(over.is_err());
+    assert_eq!(
+        exact.len(),
+        whole.len() + acceptance::cabinet::DATA_HEADER_BYTES
     );
+    let payloads_of = |built: &[u8]| -> Vec<u8> {
+        let mut at = built.len()
+            - packed
+            - (built.len() - whole.len())
+            - acceptance::cabinet::DATA_HEADER_BYTES;
+        let mut payloads = Vec::new();
+        while at < built.len() {
+            let length = usize::from(u16::from_le_bytes([built[at + 4], built[at + 5]]));
+            at += acceptance::cabinet::DATA_HEADER_BYTES;
+            payloads.extend_from_slice(&built[at..at + length]);
+            at += length;
+        }
+        payloads
+    };
+    assert_eq!(payloads_of(&exact), payloads_of(&whole));
 }

@@ -73,15 +73,31 @@ pub fn lzx_frames(contents: &[u8], settings: LzxSettings) -> Vec<Vec<u8>> {
 }
 
 #[must_use]
+pub fn lzx_copying_at_offset_zero(raw: &[u8], copied: usize) -> Vec<u8> {
+    let mut encoder = Encoder::new(LzxSettings {
+        window_bits: SMALLEST_WINDOW_BITS,
+        blocks: LzxBlocks::Verbatim,
+        translation_size: None,
+    });
+    encoder.out.bits(0, 1);
+    encoder.header(UNCOMPRESSED_BLOCK, raw.len());
+    encoder.uncompressed(raw, [0, 1, 1]);
+    encoder.header(VERBATIM_BLOCK, copied);
+    encoder.tokens_block(
+        &[Coded::Match {
+            length: copied,
+            offset: 0,
+            slot: 0,
+        }],
+        false,
+    );
+    encoder.out.align();
+    encoder.out.bytes
+}
+
+#[must_use]
 pub fn lzx_coded(contents: &[u8], settings: LzxSettings) -> LzxCoded {
-    let mut encoder = Encoder {
-        out: SixteenBitWords::default(),
-        previous_main: vec![0; main_symbols(settings.window_bits)],
-        previous_length: vec![0; LENGTH_SYMBOLS],
-        repeated: [1; REPEATED_OFFSETS],
-        used: LzxCodingUsed::default(),
-        settings,
-    };
+    let mut encoder = Encoder::new(settings);
     match settings.translation_size {
         Some(size) => {
             encoder.out.bits(1, 1);
@@ -186,39 +202,59 @@ struct Encoder {
 }
 
 impl Encoder {
+    fn new(settings: LzxSettings) -> Self {
+        Self {
+            out: SixteenBitWords::default(),
+            previous_main: vec![0; main_symbols(settings.window_bits)],
+            previous_length: vec![0; LENGTH_SYMBOLS],
+            repeated: [1; REPEATED_OFFSETS],
+            used: LzxCodingUsed::default(),
+            settings,
+        }
+    }
+
     fn block(&mut self, contents: &[u8], start: usize, length: usize) {
         let kind = match self.settings.blocks {
             LzxBlocks::Verbatim => VERBATIM_BLOCK,
             LzxBlocks::Aligned => ALIGNED_BLOCK,
             LzxBlocks::Uncompressed => UNCOMPRESSED_BLOCK,
         };
-        self.out.bits(kind, 3);
-        let size = u64::try_from(length).unwrap_or(0);
-        self.out.bits(size >> 8, 16);
-        self.out.bits(size & 0xff, 8);
+        self.header(kind, length);
         let frame = contents
             .get(start..start.wrapping_add(length))
             .unwrap_or_default();
         if kind == UNCOMPRESSED_BLOCK {
-            self.out.pad_to_the_next_word();
-            for _ in 0..REPEATED_OFFSETS {
-                self.out
-                    .bytes
-                    .extend_from_slice(&REPEATED_OFFSETS_AT_START.to_le_bytes());
-            }
-            self.repeated = [1; REPEATED_OFFSETS];
-            self.out.bytes.extend_from_slice(frame);
-            if length % 2 == 1 {
-                self.out.bytes.push(0);
-            }
+            self.uncompressed(frame, [REPEATED_OFFSETS_AT_START; REPEATED_OFFSETS]);
             return;
         }
-        let aligned = kind == ALIGNED_BLOCK;
         let tokens = self.coded(contents, start, start.wrapping_add(length));
+        self.tokens_block(&tokens, kind == ALIGNED_BLOCK);
+    }
+
+    fn header(&mut self, kind: u64, length: usize) {
+        self.out.bits(kind, 3);
+        let size = u64::try_from(length).unwrap_or(0);
+        self.out.bits(size >> 8, 16);
+        self.out.bits(size & 0xff, 8);
+    }
+
+    fn uncompressed(&mut self, raw: &[u8], repeated: [u32; REPEATED_OFFSETS]) {
+        self.out.pad_to_the_next_word();
+        for offset in repeated {
+            self.out.bytes.extend_from_slice(&offset.to_le_bytes());
+        }
+        self.repeated = repeated.map(|offset| usize::try_from(offset).unwrap_or(0));
+        self.out.bytes.extend_from_slice(raw);
+        if raw.len() % 2 == 1 {
+            self.out.bytes.push(0);
+        }
+    }
+
+    fn tokens_block(&mut self, tokens: &[Coded], aligned: bool) {
         let mut main = Vec::new();
         let mut lengths = Vec::new();
         let mut aligned_values = Vec::new();
-        for token in &tokens {
+        for token in tokens {
             match token {
                 Coded::Literal(byte) => main.push(u16::from(*byte)),
                 Coded::Match {
@@ -270,12 +306,7 @@ impl Encoder {
         self.tree_lengths(&previous_length, &length_lengths);
         let main_codes = canonical_codes(&main_lengths, MAIN_LONGEST);
         let length_codes = canonical_codes(&length_lengths, MAIN_LONGEST);
-        self.write_tokens(
-            &tokens,
-            &main_codes,
-            &length_codes,
-            aligned_codes.as_deref(),
-        );
+        self.write_tokens(tokens, &main_codes, &length_codes, aligned_codes.as_deref());
         self.previous_main = main_lengths;
         self.previous_length = length_lengths;
     }
