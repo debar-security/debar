@@ -45,18 +45,15 @@ pub fn confine_this_process(
     let filter = SystemCallFilter::for_this_machine();
     forbid_new_privileges().map_err(failed("forbid new privileges"))?;
     let mut missing = Vec::new();
-    let filesystem_rules_version = match ruleset {
-        Some(ruleset) => {
-            let version = ruleset.version();
-            ruleset
-                .restrict_this_process()
-                .map_err(failed("apply the filesystem rules"))?;
-            Some(version)
-        }
-        None => {
-            missing.push(MissingFilter::FilesystemRules);
-            None
-        }
+    let filesystem_rules_version = if let Some(ruleset) = ruleset {
+        let version = ruleset.version();
+        ruleset
+            .restrict_this_process()
+            .map_err(failed("apply the filesystem rules"))?;
+        Some(version)
+    } else {
+        missing.push(MissingFilter::FilesystemRules);
+        None
     };
     match filter {
         Some(filter) => match filter.install_on_this_process() {

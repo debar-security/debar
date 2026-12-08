@@ -197,8 +197,7 @@ impl ErrorOutput {
         let _ = self.finished.recv_timeout(time_left);
         self.kept
             .lock()
-            .map(|kept| kept.clone())
-            .unwrap_or_default()
+            .map_or_else(|_| Vec::new(), |kept| kept.clone())
     }
 }
 

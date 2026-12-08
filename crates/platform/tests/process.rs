@@ -13,9 +13,7 @@ const ENOUGH_TIME: Duration = Duration::from_secs(60);
 const SIGNAL_ABORT: i32 = 6;
 
 fn child_program() -> Program {
-    let tests = std::env::current_exe().unwrap();
-    let profile = tests.parent().unwrap().parent().unwrap();
-    Program::at(&profile.join("examples").join("process_gate_child")).unwrap()
+    Program::at(Path::new(env!("CARGO_BIN_EXE_process-gate-probe"))).unwrap()
 }
 
 fn run_child(words: &[&str], time_allowed: Duration) -> ChildEnd {

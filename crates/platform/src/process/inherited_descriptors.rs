@@ -1,4 +1,3 @@
-use std::io;
 use std::os::unix::process::CommandExt as _;
 use std::process::Command;
 
@@ -7,8 +6,10 @@ const MOST_DESCRIPTORS_A_KERNEL_ALLOWS_BY_DEFAULT: libc::c_int = 1 << 20;
 
 pub(super) fn keep_only_the_standard_streams(command: &mut Command) {
     let descriptors_this_process_may_hold = descriptors_this_process_may_hold();
-    let mark_every_other_descriptor =
-        move || mark_close_on_start_from_the_third(descriptors_this_process_may_hold);
+    let mark_every_other_descriptor = move || {
+        mark_close_on_start_from_the_third(descriptors_this_process_may_hold);
+        Ok(())
+    };
     // SAFETY: the closure runs in the child between fork and exec, where only
     // async-signal-safe calls are sound; it makes only the close_range and ioctl system
     // calls, allocates nothing, takes no lock and touches no memory shared with the parent.
@@ -31,14 +32,13 @@ fn descriptors_this_process_may_hold() -> libc::c_int {
         .min(MOST_DESCRIPTORS_A_KERNEL_ALLOWS_BY_DEFAULT)
 }
 
-fn mark_close_on_start_from_the_third(descriptors_bound: libc::c_int) -> io::Result<()> {
+fn mark_close_on_start_from_the_third(descriptors_bound: libc::c_int) {
     if marked_every_one_at_once() {
-        return Ok(());
+        return;
     }
     for descriptor in FIRST_PAST_THE_STANDARD_STREAMS..descriptors_bound {
         mark_close_on_start(descriptor);
     }
-    Ok(())
 }
 
 #[cfg(target_os = "linux")]
