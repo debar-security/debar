@@ -25,6 +25,7 @@ pub const BOUND_PREFIXES: [&str; 7] = [
     "MAX_",
     "MAXIMUM_",
 ];
+pub const SETTING_DEFAULT_PREFIX: &str = "DEFAULT_";
 pub const BOUND_SUFFIXES: [&str; 1] = ["_WITHIN"];
 pub const STUDY_NOTES_ROOT: &str = "knowledge";
 const ADMISSION: &str = "admit";
@@ -50,8 +51,9 @@ pub fn is_checked_source(path: &str) -> bool {
 
 #[must_use]
 pub fn is_a_bound_name(name: &str) -> bool {
-    BOUND_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
-        || BOUND_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+    !name.starts_with(SETTING_DEFAULT_PREFIX)
+        && (BOUND_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+            || BOUND_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)))
 }
 
 #[must_use]
@@ -81,7 +83,7 @@ impl fmt::Display for BoundFinding {
         match self {
             Self::Unrecorded { path, name } => write!(
                 formatter,
-                "{path}: {name} is a bound Debar sets on its own work and has no recorded basis (Constitution §20). Make it a setting: a `DEFAULT_` constant in the settings table, with a scoped name, a description and a requirement. Or, only where one of these is true, add an entry for it to LEDGER in xtask/src/bound_ledger.rs: Basis::Format {{ fact }} when the file format's own specification fixes the value, so it is not a bound Debar chose; Basis::Observed {{ note }} when it reproduces what a signature observes (Constitution §2), with note the path of the study note that shows it, relative to the format's study folder, such as knowledge/scan-limits.md; or Basis::Security {{ risk }} when making it a setting would itself add a risk, with its requirement in specs/. UNSETTLED holds only the bounds that predate this check, held by #{UNSETTLED_HELD_BY}, and takes no new one"
+                "{path}: {name} is a bound Debar sets on its own work and has no recorded basis (Constitution §20). Make it a setting: a `{SETTING_DEFAULT_PREFIX}` constant in the settings table, with a scoped name, a description and a requirement. Or, only where one of these is true, add an entry for it to LEDGER in xtask/src/bound_ledger.rs: Basis::Format {{ fact }} when the file format's own specification fixes the value, so it is not a bound Debar chose; Basis::Observed {{ note }} when it reproduces what a signature observes (Constitution §2), with note the path of the study note that shows it, relative to the format's study folder, such as knowledge/scan-limits.md; or Basis::Security {{ risk }} when making it a setting would itself add a risk, with its requirement in specs/. UNSETTLED holds only the bounds that predate this check, held by #{UNSETTLED_HELD_BY}, and takes no new one"
             ),
             Self::Recorded { path, name } => write!(
                 formatter,

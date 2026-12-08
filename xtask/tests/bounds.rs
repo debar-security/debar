@@ -616,3 +616,31 @@ fn everything_inside_a_test_module_is_left_alone_at_any_depth() {
         )]
     );
 }
+
+#[test]
+fn a_setting_default_is_never_a_bound_whatever_its_name_ends_with() {
+    for name in [
+        "DEFAULT_HEADER_SEARCHED_WITHIN",
+        "DEFAULT_MOST_FILES",
+        "DEFAULT_MAX_FILES",
+    ] {
+        assert_eq!(
+            checked(
+                &[source(FORMAT_PATH, &format!("const {name}: u64 = 7;\n"))],
+                &[]
+            ),
+            Vec::new(),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        checked(
+            &[source(
+                FORMAT_PATH,
+                "const HEADER_SEARCHED_WITHIN: u64 = 7;\n"
+            )],
+            &[]
+        ),
+        vec![unrecorded(FORMAT_PATH, "HEADER_SEARCHED_WITHIN")]
+    );
+}
