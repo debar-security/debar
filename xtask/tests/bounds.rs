@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::panic)]
 
-use xtask::bound_ledger::{Basis, RecordedBound};
+use xtask::bound_ledger::{Basis, RecordedBound, UNSETTLED, UnsettledBound};
 use xtask::bounds::{BoundFinding, bound_findings, is_a_study_note};
 use xtask::requirements::TextFile;
 
@@ -26,11 +26,7 @@ fn format_bound(path: &'static str, name: &'static str) -> RecordedBound {
 }
 
 fn checked(sources: &[TextFile], ledger: &[RecordedBound]) -> Vec<BoundFinding> {
-    let unsettled = ledger
-        .iter()
-        .filter(|entry| matches!(entry.basis, Basis::Unsettled { .. }))
-        .count();
-    bound_findings(sources, ledger, unsettled)
+    bound_findings(sources, ledger, &[])
 }
 
 fn findings_of(text: &str) -> Vec<String> {
@@ -210,24 +206,17 @@ fn an_entry_without_a_reason_or_a_study_note_is_refused() {
 }
 
 #[test]
-fn an_entry_that_points_at_a_study_note_or_names_an_issue_is_accepted() {
-    let text = "const MOST_A: u32 = 1;\nconst MOST_B: u32 = 1;\n";
+fn an_entry_that_points_at_a_study_note_is_accepted() {
+    let text = "const MOST_A: u32 = 1;\n";
     let found = checked(
         &[source(FORMAT_PATH, text)],
-        &[
-            RecordedBound {
-                path: FORMAT_PATH,
-                name: "MOST_A",
-                basis: Basis::Observed {
-                    note: "knowledge/scan-limits.md",
-                },
+        &[RecordedBound {
+            path: FORMAT_PATH,
+            name: "MOST_A",
+            basis: Basis::Observed {
+                note: "knowledge/scan-limits.md",
             },
-            RecordedBound {
-                path: FORMAT_PATH,
-                name: "MOST_B",
-                basis: Basis::Unsettled { issue: 7 },
-            },
-        ],
+        }],
     );
 
     assert_eq!(found, Vec::new());
@@ -411,24 +400,219 @@ fn a_study_note_is_a_markdown_file_inside_the_notes_folder() {
     }
 }
 
-#[test]
-fn the_count_of_unsettled_bounds_must_match_its_allowance_so_it_only_comes_down() {
-    let text = "const MOST_A: u32 = 1;\n";
-    let ledger = [RecordedBound {
-        path: FORMAT_PATH,
-        name: "MOST_A",
-        basis: Basis::Unsettled { issue: 7 },
-    }];
-    let sources = [source(FORMAT_PATH, text)];
+const UNSETTLED_SOURCE: &str = "const MOST_A: u32 = 1;\nconst MOST_B: u32 = 1;\n";
 
-    assert_eq!(bound_findings(&sources, &ledger, 1), Vec::new());
-    for allowed in [0, 2] {
-        assert_eq!(
-            bound_findings(&sources, &ledger, allowed),
-            vec![BoundFinding::UnsettledCountMoved {
-                recorded: 1,
-                allowed,
-            }]
+fn unsettled(name: &'static str) -> UnsettledBound {
+    UnsettledBound {
+        path: FORMAT_PATH,
+        name,
+    }
+}
+
+#[test]
+fn a_bound_held_as_unsettled_by_name_is_accepted() {
+    let found = bound_findings(
+        &[source(FORMAT_PATH, UNSETTLED_SOURCE)],
+        &[format_bound(FORMAT_PATH, "MOST_A")],
+        &[unsettled("MOST_B")],
+    );
+
+    assert_eq!(found, Vec::new());
+}
+
+#[test]
+fn settling_one_unsettled_bound_does_not_make_room_for_another() {
+    let found = bound_findings(
+        &[source(FORMAT_PATH, UNSETTLED_SOURCE)],
+        &[format_bound(FORMAT_PATH, "MOST_A")],
+        &[unsettled("MOST_A")],
+    );
+
+    assert_eq!(
+        found,
+        vec![
+            BoundFinding::Settled {
+                path: FORMAT_PATH.to_owned(),
+                name: "MOST_A".to_owned(),
+            },
+            unrecorded(FORMAT_PATH, "MOST_B"),
+        ]
+    );
+}
+
+#[test]
+fn an_unsettled_bound_that_is_gone_or_listed_twice_is_refused() {
+    let found = bound_findings(
+        &[source(FORMAT_PATH, "const MOST_A: u32 = 1;\n")],
+        &[],
+        &[
+            unsettled("MOST_A"),
+            unsettled("MOST_A"),
+            unsettled("MOST_GONE"),
+        ],
+    );
+
+    assert_eq!(
+        found,
+        vec![
+            BoundFinding::Recorded {
+                path: FORMAT_PATH.to_owned(),
+                name: "MOST_A".to_owned(),
+            },
+            BoundFinding::Stale {
+                path: FORMAT_PATH.to_owned(),
+                name: "MOST_GONE".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn the_unsettled_bounds_are_only_ever_the_fourteen_that_predate_the_check() {
+    let predating = [
+        ("crates/formats/src/bzip2_stream.rs", "LONGEST_RUN_WEIGHT"),
+        ("crates/formats/src/mail.rs", "DEEPEST_MIME_NESTING"),
+        ("crates/formats/src/mail/similarity.rs", "LONGEST_COMPARED"),
+        ("crates/formats/src/pulled.rs", "MOST_WINDOWS_READ_AGAIN"),
+        (
+            "crates/formats/src/pdf/object_dictionary.rs",
+            "LONGEST_NAME",
+        ),
+        ("crates/formats/src/pdf/filters.rs", "MOST_OUTPUT_PER_STEP"),
+        (
+            "crates/formats/src/xz/headers.rs",
+            "LARGEST_FILTER_PROPERTIES",
+        ),
+        (
+            "crates/formats/src/seven_zip/archive_header.rs",
+            "MOST_CODERS",
+        ),
+        (
+            "crates/formats/src/seven_zip/archive_header.rs",
+            "MOST_CODER_STREAMS",
+        ),
+        (
+            "crates/formats/src/seven_zip/header_reader.rs",
+            "LARGEST_COUNT",
+        ),
+        (
+            "crates/formats/src/seven_zip/archive_header.rs",
+            "LARGEST_PROPERTY_ID",
+        ),
+        (
+            "crates/formats/src/seven_zip/archive_header.rs",
+            "LARGEST_HEADER_TABLE",
+        ),
+        (
+            "crates/formats/src/executable_layout/version_information.rs",
+            "LONGEST_BLOCK",
+        ),
+        (
+            "crates/scan/src/settings.rs",
+            "LARGEST_DECODER_HISTORY_TAKEN",
+        ),
+    ];
+
+    for bound in &UNSETTLED {
+        assert!(
+            predating.contains(&(bound.path, bound.name)),
+            "{} in {} is not one of the bounds that predate the check; make it a setting or record its basis",
+            bound.name,
+            bound.path
         );
     }
+}
+
+#[test]
+fn a_file_built_only_for_tests_is_left_alone() {
+    let bound = "const MOST_CASES: u32 = 1;\n";
+
+    assert_eq!(
+        checked(
+            &[source(FORMAT_PATH, &format!("#![cfg(test)]\n{bound}"))],
+            &[]
+        ),
+        Vec::new()
+    );
+    assert_eq!(
+        checked(&[source(FORMAT_PATH, bound)], &[]),
+        vec![unrecorded(FORMAT_PATH, "MOST_CASES")]
+    );
+}
+
+#[test]
+fn a_file_built_only_for_tests_takes_its_child_modules_with_it() {
+    let found = checked(
+        &[
+            source(
+                "crates/formats/src/archive.rs",
+                "#![cfg(all(test))]\nmod cases;\n",
+            ),
+            source(
+                "crates/formats/src/archive/cases.rs",
+                "const MOST_CASES: u32 = 1;\n",
+            ),
+        ],
+        &[],
+    );
+
+    assert_eq!(found, Vec::new());
+}
+
+#[test]
+fn a_method_built_only_for_tests_is_left_alone_and_its_production_twin_is_read() {
+    let body = "{ const MOST_CASES: u32 = 1; }";
+    for text in [
+        format!("struct Holder;\nimpl Holder {{ #[cfg(test)] fn cases() {body} }}\n"),
+        format!("trait Cases {{ #[cfg(test)] fn cases() {body} }}\n"),
+        format!("fn f() {{ #[cfg(test)] let _cases = {body}; }}\n"),
+    ] {
+        assert_eq!(
+            checked(&[source(FORMAT_PATH, &text)], &[]),
+            Vec::new(),
+            "{text}"
+        );
+    }
+    for text in [
+        format!("struct Holder;\nimpl Holder {{ fn cases() {body} }}\n"),
+        format!("trait Cases {{ fn cases() {body} }}\n"),
+    ] {
+        assert_eq!(
+            checked(&[source(FORMAT_PATH, &text)], &[]),
+            vec![unrecorded(FORMAT_PATH, "MOST_CASES")],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn everything_inside_a_test_module_is_left_alone_at_any_depth() {
+    let bound = "const MOST_CASES: u32 = 1;\n";
+    let found = checked(
+        &[
+            source(
+                "crates/scan/src/lib.rs",
+                "#[cfg(test)]\nmod tests {\n    mod child;\n    mod inner { mod deeper; const MOST_INLINE: u32 = 1; }\n}\n",
+            ),
+            source("crates/scan/src/tests/child.rs", bound),
+            source("crates/scan/src/tests/child/grandchild.rs", bound),
+            source("crates/scan/src/tests/inner/deeper.rs", bound),
+            source(
+                "crates/formats/src/lib.rs",
+                "#[cfg(test)]\n#[path = \"helpers/mod.rs\"]\nmod helpers;\n",
+            ),
+            source("crates/formats/src/helpers/mod.rs", "mod nested;\n"),
+            source("crates/formats/src/helpers/nested.rs", bound),
+            source("crates/formats/src/helpers_beside.rs", bound),
+        ],
+        &[],
+    );
+
+    assert_eq!(
+        found,
+        vec![unrecorded(
+            "crates/formats/src/helpers_beside.rs",
+            "MOST_CASES"
+        )]
+    );
 }

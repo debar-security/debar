@@ -2,10 +2,7 @@ pub enum Basis {
     Format { fact: &'static str },
     Observed { note: &'static str },
     Security { risk: &'static str },
-    Unsettled { issue: u32 },
 }
-
-pub const UNSETTLED_ALLOWANCE: usize = 14;
 
 pub struct RecordedBound {
     pub path: &'static str,
@@ -13,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 84] = [
+pub const LEDGER: [RecordedBound; 70] = [
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
@@ -41,11 +38,6 @@ pub const LEDGER: [RecordedBound; 84] = [
         basis: Basis::Format {
             fact: "bzip2 code lengths run from 1 to 20 bits",
         },
-    },
-    RecordedBound {
-        path: "crates/formats/src/bzip2_stream.rs",
-        name: "LONGEST_RUN_WEIGHT",
-        basis: Basis::Unsettled { issue: 190 },
     },
     RecordedBound {
         path: "crates/formats/src/prefix_codes.rs",
@@ -370,71 +362,6 @@ pub const LEDGER: [RecordedBound; 84] = [
         },
     },
     RecordedBound {
-        path: "crates/formats/src/mail.rs",
-        name: "DEEPEST_MIME_NESTING",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/formats/src/mail/similarity.rs",
-        name: "LONGEST_COMPARED",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/formats/src/pulled.rs",
-        name: "MOST_WINDOWS_READ_AGAIN",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/formats/src/pdf/object_dictionary.rs",
-        name: "LONGEST_NAME",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/formats/src/pdf/filters.rs",
-        name: "MOST_OUTPUT_PER_STEP",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/formats/src/xz/headers.rs",
-        name: "LARGEST_FILTER_PROPERTIES",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/formats/src/seven_zip/archive_header.rs",
-        name: "MOST_CODERS",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/formats/src/seven_zip/archive_header.rs",
-        name: "MOST_CODER_STREAMS",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/formats/src/seven_zip/header_reader.rs",
-        name: "LARGEST_COUNT",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/formats/src/seven_zip/archive_header.rs",
-        name: "LARGEST_PROPERTY_ID",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/formats/src/seven_zip/archive_header.rs",
-        name: "LARGEST_HEADER_TABLE",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/formats/src/executable_layout/version_information.rs",
-        name: "LONGEST_BLOCK",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
-        path: "crates/scan/src/settings.rs",
-        name: "LARGEST_DECODER_HISTORY_TAKEN",
-        basis: Basis::Unsettled { issue: 190 },
-    },
-    RecordedBound {
         path: "crates/scan/src/settings.rs",
         name: "DEEPEST_THE_CALL_STACK_HOLDS",
         basis: Basis::Security {
@@ -573,5 +500,71 @@ pub const LEDGER: [RecordedBound; 84] = [
         basis: Basis::Observed {
             note: "knowledge/format-modules-documents.md",
         },
+    },
+];
+
+pub struct UnsettledBound {
+    pub path: &'static str,
+    pub name: &'static str,
+}
+
+pub const UNSETTLED_HELD_BY: u32 = 190;
+
+pub const UNSETTLED: [UnsettledBound; 14] = [
+    UnsettledBound {
+        path: "crates/formats/src/bzip2_stream.rs",
+        name: "LONGEST_RUN_WEIGHT",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/mail.rs",
+        name: "DEEPEST_MIME_NESTING",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/mail/similarity.rs",
+        name: "LONGEST_COMPARED",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/pulled.rs",
+        name: "MOST_WINDOWS_READ_AGAIN",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/pdf/object_dictionary.rs",
+        name: "LONGEST_NAME",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/pdf/filters.rs",
+        name: "MOST_OUTPUT_PER_STEP",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/xz/headers.rs",
+        name: "LARGEST_FILTER_PROPERTIES",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/seven_zip/archive_header.rs",
+        name: "MOST_CODERS",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/seven_zip/archive_header.rs",
+        name: "MOST_CODER_STREAMS",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/seven_zip/header_reader.rs",
+        name: "LARGEST_COUNT",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/seven_zip/archive_header.rs",
+        name: "LARGEST_PROPERTY_ID",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/seven_zip/archive_header.rs",
+        name: "LARGEST_HEADER_TABLE",
+    },
+    UnsettledBound {
+        path: "crates/formats/src/executable_layout/version_information.rs",
+        name: "LONGEST_BLOCK",
+    },
+    UnsettledBound {
+        path: "crates/scan/src/settings.rs",
+        name: "LARGEST_DECODER_HISTORY_TAKEN",
     },
 ];

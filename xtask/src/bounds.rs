@@ -7,12 +7,12 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Expr, ExprAssign, ExprCall, ExprMethodCall, Ident, ImplItemConst, ItemConst,
-    ItemFn, ItemImpl, ItemMod, ItemStatic, ItemTrait, Lit, Macro, Meta, Pat, Stmt, Token,
-    TraitItemConst,
+    Attribute, Block, Expr, ExprAssign, ExprCall, ExprMethodCall, File, Ident, ImplItem,
+    ImplItemConst, Item, ItemConst, ItemMod, ItemStatic, Lit, Macro, Meta, Pat, Stmt, Token,
+    TraitItem, TraitItemConst,
 };
 
-use crate::bound_ledger::{Basis, RecordedBound};
+use crate::bound_ledger::{Basis, RecordedBound, UNSETTLED_HELD_BY, UnsettledBound};
 use crate::requirements::TextFile;
 
 pub const SOURCE_ROOTS: [&str; 2] = ["crates/formats/src/", "crates/scan/src/"];
@@ -71,7 +71,7 @@ pub enum BoundFinding {
     Stale { path: String, name: String },
     NoReason { path: String, name: String },
     NotACitation { path: String, name: String },
-    UnsettledCountMoved { recorded: usize, allowed: usize },
+    Settled { path: String, name: String },
     DiscardedAdmission { path: String, line: usize },
     NotParsed { path: String, reason: String },
 }
@@ -81,7 +81,7 @@ impl fmt::Display for BoundFinding {
         match self {
             Self::Unrecorded { path, name } => write!(
                 formatter,
-                "{path}: {name} is a bound Debar sets on its own work and has no recorded basis (Constitution §20). Make it a setting: a `DEFAULT_` constant in the settings table, with a scoped name, a description and a requirement. Or, only where one of these is true, add an entry for it to LEDGER in xtask/src/bound_ledger.rs: Basis::Format {{ fact }} when the file format's own specification fixes the value, so it is not a bound Debar chose; Basis::Observed {{ note }} when it reproduces what a signature observes (Constitution §2), with note the path of the study note that shows it, relative to the format's study folder, such as knowledge/scan-limits.md; or Basis::Security {{ risk }} when making it a setting would itself add a risk, with its requirement in specs/"
+                "{path}: {name} is a bound Debar sets on its own work and has no recorded basis (Constitution §20). Make it a setting: a `DEFAULT_` constant in the settings table, with a scoped name, a description and a requirement. Or, only where one of these is true, add an entry for it to LEDGER in xtask/src/bound_ledger.rs: Basis::Format {{ fact }} when the file format's own specification fixes the value, so it is not a bound Debar chose; Basis::Observed {{ note }} when it reproduces what a signature observes (Constitution §2), with note the path of the study note that shows it, relative to the format's study folder, such as knowledge/scan-limits.md; or Basis::Security {{ risk }} when making it a setting would itself add a risk, with its requirement in specs/. UNSETTLED holds only the bounds that predate this check, held by #{UNSETTLED_HELD_BY}, and takes no new one"
             ),
             Self::Recorded { path, name } => write!(
                 formatter,
@@ -99,9 +99,9 @@ impl fmt::Display for BoundFinding {
                 formatter,
                 "xtask/src/bound_ledger.rs cites no study note for {name} in {path}; a note is a path under {STUDY_NOTES_ROOT}/ in the format's study folder, ending in .md, with no `.` or `..` in it"
             ),
-            Self::UnsettledCountMoved { recorded, allowed } => write!(
+            Self::Settled { path, name } => write!(
                 formatter,
-                "xtask/src/bound_ledger.rs records {recorded} unsettled bounds and UNSETTLED_ALLOWANCE is {allowed}; a new bound is a setting or has a basis, never unsettled, and when one is settled the allowance comes down to the count"
+                "xtask/src/bound_ledger.rs records {name} in {path} with a basis and still lists it in UNSETTLED; remove it from UNSETTLED, which only shrinks"
             ),
             Self::DiscardedAdmission { path, line } => write!(
                 formatter,
@@ -118,7 +118,7 @@ impl fmt::Display for BoundFinding {
 pub fn bound_findings(
     sources: &[TextFile],
     ledger: &[RecordedBound],
-    unsettled_allowance: usize,
+    unsettled: &[UnsettledBound],
 ) -> Vec<BoundFinding> {
     let mut findings = Vec::new();
     let mut readings = Vec::new();
@@ -154,17 +154,7 @@ pub fn bound_findings(
             });
         }
     }
-    findings.extend(ledger_findings(&present, ledger));
-    let unsettled = ledger
-        .iter()
-        .filter(|entry| matches!(entry.basis, Basis::Unsettled { .. }))
-        .count();
-    if unsettled != unsettled_allowance {
-        findings.push(BoundFinding::UnsettledCountMoved {
-            recorded: unsettled,
-            allowed: unsettled_allowance,
-        });
-    }
+    findings.extend(ledger_findings(&present, ledger, unsettled));
     findings
 }
 
@@ -193,16 +183,11 @@ fn test_module_paths(readings: &[(&str, Reading)]) -> TestModules {
         let directory = file.parent().map_or_else(String::new, |parent| {
             format!("{}/", parent.to_string_lossy())
         });
-        let owns_its_directory = file
-            .file_name()
-            .is_some_and(|name| CRATE_ROOT_FILES.iter().any(|root| name == *root));
-        let module_directory = if owns_its_directory {
-            directory.clone()
-        } else {
-            file.file_stem().map_or_else(String::new, |stem| {
-                format!("{directory}{}/", stem.to_string_lossy())
-            })
-        };
+        let module_directory = directory_owned_by(path);
+        if reading.whole_file_for_tests {
+            modules.files.insert((*path).to_owned());
+            modules.directories.push(module_directory.clone());
+        }
         for child in &reading.test_only_children {
             let mut nesting = child.inline_modules.join("/");
             if !nesting.is_empty() {
@@ -215,9 +200,7 @@ fn test_module_paths(readings: &[(&str, Reading)]) -> TestModules {
                     format!("{module_directory}{nesting}")
                 };
                 let declared_file = format!("{base}{declared}");
-                if let Some(stem) = declared_file.strip_suffix(".rs") {
-                    modules.directories.push(format!("{stem}/"));
-                }
+                modules.directories.push(directory_owned_by(&declared_file));
                 modules.files.insert(declared_file);
             } else {
                 let child_directory = format!("{module_directory}{nesting}{}", child.name);
@@ -229,9 +212,32 @@ fn test_module_paths(readings: &[(&str, Reading)]) -> TestModules {
     modules
 }
 
+fn directory_owned_by(file: &str) -> String {
+    let path = Path::new(file);
+    let parent = path.parent().map_or_else(String::new, |parent| {
+        let parent = parent.to_string_lossy();
+        if parent.is_empty() {
+            String::new()
+        } else {
+            format!("{parent}/")
+        }
+    });
+    let owns_its_directory = path
+        .file_name()
+        .is_some_and(|name| CRATE_ROOT_FILES.iter().any(|root| name == *root));
+    if owns_its_directory {
+        parent
+    } else {
+        path.file_stem().map_or(parent.clone(), |stem| {
+            format!("{parent}{}/", stem.to_string_lossy())
+        })
+    }
+}
+
 fn ledger_findings(
     present: &BTreeSet<(String, String)>,
     ledger: &[RecordedBound],
+    unsettled: &[UnsettledBound],
 ) -> Vec<BoundFinding> {
     let mut findings = Vec::new();
     let mut recorded: BTreeSet<(String, String)> = BTreeSet::new();
@@ -246,11 +252,25 @@ fn ledger_findings(
             findings.push(finding);
         }
     }
+    let mut held: BTreeSet<(String, String)> = BTreeSet::new();
+    for bound in unsettled {
+        let key = (bound.path.to_owned(), bound.name.to_owned());
+        let (path, name) = key.clone();
+        if recorded.contains(&key) {
+            findings.push(BoundFinding::Settled { path, name });
+        } else if !held.insert(key.clone()) {
+            findings.push(BoundFinding::Recorded { path, name });
+        } else if !present.contains(&key) {
+            findings.push(BoundFinding::Stale { path, name });
+        }
+    }
     for (path, name) in present.difference(&recorded) {
-        findings.push(BoundFinding::Unrecorded {
-            path: path.clone(),
-            name: name.clone(),
-        });
+        if !held.contains(&(path.clone(), name.clone())) {
+            findings.push(BoundFinding::Unrecorded {
+                path: path.clone(),
+                name: name.clone(),
+            });
+        }
     }
     findings
 }
@@ -267,10 +287,7 @@ fn flaw_in(entry: &RecordedBound) -> Option<BoundFinding> {
         Basis::Observed { note } if !is_a_study_note(note) => {
             Some(BoundFinding::NotACitation { path, name })
         }
-        Basis::Format { .. }
-        | Basis::Security { .. }
-        | Basis::Observed { .. }
-        | Basis::Unsettled { .. } => None,
+        Basis::Format { .. } | Basis::Security { .. } | Basis::Observed { .. } => None,
     }
 }
 
@@ -286,6 +303,7 @@ struct Reading {
     discarded_admissions: Vec<usize>,
     test_only_children: Vec<TestOnlyChild>,
     inline_modules: Vec<String>,
+    whole_file_for_tests: bool,
 }
 
 impl Reading {
@@ -315,6 +333,47 @@ fn is_only_for_tests(attributes: &[Attribute]) -> bool {
         }
         Meta::NameValue(_) => false,
     })
+}
+
+fn attributes_of_item(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(inner) => &inner.attrs,
+        Item::Enum(inner) => &inner.attrs,
+        Item::ExternCrate(inner) => &inner.attrs,
+        Item::Fn(inner) => &inner.attrs,
+        Item::ForeignMod(inner) => &inner.attrs,
+        Item::Impl(inner) => &inner.attrs,
+        Item::Macro(inner) => &inner.attrs,
+        Item::Mod(inner) => &inner.attrs,
+        Item::Static(inner) => &inner.attrs,
+        Item::Struct(inner) => &inner.attrs,
+        Item::Trait(inner) => &inner.attrs,
+        Item::TraitAlias(inner) => &inner.attrs,
+        Item::Type(inner) => &inner.attrs,
+        Item::Union(inner) => &inner.attrs,
+        Item::Use(inner) => &inner.attrs,
+        _ => &[],
+    }
+}
+
+fn attributes_of_impl_item(item: &ImplItem) -> &[Attribute] {
+    match item {
+        ImplItem::Const(inner) => &inner.attrs,
+        ImplItem::Fn(inner) => &inner.attrs,
+        ImplItem::Type(inner) => &inner.attrs,
+        ImplItem::Macro(inner) => &inner.attrs,
+        _ => &[],
+    }
+}
+
+fn attributes_of_trait_item(item: &TraitItem) -> &[Attribute] {
+    match item {
+        TraitItem::Const(inner) => &inner.attrs,
+        TraitItem::Fn(inner) => &inner.attrs,
+        TraitItem::Type(inner) => &inner.attrs,
+        TraitItem::Macro(inner) => &inner.attrs,
+        _ => &[],
+    }
 }
 
 fn requires_test(predicate: &Meta) -> bool {
@@ -428,67 +487,62 @@ fn tokens_mention(tokens: &TokenStream, name: &Ident) -> bool {
 }
 
 impl<'ast> Visit<'ast> for Reading {
-    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
-        let name = module.ident.to_string();
-        if is_only_for_tests(&module.attrs) {
-            if module.content.is_none() {
-                self.test_only_children.push(TestOnlyChild {
-                    inline_modules: self.inline_modules.clone(),
-                    name,
-                    path_attribute: path_attribute(&module.attrs),
-                });
-            }
-            return;
+    fn visit_file(&mut self, file: &'ast File) {
+        if is_only_for_tests(&file.attrs) {
+            self.whole_file_for_tests = true;
+        } else {
+            visit::visit_file(self, file);
         }
-        self.inline_modules.push(name);
+    }
+
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !is_only_for_tests(attributes_of_item(item)) {
+            visit::visit_item(self, item);
+        } else if let Item::Mod(module) = item {
+            self.test_only_children.push(TestOnlyChild {
+                inline_modules: self.inline_modules.clone(),
+                name: module.ident.to_string(),
+                path_attribute: path_attribute(&module.attrs),
+            });
+        }
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        if !is_only_for_tests(attributes_of_impl_item(item)) {
+            visit::visit_impl_item(self, item);
+        }
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        if !is_only_for_tests(attributes_of_trait_item(item)) {
+            visit::visit_trait_item(self, item);
+        }
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+        self.inline_modules.push(module.ident.to_string());
         visit::visit_item_mod(self, module);
         self.inline_modules.pop();
     }
 
-    fn visit_item_fn(&mut self, function: &'ast ItemFn) {
-        if !is_only_for_tests(&function.attrs) {
-            visit::visit_item_fn(self, function);
-        }
-    }
-
-    fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
-        if !is_only_for_tests(&item.attrs) {
-            visit::visit_item_impl(self, item);
-        }
-    }
-
-    fn visit_item_trait(&mut self, item: &'ast ItemTrait) {
-        if !is_only_for_tests(&item.attrs) {
-            visit::visit_item_trait(self, item);
-        }
-    }
-
     fn visit_item_const(&mut self, item: &'ast ItemConst) {
-        if !is_only_for_tests(&item.attrs) {
-            self.note_name(&item.ident);
-            visit::visit_item_const(self, item);
-        }
+        self.note_name(&item.ident);
+        visit::visit_item_const(self, item);
     }
 
     fn visit_item_static(&mut self, item: &'ast ItemStatic) {
-        if !is_only_for_tests(&item.attrs) {
-            self.note_name(&item.ident);
-            visit::visit_item_static(self, item);
-        }
+        self.note_name(&item.ident);
+        visit::visit_item_static(self, item);
     }
 
     fn visit_impl_item_const(&mut self, item: &'ast ImplItemConst) {
-        if !is_only_for_tests(&item.attrs) {
-            self.note_name(&item.ident);
-            visit::visit_impl_item_const(self, item);
-        }
+        self.note_name(&item.ident);
+        visit::visit_impl_item_const(self, item);
     }
 
     fn visit_trait_item_const(&mut self, item: &'ast TraitItemConst) {
-        if !is_only_for_tests(&item.attrs) {
-            self.note_name(&item.ident);
-            visit::visit_trait_item_const(self, item);
-        }
+        self.note_name(&item.ident);
+        visit::visit_trait_item_const(self, item);
     }
 
     fn visit_block(&mut self, block: &'ast Block) {
@@ -534,6 +588,14 @@ impl<'ast> Visit<'ast> for Reading {
     }
 
     fn visit_stmt(&mut self, statement: &'ast Stmt) {
+        let attributes: &[Attribute] = match statement {
+            Stmt::Local(local) => &local.attrs,
+            Stmt::Macro(called) => &called.attrs,
+            Stmt::Item(_) | Stmt::Expr(..) => &[],
+        };
+        if is_only_for_tests(attributes) {
+            return;
+        }
         if let Stmt::Expr(expression, Some(_)) = statement {
             self.note_discard_of(expression);
         }
