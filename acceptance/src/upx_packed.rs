@@ -258,6 +258,7 @@ pub struct UpxPacked {
     pub bytes_after_the_entry_point: Option<usize>,
     pub skew: usize,
     pub import_pointer: Option<u32>,
+    pub packed_address: Option<u32>,
 }
 
 const NEW_HEADER_AT: usize = 0x80;
@@ -295,7 +296,9 @@ impl UpxPacked {
         data.extend_from_slice(&self.packed);
         let entry_at_in_data = data.len().next_multiple_of(16);
         data.resize(entry_at_in_data, 0);
-        let packed_at = UNPACKED_AT + self.room_in_memory;
+        let packed_at = self
+            .packed_address
+            .unwrap_or(UNPACKED_AT + self.room_in_memory);
         data.extend(self.entry_code(packed_at));
         let raw_size = data.len().next_multiple_of(FILE_ALIGNMENT);
         data.resize(raw_size, 0);
@@ -364,7 +367,7 @@ impl UpxPacked {
         );
         put(file_header + 18, &0x0102u16.to_le_bytes());
         let optional = file_header + 20;
-        let image_end = packed_at + packed_room;
+        let image_end = packed_at.wrapping_add(packed_room);
         if self.wide {
             put(optional, &0x20bu16.to_le_bytes());
             put(optional + 24, &u64::from(IMAGE_BASE).to_le_bytes());

@@ -138,6 +138,7 @@ fn packed(stream: NrvStream, named: Decompressor, plain: &[u8]) -> UpxPacked {
         bytes_after_the_entry_point: None,
         skew: 0,
         import_pointer: None,
+        packed_address: None,
     }
 }
 
@@ -253,14 +254,7 @@ fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
         ),
         (
             "NRV2D, NRV2B named, loaded 48 bytes in",
-            UpxPacked {
-                skew: 0x30,
-                ..packed(
-                    NrvStream::TwoD,
-                    Decompressor::Named(NrvStream::TwoB),
-                    &rebuilt_program(),
-                )
-            },
+            loaded_past_where_the_reference_tries(),
             "CL_TYPE_MSEXE",
         ),
         (
@@ -296,6 +290,28 @@ fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
             found[0]["verdict"], "strong_indicator",
             "{REQUIREMENT}: {case}"
         );
+    }
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &loaded_past_where_the_reference_tries().bytes(),
+        &[],
+    );
+    assert_eq!(
+        the_unpacked_image(REQUIREMENT, &found)["sha256"],
+        REBUILT_IMAGE_SHA256,
+        "{REQUIREMENT}: loaded 48 bytes in, the image the reference unpacks when the matching decoder is named"
+    );
+}
+
+fn loaded_past_where_the_reference_tries() -> UpxPacked {
+    UpxPacked {
+        skew: 0x30,
+        ..packed(
+            NrvStream::TwoD,
+            Decompressor::Named(NrvStream::TwoB),
+            &rebuilt_program(),
+        )
     }
 }
 
@@ -680,6 +696,41 @@ fn the_decoder_bound_counts_everything_unpacking_holds(
     assert_eq!(
         natively["verdict"], "incomplete",
         "{requirement}: room over 1 GiB, size limits off, not wholly scanned: {natively}"
+    );
+    let wrapping_in_32_bits = UpxPacked {
+        room_in_memory: 0x7fff_f001,
+        packed_room_in_memory: Some(0x7fff_f001),
+        packed_address: Some(0x4000),
+        ..rebuilt()
+    };
+    let found = objects(directory, image, &wrapping_in_32_bits.bytes(), &[]);
+    assert_eq!(
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["scan-size"])),
+        "{requirement}: two rooms of 2 GiB, whose 32-bit sum wraps to 0: {found:?}"
+    );
+    let found = objects(
+        directory,
+        image,
+        &wrapping_in_32_bits.bytes(),
+        &["--max-file-size", "0", "--max-scan-size", "0"],
+    );
+    assert_eq!(
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["decoder"])),
+        "{requirement}: two rooms of 2 GiB, size limits off: {found:?}"
+    );
+    let natively = native_scan_record(
+        image,
+        &directory.join("input"),
+        &[
+            "--limits.file-size=unbounded",
+            "--limits.scan-size=unbounded",
+        ],
+    );
+    assert_eq!(
+        natively["verdict"], "incomplete",
+        "{requirement}: two rooms of 2 GiB, size limits off, not wholly scanned: {natively}"
     );
     write_file(&input, &large_room.bytes()).unwrap();
 }
