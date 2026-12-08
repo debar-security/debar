@@ -1,0 +1,348 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::arithmetic_side_effects
+)]
+
+use std::path::{Path, PathBuf};
+
+use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::rtf_document::{
+    embedding, hex, ole1_header, ole1_object, package, package_declaring,
+};
+use acceptance::{
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    scratch_directory, write_file,
+};
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+
+const FILE_TYPES: &str = "\
+0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF
+0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2
+";
+const BODIES: &str = "\
+Test.Member:0:*:4d454d424552424f4459
+Test.Inner:0:*:494e4e4552424f445954455854
+";
+const IN_RTF: &str =
+    "Test.InRtf;Engine:51-255,Container:CL_TYPE_RTF,Target:0;0;4d454d424552424f4459\n";
+const BLOCK: usize = 8192;
+
+fn databases(test: &str) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    for (name, contents) in [
+        ("types.ftm", FILE_TYPES),
+        ("local.ndb", BODIES),
+        ("local.ldb", IN_RTF),
+    ] {
+        write_file(&databases.join(name), contents.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn objects(directory: &Path, image: &Path, contents: &[u8]) -> Vec<Value> {
+    let input = directory.join("input");
+    write_file(&input, contents).unwrap();
+    comparison_report_objects(image, &["--every-match"], &input, directory).unwrap()
+}
+
+fn children(found: &[Value]) -> Vec<&Value> {
+    found
+        .iter()
+        .filter(|object| object["parent"] == found[0]["id"])
+        .collect()
+}
+
+fn child_hashes(directory: &Path, image: &Path, contents: &[u8]) -> Vec<String> {
+    let found = objects(directory, image, contents);
+    children(&found)
+        .iter()
+        .map(|object| object["sha256"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    lowercase_hex(&Sha256::digest(bytes))
+}
+
+fn text_holding(body: &[u8], tag: &str, length: usize) -> Vec<u8> {
+    let mut text = [
+        format!("plain text of {tag} .... ").as_bytes(),
+        body,
+        b" ....\n".as_slice(),
+    ]
+    .concat();
+    let mut filler = b"more plain text, line after line.\n".iter().cycle();
+    while text.len() < length {
+        text.push(*filler.next().unwrap());
+    }
+    text
+}
+
+fn packaged(payload: &[u8]) -> Vec<u8> {
+    ole1_object(b"Package\0", &package("payload.txt", payload))
+}
+
+fn distinct(object: &Value) -> Vec<String> {
+    let mut names = detections(object);
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[test]
+fn an_rtf_documents_embedded_objects_are_scanned_as_objects_of_their_own() {
+    const REQUIREMENT: &str =
+        "An RTF Document's Embedded Objects Are Scanned As Objects Of Their Own";
+    let (directory, compiled) = databases("rtf-embedded-objects");
+    let payload = text_holding(b"MEMBERBODY", "a packaged file", 300);
+    let inner = text_holding(b"INNERBODYTEXT", "a stream", 600);
+    let document = ole2_document(&[Node::stream("Contents", &inner)]);
+    let rtf = [
+        embedding(&hex(&packaged(&payload))),
+        embedding(&hex(&ole1_object(b"Word.Document.8\0", &document))),
+    ]
+    .concat();
+
+    let found = objects(&directory, &compiled.image, &rtf);
+
+    assert_eq!(found[0]["type"], "CL_TYPE_RTF", "{REQUIREMENT}");
+    let embedded = children(&found);
+    let hashes: Vec<&str> = embedded
+        .iter()
+        .map(|object| object["sha256"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        hashes,
+        [sha256(&payload), sha256(&document)],
+        "{REQUIREMENT}"
+    );
+    for object in &embedded {
+        assert_eq!(object["depth"], 1, "{REQUIREMENT}");
+    }
+    assert_eq!(embedded[1]["type"], "CL_TYPE_MSOLE2", "{REQUIREMENT}");
+    assert_eq!(
+        distinct(embedded[0]),
+        ["Test.InRtf.UNOFFICIAL", "Test.Member.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    let streams = children_of(&found, &embedded[1]["id"]);
+    assert_eq!(streams.len(), 1, "{REQUIREMENT}");
+    assert_eq!(
+        distinct(streams[0]),
+        ["Test.Inner.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+
+    let mut shifted = b" ".to_vec();
+    shifted.extend_from_slice(&embedding(&hex(&packaged(&payload))));
+    let found = objects(&directory, &compiled.image, &shifted);
+    assert!(
+        found
+            .iter()
+            .all(|object| object["sha256"] != sha256(&payload).as_str()),
+        "{REQUIREMENT}"
+    );
+}
+
+fn children_of<'v>(found: &'v [Value], parent: &Value) -> Vec<&'v Value> {
+    found
+        .iter()
+        .filter(|object| object["parent"] == *parent)
+        .collect()
+}
+
+#[test]
+fn rtf_object_data_starts_only_where_the_reference_starts_it() {
+    const REQUIREMENT: &str = "RTF Object Data Starts Only Where The Reference Starts It";
+    let (directory, compiled) = databases("rtf-object-data-starts");
+    let payload = text_holding(b"MEMBERBODY", "a packaged file", 300);
+    let data = hex(&packaged(&payload));
+    let found_in = |rtf: String| child_hashes(&directory, &compiled.image, rtf.as_bytes());
+    let child = vec![sha256(&payload)];
+
+    assert_eq!(
+        found_in(format!("{{\\rtf1{{\\object0{{\\*\\objdata {data}}}}}}}")),
+        child,
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        found_in(format!("{{\\rtf1{{\\OBJECT\\ObjData {data}}}}}")),
+        child,
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        found_in(format!("{{\\rtf1{{\\object}}{{\\*\\objdata {data}}}}}")),
+        child,
+        "{REQUIREMENT}"
+    );
+    for without_a_start in [
+        format!("{{\\rtf1{{\\object{{\\*\\objdata\n{data}}}}}}}"),
+        format!("{{\\rtf1{{\\object{{\\*\\objdata0 {data}}}}}}}"),
+        format!("{{\\rtf1{{\\object {{\\*\\objdata {data}}}}}}}"),
+        format!("{{\\rtf1{{\\objectx{{\\*\\objdata {data}}}}}}}"),
+        format!("{{\\rtf1{{\\*\\objdata {data}}}}}"),
+        format!("{{\\rtf1{{\\object}}}}}}{{\\*\\objdata {data}}}"),
+    ] {
+        assert!(found_in(without_a_start).is_empty(), "{REQUIREMENT}");
+    }
+}
+
+#[test]
+fn rtf_object_data_is_read_through_whatever_interrupts_its_hex() {
+    const REQUIREMENT: &str = "RTF Object Data Is Read Through Whatever Interrupts Its Hex";
+    let (directory, compiled) = databases("rtf-object-data-interrupted");
+    let payload = text_holding(b"MEMBERBODY", "a packaged file", 300);
+    let second = text_holding(b"INNERBODYTEXT", "a second packaged file", 400);
+    let data = hex(&packaged(&payload)).to_uppercase();
+    let (header, body) = data.split_at(200);
+    let interrupted = format!(
+        "{header}{}zz\r\n g{}\\'{}{{\\foo 4142434445}}{}\\par {}",
+        &body[..1],
+        &body[1..2],
+        &body[2..4],
+        &body[4..44],
+        &body[44..],
+    );
+
+    assert_eq!(
+        child_hashes(&directory, &compiled.image, &embedding(&interrupted)),
+        [sha256(&payload)],
+        "{REQUIREMENT}"
+    );
+
+    let outer = hex(&packaged(&payload));
+    let nested = format!(
+        "{}{{\\objdata {}}}{}",
+        &outer[..600],
+        hex(&packaged(&second)),
+        &outer[600..]
+    );
+    assert_eq!(
+        child_hashes(&directory, &compiled.image, &embedding(&nested)),
+        [sha256(&second), sha256(&payload)],
+        "{REQUIREMENT}"
+    );
+
+    let two = [packaged(&payload), packaged(&second)].concat();
+    assert_eq!(
+        child_hashes(&directory, &compiled.image, &embedding(&hex(&two))),
+        [sha256(&payload), sha256(&second)],
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn an_rtf_object_cut_short_is_scanned_as_far_as_it_goes() {
+    const REQUIREMENT: &str = "An RTF Object Cut Short Is Scanned As Far As It Goes";
+    let (directory, compiled) = databases("rtf-objects-cut-short");
+    let found_in = |rtf: &[u8]| child_hashes(&directory, &compiled.image, rtf);
+
+    let compound = [
+        [0xd0, 0xcf].as_slice(),
+        &text_holding(b"MEMBERBODY", "compound data", 3000),
+    ]
+    .concat();
+    let declared_beyond = u32::try_from(compound.len() * 2).unwrap();
+    let cut = [
+        ole1_header(b"Word.Document.8\0", declared_beyond),
+        compound.clone(),
+    ]
+    .concat();
+    assert_eq!(
+        found_in(&embedding(&hex(&cut))),
+        [sha256(&compound)],
+        "{REQUIREMENT}"
+    );
+    let mut ended_by_the_file = b"{\\rtf1{\\object{\\*\\objdata ".to_vec();
+    ended_by_the_file.extend_from_slice(hex(&cut).as_bytes());
+    assert_eq!(
+        found_in(&ended_by_the_file),
+        [sha256(&compound)],
+        "{REQUIREMENT}"
+    );
+    let ended_by_a_word = format!(
+        "{{\\rtf1{{\\object{{\\*\\objdata {}\\object\\par {}}}}}}}",
+        hex(&cut),
+        hex(b"ignored after the word")
+    );
+    assert_eq!(
+        found_in(ended_by_a_word.as_bytes()),
+        [sha256(&compound)],
+        "{REQUIREMENT}"
+    );
+
+    let native = text_holding(b"MEMBERBODY", "native data", 10_000);
+    let truncated = [ole1_header(b"Paint\0", 20_000), native.clone()].concat();
+    assert_eq!(
+        found_in(&embedding(&hex(&truncated))),
+        [sha256(&native[..BLOCK])],
+        "{REQUIREMENT}"
+    );
+    let short = [ole1_header(b"Paint\0", 20_000), native[..30].to_vec()].concat();
+    assert!(
+        found_in(&embedding(&hex(&short))).is_empty(),
+        "{REQUIREMENT}"
+    );
+
+    let payload = text_holding(b"MEMBERBODY", "a long packaged file", 9_000);
+    let overlong = ole1_object(
+        b"Package\0",
+        &package_declaring("payload.txt", &payload, 50_000),
+    );
+    assert_eq!(
+        found_in(&embedding(&hex(&overlong))),
+        [sha256(&payload[..BLOCK])],
+        "{REQUIREMENT}"
+    );
+
+    let header = ole1_header(b"Package\0", 400);
+    let before_the_size = &header[..header.len() - 2];
+    assert!(
+        found_in(&embedding(&hex(before_the_size))).is_empty(),
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn an_rtf_object_header_is_read_only_as_the_reference_reads_it() {
+    const REQUIREMENT: &str = "An RTF Object Header Is Read Only As The Reference Reads It";
+    let (directory, compiled) = databases("rtf-object-headers");
+    let found_in = |rtf: &[u8]| child_hashes(&directory, &compiled.image, rtf);
+    let payload = text_holding(b"MEMBERBODY", "a packaged file", 300);
+    let native = package("payload.txt", &payload);
+
+    let long_class = [b'C'; 65];
+    let at_most = [b'C'; 64];
+    let after_a_long_class = [ole1_object(&long_class, &native), packaged(&payload)].concat();
+    assert!(
+        found_in(&embedding(&hex(&after_a_long_class))).is_empty(),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        found_in(&embedding(&hex(&ole1_object(&at_most, &native)))),
+        [sha256(&payload)],
+        "{REQUIREMENT}"
+    );
+
+    let object = hex(&packaged(&payload));
+    let class_end = 2 * (8 + 4 + b"Package\0".len());
+    let split = format!(
+        "{}\\par {}",
+        &object[..class_end + 4],
+        &object[class_end + 4..]
+    );
+    assert!(found_in(&embedding(&split)).is_empty(), "{REQUIREMENT}");
+    let before = format!("{}\\par {}", &object[..class_end], &object[class_end..]);
+    assert_eq!(
+        found_in(&embedding(&before)),
+        [sha256(&payload)],
+        "{REQUIREMENT}"
+    );
+}

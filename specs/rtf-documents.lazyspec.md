@@ -1,0 +1,41 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# RTF documents
+
+What a scan finds inside an RTF document, as a user of the supported signature format observes it: the OLE1 objects embedded as hex in its `\objdata` destinations.
+
+## An RTF Document's Embedded Objects Are Scanned As Objects Of Their Own
+
+- A file is opened as RTF only when its first four bytes are `{\rt`.
+- Each OLE1 object in the hex of an `\objdata` destination is an object one level below the document, typed from its bytes, in the order the objects end.
+- An object whose native data starts `D0 CF` is that native data; any other is read as a packaged file, and the object is the file it packages.
+- A detection in an object is reported on it, and the container it is tested in is the RTF document.
+
+## RTF Object Data Starts Only Where The Reference Starts It
+
+- `\objdata` starts object data only when followed by exactly one space, and only after an `\object` control word ended by anything but a letter or white space, anywhere earlier in the document.
+- A `}` without its `{` forgets every `\object` before it.
+- Control words are matched whatever their case.
+
+## RTF Object Data Is Read Through Whatever Interrupts Its Hex
+
+- Bytes that are not hex digits are skipped, even between the two digits of one byte.
+- Control words and nested groups inside object data are skipped, and the hex after them continues the same object.
+- A `\'` escape is skipped and the two digits after it are read as hex.
+- One `\objdata` destination may hold several objects, one after another.
+
+## An RTF Object Cut Short Is Scanned As Far As It Goes
+
+- An object ends at its declared size, at the `}` closing its destination, at a following `\object` or `\objdata` word, or at the end of the file.
+- One ended before its declared size is, if its native data starts `D0 CF`, the bytes decoded so far, and otherwise those bytes cut to whole 8,192-byte blocks.
+- A packaged file running past the end of its object is cut to whole 8,192-byte blocks.
+- An object ended before its size field yields nothing.
+
+## An RTF Object Header Is Read Only As The Reference Reads It
+
+- An object whose class name is longer than 64 bytes yields nothing, and neither does anything after it in the same `\objdata` destination.
+- The eight bytes after the class name are skipped only when the run of hex holding them, up to the next `{`, `}` or `\` or the next 8,192-byte boundary of the file, still has eight bytes to give; otherwise the rest of that run is dropped and eight bytes are skipped from the next.

@@ -1,0 +1,262 @@
+mod embedded_objects;
+mod groups;
+mod package;
+mod stored_native;
+mod tokens;
+
+use debar_image::{EngineFeature, ObjectKind};
+use debar_platform::input::ObjectBytes;
+
+use crate::context::ModuleContext;
+use crate::limits::Limit;
+use crate::module::{
+    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+};
+use crate::object::Object;
+use crate::rtf::embedded_objects::{FinishedObject, NativeKind, Progress};
+use crate::rtf::groups::{AfterTheClose, Groups, PausedObject};
+use crate::rtf::package::{PackagedFile, packaged_file};
+use crate::rtf::stored_native::{ChildBytes, ProductionBudget};
+use crate::rtf::tokens::{Token, Tokeniser, WINDOW_BYTES};
+
+pub struct RtfDocuments;
+
+pub static RTF_DOCUMENTS: RtfDocuments = RtfDocuments;
+
+const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::RichText];
+const COPIED_IN_BLOCKS_OF: u64 = 8192;
+
+impl FormatModule for RtfDocuments {
+    fn kinds(&self) -> &[ObjectKind] {
+        &CLAIMED_KINDS
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn engine_feature_needed(&self) -> Option<EngineFeature> {
+        Some(EngineFeature::DocumentRtf)
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(EmbeddedObjectsOfAnRtf::new(object)))
+    }
+}
+
+struct EmbeddedObjectsOfAnRtf<'o> {
+    source: Object<'o>,
+    window: Vec<u8>,
+    window_start: u64,
+    read_in_window: usize,
+    tokeniser: Tokeniser,
+    groups: Groups,
+    decoded_run: Vec<u8>,
+    taken_from_run: usize,
+    budget: ProductionBudget,
+    step: Step,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Reading,
+    FinishingPausedObjects,
+    Finished,
+}
+
+impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        loop {
+            let finished = match self.step {
+                Step::Reading => self.read_on(context)?,
+                Step::FinishingPausedObjects => self.finish_a_paused_object(),
+                Step::Finished => return Ok(None),
+            };
+            if let Some(finished) = finished
+                && let Some(bytes) = self.child_of(finished, context)?
+            {
+                return Ok(Some(ModuleOutput::Part(Part {
+                    bytes,
+                    role: PartRole::Child { kind: None },
+                })));
+            }
+        }
+    }
+}
+
+impl<'o> EmbeddedObjectsOfAnRtf<'o> {
+    fn new(source: Object<'o>) -> Self {
+        Self {
+            source,
+            window: Vec::new(),
+            window_start: 0,
+            read_in_window: 0,
+            tokeniser: Tokeniser::default(),
+            groups: Groups::default(),
+            decoded_run: Vec::new(),
+            taken_from_run: 0,
+            budget: ProductionBudget::default(),
+            step: Step::Reading,
+        }
+    }
+
+    fn read_on(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<FinishedObject>, ModuleError> {
+        loop {
+            if let Some(finished) = self.take_from_the_decoded_run(context)? {
+                return Ok(Some(finished));
+            }
+            if self.read_in_window == self.window.len() && !self.next_window()? {
+                self.step = Step::FinishingPausedObjects;
+                return Ok(self.groups.finish_the_current_object());
+            }
+            let Some(token) = self
+                .tokeniser
+                .next_token(&self.window, &mut self.read_in_window)
+            else {
+                continue;
+            };
+            if token == Token::GroupOpened && self.groups.open_a_group().is_err() {
+                context.reached_silently(Limit::DamagedStructure);
+                self.step = Step::FinishingPausedObjects;
+                return Ok(self.groups.finish_the_current_object());
+            }
+            if let Some(finished) = self.follow(token)? {
+                return Ok(Some(finished));
+            }
+        }
+    }
+
+    fn next_window(&mut self) -> Result<bool, ModuleError> {
+        let next_start = self.window_start.saturating_add(self.window.length());
+        let left = self.source_length().saturating_sub(next_start);
+        if left == 0 {
+            return Ok(false);
+        }
+        let length = usize::try_from(left)
+            .unwrap_or(WINDOW_BYTES)
+            .min(WINDOW_BYTES);
+        self.window.resize(length, 0);
+        self.source.read_at(next_start, &mut self.window)?;
+        self.window_start = next_start;
+        self.read_in_window = 0;
+        Ok(true)
+    }
+
+    fn source_length(&self) -> u64 {
+        self.source.length()
+    }
+
+    fn follow(&mut self, token: Token) -> Result<Option<FinishedObject>, ModuleError> {
+        match token {
+            Token::GroupOpened => Ok(None),
+            Token::GroupClosed => Ok(match self.groups.close_a_group() {
+                AfterTheClose::Finished(finished) => Some(finished),
+                AfterTheClose::NothingFinished => None,
+            }),
+            Token::ObjectWord => Ok(self.groups.object_word()),
+            Token::ObjectDataWord => Ok(self.groups.object_data_word()),
+            Token::Text { start, end } => {
+                let Some(objects) = self.groups.object_data_being_read() else {
+                    return Ok(None);
+                };
+                let run = self.window.get(start..end).unwrap_or_default();
+                objects.decode_run(run, &mut self.decoded_run);
+                self.taken_from_run = 0;
+                self.source.charge_decoded(self.decoded_run.len())?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn take_from_the_decoded_run(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<FinishedObject>, ModuleError> {
+        if self.taken_from_run == self.decoded_run.len() {
+            return Ok(None);
+        }
+        let Some(objects) = self.groups.object_data_being_read() else {
+            self.taken_from_run = self.decoded_run.len();
+            return Ok(None);
+        };
+        let progress = objects.take(
+            &self.decoded_run,
+            &mut self.taken_from_run,
+            &mut self.budget.writer(context),
+        )?;
+        Ok(match progress {
+            Progress::Finished(finished) => Some(finished),
+            Progress::RunUsedUp => None,
+        })
+    }
+
+    fn finish_a_paused_object(&mut self) -> Option<FinishedObject> {
+        match self.groups.finish_the_innermost_paused_object() {
+            PausedObject::Finished(finished) => Some(finished),
+            PausedObject::NothingFinished => None,
+            PausedObject::NoneLeft => {
+                self.step = Step::Finished;
+                None
+            }
+        }
+    }
+
+    fn child_of(
+        &mut self,
+        finished: FinishedObject,
+        context: &mut ModuleContext,
+    ) -> Result<Option<PartBytes<'o>>, ModuleError> {
+        let native = finished.native;
+        self.budget.released(native.stored());
+        let written = native.written();
+        let (start, length) = match finished.kind {
+            NativeKind::Compound => (0, written),
+            NativeKind::Packaged if written < u64::from(finished.declared) => {
+                (0, in_whole_blocks(written))
+            }
+            NativeKind::Packaged => match packaged_file(&native.kept_bytes())? {
+                PackagedFile::At {
+                    start,
+                    declared_length,
+                } => {
+                    let there = written.saturating_sub(start);
+                    let length = if declared_length <= there {
+                        declared_length
+                    } else {
+                        in_whole_blocks(there)
+                    };
+                    (start, length)
+                }
+                PackagedFile::Absent => return Ok(None),
+                PackagedFile::BeyondWhatIsKept => (0, written),
+            },
+        };
+        Ok(match native.child(start, length) {
+            ChildBytes::Kept(bytes) => Some(PartBytes::Kept(bytes)),
+            ChildBytes::Empty => None,
+            ChildBytes::NotKept { length } => {
+                if context.admit(length).is_ok() {
+                    context.reached(Limit::LargestScan);
+                }
+                None
+            }
+        })
+    }
+}
+
+fn in_whole_blocks(bytes: u64) -> u64 {
+    bytes
+        .checked_div(COPIED_IN_BLOCKS_OF)
+        .unwrap_or(0)
+        .saturating_mul(COPIED_IN_BLOCKS_OF)
+}
