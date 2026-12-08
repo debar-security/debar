@@ -33,7 +33,7 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 - An executable with fewer than 168 bytes from its entry point to its end is not unpacked.
 - With a switch line turning UPX unpacking off, nothing is unpacked.
 - Known exception, a defect: an executable whose entry point holds UPX's LZMA decompressor, declaring an output no longer than the image the three streams gave or, when they gave none, its room in memory, is not unpacked, though the reference scanner unpacks it; `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
-- One whose LZMA decompressor declares a longer output is unpacked as the three streams give it, as the reference scanner does.
+- One whose LZMA decompressor declares a longer output is unpacked only when one of the three streams decodes, as the reference scanner does; when none decodes, `damaged-structure` is named and the scan is not wholly scanned.
 
 ## An Unpacked Image Past A Limit Is Not Unpacked And Names The Limit
 

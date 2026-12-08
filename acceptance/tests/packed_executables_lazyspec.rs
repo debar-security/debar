@@ -456,6 +456,34 @@ fn recognised_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         "NotWhollyScanned",
         "{requirement}: named, decodes as no stream"
     );
+    let longer_lzma_over_nothing_decoded = UpxPacked {
+        decompressor: Decompressor::Lzma {
+            output_length: 0x10000,
+        },
+        packed: undecodable.packed.clone(),
+        ..rebuilt()
+    };
+    let found = objects(
+        directory,
+        image,
+        &longer_lzma_over_nothing_decoded.bytes(),
+        &[],
+    );
+    assert_eq!(
+        found.len(),
+        1,
+        "{requirement}: longer LZMA output named, no stream decoded: {found:?}"
+    );
+    assert_eq!(
+        found[0]["limits"],
+        json!(["damaged-structure"]),
+        "{requirement}: longer LZMA output named, no stream decoded"
+    );
+    assert_eq!(
+        matched_content_ending(image, &directory.join("input"), &[])["verdict"],
+        "NotWhollyScanned",
+        "{requirement}: longer LZMA output named, no stream decoded"
+    );
     let lzma_named_over_nothing_decoded = UpxPacked {
         decompressor: Decompressor::Lzma {
             output_length: 0x1000,

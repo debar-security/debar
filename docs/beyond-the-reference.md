@@ -23,7 +23,7 @@ Each case is one `##` section with the same fields, in this order:
 ## A UPX-packed executable whose code names the wrong decoder is still unpacked
 
 - **Debar reports**: the unpacked image as an object one level below the executable, and any detection in it. This covers a 32-bit UPX-packed executable whose packed data is an NRV stream, where the code at its entry point names a different NRV decoder and loads the data from a displacement other than 0 or 21 bytes.
-- **The reference scanner reports**: the packed bytes alone. It tries the decoders other than the named one only from 0 and 21 bytes, so it never decodes that data.
+- **The reference scanner reports**: the packed bytes alone, with no unpacked object.
 - **Settings that matter**: none.
 - **Proved by**: `specs/packed-executables.lazyspec.md`, "A UPX-Packed Windows Executable's Unpacked Image Is Scanned As One Object".
 - **Never a false positive because**: the image is the one the reference scanner itself unpacks from the same packed data when the entry point names the decoder that matches. Only the decoder's name in the entry code differs, and the image is rebuilt exactly as the reference rebuilds it.
