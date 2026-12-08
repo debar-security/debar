@@ -74,6 +74,7 @@ struct EmbeddedObjectsOfAnRtf<'o> {
     budget: ProductionBudget,
     step: Step,
     content_outside_object_data: ContentOutsideObjectData,
+    reading_ended_by_a_limit: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +146,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
             budget: ProductionBudget::default(),
             step: Step::Reading,
             content_outside_object_data: ContentOutsideObjectData::NotSeen,
+            reading_ended_by_a_limit: false,
         }
     }
 
@@ -167,12 +169,10 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 continue;
             };
             if token == Token::GroupOpened
-                && self
-                    .groups
-                    .open_a_group(context.deepest_rtf_object_data())
-                    .is_err()
+                && let Err(limit) = self.open_a_group(context)
             {
-                context.reached_silently(Limit::RtfObjectDataDepth);
+                context.reached_silently(limit);
+                self.reading_ended_by_a_limit = true;
                 self.step = Step::FinishingPausedObjects;
                 return Ok(self.groups.finish_the_current_object());
             }
@@ -202,6 +202,23 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         self.source.length()
     }
 
+    fn open_a_group(&mut self, context: &mut ModuleContext) -> Result<(), Limit> {
+        let records_before = self.groups.records_open();
+        if self.groups.opening_a_group_keeps_a_record()
+            && !self.budget.has_room_for_a_group_record(context)
+        {
+            return Err(Limit::LargestScan);
+        }
+        self.groups
+            .open_a_group(context.deepest_rtf_object_data())
+            .map_err(|_| Limit::RtfObjectDataDepth)?;
+        if self.groups.records_open() > records_before {
+            self.budget
+                .hold_group_records(self.groups.records_open(), context);
+        }
+        Ok(())
+    }
+
     fn follow(
         &mut self,
         token: Token,
@@ -215,15 +232,23 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
             }
             Token::DestinationLeftUnextracted => {
                 let wanted = context.records_wanted() || context.facts_wanted();
-                if wanted && self.content_outside_object_data == ContentOutsideObjectData::NotSeen {
+                if wanted
+                    && !self.groups.inside_object_data()
+                    && self.content_outside_object_data == ContentOutsideObjectData::NotSeen
+                {
                     self.content_outside_object_data = ContentOutsideObjectData::ToReport;
                 }
                 Ok(None)
             }
-            Token::GroupClosed => Ok(match self.groups.close_a_group() {
-                AfterTheClose::Finished(finished) => Some(finished),
-                AfterTheClose::NothingFinished => None,
-            }),
+            Token::GroupClosed => {
+                let after = self.groups.close_a_group();
+                self.budget
+                    .hold_group_records(self.groups.records_open(), context);
+                Ok(match after {
+                    AfterTheClose::Finished(finished) => Some(finished),
+                    AfterTheClose::NothingFinished => None,
+                })
+            }
             Token::ObjectWord => Ok(self.groups.object_word()),
             Token::ObjectDataWord => Ok(self.groups.object_data_word()),
             Token::Text { start, end } => {
@@ -284,7 +309,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         let native = finished.native;
         self.budget.released(native.held(), context);
         let written = native.written();
-        if written < u64::from(finished.declared) {
+        if written < u64::from(finished.declared) && !self.reading_ended_by_a_limit {
             context.reached_silently(Limit::DamagedStructure);
         }
         let (start, length) = match finished.kind {

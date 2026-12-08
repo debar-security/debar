@@ -752,6 +752,15 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(Flow::Continue)
     }
 
+    fn a_module_opens(&self, kind: ObjectKind) -> Result<bool, ScanFailure> {
+        for module in self.modules.claiming(kind) {
+            if self.image_uses_the_output_of(module)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn image_uses_the_output_of(&self, module: &dyn FormatModule) -> Result<bool, ScanFailure> {
         let Some(needed) = module.engine_feature_needed() else {
             return Ok(true);
@@ -790,7 +799,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let Some(unopened) = kind_left_unopened(kind) else {
             return Ok(());
         };
-        if self.modules.claim(kind) {
+        if self.a_module_opens(kind)? {
             return Ok(());
         }
         let mut start = Vec::new();
@@ -820,7 +829,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let Some(unopened) = kind_left_unopened(found.kind) else {
             return Ok(None);
         };
-        if unopened.found_inside() != FoundInside::Recorded || self.modules.claim(found.kind) {
+        if unopened.found_inside() != FoundInside::Recorded || self.a_module_opens(found.kind)? {
             return Ok(None);
         }
         let Some(from) = self.current().bytes.onward_from(found.offset) else {

@@ -52,6 +52,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-12-08.
 
+# Not yet
+
 ## OLE1 native data of other classes in RTF
 
 - **What**: The native data of an OLE1 object embedded in an RTF document whose class is not `Package` and whose native data does not start as a compound file, such as an equation.

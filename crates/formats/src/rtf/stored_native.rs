@@ -10,10 +10,12 @@ use crate::limits::Limit;
 use crate::module::ModuleError;
 
 const PIECE_BOOKKEEPING_BYTES: u64 = 128;
+const GROUP_RECORD_BYTES: u64 = 128;
 
 #[derive(Debug, Default)]
 pub struct ProductionBudget {
     stored_and_not_yet_given: u64,
+    group_records: u64,
 }
 
 pub struct Writer<'b, 'c> {
@@ -59,15 +61,27 @@ impl ProductionBudget {
 
     pub fn released(&mut self, stored: u64, context: &mut ModuleContext) {
         self.stored_and_not_yet_given = self.stored_and_not_yet_given.saturating_sub(stored);
-        context.hold_scan_room(self.stored_and_not_yet_given);
+        context.hold_scan_room(self.held());
     }
-}
 
-impl Writer<'_, '_> {
-    fn room(&self) -> u64 {
-        let held = self.budget.stored_and_not_yet_given;
-        let within_the_scan = self.context.room_to_hold();
-        let within_a_file = self.context.largest_file().map(|largest| {
+    pub fn has_room_for_a_group_record(&self, context: &ModuleContext) -> bool {
+        self.room(context) >= GROUP_RECORD_BYTES
+    }
+
+    pub fn hold_group_records(&mut self, open: u64, context: &mut ModuleContext) {
+        self.group_records = open.saturating_mul(GROUP_RECORD_BYTES);
+        context.hold_scan_room(self.held());
+    }
+
+    const fn held(&self) -> u64 {
+        self.stored_and_not_yet_given
+            .saturating_add(self.group_records)
+    }
+
+    fn room(&self, context: &ModuleContext) -> u64 {
+        let held = self.held();
+        let within_the_scan = context.room_to_hold();
+        let within_a_file = context.largest_file().map(|largest| {
             largest
                 .saturating_add(LARGEST_WRITE_PAST_A_LIMIT)
                 .saturating_sub(held)
@@ -77,6 +91,12 @@ impl Writer<'_, '_> {
             .chain(within_a_file)
             .min()
             .unwrap_or(u64::MAX)
+    }
+}
+
+impl Writer<'_, '_> {
+    fn room(&self) -> u64 {
+        self.budget.room(self.context)
     }
 
     pub fn content_dropped(&mut self) {
@@ -135,9 +155,8 @@ impl StoredNative {
             .stored_and_not_yet_given
             .saturating_add(kept_length)
             .saturating_add(bookkeeping);
-        writer
-            .context
-            .hold_scan_room(writer.budget.stored_and_not_yet_given);
+        let held = writer.budget.held();
+        writer.context.hold_scan_room(held);
         Ok(())
     }
 

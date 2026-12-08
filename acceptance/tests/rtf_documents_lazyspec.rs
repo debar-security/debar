@@ -38,14 +38,23 @@ fn databases(test: &str) -> (PathBuf, CompiledImage) {
 }
 
 fn databases_typing_with(test: &str, file_types: &str) -> (PathBuf, CompiledImage) {
+    databases_holding(test, &[("types.ftm", file_types)])
+}
+
+fn databases_holding(test: &str, more: &[(&str, &str)]) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
-    for (name, contents) in [
-        ("types.ftm", file_types),
+    let mut files = vec![
+        ("types.ftm", FILE_TYPES),
         ("local.ndb", BODIES),
         ("local.ldb", IN_RTF),
-    ] {
+    ];
+    for &(name, contents) in more {
+        files.retain(|&(already, _)| already != name);
+        files.push((name, contents));
+    }
+    for (name, contents) in files {
         write_file(&databases.join(name), contents.as_bytes()).unwrap();
     }
     let compiled = compile(&databases, &directory, "loose").unwrap();
@@ -220,6 +229,7 @@ fn an_rtf_documents_embedded_objects_are_scanned_as_objects_of_their_own() {
 
     bytes_past_the_declared_size_leave_the_kind_alone(&directory, &compiled.image, REQUIREMENT);
     content_outside_object_data_is_named(&directory, &compiled.image, REQUIREMENT);
+    a_document_not_opened_is_named(&object_data_holding_nothing(), REQUIREMENT);
 
     let (directory, compiled) = databases_typing_with(
         "rtf-typed-past-its-signature",
@@ -255,6 +265,26 @@ fn native_result(directory: &Path, image: &Path, rtf: &[u8]) -> (Value, Vec<Valu
     (record["verdict"].clone(), not_scanned)
 }
 
+fn object_data_holding_nothing() -> String {
+    hex(&packaged(&text_holding(
+        b"nothing",
+        "a file in object data",
+        300,
+    )))
+}
+
+fn a_document_not_opened_is_named(object_data: &str, requirement: &str) {
+    let (directory, compiled) = databases_holding(
+        "rtf-reading-switched-off",
+        &[("daily.cfg", "DOCUMENT:0x7FD\n")],
+    );
+    assert_eq!(
+        native_result(&directory, &compiled.image, &embedding(object_data)),
+        (json!("incomplete"), vec![json!("rtf-document")]),
+        "{requirement}: databases that switch RTF reading off"
+    );
+}
+
 fn content_outside_object_data_is_named(directory: &Path, image: &Path, requirement: &str) {
     let matching_nothing = text_holding(b"nothing", "a file in object data", 300);
     let object_data = hex(&packaged(&matching_nothing));
@@ -273,6 +303,25 @@ fn content_outside_object_data_is_named(directory: &Path, image: &Path, requirem
         native_result(directory, image, &embedding(&object_data)),
         (json!("clean"), vec![]),
         "{requirement}: a document holding only object data"
+    );
+    let (first_half, second_half) = object_data.split_at(object_data.len() / 2);
+    assert_eq!(
+        native_result(
+            directory,
+            image,
+            &embedding(&format!("{first_half}{{\\pict 41}}{second_half}"))
+        ),
+        (json!("clean"), vec![]),
+        "{requirement}: a picture group inside object data is inside it"
+    );
+    assert_eq!(
+        native_result(
+            directory,
+            image,
+            &embedding(&format!("{first_half}\\bin0 {second_half}"))
+        ),
+        (json!("clean"), vec![]),
+        "{requirement}: a binary run interrupting object data is inside it"
     );
 }
 
@@ -312,6 +361,54 @@ fn children_of<'v>(found: &'v [Value], parent: &Value) -> Vec<&'v Value> {
         .collect()
 }
 
+fn a_word_dropped_by_its_parameter_is_named(directory: &Path, image: &Path, requirement: &str) {
+    let dropped_by_its_parameter = format!(
+        "{{\\rtf1{{\\object9999999999999999999{{\\*\\objdata {}}}}}}}",
+        hex(&packaged(&text_holding(
+            b"nothing",
+            "after a dropped word",
+            300
+        )))
+    );
+    assert_eq!(
+        found_with_limits(directory, image, dropped_by_its_parameter.as_bytes()),
+        (vec![], vec!["damaged-structure".to_owned()]),
+        "{requirement}: a word dropped by an overflowing parameter"
+    );
+    assert_eq!(
+        native_verdict(directory, image, dropped_by_its_parameter.as_bytes()),
+        (json!("NotWhollyScanned"), json!(["DamagedStructure"])),
+        "{requirement}: a word dropped by an overflowing parameter"
+    );
+}
+
+fn a_word_ends_object_data_only_after_text(
+    directory: &Path,
+    image: &Path,
+    data: &str,
+    child: &[String],
+    requirement: &str,
+) {
+    assert_eq!(
+        child_hashes(
+            directory,
+            image,
+            format!("{{\\rtf1{{\\object{{\\*\\objdata \\object0 {data}}}}}}}").as_bytes()
+        ),
+        child,
+        "{requirement}: a word before any text leaves object data on"
+    );
+    assert!(
+        child_hashes(
+            directory,
+            image,
+            format!("{{\\rtf1{{\\object{{\\*\\objdata x\\object0 {data}}}}}}}").as_bytes()
+        )
+        .is_empty(),
+        "{requirement}: a word after text ends the object data of its group"
+    );
+}
+
 #[test]
 fn rtf_object_data_starts_only_where_the_reference_starts_it() {
     const REQUIREMENT: &str = "RTF Object Data Starts Only Where The Reference Starts It";
@@ -341,6 +438,13 @@ fn rtf_object_data_starts_only_where_the_reference_starts_it() {
         child,
         "{REQUIREMENT}: the first of two spaces ends the word, and the second is skipped"
     );
+    a_word_ends_object_data_only_after_text(
+        &directory,
+        &compiled.image,
+        &data,
+        &child,
+        REQUIREMENT,
+    );
     for without_a_start in [
         format!("{{\\rtf1{{\\object{{\\*\\objdata\n{data}}}}}}}"),
         format!("{{\\rtf1{{\\object{{\\*\\objdata0 {data}}}}}}}"),
@@ -352,32 +456,7 @@ fn rtf_object_data_starts_only_where_the_reference_starts_it() {
         assert!(found_in(without_a_start).is_empty(), "{REQUIREMENT}");
     }
 
-    let dropped_by_its_parameter = format!(
-        "{{\\rtf1{{\\object9999999999999999999{{\\*\\objdata {}}}}}}}",
-        hex(&packaged(&text_holding(
-            b"nothing",
-            "after a dropped word",
-            300
-        )))
-    );
-    assert_eq!(
-        found_with_limits(
-            &directory,
-            &compiled.image,
-            dropped_by_its_parameter.as_bytes()
-        ),
-        (vec![], vec!["damaged-structure".to_owned()]),
-        "{REQUIREMENT}: a word dropped by an overflowing parameter"
-    );
-    assert_eq!(
-        native_verdict(
-            &directory,
-            &compiled.image,
-            dropped_by_its_parameter.as_bytes()
-        ),
-        (json!("NotWhollyScanned"), json!(["DamagedStructure"])),
-        "{REQUIREMENT}: a word dropped by an overflowing parameter"
-    );
+    a_word_dropped_by_its_parameter_is_named(&directory, &compiled.image, REQUIREMENT);
 
     let matching_nothing = text_holding(b"nothing", "before an over-long word", 300);
     let over_long_word = embedding(&format!(
@@ -888,10 +967,7 @@ fn rtf_object_data_nested_deeper_than_its_setting_ends_the_reading() {
         found_with_limits(&directory, &compiled.image, &nested_so_deep(65_537)),
         (
             vec![sha256(&outer)],
-            vec![
-                "damaged-structure".to_owned(),
-                "rtf-object-data-depth".to_owned()
-            ]
+            vec!["rtf-object-data-depth".to_owned()]
         ),
         "{REQUIREMENT}"
     );

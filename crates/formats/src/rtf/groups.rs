@@ -87,7 +87,15 @@ impl Groups {
         }
     }
 
-    fn inside_object_data(&self) -> bool {
+    pub fn records_open(&self) -> u64 {
+        u64::try_from(self.paused.len()).unwrap_or(u64::MAX)
+    }
+
+    pub const fn opening_a_group_keeps_a_record(&self) -> bool {
+        !matches!(self.current.object_data, ObjectData::NotRead)
+    }
+
+    pub fn inside_object_data(&self) -> bool {
         !self.paused.is_empty() || matches!(self.current.object_data, ObjectData::Read(_))
     }
 

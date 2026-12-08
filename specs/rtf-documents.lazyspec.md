@@ -16,12 +16,14 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - A packaged object holding no file yields nothing and reports damaged structure.
 - An object whose class is not `Package` and whose native data does not start `D0 CF` is read the same way, and names `not-built`, since its native data is not read as its own class.
 - A detection in an object is reported on it, and the container it is tested in is the RTF document.
-- A document holding a `\pict`, `\datastore`, `\result` or `\bin` destination, whose content is not extracted, names `rtf-content-outside-object-data`, so with nothing detected it is not wholly scanned; one holding only object data is not.
+- When the signature databases switch RTF reading off, the document is not opened and names `rtf-document`, so with nothing detected it is not wholly scanned.
+- A document holding a `\pict`, `\datastore`, `\result` or `\bin` destination outside object data, whose content is not extracted, names `rtf-content-outside-object-data`, so with nothing detected it is not wholly scanned; one holding only object data is not, even when such a word interrupts it.
 
 ## RTF Object Data Starts Only Where The Reference Starts It
 
 - `\objdata` starts object data only when the byte right after it is a space, and only after an `\object` control word ended by anything but a letter or white space, anywhere earlier in the document.
 - A `}` without its `{` forgets every `\object` before it.
+- A following `\object` or `\objdata` word ends the object data of its group only once text has followed `\objdata `; before any text, object data stays on and the hex after the word is read.
 - Control words are matched whatever their case.
 - A control word whose parameter overflows is dropped, and reports damaged structure.
 - A control word is read up to its 32nd letter and then dropped, and the byte after the 32nd letter is read again as after any word: `\`, `{` and `}` keep their meaning, and any other byte starts text. When that byte is a letter, a digit or `-`, the drop reports damaged structure.
@@ -40,7 +42,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - A packaged file running past the end of its object is cut to whole 8,192-byte blocks, and reports damaged structure.
 - Bytes a cut to whole blocks leaves out report damaged structure, so the scan is not wholly scanned.
 - An object ended before its size field yields nothing.
-- An object ended before its declared size reports damaged structure.
+- An object ended before its declared size reports damaged structure, unless a limit ended the reading, which is named instead.
 
 ## An RTF Object Header Is Read Only As The Reference Reads It
 

@@ -426,6 +426,34 @@ pub fn peak_heap_bytes_to_scan(image: &Path, input: &Path, into: &Path) -> Outco
     peak_heap_of(&profile)
 }
 
+pub struct NativeScan {
+    pub peak_heap_bytes: u64,
+    pub result: Value,
+}
+
+pub fn native_scan_under_massif(
+    image: &Path,
+    settings: &[String],
+    input: &Path,
+    into: &Path,
+) -> Outcome<NativeScan> {
+    let profile = into.join("massif.out");
+    let output = Command::new("valgrind")
+        .arg("--tool=massif")
+        .arg(format!("--massif-out-file={}", profile.display()))
+        .arg(&release_binaries()?.debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input)
+        .output()?;
+    Ok(NativeScan {
+        peak_heap_bytes: peak_heap_of(&profile)?,
+        result: serde_json::from_slice(&output.stdout)?,
+    })
+}
+
 pub struct ScanHoldingProducedBytes {
     pub peak_heap_bytes: u64,
     pub seen: Vec<Value>,
