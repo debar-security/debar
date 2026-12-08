@@ -1,10 +1,12 @@
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 
 pub(crate) struct FarReaching<K, T> {
     in_ready_order: BinaryHeap<Reverse<Waiting<K, T>>>,
     waiting_anchors: BTreeMap<K, BTreeMap<u64, usize>>,
-    held: BTreeMap<K, Vec<Held<T>>>,
+    held_in_anchor_order: BTreeMap<K, VecDeque<Held<T>>>,
+    anchors: Multiset,
+    first_starts: Multiset,
     arrivals: u64,
 }
 
@@ -58,7 +60,9 @@ impl<K, T> Default for FarReaching<K, T> {
         Self {
             in_ready_order: BinaryHeap::new(),
             waiting_anchors: BTreeMap::new(),
-            held: BTreeMap::new(),
+            held_in_anchor_order: BTreeMap::new(),
+            anchors: Multiset::default(),
+            first_starts: Multiset::default(),
             arrivals: 0,
         }
     }
@@ -74,6 +78,7 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
             .entry(place.anchor)
             .or_default();
         *count = count.saturating_add(1);
+        self.count_in(place.anchor, place.first_start);
         self.in_ready_order.push(Reverse(Waiting {
             place,
             arrival: self.arrivals,
@@ -87,7 +92,7 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.in_ready_order.is_empty() && self.held.is_empty()
+        self.in_ready_order.is_empty() && self.held_in_anchor_order.is_empty()
     }
 
     pub(crate) fn first_ready_position(&self) -> Option<u64> {
@@ -109,6 +114,7 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
                 self.waiting_anchors.remove(&first.signature);
             }
         }
+        self.count_out(first.place.anchor, first.place.first_start);
         Some((first.signature, first.place, first.candidate))
     }
 
@@ -117,60 +123,96 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
     }
 
     pub(crate) fn waits_before(&self, signature: K, anchor: u64) -> bool {
+        self.earliest_waiting(signature)
+            .is_some_and(|earliest| earliest < anchor)
+    }
+
+    fn earliest_waiting(&self, signature: K) -> Option<u64> {
         self.waiting_anchors
             .get(&signature)
             .and_then(|anchors| anchors.first_key_value())
-            .is_some_and(|(earliest, _)| *earliest < anchor)
+            .map(|(earliest, _)| *earliest)
     }
 
     pub(crate) fn hold(&mut self, signature: K, anchor: u64, first_start: u64, candidate: T) {
-        self.held.entry(signature).or_default().push(Held {
-            anchor,
-            first_start,
-            candidate,
-        });
+        self.count_in(anchor, first_start);
+        let held = self.held_in_anchor_order.entry(signature).or_default();
+        let at = held.partition_point(|earlier| earlier.anchor <= anchor);
+        held.insert(
+            at,
+            Held {
+                anchor,
+                first_start,
+                candidate,
+            },
+        );
     }
 
     pub(crate) fn release(&mut self, signature: K) -> Vec<T> {
-        let Some(held) = self.held.remove(&signature) else {
+        let still_waiting_from = self.earliest_waiting(signature);
+        let Some(held) = self.held_in_anchor_order.get_mut(&signature) else {
             return Vec::new();
         };
-        let (released, still_held): (Vec<Held<T>>, Vec<Held<T>>) = held
-            .into_iter()
-            .partition(|held| !self.waits_before(signature, held.anchor));
-        if !still_held.is_empty() {
-            self.held.insert(signature, still_held);
+        let released_up_to = held.partition_point(|held| {
+            still_waiting_from.is_none_or(|earliest| held.anchor <= earliest)
+        });
+        let released: Vec<Held<T>> = held.drain(..released_up_to).collect();
+        if held.is_empty() {
+            self.held_in_anchor_order.remove(&signature);
         }
-        released.into_iter().map(|held| held.candidate).collect()
+        released
+            .into_iter()
+            .map(|held| {
+                self.count_out(held.anchor, held.first_start);
+                held.candidate
+            })
+            .collect()
     }
 
     pub(crate) fn earliest_anchor(&self) -> Option<u64> {
-        let waiting = self
-            .waiting_anchors
-            .values()
-            .filter_map(|anchors| anchors.first_key_value().map(|(anchor, _)| *anchor));
-        let held = self
-            .held
-            .values()
-            .flat_map(|held| held.iter().map(|held| held.anchor));
-        waiting.chain(held).min()
+        self.anchors.least()
     }
 
     pub(crate) fn earliest_first_start(&self) -> Option<u64> {
-        let waiting = self
-            .in_ready_order
-            .iter()
-            .map(|Reverse(waiting)| waiting.place.first_start);
-        let held = self
-            .held
-            .values()
-            .flat_map(|held| held.iter().map(|held| held.first_start));
-        waiting.chain(held).min()
+        self.first_starts.least()
+    }
+
+    fn count_in(&mut self, anchor: u64, first_start: u64) {
+        self.anchors.insert(anchor);
+        self.first_starts.insert(first_start);
+    }
+
+    fn count_out(&mut self, anchor: u64, first_start: u64) {
+        self.anchors.remove(anchor);
+        self.first_starts.remove(first_start);
     }
 
     pub(crate) fn clear(&mut self) {
-        self.in_ready_order.clear();
-        self.waiting_anchors.clear();
-        self.held.clear();
+        *self = Self::default();
+    }
+}
+
+#[derive(Default)]
+struct Multiset {
+    counts: BTreeMap<u64, usize>,
+}
+
+impl Multiset {
+    fn insert(&mut self, value: u64) {
+        let count = self.counts.entry(value).or_default();
+        *count = count.saturating_add(1);
+    }
+
+    fn remove(&mut self, value: u64) {
+        if let Some(count) = self.counts.get_mut(&value) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.counts.remove(&value);
+            }
+        }
+    }
+
+    fn least(&self) -> Option<u64> {
+        self.counts.first_key_value().map(|(least, _)| *least)
     }
 }
