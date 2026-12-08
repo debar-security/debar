@@ -183,9 +183,15 @@ fn compression_of(chosen: u8) -> u16 {
     match chosen & 3 {
         0 => STORED,
         1 => MSZIP,
-        2 => QUANTUM | (QUANTUM_SMALLEST_WINDOW + window % QUANTUM_WINDOWS) << WINDOW_SHIFT,
-        _ => LZX | (LZX_SMALLEST_WINDOW + window % LZX_WINDOWS) << WINDOW_SHIFT,
+        2 => QUANTUM | windowed(QUANTUM_SMALLEST_WINDOW, window, QUANTUM_WINDOWS),
+        _ => LZX | windowed(LZX_SMALLEST_WINDOW, window, LZX_WINDOWS),
     }
+}
+
+fn windowed(smallest: u16, chosen: u16, windows: u16) -> u16 {
+    smallest
+        .wrapping_add(chosen.checked_rem(windows).unwrap_or(0))
+        .wrapping_shl(u32::from(WINDOW_SHIFT))
 }
 
 struct Bounds {
