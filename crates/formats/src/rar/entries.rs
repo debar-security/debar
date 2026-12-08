@@ -149,7 +149,17 @@ impl Entries<'_> {
                 return Ok(());
             }
         };
-        if cut_short || fields_missing {
+        let data_past_the_end = next_at > self.object.length();
+        let size_taken_as_nothing = match &kind {
+            BlockKind::File(file) => file.data.has_a_size_taken_as_nothing(),
+            BlockKind::Comment(comment) => comment.data.has_a_size_taken_as_nothing(),
+            BlockKind::Main(_)
+            | BlockKind::HeadersEncrypted
+            | BlockKind::End
+            | BlockKind::Other
+            | BlockKind::ServiceData(_) => false,
+        };
+        if cut_short || fields_missing || data_past_the_end || size_taken_as_nothing {
             self.not_scanned(NotScanned::Damaged, context);
         }
         let opening = walk.position == 0;

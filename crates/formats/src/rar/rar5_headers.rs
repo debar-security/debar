@@ -377,17 +377,20 @@ impl Records {
             let size = records.number();
             let left = u64::try_from(records.left()).unwrap_or(u64::MAX);
             if size == 0 || left == 0 || size > left || i64::try_from(size).is_err() {
+                found.fields_overrun = true;
                 break;
             }
             let Some((size, next)) = usize::try_from(size)
                 .ok()
                 .and_then(|size| Some((size, records.at.checked_add(size)?)))
             else {
+                found.fields_overrun = true;
                 break;
             };
             let mut record = records.record(size);
             let record_type = record.number();
             if record.at > size {
+                found.fields_overrun = true;
                 break;
             }
             match record_type {
@@ -524,6 +527,32 @@ mod tests {
             panic!("refused");
         };
         assert!(read_past.fields_missing);
+    }
+
+    #[test]
+    fn a_record_whose_size_overruns_the_extra_area_ends_the_records_and_is_named() {
+        let encryption = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        for malformed in [&[0, 9][..], &[9, 9][..]] {
+            let records = [malformed, &encryption[..]].concat();
+            let extra_size = u8::try_from(records.len()).unwrap();
+            let read = read(block(&file_header(extra_size, &records)));
+            let Read::Block(parsed) = read.clone() else {
+                panic!("refused");
+            };
+            assert!(parsed.fields_missing, "{malformed:?}");
+            assert!(!encrypted(read), "{malformed:?}");
+        }
+    }
+
+    #[test]
+    fn a_record_read_past_its_size_takes_the_next_records_bytes_as_the_reference_does() {
+        let version_taken_from_the_next_byte = [1, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let read = read(block(&file_header(3, &version_taken_from_the_next_byte)));
+        let Read::Block(parsed) = read.clone() else {
+            panic!("refused");
+        };
+        assert!(parsed.fields_missing);
+        assert!(encrypted(read));
     }
 
     #[test]

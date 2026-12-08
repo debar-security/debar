@@ -94,6 +94,11 @@ impl EntryData {
     pub fn length_stored(&self) -> u64 {
         not_negative(self.packed_size).min(not_negative(self.size_passed()))
     }
+
+    pub fn has_a_size_taken_as_nothing(&self) -> bool {
+        not_negative(self.packed_size) != self.packed_size
+            || not_negative(self.size_passed()) != self.size_passed()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,13 +162,23 @@ mod tests {
     }
 
     #[test]
-    fn a_size_with_its_top_bit_set_stores_nothing() {
-        let data = EntryData {
+    fn a_size_with_its_top_bit_set_is_taken_as_nothing_and_shown_to_be() {
+        for (packed_size, declared_size) in [(u64::MAX, Some(10)), (10, Some(1 << 63))] {
+            let data = EntryData {
+                at: 0,
+                packed_size,
+                declared_size,
+                content: Content::Stored,
+            };
+            assert_eq!(data.length_stored(), 0);
+            assert!(data.has_a_size_taken_as_nothing());
+        }
+        let whole = EntryData {
             at: 0,
-            packed_size: u64::MAX,
+            packed_size: 10,
             declared_size: Some(10),
             content: Content::Stored,
         };
-        assert_eq!(data.length_stored(), 0);
+        assert!(!whole.has_a_size_taken_as_nothing());
     }
 }

@@ -669,7 +669,43 @@ fn a_rar_ends_at_a_header_it_cannot_read() {
             ["damaged-structure"],
             "{REQUIREMENT} {format:?}"
         );
+
+        a_header_whose_data_runs_past_the_end_names_the_damage(format, &directory, &compiled);
     }
+}
+
+fn a_header_whose_data_runs_past_the_end_names_the_damage(
+    format: Format,
+    directory: &Path,
+    compiled: &CompiledImage,
+) {
+    const REQUIREMENT: &str = "A RAR Ends At A Header It Cannot Read";
+    let body = text_holding(b"MEMBERBODY", "a file", 6);
+    for (case, entry) in [
+        ("compressed", Entry::file("packed.txt", &body).compressed()),
+        ("service data", Entry::service("ACL", &body)),
+    ] {
+        let whole = rar_archive(format, &[entry]);
+        let cut_at = position_of(&whole, b"MEMBERBODY");
+        let found = objects(directory, &compiled.image, &whole[..cut_at], &[]);
+        assert!(
+            limits(&found[0]).contains(&"damaged-structure".to_owned()),
+            "{REQUIREMENT} {format:?} {case}: {:?}",
+            limits(&found[0])
+        );
+    }
+
+    let archive = rar_archive(format, &[Entry::file("huge.txt", &body).declaring(1 << 63)]);
+    let found = objects(directory, &compiled.image, &archive, &[]);
+    assert!(
+        limits(&found[0]).contains(&"damaged-structure".to_owned()),
+        "{REQUIREMENT} {format:?} top bit: {:?}",
+        limits(&found[0])
+    );
+    assert!(
+        !hashes(&members(&found)).contains(&sha256(&body)),
+        "{REQUIREMENT} {format:?} top bit"
+    );
 }
 
 #[test]
