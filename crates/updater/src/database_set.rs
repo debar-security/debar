@@ -82,6 +82,7 @@ impl DatabaseSet {
         let mut taken = Vec::new();
         for database in offered {
             let record = &database.record;
+            refuse_unless_the_format_lists(record)?;
             refuse_below_a_floor(
                 record,
                 [
@@ -105,6 +106,7 @@ impl DatabaseSet {
             .filter(|record| !taken.iter().any(|taken| taken.record.name == record.name))
             .collect();
         for record in &kept {
+            refuse_unless_the_format_lists(record)?;
             refuse_below_a_floor(
                 record,
                 [
@@ -150,6 +152,15 @@ impl DatabaseSet {
             .iter()
             .map(|record| record.bytes)
             .fold(0, u64::saturating_add)
+    }
+}
+
+fn refuse_unless_the_format_lists(record: &DatabaseRecord) -> Result<(), UpdateError> {
+    match release_floor(&record.name) {
+        Some(_) => Ok(()),
+        None => Err(UpdateError::NotAListedDatabase {
+            database: record.name.clone(),
+        }),
     }
 }
 
@@ -202,4 +213,70 @@ pub(crate) fn refuse_a_stale_set(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{DatabaseRecord, DatabaseSet, MinimumVersions, SignedTime};
+    use crate::UpdateSettings;
+    use crate::staging::TakenDatabase;
+    use crate::update_error::UpdateError;
+
+    fn settings() -> UpdateSettings {
+        UpdateSettings {
+            image_path: "/nowhere/image".into(),
+            directory: "/nowhere".into(),
+            own_databases: None,
+            minimum_versions: Vec::new(),
+            max_age: None,
+            compile_memory: 0,
+            compile_time: std::time::Duration::ZERO,
+            download_size: 0,
+            download_time: std::time::Duration::ZERO,
+            confinement_required: false,
+        }
+    }
+
+    fn offered(name: &str, version: u32) -> TakenDatabase {
+        TakenDatabase {
+            record: DatabaseRecord {
+                name: name.to_owned(),
+                version,
+                signed_time: SignedTime::SecondsSinceTheEpoch(1),
+                bytes: 1,
+                files: vec![format!("{name}.cvd")],
+            },
+            files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_database_the_format_part_does_not_list_is_refused_however_new() {
+        let refused = DatabaseSet::from_current_and_taken(
+            None,
+            vec![offered("daily", 30_000), offered("safebrowsing", 99_999)],
+            &MinimumVersions::from_settings(&[]),
+            &settings(),
+        );
+        assert!(matches!(
+            refused,
+            Err(UpdateError::NotAListedDatabase { database }) if database == "safebrowsing"
+        ));
+    }
+
+    #[test]
+    fn every_database_is_held_to_its_own_floor() {
+        let refused = DatabaseSet::from_current_and_taken(
+            None,
+            vec![offered("daily", 30_000), offered("main", 1)],
+            &MinimumVersions::from_settings(&[]),
+            &settings(),
+        );
+        assert!(matches!(
+            refused,
+            Err(UpdateError::BelowItsFloor { database, .. }) if database == "main"
+        ));
+    }
 }

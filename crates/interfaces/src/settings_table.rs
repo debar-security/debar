@@ -763,9 +763,9 @@ pub fn settings_table() -> [Setting; 41] {
                 default: DEFAULT_DOWNLOAD_SIZE,
                 largest: LARGEST_DOWNLOAD_SIZE,
             },
-            does: "The largest file `debar update` reads from its source; a larger one fails the update.",
+            does: "The most bytes `debar update` reads from one source folder, every file it takes together; more fails the update.",
             bound: Bound::Resource {
-                bounds: "the bytes of one file taken in",
+                bounds: "the bytes taken in from one source folder",
                 sizing: "each file taken is held in memory while it is verified",
             },
             per_request: PerRequest::NotAllowed,
@@ -778,9 +778,9 @@ pub fn settings_table() -> [Setting; 41] {
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_DOWNLOAD_TIME_MILLISECONDS),
             },
-            does: "How long reading one file from the source may take; a read still blocked then, as on a stalled shared filesystem, fails the update and releases its locks.",
+            does: "How long `debar update` may take to list and read one source folder, every file together; a listing or read still blocked then, as on a stalled shared filesystem, fails the update and releases its locks.",
             bound: Bound::Resource {
-                bounds: "the time one file is read for",
+                bounds: "the time one source folder is taken in for",
                 sizing: "a read left blocked holds one thread until it returns",
             },
             per_request: PerRequest::NotAllowed,

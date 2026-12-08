@@ -6,15 +6,15 @@ use debar_clamav_update_rules::{
     SignatureForm, UpdateFile, detached_signature_name, update_file, verify_whole_database,
 };
 use debar_platform::filesystem::{
-    FilesystemError, make_private_folder, names_in, names_in_within, read_file,
-    read_regular_file_within, remove_folder_and_contents, size_of, size_of_within,
-    write_new_read_only_file,
+    FilesystemError, TimedReadError, make_private_folder, names_in, names_in_within, read_file,
+    read_regular_file_within, remove_folder_and_contents, size_of, write_new_read_only_file,
 };
 use debar_platform::randomness::fill_with_random_bytes;
+use debar_platform::stopwatch::Stopwatch;
 
-use crate::UpdateSettings;
 use crate::database_set::{DatabaseRecord, SignedTime};
 use crate::update_error::UpdateError;
+use crate::{UpdateSettings, refuse_without_room};
 
 pub(crate) const STAGING_PREFIX: &str = ".staging-";
 const RECEIVED_FOLDER: &str = "received";
@@ -47,15 +47,27 @@ impl Staging {
         settings: &UpdateSettings,
     ) -> Result<(), UpdateError> {
         let received = self.folder.join(RECEIVED_FOLDER);
-        for name in text_names_in_within(source, settings.download_time)? {
-            let contents = read_regular_file_within(
-                &source.join(&name),
-                settings.download_size,
-                settings.download_time,
-            )
-            .map_err(UpdateError::SourceRead)?;
-            write_new_read_only_file(&received.join(&name), &contents)
-                .map_err(UpdateError::Filesystem)?;
+        let mut intake = Intake::of_one_source(settings);
+        let names = intake.names_in(source)?;
+        let mut databases = Vec::new();
+        for name in &names {
+            match update_file(name) {
+                UpdateFile::WholeDatabase { .. } => databases.push(name),
+                UpdateFile::NotWholeAndSigned => {
+                    return Err(UpdateError::NotWholeAndSigned { file: name.clone() });
+                }
+                UpdateFile::DetachedSignature | UpdateFile::Patch | UpdateFile::NotADatabase => {}
+            }
+        }
+        for database in databases {
+            let contents = intake.read(&source.join(database))?;
+            let signature =
+                detached_signature_name(database, &contents).map_err(UpdateError::NotVerified)?;
+            keep(&received, database, &contents, settings)?;
+            if names.contains(&signature) {
+                let detached = intake.read(&source.join(&signature))?;
+                keep(&received, &signature, &detached, settings)?;
+            }
         }
         Ok(())
     }
@@ -131,10 +143,73 @@ pub(crate) fn text_names_in(folder: &Path) -> Result<Vec<String>, UpdateError> {
         .collect()
 }
 
-pub(crate) fn text_names_in_within(
-    folder: &Path,
-    time: Duration,
-) -> Result<Vec<String>, UpdateError> {
+fn keep(
+    received: &Path,
+    name: &str,
+    contents: &[u8],
+    settings: &UpdateSettings,
+) -> Result<(), UpdateError> {
+    refuse_without_room(settings, u64::try_from(contents.len()).unwrap_or(u64::MAX))?;
+    write_new_read_only_file(&received.join(name), contents).map_err(UpdateError::Filesystem)
+}
+
+pub(crate) struct Intake<'a> {
+    settings: &'a UpdateSettings,
+    stopwatch: Stopwatch,
+    bytes_left: u64,
+}
+
+impl<'a> Intake<'a> {
+    pub(crate) fn of_one_source(settings: &'a UpdateSettings) -> Self {
+        Self {
+            settings,
+            stopwatch: Stopwatch::start(),
+            bytes_left: settings.download_size,
+        }
+    }
+
+    fn time_left(&self, path: &Path) -> Result<Duration, UpdateError> {
+        let left = self
+            .settings
+            .download_time
+            .saturating_sub(self.stopwatch.elapsed());
+        if left.is_zero() {
+            return Err(UpdateError::SourceRead(TimedReadError::OutOfTime {
+                path: path.to_path_buf(),
+                time: self.settings.download_time,
+            }));
+        }
+        Ok(left)
+    }
+
+    fn against_the_whole_deadline(&self, error: UpdateError) -> UpdateError {
+        match error {
+            UpdateError::SourceRead(TimedReadError::OutOfTime { path, .. }) => {
+                UpdateError::SourceRead(TimedReadError::OutOfTime {
+                    path,
+                    time: self.settings.download_time,
+                })
+            }
+            other => other,
+        }
+    }
+
+    pub(crate) fn names_in(&self, folder: &Path) -> Result<Vec<String>, UpdateError> {
+        text_names_in_within(folder, self.time_left(folder)?)
+            .map_err(|error| self.against_the_whole_deadline(error))
+    }
+
+    pub(crate) fn read(&mut self, path: &Path) -> Result<Vec<u8>, UpdateError> {
+        let contents = read_regular_file_within(path, self.bytes_left, self.time_left(path)?)
+            .map_err(|error| self.against_the_whole_deadline(UpdateError::SourceRead(error)))?;
+        self.bytes_left = self
+            .bytes_left
+            .saturating_sub(u64::try_from(contents.len()).unwrap_or(u64::MAX));
+        Ok(contents)
+    }
+}
+
+fn text_names_in_within(folder: &Path, time: Duration) -> Result<Vec<String>, UpdateError> {
     names_in_within(folder, time)
         .map_err(UpdateError::SourceRead)?
         .into_iter()
@@ -152,13 +227,4 @@ pub(crate) fn random_name(prefix: &str) -> Result<String, UpdateError> {
         let _ = write!(name, "{byte:02x}");
         name
     }))
-}
-
-pub(crate) fn bytes_in(source: &Path, time: Duration) -> Result<u64, UpdateError> {
-    let mut bytes = 0u64;
-    for name in text_names_in_within(source, time)? {
-        let size = size_of_within(&source.join(name), time).map_err(UpdateError::SourceRead)?;
-        bytes = bytes.saturating_add(size);
-    }
-    Ok(bytes)
 }

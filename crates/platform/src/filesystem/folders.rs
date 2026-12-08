@@ -227,13 +227,6 @@ pub fn names_in_within(folder: &Path, time: Duration) -> Result<Vec<OsString>, T
     })
 }
 
-pub fn size_of_within(path: &Path, time: Duration) -> Result<u64, TimedReadError> {
-    let inspected = path.to_path_buf();
-    finish_within(path, time, move || {
-        size_of(&inspected).map_err(TimedReadError::Filesystem)
-    })
-}
-
 fn finish_within<T: Send + 'static>(
     path: &Path,
     time: Duration,

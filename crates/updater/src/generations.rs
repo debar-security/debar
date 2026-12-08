@@ -10,7 +10,7 @@ use debar_platform::filesystem::{
 
 use crate::compiler_child::{CompileConfinement, compile_in_a_child};
 use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
-use crate::staging::{STAGING_PREFIX, random_name, text_names_in, text_names_in_within};
+use crate::staging::{Intake, STAGING_PREFIX, random_name, text_names_in};
 use crate::update_error::UpdateError;
 use crate::{ImageCheck, UpdateSettings};
 
@@ -195,14 +195,10 @@ impl OwnDatabases {
     }
 
     fn read_folder(folder: &Path, settings: &UpdateSettings) -> Result<Self, UpdateError> {
+        let mut intake = Intake::of_one_source(settings);
         let mut files = Vec::new();
-        for name in text_names_in_within(folder, settings.download_time)? {
-            let contents = read_regular_file_within(
-                &folder.join(&name),
-                settings.download_size,
-                settings.download_time,
-            )
-            .map_err(UpdateError::SourceRead)?;
+        for name in intake.names_in(folder)? {
+            let contents = intake.read(&folder.join(&name))?;
             files.push((name, contents));
         }
         Ok(Self { files })

@@ -462,14 +462,14 @@ fn update_command(options: &[OsString]) -> ExitCode {
         }
         Ok(UpdateRequest::Update { from, given }) => (from, given),
         Err(refusal) => {
-            eprintln!("debar: {refusal}\n{UPDATE_USAGE}");
+            eprintln!("debar: {}\n{UPDATE_USAGE}", terminal_safe(&refusal));
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
     let settings = match EffectiveSettings::from_given(&given) {
         Ok(effective) => effective.update_settings(),
         Err(error) => {
-            eprintln!("debar: {error}");
+            eprintln!("debar: {}", terminal_safe(&error.to_string()));
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };

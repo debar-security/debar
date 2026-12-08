@@ -145,7 +145,6 @@ fn update_through(
     staging: &Staging,
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
-    refuse_without_room(settings, staging::bytes_in(source, settings.download_time)?)?;
     staging.receive(source, settings)?;
     let taken = staging.verify()?;
     let own_databases = generations::OwnDatabases::read(settings)?;
@@ -245,7 +244,10 @@ fn take_both_locks(
     Ok([directory_lock, image_lock])
 }
 
-fn refuse_without_room(settings: &UpdateSettings, needed: u64) -> Result<(), UpdateError> {
+pub(crate) fn refuse_without_room(
+    settings: &UpdateSettings,
+    needed: u64,
+) -> Result<(), UpdateError> {
     let free = free_bytes_for_this_user(&settings.directory).map_err(UpdateError::Filesystem)?;
     if free < needed {
         return Err(UpdateError::NoRoom {

@@ -409,6 +409,26 @@ fn a_folder_read_that_does_not_return_fails_the_update_within_update_download_ti
         !text(&next.stderr).contains("holds the lock"),
         "{REQUIREMENT}: {next:?}"
     );
+
+    let deployment = Deployment::new("several-stalled", &[]);
+    for database in ["main.cvd", "daily.cvd", "bytecode.cvd"] {
+        run(Command::new("mkfifo").arg(deployment.source.join(database))).unwrap();
+    }
+    let started = Instant::now();
+    let output = deployment.update(&["--update.download-time=3s"]);
+    assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
+    assert!(
+        started.elapsed() < Duration::from_secs(9),
+        "{REQUIREMENT}: three stalled reads took {:?}",
+        started.elapsed()
+    );
+
+    let deployment = Deployment::new("unread-files", EVERY_PINNED_FILE.as_slice());
+    for never_read in ["notes.txt", "daily-1.cdiff", "other-1.cvd.sign"] {
+        run(Command::new("mkfifo").arg(deployment.source.join(never_read))).unwrap();
+    }
+    let output = deployment.update(&["--update.download-time=60s"]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
 }
 
 #[test]

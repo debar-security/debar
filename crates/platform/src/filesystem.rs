@@ -12,7 +12,7 @@ pub use folders::{
     FileIdentity, FolderLock, FolderLockError, FolderRefusal, TimedReadError, hard_link,
     identity_of, make_folder_read_only, make_private_folder, names_in, names_in_within,
     on_the_same_filesystem, read_regular_file_within, refuse_unless_only_this_user_may_write,
-    remove_file, remove_folder_and_contents, rename, size_of, size_of_within, sync_folder,
+    remove_file, remove_folder_and_contents, rename, size_of, sync_folder,
     write_new_read_only_file,
 };
 pub use free_space::free_bytes_for_this_user;

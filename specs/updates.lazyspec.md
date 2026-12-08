@@ -52,6 +52,8 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 ## A Folder Read That Does Not Return Fails The Update Within update.download-time
 
 - The update ends and exits 1, and the next update runs.
+- Several stalled databases fail the update within one `update.download-time`, not one per file.
+- A file that is neither a whole database nor its detached signature is never read.
 
 ## An Update Refuses Folders Other Users Could Write, And Runs Only Once At A Time
 

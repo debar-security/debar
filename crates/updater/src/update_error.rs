@@ -28,6 +28,9 @@ pub enum UpdateError {
         file: String,
     },
     NotVerified(VerificationError),
+    NotAListedDatabase {
+        database: String,
+    },
     BelowItsFloor {
         database: String,
         version: u32,
@@ -97,6 +100,10 @@ impl fmt::Display for UpdateError {
                 "{file} is not a whole database its publisher signed, so the folder is refused"
             ),
             Self::NotVerified(error) => write!(formatter, "{error}"),
+            Self::NotAListedDatabase { database } => write!(
+                formatter,
+                "{database} is not a database the format part lists, so it has no floor to hold it to"
+            ),
             Self::BelowItsFloor {
                 database,
                 version,
