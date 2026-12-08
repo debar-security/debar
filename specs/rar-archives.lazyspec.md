@@ -15,6 +15,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - Directories and links are not objects.
 - A file whose data fails its checksum is scanned all the same.
 - A detection in a file is reported on the file.
+- A stored file the depth limit refuses ends the archive: no entry after it is tested or scanned.
 
 ## Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position
 
@@ -35,7 +36,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - The comment is the one in a RAR 1.5 to 2.x main header, or else the first one before the archive's first file header.
 - It is the same object whatever `memory.produced-bytes` holds.
 - A comment of four characters or fewer is not an object.
-- A comment the depth limit refuses ends the archive: no entry after it is tested or scanned.
+- A comment the depth or scan-size limit refuses ends the archive: no entry after it is tested or scanned.
 - A comment whose data fails its checksum, or one in an archive whose headers up to and including its first file header fail theirs or are refused as broken, is not an object, and `damaged-structure` is named among the limits reached.
 - A RAR 5 header there that the end of the file cuts short, or any header whose fields run out, names the damage and leaves the comment an object; a RAR 1.5 to 4.x header cut within its first 7 bytes has a header size of 0, so it is broken.
 

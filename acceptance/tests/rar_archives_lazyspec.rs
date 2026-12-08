@@ -140,6 +140,7 @@ fn position_of(haystack: &[u8], needle: &[u8]) -> usize {
 #[test]
 fn a_rars_stored_files_are_scanned_as_objects_of_their_own() {
     const REQUIREMENT: &str = "A RAR's Stored Files Are Scanned As Objects Of Their Own";
+    a_stored_file_refused_for_depth_ends_the_walk();
     let first = text_holding(b"MEMBERBODY", "the first file", 7);
     let linked = text_holding(b"MEMBERBODY", "the target of a link", 3);
     let declared_shorter = text_holding(b"nothing", "a file declaring fewer bytes", 6);
@@ -293,6 +294,79 @@ fn each_rar_entry_is_tested_against_container_signatures_by_its_name_sizes_encry
             ["damaged-structure"],
             "{REQUIREMENT} {format:?}"
         );
+    }
+}
+
+fn a_stored_file_refused_for_depth_ends_the_walk() {
+    const REQUIREMENT: &str = "A RAR's Stored Files Are Scanned As Objects Of Their Own";
+    let first = text_holding(b"nothing", "the first file", 3);
+    let second = text_holding(b"nothing", "the second file", 3);
+    let (directory, compiled) = databases(
+        "rar-member-depth",
+        "Test.First:CL_TYPE_RAR:*:^first\\.txt$:*:*:*:*:*:\nTest.Second:CL_TYPE_RAR:*:^second\\.txt$:*:*:*:*:*:\n",
+    );
+    for format in Format::ALL {
+        let archive = rar_archive(
+            format,
+            &[
+                Entry::file("first.txt", &first),
+                Entry::file("second.txt", &second),
+            ],
+        );
+        for (deepest, second_tested) in [("2", true), ("1", false)] {
+            let found = objects(
+                &directory,
+                &compiled.image,
+                &archive,
+                &["--max-recursion", deepest],
+            );
+
+            let tested = distinct(&found[0]);
+            assert!(
+                tested.contains(&"Test.First.UNOFFICIAL".to_owned())
+                    && tested.contains(&"Test.Second.UNOFFICIAL".to_owned()) == second_tested,
+                "{REQUIREMENT} {format:?} at --max-recursion {deepest}: {tested:?}"
+            );
+            assert!(
+                second_tested || limits(&found[0]).contains(&"recursion".to_owned()),
+                "{REQUIREMENT} {format:?} at --max-recursion {deepest}"
+            );
+        }
+    }
+}
+
+fn a_comment_refused_for_scan_size_ends_the_walk(comment: &[u8], file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
+    const COMMENT_OBJECT_LENGTH: usize = 32;
+    let (directory, compiled) = databases(
+        "rar-comment-scan-size",
+        "Test.Named:CL_TYPE_RAR:*:^file\\.txt$:*:*:*:*:*:\n",
+    );
+    for format in Format::ALL {
+        let archive = Archive::new(format, &[Entry::file("file.txt", file)])
+            .with_comment(comment)
+            .bytes();
+        for (room, tested) in [
+            (archive.len() + COMMENT_OBJECT_LENGTH, true),
+            (archive.len() + COMMENT_OBJECT_LENGTH - 1, false),
+        ] {
+            let found = objects(
+                &directory,
+                &compiled.image,
+                &archive,
+                &["--max-scan-size", &room.to_string()],
+            );
+
+            assert_eq!(
+                distinct(&found[0]).contains(&"Test.Named.UNOFFICIAL".to_owned()),
+                tested,
+                "{REQUIREMENT} {format:?} scan size {room}"
+            );
+            assert!(
+                limits(&found[0]).contains(&"scan-size".to_owned()),
+                "{REQUIREMENT} {format:?} scan size {room}"
+            );
+        }
     }
 }
 
@@ -520,6 +594,7 @@ fn a_rars_comment_is_scanned_before_its_entries() {
     rar5_comment_text_is_converted_as_names_are(&file);
     a_comment_is_withheld_when_an_opening_header_is_broken(comment);
     a_comment_refused_for_depth_ends_the_walk(comment, &file);
+    a_comment_refused_for_scan_size_ends_the_walk(comment, &file);
 
     let (directory, compiled) = databases("rar-comment-no-room", "");
     for format in Format::ALL {
