@@ -10,7 +10,7 @@ use debar_formats::{
 };
 use debar_image::{
     Category, Digest, EngineAlert, HashPurpose, HashSignature, HashedSize, Image, Indicator,
-    KindDescription, ObjectKind, OwnBytes, PatternOutcome, PatternSignature, Placement,
+    KindDescription, MagicTable, ObjectKind, OwnBytes, PatternOutcome, PatternSignature, Placement,
     RecognitionRank, TypeFinding,
 };
 use debar_matching::{DigestNeed, ObjectDigests};
@@ -18,12 +18,12 @@ use debar_platform::input::InputError;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     CertificateTrust, Completion, Facts, FinishedObject, FormatModules, LayerId, Limit, Matching,
-    ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime,
+    NotScannedRecords, ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime,
     SpillOfTheProcess, Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
     ContainerWriter, RECOGNITION, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER,
-    TEST_CONTAINER_MODULE, add_body, exact, signed_test_container_image_builder,
+    TEST_CONTAINER_MODULE, add_body, describe, exact, signed_test_container_image_builder,
 };
 
 const LISTING_CERTIFICATES: &[&dyn FormatModule] =
@@ -669,6 +669,68 @@ fn a_certificate_table_that_leaves_content_unscanned_never_trusts_and_leaves_no_
     );
 }
 
+const MAGIC_OF_A_KIND_NOTHING_OPENS: &[u8] = b"LHA!";
+
+fn scanned_knowing_a_kind_nothing_opens(
+    file: &[u8],
+    not_scanned: NotScannedRecords,
+) -> ScanReport {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    builder.add_type_magic(
+        MagicTable::Files,
+        0,
+        MAGIC_OF_A_KIND_NOTHING_OPENS,
+        ObjectKind::Lha,
+    );
+    describe(&mut builder, ObjectKind::Lha, None);
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    scan_with_modules(
+        &image,
+        &Held(file),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            certificate_trust: CertificateTrust::ByTrustingRules,
+            not_scanned,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut Unobserved,
+    )
+}
+
+#[test]
+fn a_certificate_table_holding_a_kind_nothing_opens_never_trusts_whether_records_are_kept_or_dropped()
+ {
+    let mut unopened = MAGIC_OF_A_KIND_NOTHING_OPENS.to_vec();
+    unopened.extend_from_slice(b" an archive nothing opens");
+    let table = ContainerWriter::new()
+        .stored(&unopened)
+        .end()
+        .raw(&[0u8; 64])
+        .finish();
+    let with_an_unopened_child = ContainerWriter::new()
+        .stored(&detected_part())
+        .trusted_by_its_signature(&table)
+        .end()
+        .finish();
+    let with_a_clean_table = signed_container_with_a_detected_part();
+
+    for not_scanned in [NotScannedRecords::Kept, NotScannedRecords::Dropped] {
+        let unopened_child =
+            scanned_knowing_a_kind_nothing_opens(&with_an_unopened_child, not_scanned);
+        let clean_table = scanned_knowing_a_kind_nothing_opens(&with_a_clean_table, not_scanned);
+
+        assert_ne!(unopened_child.verdict, Verdict::Trusted, "{not_scanned:?}");
+        assert!(
+            reported_names(&unopened_child).contains(&DETECTION),
+            "{not_scanned:?}"
+        );
+        assert_eq!(clean_table.verdict, Verdict::Trusted, "{not_scanned:?}");
+    }
+}
+
 const FACT_OF_OVERLAPPING_PARTS: u8 = 2;
 const OVERLAPPING_PARTS_ALERT: &str = "Test.Heuristics.OverlappingParts";
 
@@ -907,13 +969,17 @@ impl ObjectBytes for UnreadableWhereTheTableStarts<'_> {
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.file.read_at(offset, into)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         if offset == self.table_at {
             return Err(InputError::Unreadable {
                 offset,
                 reason: std::io::Error::other("the certificate table cannot be read again"),
             });
         }
-        self.file.read_at(offset, into)
+        self.file.read_again_at(offset, into)
     }
 }
 

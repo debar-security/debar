@@ -48,6 +48,7 @@ pub struct ReadCertificate {
     pub modulus: Vec<u8>,
     pub exponent: Vec<u8>,
     pub validity: Validity,
+    pub validity_as_written: Option<Validity>,
     pub uses: CertificateUses,
     pub may_issue_certificates: bool,
     pub digest_algorithm: Option<DigestAlgorithm>,
@@ -71,7 +72,39 @@ impl Validity {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidityReadings {
+    pub as_the_reference_reads_it: Validity,
+    pub as_written: Validity,
+}
+
+impl ValidityReadings {
+    pub fn of(as_the_reference_reads_it: Validity, as_written: Option<Validity>) -> Option<Self> {
+        as_written.map(|as_written| Self {
+            as_the_reference_reads_it,
+            as_written,
+        })
+    }
+
+    pub fn holds_at(self, moment: SecondsSinceTheEpoch) -> bool {
+        self.as_the_reference_reads_it.holds_at(moment) && self.as_written.holds_at(moment)
+    }
+
+    pub fn starts_no_earlier_than(self, moment: SecondsSinceTheEpoch) -> bool {
+        self.as_the_reference_reads_it.not_before >= moment && self.as_written.not_before >= moment
+    }
+
+    pub fn holds_at_each_start_of(self, issued: Self) -> bool {
+        self.holds_at(issued.as_the_reference_reads_it.not_before)
+            && self.holds_at(issued.as_written.not_before)
+    }
+}
+
 impl ReadCertificate {
+    pub fn validity_readings(&self) -> Option<ValidityReadings> {
+        ValidityReadings::of(self.validity, self.validity_as_written)
+    }
+
     pub fn as_embedded(&self) -> EmbeddedCertificate {
         EmbeddedCertificate {
             subject: self.subject,
@@ -112,7 +145,7 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
     let inner_algorithm = signature_algorithm(encoded, &mut fields)?;
     let issuer_name = encoded.expect(&mut fields, SEQUENCE)?;
     let issuer = encoded.sha1_of(issuer_name.contents)?;
-    let validity = validity(encoded, &mut fields)?;
+    let (validity, validity_as_written) = validity(encoded, &mut fields)?;
     let subject_name = encoded.expect(&mut fields, SEQUENCE)?;
     let subject = encoded.sha1_of(subject_name.contents)?;
     let (modulus, exponent) = rsa_key(encoded, &mut fields)?;
@@ -152,6 +185,7 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
         modulus,
         exponent,
         validity,
+        validity_as_written,
         uses,
         may_issue_certificates,
         digest_algorithm,
@@ -169,18 +203,30 @@ enum Version {
     Three,
 }
 
-fn validity(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<Validity> {
+fn validity(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<(Validity, Option<Validity>)> {
     let validity = encoded.expect(fields, SEQUENCE)?;
     let mut times = Cursor::over(validity.contents);
     let not_before = validity_time(encoded, &mut times)?;
     let not_after = validity_time(encoded, &mut times)?;
-    if not_before >= not_after || !times.is_empty() {
+    if not_before.as_the_reference_reads_it >= not_after.as_the_reference_reads_it
+        || !times.is_empty()
+    {
         return Err(Unread::Structure);
     }
-    Ok(Validity {
-        not_before,
-        not_after,
-    })
+    let as_written = match (not_before.as_written, not_after.as_written) {
+        (Some(not_before), Some(not_after)) if not_before < not_after => Some(Validity {
+            not_before,
+            not_after,
+        }),
+        _ => None,
+    };
+    Ok((
+        Validity {
+            not_before: not_before.as_the_reference_reads_it,
+            not_after: not_after.as_the_reference_reads_it,
+        },
+        as_written,
+    ))
 }
 
 fn rsa_key(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<(Vec<u8>, Vec<u8>)> {

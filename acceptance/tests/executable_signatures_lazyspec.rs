@@ -2289,6 +2289,80 @@ fn an_executables_signer_must_be_valid_at_the_validity_moment() {
 
     countersigned(REQUIREMENT, &chain);
     signing_times_read_within_their_field(REQUIREMENT, &chain);
+    valid_only_where_every_reading_of_the_validity_holds(REQUIREMENT, &chain);
+}
+
+fn valid_only_where_every_reading_of_the_validity_holds(requirement: &str, chain: &Chain) {
+    let (directory, compiled) = root_trusted("executable-signatures-validity-readings", chain, None);
+    let issuer_valid_throughout = Certificate {
+        not_before: (UTC_TIME, "990101000000Z"),
+        not_after: (GENERALIZED_TIME, "21500101000000Z"),
+        ..chain.intermediate.clone()
+    };
+    let issuer_ended_in_2005_as_written = Certificate {
+        not_before: (UTC_TIME, "990101000000Z"),
+        not_after: (GENERALIZED_TIME, "20051231000000Z"),
+        ..chain.intermediate.clone()
+    };
+    for (issuer, not_before, not_after, moment, verdict, case) in [
+        (
+            &issuer_valid_throughout,
+            (GENERALIZED_TIME, "20200101000000Z"),
+            (GENERALIZED_TIME, "21500101000000Z"),
+            "2026-06-01T00:00:00Z",
+            "trusted",
+            "a signer valid at the moment however its years are read",
+        ),
+        (
+            &issuer_valid_throughout,
+            (GENERALIZED_TIME, "20990101000000Z"),
+            (GENERALIZED_TIME, "21500101000000Z"),
+            "2026-06-01T00:00:00Z",
+            "strong_indicator",
+            "a signer whose validity starts in 2099 as written and in 2020 with its year read from its first two digits twice",
+        ),
+        (
+            &issuer_valid_throughout,
+            (UTC_TIME, "190101000000Z"),
+            (GENERALIZED_TIME, "20201231000000Z"),
+            "2020-06-01T00:00:00Z",
+            "trusted",
+            "a signer whose validity ends at the end of 2020 however its year is read",
+        ),
+        (
+            &issuer_valid_throughout,
+            (UTC_TIME, "190101000000Z"),
+            (GENERALIZED_TIME, "20051231000000Z"),
+            "2020-06-01T00:00:00Z",
+            "strong_indicator",
+            "a signer whose validity ends in 2005 as written and at the end of 2020 with its year read from its first two digits twice",
+        ),
+        (
+            &issuer_ended_in_2005_as_written,
+            (UTC_TIME, "190101000000Z"),
+            (UTC_TIME, "301231000000Z"),
+            "2020-06-01T00:00:00Z",
+            "strong_indicator",
+            "a signer issued in 2019 by a certificate whose validity ends in 2005 as written and at the end of 2020 with its year read from its first two digits twice",
+        ),
+    ] {
+        let leaf = Certificate {
+            not_before,
+            not_after,
+            ..chain.leaf.clone()
+        };
+        let signed = signed_with(&[&leaf, issuer], &by_the_leaf_certificate(&leaf));
+        let reported = reports(
+            &directory,
+            &compiled.image,
+            &["--certificate-validity-time", moment, "--every-match"],
+            &signed,
+        );
+        assert_eq!(
+            reported[0]["verdict"], verdict,
+            "{requirement}: at {moment}, {case}"
+        );
+    }
 }
 
 const PINNED_BYTECODE_DATABASE: [&str; 2] = ["bytecode.cvd", "bytecode-339.cvd.sign"];

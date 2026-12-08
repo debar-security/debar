@@ -1,6 +1,6 @@
 use debar_image::{CivilTime, SecondsSinceTheEpoch};
 
-use crate::authenticode::certificates::Validity;
+use crate::authenticode::certificates::ValidityReadings;
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Unread};
 
 const UTC_TIME: u8 = 0x17;
@@ -15,9 +15,18 @@ enum TimeWindow {
     TheFieldsDeclaredLength,
 }
 
-pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SecondsSinceTheEpoch> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidityTime {
+    pub as_the_reference_reads_it: SecondsSinceTheEpoch,
+    pub as_written: Option<SecondsSinceTheEpoch>,
+}
+
+pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<ValidityTime> {
     let read = time_read(encoded, cursor, TimeWindow::TheReferencesFixedWidth)?;
-    Ok(read.moment)
+    Ok(ValidityTime {
+        as_the_reference_reads_it: read.moment,
+        as_written: read.moment_as_written.filter(|_| read.written_exactly()),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +36,7 @@ pub struct SigningTime {
 }
 
 impl SigningTime {
-    pub fn falls_within(self, validity: Validity) -> bool {
+    pub fn falls_within(self, validity: ValidityReadings) -> bool {
         validity.holds_at(self.as_written) && validity.holds_at(self.as_the_reference_reads_it)
     }
 }
@@ -35,9 +44,7 @@ impl SigningTime {
 pub fn signing_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SigningTime> {
     let read = time_read(encoded, cursor, TimeWindow::TheFieldsDeclaredLength)?;
     match read.moment_as_written {
-        Some(as_written)
-            if read.declared_length == read.parsed_length && read.every_reading_a_calendar_day =>
-        {
+        Some(as_written) if read.written_exactly() => {
             Ok(SigningTime {
                 as_written,
                 as_the_reference_reads_it: read.moment,
@@ -53,6 +60,12 @@ struct TimeRead {
     declared_length: u64,
     parsed_length: u64,
     every_reading_a_calendar_day: bool,
+}
+
+impl TimeRead {
+    const fn written_exactly(&self) -> bool {
+        self.declared_length == self.parsed_length && self.every_reading_a_calendar_day
+    }
 }
 
 fn time_read(encoded: &Encoded<'_>, cursor: &mut Cursor, window: TimeWindow) -> Reading<TimeRead> {

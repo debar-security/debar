@@ -7,7 +7,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::authenticode::algorithms::DigestAlgorithm;
 use crate::authenticode::certificates::{
-    CertificateOutcome, LONGEST_MODULUS, ReadCertificate, Validity, certificate,
+    CertificateOutcome, LONGEST_MODULUS, ReadCertificate, Validity, ValidityReadings, certificate,
 };
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, SHA1_LENGTH, Span, Unread};
 use crate::authenticode::rsa::{PublicKey, signature_verifies};
@@ -21,7 +21,6 @@ struct SignedParts {
     modulus: Vec<u8>,
     exponent: Vec<u8>,
 }
-const FURTHEST_VALIDITY: SecondsSinceTheEpoch = SecondsSinceTheEpoch(i64::MAX);
 const SIGNATURE_LENGTHS: std::ops::RangeInclusive<usize> = 128..=513;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +31,7 @@ pub struct HeldCertificate {
     serial: [u8; SHA1_LENGTH],
     key: [u8; KEY_DIGEST_LENGTH],
     validity: Validity,
+    validity_as_written: Option<Validity>,
     uses: CertificateUses,
     may_issue_certificates: bool,
     digest_algorithm: Option<DigestAlgorithm>,
@@ -54,6 +54,7 @@ impl HeldCertificate {
             serial: read.serial,
             key: key_digest(&read.modulus, &read.exponent, work)?,
             validity: read.validity,
+            validity_as_written: read.validity_as_written,
             uses: read.uses,
             may_issue_certificates: read.may_issue_certificates,
             digest_algorithm: read.digest_algorithm,
@@ -70,7 +71,15 @@ impl HeldCertificate {
         serial: [u8; SHA1_LENGTH],
         moment: SecondsSinceTheEpoch,
     ) -> bool {
-        self.issuer == issuer && self.serial == serial && self.validity.holds_at(moment)
+        self.issuer == issuer
+            && self.serial == serial
+            && self
+                .validity_readings()
+                .is_some_and(|validity| validity.holds_at(moment))
+    }
+
+    fn validity_readings(&self) -> Option<ValidityReadings> {
+        ValidityReadings::of(self.validity, self.validity_as_written)
     }
 
     fn describes(&self, read: &ReadCertificate, work: &WorkMeter) -> Result<bool, InputError> {
@@ -78,6 +87,7 @@ impl HeldCertificate {
             && self.issuer == read.issuer
             && self.serial == read.serial
             && self.validity == read.validity
+            && self.validity_as_written == read.validity_as_written
             && self.uses == read.uses
             && self.may_issue_certificates == read.may_issue_certificates
             && self.digest_algorithm == read.digest_algorithm
@@ -102,7 +112,7 @@ impl HeldCertificate {
 fn rule_trusts(rule: &TrustingRule, read: &ReadCertificate) -> bool {
     read.digest_algorithm.is_some()
         && rule.serial.is_none_or(|serial| serial == read.serial)
-        && within_the_rules_validity(rule, read.validity)
+        && within_the_rules_validity(rule, read.validity_readings())
         && read.uses.within(rule.uses)
         && rule.subject == read.subject
         && without_leading_zeros(&rule.modulus) == without_leading_zeros(&read.modulus)
@@ -110,15 +120,17 @@ fn rule_trusts(rule: &TrustingRule, read: &ReadCertificate) -> bool {
             == without_leading_zeros(&read.exponent)
 }
 
-fn within_the_rules_validity(rule: &TrustingRule, validity: Validity) -> bool {
-    validity.within(Validity {
-        not_before: rule.not_before,
-        not_after: FURTHEST_VALIDITY,
-    })
+fn within_the_rules_validity(rule: &TrustingRule, validity: Option<ValidityReadings>) -> bool {
+    validity.is_some_and(|validity| validity.starts_no_earlier_than(rule.not_before))
 }
 
-fn issued_while_its_issuer_was_valid(issuers_validity: Validity, its_validity: Validity) -> bool {
-    issuers_validity.holds_at(its_validity.not_before)
+fn issued_while_its_issuer_was_valid(
+    issuers_validity: Option<ValidityReadings>,
+    its_validity: Option<ValidityReadings>,
+) -> bool {
+    issuers_validity
+        .zip(its_validity)
+        .is_some_and(|(issuers, its)| issuers.holds_at_each_start_of(its))
 }
 
 fn key_digest(
@@ -162,7 +174,7 @@ pub enum Purpose {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Signer {
-    pub validity: Validity,
+    pub validity: Option<ValidityReadings>,
 }
 
 #[derive(Debug, Clone)]
@@ -408,7 +420,7 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             }
             if self.key_verifies(entry, signature, algorithm, digest)? {
                 return Ok(Some(Signer {
-                    validity: held.validity,
+                    validity: held.validity_readings(),
                 }));
             }
         }
@@ -423,11 +435,14 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         match entry {
             Entry::Rule(rule) => {
                 rule.uses.certificate_signing
-                    && within_the_rules_validity(rule, certificate.validity)
+                    && within_the_rules_validity(rule, certificate.validity_readings())
             }
             Entry::Held { index, .. } => self.held.get(*index).is_some_and(|held| {
                 held.may_issue_certificates
-                    && issued_while_its_issuer_was_valid(held.validity, certificate.validity)
+                    && issued_while_its_issuer_was_valid(
+                        held.validity_readings(),
+                        certificate.validity_readings(),
+                    )
             }),
         }
     }

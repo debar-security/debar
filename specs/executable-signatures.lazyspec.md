@@ -101,6 +101,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - A countersignature by a certificate trusted for time stamping, signed at a time within both the signer's validity and its own, trusts the executable at any moment; one that does not verify keeps the signature from trusting it.
 - A countersignature's signing time is read within its field; one written as GeneralizedTime counts only when it falls within the signer's validity both as written and with its year read as its first two digits twice.
 - A countersignature's signing time counts only on a day its month has, in every year it is read in.
+- A certificate's validity grants trust only where it holds both as its times are written and with a GeneralizedTime year read as its first two digits twice: the signer's at the validity moment, and an embedded issuer's at the start of the certificate it signs.
 - A timestamp in the RFC 3161 form is not verified: a signature carrying only that needs the validity moment.
 
 ## A Certificate Embedded Again Counts Only As Its Earlier Copy

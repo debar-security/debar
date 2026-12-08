@@ -105,7 +105,11 @@ pub fn signer_verifies(
         }
         unauthenticated_attributes(encoded, unauthenticated.contents, &encrypted, signer, store)?
     };
-    let in_date = countersigned || moment.is_some_and(|moment| signer.validity.holds_at(moment));
+    let in_date = countersigned || moment.is_some_and(|moment| {
+            signer
+                .validity
+                .is_some_and(|validity| validity.holds_at(moment))
+        });
     Ok(if in_date {
         SignerJudgement::Verified
     } else {
@@ -370,7 +374,13 @@ fn countersignature(
         attributes_digest.as_slice(),
         Purpose::TimeStamping,
     )? {
-        Some(stamper) if signed_at.falls_within(stamper.validity) => Ok(()),
+        Some(stamper)
+            if stamper
+                .validity
+                .is_some_and(|validity| signed_at.falls_within(validity)) =>
+        {
+            Ok(())
+        }
         Some(_) | None => Err(Unread::Structure),
     }
 }
@@ -400,7 +410,10 @@ fn countersigned_attributes(
             }
             let mut values = only_value_set(encoded, &mut values)?;
             let signed_at = signing_time(encoded, &mut values)?;
-            if !signed_at.falls_within(signer.validity) || !values.is_empty() {
+            let within_the_signers_validity = signer
+                .validity
+                .is_some_and(|validity| signed_at.falls_within(validity));
+            if !within_the_signers_validity || !values.is_empty() {
                 return Err(Unread::Structure);
             }
             signed_at_once = Some(signed_at);

@@ -799,7 +799,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 largest_vba_module: self.settings.limits.largest_vba_module,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
                 facts_wanted: self.settings.facts == Facts::Gathered,
-                records_wanted: self.settings.not_scanned == NotScannedRecords::Kept,
+                records_wanted: self.content_left_unscanned_matters(),
                 current_kind: self.current().kind.unwrap_or(ObjectKind::Untyped),
                 text_normalised_in_pieces_of,
             },
@@ -1142,7 +1142,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn note_a_kind_left_unopened(&mut self, kind: ObjectKind) -> Result<(), ScanFailure> {
-        if self.settings.not_scanned == NotScannedRecords::Dropped {
+        if !self.content_left_unscanned_matters() {
             return Ok(());
         }
         let Some(unopened) = kind_left_unopened(kind) else {
@@ -1172,7 +1172,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         &self,
         found: &TypeFound,
     ) -> Result<Option<LeftUnscanned>, ScanFailure> {
-        if self.settings.not_scanned == NotScannedRecords::Dropped {
+        if !self.content_left_unscanned_matters() {
             return Ok(None);
         }
         let Some(unopened) = kind_left_unopened(found.kind) else {
@@ -1205,6 +1205,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             }
             OffsetAction::Embedded(_) => description.acts_in(passed_as),
         }
+    }
+
+    fn content_left_unscanned_matters(&self) -> bool {
+        self.settings.not_scanned == NotScannedRecords::Kept
+            || self.ledger.charges_signature_trust()
     }
 
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
@@ -1315,7 +1320,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             };
             if cap.is_some_and(|cap| recorded >= cap) {
                 if found.offset > last_taken
-                    && self.settings.not_scanned == NotScannedRecords::Kept
+                    && self.content_left_unscanned_matters()
                     && self.would_act_past_the_count(action, &description, found.kind, passed_as)
                 {
                     self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
