@@ -42,6 +42,10 @@ impl<'o> DocumentBytes<'o> {
         }
     }
 
+    pub fn stop_watching_for_an_encrypt_key(&mut self) {
+        self.encrypt_key_watch = None;
+    }
+
     pub fn encrypt_key_seen(&self) -> bool {
         self.encrypt_key_watch
             .as_ref()

@@ -104,7 +104,7 @@ fn open<'o>(
     let Some(from_the_header) = object.onward_from(header) else {
         return Ok(None);
     };
-    let document = if encryption_wanted {
+    let mut document = if encryption_wanted {
         DocumentBytes::watching_for_an_encrypt_key(from_the_header)
     } else {
         DocumentBytes::new(from_the_header)
@@ -126,6 +126,7 @@ fn open<'o>(
         let in_the_trailer_window = ends_with_an_encrypt_key(&document);
         in_the_trailer_window || document.encrypt_key_seen()
     };
+    document.stop_watching_for_an_encrypt_key();
     document.take_failure()?;
     Ok(Some(OpenDocument {
         document,

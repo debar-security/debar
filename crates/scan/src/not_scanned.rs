@@ -39,6 +39,18 @@ pub(crate) struct LeftUnscanned {
 pub(crate) struct KindLeftUnopened {
     what: &'static str,
     only_when_it_starts_with: &'static [&'static [u8]],
+    found_inside: FoundInside,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FoundInside {
+    LeftForItsOwnType,
+    RecordedWithItsStructure(Structure),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Structure {
+    ArjMainHeader,
 }
 
 pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnscanned {
@@ -54,6 +66,7 @@ const fn content(what: &'static str) -> KindLeftUnopened {
     KindLeftUnopened {
         what,
         only_when_it_starts_with: ANY_START,
+        found_inside: FoundInside::LeftForItsOwnType,
     }
 }
 
@@ -107,7 +120,11 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
             Some(content("cpio-archive"))
         }
         ObjectKind::Rar | ObjectKind::RarSelfExtracting => Some(content("rar-archive")),
-        ObjectKind::Arj | ObjectKind::ArjSelfExtracting => Some(content("arj-archive")),
+        ObjectKind::Arj => Some(content("arj-archive")),
+        ObjectKind::ArjSelfExtracting => Some(KindLeftUnopened {
+            found_inside: FoundInside::RecordedWithItsStructure(Structure::ArjMainHeader),
+            ..content("arj-archive")
+        }),
         ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(content("egg-archive")),
         ObjectKind::SelfExtracting => Some(content("self-extracting-archive")),
         ObjectKind::Lha => Some(content("lha-archive")),
@@ -142,13 +159,24 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::ScriptEncoded => Some(content("encoded-script")),
         ObjectKind::CryptFf => Some(content("cryptff-file")),
         ObjectKind::Flash => Some(KindLeftUnopened {
-            what: "compressed-flash-file",
             only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
+            ..content("compressed-flash-file")
         }),
     }
 }
 
 impl KindLeftUnopened {
+    pub(crate) const fn found_inside(&self) -> FoundInside {
+        self.found_inside
+    }
+
+    pub(crate) const fn left_unscanned(&self) -> LeftUnscanned {
+        LeftUnscanned {
+            what: self.what,
+            cause: NotScannedCause::NotBuilt,
+        }
+    }
+
     pub(crate) const fn depends_on_its_start(&self) -> bool {
         !self.only_when_it_starts_with.is_empty()
     }

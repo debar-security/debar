@@ -2,6 +2,7 @@ use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, Fact, FormatModule,
     HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
     PartOutcome, PartRole, ProducedBytesHeld, Reached, Stage, StoreError, executable_icons,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, Indicator, KindView, ObjectKind, OffsetAction,
@@ -25,8 +26,8 @@ use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
 use crate::ledger::Ledger;
 use crate::not_scanned::{
-    ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned, OBJECT_FOUND_PAST_THE_RECORDED_COUNT,
-    kind_left_unopened, left_unscanned_by,
+    ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
+    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, kind_left_unopened, left_unscanned_by,
 };
 use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
@@ -798,19 +799,33 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn note_a_found_kind_left_unopened(&mut self, kind: ObjectKind) {
-        let found = kind_left_unopened(kind).filter(|unopened| !unopened.depends_on_its_start());
-        if let Some(left) = found.and_then(|unopened| unopened.left_unscanned_when_it_starts(&[]))
-            && !self.modules.claim(kind)
-        {
-            self.record_left_unscanned(left);
+    fn found_kind_left_unopened(
+        &self,
+        found: &TypeFound,
+    ) -> Result<Option<LeftUnscanned>, ScanFailure> {
+        let Some(unopened) = kind_left_unopened(found.kind) else {
+            return Ok(None);
+        };
+        let FoundInside::RecordedWithItsStructure(structure) = unopened.found_inside() else {
+            return Ok(None);
+        };
+        if self.modules.claim(found.kind) {
+            return Ok(None);
         }
+        let Some(from) = self.current().bytes.onward_from(found.offset) else {
+            return Ok(None);
+        };
+        let holds = match structure {
+            Structure::ArjMainHeader => starts_with_an_arj_main_header(&from)?,
+        };
+        Ok(holds.then(|| unopened.left_unscanned()))
     }
 
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
         if self.settings.not_scanned == NotScannedRecords::Dropped {
             return;
         }
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
         if let Some(record) = self
             .not_scanned
             .iter_mut()
@@ -901,9 +916,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             if cap.is_some_and(|cap| recorded >= cap) {
                 let current_kind = self.current().kind.unwrap_or(passed_as);
                 let would_act = match action {
-                    OffsetAction::Recorded => {
-                        kind_left_unopened(found.kind).is_some() && !self.modules.claim(found.kind)
-                    }
+                    OffsetAction::Recorded => self.found_kind_left_unopened(found)?.is_some(),
                     OffsetAction::RetypesTheObject => description.acts_in(current_kind),
                     OffsetAction::Embedded(_) => description.acts_in(passed_as),
                 };
@@ -919,7 +932,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             last_taken = found.offset;
             let current_kind = self.current().kind.unwrap_or(passed_as);
             match action {
-                OffsetAction::Recorded => self.note_a_found_kind_left_unopened(found.kind),
+                OffsetAction::Recorded => {
+                    if let Some(left) = self.found_kind_left_unopened(found)? {
+                        self.record_left_unscanned(left);
+                    }
+                }
                 OffsetAction::RetypesTheObject => {
                     if description.acts_in(current_kind) && self.retype(found.kind)? == Flow::Abort
                     {

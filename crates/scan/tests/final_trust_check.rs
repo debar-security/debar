@@ -98,15 +98,17 @@ fn scanned_observed(
 }
 
 #[test]
-fn a_trusted_file_whose_content_is_left_unopened_is_trusted() {
+fn a_file_whose_content_is_left_unopened_is_trusted_when_listed_and_never_cacheable() {
     let file = unopened_file();
 
-    let mut finished = TopLevelFinished::default();
-    let listed = scanned_observed(&file, true, None, &mut finished);
-    let unlisted = scanned(&file, false, None);
+    let mut listed_finished = TopLevelFinished::default();
+    let listed = scanned_observed(&file, true, None, &mut listed_finished);
+    let mut unlisted_finished = TopLevelFinished::default();
+    let unlisted = scanned_observed(&file, false, None, &mut unlisted_finished);
 
     assert_eq!(listed.verdict, Verdict::Trusted);
-    assert_eq!(finished.cacheable, [true]);
+    assert_eq!(listed_finished.cacheable, [false]);
+    assert_eq!(unlisted_finished.cacheable, [false]);
     assert!(matches!(listed.completion, Completion::Complete));
     assert_eq!(unlisted.verdict, Verdict::NotWhollyScanned);
 }

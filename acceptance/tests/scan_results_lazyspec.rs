@@ -970,6 +970,7 @@ const CONTAINER_TYPES: &str = "\
 0:0:4d5a:DOS/W32 executable:CL_TYPE_ANY:CL_TYPE_MSEXE
 1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX
 1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
+1:510:55aa:MBR:CL_TYPE_ANY:CL_TYPE_MBR
 1:*:a3484bbe986c4aa9994c530a86d6487d4155332145413035:AUTOIT:CL_TYPE_ANY:CL_TYPE_AUTOIT
 1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 ";
@@ -1107,7 +1108,7 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
         ),
         left(
             "arj-self-extractor-in-an-executable",
-            executable_carrying(b"\x60\xea\x01\x02\x03\x04\x05\x06\x07\x00\x02"),
+            executable_carrying(&arj_main_header()),
             "arj-archive",
             "not-built",
         ),
@@ -1304,6 +1305,70 @@ fn listed_as_a_false_positive() -> Vec<u8> {
     contents
 }
 
+const ARJ_MARK_WITHOUT_A_HEADER: &[u8] = b"\x60\xea\x01\x02\x03\x04\x05\x06\x07\x00\x02";
+const MBR_MARK_OFFSET: usize = 510;
+const MBR_MARK: &[u8] = b"\x55\xaa";
+
+fn arj_main_header() -> Vec<u8> {
+    let mut header = vec![0u8; 30];
+    if let Some([size, version, oldest, host, flags, security, file_type]) =
+        header.first_chunk_mut::<7>()
+    {
+        *size = 30;
+        *version = 11;
+        *oldest = 1;
+        *host = 0;
+        *flags = 0;
+        *security = 0;
+        *file_type = 2;
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(&header);
+    let mut arj = b"\x60\xea".to_vec();
+    arj.extend_from_slice(&30u16.to_le_bytes());
+    arj.extend_from_slice(&header);
+    arj.extend_from_slice(&crc.sum().to_le_bytes());
+    arj
+}
+
+fn seeded_bytes(seed: u64, length: usize) -> Vec<u8> {
+    let mut state = seed;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+fn with_marks_planted(mut bytes: Vec<u8>, every: usize) -> Vec<u8> {
+    let mut at: usize = 64;
+    while at.saturating_add(64) < bytes.len() {
+        if let Some(place) = bytes.get_mut(at..at.saturating_add(ARJ_MARK_WITHOUT_A_HEADER.len())) {
+            place.copy_from_slice(ARJ_MARK_WITHOUT_A_HEADER);
+        }
+        at = at.saturating_add(every);
+    }
+    if let Some(place) =
+        bytes.get_mut(MBR_MARK_OFFSET..MBR_MARK_OFFSET.saturating_add(MBR_MARK.len()))
+    {
+        place.copy_from_slice(MBR_MARK);
+    }
+    bytes
+}
+
+fn archive_of_many_members_with_marks() -> Vec<u8> {
+    let members: Vec<Member> = (0..2000u64)
+        .map(|index| {
+            let contents = with_marks_planted(seeded_bytes(index.saturating_add(7), 600), 200);
+            Member::stored(&format!("member-{index}"), &contents)
+        })
+        .collect();
+    zip_archive(&members)
+}
+
 fn executable_carrying(found: &[u8]) -> Vec<u8> {
     let mut executable = b"MZ".to_vec();
     executable.extend_from_slice(&[0u8; 126]);
@@ -1383,6 +1448,18 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
         (
             "cab-covering-ten-more-cab-self-extractor-marks",
             cab_covering_ten_more_marks()?,
+        ),
+        (
+            "executable-with-an-arj-mark-but-no-arj-header",
+            executable_carrying(ARJ_MARK_WITHOUT_A_HEADER),
+        ),
+        (
+            "seeded-data-with-planted-arj-and-mbr-marks",
+            with_marks_planted(seeded_bytes(0x9e37_79b9_7f4a_7c15, 4 << 20), 4096),
+        ),
+        (
+            "zip-of-many-members-with-planted-marks",
+            archive_of_many_members_with_marks(),
         ),
         (
             "ten-cab-self-extractors",
