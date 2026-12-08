@@ -31,6 +31,20 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: The only programs that exist for these points do nothing. A program that did something would be a difference a signature could observe, and no supported database holds one.
 - **Status**: Not planned. Decided 2026-12-08.
 
+## PDF streams filtered only by LZWDecode or RunLengthDecode
+
+- **What**: A PDF stream whose filters are only `LZWDecode` or `RunLengthDecode`.
+- **What Debar does instead**: The stream is not an object of its own and is not decoded; its stored bytes stay part of the PDF, which is matched as its own bytes. No record is made: no signature observes such a stream as an object (`specs/pdf-documents.lazyspec.md`, "A PDF's Streams Are Scanned As Their Decoded Bytes").
+- **Why**: Signatures were written against objects that do not include these streams, and Debar produces the same objects (Constitution §2). Adding them would change what a signature can match, which needs a person's decision.
+- **Status**: Not planned. In force as a requirement since 2026-11-28.
+
+## PDF image streams that are not JPEG
+
+- **What**: A PDF image stream that is not a JPEG (`DCTDecode`).
+- **What Debar does instead**: The stream is not an object of its own; its stored bytes stay part of the PDF, which is matched as its own bytes. No record is made: no signature observes such a stream as an object (`specs/pdf-documents.lazyspec.md`, "A PDF's Streams Are Scanned As Their Decoded Bytes").
+- **Why**: As above: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
+- **Status**: Not planned. In force as a requirement since 2026-11-28.
+
 # Not yet
 
 ## RAR archives
@@ -78,9 +92,21 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## Password-protected ZIP, 7z and OLE2 content
 
 - **What**: Content that needs a password: encrypted ZIP members, encrypted 7z folders and headers, and the encrypted parts of an OLE2 document.
-- **What Debar does instead**: Nothing is decrypted. A ZIP member is matched as the bytes the archive stores for it. No file of an encrypted 7z folder is scanned, and an archive with an encrypted header has no entry scanned; its other folders are. A protected OLE2 document's streams are matched as stored. Native mode records the encryption as a fact in its findings, but the verdict does not change: with nothing detected the file is reported nothing found: a defect, [#170](https://github.com/debar-security/debar/issues/170) and [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: Nothing is decrypted.
+  - A stored ZIP member flagged as encrypted is matched as the bytes the archive stores for it.
+  - A compressed ZIP member flagged as encrypted, a deflated one for example, is decoded as if it were not encrypted. When that decoding fails, the member produces no object and nothing of it is matched on its own.
+  - No file of an encrypted 7z folder is scanned, and an archive with an encrypted header has no entry scanned; its other folders are.
+  - A protected OLE2 document's streams are matched as stored.
+  - Native mode reports nothing about the encryption, and the verdict does not change: with nothing detected the file is reported nothing found, a defect, [#170](https://github.com/debar-security/debar/issues/170) and [#255](https://github.com/debar-security/debar/issues/255).
 - **Why**: Not built yet. Debar tries no password: reading a password database is listed as not built (`architecture-overview/ARCHITECTURE.md`, "What is not scanned").
 - **Status**: Not yet. [#170](https://github.com/debar-security/debar/issues/170) makes it reported.
+
+## 7z folders compressed by a method Debar does not read
+
+- **What**: A 7z folder compressed by a method other than copy, LZMA, LZMA2 and PPMd (with the x86 and ARM branch filters and BCJ2), such as Deflate.
+- **What Debar does instead**: The file that starts the folder's decoding is not scanned. Each later file of that folder is cut from what was decoded before the failure, followed by zeros, and is scanned when its own check holds or it has none. The scan names `damaged-structure` among the limits reached, and with nothing detected is reported not wholly scanned (`specs/seven-zip-archives.lazyspec.md`).
+- **Why**: Not built yet. No piece or issue builds these methods.
+- **Status**: Not yet. No issue.
 
 ## PDF decryption
 
@@ -147,7 +173,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Windows executables packed by a packer Debar does not unpack
 
-- **What**: Windows executables packed by any packer except UPX's NRV methods, which [#103](https://github.com/debar-security/debar/issues/103) builds.
+- **What**: Windows executables packed by any packer, including UPX with its NRV methods, which [#103](https://github.com/debar-security/debar/issues/103) is building and is not on `main` yet.
 - **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises no packer, so nothing says so. With nothing detected, the file is reported nothing found: a defect, [#103](https://github.com/debar-security/debar/issues/103) and [#255](https://github.com/debar-security/debar/issues/255).
 - **Why**: Not built yet. Roadmap piece 6 lists unpackers.
 - **Status**: Not yet. [#103](https://github.com/debar-security/debar/issues/103).
