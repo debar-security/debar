@@ -20,7 +20,9 @@ mod held_bytes;
 mod html;
 mod limits;
 mod little_endian;
+mod lzma_decoder;
 mod lzma_history;
+mod lzma_range_coder;
 mod mach_o_universal;
 mod mail;
 mod module;
@@ -46,6 +48,7 @@ pub use facts::{
 };
 pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
 pub use limits::{Limit, Reached, Room};
+pub use lzma_decoder::{LzmaDecoded, LzmaDecoder, LzmaProperties, LzmaStop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ModuleOutput, Part,
