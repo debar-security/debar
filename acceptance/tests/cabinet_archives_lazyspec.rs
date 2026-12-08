@@ -42,6 +42,7 @@ const CALL_BYTE: u8 = 0xe8;
 const UNTRANSLATED_FRAME_TAIL: usize = 10;
 const CALL_BYTES: usize = 5;
 const TRANSLATION_SIZE: i32 = 0x0010_0000;
+const NEGATIVE_TRANSLATION_SIZE: u32 = 0x8000_0000;
 const UNKNOWN_COMPRESSION: u16 = 5;
 const MSZIP_MARK_BYTES: usize = 2;
 const STORED_DEFLATE_HEADER_BYTES: usize = 5;
@@ -1076,11 +1077,20 @@ fn calls_in_a_cab_files_lzx_folder_are_translated_back_to_relative_targets() {
         blocks: LzxBlocks::Verbatim,
         translation_size: Some(u32::try_from(TRANSLATION_SIZE).unwrap()),
     });
+    let negative_size = Compression::Lzx(LzxSettings {
+        window_bits: 16,
+        blocks: LzxBlocks::Verbatim,
+        translation_size: Some(NEGATIVE_TRANSLATION_SIZE),
+    });
     let archive = cabinet(&[
         Folder::of(translated, vec![File::new("calls.bin", &contents)]),
         Folder::of(
             Compression::lzx(16, LzxBlocks::Verbatim),
             vec![File::new("untranslated.bin", &contents)],
+        ),
+        Folder::of(
+            negative_size,
+            vec![File::new("negative-size.bin", &contents)],
         ),
     ])
     .unwrap();
@@ -1118,8 +1128,16 @@ fn calls_in_a_cab_files_lzx_folder_are_translated_back_to_relative_targets() {
         "{REQUIREMENT}: a negative target further below 0 than the E8 byte's position is left as it is"
     );
     assert_eq!(
+        calls_translated(
+            &contents,
+            i32::from_le_bytes(NEGATIVE_TRANSLATION_SIZE.to_le_bytes())
+        ),
+        contents,
+        "{REQUIREMENT}: a translation size of 2^31 or more is negative and turns no target, the call at 400 to -16 among them"
+    );
+    assert_eq!(
         member_hashes(&found),
-        [sha256(&expected), sha256(&contents)],
+        [sha256(&expected), sha256(&contents), sha256(&contents)],
         "{REQUIREMENT}"
     );
 }
