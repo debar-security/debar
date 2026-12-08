@@ -145,6 +145,8 @@ fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, Run
     if count == 0 {
         return Ok(0);
     }
+    run.memory()?.bytes_at(buffer, count)?;
+    run.charge_work(u64::from(count))?;
     let (object, position) = (run.object, run.position);
     let into = run.memory_mut()?.bytes_at_mut(buffer, count)?;
     object.read_at(position, into)?;

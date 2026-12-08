@@ -1073,3 +1073,105 @@ fn a_number_read_is_charged_for_its_window_and_every_byte_it_parses() {
         RunEnd::LimitReached(ProgramLimit::Instructions)
     );
 }
+
+#[test]
+fn a_read_from_the_object_is_charged_for_every_byte_it_moves() {
+    let program = host_then_return(
+        HostCall::ReadObject,
+        vec![
+            argument(Operand::FrameAddress(8), Width::Double),
+            argument(Program::constant(0), Width::Word),
+        ],
+        vec![8],
+    );
+    let entry_frame = 24;
+    let (call, arguments, moved, return_) = (1, 2, 8, 1);
+    let whole_run = entry_frame + call + arguments + moved + return_;
+    assert_eq!(returning(program.run_over(b"0123456789", whole_run)), 8);
+    assert_eq!(
+        program.run_over(b"0123456789", whole_run - 1),
+        RunEnd::LimitReached(ProgramLimit::Instructions)
+    );
+}
+
+#[test]
+fn a_copy_between_overlapping_spans_of_one_region_moves_the_bytes_as_they_were() {
+    let program = Program {
+        globals: starting_with(b"abcdefgh".to_vec()),
+        frame_bytes: 0,
+        constants: vec![
+            pointer_to_global(2),
+            pointer_to_global(0),
+            6,
+            pointer_to_global(4),
+        ],
+        instructions: vec![
+            I::CopyMemory {
+                to: Program::constant(0),
+                from: Program::constant(1),
+                length: Program::constant(2),
+                length_width: Width::Word,
+            },
+            I::Load {
+                width: Width::Word,
+                destination: 0,
+                address: Program::constant(3),
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: Vec::new(),
+    };
+    assert_eq!(
+        returning(program.run_over(b"", 1_000)),
+        u32::from_le_bytes(*b"cdef")
+    );
+}
+
+#[test]
+fn a_call_is_charged_for_every_argument_it_passes() {
+    let passed = |to| Argument {
+        value: Operand::Frame(8),
+        width: Width::Word,
+        to,
+    };
+    let passing = ProgramFunction {
+        frame_bytes: 16,
+        constants_at: 8,
+        constants: vec![7],
+        instructions: vec![
+            I::Call {
+                function: 1,
+                destination: 0,
+                arguments: ArgumentRange { first: 0, count: 3 },
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: vec![passed(0), passed(4), passed(8)],
+    };
+    let receiving = ProgramFunction {
+        frame_bytes: 16,
+        constants_at: 16,
+        constants: Vec::new(),
+        instructions: vec![I::Return {
+            width: Width::Word,
+            value: Operand::Frame(8),
+        }],
+        arguments: Vec::new(),
+    };
+    let (passing_frame, call, arguments, receiving_frame, returns) = (16, 1, 3, 16, 2);
+    let whole_run = passing_frame + call + arguments + receiving_frame + returns;
+    let run = run_functions(
+        vec![passing.clone(), receiving.clone()],
+        Vec::new(),
+        whole_run,
+    );
+    assert_eq!(returning(run.end), 7);
+    let run = run_functions(vec![passing, receiving], Vec::new(), whole_run - 1);
+    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::Instructions));
+}
