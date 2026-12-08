@@ -37,6 +37,7 @@ pub const CHARGED: u8 = b'C';
 pub const DECODED: u8 = b'D';
 pub const STORED: u8 = b'S';
 pub const BEYOND_THE_REFERENCE: u8 = b'B';
+pub const READ_BEYOND_THE_REFERENCE: u8 = b'X';
 pub const VIEW: u8 = b'V';
 pub const ENTRY: u8 = b'E';
 pub const FACT: u8 = b'F';
@@ -160,28 +161,11 @@ impl<'o> PartSource<'o> for Records<'o> {
                     self.part(PartBytes::Window { offset, length }, None)
                 }
                 BEYOND_THE_REFERENCE => self.found_beyond_the_reference(record_at)?,
-                REGENERATED => {
-                    let bytes = self.counted_bytes()?;
-                    PartBytes::Regenerable(Box::new(ReadsCounted {
-                        bytes,
-                        furthest_read: Cell::new(0),
-                    }))
-                    .into_part(None)
+                READ_BEYOND_THE_REFERENCE => {
+                    self.read_beyond_the_reference(context)?;
+                    continue;
                 }
-                DECODED => {
-                    let filters = self.byte()?;
-                    PartBytes::Regenerable(Box::new(DecodedThroughFilters {
-                        filters: u64::from(filters),
-                        bytes: self.counted_bytes()?,
-                        work: context.work(),
-                    }))
-                    .into_part(None)
-                }
-                CHARGED => PartBytes::Regenerable(Box::new(ChargedOnEveryRead {
-                    bytes: self.counted_bytes()?,
-                    work: context.work(),
-                }))
-                .into_part(None),
+                REGENERATED | DECODED | CHARGED => self.regenerated(tag, context)?.into_part(None),
                 VIEW => {
                     let offset = self.number()?;
                     let length = self.number()?;
@@ -264,6 +248,55 @@ impl<'o> Records<'o> {
                 found_by: FoundBy::DebarAlone,
             },
         }))
+    }
+
+    fn regenerated(
+        &mut self,
+        tag: u8,
+        context: &ModuleContext,
+    ) -> Result<PartBytes<'o>, ModuleError> {
+        let producer: Box<dyn ObjectBytes + 'o> = match tag {
+            DECODED => {
+                let filters = self.byte()?;
+                Box::new(DecodedThroughFilters {
+                    filters: u64::from(filters),
+                    bytes: self.counted_bytes()?,
+                    work: context.work(),
+                })
+            }
+            CHARGED => Box::new(ChargedOnEveryRead {
+                bytes: self.counted_bytes()?,
+                work: context.work(),
+            }),
+            _ => Box::new(ReadsCounted {
+                bytes: self.counted_bytes()?,
+                furthest_read: Cell::new(0),
+            }),
+        };
+        Ok(PartBytes::Regenerable(producer))
+    }
+
+    fn read_beyond_the_reference(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let times = self.number()?;
+        let Some(work) = context.work_beyond_the_reference() else {
+            return Ok(());
+        };
+        let again = self.object.clone().read_again_and_metered_by(work);
+        let mut whole = vec![0; usize::try_from(again.length()).unwrap_or(0)];
+        for _ in 0..times {
+            match again.read_at(0, &mut whole) {
+                Ok(()) => {}
+                Err(InputError::WorkSpent) => {
+                    context.reached_silently(Limit::AddedScanTime);
+                    return Ok(());
+                }
+                Err(error) => return Err(ModuleError::Input(error)),
+            }
+        }
+        Ok(())
     }
 
     fn part(&self, bytes: PartBytes<'o>, viewed_as: Option<ObjectKind>) -> ModuleOutput<'o> {
@@ -640,6 +673,12 @@ impl ContainerWriter {
     pub fn beyond_the_reference(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(BEYOND_THE_REFERENCE);
         self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn read_beyond_the_reference(mut self, times: u32) -> Self {
+        self.bytes.push(READ_BEYOND_THE_REFERENCE);
+        self.number(u64::from(times))
     }
 
     #[must_use]

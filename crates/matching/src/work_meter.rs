@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use debar_platform::input::InputError;
@@ -108,6 +108,7 @@ struct Tally {
     reserved_parts: Cell<u64>,
     charging: Cell<bool>,
     stopping: Cell<bool>,
+    charged_instead: RefCell<Option<WorkMeter>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -151,6 +152,7 @@ impl WorkMeter {
                 reserved_parts: Cell::new(0),
                 charging: Cell::new(true),
                 stopping: Cell::new(true),
+                charged_instead: RefCell::new(None),
             }),
             allowed,
             allowed_parts: allowed.map(|units| units.saturating_mul(PARTS_OF_A_UNIT)),
@@ -166,6 +168,8 @@ impl WorkMeter {
             self.tally
                 .spent_parts
                 .set(self.tally.spent_parts.get() | WORK_REFUSED);
+        } else if let Some(instead) = self.charged_instead() {
+            instead.refuse_further_work();
         }
     }
 
@@ -243,7 +247,9 @@ impl WorkMeter {
     #[inline]
     fn charge_parts_within_the_budget(&self, parts: u64) -> Result<(), InputError> {
         if !self.tally.charging.get() {
-            return Ok(());
+            return self.charged_instead().map_or(Ok(()), |instead| {
+                instead.charge_bytes_within_the_budget(work, bytes)
+            });
         }
         let spent = self.tally.spent_parts.get().saturating_add(parts);
         if self.spent_past_the_allowance(spent) && self.tally.stopping.get() {
@@ -275,7 +281,42 @@ impl WorkMeter {
             self.tally
                 .spent_parts
                 .set(self.tally.spent_parts.get().saturating_add(parts));
+        } else if let Some(instead) = self.charged_instead() {
+            instead.charge_parts(parts);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn charged_instead(&self) -> Option<WorkMeter> {
+        self.tally.charged_instead.borrow().clone()
+    }
+
+    fn charges_reach(&self, tally: &Rc<Tally>) -> bool {
+        let mut charged = Some(self.clone());
+        while let Some(meter) = charged {
+            if Rc::ptr_eq(&meter.tally, tally) {
+                return true;
+            }
+            charged = if meter.tally.charging.get() {
+                None
+            } else {
+                meter.charged_instead()
+            };
+        }
+        false
+    }
+
+    pub fn charging_instead_while<T>(&self, instead: &Self, work: impl FnOnce() -> T) -> T {
+        if instead.charges_reach(&self.tally) {
+            return work();
+        }
+        let was_charging = self.tally.charging.replace(false);
+        let was_instead = self.tally.charged_instead.replace(Some(instead.clone()));
+        let done = work();
+        *self.tally.charged_instead.borrow_mut() = was_instead;
+        self.tally.charging.set(was_charging);
+        done
     }
 
     pub fn unstopped_while<T>(&self, work: impl FnOnce() -> T) -> T {
@@ -296,7 +337,9 @@ impl WorkMeter {
 
     pub fn uncharged_while<T>(&self, work: impl FnOnce() -> T) -> T {
         let was_charging = self.tally.charging.replace(false);
+        let was_instead = self.tally.charged_instead.replace(None);
         let done = work();
+        *self.tally.charged_instead.borrow_mut() = was_instead;
         self.tally.charging.set(was_charging);
         done
     }
@@ -314,9 +357,12 @@ impl WorkMeter {
 
     #[must_use]
     pub fn ran_out(&self) -> bool {
-        self.tally.charging.get()
-            && self.tally.stopping.get()
-            && self.spent_past_the_allowance(self.tally.spent_parts.get())
+        if !self.tally.charging.get() {
+            return self
+                .charged_instead()
+                .is_some_and(|instead| instead.ran_out());
+        }
+        self.tally.stopping.get() && self.spent_past_the_allowance(self.tally.spent_parts.get())
     }
 }
 
@@ -324,6 +370,27 @@ impl WorkMeter {
 mod tests {
     use super::{ByteWork, WorkMeter};
     use debar_platform::input::InputError;
+
+    #[test]
+    fn work_charged_instead_goes_to_the_other_meter_and_stops_on_its_allowance() {
+        let captured = WorkMeter::allowing(1_000);
+        let reader = WorkMeter::allowing(1);
+        let refused = captured.charging_instead_while(&reader, || {
+            assert!(
+                captured
+                    .charge_bytes_within_the_budget(ByteWork::Read, 1024)
+                    .is_ok()
+            );
+            captured.charge_bytes_within_the_budget(ByteWork::Read, 2048)
+        });
+        assert!(matches!(refused, Err(InputError::WorkSpent)));
+        assert_eq!(captured.spent(), 0);
+        assert!(reader.ran_out());
+        assert!(!captured.ran_out());
+        captured.charge(1);
+        assert_eq!(captured.spent(), 1);
+        assert_eq!(reader.spent(), 1);
+    }
 
     #[test]
     fn work_done_while_uncharged_is_not_charged_and_never_runs_out() {

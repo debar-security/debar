@@ -13,6 +13,7 @@ pub struct Object<'o> {
     length: u64,
     work: WorkMeter,
     reading: Reading,
+    charged_instead_of: Option<WorkMeter>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +63,7 @@ impl<'o> Object<'o> {
             length,
             work,
             reading: Reading::WithinTheAllowance,
+            charged_instead_of: None,
         }
     }
 
@@ -96,9 +98,11 @@ impl<'o> Object<'o> {
 
     #[must_use]
     pub fn read_again_and_metered_by(self, work: WorkMeter) -> Self {
+        let charged_instead_of = Some(self.charged_instead_of.clone().unwrap_or(self.work.clone()));
         Self {
             work,
             reading: Reading::Again,
+            charged_instead_of,
             ..self
         }
     }
@@ -115,6 +119,7 @@ impl<'o> Object<'o> {
             length,
             work: self.work.clone(),
             reading: self.reading,
+            charged_instead_of: self.charged_instead_of.clone(),
         })
     }
 
@@ -133,7 +138,7 @@ impl ObjectBytes for Object<'_> {
         let at = self.charged_read_within_the_whole(offset, into.len())?;
         let read = match self.reading {
             Reading::WithinTheAllowance => self.whole.read_at(at, into),
-            Reading::Again => self.whole.read_again_at(at, into),
+            Reading::Again => self.whole_read_again_at(at, into),
         };
         match read {
             Ok(()) => Ok(()),
@@ -143,7 +148,7 @@ impl ObjectBytes for Object<'_> {
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let at = self.charged_read_within_the_whole(offset, into.len())?;
-        match self.whole.read_again_at(at, into) {
+        match self.whole_read_again_at(at, into) {
             Ok(()) => Ok(()),
             Err(error) => Err(self.started_over_after(error)),
         }
@@ -167,6 +172,15 @@ impl ChargedObjectBytes for Object<'_> {
 }
 
 impl Object<'_> {
+    fn whole_read_again_at(&self, at: u64, into: &mut [u8]) -> Result<(), InputError> {
+        match &self.charged_instead_of {
+            None => self.whole.read_again_at(at, into),
+            Some(captured) => {
+                captured.charging_instead_while(&self.work, || self.whole.read_again_at(at, into))
+            }
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn started_over_after(&self, error: InputError) -> InputError {
@@ -229,5 +243,49 @@ impl ObjectBytes for Shared {
 
     fn bytes_in_memory(&self) -> Option<&[u8]> {
         Some(self.0.as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ReadThrough<'o>(Object<'o>);
+
+    impl ObjectBytes for ReadThrough<'_> {
+        fn length(&self) -> u64 {
+            self.0.length()
+        }
+
+        fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            self.0.read_at(offset, into)
+        }
+
+        fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            self.0.read_again_at(offset, into)
+        }
+    }
+
+    #[test]
+    fn a_regenerated_object_read_again_charges_the_meter_of_the_read_that_asked_at_every_depth() {
+        let captured = WorkMeter::unlimited();
+        let source = Object::held(vec![7; 4096], captured.clone());
+        let producer = ReadThrough(ReadThrough(source).into_object(captured.clone()));
+        let regenerated = Object::regenerable(Box::new(producer), captured.clone());
+        let reader = WorkMeter::allowing(100);
+        let again = regenerated.read_again_and_metered_by(reader.clone());
+
+        let mut whole = vec![0; 4096];
+        again.read_at(0, &mut whole).unwrap();
+
+        assert_eq!(captured.spent(), 0);
+        assert_eq!(reader.spent(), 12);
+        assert_eq!(whole, vec![7; 4096]);
+    }
+
+    impl<'o> ReadThrough<'o> {
+        fn into_object(self, work: WorkMeter) -> Object<'o> {
+            Object::regenerable(Box::new(self), work)
+        }
     }
 }

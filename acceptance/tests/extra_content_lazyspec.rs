@@ -12,6 +12,7 @@ mod rar_archive;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
@@ -28,6 +29,7 @@ const FILE_TYPES: &str = "\
 1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX
 0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 ";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const INNER: &str = "Test.Inner.UNOFFICIAL";
@@ -153,27 +155,40 @@ fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
         )
         .marked_as_a_volume()
         .bytes();
-        let carrier = zip_archive(&[
-            Member::stored("volume.rar", &volume),
-            Member::stored("next.txt", file),
-        ]);
+        for (carried_in, carrier) in [
+            (
+                "a ZIP archive",
+                zip_archive(&[
+                    Member::stored("volume.rar", &volume),
+                    Member::stored("next.txt", file),
+                ]),
+            ),
+            (
+                "an OLE2 document",
+                ole2_document(&[Node::stream("Volume", &volume), Node::stream("Next", file)]),
+            ),
+        ] {
+            let out_of_time = debar_scan(
+                directory,
+                &compiled.image,
+                &carrier,
+                &["--limits.added-scan-time=0ms"],
+            );
 
-        let out_of_time = debar_scan(
-            directory,
-            &compiled.image,
-            &carrier,
-            &["--limits.added-scan-time=0ms"],
-        );
-
-        assert_eq!(out_of_time.detections, [INNER], "{REQUIREMENT} {format:?}");
-        assert!(
-            out_of_time
-                .limits_named
-                .contains(&"added-scan-time".to_owned())
-                && !out_of_time.limits_named.contains(&"scan-time".to_owned()),
-            "{REQUIREMENT} {format:?} {:?}",
-            out_of_time.limits_named
-        );
+            assert_eq!(
+                out_of_time.detections,
+                [INNER],
+                "{REQUIREMENT} {format:?} in {carried_in}"
+            );
+            assert!(
+                out_of_time
+                    .limits_named
+                    .contains(&"added-scan-time".to_owned())
+                    && !out_of_time.limits_named.contains(&"scan-time".to_owned()),
+                "{REQUIREMENT} {format:?} in {carried_in}: {:?}",
+                out_of_time.limits_named
+            );
+        }
     }
 }
 
