@@ -1,0 +1,321 @@
+#![forbid(unsafe_code)]
+#![no_main]
+
+use debar_formats::{ProgramBounds, TriggerFacts, run_program};
+use debar_image::{
+    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
+    HostCall, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramInstruction,
+    ProgramKind, ProgramRules, Shift, SignatureProgram, SignaturePrograms, Width,
+    build_program_section,
+};
+
+const FRAME_BYTES: u32 = 96;
+const CONSTANTS_AT: u32 = 64;
+const MOST_INSTRUCTIONS: u64 = 20_000;
+const STATE_BYTES: u64 = 1 << 16;
+const WIDTHS: [Width; 5] = [
+    Width::Bit,
+    Width::Byte,
+    Width::Half,
+    Width::Word,
+    Width::Double,
+];
+const ARITHMETIC: [Arithmetic; 12] = [
+    Arithmetic::Add,
+    Arithmetic::Subtract,
+    Arithmetic::Multiply,
+    Arithmetic::UnsignedDivide,
+    Arithmetic::UnsignedRemainder,
+    Arithmetic::SignedDivide(DivisionOverflow::Wraps),
+    Arithmetic::SignedDivide(DivisionOverflow::Faults),
+    Arithmetic::SignedRemainder(DivisionOverflow::Wraps),
+    Arithmetic::SignedRemainder(DivisionOverflow::Faults),
+    Arithmetic::And,
+    Arithmetic::Or,
+    Arithmetic::Xor,
+];
+const COMPARISONS: [Comparison; 4] = [
+    Comparison::Equal,
+    Comparison::UnsignedLess,
+    Comparison::SignedLess,
+    Comparison::SignedGreaterOrEqual,
+];
+const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
+const HOST_CALLS: [HostCall; 9] = [
+    HostCall::ReadObject,
+    HostCall::SeekObject,
+    HostCall::FindInObject,
+    HostCall::FindInObjectWithin,
+    HostCall::ObjectByteAt,
+    HostCall::ReadNumber,
+    HostCall::ReportDetection,
+    HostCall::CheckText,
+    HostCall::CheckTextNotEmpty,
+];
+
+struct Bytes<'b>(&'b [u8]);
+
+impl Bytes<'_> {
+    fn byte(&mut self) -> u8 {
+        let Some((first, rest)) = self.0.split_first() else {
+            return 0;
+        };
+        self.0 = rest;
+        *first
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> Option<T> {
+        let count = from.len().max(1);
+        from.get(usize::from(self.byte()).checked_rem(count).unwrap_or(0))
+            .copied()
+    }
+
+    fn word(&mut self) -> u64 {
+        u64::from_le_bytes([
+            self.byte(),
+            self.byte(),
+            self.byte(),
+            self.byte(),
+            self.byte(),
+            self.byte(),
+            self.byte(),
+            self.byte(),
+        ])
+    }
+
+    fn index(&mut self, count: u32) -> u32 {
+        u32::from(self.byte()).checked_rem(count).unwrap_or(0)
+    }
+
+    fn slot(&mut self) -> u32 {
+        u32::from(self.byte() % 12) * 8
+    }
+
+    fn operand(&mut self) -> Operand {
+        match self.byte() % 4 {
+            0 => Operand::FrameAddress(self.slot()),
+            1 => Operand::Global(u32::from(self.byte() % 64)),
+            2 => Operand::Zero,
+            _ => Operand::Frame(self.slot()),
+        }
+    }
+}
+
+fn instruction(
+    bytes: &mut Bytes<'_>,
+    count: u32,
+    arguments: &mut Vec<Argument>,
+) -> Option<ProgramInstruction> {
+    let width = bytes.pick(&WIDTHS)?;
+    let destination = bytes.slot();
+    Some(match bytes.byte() % 16 {
+        0 => ProgramInstruction::Arithmetic {
+            operation: bytes.pick(&ARITHMETIC)?,
+            width,
+            destination,
+            left: bytes.operand(),
+            right: bytes.operand(),
+        },
+        1 => ProgramInstruction::Shift {
+            shift: bytes.pick(&SHIFTS)?,
+            width,
+            widest_amount: bytes.byte() % 66,
+            destination,
+            value: bytes.operand(),
+            amount: bytes.operand(),
+        },
+        2 => ProgramInstruction::Compare {
+            comparison: bytes.pick(&COMPARISONS)?,
+            width,
+            destination,
+            left: bytes.operand(),
+            right: bytes.operand(),
+        },
+        3 => ProgramInstruction::Select {
+            width,
+            destination,
+            condition: bytes.operand(),
+            if_set: bytes.operand(),
+            if_clear: bytes.operand(),
+        },
+        4 => ProgramInstruction::SignExtend {
+            from: bytes.pick(&WIDTHS)?,
+            sign_bit: bytes.byte() % 65,
+            to: width,
+            destination,
+            source: bytes.operand(),
+        },
+        5 => ProgramInstruction::ElementAddress {
+            destination,
+            base: bytes.operand(),
+            index: bytes.operand(),
+            index_width: Width::Word,
+            scale: u32::from(bytes.byte()),
+        },
+        6 => ProgramInstruction::Load {
+            width,
+            destination,
+            address: bytes.operand(),
+        },
+        7 => ProgramInstruction::Store {
+            width,
+            value: bytes.operand(),
+            address: bytes.operand(),
+        },
+        8 => ProgramInstruction::CopyMemory {
+            to: bytes.operand(),
+            from: bytes.operand(),
+            length: bytes.operand(),
+            length_width: Width::Word,
+        },
+        9 => ProgramInstruction::CompareMemory {
+            width: Width::Word,
+            destination,
+            left: bytes.operand(),
+            right: bytes.operand(),
+            length: bytes.operand(),
+            length_width: Width::Word,
+        },
+        10 => ProgramInstruction::Branch {
+            condition: bytes.operand(),
+            if_set: bytes.index(count),
+            if_clear: bytes.index(count),
+        },
+        11 => host_call(bytes, destination, arguments)?,
+        12 => ProgramInstruction::Call {
+            function: u32::from(bytes.byte() % 2),
+            destination,
+            arguments: ArgumentRange { first: 0, count: 0 },
+        },
+        13 => ProgramInstruction::Return {
+            width,
+            value: bytes.operand(),
+        },
+        14 => ProgramInstruction::FillMemory {
+            address: bytes.operand(),
+            value: bytes.operand(),
+            length: bytes.operand(),
+            length_width: Width::Double,
+        },
+        _ => ProgramInstruction::Jump {
+            to: bytes.index(count),
+        },
+    })
+}
+
+fn host_call(
+    bytes: &mut Bytes<'_>,
+    destination: u32,
+    arguments: &mut Vec<Argument>,
+) -> Option<ProgramInstruction> {
+    let first = u32::try_from(arguments.len()).ok()?;
+    for _ in 0..3 {
+        arguments.push(Argument {
+            value: bytes.operand(),
+            width: bytes.pick(&[Width::Word, Width::Double])?,
+            to: 0,
+        });
+    }
+    Some(ProgramInstruction::Host {
+        call: bytes.pick(&HOST_CALLS)?,
+        width: Width::Word,
+        destination,
+        arguments: ArgumentRange { first, count: 3 },
+    })
+}
+
+fn function(bytes: &mut Bytes<'_>) -> Option<ProgramFunction> {
+    let count = u32::from(bytes.byte() % 24).saturating_add(1);
+    let mut arguments = Vec::new();
+    let mut instructions = Vec::new();
+    for _ in 0..count {
+        instructions.push(instruction(bytes, count, &mut arguments)?);
+    }
+    let constants = (0..4).map(|_| bytes.word()).collect();
+    Some(ProgramFunction {
+        frame_bytes: FRAME_BYTES,
+        constants_at: CONSTANTS_AT,
+        constants,
+        instructions,
+        arguments,
+    })
+}
+
+fn rules() -> ProgramRules {
+    ProgramRules {
+        pointers: PointerNumbering {
+            globals: 7,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: vec![FactRegion {
+            number: 5,
+            bytes: 4,
+            fields: vec![FactField {
+                fact: Fact::ObjectLength,
+                offset: 0,
+                width: Width::Word,
+                count: 1,
+                absent: 0,
+            }],
+        }],
+        most_active_frames: 64,
+        largest_frame: 4_096,
+    }
+}
+
+fn fuzzed(data: &[u8]) {
+    let mut bytes = Bytes(data);
+    let globals = (0..64).map(|_| bytes.byte()).collect();
+    let (Some(first), Some(second)) = (function(&mut bytes), function(&mut bytes)) else {
+        return;
+    };
+    let program = SignatureProgram {
+        identifier: "fuzz".to_owned(),
+        kind: ProgramKind::Logical,
+        from_signed_container: false,
+        triggered: true,
+        body: Some(ProgramBody {
+            globals,
+            functions: vec![first, second],
+        }),
+    };
+    let Ok(section) = build_program_section(&rules(), &[program]) else {
+        return;
+    };
+    let Ok(programs) = SignaturePrograms::read(&section) else {
+        return;
+    };
+    let Some(Ok(record)) = programs.programs().next() else {
+        return;
+    };
+    let Some(body) = record.body else {
+        return;
+    };
+    let object = bytes.0;
+    let counts = [1u32; 4];
+    let offsets = [Some(0u32), None, Some(7), None];
+    if let Ok(run) = run_program(
+        programs.rules(),
+        &body,
+        &object,
+        TriggerFacts {
+            counts: &counts,
+            first_offsets: &offsets,
+        },
+        ProgramBounds {
+            instructions: MOST_INSTRUCTIONS,
+            state_bytes: STATE_BYTES,
+        },
+    ) {
+        assert!(run.instructions <= MOST_INSTRUCTIONS);
+        assert!(run.most_state_held <= STATE_BYTES);
+    }
+}
+
+#[allow(clippy::disallowed_types)]
+mod entry {
+    libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}

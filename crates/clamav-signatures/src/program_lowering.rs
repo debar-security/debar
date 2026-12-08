@@ -436,6 +436,14 @@ fn aligned(offset: u32, alignment: u32) -> Result<u32, ProgramNeed> {
         .ok_or(ProgramNeed::LayoutBeyondForm)
 }
 
+fn source_class(type_id: u16) -> Width {
+    if type_id > 64 {
+        Width::Bit
+    } else {
+        width_class(type_id)
+    }
+}
+
 fn division_overflow(width: Width) -> DivisionOverflow {
     if width == Width::Double {
         DivisionOverflow::Faults
@@ -971,7 +979,7 @@ impl FunctionLowering<'_> {
     fn resize(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
         let source = self.source_type(instruction)?;
         Ok(Lowered::Resize {
-            from: width_class(source),
+            from: source_class(source),
             to: width_class(instruction.result_type),
             destination: self.destination(instruction)?,
             source: self.nth(instruction, 0)?,
@@ -981,7 +989,7 @@ impl FunctionLowering<'_> {
     fn sign_extend(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
         let source = self.source_type(instruction)?;
         Ok(Lowered::SignExtend {
-            from: width_class(source),
+            from: source_class(source),
             sign_bit: u8::try_from(source).map_err(|_| ProgramNeed::LayoutBeyondForm)?,
             to: width_class(instruction.result_type),
             destination: self.destination(instruction)?,

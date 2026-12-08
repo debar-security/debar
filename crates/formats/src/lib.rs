@@ -34,6 +34,7 @@ mod plain_text;
 mod prefix_codes;
 mod pulled;
 mod seven_zip;
+mod signature_program;
 mod tar;
 mod windows_executable_sections;
 mod windows_executable_signatures;
@@ -71,6 +72,10 @@ pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
+pub use signature_program::{
+    ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, SUBSIGNATURE_FACTS,
+    TriggerFacts, run_program,
+};
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{

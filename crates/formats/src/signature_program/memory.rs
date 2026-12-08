@@ -1,0 +1,308 @@
+use debar_image::{FactRegion, PointerNumbering, Width};
+
+use super::{ProgramFault, ProgramLimit, RunStop};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pointer(pub u64);
+
+impl Pointer {
+    pub fn composed(region: i32, offset: u32) -> Self {
+        Self((u64::from(region.cast_unsigned()) << 32) | u64::from(offset))
+    }
+
+    pub fn region(self) -> i32 {
+        u32::try_from(self.0 >> 32).unwrap_or(0).cast_signed()
+    }
+
+    pub fn offset(self) -> u32 {
+        u32::try_from(self.0 & u64::from(u32::MAX)).unwrap_or(0)
+    }
+
+    pub fn moved_within_region(self, by: i32) -> Self {
+        Self::composed(self.region(), self.offset().wrapping_add_signed(by))
+    }
+
+    pub fn moved(self, by: i32) -> Self {
+        let offset = self.offset().cast_signed().wrapping_add(by);
+        let high = self.0 & !u64::from(u32::MAX);
+        Self(high.wrapping_add(i64::from(offset).cast_unsigned()))
+    }
+}
+
+pub struct Frame {
+    pub first_region: i32,
+    pub region: i32,
+    pub bytes: Vec<u8>,
+    pub function: u32,
+    pub resume_at: u32,
+    pub result_slot: u32,
+}
+
+pub struct Memory {
+    numbering: PointerNumbering,
+    globals: Vec<u8>,
+    facts: Vec<(i32, Vec<u8>)>,
+    pub frames: Vec<Frame>,
+    next_frame_region: i32,
+    held: u64,
+    state_budget: u64,
+}
+
+fn bytes_of(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
+}
+
+impl Memory {
+    pub fn new(
+        numbering: PointerNumbering,
+        globals: &[u8],
+        facts: Vec<(i32, Vec<u8>)>,
+        state_budget: u64,
+    ) -> Result<Self, RunStop> {
+        let held = facts
+            .iter()
+            .fold(bytes_of(globals.len()), |held, (_, bytes)| {
+                held.saturating_add(bytes_of(bytes.len()))
+            });
+        if held > state_budget {
+            return Err(RunStop::Limit(ProgramLimit::State));
+        }
+        Ok(Self {
+            numbering,
+            globals: globals.to_vec(),
+            facts,
+            frames: Vec::new(),
+            next_frame_region: numbering.first_frame,
+            held,
+            state_budget,
+        })
+    }
+
+    pub fn held_bytes(&self) -> u64 {
+        self.held
+    }
+
+    fn fresh_frame_region(&mut self) -> i32 {
+        let region = self.next_frame_region;
+        self.next_frame_region = region.wrapping_add(self.numbering.frame_step);
+        region
+    }
+
+    pub fn push_frame(&mut self, bytes: Vec<u8>, function: u32) -> Result<(), RunStop> {
+        let held = self.held.saturating_add(bytes_of(bytes.len()));
+        if held > self.state_budget {
+            return Err(RunStop::Limit(ProgramLimit::State));
+        }
+        self.held = held;
+        let region = self.fresh_frame_region();
+        self.frames.push(Frame {
+            first_region: region,
+            region,
+            bytes,
+            function,
+            resume_at: 0,
+            result_slot: 0,
+        });
+        Ok(())
+    }
+
+    pub fn pop_frame(&mut self) -> Option<Frame> {
+        let frame = self.frames.pop()?;
+        self.held = self.held.saturating_sub(bytes_of(frame.bytes.len()));
+        if self.numbering.renumbered_on_return {
+            let region = self.fresh_frame_region();
+            if let Some(caller) = self.frames.last_mut() {
+                caller.region = region;
+            }
+        }
+        Some(frame)
+    }
+
+    pub fn current(&self) -> Result<&Frame, RunStop> {
+        self.frames
+            .last()
+            .ok_or(RunStop::Fault(ProgramFault::Malformed))
+    }
+
+    fn current_mut(&mut self) -> Result<&mut Frame, RunStop> {
+        self.frames
+            .last_mut()
+            .ok_or(RunStop::Fault(ProgramFault::Malformed))
+    }
+
+    pub fn frame_address(&self, offset: u32) -> Result<Pointer, RunStop> {
+        Ok(Pointer::composed(self.current()?.region, offset))
+    }
+
+    fn frame_holding(&self, region: i32) -> Option<usize> {
+        let descending = self.numbering.frame_step < 0;
+        self.frames.iter().rposition(|frame| {
+            let (low, high) = if descending {
+                (frame.region, frame.first_region)
+            } else {
+                (frame.first_region, frame.region)
+            };
+            (low..=high).contains(&region)
+        })
+    }
+
+    fn region_mut(&mut self, region: i32) -> Option<&mut Vec<u8>> {
+        if region == self.numbering.globals {
+            return Some(&mut self.globals);
+        }
+        if let Some(index) = self.frame_holding(region) {
+            return self.frames.get_mut(index).map(|frame| &mut frame.bytes);
+        }
+        self.facts
+            .iter_mut()
+            .find(|(number, _)| *number == region)
+            .map(|(_, bytes)| bytes)
+    }
+
+    fn region(&self, region: i32) -> Option<&[u8]> {
+        if region == self.numbering.globals {
+            return Some(&self.globals);
+        }
+        if let Some(index) = self.frame_holding(region) {
+            return self.frames.get(index).map(|frame| frame.bytes.as_slice());
+        }
+        self.facts
+            .iter()
+            .find(|(number, _)| *number == region)
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+
+    pub fn region_length(&self, pointer: Pointer) -> Result<u32, RunStop> {
+        self.region(pointer.region())
+            .and_then(|bytes| u32::try_from(bytes.len()).ok())
+            .ok_or(RunStop::Fault(ProgramFault::OutsideRegion))
+    }
+
+    pub fn check(&self, pointer: Pointer, length: u32) -> Result<(), RunStop> {
+        let size = self.region_length(pointer)?;
+        let offset = pointer.offset();
+        if offset < size
+            && length <= size
+            && offset.checked_add(length).is_some_and(|end| end <= size)
+        {
+            Ok(())
+        } else {
+            Err(RunStop::Fault(ProgramFault::OutsideRegion))
+        }
+    }
+
+    pub fn check_start(&self, pointer: Pointer) -> Result<(), RunStop> {
+        if pointer.offset() < self.region_length(pointer)? {
+            Ok(())
+        } else {
+            Err(RunStop::Fault(ProgramFault::OutsideRegion))
+        }
+    }
+
+    pub fn bytes_at(&self, pointer: Pointer, length: u32) -> Result<&[u8], RunStop> {
+        let bytes = self
+            .region(pointer.region())
+            .ok_or(RunStop::Fault(ProgramFault::OutsideRegion))?;
+        span(bytes, pointer.offset(), length).ok_or(RunStop::Fault(ProgramFault::OutsideRegion))
+    }
+
+    pub fn bytes_at_mut(&mut self, pointer: Pointer, length: u32) -> Result<&mut [u8], RunStop> {
+        let bytes = self
+            .region_mut(pointer.region())
+            .ok_or(RunStop::Fault(ProgramFault::OutsideRegion))?;
+        span_mut(bytes, pointer.offset(), length).ok_or(RunStop::Fault(ProgramFault::OutsideRegion))
+    }
+
+    pub fn text_at(&self, pointer: Pointer) -> Result<Vec<u8>, RunStop> {
+        let bytes = self
+            .region(pointer.region())
+            .ok_or(RunStop::Fault(ProgramFault::NameUnreadable))?;
+        let from = bytes
+            .get(usize::try_from(pointer.offset()).unwrap_or(usize::MAX)..)
+            .ok_or(RunStop::Fault(ProgramFault::NameUnreadable))?;
+        let end = from
+            .iter()
+            .position(|byte| *byte == 0)
+            .ok_or(RunStop::Fault(ProgramFault::NameUnreadable))?;
+        Ok(from.get(..end).unwrap_or_default().to_vec())
+    }
+
+    pub fn read_frame(&self, offset: u32, width: Width) -> Result<u64, RunStop> {
+        let bytes = &self.current()?.bytes;
+        let held = aligned_span(bytes, offset, width)?;
+        Ok(value_of(held, width))
+    }
+
+    pub fn write_frame(&mut self, offset: u32, width: Width, value: u64) -> Result<(), RunStop> {
+        let frame = self.current_mut()?;
+        write_value(aligned_span_mut(&mut frame.bytes, offset, width)?, value);
+        Ok(())
+    }
+
+    pub fn read_global(&self, offset: u32, width: Width) -> Result<u64, RunStop> {
+        let held = span(&self.globals, offset, width.bytes())
+            .ok_or(RunStop::Fault(ProgramFault::OutsideRegion))?;
+        Ok(value_of(held, width))
+    }
+}
+
+fn span(bytes: &[u8], offset: u32, length: u32) -> Option<&[u8]> {
+    let start = usize::try_from(offset).ok()?;
+    let end = start.checked_add(usize::try_from(length).ok()?)?;
+    bytes.get(start..end)
+}
+
+fn span_mut(bytes: &mut [u8], offset: u32, length: u32) -> Option<&mut [u8]> {
+    let start = usize::try_from(offset).ok()?;
+    let end = start.checked_add(usize::try_from(length).ok()?)?;
+    bytes.get_mut(start..end)
+}
+
+fn aligned(offset: u32, width: Width) -> Result<(), RunStop> {
+    if offset.is_multiple_of(width.bytes()) {
+        Ok(())
+    } else {
+        Err(RunStop::Fault(ProgramFault::OutsideRegion))
+    }
+}
+
+fn aligned_span(bytes: &[u8], offset: u32, width: Width) -> Result<&[u8], RunStop> {
+    aligned(offset, width)?;
+    span(bytes, offset, width.bytes()).ok_or(RunStop::Fault(ProgramFault::OutsideRegion))
+}
+
+fn aligned_span_mut(bytes: &mut [u8], offset: u32, width: Width) -> Result<&mut [u8], RunStop> {
+    aligned(offset, width)?;
+    span_mut(bytes, offset, width.bytes()).ok_or(RunStop::Fault(ProgramFault::OutsideRegion))
+}
+
+pub fn value_of(bytes: &[u8], width: Width) -> u64 {
+    let mut value = [0u8; 8];
+    for (to, from) in value.iter_mut().zip(bytes) {
+        *to = *from;
+    }
+    let value = u64::from_le_bytes(value);
+    if width == Width::Bit {
+        value & 1
+    } else {
+        value
+    }
+}
+
+pub fn write_value(into: &mut [u8], value: u64) {
+    for (to, from) in into.iter_mut().zip(value.to_le_bytes()) {
+        *to = from;
+    }
+}
+
+pub fn fact_regions(regions: &[FactRegion]) -> Vec<(i32, Vec<u8>)> {
+    regions
+        .iter()
+        .map(|region| {
+            (
+                region.number,
+                vec![0; usize::try_from(region.bytes).unwrap_or(0)],
+            )
+        })
+        .collect()
+}
