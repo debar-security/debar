@@ -8,10 +8,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use debar_formats::{
-    ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
-    SignatureTrust, WINDOWS_EXECUTABLE_SIGNATURES,
-};
+use debar_formats::{ByteStore, ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production, Room, SignatureTrust, StoreError, WINDOWS_EXECUTABLE_SIGNATURES};
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -121,6 +118,7 @@ fn context() -> ModuleContext<'static> {
         WorkMeter::unlimited(),
         &ProducedBytesHeld::default(),
     )
+    .keeping_produced_bytes_in(&InMemory)
     .with_signature_trust(Some(SignatureTrust {
         rules: Rc::new(the_trusting_root()),
         moment: Some(JUDGED_AT),
@@ -240,4 +238,102 @@ fn trust_is_judged_only_on_the_certificates_listed_for_blocking() {
         !trusted_when_listed_with_the_leaf_key_read_as(ANOTHER_MODULUS),
         "an executable whose certificates read differently for trust than they were listed for blocking is not trusted"
     );
+}
+
+struct EveryByteReadInvertedOnceJudged {
+    executable: Vec<u8>,
+    judged: Rc<Cell<bool>>,
+}
+
+impl ObjectBytes for EveryByteReadInvertedOnceJudged {
+    fn length(&self) -> u64 {
+        self.executable.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.executable.as_slice().read_at(offset, into)?;
+        if self.judged.get() {
+            for byte in into.iter_mut() {
+                *byte = !*byte;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn the_certificate_table_handed_on_is_the_one_trust_judged() {
+    let executable = SIGNED_BY_THE_LEAF[SEED_SETTINGS..].to_vec();
+    let judged = Rc::new(Cell::new(false));
+    let object = Object::kept(
+        Rc::new(EveryByteReadInvertedOnceJudged {
+            executable: executable.clone(),
+            judged: Rc::clone(&judged),
+        }),
+        WorkMeter::unlimited(),
+    );
+    let mut context = context();
+    let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
+        .open(object, &mut context)
+        .unwrap();
+    let mut table = None;
+    while let Some(output) = certificates.next(&mut context).unwrap() {
+        if let ModuleOutput::ObjectTrusted { certificate_table } = output {
+            judged.set(true);
+            table = Some(certificate_table.bytes);
+        }
+    }
+    let Some(PartBytes::Kept(table)) = table else {
+        panic!("the trusted executable hands on the certificate table trust held");
+    };
+    let mut read_after_judgement = vec![0u8; usize::try_from(table.length()).unwrap()];
+    table.read_at(0, &mut read_after_judgement).unwrap();
+    assert!(
+        !read_after_judgement.is_empty()
+            && executable
+                .windows(read_after_judgement.len())
+                .any(|window| window == read_after_judgement.as_slice()),
+        "the table read after judgement is the one judged, whatever the file reads as since"
+    );
+}
+
+struct InMemory;
+
+struct Kept(Vec<u8>);
+
+impl ByteStore for InMemory {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(Kept(Vec::new())))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+impl Production for Kept {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(*self)
+    }
+}
+
+impl ObjectBytes for Kept {
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
 }

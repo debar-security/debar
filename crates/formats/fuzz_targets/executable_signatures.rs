@@ -6,10 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use cap::Cap;
-use debar_formats::{
-    ContextOfTheObject, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
-    ProducedBytesHeld, Room, SignatureTrust, WINDOWS_EXECUTABLE_SIGNATURES,
-};
+use debar_formats::{ByteStore, ContextOfTheObject, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production, Room, SignatureTrust, StoreError, WINDOWS_EXECUTABLE_SIGNATURES};
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -183,6 +180,7 @@ fn fresh_context(trusting: bool, judging_work: WorkMeter) -> ModuleContext<'stat
         WorkMeter::unlimited(),
         &ProducedBytesHeld::default(),
     )
+    .keeping_produced_bytes_in(&InMemory)
     .with_signature_trust(trusting.then(|| trust(judging_work)))
 }
 
@@ -300,4 +298,45 @@ fn fuzzed(input: &[u8]) {
 #[allow(clippy::disallowed_types)]
 mod entry {
     libfuzzer_sys::fuzz_target!(|data: &[u8]| super::fuzzed(data));
+}
+
+struct InMemory;
+
+struct Kept(Vec<u8>);
+
+impl ByteStore for InMemory {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(Kept(Vec::new())))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+impl Production for Kept {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(*self)
+    }
+}
+
+impl ObjectBytes for Kept {
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
 }

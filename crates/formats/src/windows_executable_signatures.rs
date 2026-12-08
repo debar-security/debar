@@ -1,12 +1,13 @@
 use std::cell::Cell;
+use std::rc::Rc;
 
 use debar_image::{EngineFeature, ObjectKind};
 use debar_matching::{ByteWork, EmbeddedCertificate, WorkMeter};
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
 
 use crate::authenticode::{
-    CertificateList, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement, ListedCertificate,
+    CertificateList, CertificateTable, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement, ListedCertificate,
     ReadCertificate, RoomToHold, TrustStore,
 };
 use crate::context::{ModuleContext, SignatureTrust};
@@ -23,6 +24,7 @@ pub static WINDOWS_EXECUTABLE_SIGNATURES: WindowsExecutableSignatures = WindowsE
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::WindowsExecutable];
 const FEWEST_HELD_AT_ONCE: usize = 4;
+const TABLE_COPIED_IN_PIECES_OF: usize = 4096;
 
 impl FormatModule for WindowsExecutableSignatures {
     fn kinds(&self) -> &[ObjectKind] {
@@ -166,7 +168,25 @@ impl<'o> EmbeddedCertificates<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let trust_work = trust.work.clone();
         let charged_to_trust = self.object.read_again_on(trust_work.clone());
-        match Self::judged(&charged_to_trust, list, trust, listed_for_blocking, context) {
+        let table = list.certificate_table();
+        let held_table = table_held_once(&charged_to_trust, table, context)?;
+        let read_through_the_held_table = Object::kept(
+            Rc::new(TableHeldOnce {
+                outside_the_table: self.object.read_again_on(WorkMeter::unlimited()),
+                table,
+                held: Rc::clone(&held_table),
+            }),
+            trust_work.clone(),
+        );
+        let judged = Self::judged(
+            &read_through_the_held_table,
+            list,
+            trust,
+            listed_for_blocking,
+            held_table,
+            context,
+        );
+        match judged {
             Err(ModuleError::Input(InputError::WorkSpent)) | Ok(_) if trust_work.ran_out() => {
                 Ok(None)
             }
@@ -175,10 +195,11 @@ impl<'o> EmbeddedCertificates<'o> {
     }
 
     fn judged(
-        object: &Object<'o>,
+        object: &Object<'_>,
         mut list: CertificateList,
         trust: SignatureTrust,
         listed_for_blocking: CertificatesListed,
+        held_table: Rc<dyn ObjectBytes>,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let mut held = HeldCertificates {
@@ -202,9 +223,7 @@ impl<'o> EmbeddedCertificates<'o> {
                     }
                     break;
                 }
-                ListedCertificate::ListUnreadable { at } => {
-                    return Err(ModuleError::Damaged { at });
-                }
+                ListedCertificate::ListUnreadable { .. } => return Ok(None),
             }
         }
         let bookkeeping = TrustStore::bookkeeping_bytes(held.trust.rules.len(), held.held.len());
@@ -228,18 +247,12 @@ impl<'o> EmbeddedCertificates<'o> {
             context.reached_silently(Limit::MostProducedBytesHeld);
         }
         Ok(match judgement {
-            Judgement::Trusted => {
-                let table = list.certificate_table();
-                Some(ModuleOutput::ObjectTrusted {
-                    certificate_table: Part {
-                        bytes: PartBytes::Window {
-                            offset: table.offset,
-                            length: table.length,
-                        },
-                        role: PartRole::Child { kind: None },
-                    },
-                })
-            }
+            Judgement::Trusted => Some(ModuleOutput::ObjectTrusted {
+                certificate_table: Part {
+                    bytes: PartBytes::Kept(held_table),
+                    role: PartRole::Child { kind: None },
+                },
+            }),
             Judgement::NotTrusted => None,
         })
     }
@@ -295,4 +308,66 @@ impl HeldCertificates {
         self.held.push(candidate);
         Ok(Some(self))
     }
+}
+
+fn table_held_once(
+    object: &Object<'_>,
+    table: CertificateTable,
+    context: &ModuleContext,
+) -> Result<Rc<dyn ObjectBytes>, ModuleError> {
+    let mut production = context.produce()?;
+    let mut piece = [0u8; TABLE_COPIED_IN_PIECES_OF];
+    let mut copied = 0u64;
+    while copied < table.length {
+        let left = table.length.saturating_sub(copied);
+        let length = usize::try_from(left).map_or(piece.len(), |left| left.min(piece.len()));
+        let into = piece.get_mut(..length).unwrap_or_default();
+        object.read_at(table.offset.saturating_add(copied), into)?;
+        production.write(into)?;
+        copied = copied.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+    }
+    Ok(production.finished())
+}
+
+struct TableHeldOnce<'o> {
+    outside_the_table: Object<'o>,
+    table: CertificateTable,
+    held: Rc<dyn ObjectBytes>,
+}
+
+impl ObjectBytes for TableHeldOnce<'_> {
+    fn length(&self) -> u64 {
+        self.outside_the_table.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let table_end = self.table.offset.saturating_add(self.table.length);
+        let mut done = 0usize;
+        while let Some(rest) = into.get_mut(done..).filter(|rest| !rest.is_empty()) {
+            let at = offset.saturating_add(u64::try_from(done).unwrap_or(u64::MAX));
+            let (source_end, read) = if at < self.table.offset {
+                (self.table.offset, Read::OutsideTheTable)
+            } else if at < table_end {
+                (table_end, Read::FromTheHeldTable)
+            } else {
+                (u64::MAX, Read::OutsideTheTable)
+            };
+            let fits = usize::try_from(source_end.saturating_sub(at)).unwrap_or(usize::MAX);
+            let length = rest.len().min(fits);
+            let piece = rest.get_mut(..length).unwrap_or_default();
+            match read {
+                Read::OutsideTheTable => self.outside_the_table.read_at(at, piece)?,
+                Read::FromTheHeldTable => self
+                    .held
+                    .read_at(at.saturating_sub(self.table.offset), piece)?,
+            }
+            done = done.saturating_add(length);
+        }
+        Ok(())
+    }
+}
+
+enum Read {
+    OutsideTheTable,
+    FromTheHeldTable,
 }

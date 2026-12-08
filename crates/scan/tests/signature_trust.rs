@@ -962,3 +962,33 @@ fn a_read_that_fails_only_for_trust_declines_trust_and_the_executable_is_matched
     assert_eq!(trusting.verdict, not_trusting.verdict);
     assert_eq!(reported_names(&trusting), reported_names(&not_trusting));
 }
+
+const BEYOND_THE_TABLE: u64 = 1 << 20;
+
+#[test]
+fn a_failure_inside_trusts_work_declines_trust_and_the_executable_is_matched() {
+    let table = ContainerWriter::new()
+        .window(BEYOND_THE_TABLE, 16)
+        .end()
+        .raw(&[0u8; 64])
+        .finish();
+    let file = ContainerWriter::new()
+        .stored(&detected_part())
+        .trusted_by_its_signature(&table)
+        .end()
+        .finish();
+
+    let trusting = scanned_with_trust_and_room(&file, CertificateTrust::ByTrustingRules);
+    let not_trusting = scanned_with_trust_and_room(&file, CertificateTrust::Never);
+
+    assert!(
+        matches!(trusting.completion, Completion::Complete),
+        "{:?}",
+        trusting.completion
+    );
+    assert_ne!(trusting.verdict, Verdict::Trusted);
+    assert!(reported_names(&trusting).contains(&DETECTION));
+    assert_eq!(trusting.verdict, not_trusting.verdict);
+    assert_eq!(reported_names(&trusting), reported_names(&not_trusting));
+    assert_eq!(limits_named(&trusting), limits_named(&not_trusting));
+}

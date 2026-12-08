@@ -36,7 +36,7 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
-    pub fn kept(bytes: Rc<dyn ObjectBytes>, work: WorkMeter) -> Self {
+    pub fn kept(bytes: Rc<dyn ObjectBytes + 'o>, work: WorkMeter) -> Self {
         Self::whole(bytes, Source::Positional, work)
     }
 
