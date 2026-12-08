@@ -194,6 +194,10 @@ fn waiting_far_ahead_stays_within_the_budget(
         "{IN_THE_WHOLE_SECTION};Engine:51-255,Target:1;0;SE0:{}\n",
         lowercase_hex(AT_THE_SECTION_END)
     );
+    let counted_signature = format!(
+        "{COUNTED_IN_THE_WHOLE_SECTION};Engine:51-255,Target:1;0>{COUNTED_MORE_THAN};SE0:{}\n",
+        lowercase_hex(REPEATED_IN_THE_SECTION)
+    );
     for (name, databases, file, detected) in [
         (
             "a range from the start to the end",
@@ -207,8 +211,27 @@ fn waiting_far_ahead_stays_within_the_budget(
                 ("types.ftm", WINDOWS_EXECUTABLE_TYPE.to_owned()),
                 ("local.ldb", section_signature),
             ],
-            executable_with_a_section_beyond_the_budget(waiting),
+            executable_with_a_section_beyond_the_budget(
+                waiting,
+                "ending-in-the-subsignature",
+                &[PLAIN_BYTE],
+                AT_THE_SECTION_END,
+            ),
             IN_THE_WHOLE_SECTION,
+        ),
+        (
+            "a subsignature counted in a whole section that repeats it",
+            vec![
+                ("types.ftm", WINDOWS_EXECUTABLE_TYPE.to_owned()),
+                ("local.ldb", counted_signature),
+            ],
+            executable_with_a_section_beyond_the_budget(
+                waiting,
+                "repeating-the-subsignature",
+                REPEATED_IN_THE_SECTION,
+                &[],
+            ),
+            COUNTED_IN_THE_WHOLE_SECTION,
         ),
     ] {
         let directory = waiting.join(name.replace(' ', "-"));
@@ -238,6 +261,9 @@ const BEYOND_THE_BUDGET_BYTES: usize = 40 * MEBIBYTE;
 const WAITS_PAST_THE_BUDGET: &str = "Waits.Past.The.Budget";
 const IN_THE_WHOLE_SECTION: &str = "In.The.Whole.Section";
 const AT_THE_SECTION_END: &[u8] = b"SECTIONEND";
+const COUNTED_IN_THE_WHOLE_SECTION: &str = "Counted.In.The.Whole.Section";
+const COUNTED_MORE_THAN: u32 = 5;
+const REPEATED_IN_THE_SECTION: &[u8] = &[0x31, 0x04, 0x24];
 const PLAIN_BYTE: u8 = b'z';
 const WINDOWS_EXECUTABLE_TYPE: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
 const SECTION_STARTS_AT: usize = 0x400;
@@ -257,7 +283,12 @@ fn verdict_of(seen: &[serde_json::Value]) -> &serde_json::Value {
         .unwrap()
 }
 
-fn executable_with_a_section_beyond_the_budget(directory: &Path) -> PathBuf {
+fn executable_with_a_section_beyond_the_budget(
+    directory: &Path,
+    name: &str,
+    repeated: &[u8],
+    ending: &[u8],
+) -> PathBuf {
     let section_bytes = u32::try_from(BEYOND_THE_BUDGET_BYTES).unwrap();
     let executable = WindowsExecutable {
         entry_point_address: 0x1010,
@@ -275,14 +306,14 @@ fn executable_with_a_section_beyond_the_budget(directory: &Path) -> PathBuf {
     let mut contents = executable.bytes();
     let section_end = contents.len();
     if let Some(section) = contents.get_mut(SECTION_STARTS_AT..section_end) {
-        section.fill(PLAIN_BYTE);
+        for (byte, filler) in section.iter_mut().zip(repeated.iter().cycle()) {
+            *byte = *filler;
+        }
     }
-    if let Some(end) =
-        contents.get_mut(section_end.saturating_sub(AT_THE_SECTION_END.len())..section_end)
-    {
-        end.copy_from_slice(AT_THE_SECTION_END);
+    if let Some(end) = contents.get_mut(section_end.saturating_sub(ending.len())..section_end) {
+        end.copy_from_slice(ending);
     }
-    let path = directory.join("executable-with-a-large-section");
+    let path = directory.join(name);
     write_file(&path, &contents).unwrap();
     path
 }

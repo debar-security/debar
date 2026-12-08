@@ -123,6 +123,17 @@ impl LogicalFindings {
     }
 }
 
+pub(crate) struct StartsLeftToCount<'s> {
+    pub(crate) left: usize,
+    recorded: &'s [u64],
+}
+
+impl StartsLeftToCount<'_> {
+    pub(crate) fn already_recorded(&self, start: u64) -> bool {
+        self.recorded.binary_search(&start).is_ok()
+    }
+}
+
 pub(crate) enum CountedMatches {
     Once,
     EachStart(Vec<u64>),
@@ -240,11 +251,11 @@ impl<'m> LogicalState<'m> {
             }))
     }
 
-    pub(crate) fn counts_each_match(
+    pub(crate) fn starts_left_to_count(
         &self,
         id: LogicalSignatureId,
         index: u16,
-    ) -> Result<bool, PatternScanError> {
+    ) -> Result<Option<StartsLeftToCount<'_>>, PatternScanError> {
         let record = self
             .view
             .signature(id)
@@ -253,7 +264,20 @@ impl<'m> LogicalState<'m> {
             .view
             .subsignature(&record, index)
             .map_err(|reason| self.malformed(reason))?;
-        Ok(subsignature.ceiling > 1)
+        if subsignature.ceiling <= 1 {
+            return Ok(None);
+        }
+        let global = record
+            .first_subsignature
+            .checked_add(u32::from(index))
+            .ok_or_else(|| self.malformed(LogicalGroupMalformed::Layout))?;
+        let count = self.counts.get(&global);
+        let matches = count.map_or(0, SubsignatureCount::matches);
+        Ok(Some(StartsLeftToCount {
+            left: usize::try_from(subsignature.ceiling.saturating_sub(matches))
+                .unwrap_or(usize::MAX),
+            recorded: count.map_or(&[][..], |count| count.starts.as_slice()),
+        }))
     }
 
     pub(crate) fn count(

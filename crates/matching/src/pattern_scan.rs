@@ -7,9 +7,9 @@ use debar_image::{
     ExecutableAnchor, GroupMalformed, Image, ImageError, Indicator, KindsMalformed,
     LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
     MatchingPass, ObjectKind, PartMemory, PatternGroup, PatternSignatureId, PatternSignatureRecord,
-    Placement, PlugInSubsignatures, ProgramHeader, ProgramId, ProgramMalformed, ProgramView,
-    RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter, ShortAnchorFilter,
-    SignatureGroup, ascii_lowercase,
+    Placement, PlugInSubsignatures, ProgramHeader, ProgramId, ProgramView, RecordedOutcome,
+    ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter, ShortAnchorFilter, SignatureGroup,
+    ascii_lowercase,
 };
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -20,7 +20,8 @@ use crate::executable_layout::{
 };
 use crate::far_reaching::{FarReaching, Place};
 use crate::logical_state::{
-    CountedMatches, LogicalFindings, LogicalState, ObjectContext, UnwantedCategories,
+    CountedMatches, LogicalFindings, LogicalState, ObjectContext, StartsLeftToCount,
+    UnwantedCategories,
 };
 use crate::matching_bounds::MatchingBounds;
 use crate::part_ends::RememberedEnds;
@@ -2343,11 +2344,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         let view = &group.view;
         let position_in_selection = group.position;
-        let bytes = RetainedBytes {
-            bytes: &self.retained,
-            first_position: self.first_retained,
-            object_length: self.object_length,
-        };
+        let bytes = self.retained_bytes();
         if anchor_rules_out(header, candidate.first_start, candidate.last_start, &bytes) {
             return Ok(());
         }
@@ -2391,20 +2388,24 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let Some(first_start) = starts.first() else {
             return Ok(());
         };
-        let earliest = if starts_held(&bytes, u64::from(self.lookback), &starts) {
-            earliest_end(&program, &bytes, &starts)
-                .map_err(|_| GroupMalformed::Program(candidate.program))?
-        } else {
-            let reach = self.reach_of(header);
-            earliest_end_read_again(
-                &program,
-                candidate.program,
-                &bytes,
-                &self.object,
-                reach,
-                &starts,
-            )?
-        };
+        if let RecordedOutcome::Subsignature { logical, index } = record.outcome
+            && record.segment_count == 1
+        {
+            match self.each_start_counted(candidate, header, &program, &starts, logical, index)? {
+                EachStartCounted::NotCounted => {}
+                EachStartCounted::NoneMatched => return Ok(()),
+                EachStartCounted::Counted(counted) => {
+                    return self.count_subsignature(
+                        candidate.group,
+                        signature,
+                        logical,
+                        index,
+                        &CountedMatches::EachStart(counted),
+                    );
+                }
+            }
+        }
+        let earliest = self.earliest_end_over_the_object(candidate, header, &program, &starts)?;
         let Some(earliest_end) = earliest else {
             return Ok(());
         };
@@ -2413,18 +2414,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return self.arm_next_part(candidate.group, candidate.program, earliest_end);
         }
         if let RecordedOutcome::Subsignature { logical, index } = record.outcome {
-            let counts_each_start = record.segment_count == 1
-                && self.counts_each_match(candidate.group, logical, index)?;
-            let matches = counted_matches_over_the_object(
-                &program,
-                candidate.program,
-                &bytes,
-                &self.object,
-                self.reach_of(header),
-                &starts,
-                record.segment_count,
-                counts_each_start,
-            )?;
+            let matches = if record.segment_count > 1 {
+                CountedMatches::Completion
+            } else {
+                CountedMatches::Once
+            };
             return self.count_subsignature(candidate.group, signature, logical, index, &matches);
         }
         let order = ReportOrder {
@@ -2437,27 +2431,73 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.matched(candidate, signature, &record, order, earliest_end)
     }
 
+    fn retained_bytes(&self) -> RetainedBytes<'_> {
+        RetainedBytes {
+            bytes: &self.retained,
+            first_position: self.first_retained,
+            object_length: self.object_length,
+        }
+    }
+
+    fn earliest_end_over_the_object(
+        &self,
+        candidate: &Candidate,
+        header: &ProgramHeader,
+        program: &ProgramView<'_>,
+        starts: &PositionSet,
+    ) -> Result<Option<u64>, PatternScanError> {
+        let bytes = self.retained_bytes();
+        if starts_held(&bytes, u64::from(self.lookback), starts) {
+            return earliest_end(program, &bytes, starts)
+                .map_err(|_| GroupMalformed::Program(candidate.program).into());
+        }
+        earliest_end_read_again(
+            program,
+            candidate.program,
+            &bytes,
+            &self.object,
+            self.reach_of(header),
+            starts,
+        )
+    }
+
+    fn each_start_counted(
+        &self,
+        candidate: &Candidate,
+        header: &ProgramHeader,
+        program: &ProgramView<'_>,
+        starts: &PositionSet,
+        logical: LogicalSignatureId,
+        index: u16,
+    ) -> Result<EachStartCounted, PatternScanError> {
+        let Some(left) = self
+            .groups
+            .get(candidate.group)
+            .and_then(|group| group.logical.as_ref())
+            .map(|state| state.starts_left_to_count(logical, index))
+            .transpose()?
+            .flatten()
+        else {
+            return Ok(EachStartCounted::NotCounted);
+        };
+        Ok(starts_counted(
+            program,
+            candidate.program,
+            &self.retained_bytes(),
+            &self.object,
+            self.reach_of(header),
+            starts,
+            &left,
+        )?
+        .map_or(EachStartCounted::NoneMatched, EachStartCounted::Counted))
+    }
+
     fn reach_of(&self, header: &ProgramHeader) -> Reach {
         Reach {
             before: u64::from(self.lookback),
             after: u64::from(header.longest.get())
                 .saturating_add(u64::from(header.after_reach.get())),
         }
-    }
-
-    fn counts_each_match(
-        &self,
-        group: usize,
-        logical: LogicalSignatureId,
-        index: u16,
-    ) -> Result<bool, PatternScanError> {
-        Ok(self
-            .groups
-            .get(group)
-            .and_then(|group| group.logical.as_ref())
-            .map(|state| state.counts_each_match(logical, index))
-            .transpose()?
-            .unwrap_or(false))
     }
 
     fn header_after_waiting_first_parts(
@@ -2915,101 +2955,49 @@ fn earliest_end_read_again(
     Ok(earliest)
 }
 
-#[expect(clippy::too_many_arguments)]
-#[inline]
-fn counted_matches_over_the_object(
-    program: &ProgramView<'_>,
-    program_id: ProgramId,
-    retained: &RetainedBytes<'_>,
-    object: &dyn ObjectBytes,
-    reach: Reach,
-    starts: &PositionSet,
-    segment_count: u32,
-    counts_each_start: bool,
-) -> Result<CountedMatches, PatternScanError> {
-    if starts_held(retained, reach.before, starts) {
-        return counted_matches(program, retained, starts, segment_count, counts_each_start)
-            .map_err(|_| GroupMalformed::Program(program_id).into());
-    }
-    counted_matches_read_again(
-        program,
-        program_id,
-        retained,
-        object,
-        reach,
-        starts,
-        segment_count,
-        counts_each_start,
-    )
+enum EachStartCounted {
+    NotCounted,
+    NoneMatched,
+    Counted(Vec<u64>),
 }
 
-#[expect(clippy::too_many_arguments)]
-#[inline(never)]
-fn counted_matches_read_again(
+fn starts_counted(
     program: &ProgramView<'_>,
     program_id: ProgramId,
     retained: &RetainedBytes<'_>,
     object: &dyn ObjectBytes,
     reach: Reach,
     starts: &PositionSet,
-    segment_count: u32,
-    counts_each_start: bool,
-) -> Result<CountedMatches, PatternScanError> {
-    let mut each_start = Vec::new();
-    let mut counted = None;
+    left: &StartsLeftToCount<'_>,
+) -> Result<Option<Vec<u64>>, PatternScanError> {
+    let mut counted = Vec::new();
+    let mut any_matched = false;
     let mut malformed = false;
-    each_window_of_starts(
-        retained,
-        object,
-        reach,
-        starts,
-        |window, starts| match counted_matches(
-            program,
-            window,
-            starts,
-            segment_count,
-            counts_each_start,
-        ) {
-            Ok(CountedMatches::EachStart(found)) => {
-                each_start.extend(found);
-                ControlFlow::Continue(())
+    each_window_of_starts(retained, object, reach, starts, |window, starts| {
+        for start in starts.positions() {
+            if any_matched && counted.len() >= left.left {
+                return ControlFlow::Break(());
             }
-            Ok(whole) => {
-                counted = Some(whole);
-                ControlFlow::Break(())
+            match earliest_end(program, window, &PositionSet::between(start, start)) {
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    any_matched = true;
+                    if counted.len() < left.left && !left.already_recorded(start) {
+                        counted.push(start);
+                    }
+                }
+                Err(_) => {
+                    malformed = true;
+                    return ControlFlow::Break(());
+                }
             }
-            Err(_) => {
-                malformed = true;
-                ControlFlow::Break(())
-            }
-        },
-    )?;
+        }
+        ControlFlow::Continue(())
+    })?;
     if malformed {
         return Err(GroupMalformed::Program(program_id).into());
     }
-    Ok(counted.unwrap_or(CountedMatches::EachStart(each_start)))
-}
-
-fn counted_matches(
-    program: &ProgramView<'_>,
-    bytes: &RetainedBytes<'_>,
-    starts: &PositionSet,
-    segment_count: u32,
-    counts_each_start: bool,
-) -> Result<CountedMatches, ProgramMalformed> {
-    if segment_count > 1 {
-        return Ok(CountedMatches::Completion);
-    }
-    if !counts_each_start {
-        return Ok(CountedMatches::Once);
-    }
-    let mut matching = Vec::new();
-    for start in starts.positions() {
-        if earliest_end(program, bytes, &PositionSet::between(start, start))?.is_some() {
-            matching.push(start);
-        }
-    }
-    Ok(CountedMatches::EachStart(matching))
+    Ok(any_matched.then_some(counted))
 }
 
 fn ready_at(program: &ProgramHeader, last_start: u64) -> u64 {

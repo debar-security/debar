@@ -2785,6 +2785,21 @@ fn a_candidate_waiting_far_ahead_is_detected_at_any_value(requirement: &str) {
             "{requirement}: a candidate waiting far ahead at {value:?}"
         );
     }
+    let waiting = Image::open(&image).unwrap();
+    let nothing_waits = logical_builder(&[], &[]).finish().unwrap();
+    let nothing_waits = Image::open(&nothing_waits).unwrap();
+    let path = file_holding("whole-object-bytes-waiting-far-ahead", &object);
+    for (value, read_again) in [("64KiB", true), ("512KiB", false)] {
+        let given = whole_object_bytes(Some(value));
+        let waited = scanned_whole(&waiting, &path, &given).bytes_read_again;
+        let without = scanned_whole(&nothing_waits, &path, &given).bytes_read_again;
+        println!("bytes read again at {value}: {waited} waiting, {without} with nothing waiting");
+        assert_eq!(
+            waited > without,
+            read_again,
+            "{requirement}: a candidate waiting across {WAITED_ACROSS_BYTES} bytes at {value} read {waited} bytes again, {without} with nothing waiting"
+        );
+    }
 }
 
 fn the_scan_time_is_reached_alike(image: &Image<'_>, path: &std::path::Path, requirement: &str) {
