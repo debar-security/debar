@@ -772,6 +772,74 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
     );
 }
 
+fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let after = text_holding(b"MEMBERBODY", "a file after a skipped split file", 4);
+    for format in Format::ALL {
+        for skipped in [
+            Entry::directory("folder").continued_after(),
+            Entry::file("begun.txt", b"the start of a file").continued_after(),
+            Entry::file("big.bin", b"declared larger than allowed")
+                .declaring(1_000_000)
+                .continued_after(),
+            Entry::file("secret.bin", b"encrypted bytes")
+                .encrypted()
+                .continued_after(),
+        ] {
+            let (directory, compiled) = databases(
+                "rar-volume-skipped",
+                "Test.After:CL_TYPE_RAR:*:^(after\\.txt|later\\.bin|huge\\.bin)$:*:*:*:*:*:\n",
+            );
+            let volume = Archive::new(
+                format,
+                &[
+                    skipped.clone(),
+                    Entry::file("after.txt", &after),
+                    Entry::file("later.bin", b"encrypted bytes").encrypted(),
+                    Entry::file("huge.bin", b"declared larger").declaring(1_000_000),
+                ],
+            )
+            .marked_as_a_volume()
+            .bytes();
+
+            let found = objects(
+                &directory,
+                &compiled.image,
+                &volume,
+                &["--max-file-size", "100000", "--alert-exceeds-max"],
+            );
+
+            assert_eq!(
+                hashes(&members(&found)),
+                [sha256(&after), sha256(b"declared larger")],
+                "{REQUIREMENT} {format:?} {skipped:?}"
+            );
+            let reported = every_detection(&found);
+            let alerts_of_its_own = skipped.declared_size.is_some();
+            assert!(
+                !reported.contains(&"Test.After.UNOFFICIAL".to_owned())
+                    && (alerts_of_its_own
+                        || !reported.iter().any(|name| name.starts_with("Heuristics."))),
+                "{REQUIREMENT} {format:?} {skipped:?} {reported:?}"
+            );
+            assert!(
+                limits(&found[0]).contains(&"missing-volume".to_owned()),
+                "{REQUIREMENT} {format:?}"
+            );
+
+            let native = debar_scan(&directory, &compiled.image, &volume, &[]);
+            let encrypted_left_out = native["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| {
+                    finding["kind"] == "extra-not-scanned" && finding["limit"] == "encrypted"
+                });
+            assert!(encrypted_left_out, "{REQUIREMENT} {format:?} {native}");
+        }
+    }
+}
+
 #[test]
 fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
     const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
@@ -825,60 +893,7 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
         );
     }
 
-    let after = text_holding(b"MEMBERBODY", "a file after a skipped split file", 4);
-    for format in Format::ALL {
-        for skipped in [
-            Entry::directory("folder").continued_after(),
-            Entry::file("begun.txt", b"the start of a file").continued_after(),
-            Entry::file("big.bin", b"declared larger than allowed")
-                .declaring(1_000_000)
-                .continued_after(),
-            Entry::file("secret.bin", b"encrypted bytes")
-                .encrypted()
-                .continued_after(),
-        ] {
-            let (directory, compiled) = databases(
-                "rar-volume-skipped",
-                "Test.After:CL_TYPE_RAR:*:^(after\\.txt|later\\.bin|huge\\.bin)$:*:*:*:*:*:\n",
-            );
-            let volume = Archive::new(
-                format,
-                &[
-                    skipped.clone(),
-                    Entry::file("after.txt", &after),
-                    Entry::file("later.bin", b"encrypted bytes").encrypted(),
-                    Entry::file("huge.bin", b"declared larger").declaring(1_000_000),
-                ],
-            )
-            .marked_as_a_volume()
-            .bytes();
-
-            let found = objects(
-                &directory,
-                &compiled.image,
-                &volume,
-                &["--max-file-size", "100000", "--alert-exceeds-max"],
-            );
-
-            assert_eq!(
-                hashes(&members(&found)),
-                [sha256(&after), sha256(b"declared larger")],
-                "{REQUIREMENT} {format:?} {skipped:?}"
-            );
-            let reported = every_detection(&found);
-            let alerts_of_its_own = skipped.declared_size.is_some();
-            assert!(
-                !reported.contains(&"Test.After.UNOFFICIAL".to_owned())
-                    && (alerts_of_its_own
-                        || !reported.iter().any(|name| name.starts_with("Heuristics."))),
-                "{REQUIREMENT} {format:?} {skipped:?} {reported:?}"
-            );
-            assert!(
-                limits(&found[0]).contains(&"missing-volume".to_owned()),
-                "{REQUIREMENT} {format:?}"
-            );
-        }
-    }
+    entries_past_a_split_entry_in_a_volume_are_extra_content();
 }
 
 #[test]

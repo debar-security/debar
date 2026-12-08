@@ -1719,6 +1719,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::ExtraFiles
             | Limit::ExtraContentFailed
             | Limit::ExtraDepth
+            | Limit::EncryptedExtraContent
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
             | Limit::IconGroupEntries
@@ -1965,6 +1966,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::AddedScanTime
         | Limit::ExtraContentFailed
         | Limit::ExtraDepth
+        | Limit::EncryptedExtraContent
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries

@@ -60,7 +60,8 @@ impl Content {
             | Limit::ExtraFiles
             | Limit::AddedScanTime
             | Limit::ExtraContentFailed
-            | Limit::ExtraDepth => Self::Extra,
+            | Limit::ExtraDepth
+            | Limit::EncryptedExtraContent => Self::Extra,
             Limit::ScanTime
             | Limit::LargestFile
             | Limit::LargestScan
@@ -388,6 +389,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         | Limit::ServiceData
         | Limit::Encrypted
         | Limit::ExtraContentFailed
+        | Limit::EncryptedExtraContent
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes

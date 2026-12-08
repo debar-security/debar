@@ -21,6 +21,7 @@ pub enum Limit {
     AddedScanTime,
     ExtraContentFailed,
     ExtraDepth,
+    EncryptedExtraContent,
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
     IconGroupEntries,

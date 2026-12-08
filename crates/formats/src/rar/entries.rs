@@ -402,12 +402,15 @@ impl Entries<'_> {
     }
 
     fn outcome_beyond_the_reference(&self, file: &FileHeader) -> EntryOutcome {
-        let whole_file = match file.entry {
-            EntryKind::File => !file.encrypted && !file.split_before && !file.split_after,
-            EntryKind::Directory | EntryKind::Link => false,
-        };
-        if !whole_file {
-            return EntryOutcome::NothingToScan;
+        match file.entry {
+            EntryKind::File => {}
+            EntryKind::Directory | EntryKind::Link => return EntryOutcome::NothingToScan,
+        }
+        if file.encrypted {
+            return EntryOutcome::NotScanned(NotScanned::Encrypted);
+        }
+        if file.split_before || file.split_after {
+            return EntryOutcome::NotScanned(NotScanned::MissingVolume);
         }
         match file.data.content {
             Content::Stored => self.stored(file),
@@ -457,16 +460,25 @@ impl Entries<'_> {
         }
     }
 
+    fn encrypted_limit(&self) -> Limit {
+        match self.found_by() {
+            FoundBy::TheReference => Limit::Encrypted,
+            FoundBy::DebarAlone => Limit::EncryptedExtraContent,
+        }
+    }
+
     fn not_scanned(&mut self, reason: NotScanned, context: &mut ModuleContext) {
         match reason {
             NotScanned::RefusedByALimit => {}
             NotScanned::Encrypted => {
+                context.reached_silently(self.encrypted_limit());
                 if self.found_by() == FoundBy::TheReference {
-                    context.reached_silently(Limit::Encrypted);
                     self.pending.push_back(encrypted_fact());
                 }
             }
-            NotScanned::EncryptedByAnUnknownVersion => context.reached_silently(Limit::Encrypted),
+            NotScanned::EncryptedByAnUnknownVersion => {
+                context.reached_silently(self.encrypted_limit());
+            }
             NotScanned::MissingVolume => context.reached_silently(Limit::MissingVolume),
             NotScanned::UndecodedCompression | NotScanned::LaterFormat => {
                 context.reached_silently(Limit::UndecodedCompression);
