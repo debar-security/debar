@@ -131,6 +131,12 @@ pub fn scan_with_modules(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrustWork {
+    UnstoppedForADetection,
+    Charged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
     Continue,
     Abort,
@@ -1227,7 +1233,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             AlertClass::Strong => Some(Alerting::Strong),
             AlertClass::PotentiallyUnwanted => Some(Alerting::PotentiallyUnwanted),
         };
-        let trust_checked = alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up());
+        let trust_checked = alerting.map(|_| {
+            self.trusted_by_a_layer_each_from_the_current_up(TrustWork::UnstoppedForADetection)
+        });
         if self.observer.records_sightings() {
             self.sighted(Sight::Alert {
                 name: name.clone(),
@@ -1271,13 +1279,22 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn trust_resolved_before_the_verdict(&mut self) -> Result<(), ScanFailure> {
         let nothing_else_decides = self.layers.top_level().verdict() == Verdict::NothingFound;
-        if nothing_else_decides && !self.not_scanned.is_empty() {
-            self.trusted_by_a_layer_each_from_the_current_up()?;
+        if !nothing_else_decides || self.not_scanned.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        match self.trusted_by_a_layer_each_from_the_current_up(TrustWork::Charged) {
+            Err(failure) if failure.is_work_spent() => {
+                self.limit_reached(Limit::ScanTime)?;
+                Ok(())
+            }
+            checked => checked.map(|_| ()),
+        }
     }
 
-    fn trusted_by_a_layer_each_from_the_current_up(&mut self) -> Result<bool, ScanFailure> {
+    fn trusted_by_a_layer_each_from_the_current_up(
+        &mut self,
+        work: TrustWork,
+    ) -> Result<bool, ScanFailure> {
         let image = self.image;
         let mut trusted_from = None;
         for layer in self.layers.each_from_the_current_up() {
@@ -1286,8 +1303,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             if need.is_empty() {
                 continue;
             }
-            let work = layer.bytes.work();
-            let digests = work.unstopped_while(|| layer.digests(need))?;
+            let digests = match work {
+                TrustWork::UnstoppedForADetection => {
+                    let meter = layer.bytes.work();
+                    meter.unstopped_while(|| layer.digests(need))?
+                }
+                TrustWork::Charged => layer.digests(need)?,
+            };
             if whole_object_trust(image, length, &digests)? == Trust::Trusted {
                 trusted_from = Some(layer.id);
                 break;
