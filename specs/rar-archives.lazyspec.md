@@ -32,6 +32,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A stored comment is an object one level below the archive, holding its text up to its first zero byte and at most 65,535 bytes, followed by one zero byte.
 - The comment is the first one before the archive's first file header.
 - A comment of four characters or fewer is not an object.
+- A comment whose data fails its checksum, or one in an archive whose headers before its first file header fail theirs, is not an object, and `damaged-structure` is named among the limits reached.
 
 ## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
 

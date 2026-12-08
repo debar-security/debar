@@ -282,6 +282,28 @@ fn a_rars_comment_is_scanned_before_its_entries() {
             "{REQUIREMENT} {format:?}"
         );
     }
+
+    for format in Format::ALL {
+        let (directory, compiled) = databases("rar-comment-damaged", "");
+        let mut damaged = Archive::new(format, &[Entry::file("file.txt", &file)])
+            .with_comment(comment)
+            .bytes();
+        let in_the_comment = position_of(&damaged, b"words past");
+        damaged[in_the_comment] = b'W';
+
+        let found = objects(&directory, &compiled.image, &damaged, &[]);
+
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(&file)],
+            "{REQUIREMENT} {format:?}"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure"],
+            "{REQUIREMENT} {format:?}"
+        );
+    }
 }
 
 #[test]

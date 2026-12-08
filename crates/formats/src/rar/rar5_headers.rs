@@ -3,8 +3,8 @@ use debar_platform::input::ObjectBytes;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
-    Block, BlockKind, CommentData, Content, Decoder, EntryData, EntryKind, FileHeader, MainHeader,
-    Read,
+    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, EntryData, EntryKind,
+    FileHeader, LARGEST_COMMENT_READ, MainHeader, Read,
 };
 use crate::rar::names::{Rar5Host, rar5_name};
 use crate::rar::present::bytes_present;
@@ -43,6 +43,7 @@ const METHOD_SHIFT: u32 = 7;
 const METHOD_BITS: u64 = 0x07;
 const RAR5_COMPRESSION: u64 = 0;
 const RAR7_COMPRESSION: u64 = 1;
+const LAST_SERVICE_METHOD: u64 = 5;
 
 const COMMENT_NAME: &[u8] = b"CMT";
 
@@ -121,6 +122,9 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         return Ok(Read::Refused);
     }
     let block = bytes_present(object, at, block_size)?;
+    let crc_holds = block.get(..CRC_BYTES).is_some_and(|stored| {
+        stored == crc32(block.get(CRC_BYTES..).unwrap_or_default()).to_le_bytes()
+    });
     let header = block.get(prefix..).unwrap_or_default();
     let header_end = at.saturating_add(block_size);
     Ok(
@@ -129,6 +133,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
                 kind,
                 next_at,
                 cut_short: false,
+                crc_holds,
             })
         }),
     )
@@ -176,6 +181,12 @@ fn parsed(header: &[u8], header_end: u64, block_size: u64) -> Option<(BlockKind,
                 BlockKind::Comment(CommentData {
                     data: entry.header.data,
                     encrypted: entry.header.encrypted,
+                    check: entry
+                        .crc
+                        .map_or(CommentCheck::Unchecked, CommentCheck::Crc32),
+                    refused_by_its_header: entry.method > LAST_SERVICE_METHOD
+                        || entry.version != RAR5_COMPRESSION
+                        || entry.header.data.size_passed() > LARGEST_COMMENT_READ,
                 })
             } else {
                 BlockKind::Other
@@ -189,6 +200,9 @@ fn parsed(header: &[u8], header_end: u64, block_size: u64) -> Option<(BlockKind,
 struct FileFields<'h> {
     header: FileHeader,
     stored_name: &'h [u8],
+    crc: Option<u32>,
+    version: u64,
+    method: u64,
 }
 
 fn file_fields<'h>(
@@ -204,9 +218,7 @@ fn file_fields<'h>(
     if file_flags & TIME_PRESENT != 0 {
         fields.u32();
     }
-    if file_flags & CRC_PRESENT != 0 {
-        fields.u32();
-    }
+    let crc = (file_flags & CRC_PRESENT != 0).then(|| fields.u32());
     let compression = fields.number();
     let host = fields.number();
     let name_length = fields.number();
@@ -241,6 +253,9 @@ fn file_fields<'h>(
             split_after: flags & SPLIT_AFTER != 0,
         },
         stored_name,
+        crc,
+        version,
+        method,
     }
 }
 
@@ -286,4 +301,10 @@ impl Records {
         }
         found
     }
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    crc.sum()
 }

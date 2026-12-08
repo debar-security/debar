@@ -4,8 +4,8 @@ use crate::little_endian::Fields;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
-    Block, BlockKind, CommentData, Content, Decoder, EntryData, EntryKind, FileHeader, MainHeader,
-    OldStyleComment, Read,
+    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, EntryData, EntryKind,
+    FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read,
 };
 use crate::rar::names::rar4_name;
 use crate::rar::present::bytes_present;
@@ -47,6 +47,7 @@ const STORED: u8 = 0x30;
 const BEST_METHOD: u8 = 0x35;
 const LAST_VERSION: u8 = 29;
 const UNKNOWN_SIZE_PART: u32 = 0xffff_ffff;
+const LAST_SERVICE_METHOD: u8 = 5;
 
 const COMMENT_NAME: &[u8] = b"CMT";
 
@@ -58,6 +59,11 @@ struct Header {
 impl Header {
     fn fields(&self) -> Fields<'_> {
         Fields::of(&self.bytes)
+    }
+
+    fn crc_holds(&self) -> bool {
+        let read = self.bytes.get(2..self.present).unwrap_or_default();
+        low_crc16(read) == self.fields().u16_at(0)
     }
 
     fn byte(&self, at: usize) -> u8 {
@@ -100,6 +106,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         kind,
         next_at,
         cut_short: header.present < header.bytes.len(),
+        crc_holds: header.crc_holds(),
     }))
 }
 
@@ -137,7 +144,7 @@ fn main_header(object: &Object<'_>, at: u64, flags: u16) -> Result<MainHeader, M
 fn old_style_comment(object: &Object<'_>, at: u64) -> Result<OldStyleComment, ModuleError> {
     let header = zero_filled(object, at, OLD_COMMENT_HEADER)?;
     let size = header.fields().u16_at(5);
-    if header.byte(2) != OLD_COMMENT || size < OLD_COMMENT_HEADER {
+    if header.byte(2) != OLD_COMMENT || size < OLD_COMMENT_HEADER || !header.crc_holds() {
         return Ok(OldStyleComment::Refused);
     }
     let version = header.byte(9);
@@ -162,6 +169,8 @@ fn old_style_comment(object: &Object<'_>, at: u64) -> Result<OldStyleComment, Mo
             content,
         },
         encrypted: false,
+        check: CommentCheck::LowCrc16(header.fields().u16_at(11)),
+        refused_by_its_header: false,
     }))
 }
 
@@ -172,6 +181,8 @@ struct FileFields {
     version: u8,
     host: u8,
     attributes: u32,
+    method: u8,
+    crc: u32,
 }
 
 fn file_fields(header: &Header, flags: u16, data_at: u64) -> FileFields {
@@ -209,6 +220,8 @@ fn file_fields(header: &Header, flags: u16, data_at: u64) -> FileFields {
         encrypted: flags & ENCRYPTED != 0,
         version,
         host: header.byte(15),
+        method,
+        crc: fields.u32_at(16),
         attributes: fields.u32_at(28),
     }
 }
@@ -248,6 +261,10 @@ fn service_block(header: &Header, flags: u16, data_at: u64) -> BlockKind {
     BlockKind::Comment(CommentData {
         data: fields.data,
         encrypted: fields.encrypted,
+        check: CommentCheck::Crc32(fields.crc),
+        refused_by_its_header: fields.method.saturating_sub(STORED) > LAST_SERVICE_METHOD
+            || fields.version > LAST_VERSION
+            || fields.data.size_passed() > LARGEST_COMMENT_READ,
     })
 }
 
@@ -268,4 +285,10 @@ fn content_of(version: u8, method: u8) -> Content {
     } else {
         Content::Refused
     }
+}
+
+fn low_crc16(bytes: &[u8]) -> u16 {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    u16::try_from(crc.sum() & 0xffff).unwrap_or(0)
 }

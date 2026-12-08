@@ -18,6 +18,7 @@ pub struct Block {
     pub kind: BlockKind,
     pub next_at: u64,
     pub cut_short: bool,
+    pub crc_holds: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +79,18 @@ impl EntryData {
 pub struct CommentData {
     pub data: EntryData,
     pub encrypted: bool,
+    pub check: CommentCheck,
+    pub refused_by_its_header: bool,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentCheck {
+    Crc32(u32),
+    LowCrc16(u16),
+    Unchecked,
+}
+
+pub const LARGEST_COMMENT_READ: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {

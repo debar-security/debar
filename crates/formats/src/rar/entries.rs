@@ -10,12 +10,12 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::rar::headers::{
-    Block, BlockKind, CommentData, Content, EntryKind, FileHeader, Format, MainHeader,
-    OldStyleComment, Read,
+    Block, BlockKind, CommentCheck, CommentData, Content, EntryKind, FileHeader, Format,
+    LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read,
 };
 use crate::rar::marker::{Opening, opening};
 use crate::rar::names::{rar4_comment, rar5_comment};
-use crate::rar::present::bytes_present;
+use crate::rar::present::{bytes_present, crc32_of_present};
 use crate::rar::{rar4_headers, rar5_headers};
 
 const LONGEST_COMMENT_TEXT: u64 = 65_535;
@@ -41,11 +41,13 @@ struct Walk {
     main: Option<MainHeader>,
     comment: CommentState,
     position: u64,
+    broken_while_opening: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CommentState {
     StillLooking,
+    Held(CommentData),
     Settled,
 }
 
@@ -112,6 +114,7 @@ impl Entries<'_> {
                     main: None,
                     comment: CommentState::StillLooking,
                     position: 0,
+                    broken_while_opening: false,
                 });
             }
             Opening::Rar14 => self.not_scanned(NotScanned::UndecodedCompression, context),
@@ -130,13 +133,16 @@ impl Entries<'_> {
             kind,
             next_at,
             cut_short,
+            crc_holds,
         } = match read {
             Read::Block(block) => block,
             Read::EndOfFile => {
+                self.settle_the_comment(context)?;
                 self.finish();
                 return Ok(());
             }
             Read::Refused => {
+                self.settle_the_comment(context)?;
                 self.not_scanned(NotScanned::Damaged, context);
                 self.finish();
                 return Ok(());
@@ -145,8 +151,10 @@ impl Entries<'_> {
         if cut_short {
             self.not_scanned(NotScanned::Damaged, context);
         }
+        let opening = walk.position == 0;
         if let Some(walking) = self.walk_mut() {
             walking.at = next_at;
+            walking.broken_while_opening |= opening && !crc_holds;
         }
         match kind {
             BlockKind::Main(main) => self.main_header(main, walk.format, context)?,
@@ -154,16 +162,22 @@ impl Entries<'_> {
                 self.not_scanned(NotScanned::Encrypted, context);
                 self.finish();
             }
-            BlockKind::End => self.finish(),
+            BlockKind::End => {
+                self.settle_the_comment(context)?;
+                self.finish();
+            }
             BlockKind::Other => {}
             BlockKind::Comment(comment) => {
-                if walk.main.is_some() && walk.comment == CommentState::StillLooking {
-                    self.settle_the_comment();
-                    self.comment(walk.format, &comment, context)?;
+                if walk.main.is_some()
+                    && walk.comment == CommentState::StillLooking
+                    && let Some(walking) = self.walk_mut()
+                {
+                    walking.comment = CommentState::Held(comment);
                 }
             }
             BlockKind::File(file) => {
                 if walk.main.is_some() {
+                    self.settle_the_comment(context)?;
                     self.file_header(file);
                 }
             }
@@ -171,10 +185,16 @@ impl Entries<'_> {
         Ok(())
     }
 
-    fn settle_the_comment(&mut self) {
-        if let Some(walk) = self.walk_mut() {
-            walk.comment = CommentState::Settled;
+    fn settle_the_comment(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
+        let Some(walk) = self.walk_mut() else {
+            return Ok(());
+        };
+        let held = std::mem::replace(&mut walk.comment, CommentState::Settled);
+        let (format, broken) = (walk.format, walk.broken_while_opening);
+        if let CommentState::Held(comment) = held {
+            self.comment(format, &comment, broken, context)?;
         }
+        Ok(())
     }
 
     fn main_header(
@@ -194,10 +214,12 @@ impl Entries<'_> {
         }
         match main.old_style_comment {
             Some(old) if first => {
-                self.settle_the_comment();
+                if let Some(walk) = self.walk_mut() {
+                    walk.comment = CommentState::Settled;
+                }
                 match old {
                     OldStyleComment::Readable(comment) => {
-                        self.comment(format, &comment, context)?;
+                        self.comment(format, &comment, false, context)?;
                     }
                     OldStyleComment::Refused => {
                         self.not_scanned(NotScanned::Damaged, context);
@@ -210,7 +232,6 @@ impl Entries<'_> {
     }
 
     fn file_header(&mut self, file: FileHeader) {
-        self.settle_the_comment();
         let Some(walk) = self.walk_mut() else {
             return;
         };
@@ -230,6 +251,7 @@ impl Entries<'_> {
         &mut self,
         format: Format,
         comment: &CommentData,
+        broken_while_opening: bool,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         if comment.encrypted {
@@ -242,6 +264,10 @@ impl Entries<'_> {
                 self.not_scanned(NotScanned::UndecodedCompression, context);
                 return Ok(());
             }
+        }
+        if broken_while_opening || comment.refused_by_its_header || !self.check_holds(comment)? {
+            self.not_scanned(NotScanned::Damaged, context);
+            return Ok(());
         }
         let stored = bytes_present(
             &self.object,
@@ -258,6 +284,16 @@ impl Entries<'_> {
             role: PartRole::Child { kind: None },
         }));
         Ok(())
+    }
+
+    fn check_holds(&self, comment: &CommentData) -> Result<bool, ModuleError> {
+        let length = comment.data.length_stored().min(LARGEST_COMMENT_READ);
+        let crc = || crc32_of_present(&self.object, comment.data.at, length);
+        Ok(match comment.check {
+            CommentCheck::Unchecked => true,
+            CommentCheck::Crc32(expected) => crc()? == expected,
+            CommentCheck::LowCrc16(expected) => crc()? & 0xffff == u32::from(expected),
+        })
     }
 
     fn after_the_test(&mut self, file: &FileHeader, context: &mut ModuleContext) {
