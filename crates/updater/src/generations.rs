@@ -43,6 +43,7 @@ impl Generations {
             Err(error) if error.reason.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(UpdateError::Filesystem(error)),
         }
+        sync_folder(directory).map_err(UpdateError::Filesystem)?;
         Ok(Self { root })
     }
 
@@ -230,6 +231,10 @@ impl FinishedGeneration {
     pub(crate) fn confinement(&self) -> &CompileConfinement {
         &self.confinement
     }
+
+    pub(crate) fn discard(self, error: UpdateError) -> UpdateError {
+        discarding(&self.generation.folder, error)
+    }
 }
 
 impl<'a> BuildingGeneration<'a> {
@@ -251,23 +256,33 @@ impl<'a> BuildingGeneration<'a> {
         test_object: &[u8],
         check_image_as_a_scanner_would: ImageCheck<'_>,
     ) -> Result<FinishedGeneration, UpdateError> {
-        match self.fill(
+        let filled = self.fill(
             current,
             set,
             own_databases,
             settings,
             test_object,
             check_image_as_a_scanner_would,
-        ) {
-            Ok(finished) => Ok(finished),
-            Err(error) => match remove_folder_and_contents(&self.folder) {
-                Ok(()) => Err(error),
-                Err(removal) => Err(UpdateError::Discarded {
-                    error: Box::new(error),
-                    removal,
-                }),
-            },
+        );
+        let (confinement, name) =
+            match filled.and_then(|confinement| Ok((confinement, self.generations.next_name()?))) {
+                Ok(filled) => filled,
+                Err(error) => return Err(discarding(&self.folder, error)),
+            };
+        let finished = self.generations.root.join(&name);
+        if let Err(error) = rename(&self.folder, &finished) {
+            return Err(discarding(&self.folder, UpdateError::Filesystem(error)));
         }
+        if let Err(error) = sync_folder(&self.generations.root) {
+            return Err(discarding(&finished, UpdateError::Filesystem(error)));
+        }
+        Ok(FinishedGeneration {
+            generation: Generation {
+                folder: finished,
+                name,
+            },
+            confinement,
+        })
     }
 
     fn fill(
@@ -278,7 +293,7 @@ impl<'a> BuildingGeneration<'a> {
         settings: &UpdateSettings,
         test_object: &[u8],
         check_image_as_a_scanner_would: ImageCheck<'_>,
-    ) -> Result<FinishedGeneration, UpdateError> {
+    ) -> Result<CompileConfinement, UpdateError> {
         let databases = self.folder.join(DATABASES_FOLDER);
         let own = self.folder.join(OWN_DATABASES_FOLDER);
         let compiled = self.folder.join(COMPILED_FOLDER);
@@ -316,18 +331,18 @@ impl<'a> BuildingGeneration<'a> {
         for folder in [&databases, &own, &compiled] {
             seal(folder)?;
         }
-        let name = self.generations.next_name()?;
-        let finished = self.generations.root.join(&name);
         seal(&self.folder)?;
-        rename(&self.folder, &finished).map_err(UpdateError::Filesystem)?;
-        sync_folder(&self.generations.root).map_err(UpdateError::Filesystem)?;
-        Ok(FinishedGeneration {
-            generation: Generation {
-                folder: finished,
-                name,
-            },
-            confinement,
-        })
+        Ok(confinement)
+    }
+}
+
+fn discarding(folder: &Path, error: UpdateError) -> UpdateError {
+    match remove_folder_and_contents(folder) {
+        Ok(()) => error,
+        Err(removal) => UpdateError::Discarded {
+            error: Box::new(error),
+            removal,
+        },
     }
 }
 

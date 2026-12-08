@@ -11,6 +11,7 @@ use crate::generations::FinishedGeneration;
 use crate::update_error::UpdateError;
 
 const RANDOM_NAME_BYTES: usize = 8;
+const RANDOM_NAME_DIGITS: usize = 16;
 
 pub(crate) fn publish(
     finished: &FinishedGeneration,
@@ -27,7 +28,7 @@ pub(crate) fn publish(
     fill_with_random_bytes(&mut random).map_err(UpdateError::Randomness)?;
     let partial_name = random
         .iter()
-        .fold(format!(".{image_name}.partial-"), |mut name, byte| {
+        .fold(partial_link_prefix(&image_name), |mut name, byte| {
             let _ = write!(name, "{byte:02x}");
             name
         });
@@ -46,11 +47,48 @@ pub(crate) fn sweep_partial_links(image_path: &Path) -> Result<(), UpdateError> 
     let (Some(folder), Some(image_name)) = (image_path.parent(), image_path.file_name()) else {
         return Err(UpdateError::ImagePathHasNoFolder(image_path.to_path_buf()));
     };
-    let prefix = format!(".{}.partial-", image_name.to_string_lossy());
+    let image_name = image_name.to_string_lossy();
     for name in text_names_in(folder)? {
-        if name.starts_with(&prefix) {
+        if is_a_partial_link_name(&name, &image_name) {
             remove_file(&folder.join(name)).map_err(UpdateError::Filesystem)?;
         }
     }
     Ok(())
+}
+
+fn partial_link_prefix(image_name: &str) -> String {
+    format!(".{image_name}.partial-")
+}
+
+fn is_a_partial_link_name(name: &str, image_name: &str) -> bool {
+    name.strip_prefix(&partial_link_prefix(image_name))
+        .is_some_and(|random| {
+            random.len() == RANDOM_NAME_DIGITS
+                && random
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_name_the_publisher_makes_is_a_partial_link() {
+        assert!(is_a_partial_link_name(
+            ".image.partial-0123456789abcdef",
+            "image"
+        ));
+        for not_one in [
+            ".image.partial-notes",
+            ".image.partial-0123456789ABCDEF",
+            ".image.partial-0123456789abcde",
+            ".image.partial-0123456789abcdef0",
+            ".other.partial-0123456789abcdef",
+            "image.partial-0123456789abcdef",
+        ] {
+            assert!(!is_a_partial_link_name(not_one, "image"), "{not_one}");
+        }
+    }
 }

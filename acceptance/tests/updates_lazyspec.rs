@@ -102,6 +102,18 @@ impl Deployment {
             })
     }
 
+    fn scan_through_image_path(&self, object: &[u8]) -> Output {
+        let input = self.root.join("object");
+        fs::write(&input, object).unwrap();
+        Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .arg("scan")
+            .arg(format!("--image.path={}", self.image_path.display()))
+            .arg(&input)
+            .output()
+            .unwrap()
+    }
+
     fn scan(&self, object: &[u8]) -> Output {
         let input = self.root.join("object");
         fs::write(&input, object).unwrap();
@@ -373,6 +385,49 @@ fn an_update_refuses_a_set_whose_newest_signature_is_older_than_update_max_age()
             && text(&no_pinned_database_is_fresher_than_daily.stdout).contains("1 passed"),
         "{REQUIREMENT}: a stale daily beside a fresh database: {no_pinned_database_is_fresher_than_daily:?}"
     );
+
+    let unchanged = Deployment::new("max-age-nothing-new", &["main.cvd", "main-63.cvd.sign"]);
+    let first = unchanged.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let published = unchanged.published();
+    let again = unchanged.update(&[]);
+    assert!(
+        again.status.success() && text(&again.stdout).contains("nothing new"),
+        "{REQUIREMENT}: while fresh: {again:?}"
+    );
+    assert_eq!(unchanged.published(), published, "{REQUIREMENT}");
+    let stale = unchanged.update(&["--update.max-age=1s"]);
+    assert_refused_and_unchanged(&unchanged, &stale, published, REQUIREMENT);
+    assert!(
+        text(&stale.stderr).contains("update.max-age"),
+        "{REQUIREMENT}: {stale:?}"
+    );
+}
+
+#[test]
+fn debar_scan_maps_the_image_at_image_path_unless_image_names_another() {
+    const REQUIREMENT: &str =
+        "debar scan Maps The Image At image.path Unless --image Names Another";
+    let deployment = Deployment::new("scan-image-path", &EVERY_PINNED_FILE);
+    let none_yet = deployment.scan_through_image_path(EICAR);
+    assert_eq!(
+        none_yet.status.code(),
+        Some(4),
+        "{REQUIREMENT}: {none_yet:?}"
+    );
+    let refusal = text(&none_yet.stderr);
+    assert!(
+        refusal.contains("image.path") && refusal.contains("debar update --from FOLDER"),
+        "{REQUIREMENT}: {refusal}"
+    );
+
+    let output = deployment.update(&[]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    assert_eq!(
+        deployment.scan_through_image_path(EICAR).status.code(),
+        Some(DETECTED),
+        "{REQUIREMENT}"
+    );
 }
 
 #[test]
@@ -615,4 +670,42 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
         "{REQUIREMENT}: {finished:?}"
     );
     assert!(whole(&deployment), "{REQUIREMENT}");
+}
+
+#[test]
+fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
+    let deployment = Deployment::new("publication-refused", &EVERY_PINNED_FILE);
+    fs::create_dir(&deployment.image_path).unwrap();
+    fs::write(deployment.image_path.join("in-the-way"), b"").unwrap();
+    let before = deployment.published();
+    let output = deployment.update(&[]);
+    assert_refused_and_unchanged(&deployment, &output, before, "publication refused");
+    assert!(
+        text(&output.stderr).contains("move into place"),
+        "the refusal comes from the publishing rename: {output:?}"
+    );
+    let generations: Vec<String> = fs::read_dir(deployment.directory.join("generations"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        generations.is_empty(),
+        "no unpublished generation is kept: {generations:?}"
+    );
+}
+
+#[test]
+fn the_sweep_of_abandoned_publication_links_removes_only_names_the_publisher_makes() {
+    let deployment = Deployment::new("partial-link-sweep", &["main.cvd", "main-63.cvd.sign"]);
+    let folder = deployment.image_path.parent().unwrap().to_path_buf();
+    let linked = deployment.root.join("linked");
+    fs::write(&linked, b"an abandoned image").unwrap();
+    let abandoned = folder.join(".image.partial-0123456789abcdef");
+    fs::hard_link(&linked, &abandoned).unwrap();
+    let unrelated = folder.join(".image.partial-notes");
+    fs::write(&unrelated, b"the operator's own file").unwrap();
+    let output = deployment.update(&["--update.max-age=1s"]);
+    assert_eq!(output.status.code(), Some(REFUSED), "{output:?}");
+    assert!(!abandoned.exists(), "the abandoned link is swept");
+    assert_eq!(fs::read(&unrelated).unwrap(), b"the operator's own file");
 }

@@ -13,7 +13,7 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - The image at `image.path` is the same file as the image of one generation in `update.directory`, which also holds the databases it was built from.
 - A scan through `image.path` detects the format's test object.
 - It exits 0 and prints the generation and each database's version and signed time.
-- Run again on the same folder, it publishes nothing and says nothing is new.
+- Run again on the same folder while the set is within `update.max-age`, it publishes nothing and says nothing is new.
 - The image at `image.path` is readable by all and writable by none, with no set-user, set-group or sticky bit.
 
 ## An Update Takes Only Whole Databases Their Publisher Signed
@@ -40,6 +40,7 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - The age is counted from the newest time a publisher signed a database in the set.
 - `unbounded` takes a set of any age.
 - A database the format expects to move, such as `daily`, is itself refused when older than `update.max-age`.
+- A set with nothing new is refused once it is older than `update.max-age`, and `image.path` is left as it was.
 
 ## The Compile Runs In Its Own Process Within update.compile-memory And update.compile-time
 
@@ -72,6 +73,11 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 
 - `update.directory` writable by others is refused, naming it.
 - While another updater holds the lock, an update ends at once, naming the lock.
+
+## debar scan Maps The Image At image.path Unless --image Names Another
+
+- Without `--image`, `debar scan` maps the image at `image.path`.
+- With no image there, it refuses, naming `image.path` and `debar update --from FOLDER`.
 
 ## An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image
 

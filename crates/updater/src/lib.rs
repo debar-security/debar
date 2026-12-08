@@ -155,13 +155,13 @@ fn update_through(
         Some(current) => current.own_databases_match(&own_databases, settings)?,
         None => false,
     };
+    let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
+    refuse_a_stale_set(&set, settings.max_age, now)?;
     if !set.takes_anything() && own_unchanged {
         return Ok(UpdateOutcome::NothingNew {
             databases: set.records(),
         });
     }
-    let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
-    refuse_a_stale_set(&set, settings.max_age, now)?;
     refuse_without_room_to_compile(settings, own_databases.bytes())?;
     let building = BuildingGeneration::start(generations)?;
     let finished = building.complete(
@@ -172,7 +172,10 @@ fn update_through(
         TEST_OBJECT,
         check_image_as_a_scanner_would,
     )?;
-    let warnings = publication::publish(&finished, &settings.image_path)?;
+    let warnings = match publication::publish(&finished, &settings.image_path) {
+        Ok(warnings) => warnings,
+        Err(error) => return Err(finished.discard(error)),
+    };
     let publication = Publication {
         generation: finished.name().to_owned(),
         databases: set.records(),
