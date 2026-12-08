@@ -276,6 +276,7 @@ mod tests {
             None,
             work,
             held,
+            &crate::DecoderHistoryHeld::default(),
         )
     }
 

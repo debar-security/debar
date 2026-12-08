@@ -483,8 +483,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             last_part,
             self.ledger.shared_work(),
             &self.held_by_modules,
+            &self.decoder_history_held,
         )
-        .holding_decoder_history_in(&self.decoder_history_held)
         .keeping_produced_bytes_in(self.kept))
     }
 

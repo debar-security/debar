@@ -6,8 +6,8 @@ use std::cell::Cell;
 
 use cap::Cap;
 use debar_formats::{
-    ContextOfTheObject, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
-    ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SIGNATURES,
+    ContextOfTheObject, DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput,
+    Object, ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -131,6 +131,7 @@ fn fresh_context() -> ModuleContext<'static> {
         None,
         WorkMeter::unlimited(),
         &ProducedBytesHeld::default(),
+        &DecoderHistoryHeld::default(),
     )
 }
 

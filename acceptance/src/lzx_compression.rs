@@ -36,6 +36,7 @@ const ZEROS_LONG_BITS: u32 = 5;
 const SAME_RUN_BITS: u32 = 1;
 const SHORTEST_ENCODED_MATCH: usize = 3;
 const SMALLEST_WINDOW_BITS: u32 = 15;
+const LARGEST_BLOCK_BYTES: usize = 0xff_ffff;
 const POSITION_SLOTS_FROM_THE_SMALLEST_WINDOW: [usize; 7] = [30, 32, 34, 36, 38, 42, 50];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,8 +69,8 @@ pub struct LzxCoded {
 }
 
 #[must_use]
-pub fn lzx_frames(contents: &[u8], settings: LzxSettings) -> Vec<Vec<u8>> {
-    lzx_coded(contents, settings).frames
+pub fn lzx_frames(contents: &[u8], settings: LzxSettings) -> Option<Vec<Vec<u8>>> {
+    Some(lzx_coded(contents, settings)?.frames)
 }
 
 #[must_use]
@@ -79,7 +80,10 @@ pub fn lzx_copying_from_a_loaded_offset(
     offset: u32,
     copied: usize,
 ) -> Option<Vec<u8>> {
-    if (raw.len() % FRAME_BYTES).checked_add(copied)? > FRAME_BYTES {
+    if (raw.len() % FRAME_BYTES).checked_add(copied)? > FRAME_BYTES
+        || !(SHORTEST_MATCH..=LONGEST_MATCH).contains(&copied)
+        || raw.len() > LARGEST_BLOCK_BYTES
+    {
         return None;
     }
     let mut encoder = Encoder::new(LzxSettings {
@@ -98,13 +102,13 @@ pub fn lzx_copying_from_a_loaded_offset(
             slot: 0,
         }],
         false,
-    );
+    )?;
     encoder.out.align();
     Some(encoder.out.bytes)
 }
 
 #[must_use]
-pub fn lzx_coded(contents: &[u8], settings: LzxSettings) -> LzxCoded {
+pub fn lzx_coded(contents: &[u8], settings: LzxSettings) -> Option<LzxCoded> {
     let mut encoder = Encoder::new(settings);
     match settings.translation_size {
         Some(size) => {
@@ -117,14 +121,14 @@ pub fn lzx_coded(contents: &[u8], settings: LzxSettings) -> LzxCoded {
     let mut frames = Vec::new();
     for (index, frame) in contents.chunks(FRAME_BYTES).enumerate() {
         let start = index.wrapping_mul(FRAME_BYTES);
-        encoder.block(contents, start, frame.len());
+        encoder.block(contents, start, frame.len())?;
         encoder.out.align();
         frames.push(std::mem::take(&mut encoder.out.bytes));
     }
-    LzxCoded {
+    Some(LzxCoded {
         frames,
         used: encoder.used,
-    }
+    })
 }
 
 #[must_use]
@@ -221,22 +225,20 @@ impl Encoder {
         }
     }
 
-    fn block(&mut self, contents: &[u8], start: usize, length: usize) {
+    fn block(&mut self, contents: &[u8], start: usize, length: usize) -> Option<()> {
         let kind = match self.settings.blocks {
             LzxBlocks::Verbatim => VERBATIM_BLOCK,
             LzxBlocks::Aligned => ALIGNED_BLOCK,
             LzxBlocks::Uncompressed => UNCOMPRESSED_BLOCK,
         };
         self.header(kind, length);
-        let frame = contents
-            .get(start..start.wrapping_add(length))
-            .unwrap_or_default();
+        let frame = contents.get(start..start.checked_add(length)?)?;
         if kind == UNCOMPRESSED_BLOCK {
             self.uncompressed(frame, [REPEATED_OFFSETS_AT_START; REPEATED_OFFSETS]);
-            return;
+            return Some(());
         }
         let tokens = self.coded(contents, start, start.wrapping_add(length));
-        self.tokens_block(&tokens, kind == ALIGNED_BLOCK);
+        self.tokens_block(&tokens, kind == ALIGNED_BLOCK)
     }
 
     fn header(&mut self, kind: u64, length: usize) {
@@ -258,7 +260,7 @@ impl Encoder {
         }
     }
 
-    fn tokens_block(&mut self, tokens: &[Coded], aligned: bool) {
+    fn tokens_block(&mut self, tokens: &[Coded], aligned: bool) -> Option<()> {
         let mut main = Vec::new();
         let mut lengths = Vec::new();
         let mut aligned_values = Vec::new();
@@ -303,20 +305,21 @@ impl Encoder {
         };
         let previous_main = std::mem::take(&mut self.previous_main);
         self.tree_lengths(
-            previous_main.get(..LITERALS).unwrap_or_default(),
-            main_lengths.get(..LITERALS).unwrap_or_default(),
-        );
+            previous_main.get(..LITERALS)?,
+            main_lengths.get(..LITERALS)?,
+        )?;
         self.tree_lengths(
-            previous_main.get(LITERALS..).unwrap_or_default(),
-            main_lengths.get(LITERALS..).unwrap_or_default(),
-        );
+            previous_main.get(LITERALS..)?,
+            main_lengths.get(LITERALS..)?,
+        )?;
         let previous_length = std::mem::take(&mut self.previous_length);
-        self.tree_lengths(&previous_length, &length_lengths);
+        self.tree_lengths(&previous_length, &length_lengths)?;
         let main_codes = canonical_codes(&main_lengths, MAIN_LONGEST);
         let length_codes = canonical_codes(&length_lengths, MAIN_LONGEST);
-        self.write_tokens(tokens, &main_codes, &length_codes, aligned_codes.as_deref());
+        self.write_tokens(tokens, &main_codes, &length_codes, aligned_codes.as_deref())?;
         self.previous_main = main_lengths;
         self.previous_length = length_lengths;
+        Some(())
     }
 
     fn write_tokens(
@@ -325,19 +328,19 @@ impl Encoder {
         main_codes: &[(u64, u32)],
         length_codes: &[(u64, u32)],
         aligned_codes: Option<&[(u64, u32)]>,
-    ) {
+    ) -> Option<()> {
         for token in tokens {
             match token {
-                Coded::Literal(byte) => self.code(main_codes, usize::from(*byte)),
+                Coded::Literal(byte) => self.code(main_codes, usize::from(*byte))?,
                 Coded::Match {
                     length,
                     offset,
                     slot,
                 } => {
                     let (symbol, footer) = match_symbols(*length, *slot);
-                    self.code(main_codes, usize::from(symbol));
+                    self.code(main_codes, usize::from(symbol))?;
                     if let Some(footer) = footer {
-                        self.code(length_codes, usize::from(footer));
+                        self.code(length_codes, usize::from(footer))?;
                     }
                     if let Some((_, value, extra)) = new_offset_bits(*offset, *slot) {
                         match aligned_codes {
@@ -346,7 +349,7 @@ impl Encoder {
                                     value >> ALIGNED_LENGTH,
                                     extra.wrapping_sub(ALIGNED_LENGTH),
                                 );
-                                self.code(codes, usize::try_from(value & 7).unwrap_or(0));
+                                self.code(codes, usize::try_from(value & 7).unwrap_or(0))?;
                             }
                             _ => self.out.bits(value, extra),
                         }
@@ -354,6 +357,7 @@ impl Encoder {
                 }
             }
         }
+        Some(())
     }
 
     fn coded(&mut self, contents: &[u8], start: usize, end: usize) -> Vec<Coded> {
@@ -412,13 +416,17 @@ impl Encoder {
         coded
     }
 
-    fn code(&mut self, codes: &[(u64, u32)], symbol: usize) {
-        let (code, length) = codes.get(symbol).copied().unwrap_or((0, 0));
+    fn code(&mut self, codes: &[(u64, u32)], symbol: usize) -> Option<()> {
+        let (code, length) = codes.get(symbol).copied()?;
+        if length == 0 {
+            return None;
+        }
         self.out.bits(code, length);
+        Some(())
     }
 
-    fn tree_lengths(&mut self, previous: &[u32], wanted: &[u32]) {
-        let symbols = self.tree_symbols(previous, wanted);
+    fn tree_lengths(&mut self, previous: &[u32], wanted: &[u32]) -> Option<()> {
+        let symbols = self.tree_symbols(previous, wanted)?;
         let counted: Vec<u16> = symbols
             .iter()
             .flat_map(|symbol| std::iter::once(symbol.symbol).chain(symbol.inner))
@@ -429,25 +437,25 @@ impl Encoder {
         }
         let codes = canonical_codes(&pretree, PRETREE_LONGEST);
         for symbol in symbols {
-            self.code(&codes, usize::from(symbol.symbol));
+            self.code(&codes, usize::from(symbol.symbol))?;
             if let Some((value, count)) = symbol.extra {
                 self.out.bits(value, count);
             }
             if let Some(inner) = symbol.inner {
-                self.code(&codes, usize::from(inner));
+                self.code(&codes, usize::from(inner))?;
             }
         }
+        Some(())
     }
 
-    fn tree_symbols(&mut self, previous: &[u32], wanted: &[u32]) -> Vec<TreeSymbol> {
+    fn tree_symbols(&mut self, previous: &[u32], wanted: &[u32]) -> Option<Vec<TreeSymbol>> {
         let mut symbols = Vec::new();
         let mut at = 0;
         while at < wanted.len() {
-            let new = wanted.get(at).copied().unwrap_or(0);
-            let old = previous.get(at).copied().unwrap_or(0);
+            let new = wanted.get(at).copied()?;
+            let old = previous.get(at).copied()?;
             let alike = wanted
-                .get(at..)
-                .unwrap_or_default()
+                .get(at..)?
                 .iter()
                 .take_while(|length| **length == new)
                 .count();
@@ -509,7 +517,7 @@ impl Encoder {
             symbols.push(symbol);
             at = at.wrapping_add(taken);
         }
-        symbols
+        Some(symbols)
     }
 }
 

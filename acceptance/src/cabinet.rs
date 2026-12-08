@@ -265,7 +265,12 @@ fn packed_by(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8>>
                 Ok([MSZIP_MARK, encoder.finish()?.as_slice()].concat())
             })
             .collect::<io::Result<Vec<_>>>()?,
-        Compression::Lzx(settings) => lzx_frames(joined, settings),
+        Compression::Lzx(settings) => lzx_frames(joined, settings).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the LZX test encoder could not encode these contents",
+            )
+        })?,
     })
 }
 

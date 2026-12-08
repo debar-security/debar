@@ -81,6 +81,7 @@ impl<'s> ModuleContext<'s> {
         last_part: Option<PartOutcome>,
         work: WorkMeter,
         produced_bytes_held: &ProducedBytesHeld,
+        decoder_history_held: &DecoderHistoryHeld,
     ) -> Self {
         Self {
             room: object.room,
@@ -102,15 +103,9 @@ impl<'s> ModuleContext<'s> {
             work,
             refusals: Vec::new(),
             produced_bytes_held: produced_bytes_held.clone(),
-            decoder_history_held: DecoderHistoryHeld::default(),
+            decoder_history_held: decoder_history_held.clone(),
             store: None,
         }
-    }
-
-    #[must_use]
-    pub fn holding_decoder_history_in(mut self, held: &DecoderHistoryHeld) -> Self {
-        self.decoder_history_held = held.clone();
-        self
     }
 
     #[must_use]

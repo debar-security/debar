@@ -6,8 +6,8 @@ use std::io::Write as _;
 
 use cap::Cap;
 use debar_formats::{
-    ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object, PDF_DOCUMENTS,
-    PartBytes, ProducedBytesHeld, Room,
+    ContextOfTheObject, DecoderHistoryHeld, FormatModule, ModuleContext, ModuleOutput, Object,
+    PDF_DOCUMENTS, PartBytes, ProducedBytesHeld, Room,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -119,6 +119,7 @@ fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext<'_> {
         None,
         WorkMeter::unlimited(),
         held,
+        &DecoderHistoryHeld::default(),
     )
 }
 

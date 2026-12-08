@@ -8,8 +8,8 @@
 )]
 
 use debar_formats::{
-    ContextOfTheObject, FormatModule, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room,
-    WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
+    ContextOfTheObject, DecoderHistoryHeld, FormatModule, ModuleContext, ModuleOutput, Object,
+    ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
 };
 use debar_image::ObjectKind;
 use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
@@ -150,6 +150,7 @@ impl Pe {
             None,
             WorkMeter::unlimited(),
             &ProducedBytesHeld::default(),
+            &DecoderHistoryHeld::default(),
         );
         let mut sections = WINDOWS_EXECUTABLE_SECTIONS
             .open(

@@ -196,7 +196,7 @@ impl<'o> LzxFrames<'o> {
             }
             self.header_read = true;
         }
-        let frame_size = self.frame_size();
+        let frame_size = self.frame_size()?;
         if frame_size == 0 {
             return Ok(0);
         }
@@ -260,17 +260,16 @@ impl<'o> LzxFrames<'o> {
         Ok(frame_size)
     }
 
-    fn frame_size(&self) -> usize {
-        match self
+    fn frame_size(&self) -> Step<usize> {
+        let Some(length) = self
             .input
             .declared_decoded_length()
             .filter(|length| *length > 0)
-        {
-            Some(length) => usize::try_from(length.saturating_sub(self.produced))
-                .unwrap_or(usize::MAX)
-                .min(FRAME_BYTES),
-            None => FRAME_BYTES,
-        }
+        else {
+            return Ok(FRAME_BYTES);
+        };
+        let left = length.checked_sub(self.produced).ok_or(Halt::Malformed)?;
+        Ok(usize::try_from(left).map_or(FRAME_BYTES, |left| left.min(FRAME_BYTES)))
     }
 
     fn next_block(&mut self) -> Step<()> {
@@ -288,7 +287,8 @@ impl<'o> LzxFrames<'o> {
         };
         let high = self.bits(BLOCK_SIZE_HIGH_BITS)?;
         let low = self.bits(BLOCK_SIZE_LOW_BITS)?;
-        let declared = usize::try_from((high << BLOCK_SIZE_LOW_BITS) | low).unwrap_or(0);
+        let declared =
+            usize::try_from((high << BLOCK_SIZE_LOW_BITS) | low).map_err(|_| Halt::Malformed)?;
         match kind {
             BlockKind::Verbatim | BlockKind::Aligned => self.read_codes(kind)?,
             BlockKind::Uncompressed => self.start_uncompressed()?,
@@ -305,7 +305,8 @@ impl<'o> LzxFrames<'o> {
         let aligned = if kind == BlockKind::Aligned {
             let mut lengths = [0u8; ALIGNED_SYMBOLS];
             for length in &mut lengths {
-                *length = u8::try_from(self.bits(ALIGNED_LENGTH_BITS)?).unwrap_or(0);
+                *length =
+                    u8::try_from(self.bits(ALIGNED_LENGTH_BITS)?).map_err(|_| Halt::Malformed)?;
             }
             self.charge_a_tree(ALIGNED_SYMBOLS)?;
             Some(LzxCode::complete(&lengths).ok_or(Halt::Malformed)?)
@@ -332,12 +333,14 @@ impl<'o> LzxFrames<'o> {
         let main = main.ok_or(Halt::Malformed)?;
         let mut length_lengths = std::mem::take(&mut self.length_lengths);
         let read = self.read_lengths(&mut length_lengths, 0, LENGTH_SYMBOLS);
-        let used = length_lengths
-            .get(..LENGTH_TREE_SYMBOLS)
-            .unwrap_or_default();
-        let length = LzxCode::complete(used);
-        let empty = used.iter().all(|length| *length == 0);
+        let built = length_lengths.get(..LENGTH_TREE_SYMBOLS).map(|used| {
+            (
+                LzxCode::complete(used),
+                used.iter().all(|length| *length == 0),
+            )
+        });
         self.length_lengths = length_lengths;
+        let (length, empty) = built.ok_or(Halt::Malformed)?;
         read?;
         self.charge_a_tree(LENGTH_TREE_SYMBOLS)?;
         if length.is_none() && !empty {
@@ -354,7 +357,7 @@ impl<'o> LzxFrames<'o> {
     fn read_lengths(&mut self, lengths: &mut [u8], first: usize, last: usize) -> Step<()> {
         let mut pretree_lengths = [0u8; PRETREE_SYMBOLS];
         for length in &mut pretree_lengths {
-            *length = u8::try_from(self.bits(PRETREE_LENGTH_BITS)?).unwrap_or(0);
+            *length = u8::try_from(self.bits(PRETREE_LENGTH_BITS)?).map_err(|_| Halt::Malformed)?;
         }
         self.charge_a_tree(PRETREE_SYMBOLS)?;
         let pretree = LzxCode::complete(&pretree_lengths).ok_or(Halt::Malformed)?;
@@ -426,7 +429,7 @@ impl<'o> LzxFrames<'o> {
         while produced < run {
             let symbol = usize::from(self.symbol(&codes.main)?);
             if symbol < LITERALS {
-                self.put(u8::try_from(symbol).unwrap_or(0))?;
+                self.put(u8::try_from(symbol).map_err(|_| Halt::Malformed)?)?;
                 produced = produced.saturating_add(1);
                 continue;
             }
