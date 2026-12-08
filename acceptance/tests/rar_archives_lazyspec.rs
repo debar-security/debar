@@ -931,6 +931,47 @@ fn a_rars_alternate_data_streams_and_other_service_data_are_named_and_not_scanne
             "{REQUIREMENT} {format:?} unknown kind"
         );
     }
+
+    a_comment_in_a_later_main_header_is_named(&service_data, file, &after);
+}
+
+fn a_comment_in_a_later_main_header_is_named(comment: &[u8], file: &[u8], after: &[u8]) {
+    const REQUIREMENT: &str =
+        "A RAR's Alternate Data Streams And Other Service Data Are Named And Not Scanned";
+    const MARKER_AND_MAIN_HEADER: usize = 7 + 13;
+    const COMMENT_IN_THE_MAIN_HEADER: usize = 13;
+    let (directory, compiled) = databases("rar-later-main-comment", "");
+    let after_block = Archive::new(Format::Rar4, &[Entry::file("after.txt", after)]).bytes()
+        [MARKER_AND_MAIN_HEADER..]
+        .to_vec();
+    for (case, comment, named) in [
+        ("readable", comment, vec!["service-data"]),
+        ("empty", &b""[..], vec![]),
+        ("refused", comment, vec!["damaged-structure"]),
+    ] {
+        let mut later_main = Archive::new(Format::Rar4, &[])
+            .with_old_style_comment(comment)
+            .without_an_end()
+            .bytes()[7..]
+            .to_vec();
+        if case == "refused" {
+            later_main[COMMENT_IN_THE_MAIN_HEADER] ^= 0xff;
+        }
+        let mut archive = Archive::new(Format::Rar4, &[Entry::file("file.txt", file)])
+            .without_an_end()
+            .bytes();
+        archive.extend(later_main);
+        archive.extend_from_slice(&after_block);
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(file), sha256(after)],
+            "{REQUIREMENT} {case}"
+        );
+        assert_eq!(limits(&found[0]), named, "{REQUIREMENT} {case}");
+    }
 }
 
 #[test]

@@ -241,7 +241,13 @@ impl Entries<'_> {
                     walk.comment = held;
                 }
             }
-            Some(_) | None => {}
+            Some(OldStyleComment::Readable(comment)) => {
+                if comment.data.packed_size != 0 {
+                    self.not_scanned(NotScanned::ServiceData(ServiceData::Other), context);
+                }
+            }
+            Some(OldStyleComment::Refused) => self.not_scanned(NotScanned::Damaged, context),
+            None => {}
         }
     }
 

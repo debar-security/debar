@@ -12,6 +12,7 @@ use crate::rar::present::bytes_present;
 
 const CRC_BYTES: usize = 4;
 const FIRST_READ_LENGTH: u64 = 7;
+const LARGEST_HEADER: u64 = 0x1f_ffff;
 
 const MAIN: u64 = 1;
 const FILE: u64 = 2;
@@ -173,7 +174,7 @@ impl BlockExtent {
     fn of(first: &[u8], start: u64, left: u64) -> Option<Self> {
         let mut size_field = HeaderReader::of(first.get(CRC_BYTES..)?);
         let header_size = size_field.number();
-        if size_field.fields_missing || header_size == 0 {
+        if size_field.fields_missing || header_size == 0 || header_size > LARGEST_HEADER {
             return None;
         }
         let header_at = CRC_BYTES.checked_add(size_field.at)?;
@@ -480,6 +481,13 @@ mod tests {
 
     fn read_whole_main_header() -> Read {
         read(block(&[1, 0, 0]))
+    }
+
+    #[test]
+    fn a_header_larger_than_the_largest_a_size_field_can_state_is_refused() {
+        let mut too_large = vec![0; CRC_BYTES];
+        too_large.extend([0x80, 0x80, 0x80, 0x01, 0, 0, 0]);
+        assert_eq!(read(too_large), Read::Refused);
     }
 
     #[test]
