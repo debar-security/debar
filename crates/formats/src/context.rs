@@ -24,6 +24,7 @@ pub struct ModuleContext<'s> {
     largest_vba_module: Option<u64>,
     found_inside_another: bool,
     facts_wanted: bool,
+    records_wanted: bool,
     current_kind: ObjectKind,
     text_normalised_in_pieces_of: Option<u64>,
     last_part: Option<PartOutcome>,
@@ -59,6 +60,7 @@ pub struct ContextOfTheObject {
     pub largest_vba_module: Option<u64>,
     pub found_inside_another: bool,
     pub facts_wanted: bool,
+    pub records_wanted: bool,
     pub current_kind: ObjectKind,
     pub text_normalised_in_pieces_of: Option<u64>,
 }
@@ -91,6 +93,7 @@ impl<'s> ModuleContext<'s> {
             largest_vba_module: object.largest_vba_module,
             found_inside_another: object.found_inside_another,
             facts_wanted: object.facts_wanted,
+            records_wanted: object.records_wanted,
             current_kind: object.current_kind,
             text_normalised_in_pieces_of: object.text_normalised_in_pieces_of,
             last_part,
@@ -256,6 +259,11 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn facts_wanted(&self) -> bool {
         self.facts_wanted
+    }
+
+    #[must_use]
+    pub const fn records_wanted(&self) -> bool {
+        self.records_wanted
     }
 
     #[must_use]

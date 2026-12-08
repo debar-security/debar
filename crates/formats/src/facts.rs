@@ -51,5 +51,6 @@ pub enum DocumentAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {
-    Variant,
+    CompressionMethod,
+    HangulDocument,
 }

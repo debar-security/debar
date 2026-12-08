@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,11 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
+use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::seven_zip_archive::{
+    Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
+};
 use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
@@ -148,6 +154,7 @@ fn findings(record: &Value) -> Checked<Vec<(String, Option<String>)>> {
     findings
         .iter()
         .filter(|finding| finding.get("kind").and_then(Value::as_str) == Some("not-scanned"))
+        .filter(|finding| finding.get("limit").is_some())
         .map(|finding| {
             Ok((
                 text_of(finding, "limit")?.to_owned(),
@@ -915,5 +922,722 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
         Some(5),
         "{REQUIREMENT}: its record written to a pipe its reader closed"
     );
+    Ok(())
+}
+
+const UNOPENED_TYPES: [(&str, &str); 33] = [
+    ("CL_TYPE_RAR", "rar-archive"),
+    ("CL_TYPE_ARJ", "arj-archive"),
+    ("CL_TYPE_LHA_LZH", "lha-archive"),
+    ("CL_TYPE_ALZ", "alz-archive"),
+    ("CL_TYPE_EGG", "egg-archive"),
+    ("CL_TYPE_XAR", "xar-archive"),
+    ("CL_TYPE_MSCHM", "chm-file"),
+    ("CL_TYPE_MSSZDD", "szdd-file"),
+    ("CL_TYPE_TNEF", "tnef-file"),
+    ("CL_TYPE_BINHEX", "binhex-file"),
+    ("CL_TYPE_SIS", "sis-file"),
+    ("CL_TYPE_ISO9660", "iso-9660-image"),
+    ("CL_TYPE_UDF", "udf-image"),
+    ("CL_TYPE_DMG", "dmg-image"),
+    ("CL_TYPE_PART_HFSPLUS", "hfs-plus-partition"),
+    ("CL_TYPE_GPT", "gpt-partition-table"),
+    ("CL_TYPE_APM", "apple-partition-map"),
+    ("CL_TYPE_MBR", "mbr-partition-table"),
+    ("CL_TYPE_NULSFT", "nsis-installer"),
+    ("CL_TYPE_AUTOIT", "autoit-script"),
+    ("CL_TYPE_ISHIELD_MSI", "installshield-installer"),
+    ("CL_TYPE_XML_WORD", "word-2003-xml-document"),
+    ("CL_TYPE_XML_XL", "excel-2003-xml-document"),
+    ("CL_TYPE_XDP", "xdp-package"),
+    ("CL_TYPE_HWP3", "hwp-document"),
+    ("CL_TYPE_XML_HWP", "hwp-xml-document"),
+    ("CL_TYPE_HWPOLE2", "hwp-ole2-document"),
+    ("CL_TYPE_ONENOTE", "onenote-document"),
+    ("CL_TYPE_RTF", "rtf-document"),
+    ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
+    ("CL_TYPE_UUENCODED", "uuencoded-file"),
+    ("CL_TYPE_SCRENC", "encoded-script"),
+    ("CL_TYPE_CRYPTFF", "cryptff-file"),
+];
+
+const CONTAINER_TYPES: &str = "\
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+0:0:377abcaf271c:7Z:CL_TYPE_ANY:CL_TYPE_7Z
+0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF
+0:0:4d5a:DOS/W32 executable:CL_TYPE_ANY:CL_TYPE_MSEXE
+1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX
+1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
+1:510:55aa:MBR:CL_TYPE_ANY:CL_TYPE_MBR
+1:*:a3484bbe986c4aa9994c530a86d6487d4155332145413035:AUTOIT:CL_TYPE_ANY:CL_TYPE_AUTOIT
+1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+0:0:465753:SWF:CL_TYPE_ANY:CL_TYPE_SWF
+";
+
+fn tag_of(index: usize) -> Vec<u8> {
+    format!("UNOPENED{index:02}").into_bytes()
+}
+
+fn tagged(index: usize) -> Vec<u8> {
+    let mut contents = tag_of(index);
+    contents.extend_from_slice(&clean_contents());
+    contents
+}
+
+fn unopened_type_rules() -> Checked<String> {
+    let mut rules = CONTAINER_TYPES.to_owned();
+    for (index, (type_name, _)) in UNOPENED_TYPES.iter().enumerate() {
+        writeln!(
+            rules,
+            "0:0:{}:Unopened:CL_TYPE_ANY:{type_name}",
+            lowercase_hex(&tag_of(index))
+        )?;
+    }
+    Ok(rules)
+}
+
+fn workbook_with_a_macro_sheet() -> Vec<u8> {
+    let mut stream = vec![0x09, 0x08, 0x08, 0x00, 0x00, 0x06, 0x05, 0x00, 0, 0, 0, 0];
+    stream.extend_from_slice(&[0x85, 0x00, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x01, 0x01, 0x00]);
+    stream.extend_from_slice(&[0x0a, 0x00, 0x00, 0x00]);
+    stream.extend_from_slice(&clean_contents());
+    stream
+}
+
+struct LeftUnopened {
+    name: String,
+    contents: Vec<u8>,
+    what: &'static str,
+    cause: &'static str,
+}
+
+fn left(name: &str, contents: Vec<u8>, what: &'static str, cause: &'static str) -> LeftUnopened {
+    LeftUnopened {
+        name: name.to_owned(),
+        contents,
+        what,
+        cause,
+    }
+}
+
+fn ole2_documents_left_encrypted() -> Vec<LeftUnopened> {
+    let mut files = Vec::new();
+    for (name, streams) in [
+        (
+            "ole2-encrypted-before-its-other-streams",
+            vec![
+                Node::stream("EncryptionInfo", &clean_contents()),
+                Node::stream("Alpha", &clean_contents()),
+                Node::stream("Beta", &clean_contents()),
+            ],
+        ),
+        (
+            "ole2-encrypted-after-its-other-streams",
+            vec![
+                Node::stream("Alpha", &clean_contents()),
+                Node::stream("Beta", &clean_contents()),
+                Node::stream("EncryptionInfo", &clean_contents()),
+            ],
+        ),
+        (
+            "ole2-encrypted-word-header-before-a-plain-one",
+            vec![
+                Node::stream("WordDocument", &word_header(true)),
+                Node::stream("PowerPoint Document", &word_header(false)),
+            ],
+        ),
+        (
+            "ole2-encrypted-word-header-after-a-plain-one",
+            vec![
+                Node::stream("PowerPoint Document", &word_header(false)),
+                Node::stream("WordDocument", &word_header(true)),
+            ],
+        ),
+    ] {
+        files.push(left(
+            name,
+            ole2_document(&streams),
+            "encrypted-document",
+            "encrypted",
+        ));
+    }
+    files
+}
+
+fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
+    vec![
+        left(
+            "pdf-with-a-full-object-table-and-its-encrypt-key-on-the-next-page",
+            pdf_with_a_full_object_table_and_an_encrypt_key_pages_later(0),
+            "encrypted-document",
+            "encrypted",
+        ),
+        left(
+            "pdf-with-a-full-object-table-and-its-encrypt-key-after-an-unread-page",
+            pdf_with_a_full_object_table_and_an_encrypt_key_pages_later(1),
+            "encrypted-document",
+            "encrypted",
+        ),
+        left(
+            "eleventh-cab-self-extractor-past-the-count",
+            holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 11),
+            "object-found-past-the-recorded-count",
+            "limit",
+        ),
+        left(
+            "hwp-document-in-an-ole2-file",
+            ole2_document(&[Node::stream(
+                "FileHeader",
+                b"HWP Document File V5.00 \x1a\x01\x02\x03\x04\x05 and the rest of its header",
+            )]),
+            "hwp-ole2-document",
+            "not-built",
+        ),
+        left(
+            "rar-self-extractor-in-an-executable",
+            executable_carrying(b"Rar!\x1a\x07\x00"),
+            "rar-archive",
+            "not-built",
+        ),
+        left(
+            "arj-self-extractor-in-an-executable",
+            executable_carrying(&arj_main_header()),
+            "arj-archive",
+            "not-built",
+        ),
+        left(
+            "pdf-encrypted-behind-a-malformed-startxref",
+            pdf_with_a_trailer_behind_a_malformed_start_of_its_cross_reference(),
+            "encrypted-document",
+            "encrypted",
+        ),
+        left(
+            "pdf-encrypted-in-its-trailer",
+            pdf_with_a_trailer(b"<< /Root 1 0 R /Encrypt 2 0 R >>"),
+            "encrypted-document",
+            "encrypted",
+        ),
+        left(
+            "pdf-encrypted-in-its-cross-reference-stream",
+            pdf_with_an_encrypting_cross_reference_stream_far_from_its_end(),
+            "encrypted-document",
+            "encrypted",
+        ),
+    ]
+}
+
+fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
+    let mut files = Vec::new();
+    for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
+        let contents = if *type_name == "CL_TYPE_MBR" {
+            disk_image_with_a_partition_table(&tagged(index))
+        } else {
+            tagged(index)
+        };
+        files.push(left(what, contents, what, "not-built"));
+    }
+    let inside = zip_archive(&[
+        Member::stored("plain", &clean_contents()),
+        Member::stored("inner", &tagged(0)),
+    ]);
+    files.push(left(
+        "rar-archive-inside-a-zip",
+        inside,
+        "rar-archive",
+        "not-built",
+    ));
+    files.push(left(
+        "encrypted-zip-member",
+        zip_archive(&[Member::stored("secret", &clean_contents()).flagged_encrypted()]),
+        "encrypted-archive-member",
+        "encrypted",
+    ));
+    files.push(left(
+        "zip-member-of-an-unread-method",
+        zip_archive(&[Member::coded(
+            "packed",
+            14,
+            0,
+            b"bytes of a method Debar does not read",
+            &clean_contents(),
+        )]),
+        "zip-member-compression-method",
+        "not-built",
+    ));
+    let encrypted_folder = Archive::new(
+        &[Folder::of(SevenZipMethod::Aes)],
+        vec![SevenZipEntry::file("secret.txt", &clean_contents(), 0)],
+    );
+    files.push(left(
+        "encrypted-7z-folder",
+        seven_zip_archive(&encrypted_folder)?.bytes,
+        "encrypted-archive-member",
+        "encrypted",
+    ));
+    files.push(left(
+        "encrypted-ole2-document",
+        ole2_document(&[
+            Node::stream("EncryptionInfo", &clean_contents()),
+            Node::stream("EncryptedPackage", &clean_contents()),
+        ]),
+        "encrypted-document",
+        "encrypted",
+    ));
+    files.push(left(
+        "excel-4-macro-sheet",
+        ole2_document(&[Node::stream("Workbook", &workbook_with_a_macro_sheet())]),
+        "excel-4-macro-sheet",
+        "not-built",
+    ));
+    files.extend(ole2_documents_left_encrypted());
+    files.extend(content_found_by_modules_and_at_offsets());
+    Ok(files)
+}
+
+const PDF_CATALOGUE: &[u8] = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\nendobj\n";
+
+fn pdf_with_a_trailer(trailer: &[u8]) -> Vec<u8> {
+    let mut document = PDF_CATALOGUE.to_vec();
+    document.extend_from_slice(b"trailer\n");
+    document.extend_from_slice(trailer);
+    document.extend_from_slice(b"\nstartxref\n0\n%%EOF\n");
+    document
+}
+
+fn pdf_with_an_encrypting_cross_reference_stream_far_from_its_end() -> Vec<u8> {
+    let mut document = PDF_CATALOGUE.to_vec();
+    let cross_reference = document.len();
+    document.extend_from_slice(
+        b"5 0 obj\n<< /Type /XRef /Encrypt 2 0 R /Length 3 >>\nstream\nabc\nendstream\nendobj\n",
+    );
+    for _ in 0..80 {
+        document.extend_from_slice(b"% a comment line that keeps the end of the file away\n");
+    }
+    document.extend_from_slice(format!("startxref\n{cross_reference}\n%%EOF\n").as_bytes());
+    document
+}
+
+fn pdf_with_a_trailer_behind_a_malformed_start_of_its_cross_reference() -> Vec<u8> {
+    let mut document = PDF_CATALOGUE.to_vec();
+    document.extend_from_slice(b"trailer\n<< /Root 1 0 R /Encrypt 2 0 R >>\n");
+    for _ in 0..60 {
+        document.extend_from_slice(b"% a comment line that keeps the end of the file away\n");
+    }
+    document.extend_from_slice(b"startxref\nnot-an-offset\n%%EOF\n");
+    document
+}
+
+fn word_header(encrypted: bool) -> Vec<u8> {
+    let flags_high_byte = u8::from(encrypted);
+    let mut header = vec![0xec, 0xa5, 0, 0, 0, 0, 0, 0, 0, 0, 0, flags_high_byte];
+    header.extend_from_slice(&clean_contents());
+    header
+}
+
+const PDF_PAGE_BYTES: usize = 16 * 1024;
+const MOST_PDF_OBJECTS: usize = 64 * 1024;
+const AUTOIT_MARK: &[u8] =
+    b"\xa3\x48\x4b\xbe\x98\x6c\x4a\xa9\x99\x4c\x53\x0a\x86\xd6\x48\x7dAU3!EA05";
+const CAB_SELF_EXTRACTOR_MARK: &[u8] = b"MSCF\0\0\0\0";
+
+fn pdf_padded_to(document: &mut Vec<u8>, length: usize) {
+    while document.len() < length {
+        let left = length.saturating_sub(document.len());
+        let line = b"% padding that holds no object\n";
+        if left > line.len() {
+            document.extend_from_slice(line);
+        } else {
+            document.extend(std::iter::repeat_n(b' ', left));
+        }
+    }
+}
+
+fn pdf_with_a_full_object_table_and_an_encrypt_key_pages_later(pages_skipped: usize) -> Vec<u8> {
+    let mut document = PDF_CATALOGUE.to_vec();
+    for number in 2..MOST_PDF_OBJECTS + 2 {
+        document.extend_from_slice(format!("{number} 0 obj\nnull\nendobj\n").as_bytes());
+    }
+    let next_page = document.len().div_ceil(PDF_PAGE_BYTES).saturating_add(1);
+    let key_page_start = next_page
+        .saturating_add(pages_skipped)
+        .saturating_mul(PDF_PAGE_BYTES);
+    pdf_padded_to(&mut document, key_page_start.saturating_add(100));
+    document.extend_from_slice(b"\ntrailer\n<< /Root 1 0 R /Encrypt 3 0 R >>\n");
+    pdf_padded_to(&mut document, key_page_start.saturating_add(6000));
+    document.extend_from_slice(b"\n%%EOF\n");
+    document
+}
+
+fn holding_marks(start: &[u8], mark: &[u8], count: usize) -> Vec<u8> {
+    let mut contents = start.to_vec();
+    for _ in 0..count {
+        contents.extend_from_slice(&[0x01, 0x02, 0x03, 0xfe, 0xff, 0x00, 0x10, 0x11]);
+        contents.extend_from_slice(mark);
+    }
+    contents.extend_from_slice(&[0x01, 0x02, 0x03, 0xfe, 0xff, 0x00]);
+    contents
+}
+
+fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
+    let inner = holding_marks(b"\x00\x01inner", CAB_SELF_EXTRACTOR_MARK, 10);
+    let cab = cabinet(&[CabFolder::of(
+        Compression::Stored,
+        vec![CabFile::new("inner", &inner)],
+    )])?;
+    let mut host = b"\x00\x01binary host \xfe\xff".to_vec();
+    host.extend_from_slice(&cab);
+    host.extend_from_slice(&[0x01, 0x02, 0x03, 0xfe, 0xff, 0x00]);
+    Ok(host)
+}
+
+fn listed_as_a_false_positive() -> Vec<u8> {
+    let mut contents = tagged(0);
+    contents.extend_from_slice(b" and listed as a false positive");
+    contents
+}
+
+const ARJ_MARK_WITHOUT_A_HEADER: &[u8] = b"\x60\xea\x01\x02\x03\x04\x05\x06\x07\x00\x02";
+const MBR_MARK_OFFSET: usize = 510;
+const MBR_MARK: &[u8] = b"\x55\xaa";
+
+const DISK_SECTOR_BYTES: usize = 512;
+const PARTITION_STATUS_AT: usize = 446;
+
+fn disk_image_with_a_partition_table(boot_code: &[u8]) -> Vec<u8> {
+    let mut disk = vec![0u8; DISK_SECTOR_BYTES.saturating_mul(2)];
+    if let Some(start) = disk.get_mut(..boot_code.len()) {
+        start.copy_from_slice(boot_code);
+    }
+    if let Some(signature) =
+        disk.get_mut(MBR_MARK_OFFSET..MBR_MARK_OFFSET.saturating_add(MBR_MARK.len()))
+    {
+        signature.copy_from_slice(MBR_MARK);
+    }
+    disk
+}
+
+fn random_sectors_with_only_an_mbr_mark() -> Vec<u8> {
+    let mut sectors = seeded_bytes(0x2545_f491_4f6c_dd1d, DISK_SECTOR_BYTES.saturating_mul(8));
+    if let Some(status) = sectors.get_mut(PARTITION_STATUS_AT) {
+        *status = 0x13;
+    }
+    if let Some(signature) =
+        sectors.get_mut(MBR_MARK_OFFSET..MBR_MARK_OFFSET.saturating_add(MBR_MARK.len()))
+    {
+        signature.copy_from_slice(MBR_MARK);
+    }
+    sectors
+}
+
+fn repeating_arj_marks() -> Vec<u8> {
+    ARJ_MARK_WITHOUT_A_HEADER.repeat((1usize << 20).div_ceil(ARJ_MARK_WITHOUT_A_HEADER.len()))
+}
+
+fn arj_main_header() -> Vec<u8> {
+    let mut header = vec![0u8; 30];
+    if let Some([size, version, oldest, host, flags, security, file_type]) =
+        header.first_chunk_mut::<7>()
+    {
+        *size = 30;
+        *version = 11;
+        *oldest = 1;
+        *host = 0;
+        *flags = 0;
+        *security = 0;
+        *file_type = 2;
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(&header);
+    let mut arj = b"\x60\xea".to_vec();
+    arj.extend_from_slice(&30u16.to_le_bytes());
+    arj.extend_from_slice(&header);
+    arj.extend_from_slice(&crc.sum().to_le_bytes());
+    arj
+}
+
+fn seeded_bytes(seed: u64, length: usize) -> Vec<u8> {
+    let mut state = seed;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+fn with_marks_planted(mut bytes: Vec<u8>, every: usize) -> Vec<u8> {
+    let mut at: usize = 64;
+    while at.saturating_add(64) < bytes.len() {
+        if let Some(place) = bytes.get_mut(at..at.saturating_add(ARJ_MARK_WITHOUT_A_HEADER.len())) {
+            place.copy_from_slice(ARJ_MARK_WITHOUT_A_HEADER);
+        }
+        at = at.saturating_add(every);
+    }
+    if let Some(place) =
+        bytes.get_mut(MBR_MARK_OFFSET..MBR_MARK_OFFSET.saturating_add(MBR_MARK.len()))
+    {
+        place.copy_from_slice(MBR_MARK);
+    }
+    bytes
+}
+
+fn archive_of_many_members_with_marks() -> Vec<u8> {
+    let members: Vec<Member> = (0..2000u64)
+        .map(|index| {
+            let contents = with_marks_planted(seeded_bytes(index.saturating_add(7), 600), 200);
+            Member::stored(&format!("member-{index}"), &contents)
+        })
+        .collect();
+    zip_archive(&members)
+}
+
+fn executable_carrying(found: &[u8]) -> Vec<u8> {
+    let mut executable = b"MZ".to_vec();
+    executable.extend_from_slice(&[0u8; 126]);
+    executable.extend_from_slice(found);
+    executable.extend_from_slice(&clean_contents());
+    executable
+}
+
+fn content_findings(record: &Value) -> Checked<Vec<(String, String)>> {
+    let findings = record
+        .get("findings")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("no findings in {record}"))?;
+    findings
+        .iter()
+        .filter(|finding| finding.get("kind").and_then(Value::as_str) == Some("not-scanned"))
+        .filter(|finding| finding.get("what").is_some())
+        .map(|finding| {
+            Ok((
+                text_of(finding, "what")?.to_owned(),
+                text_of(finding, "cause")?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+fn a_limit_leaves_the_encryption_named(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let encrypted_pdf_holding_a_stream = files.join("encrypted-pdf-holding-a-stream");
+    let mut pdf = PDF_CATALOGUE.to_vec();
+    pdf.extend_from_slice(b"2 0 obj\n<< /Length 36 >>\nstream\n");
+    pdf.extend_from_slice(&clean_contents());
+    pdf.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R /Encrypt 3 0 R >>\n");
+    pdf.extend_from_slice(b"startxref\n0\n%%EOF\n");
+    write_file(&encrypted_pdf_holding_a_stream, &pdf)?;
+    let (_, records) = scanned(
+        debar_scan(image)?
+            .arg("--limits.depth=0")
+            .arg(&encrypted_pdf_holding_a_stream),
+    )?;
+    let record = record_for(&records, &encrypted_pdf_holding_a_stream)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        content_findings(record)?,
+        [("encrypted-document".to_owned(), "encrypted".to_owned())],
+        "{requirement}: {record}"
+    );
+    assert!(
+        findings(record)?
+            .iter()
+            .any(|(_, setting)| setting.as_deref() == Some("limits.depth")),
+        "{requirement}: {record}"
+    );
+    Ok(())
+}
+
+fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Checked<()> {
+    let mut flash = b"FWS\x0a".to_vec();
+    flash.extend_from_slice(&clean_contents());
+    let clean = [
+        ("uncompressed-flash-file", flash),
+        (
+            "unencrypted-pdf",
+            pdf_with_a_trailer(b"<< /Root 1 0 R /EncryptMetadata false >>"),
+        ),
+        (
+            "pdf-with-ten-autoit-marks",
+            holding_marks(PDF_CATALOGUE, AUTOIT_MARK, 10),
+        ),
+        (
+            "pdf-with-eleven-autoit-marks",
+            holding_marks(PDF_CATALOGUE, AUTOIT_MARK, 11),
+        ),
+        (
+            "cab-covering-ten-more-cab-self-extractor-marks",
+            cab_covering_ten_more_marks()?,
+        ),
+        (
+            "executable-with-an-arj-mark-but-no-arj-header",
+            executable_carrying(ARJ_MARK_WITHOUT_A_HEADER),
+        ),
+        (
+            "seeded-data-with-planted-arj-and-mbr-marks",
+            with_marks_planted(seeded_bytes(0x9e37_79b9_7f4a_7c15, 4 << 20), 512 << 10),
+        ),
+        (
+            "random-sectors-with-only-an-mbr-mark",
+            random_sectors_with_only_an_mbr_mark(),
+        ),
+        (
+            "zip-of-many-members-with-planted-marks",
+            archive_of_many_members_with_marks(),
+        ),
+        (
+            "ten-cab-self-extractors",
+            holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
+        ),
+        (
+            "rar-archive-listed-as-a-false-positive",
+            listed_as_a_false_positive(),
+        ),
+    ];
+    let mut command = debar_scan(image)?;
+    for (name, contents) in &clean {
+        let path = files.join(name);
+        write_file(&path, contents)?;
+        command.arg(&path);
+    }
+    let (_, records) = scanned(&mut command)?;
+    for (name, _) in &clean {
+        let record = record_for(&records, &files.join(name))?;
+        assert_eq!(
+            record["verdict"], "clean",
+            "{requirement}: {name}: {record}"
+        );
+    }
+    Ok(())
+}
+
+fn repeating_marks_cost_a_small_multiple_of_the_file(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let marks = files.join("repeating-arj-marks");
+    let contents = repeating_arj_marks();
+    write_file(&marks, &contents)?;
+    let (_, records) = scanned(
+        debar_scan(image)?
+            .arg(format!("--limits.scan-size={}B", contents.len()))
+            .arg("--limits.reads-per-scanned-byte=4")
+            .arg(&marks),
+    )?;
+    let record = record_for(&records, &marks)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        content_findings(record)?,
+        [(
+            "object-found-past-the-recorded-count".to_owned(),
+            "limit".to_owned()
+        )],
+        "{requirement}: {record}"
+    );
+    assert_eq!(findings(record)?, [], "{requirement}: {record}");
+    let reference = acceptance::comparison_report(image, &marks, files)?;
+    assert_eq!(
+        reference.get("verdict").and_then(Value::as_str),
+        Some("nothing_found"),
+        "{requirement}: {reference}"
+    );
+    Ok(())
+}
+
+fn a_detection_leaves_unopened_content_named(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let detected_with_unopened_content = files.join("detected-rar-archive");
+    let mut contents = tagged(0);
+    contents.extend_from_slice(ANYWHERE);
+    write_file(&detected_with_unopened_content, &contents)?;
+    for every_match in [false, true] {
+        let mut command = debar_scan(image)?;
+        if every_match {
+            command.arg("--matching.every-match=true");
+        }
+        let (_, records) = scanned(command.arg(&detected_with_unopened_content))?;
+        let record = record_for(&records, &detected_with_unopened_content)?;
+        assert_eq!(
+            record["verdict"], "detected",
+            "{requirement}: every match {every_match}: {record}"
+        );
+        assert_eq!(
+            content_findings(record)?,
+            [("rar-archive".to_owned(), "not-built".to_owned())],
+            "{requirement}: every match {every_match}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_that_content()
+-> Checked<()> {
+    const REQUIREMENT: &str =
+        "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content";
+    let directory = scratch_directory("scan-results-unopened")?;
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases)?;
+    write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
+    let listed = listed_as_a_false_positive();
+    write_file(
+        &databases.join("local.fp"),
+        format!(
+            "{}:{}:Test.Listed\n",
+            lowercase_hex(&Md5::digest(&listed)),
+            listed.len()
+        )
+        .as_bytes(),
+    )?;
+    write_file(
+        &databases.join("types.ftm"),
+        unopened_type_rules()?.as_bytes(),
+    )?;
+    let compiled = compile(&databases, &directory, "loose")?;
+    let files = directory.join("files");
+    std::fs::create_dir(&files)?;
+    let left_unopened = content_left_unopened()?;
+    let mut command = debar_scan(&compiled.image)?;
+    for unopened in &left_unopened {
+        let path = files.join(&unopened.name);
+        write_file(&path, &unopened.contents)?;
+        command.arg(&path);
+    }
+    let (_, records) = scanned(&mut command)?;
+
+    for LeftUnopened {
+        name, what, cause, ..
+    } in &left_unopened
+    {
+        let path = files.join(name);
+        let record = record_for(&records, &path)?;
+        assert_eq!(
+            record["verdict"], "incomplete",
+            "{REQUIREMENT}: {name}: {record}"
+        );
+        assert_eq!(
+            content_findings(record)?,
+            [((*what).to_owned(), (*cause).to_owned())],
+            "{REQUIREMENT}: {name}"
+        );
+        let reference = acceptance::comparison_report(&compiled.image, &path, &directory)?;
+        assert_eq!(
+            reference["verdict"], "nothing_found",
+            "{REQUIREMENT}: {name}"
+        );
+    }
+    files_that_stay_clean(REQUIREMENT, &compiled.image, &files)?;
+    repeating_marks_cost_a_small_multiple_of_the_file(REQUIREMENT, &compiled.image, &files)?;
+    a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
+    a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     Ok(())
 }

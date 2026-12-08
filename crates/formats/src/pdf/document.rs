@@ -5,6 +5,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use memchr::{memchr, memmem};
 
 use crate::object::Object;
+use crate::pdf::encryption::EncryptKeyWatch;
 use crate::pdf::searchable::Searchable;
 
 const PAGE_BYTES: u64 = 16 * 1024;
@@ -15,6 +16,7 @@ pub struct DocumentBytes<'o> {
     pages: RefCell<Vec<Page>>,
     first_unread_page: Cell<u64>,
     failure: RefCell<Option<InputError>>,
+    encrypt_key_watch: Option<RefCell<EncryptKeyWatch>>,
 }
 
 struct Page {
@@ -29,7 +31,25 @@ impl<'o> DocumentBytes<'o> {
             pages: RefCell::new(Vec::with_capacity(PAGES_KEPT)),
             first_unread_page: Cell::new(0),
             failure: RefCell::new(None),
+            encrypt_key_watch: None,
         }
+    }
+
+    pub fn watching_for_an_encrypt_key(document: Object<'o>) -> Self {
+        Self {
+            encrypt_key_watch: Some(RefCell::new(EncryptKeyWatch::default())),
+            ..Self::new(document)
+        }
+    }
+
+    pub fn stop_watching_for_an_encrypt_key(&mut self) {
+        self.encrypt_key_watch = None;
+    }
+
+    pub fn encrypt_key_seen(&self) -> bool {
+        self.encrypt_key_watch
+            .as_ref()
+            .is_some_and(|watch| watch.borrow().seen())
     }
 
     pub fn reading_again(document: Object<'o>) -> Self {
@@ -75,6 +95,9 @@ impl<'o> DocumentBytes<'o> {
         if let Err(failure) = read {
             *self.failure.borrow_mut() = Some(failure);
             return None;
+        }
+        if let Some(watch) = &self.encrypt_key_watch {
+            watch.borrow_mut().read(number, &bytes);
         }
         if pages.len() >= PAGES_KEPT {
             pages.remove(0);

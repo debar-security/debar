@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod arj_main_header;
 mod authenticode;
 mod byte_store;
 mod byte_stream;
@@ -26,6 +27,7 @@ mod lzma_history;
 mod lzma_range_coder;
 mod mach_o_universal;
 mod mail;
+mod mbr_partition_table;
 mod module;
 mod object;
 mod ole2;
@@ -41,6 +43,7 @@ mod windows_executable_signatures;
 mod xz;
 mod zip;
 
+pub use arj_main_header::starts_with_an_arj_main_header;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -55,6 +58,7 @@ pub use lzma_decoder::{
     HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder, LzmaProperties, LzmaStop,
 };
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
+pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ModuleOutput, Part,
     PartBytes, PartRole, PartSource, Stage,

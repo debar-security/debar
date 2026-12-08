@@ -111,7 +111,7 @@ impl Findings {
             if let Some(header) = first_bytes(&stream, WORD_HEADER_BYTES)? {
                 let fields = Fields::of(&header);
                 if fields.u16_at(0) == WORD_IDENTIFIER {
-                    self.encrypted = fields.u16_at(WORD_FLAGS_AT) & WORD_ENCRYPTED_FLAG != 0;
+                    self.encrypted |= fields.u16_at(WORD_FLAGS_AT) & WORD_ENCRYPTED_FLAG != 0;
                 }
             }
         } else if WORKBOOK_NAMES.contains(&name) {

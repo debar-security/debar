@@ -577,15 +577,15 @@ fn scripts_pulled(text: ScriptText<'_>, start: u64, size: u64, pieces: u64) -> P
     Box::new(move || {
         let source = match &text {
             ScriptText::Document(document) => {
-                ScriptSource::Document(DocumentBytes::reading_again(document.clone()))
+                ScriptSource::Document(Box::new(DocumentBytes::reading_again(document.clone())))
             }
             ScriptText::DecodedAgain {
                 decoding,
                 length,
                 work,
-            } => ScriptSource::Document(DocumentBytes::reading_again(decoded_again(
+            } => ScriptSource::Document(Box::new(DocumentBytes::reading_again(decoded_again(
                 decoding, *length, work,
-            ))),
+            )))),
             ScriptText::ObjectStream(bytes) => ScriptSource::ObjectStream(Rc::clone(bytes)),
         };
         Box::new(ScriptsPull {
@@ -598,7 +598,7 @@ fn scripts_pulled(text: ScriptText<'_>, start: u64, size: u64, pieces: u64) -> P
 }
 
 enum ScriptSource<'o> {
-    Document(DocumentBytes<'o>),
+    Document(Box<DocumentBytes<'o>>),
     ObjectStream(Rc<HeldBytes>),
 }
 
@@ -614,7 +614,7 @@ impl Pull for ScriptsPull<'_> {
         let pulled = match &self.source {
             ScriptSource::Document(document) => {
                 let pulled = pull_scripts(
-                    document,
+                    document.as_ref(),
                     &mut self.walk,
                     &mut self.pieces_left,
                     &mut self.current,

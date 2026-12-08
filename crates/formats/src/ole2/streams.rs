@@ -6,7 +6,7 @@ use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, PartOutcome};
-use crate::facts::{EncryptedContent, Fact, MacroLanguage};
+use crate::facts::{EncryptedContent, Fact, MacroLanguage, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
@@ -31,6 +31,7 @@ pub struct DocumentStreams<'o> {
     initial_scan_budget: u64,
     phase: Phase<'o>,
     pending: VecDeque<ModuleOutput<'o>>,
+    encryption_reported: bool,
 }
 
 enum Phase<'o> {
@@ -67,6 +68,7 @@ impl<'o> DocumentStreams<'o> {
             initial_scan_budget: context.scan_bytes_left().unwrap_or(u64::MAX),
             phase: Phase::Opening,
             pending: VecDeque::new(),
+            encryption_reported: false,
         }
     }
 }
@@ -120,20 +122,25 @@ impl<'o> DocumentStreams<'o> {
             self.initial_scan_budget,
         );
         first.look(context, &mut self.pending)?;
+        self.report_encryption(first.findings, context);
         if first.counted == 0 {
             return Ok(Phase::Finished);
         }
         let findings = first.findings;
-        if context.facts_wanted() {
-            if findings.project.holds_a_vba_project {
-                self.pending
-                    .push_back(ModuleOutput::Fact(Fact::Macros(MacroLanguage::VisualBasic)));
-            }
-            if findings.workbook.has_macro_sheets {
-                self.pending.push_back(ModuleOutput::Fact(Fact::Macros(
-                    MacroLanguage::SpreadsheetFormulas,
-                )));
-            }
+        if context.facts_wanted() && findings.project.holds_a_vba_project {
+            self.pending
+                .push_back(ModuleOutput::Fact(Fact::Macros(MacroLanguage::VisualBasic)));
+        }
+        let records_wanted = context.records_wanted() || context.facts_wanted();
+        if records_wanted && findings.workbook.has_macro_sheets {
+            self.pending.push_back(ModuleOutput::Fact(Fact::Macros(
+                MacroLanguage::SpreadsheetFormulas,
+            )));
+        }
+        if records_wanted && findings.is_hangul {
+            self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
+                Unsupported::HangulDocument,
+            )));
         }
         let second = Pass::new(sectors, findings, self.initial_scan_budget);
         if findings.streams_go_to_a_folder() {
@@ -144,7 +151,13 @@ impl<'o> DocumentStreams<'o> {
 
     fn finish(&mut self, findings: Findings, context: &ModuleContext) {
         self.phase = Phase::Finished;
-        if findings.encrypted && context.facts_wanted() {
+        self.report_encryption(findings, context);
+    }
+
+    fn report_encryption(&mut self, findings: Findings, context: &ModuleContext) {
+        let wanted = context.records_wanted() || context.facts_wanted();
+        if findings.encrypted && wanted && !self.encryption_reported {
+            self.encryption_reported = true;
             self.pending.push_back(ModuleOutput::Fact(Fact::Encrypted {
                 content: EncryptedContent::Document,
                 decryptable: false,

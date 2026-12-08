@@ -5,6 +5,7 @@ use debar_image::{ImageError, ObjectKind};
 use debar_matching::{ContainerEntryError, PatternScanError};
 use debar_platform::input::InputError;
 
+use crate::not_scanned::ContentNotScanned;
 use crate::typing::TypingError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -154,5 +155,6 @@ pub struct ScanReport {
     pub completion: Completion,
     pub limits: Vec<LimitEvent>,
     pub facts: Vec<ObjectFact>,
+    pub not_scanned: Vec<ContentNotScanned>,
     pub work_spent: u64,
 }

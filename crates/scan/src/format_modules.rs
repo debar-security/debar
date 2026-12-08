@@ -68,6 +68,10 @@ impl<'r> FormatModules<'r> {
             .find_map(|module| module.kind_in_binary_data(first_bytes))
     }
 
+    pub(crate) fn claim(self, kind: ObjectKind) -> bool {
+        self.claiming(kind).next().is_some()
+    }
+
     fn claiming(self, kind: ObjectKind) -> impl Iterator<Item = &'r dyn FormatModule> {
         self.modules
             .iter()

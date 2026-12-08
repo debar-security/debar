@@ -1,10 +1,11 @@
 use debar_platform::input::ObjectBytes;
 
 use crate::context::{ModuleContext, PartOutcome};
-use crate::facts::{DocumentAction, Fact, ScriptLanguage};
+use crate::facts::{DocumentAction, EncryptedContent, Fact, ScriptLanguage};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
+use crate::pdf::encryption::ends_with_an_encrypt_key;
 use crate::pdf::extraction::{Extracted, Extraction, PageText, page_text_bytes};
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
@@ -29,6 +30,7 @@ pub struct OpenDocument<'o> {
     table: ObjectTable,
     streams: ObjectStreams<'o>,
     signs: DocumentSigns,
+    encrypted: bool,
     next: usize,
     waiting: Waiting<'o>,
 }
@@ -47,8 +49,16 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
         loop {
             match std::mem::replace(self, Self::Finished(Vec::new())) {
                 Self::Unopened(object) => {
-                    if let Some(open) = open(&object)? {
+                    let encryption_wanted = context.records_wanted() || context.facts_wanted();
+                    if let Some(open) = open(&object, encryption_wanted)? {
+                        let encrypted = open.encrypted;
                         *self = Self::Open(Box::new(open));
+                        if encrypted {
+                            return Ok(Some(ModuleOutput::Fact(Fact::Encrypted {
+                                content: EncryptedContent::Document,
+                                decryptable: false,
+                            })));
+                        }
                     }
                 }
                 Self::Open(mut open) => {
@@ -78,7 +88,10 @@ enum Next<'o> {
     Ended,
 }
 
-fn open<'o>(object: &Object<'o>) -> Result<Option<OpenDocument<'o>>, ModuleError> {
+fn open<'o>(
+    object: &Object<'o>,
+    encryption_wanted: bool,
+) -> Result<Option<OpenDocument<'o>>, ModuleError> {
     let searched = object.length().min(HEADER_SEARCHED_WITHIN);
     let mut first = vec![0u8; usize::try_from(searched).unwrap_or(0)];
     object.read_at(0, &mut first)?;
@@ -91,7 +104,11 @@ fn open<'o>(object: &Object<'o>) -> Result<Option<OpenDocument<'o>>, ModuleError
     let Some(from_the_header) = object.onward_from(header) else {
         return Ok(None);
     };
-    let document = DocumentBytes::new(from_the_header);
+    let mut document = if encryption_wanted {
+        DocumentBytes::watching_for_an_encrypt_key(from_the_header)
+    } else {
+        DocumentBytes::new(from_the_header)
+    };
     let mut table = ObjectTable::default();
     let mut signs = DocumentSigns::default();
     find_objects(&document, &mut table);
@@ -105,6 +122,11 @@ fn open<'o>(object: &Object<'o>) -> Result<Option<OpenDocument<'o>>, ModuleError
             break;
         }
     }
+    let encrypted = encryption_wanted && {
+        let in_the_trailer_window = ends_with_an_encrypt_key(&document);
+        in_the_trailer_window || document.encrypt_key_seen()
+    };
+    document.stop_watching_for_an_encrypt_key();
     document.take_failure()?;
     Ok(Some(OpenDocument {
         document,
@@ -112,6 +134,7 @@ fn open<'o>(object: &Object<'o>) -> Result<Option<OpenDocument<'o>>, ModuleError
         table,
         streams: ObjectStreams::default(),
         signs,
+        encrypted,
         next: 0,
         waiting: Waiting::Nothing,
     }))
@@ -246,6 +269,7 @@ mod tests {
                 largest_decoder_history: 0,
                 found_inside_another: false,
                 facts_wanted: false,
+                records_wanted: false,
                 current_kind: ObjectKind::Pdf,
                 text_normalised_in_pieces_of: None,
             },

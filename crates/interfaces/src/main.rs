@@ -18,7 +18,7 @@ use debar_platform::threads::Continue;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
-    ObjectSteps, ScanSettings, ScanTime, SpillOfTheProcess,
+    NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SpillOfTheProcess,
 };
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
@@ -112,6 +112,7 @@ impl Unwanted {
             alert_on_limits: scan_limits.alert_on_limits,
             spill: SpillOfTheProcess::default(),
             facts: Facts::NotGathered,
+            not_scanned: NotScannedRecords::Dropped,
             object_steps: scan_limits.object_steps,
         }
     }

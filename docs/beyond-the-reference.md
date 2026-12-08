@@ -28,6 +28,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/packed-executables.lazyspec.md`, "A UPX-Packed Windows Executable's Unpacked Image Is Scanned As One Object".
 - **Never a false positive because**: the image is the one the reference scanner itself unpacks from the same packed data when the entry point names the decoder that matches. Only the decoder's name in the entry code differs, and the image is rebuilt exactly as the reference rebuilds it.
 
+## A file holding content Debar does not unpack or decode is reported as not wholly scanned
+
+- **Debar reports**: in native mode, a file with nothing detected that holds content Debar recognises but does not open has the verdict `NotWhollyScanned`. `debar scan` reports it `incomplete`, with a `not-scanned` finding giving `what` (such as `rar-archive`, `encrypted-archive-member` or `encrypted-document`) and `cause` (`not-built` or `encrypted`). That content is: the archive, image, installer and document types listed in the requirement below, UTF-16 web pages, uuencoded files, encoded scripts and CryptFF files, encrypted ZIP members, 7z folders, OLE2 documents and PDFs, ZIP members compressed by a method Debar does not read, and Excel 4 macro sheets. It counts whether that content is the file itself or is found inside it.
+- **The reference scanner reports**: `OK` for such a file when nothing is detected.
+- **Settings that matter**: native mode only. Compatibility mode and the comparison report (`debar comparison-report`) report nothing found, as the reference scanner does. A raw-only scan records none of this, as its scope is the file's own bytes.
+- **Proved by**: `specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content".
+- **Never a false positive because**: it is not a detection. No signature name is reported; the finding names content a signature could have been written against and Debar did not match. A record disappears when Debar gains the format module that opens that kind of content.
+
 ## A file identical to one the scan time limit cut short is still scanned
 
 - **Debar reports**: each file's own verdict and detections, as when it is scanned alone, even when an identical file earlier in the same run reached the scan time limit.

@@ -1,5 +1,6 @@
 mod document;
 mod document_parts;
+mod encryption;
 mod extraction;
 mod filter_chain;
 mod filters;
