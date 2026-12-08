@@ -188,20 +188,23 @@ fn main() -> ExitCode {
             unwanted,
             input,
             report,
-        } => write_comparison_report(
-            &image,
-            &input,
-            &report,
-            objects.as_deref(),
-            &unwanted.settings(
-                matching,
-                heuristic_precedence,
-                largest_object_for_regular_expressions,
-                &scan_limits,
-                validity_moment,
-            ),
-        )
-        .map_err(|error| error.to_string()),
+        } => tool_settings(Vec::new()).and_then(|effective| {
+            write_comparison_report(
+                &image,
+                &input,
+                &report,
+                objects.as_deref(),
+                &unwanted.settings(
+                    matching,
+                    heuristic_precedence,
+                    largest_object_for_regular_expressions,
+                    &scan_limits,
+                    validity_moment,
+                ),
+                &effective.command_settings().mapping_rules(),
+            )
+            .map_err(|error| error.to_string())
+        }),
         Request::MeasureScan {
             image,
             threads,

@@ -245,11 +245,7 @@ impl WorkMeter {
         if !self.tally.charging.get() {
             return Ok(());
         }
-        let spent = self
-            .tally
-            .spent_parts
-            .get()
-            .saturating_add(bytes.saturating_mul(work.parts_for_a_byte()));
+        let spent = self.tally.spent_parts.get().saturating_add(parts);
         if self.spent_past_the_allowance(spent) && self.tally.stopping.get() {
             return self.drawn_from_the_reservation_or_refused(spent);
         }

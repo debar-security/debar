@@ -45,6 +45,7 @@ pub const QUIET_LIMIT: u8 = b'Q';
 pub const TRUSTED_BY_ITS_SIGNATURE: u8 = b'T';
 pub const KEPT_UNTIL_THE_END: u8 = b'K';
 pub const MOST_BYTES_KEPT_UNTIL_THE_END: u64 = 8 * 1024 * 1024;
+pub const ONE_BYTE_READS: u8 = b'B';
 pub const END: u8 = b'.';
 
 pub struct TestContainer {
@@ -383,6 +384,29 @@ impl<'o> Records<'o> {
         let kept = production.finished();
         self.kept_until_the_end.push(std::rc::Rc::clone(&kept));
         Ok(Some(PartBytes::Kept(kept).into_part(None)))
+    }
+
+    fn acted_on_without_output(
+        &mut self,
+        tag: u8,
+        context: &mut ModuleContext,
+    ) -> Result<bool, ModuleError> {
+        match tag {
+            QUIET_LIMIT => context.reached_silently(Limit::LargestVbaModule),
+            ONE_BYTE_READS => self.read_one_byte_again_and_again()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn read_one_byte_again_and_again(&mut self) -> Result<(), ModuleError> {
+        let reads = self.number()?;
+        let mut one_byte = [0u8; 1];
+        for _ in 0..reads {
+            self.object.read_at(0, &mut one_byte)?;
+            ONE_BYTE_READS_DONE.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     fn counted_bytes(&mut self) -> Result<Vec<u8>, ModuleError> {
