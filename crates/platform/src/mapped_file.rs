@@ -49,6 +49,13 @@ pub struct MappingRules<'d> {
     pub copy_directory: &'d Path,
     pub largest_copied: u64,
     pub declared_length: DeclaredLength,
+    pub overlay: Overlay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlay {
+    Copied,
+    MappedInPlace,
 }
 
 struct FilesystemFacts {
@@ -86,6 +93,11 @@ impl FilesystemType {
         MAPPED_IN_PLACE_FROM
             .iter()
             .any(|(listed, _)| *listed == self)
+    }
+
+    #[must_use]
+    pub fn is_mapped_in_place_with(self, overlay: Overlay) -> bool {
+        self.is_mapped_in_place() || (overlay == Overlay::MappedInPlace && self == OVERLAY.0)
     }
 
     #[must_use]
@@ -312,15 +324,16 @@ impl MappedFile {
                 placement,
             });
         }
-        // SAFETY: a Mappable is either a regular file opened read-only, whose mode gave no
-        // one write permission when it was opened and whose owner is this process's user
-        // or root, on a filesystem whose type is on MAPPED_IN_PLACE_FROM; or a copy only
-        // this process holds, on such a filesystem or in an overlay's own upper layer. The
-        // copy is made unnamed with O_TMPFILE, or, where the directory refuses that with
-        // EOPNOTSUPP, EISDIR or EINVAL, created exclusively with mode 0600 under a random
-        // name, unlinked, and used only once fstat counts zero links left. Only the file's
-        // owner or root, the operator Debar trusts, can make it writable and change or
-        // shorten it while it is mapped.
+        // SAFETY: a Mappable is either a regular file opened read-only, whose mode gave no one
+        // write permission when it was opened and whose owner is this process's user or root, on a
+        // filesystem whose type is on MAPPED_IN_PLACE_FROM, or on overlay when
+        // image.map-overlay-in-place is on, the operator vouching that its lower layers are local;
+        // or a copy only this process holds, on such a filesystem or in an overlay's own upper
+        // layer. The copy is made unnamed with O_TMPFILE, or, where the directory refuses that
+        // with EOPNOTSUPP, EISDIR or EINVAL, created exclusively with mode 0600 under a random
+        // name, unlinked, and used only once fstat counts zero links left. Only the file's owner
+        // or root, the operator Debar trusts, can make it writable and change or shorten it while
+        // it is mapped.
         let mapping = unsafe { Mmap::map(&mappable.file) }.map_err(|reason| MappingError::Map {
             path: path.to_path_buf(),
             reason,
@@ -416,7 +429,7 @@ impl Mappable {
             });
         }
         let filesystem = filesystem_holding(&source.file, path)?;
-        if filesystem.is_mapped_in_place() {
+        if filesystem.is_mapped_in_place_with(rules.overlay) {
             Ok(Self {
                 file: source.file,
                 length: source.length,
@@ -628,6 +641,7 @@ mod tests {
             copy_directory: &copy_directory,
             largest_copied: u64::MAX,
             declared_length: EIGHT_BYTES,
+            overlay: Overlay::Copied,
         };
         let both_ways: [OpenCopy; 2] = [open_private_copy, open_unlinked_copy];
         for open_copy in both_ways {
@@ -723,6 +737,7 @@ mod tests {
             copy_directory: &copy_directory,
             largest_copied: u64::MAX,
             declared_length: EIGHT_BYTES,
+            overlay: Overlay::Copied,
         };
 
         let source = UnchangeableFile::open(&image).unwrap();

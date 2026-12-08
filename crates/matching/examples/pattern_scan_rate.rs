@@ -12,6 +12,7 @@ use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::input::ScannedFile;
 use debar_platform::mapped_file::{
     DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
+    Overlay,
 };
 
 use debar_platform::stopwatch::Stopwatch;
@@ -47,6 +48,7 @@ fn measure(image_path: &Path, files: &[PathBuf]) -> Result<String, Box<dyn std::
                 prefix_bytes: DECLARED_LENGTH_PREFIX_BYTES,
                 of: declared_image_length,
             },
+            overlay: Overlay::Copied,
         },
     )?;
     let image = Image::open(mapped.bytes())?;

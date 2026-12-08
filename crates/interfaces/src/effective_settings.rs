@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use debar_image::{DECLARED_LENGTH_PREFIX_BYTES, declared_image_length};
 use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
-use debar_platform::mapped_file::{DeclaredLength, MappingRules};
+use debar_platform::mapped_file::{DeclaredLength, MappingRules, Overlay};
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime};
 use sha2::{Digest as _, Sha256};
@@ -26,6 +26,7 @@ pub struct CommandSettings {
     pub spill_directory: PathBuf,
     pub image_copy_directory: PathBuf,
     pub image_largest_copied: u64,
+    pub image_map_overlay_in_place: bool,
 }
 
 impl CommandSettings {
@@ -44,6 +45,11 @@ impl CommandSettings {
             copy_directory: &self.image_copy_directory,
             largest_copied: self.image_largest_copied,
             declared_length: IMAGE_DECLARED_LENGTH,
+            overlay: if self.image_map_overlay_in_place {
+                Overlay::MappedInPlace
+            } else {
+                Overlay::Copied
+            },
         }
     }
 }
@@ -67,13 +73,17 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
                 command.image_largest_copied = largest;
             }
         }
+        (SettingId::ImageMapOverlayInPlace, Value::Switch(on)) => {
+            command.image_map_overlay_in_place = on;
+        }
         (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::ImageCopyDirectory
-            | SettingId::ImageLargestCopied,
+            | SettingId::ImageLargestCopied
+            | SettingId::ImageMapOverlayInPlace,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
@@ -398,6 +408,7 @@ impl EffectiveSettings {
             spill_directory: PathBuf::from(DEFAULT_SPILL_DIRECTORY),
             image_copy_directory: PathBuf::from(DEFAULT_IMAGE_COPY_DIRECTORY),
             image_largest_copied: DEFAULT_LARGEST_IMAGE_COPIED,
+            image_map_overlay_in_place: false,
         };
         for entry in &self.settings {
             apply_to_command(entry.setting.id, entry.value.clone(), &mut command);
@@ -563,7 +574,8 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::ImageCopyDirectory
-            | SettingId::ImageLargestCopied,
+            | SettingId::ImageLargestCopied
+            | SettingId::ImageMapOverlayInPlace,
             _,
         ) => {}
     }

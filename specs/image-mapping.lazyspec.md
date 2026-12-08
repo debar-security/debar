@@ -12,6 +12,7 @@ How Debar maps a compiled image so that no one but the operator can change or sh
 
 - An image on ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs is mapped in place.
 - An image on any other filesystem, such as overlay, NFS, SMB, FUSE, 9p, virtiofs or vboxsf, is copied into an unnamed file in `image.copy-directory`, and the copy is mapped.
+- An image on overlay is mapped in place instead when `image.map-overlay-in-place` is on.
 - `image.copy-directory` may be on any of the filesystems an image is mapped in place from, or on overlay.
 - `image.copy-directory` may be one other users can write, such as a sticky `/var/tmp`: the copy is created exclusively, unlinked, and used only once it has no links left.
 - Once copied, a change to the image or its shortening changes none of the bytes Debar reads.
