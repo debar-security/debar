@@ -1,12 +1,13 @@
 use std::mem::size_of;
 
 use debar_image::SecondsSinceTheEpoch;
-use debar_matching::{ByteWork, CertificateUses, TrustingRule, TrustingRules};
+use debar_matching::{ByteWork, CertificateUses, TrustingRule, TrustingRules, WorkMeter};
+use debar_platform::input::InputError;
 use sha2::{Digest as _, Sha256};
 
 use crate::authenticode::algorithms::DigestAlgorithm;
 use crate::authenticode::certificates::{
-    CertificateOutcome, ReadCertificate, Validity, certificate,
+    CertificateOutcome, LONGEST_MODULUS, ReadCertificate, Validity, certificate,
 };
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, SHA1_LENGTH, Span, Unread};
 use crate::authenticode::rsa::{PublicKey, signature_verifies};
@@ -25,24 +26,32 @@ pub struct HeldCertificate {
     validity: Validity,
     uses: CertificateUses,
     digest_algorithm: DigestAlgorithm,
-    trusted_by_a_rule: bool,
+    trusting_rule: Option<u32>,
 }
 
 pub const HELD_CERTIFICATE_BYTES: usize = size_of::<HeldCertificate>();
 
 impl HeldCertificate {
-    pub fn of(read: &ReadCertificate, at: u64, rules: &TrustingRules) -> Self {
-        Self {
+    pub fn of(
+        read: &ReadCertificate,
+        at: u64,
+        rules: &TrustingRules,
+        work: &WorkMeter,
+    ) -> Result<Self, InputError> {
+        Ok(Self {
             at,
             subject: read.subject,
             issuer: read.issuer,
             serial: read.serial,
-            key: key_digest(&read.modulus, &read.exponent),
+            key: key_digest(&read.modulus, &read.exponent, work)?,
             validity: read.validity,
             uses: read.uses,
             digest_algorithm: read.digest_algorithm,
-            trusted_by_a_rule: rules.newest_first().any(|rule| rule_trusts(rule, read)),
-        }
+            trusting_rule: rules
+                .newest_first()
+                .position(|rule| rule_trusts(rule, read))
+                .and_then(|position| u32::try_from(position).ok()),
+        })
     }
 
     pub fn could_sign_valid_at(
@@ -82,9 +91,20 @@ fn rule_trusts(rule: &TrustingRule, read: &ReadCertificate) -> bool {
             == without_leading_zeros(&read.exponent)
 }
 
-fn key_digest(modulus: &[u8], exponent: &[u8]) -> [u8; KEY_DIGEST_LENGTH] {
+fn key_digest(
+    modulus: &[u8],
+    exponent: &[u8],
+    work: &WorkMeter,
+) -> Result<[u8; KEY_DIGEST_LENGTH], InputError> {
     let modulus = without_leading_zeros(modulus);
     let exponent = without_leading_zeros(exponent);
+    let digested = size_of::<u64>()
+        .saturating_add(modulus.len())
+        .saturating_add(exponent.len());
+    work.charge_bytes_within_the_budget(
+        ByteWork::Digested,
+        u64::try_from(digested).unwrap_or(u64::MAX),
+    )?;
     let mut digest = Sha256::new();
     digest.update(
         u64::try_from(modulus.len())
@@ -93,7 +113,7 @@ fn key_digest(modulus: &[u8], exponent: &[u8]) -> [u8; KEY_DIGEST_LENGTH] {
     );
     digest.update(modulus);
     digest.update(exponent);
-    digest.finalize().into()
+    Ok(digest.finalize().into())
 }
 
 pub fn without_leading_zeros(number: &[u8]) -> &[u8] {
@@ -115,10 +135,50 @@ pub struct Signer {
     pub validity: Validity,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
+enum AuthorisedKey<'r> {
+    OfItsRule(&'r TrustingRule),
+    SignedIntoItsCertificate { modulus: Vec<u8>, exponent: Vec<u8> },
+}
+
+impl AuthorisedKey<'_> {
+    fn verifies(
+        &self,
+        signature: &[u8],
+        algorithm: DigestAlgorithm,
+        digest: &[u8],
+        work: &WorkMeter,
+    ) -> Reading<bool> {
+        Ok(match self {
+            Self::OfItsRule(rule) => signature_verifies(
+                &PublicKey {
+                    modulus: &rule.modulus,
+                    exponent: &rule.exponent.to_be_bytes(),
+                },
+                signature,
+                algorithm,
+                digest,
+                work,
+            )?,
+            Self::SignedIntoItsCertificate { modulus, exponent } => signature_verifies(
+                &PublicKey { modulus, exponent },
+                signature,
+                algorithm,
+                digest,
+                work,
+            )?,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
 enum Entry<'r> {
     Rule(&'r TrustingRule),
-    Held { index: usize, uses: CertificateUses },
+    Held {
+        index: usize,
+        uses: CertificateUses,
+        key: AuthorisedKey<'r>,
+    },
 }
 
 impl Entry<'_> {
@@ -143,7 +203,11 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             .saturating_add(held)
             .saturating_mul(size_of::<Entry<'_>>());
         let remaining = held.saturating_mul(size_of::<usize>());
-        u64::try_from(entries.saturating_add(remaining)).unwrap_or(u64::MAX)
+        let longest_key = usize::try_from(LONGEST_MODULUS)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(2);
+        let keys = held.saturating_mul(longest_key);
+        u64::try_from(entries.saturating_add(remaining).saturating_add(keys)).unwrap_or(u64::MAX)
     }
 
     pub fn built(
@@ -164,10 +228,13 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         let mut remaining = Vec::with_capacity(held.len());
         for index in newest_first {
             let certificate = store.held_at(index)?;
-            if certificate.trusted_by_a_rule {
-                store.add(index, certificate.uses)?;
-            } else {
-                remaining.push(index);
+            let trusting_rule = certificate
+                .trusting_rule
+                .and_then(|position| usize::try_from(position).ok())
+                .and_then(|position| rules.newest_first().nth(position));
+            match trusting_rule {
+                Some(rule) => store.add(index, certificate.uses, AuthorisedKey::OfItsRule(rule))?,
+                None => remaining.push(index),
             }
         }
         store.chain(remaining)?;
@@ -182,13 +249,13 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
                 self.drop_from(&mut remaining, position)?;
                 continue;
             }
-            if let Some(parent) = self.issuer_of(certificate)? {
+            if let Some((parent, key)) = self.issuer_of(certificate)? {
                 let uses = CertificateUses {
                     code_signing: certificate.uses.code_signing && parent.code_signing,
                     time_stamping: certificate.uses.time_stamping && parent.time_stamping,
                     certificate_signing: certificate.uses.certificate_signing,
                 };
-                self.add(index, uses)?;
+                self.add(index, uses, key)?;
                 self.drop_from(&mut remaining, position)?;
                 position = 0;
                 continue;
@@ -206,10 +273,10 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         Ok(())
     }
 
-    fn add(&mut self, index: usize, uses: CertificateUses) -> Reading<()> {
+    fn add(&mut self, index: usize, uses: CertificateUses, key: AuthorisedKey<'r>) -> Reading<()> {
         let certificate = self.held_at(index)?;
         if !self.holds(certificate, uses)? {
-            self.back_to_front.push(Entry::Held { index, uses });
+            self.back_to_front.push(Entry::Held { index, uses, key });
         }
         Ok(())
     }
@@ -221,6 +288,7 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             Entry::Held {
                 index,
                 uses: held_uses,
+                ..
             } => self.held.get(*index).is_some_and(|held| {
                 HeldCertificate {
                     uses,
@@ -231,7 +299,10 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         }))
     }
 
-    fn issuer_of(&self, certificate: HeldCertificate) -> Reading<Option<CertificateUses>> {
+    fn issuer_of(
+        &self,
+        certificate: HeldCertificate,
+    ) -> Reading<Option<(CertificateUses, AuthorisedKey<'r>)>> {
         self.charge_comparisons(self.back_to_front.len())?;
         let mut child: Option<(ReadCertificate, Vec<u8>, Vec<u8>)> = None;
         let mut best: Option<(u8, CertificateUses)> = None;
@@ -241,7 +312,14 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
                 continue;
             }
             if child.is_none() {
-                child = Some(self.signed_parts_of(certificate)?);
+                let signed_parts = self.signed_parts_of(certificate)?;
+                let (read, _, _) = &signed_parts;
+                if key_digest(&read.modulus, &read.exponent, self.encoded.work())?
+                    != certificate.key
+                {
+                    return Ok(None);
+                }
+                child = Some(signed_parts);
             }
             let Some((read, signature, digest)) = &child else {
                 continue;
@@ -253,7 +331,8 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             if (!wanted.code_signing || parent.code_signing)
                 && (!wanted.time_stamping || parent.time_stamping)
             {
-                return Ok(Some(parent));
+                best = Some((u8::MAX, parent));
+                break;
             }
             let score = u8::from(wanted.code_signing && parent.code_signing)
                 .saturating_add(u8::from(wanted.time_stamping && parent.time_stamping));
@@ -261,7 +340,15 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
                 best = Some((score, parent));
             }
         }
-        Ok(best.map(|(_, uses)| uses))
+        Ok(best.zip(child).map(|((_, uses), (read, _, _))| {
+            (
+                uses,
+                AuthorisedKey::SignedIntoItsCertificate {
+                    modulus: read.modulus,
+                    exponent: read.exponent,
+                },
+            )
+        }))
     }
 
     pub fn signer(
@@ -318,32 +405,12 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         digest: &[u8],
     ) -> Reading<bool> {
         let work = self.encoded.work();
-        let verifies = match entry {
-            Entry::Rule(rule) => signature_verifies(
-                &PublicKey {
-                    modulus: &rule.modulus,
-                    exponent: &rule.exponent.to_be_bytes(),
-                },
-                signature,
-                algorithm,
-                digest,
-                work,
-            )?,
-            Entry::Held { index, .. } => {
-                let read = self.read_again(self.held_at(*index)?)?;
-                signature_verifies(
-                    &PublicKey {
-                        modulus: &read.modulus,
-                        exponent: &read.exponent,
-                    },
-                    signature,
-                    algorithm,
-                    digest,
-                    work,
-                )?
+        match entry {
+            Entry::Rule(rule) => {
+                AuthorisedKey::OfItsRule(rule).verifies(signature, algorithm, digest, work)
             }
-        };
-        Ok(verifies)
+            Entry::Held { key, .. } => key.verifies(signature, algorithm, digest, work),
+        }
     }
 
     fn signed_parts_of(

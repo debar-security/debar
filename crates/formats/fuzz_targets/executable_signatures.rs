@@ -159,7 +159,11 @@ fn fresh_context(trusting: bool) -> ModuleContext<'static> {
                 scan_bytes_left: None,
                 files_left: None,
             },
-            room_to_produce: ROOM_TO_HOLD_CERTIFICATES,
+            room_to_produce: if trusting {
+                ROOM_TO_HOLD_CERTIFICATES
+            } else {
+                0
+            },
             largest_decoder_history: 0,
             most_files: None,
             deepest_level: 16,

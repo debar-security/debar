@@ -111,7 +111,7 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
             Step::Judging { list, held } => {
                 let bookkeeping =
                     TrustStore::bookkeeping_bytes(held.trust.rules.len(), held.held.len());
-                let Some(_bookkeeping_room) = context.charge(bookkeeping) else {
+                let Some(_bookkeeping_room) = context.charge_from_free_room(bookkeeping) else {
                     context.reached_silently(Limit::MostProducedBytesHeld);
                     return Ok(None);
                 };
@@ -160,7 +160,7 @@ impl HeldCertificates {
             ByteWork::Read,
             u64::try_from(compared).unwrap_or(u64::MAX),
         )?;
-        let candidate = HeldCertificate::of(certificate, at, &self.trust.rules);
+        let candidate = HeldCertificate::of(certificate, at, &self.trust.rules, &object.work())?;
         if self.held.iter().any(|earlier| candidate.repeats(earlier)) {
             return Ok(Some(self));
         }
@@ -168,7 +168,7 @@ impl HeldCertificates {
             let more = self.held.capacity().max(FEWEST_HELD_AT_ONCE);
             let bytes =
                 u64::try_from(more.saturating_mul(HELD_CERTIFICATE_BYTES)).unwrap_or(u64::MAX);
-            let Some(room) = context.charge(bytes) else {
+            let Some(room) = context.charge_from_free_room(bytes) else {
                 context.reached_silently(Limit::MostProducedBytesHeld);
                 return Ok(None);
             };

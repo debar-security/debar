@@ -878,8 +878,8 @@ const BUILT_AFTER_EXPIRY: u64 = 1_924_992_000;
 const BUILT_IN_2001: u64 = 978_307_200;
 const WHILE_VALID: &str = "2026-06-01T00:00:00Z";
 const AFTER_EXPIRY: &str = "2031-01-01T00:00:00Z";
-const SIGNED_WHILE_VALID: &str = "250101000000Z";
-const SIGNED_AFTER_EXPIRY: &str = "310101000000Z";
+const SIGNED_WHILE_VALID: (u8, &str) = (UTC_TIME, "250101000000Z");
+const SIGNED_AFTER_EXPIRY: (u8, &str) = (UTC_TIME, "310101000000Z");
 const STAMPER_VALID_UNTIL: (u8, &str) = (UTC_TIME, "320101000000Z");
 const LATER_THAN_THE_LEAF: &str = "1609459200";
 const PE_IMAGE_DATA_OID: &[u8] = &[
@@ -1633,16 +1633,44 @@ fn signing_times_read_within_their_field(requirement: &str, chain: &Chain) {
     );
     let certificates = [&chain.leaf, &chain.intermediate, &chain.stamper];
     for (signed_at, trusts, case) in [
-        ("250101000000Z", true, "a whole signing time"),
-        ("2501010000Z", true, "a signing time without seconds"),
+        ((UTC_TIME, "250101000000Z"), true, "a whole signing time"),
         (
-            "250101000000Z0",
+            (UTC_TIME, "2501010000Z"),
+            true,
+            "a signing time without seconds",
+        ),
+        (
+            (UTC_TIME, "250101000000Z0"),
             false,
             "a signing time with a byte after it",
         ),
-        ("250101000000", false, "a signing time without its Z"),
-        ("2501010000", false, "a signing time cut short"),
-        ("", false, "an empty signing time"),
+        (
+            (UTC_TIME, "250101000000"),
+            false,
+            "a signing time without its Z",
+        ),
+        ((UTC_TIME, "2501010000"), false, "a signing time cut short"),
+        ((UTC_TIME, ""), false, "an empty signing time"),
+        (
+            (GENERALIZED_TIME, "20250101120000Z"),
+            true,
+            "a generalized signing time within the signer's validity",
+        ),
+        (
+            (GENERALIZED_TIME, "202501011200Z"),
+            true,
+            "a generalized signing time without seconds",
+        ),
+        (
+            (GENERALIZED_TIME, "20350101120000Z"),
+            false,
+            "a generalized signing time after the signer's validity, in the same century",
+        ),
+        (
+            (GENERALIZED_TIME, "20AB0101120000Z"),
+            false,
+            "a generalized signing time whose year is not digits",
+        ),
     ] {
         let signing = Signing {
             countersigning: Some(Countersigning {

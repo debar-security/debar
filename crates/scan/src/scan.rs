@@ -25,7 +25,7 @@ use std::rc::Rc;
 use crate::byte_store::{KeptBytes, KeptBytesSettings};
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
-use crate::layers::{Arrival, Layer, Layers};
+use crate::layers::{Arrival, Layer, Layers, OwnBytesPass};
 use crate::ledger::Ledger;
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
@@ -113,6 +113,7 @@ pub fn scan_with_modules(
         layers,
         reported: Vec::new(),
         limits: Vec::new(),
+        limits_reached: 0,
         limit_alerted: false,
         facts: Vec::new(),
         not_scanned: Vec::new(),
@@ -183,6 +184,13 @@ enum Child {
     Aborted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableExamination {
+    WholeAndClean,
+    NotWholeOrNotClean,
+    Aborted,
+}
+
 impl Child {
     const fn of_part(self) -> Option<PartOutcome> {
         match self {
@@ -202,6 +210,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     layers: Layers<'o>,
     reported: Vec<Reported>,
     limits: Vec<LimitEvent>,
+    limits_reached: u64,
     limit_alerted: bool,
     facts: Vec<ObjectFact>,
     not_scanned: Vec<ContentNotScanned>,
@@ -502,19 +511,55 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         certificate_table: Part<'o>,
     ) -> Result<Flow, ScanFailure> {
-        let alerts_before = self.current().evidence.alerts_recorded();
-        let limits_before = self.limits.len();
-        match self.scan_part(certificate_table)? {
-            Child::Aborted => Ok(Flow::Abort),
-            Child::Refused(_) | Child::Trusted => Ok(Flow::Continue),
-            Child::Scanned => {
-                let scanned_whole = self.limits.len() == limits_before;
-                if scanned_whole && self.current().evidence.alerts_recorded() == alerts_before {
-                    self.trust_the_current_by_its_signature();
-                }
-                Ok(Flow::Continue)
+        Ok(match self.certificate_table_examined(certificate_table)? {
+            TableExamination::Aborted => Flow::Abort,
+            TableExamination::WholeAndClean => {
+                self.trust_the_current_by_its_signature();
+                Flow::Continue
             }
+            TableExamination::NotWholeOrNotClean => Flow::Continue,
+        })
+    }
+
+    fn certificate_table_examined(
+        &mut self,
+        certificate_table: Part<'o>,
+    ) -> Result<TableExamination, ScanFailure> {
+        let PartRole::Child { kind } = certificate_table.role else {
+            return Ok(TableExamination::NotWholeOrNotClean);
+        };
+        let (bytes, produced) = self.part_bytes(certificate_table.bytes)?;
+        let _held_while_examined =
+            (produced > 0).then(|| ChargedRoom::charged_to(&self.held_by_modules, produced));
+        if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
+            return Ok(TableExamination::NotWholeOrNotClean);
         }
+        match self.refused_at_the_push(bytes.length())? {
+            Some(Child::Aborted) => return Ok(TableExamination::Aborted),
+            Some(_) => return Ok(TableExamination::NotWholeOrNotClean),
+            None => {}
+        }
+        let alerts_before = self.current().evidence.alerts_recorded();
+        let limits_before = self.limits_reached;
+        let reported_before = self.reported.len();
+        self.layers.push(Arrival::Part, bytes);
+        let flow = self.object_steps(kind);
+        let flow = self.stopped_if_the_work_was_spent(flow);
+        self.finish_layer_after(&flow);
+        let table = self.layers.pop();
+        if flow? == Flow::Abort {
+            return Ok(TableExamination::Aborted);
+        }
+        let examined_whole = table
+            .is_some_and(|table| table.own_bytes_pass == OwnBytesPass::Finished && !table.trusted)
+            && self.limits_reached == limits_before;
+        let clean = self.current().evidence.alerts_recorded() == alerts_before
+            && self.reported.len() == reported_before;
+        Ok(if examined_whole && clean {
+            TableExamination::WholeAndClean
+        } else {
+            TableExamination::NotWholeOrNotClean
+        })
     }
 
     fn trust_the_current_by_its_signature(&mut self) {
@@ -1018,6 +1063,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         else {
             return Ok(PassEnd::Aborted);
         };
+        self.current_mut().own_bytes_pass = OwnBytesPass::Finished;
         if self.found_at_offsets(kind, &types_found)? == Flow::Abort {
             return Ok(PassEnd::Aborted);
         }
@@ -1493,6 +1539,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if self.observer.records_sightings() {
             self.sighted(Sight::Limit(limit));
         }
+        self.limits_reached = self.limits_reached.saturating_add(1);
         let reached = LimitEvent {
             limit,
             layer: self.current().id,

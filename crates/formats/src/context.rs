@@ -276,6 +276,11 @@ impl<'s> ModuleContext<'s> {
             .then(|| ChargedRoom::charged_to(&self.produced_bytes_held, bytes))
     }
 
+    pub(crate) fn charge_from_free_room(&self, bytes: u64) -> Option<ChargedRoom> {
+        (bytes <= self.room_free_now())
+            .then(|| ChargedRoom::charged_to(&self.produced_bytes_held, bytes))
+    }
+
     pub fn hold(&self, bytes: Vec<u8>) -> Result<HeldBytes, Vec<u8>> {
         if !self.room_made_for(ObjectBytes::length(bytes.as_slice())) {
             return Err(bytes);

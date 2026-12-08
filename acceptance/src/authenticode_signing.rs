@@ -4,7 +4,7 @@ use sha2::{Digest as _, Sha256, Sha512};
 
 use crate::signed_executable::{
     Certificate, FIRST_CONTEXT, INTEGER, OBJECT_ID, OCTET_STRING, PE_IMAGE_DATA, RSA_ENCRYPTION,
-    SEQUENCE, SET, SHA1_WITH_RSA, SHA256, UTC_TIME, algorithm, element, joined, name,
+    SEQUENCE, SET, SHA1_WITH_RSA, SHA256, algorithm, element, joined, name,
 };
 
 pub const SECOND_CONTEXT: u8 = 0xa1;
@@ -249,7 +249,7 @@ pub fn tbs_signature(key: TestKey, outer_algorithm: &[u8], to_be_signed: &[u8]) 
 pub struct Countersigning<'c> {
     pub stamper: &'c Certificate,
     pub key: TestKey,
-    pub signed_at: &'static str,
+    pub signed_at: (u8, &'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,7 +339,10 @@ impl Countersigning<'_> {
             FIRST_CONTEXT,
             &joined(&[
                 attribute(CONTENT_TYPE, &element(OBJECT_ID, PKCS7_DATA)),
-                attribute(SIGNING_TIME, &element(UTC_TIME, self.signed_at.as_bytes())),
+                attribute(
+                    SIGNING_TIME,
+                    &element(self.signed_at.0, self.signed_at.1.as_bytes()),
+                ),
                 attribute(
                     MESSAGE_DIGEST,
                     &element(OCTET_STRING, &Sha256::digest(signed_digest)),

@@ -19,17 +19,26 @@ pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<Seco
     Ok(read.moment)
 }
 
-pub fn signing_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SecondsSinceTheEpoch> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigningTime {
+    pub as_written: SecondsSinceTheEpoch,
+    pub as_the_reference_reads_it: SecondsSinceTheEpoch,
+}
+
+pub fn signing_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SigningTime> {
     let read = time_read(encoded, cursor, TimeWindow::TheFieldsDeclaredLength)?;
-    if read.declared_length == read.parsed_length {
-        Ok(read.moment)
-    } else {
-        Err(Unread::Structure)
+    match read.moment_as_written {
+        Some(as_written) if read.declared_length == read.parsed_length => Ok(SigningTime {
+            as_written,
+            as_the_reference_reads_it: read.moment,
+        }),
+        _ => Err(Unread::Structure),
     }
 }
 
 struct TimeRead {
     moment: SecondsSinceTheEpoch,
+    moment_as_written: Option<SecondsSinceTheEpoch>,
     declared_length: u64,
     parsed_length: u64,
 }
@@ -50,10 +59,16 @@ fn time_read(encoded: &Encoded<'_>, cursor: &mut Cursor, window: TimeWindow) -> 
     };
     let text = encoded.bytes(element.contents.at, length)?;
     let mut digits = Digits { text: &text, at: 0 };
-    let year = if element.tag == GENERALIZED_TIME {
-        let first_two = digits.pair_at(0)?;
+    let (year, year_as_written) = if element.tag == GENERALIZED_TIME {
+        let century = digits.pair_at(0)?;
+        let year_of_the_century = digits.pair_at(2).ok();
         digits.at = 4;
-        first_two.saturating_mul(100).saturating_add(first_two)
+        let in_century = |year_of_the_century: i64| {
+            century
+                .saturating_mul(100)
+                .saturating_add(year_of_the_century)
+        };
+        (in_century(century), year_of_the_century.map(in_century))
     } else {
         let short_year = digits.pair()?;
         let century = if short_year >= UTC_CENTURY_TURN {
@@ -61,7 +76,8 @@ fn time_read(encoded: &Encoded<'_>, cursor: &mut Cursor, window: TimeWindow) -> 
         } else {
             2000
         };
-        short_year.saturating_add(century)
+        let year = short_year.saturating_add(century);
+        (year, Some(year))
     };
     let month = digits.pair_within(1, 12)?;
     let day = digits.pair_within(1, 31)?;
@@ -76,15 +92,19 @@ fn time_read(encoded: &Encoded<'_>, cursor: &mut Cursor, window: TimeWindow) -> 
         }
         second
     };
-    Ok(TimeRead {
-        moment: SecondsSinceTheEpoch::of_civil_time(CivilTime {
+    let moment_in = |year: i64| {
+        SecondsSinceTheEpoch::of_civil_time(CivilTime {
             year,
             month,
             day,
             hour,
             minute,
             second,
-        }),
+        })
+    };
+    Ok(TimeRead {
+        moment: moment_in(year),
+        moment_as_written: year_as_written.map(moment_in),
         declared_length: element.contents.length,
         parsed_length: u64::try_from(digits.at.saturating_add(1)).unwrap_or(u64::MAX),
     })

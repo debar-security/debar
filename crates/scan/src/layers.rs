@@ -17,6 +17,12 @@ pub(crate) enum Arrival {
     Retyped,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnBytesPass {
+    NotRun,
+    Finished,
+}
+
 pub(crate) struct Layer<'o> {
     pub(crate) id: LayerId,
     pub(crate) parent: Option<LayerId>,
@@ -27,6 +33,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) evidence: Evidence,
     pub(crate) trusted: bool,
     pub(crate) trusted_by_its_signature: bool,
+    pub(crate) own_bytes_pass: OwnBytesPass,
     pub(crate) do_not_cache: bool,
     pub(crate) digests: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
@@ -44,6 +51,7 @@ impl<'o> Layer<'o> {
             evidence: Evidence::default(),
             trusted: false,
             trusted_by_its_signature: false,
+            own_bytes_pass: OwnBytesPass::NotRun,
             do_not_cache: false,
             digests: ObjectDigests::default(),
             section_bytes_hashed: 0,

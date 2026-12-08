@@ -8,6 +8,7 @@ use crate::lowercase_hex;
 const HEADER_BYTES: usize = 512;
 const TAR_BLOCK: usize = 512;
 const TAR_SIZE_FIELD_AT: usize = 124;
+const TAR_NAME_FIELD_BYTES: usize = 100;
 
 #[must_use]
 pub fn unsigned_container(stem: &str, members: &[(&str, &[u8])], build_seconds: u64) -> Vec<u8> {
@@ -35,6 +36,10 @@ pub fn unsigned_container(stem: &str, members: &[(&str, &[u8])], build_seconds: 
 }
 
 fn tar_member(name: &str, contents: &[u8]) -> Vec<u8> {
+    assert!(
+        name.len() <= TAR_NAME_FIELD_BYTES,
+        "the tar member name {name:?} is longer than the {TAR_NAME_FIELD_BYTES} bytes its field holds"
+    );
     let mut header = vec![0u8; TAR_BLOCK];
     for (slot, byte) in header.iter_mut().zip(name.bytes()) {
         *slot = byte;

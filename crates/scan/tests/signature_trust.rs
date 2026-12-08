@@ -195,3 +195,51 @@ fn trust_gained_while_an_object_is_retyped_ends_its_scan() {
     assert_eq!(report.verdict, Verdict::Trusted, "{:?}", report.reported);
     assert_eq!(reported_names(&report), Vec::<&str>::new());
 }
+
+#[test]
+fn a_certificate_table_too_short_to_be_examined_never_trusts() {
+    let file = ContainerWriter::new()
+        .stored(&detected_part())
+        .trusted_by_its_signature(b"\x00\x00\x00")
+        .end()
+        .finish();
+
+    let report = scanned_for_every_match(&file);
+
+    assert_eq!(report.verdict, Verdict::StrongIndicator);
+    assert_eq!(reported_names(&report), vec![DETECTION, DETECTION]);
+}
+
+#[test]
+fn a_certificate_table_of_a_kind_whose_own_bytes_are_not_matched_never_trusts() {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    builder.describe_object_kind(
+        ObjectKind::BinaryData,
+        KindDescription {
+            own_bytes: OwnBytes::NotMatched,
+            ..matched_again_or_retyped(ObjectKind::BinaryData, None)
+        },
+    );
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut file = ContainerWriter::new()
+        .trusted_by_its_signature(CLEAN_TABLE)
+        .end()
+        .finish();
+    file.extend_from_slice(DETECTED_BODY);
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&file),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut Unobserved,
+    );
+
+    assert_eq!(report.verdict, Verdict::StrongIndicator);
+    assert_eq!(reported_names(&report), vec![DETECTION]);
+}

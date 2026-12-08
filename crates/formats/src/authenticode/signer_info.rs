@@ -414,7 +414,11 @@ fn countersigned_attributes(
             }
         } else {
             let signed_at = signing_time(encoded, &mut values)?;
-            if !signer.validity.holds_at(signed_at) {
+            if !signer.validity.holds_at(signed_at.as_written)
+                || !signer
+                    .validity
+                    .holds_at(signed_at.as_the_reference_reads_it)
+            {
                 return Err(Unread::Structure);
             }
         }
