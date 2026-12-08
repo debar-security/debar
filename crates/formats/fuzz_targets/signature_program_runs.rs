@@ -11,7 +11,7 @@ use debar_image::{
 
 const FRAME_BYTES: u32 = 96;
 const CONSTANTS_AT: u32 = 64;
-const MOST_INSTRUCTIONS: u64 = 20_000;
+const MOST_WORK: u64 = 20_000;
 const STATE_BYTES: u64 = 1 << 16;
 const WIDTHS: [Width; 5] = [
     Width::Bit,
@@ -315,11 +315,11 @@ fn fuzzed(data: &[u8]) {
             first_offsets: &offsets,
         },
         ProgramBounds {
-            instructions: MOST_INSTRUCTIONS,
+            work: MOST_WORK,
             state_bytes: STATE_BYTES,
         },
     ) {
-        assert!(run.instructions <= MOST_INSTRUCTIONS);
+        assert!(run.work <= MOST_WORK);
         assert!(run.most_state_held <= STATE_BYTES);
     }
 }

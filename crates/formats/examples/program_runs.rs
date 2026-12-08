@@ -10,7 +10,7 @@ use debar_platform::command_line::arguments;
 use debar_platform::filesystem::{read_file, regular_files_in};
 use debar_platform::mapped_file::MappedFile;
 
-const PROGRAM_INSTRUCTIONS: u64 = 3_200_000_000;
+const PROGRAM_WORK: u64 = 4_400_000_000;
 const PROGRAM_STATE: u64 = 1 << 20;
 
 fn main() -> ExitCode {
@@ -32,7 +32,7 @@ fn main() -> ExitCode {
 }
 
 struct Largest {
-    instructions: u64,
+    work: u64,
     state: u64,
 }
 
@@ -94,7 +94,7 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
                     first_offsets: &offsets,
                 },
                 ProgramBounds {
-                    instructions: PROGRAM_INSTRUCTIONS,
+                    work: PROGRAM_WORK,
                     state_bytes: PROGRAM_STATE,
                 },
             )?;
@@ -120,24 +120,23 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
             };
             every_agrees &= agrees;
             println!(
-                "{stem} run {}\t{}\t{got}\treference {wanted}\t{:?}\t{} instructions\t{} state bytes",
+                "{stem} run {}\t{}\t{got}\treference {wanted}\t{:?}\t{} work units\t{} state bytes",
                 index.saturating_add(1),
                 if agrees { "same" } else { "DIFFERENT" },
                 result.end,
-                result.instructions,
+                result.work,
                 result.most_state_held
             );
-            let entry = largest.entry(identifier.clone()).or_insert(Largest {
-                instructions: 0,
-                state: 0,
-            });
-            entry.instructions = entry.instructions.max(result.instructions);
+            let entry = largest
+                .entry(identifier.clone())
+                .or_insert(Largest { work: 0, state: 0 });
+            entry.work = entry.work.max(result.work);
             entry.state = entry.state.max(result.most_state_held);
         }
     }
-    println!("\nprogram\tlargest instructions\tlargest state bytes");
+    println!("\nprogram\tlargest work units\tlargest state bytes");
     for (program, most) in &largest {
-        println!("{program}\t{}\t{}", most.instructions, most.state);
+        println!("{program}\t{}\t{}", most.work, most.state);
     }
     println!(
         "\n{} programs run, {} runnable in the image",

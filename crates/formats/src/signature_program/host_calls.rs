@@ -1,7 +1,7 @@
 use debar_image::{Argument, HostCall, Operand, Width};
 
 use super::memory::Pointer;
-use super::{ProgramFault, Run, RunStop, malformed};
+use super::{ByteWork, ProgramFault, Run, RunStop, malformed};
 
 const FAILED: u32 = u32::MAX;
 const SEARCH_CHUNK: u64 = 4_096;
@@ -147,7 +147,7 @@ fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, Run
         return Ok(0);
     }
     run.memory()?.bytes_at(buffer, count)?;
-    run.charge_work(u64::from(count))?;
+    run.charge_bytes(ByteWork::ObjectRead, u64::from(count))?;
     let (object, position) = (run.object, run.position);
     let into = run.memory_mut()?.bytes_at_mut(buffer, count)?;
     object.read_at(position, into)?;
@@ -187,13 +187,10 @@ fn find(run: &mut Run<'_>, needle: Pointer, length: u32, limit: i32) -> Result<u
         if available < u64::from(length) {
             return Ok(FAILED);
         }
-        run.charge_work(available.saturating_mul(u64::from(length)))?;
+        run.charge_bytes(ByteWork::ObjectSearch, available)?;
         let mut chunk = vec![0u8; usize::try_from(available).map_err(|_| malformed())?];
         run.object.read_at(at, &mut chunk)?;
-        if let Some(found) = chunk
-            .windows(needle.len())
-            .position(|window| window == needle.as_slice())
-        {
+        if let Some(found) = memchr::memmem::find(&chunk, &needle) {
             let found = at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX));
             return Ok(u32::try_from(found & u64::from(u32::MAX)).unwrap_or(FAILED));
         }
@@ -215,7 +212,7 @@ fn read_number(run: &mut Run<'_>, radix: u32) -> Result<u32, RunStop> {
         if window_start.saturating_add(NUMBER_WINDOW) > length {
             return Ok(FAILED);
         }
-        run.charge_work(NUMBER_WINDOW)?;
+        run.charge_bytes(ByteWork::NumberParse, NUMBER_WINDOW)?;
         let mut window = [0u8; 16];
         run.object.read_at(window_start, &mut window)?;
         let Some(first) = window.iter().position(|byte| is_digit(*byte, radix)) else {
@@ -232,28 +229,30 @@ fn read_number(run: &mut Run<'_>, radix: u32) -> Result<u32, RunStop> {
     }
 }
 
-fn byte_at(run: &mut Run<'_>, at: u64) -> Result<Option<u8>, RunStop> {
+fn object_byte(run: &Run<'_>, at: u64) -> Result<Option<u8>, RunStop> {
     if at >= run.object.length() {
         return Ok(None);
     }
-    run.charge_work(1)?;
     let mut byte = [0u8; 1];
     run.object.read_at(at, &mut byte)?;
     Ok(Some(byte[0]))
 }
 
 fn parse_unsigned(run: &mut Run<'_>, from: u64, radix: u32) -> Result<(u64, u64), RunStop> {
+    let mut digits = NumberDigits { run, examined: 0 };
     let mut at = from;
     if radix == 16
-        && byte_at(run, at)? == Some(b'0')
-        && matches!(byte_at(run, at.saturating_add(1))?, Some(b'x' | b'X'))
-        && byte_at(run, at.saturating_add(2))?.is_some_and(|byte| is_digit(byte, radix))
+        && digits.byte_at(at)? == Some(b'0')
+        && matches!(digits.byte_at(at.saturating_add(1))?, Some(b'x' | b'X'))
+        && digits
+            .byte_at(at.saturating_add(2))?
+            .is_some_and(|byte| is_digit(byte, radix))
     {
         at = at.saturating_add(2);
     }
     let mut value = 0u64;
     let mut saturated = false;
-    while let Some(byte) = byte_at(run, at)? {
+    while let Some(byte) = digits.byte_at(at)? {
         let Some(digit) = char::from(byte).to_digit(radix) else {
             break;
         };
@@ -268,4 +267,22 @@ fn parse_unsigned(run: &mut Run<'_>, from: u64, radix: u32) -> Result<(u64, u64)
     }
     let value = if saturated { u64::MAX } else { value };
     Ok((value, at.saturating_sub(from)))
+}
+
+struct NumberDigits<'n, 'r> {
+    run: &'n mut Run<'r>,
+    examined: u64,
+}
+
+impl NumberDigits<'_, '_> {
+    fn byte_at(&mut self, at: u64) -> Result<Option<u8>, RunStop> {
+        if self
+            .examined
+            .is_multiple_of(ByteWork::NumberParse.bytes_per_unit())
+        {
+            self.run.charge_work(1)?;
+        }
+        self.examined = self.examined.saturating_add(1);
+        object_byte(self.run, at)
+    }
 }
