@@ -485,6 +485,16 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         self.room_free_now()
     }
 
+    fn room_made_for_admitted(&self, bytes: u64) -> Result<u64, ScanFailure> {
+        let free = self.room_free_now();
+        if bytes > free {
+            self.kept
+                .make_room_for_admitted(bytes.saturating_sub(free))
+                .map_err(ScanFailure::Store)?;
+        }
+        Ok(self.room_free_now())
+    }
+
     fn room_beside_what_modules_hold(&self) -> u64 {
         self.settings
             .limits
@@ -562,7 +572,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             }
             PartBytes::Produced(produced) => {
                 let length = ObjectBytes::length(produced.as_slice());
-                let room = self.room_made_for(length);
+                let room = self.room_made_for_admitted(length)?;
                 if length > room {
                     return Err(ScanFailure::ProducedBeyondRoom { length, room });
                 }

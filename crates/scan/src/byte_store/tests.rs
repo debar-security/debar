@@ -5,6 +5,7 @@
 )]
 
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use debar_platform::threads::{ThreadCount, each_in_parallel};
@@ -168,7 +169,7 @@ fn a_second_production_while_one_is_being_produced_is_a_defect() {
 }
 
 #[test]
-fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_when_read() {
+fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
     let held = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
         a_spill(),
@@ -184,12 +185,11 @@ fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_when_read() {
     production.write(&[0]).unwrap();
     let unit = production.finished();
 
-    assert!(kept.take_fault().is_none());
-    assert!(unit.read_at(0, &mut [0u8; 1]).is_err());
     assert!(matches!(
         kept.take_fault(),
         Some(StoreFault::BoundExceeded { kept_bound: 1000 })
     ));
+    assert!(unit.read_at(0, &mut [0u8; 1]).is_err());
 }
 
 #[test]
@@ -272,7 +272,8 @@ fn scans_on_several_threads_sharing_one_spill_take_turns_and_each_spills() {
     miri,
     ignore = "the spill locks memory and reads /proc, which Miri cannot"
 )]
-fn a_scan_on_the_thread_holding_the_spill_does_not_wait_for_it_and_fails_when_its_bytes_are_read() {
+fn a_scan_on_the_thread_holding_the_spill_does_not_wait_for_it_and_fails_once_its_bytes_are_finished()
+ {
     let spill = a_spill();
     let (outer, _outer_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
     let mut production = outer.produce().unwrap();
@@ -290,4 +291,65 @@ fn a_scan_on_the_thread_holding_the_spill_does_not_wait_for_it_and_fails_when_it
         inner.take_fault(),
         Some(StoreFault::SpillHeldByAnOuterScan)
     ));
+}
+
+fn disk_full(fault: Option<&StoreFault>) -> bool {
+    matches!(
+        fault,
+        Some(StoreFault::SpillNotWritten(
+            debar_platform::spill::SpillWriteError::DiskFull { .. }
+        ))
+    )
+}
+
+fn holding_chunks_on_a_full_disk() -> (KeptBytes, Rc<dyn ObjectBytes>) {
+    let (kept, _held) = kept_within(12 * CHUNK_LENGTH, a_spill());
+    let mut production = kept.produce().unwrap();
+    production.write(&counting(6 * 128 * 1024 + 3)).unwrap();
+    let unit = production.finished();
+    kept.failing_every_spill_on_a_full_disk();
+    (kept, unit)
+}
+
+#[test]
+fn room_made_for_admitted_content_carries_the_spill_fault_that_stopped_it() {
+    let (kept, _unit) = holding_chunks_on_a_full_disk();
+
+    let made = kept.make_room_for_admitted(CHUNK_LENGTH + 1);
+
+    assert!(disk_full(made.as_ref().err()));
+}
+
+#[test]
+fn memory_given_back_for_optional_work_on_a_full_disk_records_no_fault() {
+    let (kept, unit) = holding_chunks_on_a_full_disk();
+
+    kept.give_back_memory(CHUNK_LENGTH + 1);
+
+    assert!(kept.take_fault().is_none());
+    assert_eq!(unit.length(), 6 * 128 * 1024 + 3);
+}
+
+#[test]
+fn a_production_finished_after_a_spill_fault_fails_the_scan_even_if_nothing_reads_it() {
+    let (kept, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, a_spill());
+    kept.failing_every_spill_on_a_full_disk();
+    let mut production = kept.produce().unwrap();
+    production.write(&counting(4 * 128 * 1024)).unwrap();
+
+    let _unit = production.finished();
+
+    assert!(disk_full(kept.take_fault().as_ref()));
+}
+
+#[test]
+fn a_production_dropped_unfinished_after_a_spill_fault_fails_nothing() {
+    let (kept, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, a_spill());
+    kept.failing_every_spill_on_a_full_disk();
+    let mut production = kept.produce().unwrap();
+    production.write(&counting(4 * 128 * 1024)).unwrap();
+
+    drop(production);
+
+    assert!(kept.take_fault().is_none());
 }

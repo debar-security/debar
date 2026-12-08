@@ -708,6 +708,19 @@ mod tests {
     }
 
     #[test]
+    fn a_spill_the_disk_has_no_room_for_is_a_retryable_spill_disk_full_failure() {
+        let fault = StoreFault::SpillNotWritten(SpillWriteError::DiskFull {
+            reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
+        });
+
+        let result = failed_in_the_store(PathBuf::from("p"), &fault, Vec::new(), Vec::new());
+
+        let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
+        assert_eq!(parsed["error"]["kind"], "spill-disk-full");
+        assert_eq!(parsed["error"]["retryable"], true);
+    }
+
+    #[test]
     fn a_retryable_failure_after_a_detection_has_no_verdict_and_marks_its_detections_partial() {
         let result = FileResult::Failed {
             path: PathBuf::from("p"),
