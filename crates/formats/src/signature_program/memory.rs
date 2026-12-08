@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use debar_image::{FactRegion, GlobalsView, PointerNumbering, Width};
 
 use super::{ProgramFault, ProgramLimit, RunStop, malformed};
@@ -84,8 +86,8 @@ impl Frame {
         self.issues.last().map_or(0, |run| run.last())
     }
 
-    fn holds(&self, issue: u64) -> bool {
-        let run = self.issues.partition_point(|run| run.last() < issue);
+    fn holds(&self, issue: u64, visited: &mut u32) -> bool {
+        let run = first_not_before(&self.issues, |run| run.last() < issue, visited);
         self.issues.get(run).is_some_and(|run| run.holds(issue))
     }
 
@@ -104,7 +106,22 @@ impl Frame {
     }
 }
 
+fn first_not_before<T>(items: &[T], before: impl Fn(&T) -> bool, visited: &mut u32) -> usize {
+    let (mut low, mut high) = (0usize, items.len());
+    while low < high {
+        let middle = low.saturating_add(high.saturating_sub(low).checked_div(2).unwrap_or(0));
+        *visited = visited.saturating_add(1);
+        if items.get(middle).is_some_and(&before) {
+            low = middle.saturating_add(1);
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
 pub struct Memory {
+    most_visited_per_lookup: Cell<u32>,
     numbering: PointerNumbering,
     globals: Vec<u8>,
     facts: Vec<(i32, Vec<u8>)>,
@@ -134,6 +151,7 @@ impl Memory {
             return Err(RunStop::Limit(ProgramLimit::State));
         }
         Ok(Self {
+            most_visited_per_lookup: Cell::new(0),
             numbering,
             globals: starting_globals(globals)?,
             facts,
@@ -146,6 +164,10 @@ impl Memory {
 
     pub fn held_bytes(&self) -> u64 {
         self.held
+    }
+
+    pub fn most_frames_visited_per_lookup(&self) -> u32 {
+        self.most_visited_per_lookup.get()
     }
 
     fn frame_number(&self, issue: u64) -> Option<i32> {
@@ -187,8 +209,14 @@ impl Memory {
         Ok(())
     }
 
-    pub fn push_frame(&mut self, bytes: Vec<u8>, function: u32) -> Result<(), RunStop> {
-        self.charge(bytes_of(bytes.len()).saturating_add(NUMBER_RUN_BYTES))?;
+    pub fn push_frame(&mut self, frame_bytes: u32, function: u32) -> Result<&mut Frame, RunStop> {
+        let length = usize::try_from(frame_bytes).map_err(|_| malformed())?;
+        self.charge(u64::from(frame_bytes).saturating_add(NUMBER_RUN_BYTES))?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(length)
+            .map_err(|_| RunStop::Limit(ProgramLimit::State))?;
+        bytes.resize(length, 0);
         let (issue, region) = self.issue_frame_number()?;
         self.frames.push(Frame {
             issues: vec![IssueRun::starting_at(issue)],
@@ -198,7 +226,7 @@ impl Memory {
             resume_at: 0,
             result_slot: 0,
         });
-        Ok(())
+        self.frames.last_mut().ok_or_else(malformed)
     }
 
     pub fn pop_frame(&mut self) -> Result<Frame, RunStop> {
@@ -242,13 +270,20 @@ impl Memory {
 
     fn frame_holding(&self, region: i32) -> Option<usize> {
         let issue = self.issue_of(region)?;
-        let frame = self
+        let mut visited = 0u32;
+        let frame = first_not_before(
+            &self.frames,
+            |frame| frame.last_issue() < issue,
+            &mut visited,
+        );
+        let held = self
             .frames
-            .partition_point(|frame| frame.last_issue() < issue);
-        self.frames
             .get(frame)
-            .filter(|found| found.first_issue() <= issue && found.holds(issue))
-            .map(|_| frame)
+            .filter(|found| found.first_issue() <= issue && found.holds(issue, &mut visited))
+            .map(|_| frame);
+        self.most_visited_per_lookup
+            .set(self.most_visited_per_lookup.get().max(visited));
+        held
     }
 
     fn region_mut(&mut self, region: i32) -> Option<&mut Vec<u8>> {

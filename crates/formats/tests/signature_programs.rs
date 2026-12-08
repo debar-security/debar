@@ -3,7 +3,9 @@
 
 use std::cell::Cell;
 
-use debar_formats::{ProgramBounds, ProgramFault, ProgramLimit, RunEnd, TriggerFacts, run_program};
+use debar_formats::{
+    ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, TriggerFacts, run_program,
+};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Fact, FactField, FactRegion, GlobalSpan, HostCall,
     Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
@@ -153,7 +155,13 @@ fn host_then_return(call: HostCall, arguments: Vec<Argument>, constants: Vec<u64
     }
 }
 
+const SEARCH_ALLOWANCE: u64 = 1_000_000;
+
 fn find_from(position: i32, object: &[u8], needle: &[u8]) -> u32 {
+    returning(find_within(position, object, needle, SEARCH_ALLOWANCE))
+}
+
+fn find_within(position: i32, object: &[u8], needle: &[u8], instructions: u64) -> RunEnd {
     let mut globals = vec![0u8; usize::try_from(NEEDLE_AT).unwrap()];
     globals.extend_from_slice(needle);
     let program = Program {
@@ -190,7 +198,22 @@ fn find_from(position: i32, object: &[u8], needle: &[u8]) -> u32 {
             argument(Program::constant(3), Width::Word),
         ],
     };
-    returning(program.run_over(object, 100))
+    program.run_over(object, instructions)
+}
+
+#[test]
+fn a_search_is_charged_for_every_byte_it_compares() {
+    let object = vec![b'x'; 8_192];
+    let needle = b"abcd";
+    let compared = 8_192 * 4;
+    assert_eq!(
+        find_within(0, &object, needle, compared),
+        RunEnd::LimitReached(ProgramLimit::Instructions)
+    );
+    assert_eq!(
+        returning(find_within(0, &object, needle, compared + 100)),
+        u32::MAX
+    );
 }
 
 fn object_with(at: usize, bytes: &[u8], length: usize) -> Vec<u8> {
@@ -595,9 +618,22 @@ fn a_pointer_into_the_frame_of_a_call_that_has_returned_ends_the_run_as_a_fault(
     assert_eq!(run.end, RunEnd::Fault(ProgramFault::OutsideRegion));
 }
 
-fn run_functions(functions: Vec<ProgramFunction>, globals: Vec<u8>, instructions: u64) -> RunEnd {
+fn run_functions(
+    functions: Vec<ProgramFunction>,
+    globals: Vec<u8>,
+    instructions: u64,
+) -> ProgramRun {
+    run_functions_under(&rules(), functions, globals, instructions)
+}
+
+fn run_functions_under(
+    rules: &ProgramRules,
+    functions: Vec<ProgramFunction>,
+    globals: Vec<u8>,
+    instructions: u64,
+) -> ProgramRun {
     let section = build_program_section(
-        &rules(),
+        rules,
         &[SignatureProgram {
             identifier: "test".to_owned(),
             kind: ProgramKind::Logical,
@@ -626,7 +662,6 @@ fn run_functions(functions: Vec<ProgramFunction>, globals: Vec<u8>, instructions
         },
     )
     .unwrap()
-    .end
 }
 
 fn calling(function: u32) -> ProgramFunction {
@@ -725,8 +760,17 @@ fn a_fact_load_beneath_thousands_of_live_frames_costs_what_it_costs_at_the_top()
         ],
         arguments: Vec::new(),
     };
-    let end = run_functions(vec![calling(1), recursing], vec![0; 8], 10_000_000);
-    assert_eq!(returning(end), 6);
+    let run = run_functions(vec![calling(1), recursing], vec![0; 8], 10_000_000);
+    assert_eq!(returning(run.end), 6);
+    let live_frames = DEPTH + 1;
+    let binary_search_over_frames = 64 - live_frames.leading_zeros();
+    let binary_search_over_one_frames_runs = 2;
+    assert!(
+        run.most_frames_visited_per_lookup
+            <= binary_search_over_frames + binary_search_over_one_frames_runs,
+        "{} visited",
+        run.most_frames_visited_per_lookup
+    );
 }
 
 #[test]
@@ -770,8 +814,90 @@ fn a_call_to_the_last_of_thousands_of_functions_costs_what_a_call_to_the_first_c
     };
     let mut functions = vec![looping];
     functions.extend((1..FUNCTIONS).map(|_| leaf.clone()));
-    let end = run_functions(functions, Vec::new(), 10_000_000);
-    assert_eq!(returning(end), u32::try_from(CALLS).unwrap());
+    let run = run_functions(functions, Vec::new(), 10_000_000);
+    assert_eq!(returning(run.end), u32::try_from(CALLS).unwrap());
+    assert_eq!(run.most_functions_visited_per_lookup, 1);
+}
+
+#[test]
+fn a_frame_number_past_the_range_of_region_numbers_ends_the_run_as_a_fault() {
+    let mut rules = rules();
+    rules.pointers.first_frame = i32::MIN;
+    let leaf = ProgramFunction {
+        frame_bytes: 0,
+        constants_at: 0,
+        constants: Vec::new(),
+        instructions: vec![I::ReturnNothing],
+        arguments: Vec::new(),
+    };
+    let run = run_functions_under(&rules, vec![calling(1), leaf], Vec::new(), 100);
+    assert_eq!(run.end, RunEnd::Fault(ProgramFault::FrameNumbersExhausted));
+}
+
+#[test]
+fn a_pointer_to_a_callers_variable_reaches_it_after_returns_from_alternating_depths() {
+    let (variable, first_pointer, second_pointer, scratch) = (8, 16, 24, 0);
+    let (value, other) = (32, 40);
+    let call = |function| I::Call {
+        function,
+        destination: scratch,
+        arguments: ArgumentRange { first: 0, count: 0 },
+    };
+    let caller = ProgramFunction {
+        frame_bytes: 48,
+        constants_at: 32,
+        constants: vec![0x5a5a, 0x0101],
+        instructions: vec![
+            I::MemberAddress {
+                destination: first_pointer,
+                base: Operand::FrameAddress(variable),
+                offset: 0,
+            },
+            call(1),
+            I::MemberAddress {
+                destination: second_pointer,
+                base: Operand::FrameAddress(variable),
+                offset: 0,
+            },
+            call(2),
+            call(1),
+            call(2),
+            call(2),
+            call(1),
+            I::Store {
+                width: Width::Word,
+                value: Operand::Frame(other),
+                address: Operand::Frame(second_pointer),
+            },
+            I::Store {
+                width: Width::Word,
+                value: Operand::Frame(value),
+                address: Operand::Frame(first_pointer),
+            },
+            I::Load {
+                width: Width::Word,
+                destination: scratch,
+                address: Operand::Frame(second_pointer),
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(scratch),
+            },
+        ],
+        arguments: Vec::new(),
+    };
+    let leaf = ProgramFunction {
+        frame_bytes: 0,
+        constants_at: 0,
+        constants: Vec::new(),
+        instructions: vec![I::Return {
+            width: Width::Word,
+            value: Operand::Zero,
+        }],
+        arguments: Vec::new(),
+    };
+    let run = run_functions(vec![caller, calling(2), leaf], Vec::new(), 1_000);
+    assert_eq!(returning(run.end), 0x5a5a);
 }
 
 struct ObjectOfFourGibibytes {

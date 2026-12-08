@@ -440,6 +440,7 @@ pub enum ProgramsNotBuilt {
     TooLarge,
     OperandBeyondForm,
     GlobalSpanBeyondGlobals,
+    RegionNumbersOverlap,
 }
 
 impl From<RecordTooLarge> for ProgramsNotBuilt {
@@ -995,6 +996,9 @@ pub fn build(
 ) -> Result<Vec<u8>, ProgramsNotBuilt> {
     let mut writer = RecordWriter::default();
     let mut header = RecordFields::default();
+    if !numbering_is_apart(rules) {
+        return Err(ProgramsNotBuilt::RegionNumbersOverlap);
+    }
     put_rules(&mut header, rules)?;
     writer.record(&header)?;
     for program in programs {
@@ -1107,12 +1111,26 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
         });
     }
     fields.finish()?;
-    Ok(ProgramRules {
+    let rules = ProgramRules {
         pointers,
         facts,
         most_active_frames,
         largest_frame,
-    })
+    };
+    if numbering_is_apart(&rules) {
+        Ok(rules)
+    } else {
+        Err(ProgramsMalformed)
+    }
+}
+
+fn numbering_is_apart(rules: &ProgramRules) -> bool {
+    let pointers = rules.pointers;
+    pointers.first_frame < 0
+        && pointers.frame_step < 0
+        && pointers.globals > 0
+        && pointers.first_buffer > 0
+        && rules.facts.iter().all(|region| region.number > 0)
 }
 
 #[derive(Clone, Copy)]

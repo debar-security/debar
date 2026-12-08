@@ -184,6 +184,7 @@ fn find(run: &mut Run<'_>, needle: Pointer, length: u32, limit: i32) -> Result<u
         if available < u64::from(length) {
             return Ok(FAILED);
         }
+        run.charge_work(available.saturating_mul(u64::from(length)))?;
         let mut chunk = vec![0u8; usize::try_from(available).map_err(|_| malformed())?];
         run.object.read_at(at, &mut chunk)?;
         if let Some(found) = chunk
@@ -211,6 +212,7 @@ fn read_number(run: &mut Run<'_>, radix: u32) -> Result<u32, RunStop> {
         if window_start.saturating_add(NUMBER_WINDOW) > length {
             return Ok(FAILED);
         }
+        run.charge_work(NUMBER_WINDOW)?;
         let mut window = [0u8; 16];
         run.object.read_at(window_start, &mut window)?;
         let Some(first) = window.iter().position(|byte| is_digit(*byte, radix)) else {
@@ -227,27 +229,28 @@ fn read_number(run: &mut Run<'_>, radix: u32) -> Result<u32, RunStop> {
     }
 }
 
-fn parse_unsigned(run: &Run<'_>, from: u64, radix: u32) -> Result<(u64, u64), RunStop> {
-    let length = run.object.length();
-    let byte_at = |at: u64| -> Result<Option<u8>, RunStop> {
-        if at >= length {
-            return Ok(None);
-        }
-        let mut byte = [0u8; 1];
-        run.object.read_at(at, &mut byte)?;
-        Ok(Some(byte[0]))
-    };
+fn byte_at(run: &mut Run<'_>, at: u64) -> Result<Option<u8>, RunStop> {
+    if at >= run.object.length() {
+        return Ok(None);
+    }
+    run.charge_work(1)?;
+    let mut byte = [0u8; 1];
+    run.object.read_at(at, &mut byte)?;
+    Ok(Some(byte[0]))
+}
+
+fn parse_unsigned(run: &mut Run<'_>, from: u64, radix: u32) -> Result<(u64, u64), RunStop> {
     let mut at = from;
     if radix == 16
-        && byte_at(at)? == Some(b'0')
-        && matches!(byte_at(at.saturating_add(1))?, Some(b'x' | b'X'))
-        && byte_at(at.saturating_add(2))?.is_some_and(|byte| is_digit(byte, radix))
+        && byte_at(run, at)? == Some(b'0')
+        && matches!(byte_at(run, at.saturating_add(1))?, Some(b'x' | b'X'))
+        && byte_at(run, at.saturating_add(2))?.is_some_and(|byte| is_digit(byte, radix))
     {
         at = at.saturating_add(2);
     }
     let mut value = 0u64;
     let mut saturated = false;
-    while let Some(byte) = byte_at(at)? {
+    while let Some(byte) = byte_at(run, at)? {
         let Some(digit) = char::from(byte).to_digit(radix) else {
             break;
         };

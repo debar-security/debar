@@ -47,6 +47,8 @@ pub struct ProgramRun {
     pub end: RunEnd,
     pub instructions: u64,
     pub most_state_held: u64,
+    pub most_frames_visited_per_lookup: u32,
+    pub most_functions_visited_per_lookup: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -94,6 +96,7 @@ pub fn run_program(
         result: 0,
         instructions: 0,
         most_state_held: 0,
+        most_functions_visited_per_lookup: 0,
         bounds,
     };
     let end = match run.execute(facts) {
@@ -110,6 +113,11 @@ pub fn run_program(
         end,
         instructions: run.instructions,
         most_state_held: run.most_state_held,
+        most_frames_visited_per_lookup: run
+            .memory
+            .as_ref()
+            .map_or(0, Memory::most_frames_visited_per_lookup),
+        most_functions_visited_per_lookup: run.most_functions_visited_per_lookup,
     })
 }
 
@@ -132,6 +140,7 @@ struct Run<'r> {
     result: u32,
     instructions: u64,
     most_state_held: u64,
+    most_functions_visited_per_lookup: u32,
     bounds: ProgramBounds,
 }
 
@@ -180,7 +189,8 @@ impl<'r> Run<'r> {
         }
     }
 
-    fn function(&self, index: u32) -> Result<FunctionView<'r>, RunStop> {
+    fn function(&mut self, index: u32) -> Result<FunctionView<'r>, RunStop> {
+        self.most_functions_visited_per_lookup = 1;
         usize::try_from(index)
             .ok()
             .and_then(|index| self.functions.get(index))
@@ -190,10 +200,15 @@ impl<'r> Run<'r> {
     }
 
     fn count_instruction(&mut self) -> Result<(), RunStop> {
-        if self.instructions >= self.bounds.instructions {
+        self.charge_work(1)
+    }
+
+    fn charge_work(&mut self, instructions: u64) -> Result<(), RunStop> {
+        let spent = self.instructions.saturating_add(instructions);
+        if spent > self.bounds.instructions {
             return Err(RunStop::Limit(ProgramLimit::Instructions));
         }
-        self.instructions = self.instructions.saturating_add(1);
+        self.instructions = spent;
         Ok(())
     }
 
@@ -244,18 +259,18 @@ impl<'r> Run<'r> {
         if function.frame_bytes > self.rules.largest_frame {
             return Err(RunStop::Fault(ProgramFault::FrameTooLarge));
         }
-        let mut bytes = vec![0u8; usize::try_from(function.frame_bytes).map_err(|_| malformed())?];
+        let frame = self.memory_mut()?.push_frame(function.frame_bytes, index)?;
         let mut at = usize::try_from(function.constants_at).map_err(|_| malformed())?;
         for constant in function.constants() {
             let end = at.checked_add(8).ok_or_else(malformed)?;
-            bytes
+            frame
+                .bytes
                 .get_mut(at..end)
                 .ok_or_else(malformed)?
                 .copy_from_slice(&constant.to_le_bytes());
             at = end;
         }
-        let memory = self.memory_mut()?;
-        memory.push_frame(bytes, index)?;
+        let memory = self.memory()?;
         let held = memory.held_bytes();
         self.most_state_held = self.most_state_held.max(held);
         Ok(())
