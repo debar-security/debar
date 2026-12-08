@@ -1,0 +1,219 @@
+mod attempts;
+mod fixed_headers;
+mod image_fields;
+mod nrv_streams;
+mod rebuilt_image;
+mod working_image;
+
+use debar_image::{EngineFeature, ObjectKind};
+use debar_platform::input::InputError;
+
+use crate::context::ModuleContext;
+use crate::executable_layout::{PackingLayout, PackingSection, narrow_packing_layout};
+use crate::limits::Limit;
+use crate::little_endian::read_within;
+use crate::module::{
+    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+};
+use crate::object::Object;
+use crate::upx_packed_executables::attempts::{
+    ENTRY_CODE_BYTES, Outcome, PackedExecutable, names_a_decompressor, unpacked,
+};
+use crate::upx_packed_executables::rebuilt_image::{UnpackedImage, WORKING_ROOM_PAST_THE_IMAGE};
+use crate::upx_packed_executables::working_image::WorkingImage;
+
+pub struct UpxPackedExecutables;
+
+pub static UPX_PACKED_EXECUTABLES: UpxPackedExecutables = UpxPackedExecutables;
+
+const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::WindowsExecutable];
+const LEAST_PACKED_BYTES: u32 = 0x1a;
+const LARGEST_IMAGE: u32 = 1 << 30;
+
+impl FormatModule for UpxPackedExecutables {
+    fn kinds(&self) -> &[ObjectKind] {
+        &CLAIMED_KINDS
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::AfterOwnBytes
+    }
+
+    fn engine_feature_needed(&self) -> Option<EngineFeature> {
+        Some(EngineFeature::UnpackUpx)
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(UnpackedChild {
+            object: Some(object),
+        }))
+    }
+}
+
+struct UnpackedChild<'o> {
+    object: Option<Object<'o>>,
+}
+
+impl<'o> PartSource<'o> for UnpackedChild<'o> {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let Some(object) = self.object.take() else {
+            return Ok(None);
+        };
+        let Some((working_image, unpacked)) = unpacked_image(&object, context)? else {
+            return Ok(None);
+        };
+        let mut production = context.produce()?;
+        let written = unpacked.write_from(&working_image, &mut |bytes| production.write(bytes));
+        drop(working_image);
+        match written {
+            Some(written) => written?,
+            None => return Ok(None),
+        }
+        Ok(Some(ModuleOutput::Part(Part {
+            bytes: PartBytes::Kept(production.finished()),
+            role: PartRole::Child { kind: None },
+        })))
+    }
+}
+
+struct PackedPair {
+    unpacked: PackingSection,
+    packed: PackingSection,
+}
+
+enum Room {
+    Unpackable {
+        room: u32,
+        working_image_bytes: usize,
+    },
+    TooLittleToUnpack,
+    PastTheDecoderBound,
+}
+
+fn room_to_unpack(room: u64, packed_length: u32, largest_decoder_history: u64) -> Room {
+    if packed_length < LEAST_PACKED_BYTES || room <= u64::from(packed_length) {
+        return Room::TooLittleToUnpack;
+    }
+    let working_image_bytes = room.saturating_add(u64::from(WORKING_ROOM_PAST_THE_IMAGE));
+    let held_while_unpacking = working_image_bytes.saturating_add(u64::from(packed_length));
+    if held_while_unpacking > largest_decoder_history || room > u64::from(LARGEST_IMAGE) {
+        return Room::PastTheDecoderBound;
+    }
+    match (u32::try_from(room), usize::try_from(working_image_bytes)) {
+        (Ok(room), Ok(working_image_bytes)) => Room::Unpackable {
+            room,
+            working_image_bytes,
+        },
+        _ => Room::PastTheDecoderBound,
+    }
+}
+
+fn entry_code_of(
+    object: &Object<'_>,
+    layout: &PackingLayout,
+) -> Result<Option<[u8; ENTRY_CODE_BYTES]>, InputError> {
+    let entry_code = read_within(
+        object,
+        u64::from(layout.entry_point),
+        u64::try_from(ENTRY_CODE_BYTES).unwrap_or(u64::MAX),
+    )?;
+    Ok(entry_code.and_then(|code| <[u8; ENTRY_CODE_BYTES]>::try_from(code).ok()))
+}
+
+fn unpacked_image(
+    object: &Object<'_>,
+    context: &mut ModuleContext,
+) -> Result<Option<(Vec<u8>, UnpackedImage)>, ModuleError> {
+    let Some(layout) = narrow_packing_layout(object)? else {
+        return Ok(None);
+    };
+    let Some(pair) = packed_pair(&layout) else {
+        return Ok(None);
+    };
+    let packed_length = pair.packed.length;
+    let room =
+        u64::from(pair.unpacked.virtual_size).saturating_add(u64::from(pair.packed.virtual_size));
+    if context.admit(room.max(u64::from(packed_length))).is_err() {
+        return Ok(None);
+    }
+    let (room, working_image_bytes) =
+        match room_to_unpack(room, packed_length, context.largest_decoder_history()) {
+            Room::Unpackable {
+                room,
+                working_image_bytes,
+            } => (room, working_image_bytes),
+            Room::TooLittleToUnpack => {
+                if entry_code_of(object, &layout)?.is_some_and(|code| names_a_decompressor(&code)) {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
+                return Ok(None);
+            }
+            Room::PastTheDecoderBound => {
+                context.reached_silently(Limit::LargestDecoderHistory);
+                return Ok(None);
+            }
+        };
+    let Some(entry_code) = entry_code_of(object, &layout)? else {
+        return Ok(None);
+    };
+    let Some(packed) = read_within(
+        object,
+        u64::from(pair.packed.start),
+        u64::from(packed_length),
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut image = WorkingImage::zeroed(working_image_bytes, object);
+    let outcome = unpacked(
+        &PackedExecutable {
+            packed: &packed,
+            room,
+            entry_code: &entry_code,
+            entry_point_address: layout.entry_point_address,
+            image_base: layout.image_base,
+            unpacked_address: pair.unpacked.virtual_address,
+            packed_address: pair.packed.virtual_address,
+        },
+        &mut image,
+    );
+    drop(packed);
+    let image = image.settled()?;
+    match outcome {
+        Outcome::Unpacked(unpacked) => Ok(Some((image, unpacked))),
+        Outcome::LeftForLzma => {
+            context.reached_silently(Limit::UndecodedCompression);
+            Ok(None)
+        }
+        Outcome::NamedButNotDecoded => {
+            context.reached_silently(Limit::DamagedStructure);
+            Ok(None)
+        }
+        Outcome::NothingNamedNorDecoded => Ok(None),
+        Outcome::WorkRanOut => Err(ModuleError::Input(InputError::WorkSpent)),
+    }
+}
+
+fn packed_pair(layout: &PackingLayout) -> Option<PackedPair> {
+    layout.sections.windows(2).find_map(|pair| match pair {
+        [unpacked, packed]
+            if unpacked.length == 0
+                && unpacked.virtual_size != 0
+                && packed.length != 0
+                && packed.virtual_size != 0 =>
+        {
+            Some(PackedPair {
+                unpacked: *unpacked,
+                packed: *packed,
+            })
+        }
+        _ => None,
+    })
+}

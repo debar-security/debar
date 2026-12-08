@@ -16,6 +16,7 @@ const LIBRARY_FLAG: u16 = 0x2000;
 const OPTIONAL_HEADER_BYTES_AT: usize = 20;
 const PE32_PLUS_MAGIC: u16 = 0x20b;
 const ENTRY_POINT_AT: usize = 16;
+const IMAGE_BASE_AT: usize = 28;
 const SECTION_ALIGNMENT_AT: usize = 32;
 const FILE_ALIGNMENT_AT: usize = 36;
 const HEADERS_BYTES_AT: usize = 60;
@@ -45,6 +46,8 @@ const PE32_PLUS: OptionalHeaderShape = OptionalHeaderShape {
 };
 
 struct Headers {
+    is_wide: bool,
+    image_base: u32,
     entry_point_address: u32,
     section_alignment: u32,
     file_alignment: u32,
@@ -74,6 +77,7 @@ struct SectionHeader {
 #[derive(Debug, Clone, Copy)]
 struct PlacedSection {
     virtual_address: u32,
+    virtual_size: u32,
     start: u32,
     length: u32,
 }
@@ -169,6 +173,47 @@ pub fn hashed_sections(object: &dyn ObjectBytes) -> Result<HashedSections, Input
             .iter()
             .any(|section| section.length > LARGEST_HASHED_SECTION),
     })
+}
+
+pub struct PackingLayout {
+    pub image_base: u32,
+    pub entry_point_address: u32,
+    pub entry_point: u32,
+    pub sections: Vec<PackingSection>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PackingSection {
+    pub virtual_address: u32,
+    pub virtual_size: u32,
+    pub start: u32,
+    pub length: u32,
+}
+
+pub fn narrow_packing_layout(
+    object: &dyn ObjectBytes,
+) -> Result<Option<PackingLayout>, InputError> {
+    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::Removed)? else {
+        return Ok(None);
+    };
+    if parsed.headers.is_wide {
+        return Ok(None);
+    }
+    Ok(Some(PackingLayout {
+        image_base: parsed.headers.image_base,
+        entry_point_address: parsed.headers.entry_point_address,
+        entry_point: parsed.entry_point,
+        sections: parsed
+            .sections
+            .iter()
+            .map(|section| PackingSection {
+                virtual_address: section.virtual_address,
+                virtual_size: section.virtual_size,
+                start: section.start,
+                length: section.length,
+            })
+            .collect(),
+    }))
 }
 
 struct Parsed {
@@ -307,6 +352,8 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
         return Ok(None);
     };
     Ok(Some(Headers {
+        is_wide: optional_magic == PE32_PLUS_MAGIC,
+        image_base: optional.image_base,
         entry_point_address: optional.entry_point_address,
         section_alignment: optional.section_alignment,
         file_alignment: optional.file_alignment,
@@ -337,6 +384,7 @@ fn data_directory(object: &dyn ObjectBytes, at: u64) -> Result<Option<(u32, u32)
 
 struct OptionalHeaderFields {
     data_directory_count: u32,
+    image_base: u32,
     entry_point_address: u32,
     section_alignment: u32,
     file_alignment: u32,
@@ -358,6 +406,7 @@ fn optional_header_fields(
     let fields = HeaderFields::of(fixed, ByteOrder::Little);
     Some(OptionalHeaderFields {
         data_directory_count: fields.u32_at(shape.data_directory_count_at)?,
+        image_base: fields.u32_at(IMAGE_BASE_AT)?,
         entry_point_address: fields.u32_at(ENTRY_POINT_AT)?,
         section_alignment: fields.u32_at(SECTION_ALIGNMENT_AT)?,
         file_alignment: fields.u32_at(FILE_ALIGNMENT_AT)?,
@@ -459,8 +508,13 @@ fn placed_section(
         || header.virtual_size >= SIGN_BIT
         || (length != 0 && header.raw_pointer >= SIGN_BIT)
         || declared_length >= SIGN_BIT;
+    let virtual_size = match aligned_up(header.virtual_size, section_alignment) {
+        0 if length != 0 => aligned_up(declared_length, section_alignment),
+        aligned => aligned,
+    };
     (!sign_bit_set).then_some(PlacedSection {
         virtual_address: aligned_down(header.virtual_address, section_alignment),
+        virtual_size,
         start,
         length,
     })
@@ -477,14 +531,21 @@ fn cut_at_the_end(start: u32, length: u32, object_length: u64) -> u32 {
         .unwrap_or(length)
 }
 
-fn aligned_down(value: u32, alignment: u32) -> u32 {
+pub fn aligned_down(value: u32, alignment: u32) -> u32 {
     match value.checked_div(alignment) {
         Some(whole) => whole.wrapping_mul(alignment),
         None => value,
     }
 }
 
-fn aligned_up(value: u32, alignment: u32) -> u32 {
+pub fn aligned_up_without_wrapping(value: u32, alignment: u32) -> Option<u32> {
+    match value.checked_rem(alignment) {
+        None | Some(0) => Some(value),
+        Some(rest) => value.checked_add(alignment.checked_sub(rest)?),
+    }
+}
+
+pub fn aligned_up(value: u32, alignment: u32) -> u32 {
     match (value.checked_div(alignment), value.checked_rem(alignment)) {
         (Some(whole), Some(rest)) => whole
             .wrapping_add(u32::from(rest != 0))

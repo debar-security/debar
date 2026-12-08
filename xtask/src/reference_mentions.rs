@@ -27,6 +27,16 @@ pub const MAY_NAME_THE_REFERENCE_SCANNER: [AllowedPath; 7] = [
     AllowedPath::File("crates/formats/src/mail/output.rs"),
 ];
 
+pub struct AllowedBytes {
+    pub path: &'static str,
+    pub bytes: &'static [u8],
+}
+
+pub const MAY_HOLD_THE_REFERENCE_SCANNERS_OWN_BYTES: [AllowedBytes; 1] = [AllowedBytes {
+    path: "crates/formats/src/upx_packed_executables/fixed_headers.rs",
+    bytes: br"This file was created by ClamAV for internal use and should not be run.\r\nClamAV - A GPL virus scanner - http://www.clamav.net\r\n$",
+}];
+
 pub const SUPPORTED_FORMAT_PART_NAMES: [&str; 3] = [
     "crates/clamav-signatures",
     "debar-clamav-signatures",
@@ -70,7 +80,7 @@ pub fn mentions(path: &str, content: &[u8]) -> Vec<Mention> {
     let in_content = (1..)
         .zip(content.split(|byte| *byte == b'\n'))
         .filter_map(|(line, text)| {
-            first_name_in(text).map(|name| Mention {
+            first_name_in(&without_allowed_bytes(path, text)).map(|name| Mention {
                 path: path.to_owned(),
                 line: Some(line),
                 name,
@@ -86,6 +96,34 @@ impl AllowedPath {
             Self::Under(directory) => path.starts_with(directory),
         }
     }
+}
+
+fn without_allowed_bytes(path: &str, text: &[u8]) -> Vec<u8> {
+    let mut kept = text.to_vec();
+    for allowed in MAY_HOLD_THE_REFERENCE_SCANNERS_OWN_BYTES
+        .iter()
+        .filter(|allowed| allowed.path == path)
+    {
+        kept = blanked(&kept, allowed.bytes);
+    }
+    kept
+}
+
+fn blanked(text: &[u8], allowed: &[u8]) -> Vec<u8> {
+    let mut kept = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        if !allowed.is_empty()
+            && let Some(after) = rest.strip_prefix(allowed)
+        {
+            kept.push(b' ');
+            rest = after;
+        } else if let Some((first, after)) = rest.split_first() {
+            kept.push(*first);
+            rest = after;
+        }
+    }
+    kept
 }
 
 fn first_name_in(text: &[u8]) -> Option<&'static str> {
