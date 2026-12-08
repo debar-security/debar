@@ -35,8 +35,8 @@ pub(crate) struct LeftUnscanned {
     pub cause: NotScannedCause,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct KindLeftUnopened {
-    kind: ObjectKind,
     what: &'static str,
     only_when_it_starts_with: &'static [&'static [u8]],
 }
@@ -50,64 +50,102 @@ const ANY_START: &[&[u8]] = &[];
 const COMPRESSED_FLASH_STARTS: &[&[u8]] = &[b"CWS", b"ZWS"];
 pub(crate) const LONGEST_START_TESTED: u64 = 3;
 
-const fn unopened(kind: ObjectKind, what: &'static str) -> KindLeftUnopened {
+const fn content(what: &'static str) -> KindLeftUnopened {
     KindLeftUnopened {
-        kind,
         what,
         only_when_it_starts_with: ANY_START,
     }
 }
 
-const KINDS_LEFT_UNOPENED: [KindLeftUnopened; 41] = [
-    unopened(ObjectKind::Rar, "rar-archive"),
-    unopened(ObjectKind::RarSelfExtracting, "rar-archive"),
-    unopened(ObjectKind::Arj, "arj-archive"),
-    unopened(ObjectKind::ArjSelfExtracting, "arj-archive"),
-    unopened(ObjectKind::Lha, "lha-archive"),
-    unopened(ObjectKind::Alz, "alz-archive"),
-    unopened(ObjectKind::Egg, "egg-archive"),
-    unopened(ObjectKind::EggSelfExtracting, "egg-archive"),
-    unopened(ObjectKind::Xar, "xar-archive"),
-    unopened(ObjectKind::CpioOld, "cpio-archive"),
-    unopened(ObjectKind::CpioOdc, "cpio-archive"),
-    unopened(ObjectKind::CpioNewc, "cpio-archive"),
-    unopened(ObjectKind::CpioCrc, "cpio-archive"),
-    unopened(ObjectKind::MicrosoftHelp, "chm-file"),
-    unopened(ObjectKind::MicrosoftSzdd, "szdd-file"),
-    unopened(ObjectKind::Tnef, "tnef-file"),
-    unopened(ObjectKind::BinHex, "binhex-file"),
-    unopened(ObjectKind::SymbianInstaller, "sis-file"),
-    unopened(ObjectKind::Iso9660, "iso-9660-image"),
-    unopened(ObjectKind::Udf, "udf-image"),
-    unopened(ObjectKind::AppleDiskImage, "dmg-image"),
-    unopened(ObjectKind::HfsPlusPartition, "hfs-plus-partition"),
-    unopened(ObjectKind::GuidPartitionTable, "gpt-partition-table"),
-    unopened(ObjectKind::ApplePartitionMap, "apple-partition-map"),
-    unopened(ObjectKind::MasterBootRecord, "mbr-partition-table"),
-    unopened(ObjectKind::NullsoftInstaller, "nsis-installer"),
-    unopened(ObjectKind::AutoIt, "autoit-script"),
-    unopened(ObjectKind::InstallShieldMsi, "installshield-installer"),
-    unopened(ObjectKind::XmlWord, "word-2003-xml-document"),
-    unopened(ObjectKind::XmlSpreadsheet, "excel-2003-xml-document"),
-    unopened(ObjectKind::XmlDataPackage, "xdp-package"),
-    unopened(ObjectKind::Hangul3, "hwp-document"),
-    unopened(ObjectKind::XmlHangul, "hwp-xml-document"),
-    unopened(ObjectKind::HangulOle2, "hwp-ole2-document"),
-    unopened(ObjectKind::OneNote, "onenote-document"),
-    unopened(ObjectKind::RichText, "rtf-document"),
-    unopened(ObjectKind::HtmlUtf16, "utf-16-web-page"),
-    unopened(ObjectKind::Uuencoded, "uuencoded-file"),
-    unopened(ObjectKind::ScriptEncoded, "encoded-script"),
-    unopened(ObjectKind::CryptFf, "cryptff-file"),
-    KindLeftUnopened {
-        kind: ObjectKind::Flash,
-        what: "compressed-flash-file",
-        only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
-    },
-];
-
-pub(crate) fn kind_left_unopened(kind: ObjectKind) -> Option<&'static KindLeftUnopened> {
-    KINDS_LEFT_UNOPENED.iter().find(|row| row.kind == kind)
+pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnopened> {
+    match kind {
+        ObjectKind::Untyped
+        | ObjectKind::Text
+        | ObjectKind::TextUtf8
+        | ObjectKind::TextUtf16LittleEndian
+        | ObjectKind::TextUtf16BigEndian
+        | ObjectKind::BinaryData
+        | ObjectKind::Unreadable
+        | ObjectKind::Elf
+        | ObjectKind::MachO
+        | ObjectKind::Graphics
+        | ObjectKind::Gif
+        | ObjectKind::Png
+        | ObjectKind::Jpeg
+        | ObjectKind::Tiff
+        | ObjectKind::Riff
+        | ObjectKind::JavaClass
+        | ObjectKind::ScannerMetadata
+        | ObjectKind::PostScript
+        | ObjectKind::PythonCompiled
+        | ObjectKind::AiModel
+        | ObjectKind::WindowsShortcut
+        | ObjectKind::Other
+        | ObjectKind::Ignored => None,
+        ObjectKind::WindowsExecutable => Some(content("windows-executable")),
+        ObjectKind::MachOUniversal => Some(content("mach-o-universal-binary")),
+        ObjectKind::Script => Some(content("script")),
+        ObjectKind::Html => Some(content("web-page")),
+        ObjectKind::Mail | ObjectKind::Mhtml => Some(content("mail-message")),
+        ObjectKind::Pdf => Some(content("pdf-document")),
+        ObjectKind::Ole2 => Some(content("ole2-document")),
+        ObjectKind::Zip
+        | ObjectKind::OfficeOpenWord
+        | ObjectKind::OfficeOpenPresentation
+        | ObjectKind::OfficeOpenSpreadsheet
+        | ObjectKind::HangulOpen
+        | ObjectKind::ZipSelfExtracting => Some(content("zip-archive")),
+        ObjectKind::Gzip => Some(content("gzip-file")),
+        ObjectKind::Bzip2 => Some(content("bzip2-file")),
+        ObjectKind::Xz => Some(content("xz-file")),
+        ObjectKind::SevenZip | ObjectKind::SevenZipSelfExtracting => Some(content("7z-archive")),
+        ObjectKind::MicrosoftCabinet | ObjectKind::CabinetSelfExtracting => {
+            Some(content("cab-archive"))
+        }
+        ObjectKind::PosixTar | ObjectKind::OldTar => Some(content("tar-archive")),
+        ObjectKind::CpioOld | ObjectKind::CpioOdc | ObjectKind::CpioNewc | ObjectKind::CpioCrc => {
+            Some(content("cpio-archive"))
+        }
+        ObjectKind::Rar | ObjectKind::RarSelfExtracting => Some(content("rar-archive")),
+        ObjectKind::Arj | ObjectKind::ArjSelfExtracting => Some(content("arj-archive")),
+        ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(content("egg-archive")),
+        ObjectKind::SelfExtracting => Some(content("self-extracting-archive")),
+        ObjectKind::Lha => Some(content("lha-archive")),
+        ObjectKind::Alz => Some(content("alz-archive")),
+        ObjectKind::Xar => Some(content("xar-archive")),
+        ObjectKind::MicrosoftHelp => Some(content("chm-file")),
+        ObjectKind::MicrosoftSzdd => Some(content("szdd-file")),
+        ObjectKind::Tnef => Some(content("tnef-file")),
+        ObjectKind::BinHex => Some(content("binhex-file")),
+        ObjectKind::SymbianInstaller => Some(content("sis-file")),
+        ObjectKind::Iso9660 => Some(content("iso-9660-image")),
+        ObjectKind::Udf => Some(content("udf-image")),
+        ObjectKind::AppleDiskImage => Some(content("dmg-image")),
+        ObjectKind::AnyPartition => Some(content("partition")),
+        ObjectKind::HfsPlusPartition => Some(content("hfs-plus-partition")),
+        ObjectKind::GuidPartitionTable => Some(content("gpt-partition-table")),
+        ObjectKind::ApplePartitionMap => Some(content("apple-partition-map")),
+        ObjectKind::MasterBootRecord => Some(content("mbr-partition-table")),
+        ObjectKind::NullsoftInstaller => Some(content("nsis-installer")),
+        ObjectKind::AutoIt => Some(content("autoit-script")),
+        ObjectKind::InstallShieldMsi => Some(content("installshield-installer")),
+        ObjectKind::XmlWord => Some(content("word-2003-xml-document")),
+        ObjectKind::XmlSpreadsheet => Some(content("excel-2003-xml-document")),
+        ObjectKind::XmlDataPackage => Some(content("xdp-package")),
+        ObjectKind::Hangul3 => Some(content("hwp-document")),
+        ObjectKind::XmlHangul => Some(content("hwp-xml-document")),
+        ObjectKind::HangulOle2 => Some(content("hwp-ole2-document")),
+        ObjectKind::OneNote => Some(content("onenote-document")),
+        ObjectKind::RichText => Some(content("rtf-document")),
+        ObjectKind::HtmlUtf16 => Some(content("utf-16-web-page")),
+        ObjectKind::Uuencoded => Some(content("uuencoded-file")),
+        ObjectKind::ScriptEncoded => Some(content("encoded-script")),
+        ObjectKind::CryptFf => Some(content("cryptff-file")),
+        ObjectKind::Flash => Some(KindLeftUnopened {
+            what: "compressed-flash-file",
+            only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
+        }),
+    }
 }
 
 impl KindLeftUnopened {

@@ -50,7 +50,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## RAR archives
 
 - **What**: RAR archives and the files in them.
-- **What Debar does instead**: The archive is matched as its own bytes; none of its files is read. With nothing detected, the file is reported nothing found, not not wholly scanned: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The archive is matched as its own bytes; none of its files is read. With nothing detected, the file is reported not wholly scanned, naming `rar-archive` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is a RAR self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 (format modules) lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -64,21 +64,21 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## Other archive and compressed-file formats
 
 - **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
-- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.
 
 ## Disk images and file systems
 
 - **What**: ISO 9660, UDF and HFS+ file systems, DMG images and partition tables (MBR, GPT and APM).
-- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, the file is reported not wholly scanned, naming the image or table, such as `iso-9660-image` or `mbr-partition-table` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
 ## Installers
 
 - **What**: NSIS, AutoIt and InstallShield installers and the files they carry.
-- **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported not wholly scanned, naming the installer, such as `nsis-installer` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -90,9 +90,9 @@ Sections are in two groups: what is not planned, then what is not built yet.
   - A compressed ZIP member flagged as encrypted, a deflated one for example, is decoded as if it were not encrypted. When that decoding fails, the member produces no object and nothing of it is matched on its own.
   - An archive with an encrypted header has no entry tested or scanned. In an archive with a readable header, no file of an encrypted folder is scanned, and the files of its other folders are.
   - A protected OLE2 document's streams are matched as stored.
-  - Native mode reports nothing about the encryption, and the verdict does not change: with nothing detected the file is reported nothing found, a defect, [#170](https://github.com/debar-security/debar/issues/170) and [#255](https://github.com/debar-security/debar/issues/255).
+  - With nothing detected, the file is reported not wholly scanned, naming `encrypted-archive-member` or `encrypted-document` with the cause `encrypted` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Debar tries no password: reading a password database is listed as not built (`architecture-overview/ARCHITECTURE.md`, "What is not scanned").
-- **Status**: Not yet. [#170](https://github.com/debar-security/debar/issues/170) makes it reported.
+- **Status**: Not yet. Reported; decrypting is not built.
 
 ## 7z folders compressed by a method Debar does not read
 
@@ -104,30 +104,37 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## PDF decryption
 
 - **What**: The strings and streams of an encrypted PDF, including one that opens with an empty user password.
-- **What Debar does instead**: The PDF is matched as its own bytes and as the structure Debar reads from it; encrypted strings and streams are read as stored. Nothing in Debar notices the encryption, so it reports neither the encryption nor that content was left unscanned: a defect, [#170](https://github.com/debar-security/debar/issues/170) and [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The PDF is matched as its own bytes and as the structure Debar reads from it; encrypted strings and streams are read as stored. A PDF that names an `/Encrypt` dictionary in its last 2 KiB or in any bytes of it Debar reads is recognised as encrypted. With nothing detected, the file is reported not wholly scanned, naming `encrypted-document` with the cause `encrypted` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
 ## Excel 4 macro sheets in OLE2 workbooks
 
 - **What**: The listing of an Excel 4 (XLM) macro sheet, and decryption of an OLE2 document.
-- **What Debar does instead**: Each stream of the workbook is matched as an object of its own (`docs/beyond-the-reference.md`, "An Excel workbook with an unreadable macro sheet still has its streams matched"); no macro listing is made. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: Each stream of the workbook is matched as an object of its own (`docs/beyond-the-reference.md`, "An Excel workbook with an unreadable macro sheet still has its streams matched"); no macro listing is made. With nothing detected, the file is reported not wholly scanned, naming `excel-4-macro-sheet` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
 ## Other document formats
 
 - **What**: Word and Excel 2003 XML documents, XDP packages, HWP documents and OneNote files.
-- **What Debar does instead**: The file is matched as its own bytes, and read as whatever container Debar already reads it as, such as an OLE2 compound file; the format's own parts are not extracted. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The file is matched as its own bytes, and read as whatever container Debar already reads it as, such as an OLE2 compound file; the format's own parts are not extracted. With nothing detected, the file is reported not wholly scanned, naming the format, such as `word-2003-xml-document`, `hwp-ole2-document` for an HWP document in an OLE2 file, or `onenote-document` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 (format modules) is in progress and has no issue for these yet.
 - **Status**: Not yet. Roadmap piece 6.
 
 ## Objects embedded in RTF documents
 
 - **What**: The objects an RTF document embeds.
-- **What Debar does instead**: The document is matched as its own bytes; the embedded objects are not extracted. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The document is matched as its own bytes; the embedded objects are not extracted. Every RTF document is reported, whether or not it embeds an object, since Debar does not read its structure: with nothing detected, the file is reported not wholly scanned, naming `rtf-document` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. [#249](https://github.com/debar-security/debar/issues/249) builds it.
 - **Status**: Not yet. [#249](https://github.com/debar-security/debar/issues/249).
+
+## Uuencoded files, encoded scripts and CryptFF files
+
+- **What**: A uuencoded file, a script encoded by the Windows Script Encoder, and a CryptFF file.
+- **What Debar does instead**: The file is matched as its own bytes; what it encodes is not decoded. With nothing detected, the file is reported not wholly scanned, naming `uuencoded-file`, `encoded-script` or `cryptff-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **Why**: Not built yet. Roadmap piece 6 (format modules).
+- **Status**: Not yet. Roadmap piece 6.
 
 ## `data:` URIs in web pages
 
@@ -139,7 +146,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## UTF-16 web pages
 
 - **What**: Web pages encoded as UTF-16.
-- **What Debar does instead**: The page is matched as its own bytes; Debar does not decode it to text, so no view is made from what the page says. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The page is matched as its own bytes; Debar does not decode it to text, so no view is made from what the page says. With nothing detected, the file is reported not wholly scanned, naming `utf-16-web-page` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -153,9 +160,9 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## ZIP members compressed by a method Debar does not read
 
 - **What**: ZIP members compressed by a method other than stored, Deflate, Deflate64, bzip2 or Implode, such as LZMA, PPMd, Shrink and Reduce.
-- **What Debar does instead**: The archive is matched as its own bytes and the other members are scanned; the content of such a member is not. With nothing detected, the file is reported nothing found: a defect, [#95](https://github.com/debar-security/debar/issues/95) and [#255](https://github.com/debar-security/debar/issues/255).
-- **Why**: Not built yet. No piece or issue builds these methods, and [#95](https://github.com/debar-security/debar/issues/95) makes Debar report the skip.
-- **Status**: Not yet. [#95](https://github.com/debar-security/debar/issues/95).
+- **What Debar does instead**: The archive is matched as its own bytes and the other members are scanned; the content of such a member is not. With nothing detected, the file is reported not wholly scanned, naming `zip-member-compression-method` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **Why**: Not built yet. No piece or issue builds these methods.
+- **Status**: Not yet. No issue.
 
 ## Windows executables packed by a packer Debar does not unpack
 

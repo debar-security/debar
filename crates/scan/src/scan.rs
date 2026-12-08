@@ -890,7 +890,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 | OffsetAction::Embedded(_) => Some(most_recorded),
             };
             if cap.is_some_and(|cap| recorded >= cap) {
-                if action != OffsetAction::Recorded || kind_left_unopened(found.kind).is_some() {
+                if action != OffsetAction::Recorded
+                    || (kind_left_unopened(found.kind).is_some() && !self.modules.claim(found.kind))
+                {
                     self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
                 }
                 continue;
