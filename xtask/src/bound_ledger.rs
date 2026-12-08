@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 84] = [
+pub const LEDGER: [RecordedBound; 87] = [
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
@@ -597,6 +597,27 @@ pub const LEDGER: [RecordedBound; 84] = [
         name: "LARGEST_OFFSET_HIGH_PART",
         basis: Basis::Observed {
             note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/arj_main_header.rs",
+        name: "LARGEST_BASIC_HEADER",
+        basis: Basis::Format {
+            fact: "an ARJ basic header is at most 2,600 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/signature_program/host_calls.rs",
+        name: "LONGEST_NEEDLE",
+        basis: Basis::Observed {
+            note: "knowledge/signature-programs.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/scan/src/not_scanned.rs",
+        name: "LONGEST_START_TESTED",
+        basis: Basis::Format {
+            fact: "a compressed SWF file starts with the three bytes CWS or ZWS, the longest start any kind left unopened is told by",
         },
     },
 ];
