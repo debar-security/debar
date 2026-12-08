@@ -40,6 +40,8 @@ const IMAGE_BEHIND_A_FIXED_HEADER_SHA256: &str =
     "e8fa1d564e89b2015f67f22ea1f81dbcf6c8d677f80417a08819623d6dbccaca";
 const GAVE_UP_ON_THE_DECOY_SHA256: &str =
     "b088ac59d79ae484e1192f3713583f62a86b40b862124e7b911c63d92925e632";
+const LZMA_DECLARING_NO_OUTPUT_OVER_AN_NRV_IMAGE_SHA256: &str =
+    "aa387399fbce4b11b1b37d9a32d974e019582f5c18d348a9682cbde1302a6862";
 const DECODED_DATA_SHA256: &str =
     "1616ae5c4b4e3264085236a0746fe3c61bce2dd65f930f92f40333964e56ec99";
 
@@ -495,6 +497,16 @@ fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_sc
             later_lzma(),
             0x4000,
             LZMA_REBUILT_OVER_THE_DATA_SHA256,
+        ),
+        (
+            "NRV2B under an LZMA stub declaring no output",
+            packed(
+                NrvStream::TwoB,
+                Decompressor::Lzma { output_length: 0 },
+                &rebuilt_program(),
+            ),
+            0x3000,
+            LZMA_DECLARING_NO_OUTPUT_OVER_AN_NRV_IMAGE_SHA256,
         ),
     ] {
         let (directory, compiled) = databases(
