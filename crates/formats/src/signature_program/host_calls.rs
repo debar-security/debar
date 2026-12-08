@@ -176,6 +176,7 @@ fn find(run: &mut Run<'_>, needle: Pointer, length: u32, limit: i32) -> Result<u
         return Ok(FAILED);
     }
     let needle = run.memory()?.bytes_at(needle, length)?.to_vec();
+    let finder = memchr::memmem::Finder::new(&needle);
     let limit = u64::from(limit.cast_unsigned());
     let mut at = run.position & u64::from(u32::MAX);
     loop {
@@ -190,7 +191,7 @@ fn find(run: &mut Run<'_>, needle: Pointer, length: u32, limit: i32) -> Result<u
         run.charge_bytes(ByteWork::ObjectSearch, available)?;
         let mut chunk = vec![0u8; usize::try_from(available).map_err(|_| malformed())?];
         run.object.read_at(at, &mut chunk)?;
-        if let Some(found) = memchr::memmem::find(&chunk, &needle) {
+        if let Some(found) = finder.find(&chunk) {
             let found = at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX));
             return Ok(u32::try_from(found & u64::from(u32::MAX)).unwrap_or(FAILED));
         }
