@@ -47,6 +47,8 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 - An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned unless it continues into a later volume of an archive marked as a volume.
 - An archive whose headers are encrypted has no entry tested or scanned.
+- `encrypted` is named among the limits reached, and the scan is not wholly scanned.
+- A RAR 5 file whose encryption record has a version other than 0 is tested with the encrypted flag clear, its stored bytes are scanned as they are, and `encrypted` is named.
 
 ## A RAR Split Across Volumes Is Read As The One Volume Scanned
 
@@ -58,7 +60,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 ## A RAR Ends At A Header It Cannot Read
 
 - The entries before that header are still scanned.
-- A header whose checksum fails is read all the same.
+- A header whose checksum fails is read all the same, and the damage is named.
 - `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
 - A file whose data the archive cuts short is scanned as far as it goes, and the damage is named.
 - A header whose data runs past the archive's end names the damage, whatever the header holds.
@@ -80,6 +82,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - An NTFS alternate data stream stored in a RAR archive is not scanned, and `alternate-data-stream` is named among the limits reached.
 - Other service data holding bytes, such as access-control lists, owners and extended attributes, is not scanned, and `service-data` is named.
 - The archive comment, a quick-open record and a recovery record are not service data; every other comment is, such as one after a file header or a RAR 1.5 to 2.x comment block outside the main header.
+- A block of a kind the format does not define, holding data, is service data too.
 - The scan is not wholly scanned, and the entries after them are scanned.
 
 ## A RAR Is Read From Its Marker

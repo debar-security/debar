@@ -325,6 +325,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         | Limit::MissingVolume
         | Limit::AlternateDataStream
         | Limit::ServiceData
+        | Limit::Encrypted
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes

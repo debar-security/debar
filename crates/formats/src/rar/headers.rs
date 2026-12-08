@@ -69,10 +69,34 @@ pub enum OldStyleComment {
 pub struct FileHeader {
     pub name: Vec<u8>,
     pub data: EntryData,
-    pub encrypted: bool,
+    pub encryption: Encryption,
     pub entry: EntryKind,
     pub split_before: bool,
     pub split_after: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Encryption {
+    #[default]
+    Plain,
+    Encrypted,
+    ByAnUnknownVersion,
+}
+
+impl Encryption {
+    #[must_use]
+    pub const fn with_a_record_of_version(self, version_is_known: bool) -> Self {
+        match (self, version_is_known) {
+            (Self::Encrypted, _) | (_, true) => Self::Encrypted,
+            (Self::Plain | Self::ByAnUnknownVersion, false) => Self::ByAnUnknownVersion,
+        }
+    }
+}
+
+impl FileHeader {
+    pub const fn encrypted(&self) -> bool {
+        matches!(self.encryption, Encryption::Encrypted)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -3,8 +3,8 @@ use debar_platform::input::ObjectBytes;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, EntryData, EntryKind,
-    FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, ServiceData,
+    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
+    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, ServiceData,
     service_block_named,
 };
 use crate::rar::names::rar4_name;
@@ -23,6 +23,7 @@ const OLD_SERVICE: u8 = 0x77;
 const PROTECT: u8 = 0x78;
 const SERVICE: u8 = 0x7a;
 const END: u8 = 0x7b;
+const KNOWN_KINDS: std::ops::RangeInclusive<u8> = 0x72..=END;
 
 const ADDED_SIZE_FOLLOWS: u16 = 0x8000;
 
@@ -140,6 +141,9 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         SERVICE => service_block(&header, flags, header_end),
         OLD_SERVICE => old_service_block(&header, added),
         OLD_COMMENT if header_size > OLD_COMMENT_HEADER => {
+            BlockKind::ServiceData(ServiceData::Other)
+        }
+        _ if !KNOWN_KINDS.contains(&kind) && added != 0 => {
             BlockKind::ServiceData(ServiceData::Other)
         }
         _ => BlockKind::Other,
@@ -287,7 +291,11 @@ fn file_header(header: &Header, flags: u16, data_at: u64) -> FileHeader {
     FileHeader {
         name: rar4_name(&fields.name_field, flags & UNICODE_NAME != 0),
         data: fields.data,
-        encrypted: fields.encrypted,
+        encryption: if fields.encrypted {
+            Encryption::Encrypted
+        } else {
+            Encryption::Plain
+        },
         entry,
         split_before: flags & SPLIT_BEFORE != 0,
         split_after: flags & SPLIT_AFTER != 0,

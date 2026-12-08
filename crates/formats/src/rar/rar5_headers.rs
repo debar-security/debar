@@ -3,8 +3,9 @@ use debar_platform::input::ObjectBytes;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, EntryData, EntryKind,
-    FileHeader, LARGEST_COMMENT_READ, MainHeader, Read, service_block_named,
+    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
+    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, Read, ServiceData,
+    service_block_named,
 };
 use crate::rar::names::{LONGEST_NAME_FIELD, Rar5Host, rar5_name};
 use crate::rar::present::bytes_present;
@@ -36,6 +37,7 @@ const ENCRYPTION_RECORD: u64 = 1;
 const DECRYPTED_ENCRYPTION_VERSION: u64 = 0;
 const VERSION_RECORD: u64 = 4;
 const REDIRECTION_RECORD: u64 = 5;
+const SMALLEST_RECORD: usize = 2;
 
 const COMPRESSION_VERSION_BITS: u64 = 0x3f;
 const METHOD_SHIFT: u32 = 7;
@@ -257,7 +259,7 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
             if entry.stored_name == COMMENT_NAME {
                 BlockKind::Comment(CommentData {
                     data: entry.header.data,
-                    encrypted: entry.header.encrypted,
+                    encrypted: entry.header.encrypted(),
                     check: entry
                         .crc
                         .map_or(CommentCheck::Unchecked, CommentCheck::Crc32),
@@ -269,6 +271,7 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
                 service_block_named(entry.stored_name, data_size)
             }
         }
+        _ if data_size != 0 => BlockKind::ServiceData(ServiceData::Other),
         _ => BlockKind::Other,
     };
     Some(Parsed {
@@ -348,7 +351,7 @@ fn file_fields<'h>(
                 declared_size: (file_flags & SIZE_UNKNOWN == 0).then_some(unpacked_size),
                 content: content_of(version, method),
             },
-            encrypted: records.encrypted,
+            encryption: records.encryption,
             entry,
             split_before: flags & SPLIT_BEFORE != 0,
             split_after: flags & SPLIT_AFTER != 0,
@@ -372,7 +375,7 @@ const fn content_of(version: u64, method: u64) -> Content {
 
 #[derive(Default)]
 struct Records {
-    encrypted: bool,
+    encryption: Encryption,
     version: Option<u64>,
     redirected: bool,
     fields_overrun: bool,
@@ -382,7 +385,7 @@ impl Records {
     fn of(extra: &[u8]) -> Self {
         let mut found = Self::default();
         let mut records = HeaderReader::of(extra);
-        while records.left() >= 2 {
+        while records.left() >= SMALLEST_RECORD {
             let size = records.number();
             let left = u64::try_from(records.left()).unwrap_or(u64::MAX);
             if size == 0 || left == 0 || size > left || i64::try_from(size).is_err() {
@@ -404,7 +407,8 @@ impl Records {
             }
             match record_type {
                 ENCRYPTION_RECORD => {
-                    found.encrypted |= record.number() == DECRYPTED_ENCRYPTION_VERSION;
+                    let known = record.number() == DECRYPTED_ENCRYPTION_VERSION;
+                    found.encryption = found.encryption.with_a_record_of_version(known);
                 }
                 VERSION_RECORD => {
                     let _flags = record.number();
@@ -416,6 +420,7 @@ impl Records {
             found.fields_overrun |= record.fields_missing;
             records.at = next;
         }
+        found.fields_overrun |= records.left() != 0 && records.left() < SMALLEST_RECORD;
         found
     }
 }
@@ -455,7 +460,7 @@ mod tests {
             Read::Block(Block {
                 kind: BlockKind::File(file),
                 ..
-            }) => file.encrypted,
+            }) => file.encrypted(),
             other => panic!("not a file header: {other:?}"),
         }
     }
@@ -610,6 +615,43 @@ mod tests {
         };
         assert!(parsed.fields_missing);
         assert!(!encrypted(read));
+    }
+
+    #[test]
+    fn a_byte_left_after_the_last_record_is_named() {
+        let encryption = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let records = [&encryption[..], &[7][..]].concat();
+        let read = read(block(&file_header(4, &records)));
+        let Read::Block(parsed) = read.clone() else {
+            panic!("refused");
+        };
+        assert!(parsed.fields_missing);
+        assert!(encrypted(read));
+    }
+
+    #[test]
+    fn an_encryption_record_of_an_unknown_version_leaves_the_flag_clear_and_is_known() {
+        let unknown = [2, ENCRYPTION_RECORD.try_into().unwrap(), 1];
+        let Read::Block(parsed) = read(block(&file_header(3, &unknown))) else {
+            panic!("refused");
+        };
+        let BlockKind::File(file) = parsed.kind else {
+            panic!("not a file header");
+        };
+        assert!(!file.encrypted());
+        assert_eq!(file.encryption, Encryption::ByAnUnknownVersion);
+    }
+
+    #[test]
+    fn a_block_of_an_unknown_kind_holding_data_is_service_data() {
+        let Read::Block(holding) = read(block(&[9, HAS_DATA.try_into().unwrap(), 4])) else {
+            panic!("refused");
+        };
+        assert_eq!(holding.kind, BlockKind::ServiceData(ServiceData::Other));
+        let Read::Block(empty) = read(block(&[9, 0])) else {
+            panic!("refused");
+        };
+        assert_eq!(empty.kind, BlockKind::Other);
     }
 
     #[test]

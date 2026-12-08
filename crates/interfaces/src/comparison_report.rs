@@ -285,6 +285,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::MissingVolume => "missing-volume",
         Limit::AlternateDataStream => "alternate-data-stream",
         Limit::ServiceData => "service-data",
+        Limit::Encrypted => "encrypted",
         Limit::SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
         Limit::LargestHashedSection => "largest-hashed-section",
         Limit::IconGroupEntries => "icon-group-entries",

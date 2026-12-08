@@ -83,6 +83,7 @@ pub struct Entry {
     pub kind: EntryKind,
     pub host: Host,
     pub encrypted: bool,
+    pub encryption_version: u64,
     pub compressed: bool,
     pub version_record: Option<u64>,
     pub split: Split,
@@ -105,6 +106,7 @@ impl Entry {
             kind: EntryKind::File,
             host: Host::Windows,
             encrypted: false,
+            encryption_version: 0,
             compressed: false,
             version_record: None,
             split: Split::Whole,
@@ -138,6 +140,15 @@ impl Entry {
     pub fn encrypted(self) -> Self {
         Self {
             encrypted: true,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn encrypted_by_an_unknown_version(self) -> Self {
+        Self {
+            encrypted: true,
+            encryption_version: 1,
             ..self
         }
     }
@@ -436,6 +447,17 @@ fn crc32(bytes: &[u8]) -> u32 {
     crc.sum()
 }
 
+#[must_use]
+pub fn block_of_an_unknown_kind(format: Format, data: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(data.len()).unwrap();
+    let mut block = match format {
+        Format::Rar4 => rar4_block(0x7f, 0x8000, &length.to_le_bytes()),
+        Format::Rar5 => rar5_block(9, 0, &[], &[], Some(u64::from(length))),
+    };
+    block.extend_from_slice(data);
+    block
+}
+
 fn rar4_block(kind: u8, flags: u16, fields: &[u8]) -> Vec<u8> {
     let size = u16::try_from(7 + fields.len()).unwrap();
     let mut header = vec![kind];
@@ -619,7 +641,7 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
     fields.extend_from_slice(&entry.name);
     let mut extra = Vec::new();
     if entry.encrypted {
-        let mut record = vint(0);
+        let mut record = vint(entry.encryption_version);
         record.extend(vint(0));
         record.push(15);
         record.extend([0x11; 16]);

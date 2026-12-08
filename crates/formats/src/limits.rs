@@ -15,6 +15,7 @@ pub enum Limit {
     MissingVolume,
     AlternateDataStream,
     ServiceData,
+    Encrypted,
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
     IconGroupEntries,

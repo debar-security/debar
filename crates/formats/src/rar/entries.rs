@@ -11,8 +11,8 @@ use crate::module::{
 use crate::object::Object;
 use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_of};
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, Content, EntryKind, FileHeader, Format,
-    LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, ServiceData,
+    Block, BlockKind, CommentCheck, CommentData, Content, Encryption, EntryKind, FileHeader,
+    Format, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, ServiceData,
 };
 use crate::rar::marker::{Opening, opening};
 use crate::rar::present::crc32_of_present;
@@ -159,7 +159,7 @@ impl Entries<'_> {
             | BlockKind::Other
             | BlockKind::ServiceData(_) => false,
         };
-        if cut_short || fields_missing || data_past_the_end || size_taken_as_nothing {
+        if cut_short || fields_missing || !crc_holds || data_past_the_end || size_taken_as_nothing {
             self.not_scanned(NotScanned::Damaged, context);
         }
         let opening = walk.position == 0;
@@ -255,7 +255,7 @@ impl Entries<'_> {
             name: Some(file.name.clone()),
             compressed_size: file.data.packed_size,
             real_size: file.data.size_passed(),
-            encrypted: file.encrypted,
+            encrypted: file.encrypted(),
             position,
         }));
         self.tested = Some(file);
@@ -319,6 +319,9 @@ impl Entries<'_> {
     }
 
     fn after_the_test(&mut self, file: &FileHeader, context: &mut ModuleContext) {
+        if file.encryption == Encryption::ByAnUnknownVersion {
+            self.not_scanned(NotScanned::EncryptedByAnUnknownVersion, context);
+        }
         let outcome = self.outcome_of(file, context);
         self.hand_on(outcome, context);
     }
@@ -344,7 +347,7 @@ impl Entries<'_> {
         if context.admit(file.data.size_passed()).is_err() {
             return walk_ends_or(EntryOutcome::NotScanned(NotScanned::RefusedByALimit));
         }
-        if file.encrypted {
+        if file.encrypted() {
             return match walk_ends_or(EntryOutcome::NotScanned(NotScanned::Encrypted)) {
                 EntryOutcome::WalkEnded(_) => EntryOutcome::EncryptedAndWalkEnded,
                 other => other,
@@ -408,7 +411,11 @@ impl Entries<'_> {
     fn not_scanned(&mut self, reason: NotScanned, context: &mut ModuleContext) {
         match reason {
             NotScanned::RefusedByALimit => {}
-            NotScanned::Encrypted => self.pending.push_back(encrypted_fact()),
+            NotScanned::Encrypted => {
+                context.reached_silently(Limit::Encrypted);
+                self.pending.push_back(encrypted_fact());
+            }
+            NotScanned::EncryptedByAnUnknownVersion => context.reached_silently(Limit::Encrypted),
             NotScanned::MissingVolume => context.reached_silently(Limit::MissingVolume),
             NotScanned::UndecodedCompression => {
                 context.reached_silently(Limit::UndecodedCompression);
@@ -463,6 +470,7 @@ enum EntryOutcome {
 enum NotScanned {
     RefusedByALimit,
     Encrypted,
+    EncryptedByAnUnknownVersion,
     MissingVolume,
     UndecodedCompression,
     Damaged,

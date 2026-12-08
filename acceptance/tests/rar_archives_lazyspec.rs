@@ -14,7 +14,7 @@ use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
-use rar_archive::{Archive, Entry, Format, Host, rar_archive};
+use rar_archive::{Archive, Entry, Format, Host, block_of_an_unknown_kind, rar_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -511,6 +511,7 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
             distinct(&found[0]).contains(&"Test.Secret.UNOFFICIAL".to_owned()),
             "{REQUIREMENT} {format:?}"
         );
+        assert_eq!(limits(&found[0]), ["encrypted"], "{REQUIREMENT} {format:?}");
 
         let hidden = Archive::new(format, &entries)
             .with_encrypted_headers()
@@ -522,7 +523,34 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
             !distinct(&found[0]).contains(&"Test.Any.UNOFFICIAL".to_owned()),
             "{REQUIREMENT} {format:?}"
         );
+        assert_eq!(limits(&found[0]), ["encrypted"], "{REQUIREMENT} {format:?}");
     }
+
+    let (directory, compiled) = databases(
+        "rar-encrypted-unknown-version",
+        "Test.Clear:CL_TYPE_RAR:*:^secret\\.txt$:*:*:0:1:*:\nTest.Flagged:CL_TYPE_RAR:*:^secret\\.txt$:*:*:1:1:*:\n",
+    );
+    let archive = rar_archive(
+        Format::Rar5,
+        &[Entry::file("secret.txt", &secret).encrypted_by_an_unknown_version()],
+    );
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+    let tested = distinct(&found[0]);
+    assert!(
+        tested.contains(&"Test.Clear.UNOFFICIAL".to_owned())
+            && !tested.contains(&"Test.Flagged.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT} unknown version {tested:?}"
+    );
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&secret)],
+        "{REQUIREMENT} unknown version"
+    );
+    assert_eq!(
+        limits(&found[0]),
+        ["encrypted"],
+        "{REQUIREMENT} unknown version"
+    );
 }
 
 #[test]
@@ -603,9 +631,14 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
                 "{REQUIREMENT} {format:?} {split:?}"
             );
             assert!(members(&found).is_empty(), "{REQUIREMENT} {format:?}");
+            let named: &[&str] = if split.encrypted {
+                &["encrypted", "missing-volume"]
+            } else {
+                &["missing-volume"]
+            };
             assert_eq!(
                 limits(&found[0]),
-                ["missing-volume"],
+                named,
                 "{REQUIREMENT} {format:?} {split:?}"
             );
         }
@@ -671,6 +704,34 @@ fn a_rar_ends_at_a_header_it_cannot_read() {
         );
 
         a_header_whose_data_runs_past_the_end_names_the_damage(format, &directory, &compiled);
+
+        let mut failing = rar_archive(
+            format,
+            &[
+                Entry::file("first.txt", &first),
+                Entry::file("second.txt", &never),
+            ],
+        );
+        let second_header = Archive::new(
+            format,
+            &[
+                Entry::file("first.txt", &first),
+                Entry::file("second.txt", &never),
+            ],
+        )
+        .entry_offsets()[1];
+        failing[second_header] ^= 0xff;
+        let found = objects(&directory, &compiled.image, &failing, &[]);
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(&first), sha256(&never)],
+            "{REQUIREMENT} {format:?} checksum"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure"],
+            "{REQUIREMENT} {format:?} checksum"
+        );
     }
 }
 
@@ -846,6 +907,29 @@ fn a_rars_alternate_data_streams_and_other_service_data_are_named_and_not_scanne
                 "{REQUIREMENT} {format:?} {service}"
             );
         }
+
+        let mut unknown = Archive::new(format, &[Entry::file("file.txt", file)])
+            .without_an_end()
+            .bytes();
+        unknown.extend(block_of_an_unknown_kind(format, &service_data));
+        unknown.extend(
+            Archive::new(format, &[Entry::file("after.txt", &after)]).bytes()[match format {
+                Format::Rar4 => 7 + 13,
+                Format::Rar5 => Archive::new(format, &[]).without_an_end().bytes().len(),
+            }..]
+                .to_vec(),
+        );
+        let found = objects(&directory, &compiled.image, &unknown, &[]);
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(file), sha256(&after)],
+            "{REQUIREMENT} {format:?} unknown kind"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            ["service-data"],
+            "{REQUIREMENT} {format:?} unknown kind"
+        );
     }
 }
 
