@@ -72,6 +72,9 @@ impl Validity {
     }
 }
 
+const SECONDS_THE_ZONE_LAST_TO_REACH_A_TIME_IS_BEHIND_UTC: i64 = 12 * 60 * 60;
+const SECONDS_THE_ZONE_FIRST_TO_REACH_A_TIME_IS_AHEAD_OF_UTC: i64 = 14 * 60 * 60;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidityReadings {
     pub as_the_reference_reads_it: Validity,
@@ -90,14 +93,42 @@ impl ValidityReadings {
         self.as_the_reference_reads_it.holds_at(moment) && self.as_written.holds_at(moment)
     }
 
-    pub fn starts_no_earlier_than(self, moment: SecondsSinceTheEpoch) -> bool {
-        self.as_the_reference_reads_it.not_before >= moment && self.as_written.not_before >= moment
+    pub fn holds_in_every_zone_at(self, moment: SecondsSinceTheEpoch) -> bool {
+        [self.as_the_reference_reads_it, self.as_written]
+            .into_iter()
+            .all(|validity| {
+                Validity {
+                    not_before: reached_in_the_zone_last_to_reach(validity.not_before),
+                    not_after: reached_in_the_zone_first_to_reach(validity.not_after),
+                }
+                .holds_at(moment)
+            })
+    }
+
+    pub fn starts_in_every_zone_no_earlier_than(self, moment: SecondsSinceTheEpoch) -> bool {
+        [self.as_the_reference_reads_it, self.as_written]
+            .into_iter()
+            .all(|validity| reached_in_the_zone_first_to_reach(validity.not_before) >= moment)
     }
 
     pub fn holds_at_each_start_of(self, issued: Self) -> bool {
         self.holds_at(issued.as_the_reference_reads_it.not_before)
             && self.holds_at(issued.as_written.not_before)
     }
+}
+
+fn reached_in_the_zone_last_to_reach(time: SecondsSinceTheEpoch) -> SecondsSinceTheEpoch {
+    SecondsSinceTheEpoch(
+        time.0
+            .saturating_add(SECONDS_THE_ZONE_LAST_TO_REACH_A_TIME_IS_BEHIND_UTC),
+    )
+}
+
+fn reached_in_the_zone_first_to_reach(time: SecondsSinceTheEpoch) -> SecondsSinceTheEpoch {
+    SecondsSinceTheEpoch(
+        time.0
+            .saturating_sub(SECONDS_THE_ZONE_FIRST_TO_REACH_A_TIME_IS_AHEAD_OF_UTC),
+    )
 }
 
 impl ReadCertificate {

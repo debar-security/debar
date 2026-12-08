@@ -75,7 +75,7 @@ impl HeldCertificate {
             && self.serial == serial
             && self
                 .validity_readings()
-                .is_some_and(|validity| validity.holds_at(moment))
+                .is_some_and(|validity| validity.holds_in_every_zone_at(moment))
     }
 
     fn validity_readings(&self) -> Option<ValidityReadings> {
@@ -121,7 +121,7 @@ fn rule_trusts(rule: &TrustingRule, read: &ReadCertificate) -> bool {
 }
 
 fn within_the_rules_validity(rule: &TrustingRule, validity: Option<ValidityReadings>) -> bool {
-    validity.is_some_and(|validity| validity.starts_no_earlier_than(rule.not_before))
+    validity.is_some_and(|validity| validity.starts_in_every_zone_no_earlier_than(rule.not_before))
 }
 
 fn issued_while_its_issuer_was_valid(

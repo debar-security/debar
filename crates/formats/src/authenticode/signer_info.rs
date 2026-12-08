@@ -108,7 +108,7 @@ pub fn signer_verifies(
     let in_date = countersigned || moment.is_some_and(|moment| {
             signer
                 .validity
-                .is_some_and(|validity| validity.holds_at(moment))
+                .is_some_and(|validity| validity.holds_in_every_zone_at(moment))
         });
     Ok(if in_date {
         SignerJudgement::Verified

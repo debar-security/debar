@@ -2290,6 +2290,100 @@ fn an_executables_signer_must_be_valid_at_the_validity_moment() {
     countersigned(REQUIREMENT, &chain);
     signing_times_read_within_their_field(REQUIREMENT, &chain);
     valid_only_where_every_reading_of_the_validity_holds(REQUIREMENT, &chain);
+    valid_only_where_it_holds_in_every_time_zone(REQUIREMENT, &chain);
+}
+
+const LEAF_VALID_FROM_2020_AT_MIDNIGHT: i64 = 1_577_836_800;
+const HOURS_AHEAD_OF_UTC_OF_THE_ZONE_FIRST_TO_REACH_A_TIME: i64 = 14;
+
+fn valid_only_where_it_holds_in_every_time_zone(requirement: &str, chain: &Chain) {
+    let leaf = Certificate {
+        not_before: (UTC_TIME, "200101000000Z"),
+        not_after: (UTC_TIME, "201231000000Z"),
+        ..chain.leaf.clone()
+    };
+    let issuer = Certificate {
+        not_before: (UTC_TIME, "990101000000Z"),
+        not_after: (GENERALIZED_TIME, "21500101000000Z"),
+        ..chain.intermediate.clone()
+    };
+    let signed = signed_with(&[&leaf, &issuer], &by_the_leaf_certificate(&leaf));
+    let (directory, compiled) = root_trusted("executable-signatures-validity-zones", chain, None);
+    for (moment, verdict, case) in [
+        (
+            "2020-01-01T11:59:59Z",
+            "strong_indicator",
+            "a second before its start has passed in every time zone",
+        ),
+        (
+            "2020-01-01T12:00:00Z",
+            "trusted",
+            "once its start has passed in every time zone",
+        ),
+        (
+            "2020-12-30T10:00:00Z",
+            "trusted",
+            "until its end is reached in the first time zone",
+        ),
+        (
+            "2020-12-30T10:00:01Z",
+            "strong_indicator",
+            "a second after its end is reached in the first time zone",
+        ),
+    ] {
+        let reported = reports(
+            &directory,
+            &compiled.image,
+            &["--certificate-validity-time", moment, "--every-match"],
+            &signed,
+        );
+        assert_eq!(
+            reported[0]["verdict"], verdict,
+            "{requirement}: a signer valid from 2020-01-01 to 2020-12-31 at midnight, at {moment}, {case}"
+        );
+    }
+
+    let directly_trusted = signed_with(&[&leaf], &by_the_leaf_certificate(&leaf));
+    let starts_in_every_zone_no_earlier_than = LEAF_VALID_FROM_2020_AT_MIDNIGHT
+        - HOURS_AHEAD_OF_UTC_OF_THE_ZONE_FIRST_TO_REACH_A_TIME * 60 * 60;
+    for (rule_starts, trusts, case) in [
+        (
+            starts_in_every_zone_no_earlier_than,
+            true,
+            "as early as the certificate's start in the first time zone",
+        ),
+        (
+            starts_in_every_zone_no_earlier_than + 1,
+            false,
+            "a second later than the certificate's start in the first time zone",
+        ),
+    ] {
+        let rule = format!(
+            "Test.Trust.Leaf;1;{};;{};010001;1;0;0;{rule_starts};;\n",
+            subject_identifier(&leaf),
+            leaf.modulus_hex()
+        );
+        let (directory, compiled) = trust_databases(
+            &format!("executable-signatures-validity-zones-rule-{rule_starts}"),
+            &rule,
+            None,
+        );
+        let reported = reports(
+            &directory,
+            &compiled.image,
+            &[
+                "--certificate-validity-time",
+                "2020-06-01T00:00:00Z",
+                "--every-match",
+            ],
+            &directly_trusted,
+        );
+        assert_eq!(
+            reported[0]["verdict"] == "trusted",
+            trusts,
+            "{requirement}: a rule starting {case}"
+        );
+    }
 }
 
 fn valid_only_where_every_reading_of_the_validity_holds(requirement: &str, chain: &Chain) {
