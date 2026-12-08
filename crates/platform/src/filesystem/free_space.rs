@@ -5,7 +5,6 @@ use std::path::Path;
 
 use super::{FilesystemError, Operation, failed};
 
-#[allow(clippy::useless_conversion)]
 pub fn free_bytes_for_this_user(folder: &Path) -> Result<u64, FilesystemError> {
     let name = CString::new(folder.as_os_str().as_bytes())
         .map_err(|_| failed(Operation::Inspect, folder)(io::ErrorKind::InvalidInput.into()))?;
@@ -19,7 +18,11 @@ pub fn free_bytes_for_this_user(folder: &Path) -> Result<u64, FilesystemError> {
             io::Error::last_os_error(),
         ));
     }
-    let blocks_free = u64::from(status.f_bavail);
-    let block_bytes = u64::from(status.f_frsize);
+    let blocks_free = as_a_count(status.f_bavail);
+    let block_bytes = as_a_count(status.f_frsize);
     Ok(blocks_free.saturating_mul(block_bytes))
+}
+
+fn as_a_count(field: impl Into<u64>) -> u64 {
+    field.into()
 }

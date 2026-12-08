@@ -10,7 +10,7 @@ use debar_platform::filesystem::{
 
 use crate::compiler_child::{CompileConfinement, compile_in_a_child};
 use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
-use crate::staging::{STAGING_PREFIX, random_name, text_names_in};
+use crate::staging::{STAGING_PREFIX, random_name, text_names_in, text_names_in_within};
 use crate::update_error::UpdateError;
 use crate::{ImageCheck, UpdateSettings};
 
@@ -118,9 +118,12 @@ impl Generation {
         size_of(&self.image_path()).map_err(UpdateError::Filesystem)
     }
 
-    pub(crate) fn records(&self) -> Result<Vec<DatabaseRecord>, UpdateError> {
+    pub(crate) fn records(
+        &self,
+        settings: &UpdateSettings,
+    ) -> Result<Vec<DatabaseRecord>, UpdateError> {
         let path = self.folder.join(RECORD_FILE);
-        let text = read_regular_file_within(&path, MOST_RECORD_BYTES, RECORD_READ_TIME)
+        let text = read_regular_file_within(&path, settings.download_size, settings.download_time)
             .map_err(UpdateError::SourceRead)?;
         let malformed = || UpdateError::GenerationRecordMalformed { path: path.clone() };
         let text = String::from_utf8(text).map_err(|_| malformed())?;
@@ -132,15 +135,12 @@ impl Generation {
     pub(crate) fn own_databases_match(
         &self,
         own: &OwnDatabases,
-        most_bytes: u64,
+        settings: &UpdateSettings,
     ) -> Result<bool, UpdateError> {
-        let held = OwnDatabases::read_folder(&self.own_databases_folder(), most_bytes)?;
+        let held = OwnDatabases::read_folder(&self.own_databases_folder(), settings)?;
         Ok(held.files == own.files)
     }
 }
-
-const MOST_RECORD_BYTES: u64 = 1024 * 1024;
-const RECORD_READ_TIME: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn parse_record(line: &str) -> Option<DatabaseRecord> {
     let mut fields = line.split(' ');
@@ -189,17 +189,20 @@ pub(crate) struct OwnDatabases {
 impl OwnDatabases {
     pub(crate) fn read(settings: &UpdateSettings) -> Result<Self, UpdateError> {
         match &settings.own_databases {
-            Some(folder) => Self::read_folder(folder, settings.download_size),
+            Some(folder) => Self::read_folder(folder, settings),
             None => Ok(Self { files: Vec::new() }),
         }
     }
 
-    fn read_folder(folder: &Path, most_bytes: u64) -> Result<Self, UpdateError> {
+    fn read_folder(folder: &Path, settings: &UpdateSettings) -> Result<Self, UpdateError> {
         let mut files = Vec::new();
-        for name in text_names_in(folder)? {
-            let contents =
-                read_regular_file_within(&folder.join(&name), most_bytes, RECORD_READ_TIME)
-                    .map_err(UpdateError::SourceRead)?;
+        for name in text_names_in_within(folder, settings.download_time)? {
+            let contents = read_regular_file_within(
+                &folder.join(&name),
+                settings.download_size,
+                settings.download_time,
+            )
+            .map_err(UpdateError::SourceRead)?;
             files.push((name, contents));
         }
         Ok(Self { files })

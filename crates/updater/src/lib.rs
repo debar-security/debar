@@ -7,13 +7,14 @@ mod publication;
 mod staging;
 mod update_error;
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use debar_clamav_update_rules::{IMAGE_BYTES_PER_DATABASE_BYTE, TEST_OBJECT};
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
-    FolderLock, free_bytes_for_this_user, on_the_same_filesystem,
+    FilesystemError, FolderLock, free_bytes_for_this_user, on_the_same_filesystem,
     refuse_unless_only_this_user_may_write,
 };
 
@@ -42,11 +43,41 @@ pub struct UpdateSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Publication {
+    pub generation: String,
+    pub databases: Vec<DatabaseRecord>,
+    pub confinement: CompileConfinement,
+}
+
+#[derive(Debug)]
+pub enum AfterPublishing {
+    NotSyncedAfterTheRename(FilesystemError),
+    StagingNotRemoved(FilesystemError),
+}
+
+impl fmt::Display for AfterPublishing {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSyncedAfterTheRename(error) => write!(
+                formatter,
+                "the folder of image.path could not be synced after the rename, so the publication may not survive a crash: {error}"
+            ),
+            Self::StagingNotRemoved(error) => {
+                write!(
+                    formatter,
+                    "the staging folder could not be removed: {error}"
+                )
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
 pub enum UpdateOutcome {
-    Published {
-        generation: String,
-        databases: Vec<DatabaseRecord>,
-        confinement: CompileConfinement,
+    Published(Publication),
+    PublishedWithWarnings {
+        publication: Publication,
+        warnings: Vec<AfterPublishing>,
     },
     NothingNew {
         databases: Vec<DatabaseRecord>,
@@ -81,7 +112,28 @@ pub fn update_from_folder(
             error: Box::new(error),
             removal,
         }),
-        (Ok(_), Err(removal)) => Err(UpdateError::Filesystem(removal)),
+        (Ok(UpdateOutcome::NothingNew { .. }), Err(removal)) => {
+            Err(UpdateError::Filesystem(removal))
+        }
+        (Ok(UpdateOutcome::Published(publication)), Err(removal)) => {
+            Ok(UpdateOutcome::PublishedWithWarnings {
+                publication,
+                warnings: vec![AfterPublishing::StagingNotRemoved(removal)],
+            })
+        }
+        (
+            Ok(UpdateOutcome::PublishedWithWarnings {
+                publication,
+                mut warnings,
+            }),
+            Err(removal),
+        ) => {
+            warnings.push(AfterPublishing::StagingNotRemoved(removal));
+            Ok(UpdateOutcome::PublishedWithWarnings {
+                publication,
+                warnings,
+            })
+        }
     }
 }
 
@@ -93,14 +145,14 @@ fn update_through(
     staging: &Staging,
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
-    refuse_without_room(settings, staging::bytes_in(source)?)?;
+    refuse_without_room(settings, staging::bytes_in(source, settings.download_time)?)?;
     staging.receive(source, settings)?;
     let taken = staging.verify()?;
     let own_databases = generations::OwnDatabases::read(settings)?;
     let minimum_versions = MinimumVersions::from_settings(&settings.minimum_versions);
-    let set = DatabaseSet::from_current_and_taken(current, taken, &minimum_versions)?;
+    let set = DatabaseSet::from_current_and_taken(current, taken, &minimum_versions, settings)?;
     let own_unchanged = match current {
-        Some(current) => current.own_databases_match(&own_databases, settings.download_size)?,
+        Some(current) => current.own_databases_match(&own_databases, settings)?,
         None => false,
     };
     if !set.takes_anything() && own_unchanged {
@@ -129,11 +181,19 @@ fn update_through(
         TEST_OBJECT,
         check_image_as_a_scanner_would,
     )?;
-    publication::publish(&finished, &settings.image_path)?;
-    Ok(UpdateOutcome::Published {
+    let warnings = publication::publish(&finished, &settings.image_path)?;
+    let publication = Publication {
         generation: finished.name().to_owned(),
         databases: set.records(),
         confinement: finished.confinement().clone(),
+    };
+    Ok(if warnings.is_empty() {
+        UpdateOutcome::Published(publication)
+    } else {
+        UpdateOutcome::PublishedWithWarnings {
+            publication,
+            warnings,
+        }
     })
 }
 

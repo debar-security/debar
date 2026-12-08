@@ -22,6 +22,7 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
   unless --confinement-required, when it ends without compiling.";
 
 const USAGE_REFUSED: u8 = 2;
+const CURRENT_FOLDER: &str = ".";
 const CONFINEMENT_REFUSED: u8 = 3;
 
 struct Request {
@@ -41,6 +42,13 @@ impl Request {
         [&self.image, &self.account]
             .into_iter()
             .filter_map(|file| file.parent())
+            .map(|folder| {
+                if folder.as_os_str().is_empty() {
+                    Path::new(CURRENT_FOLDER)
+                } else {
+                    folder
+                }
+            })
             .collect()
     }
 }

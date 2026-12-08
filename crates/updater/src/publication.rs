@@ -6,12 +6,16 @@ use debar_platform::filesystem::{hard_link, remove_file, rename, sync_folder};
 use crate::staging::text_names_in;
 use debar_platform::randomness::fill_with_random_bytes;
 
+use crate::AfterPublishing;
 use crate::generations::FinishedGeneration;
 use crate::update_error::UpdateError;
 
 const RANDOM_NAME_BYTES: usize = 8;
 
-pub(crate) fn publish(finished: &FinishedGeneration, image_path: &Path) -> Result<(), UpdateError> {
+pub(crate) fn publish(
+    finished: &FinishedGeneration,
+    image_path: &Path,
+) -> Result<Vec<AfterPublishing>, UpdateError> {
     let folder = image_path
         .parent()
         .ok_or_else(|| UpdateError::ImagePathHasNoFolder(image_path.to_path_buf()))?;
@@ -31,7 +35,11 @@ pub(crate) fn publish(finished: &FinishedGeneration, image_path: &Path) -> Resul
     hard_link(&finished.image_path(), &partial).map_err(UpdateError::Filesystem)?;
     sync_folder(folder).map_err(UpdateError::Filesystem)?;
     rename(&partial, image_path).map_err(UpdateError::Filesystem)?;
-    sync_folder(folder).map_err(UpdateError::Filesystem)
+    Ok(sync_folder(folder)
+        .err()
+        .map(AfterPublishing::NotSyncedAfterTheRename)
+        .into_iter()
+        .collect())
 }
 
 pub(crate) fn sweep_partial_links(image_path: &Path) -> Result<(), UpdateError> {

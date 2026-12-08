@@ -15,6 +15,7 @@ const BUILD_TIME_FIELD: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedIndexLine {
+    pub database: String,
     pub version: Option<u64>,
     pub build_seconds: Option<u64>,
 }
@@ -49,7 +50,7 @@ impl fmt::Display for SignedIndexError {
 }
 
 pub fn signed_index_line(payload: &[u8]) -> Result<SignedIndexLine, SignedIndexError> {
-    let line = if payload.starts_with(PLAIN_TAR_START) {
+    let (database, line) = if payload.starts_with(PLAIN_TAR_START) {
         first_index_line_in(payload.take(LARGEST_PAYLOAD))?
     } else {
         first_index_line_in(GzDecoder::new(payload).take(LARGEST_PAYLOAD))?
@@ -57,12 +58,13 @@ pub fn signed_index_line(payload: &[u8]) -> Result<SignedIndexLine, SignedIndexE
     let fields: Vec<&[u8]> = line.split(|byte| *byte == b':').collect();
     let number = |index: usize| fields.get(index).copied().and_then(leading_decimal);
     Ok(SignedIndexLine {
+        database,
         version: number(VERSION_FIELD),
         build_seconds: number(BUILD_TIME_FIELD),
     })
 }
 
-fn first_index_line_in(mut tar: impl Read) -> Result<Vec<u8>, SignedIndexError> {
+fn first_index_line_in(mut tar: impl Read) -> Result<(String, Vec<u8>), SignedIndexError> {
     let mut block = [0u8; TAR_BLOCK];
     loop {
         let filled = read_as_much_as_fits(&mut tar, &mut block)?;
@@ -75,8 +77,9 @@ fn first_index_line_in(mut tar: impl Read) -> Result<Vec<u8>, SignedIndexError> 
             TarBlock::End => return Err(SignedIndexError::IndexMissing),
             TarBlock::Member(member) => member,
         };
-        if member.name.ends_with(INDEX_SUFFIX) {
-            return first_line_of(&mut tar, member.size, &member.name);
+        if let Some(database) = member.name.strip_suffix(INDEX_SUFFIX) {
+            let line = first_line_of(&mut tar, member.size, &member.name)?;
+            return Ok((database.to_owned(), line));
         }
         let padded = member.size.checked_next_multiple_of(TAR_BLOCK).ok_or(
             SignedIndexError::TarMemberTruncated {

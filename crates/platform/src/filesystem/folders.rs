@@ -6,11 +6,12 @@ use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
 };
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use super::{BoundedReadError, FilesystemError, Operation, failed};
 use crate::effective_user::EffectiveUser;
+use crate::threads::{ThreadsError, start_thread};
 
 const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
 const ONLY_THIS_USER: u32 = 0o700;
@@ -175,6 +176,9 @@ pub enum TimedReadError {
     Read(BoundedReadError),
     NotARegularFile { path: PathBuf },
     OutOfTime { path: PathBuf, time: Duration },
+    ReaderNotStarted { path: PathBuf, reason: ThreadsError },
+    ReaderLost { path: PathBuf },
+    Filesystem(FilesystemError),
 }
 
 impl fmt::Display for TimedReadError {
@@ -190,6 +194,15 @@ impl fmt::Display for TimedReadError {
                 path.display(),
                 time.as_secs()
             ),
+            Self::ReaderNotStarted { path, reason } => {
+                write!(formatter, "cannot read {}: {reason}", path.display())
+            }
+            Self::ReaderLost { path } => write!(
+                formatter,
+                "the thread reading {} ended without its result",
+                path.display()
+            ),
+            Self::Filesystem(error) => write!(formatter, "{error}"),
         }
     }
 }
@@ -201,17 +214,49 @@ pub fn read_regular_file_within(
     most_bytes: u64,
     time: Duration,
 ) -> Result<Vec<u8>, TimedReadError> {
-    let (finish, finished) = mpsc::channel();
     let reading = path.to_path_buf();
-    std::thread::spawn(move || {
-        let _ = finish.send(read_regular_file_of_at_most(&reading, most_bytes));
-    });
-    finished.recv_timeout(time).unwrap_or_else(|_| {
-        Err(TimedReadError::OutOfTime {
+    finish_within(path, time, move || {
+        read_regular_file_of_at_most(&reading, most_bytes)
+    })
+}
+
+pub fn names_in_within(folder: &Path, time: Duration) -> Result<Vec<OsString>, TimedReadError> {
+    let listing = folder.to_path_buf();
+    finish_within(folder, time, move || {
+        names_in(&listing).map_err(TimedReadError::Filesystem)
+    })
+}
+
+pub fn size_of_within(path: &Path, time: Duration) -> Result<u64, TimedReadError> {
+    let inspected = path.to_path_buf();
+    finish_within(path, time, move || {
+        size_of(&inspected).map_err(TimedReadError::Filesystem)
+    })
+}
+
+fn finish_within<T: Send + 'static>(
+    path: &Path,
+    time: Duration,
+    work: impl FnOnce() -> Result<T, TimedReadError> + Send + 'static,
+) -> Result<T, TimedReadError> {
+    let (finish, finished) = mpsc::channel();
+    start_thread(move || {
+        let _ = finish.send(work());
+    })
+    .map_err(|reason| TimedReadError::ReaderNotStarted {
+        path: path.to_path_buf(),
+        reason,
+    })?;
+    match finished.recv_timeout(time) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Timeout) => Err(TimedReadError::OutOfTime {
             path: path.to_path_buf(),
             time,
-        })
-    })
+        }),
+        Err(RecvTimeoutError::Disconnected) => Err(TimedReadError::ReaderLost {
+            path: path.to_path_buf(),
+        }),
+    }
 }
 
 fn read_regular_file_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>, TimedReadError> {
@@ -298,4 +343,30 @@ fn make_writable_beneath(folder: &Path) -> Result<(), FilesystemError> {
         make_writable_beneath(&folder.join(name))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::path::Path;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::{TimedReadError, finish_within};
+
+    #[test]
+    fn an_operation_that_does_not_return_fails_within_its_time() {
+        let (never_sent, never_received) = mpsc::channel::<()>();
+        let stalled = finish_within(
+            Path::new("/stalled"),
+            Duration::from_millis(50),
+            move || {
+                let _ = never_received.recv();
+                Ok(())
+            },
+        );
+        assert!(matches!(stalled, Err(TimedReadError::OutOfTime { .. })));
+        drop(never_sent);
+    }
 }

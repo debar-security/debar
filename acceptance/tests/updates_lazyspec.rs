@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
+    clippy::expect_used,
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects
 )]
@@ -215,11 +216,26 @@ fn an_update_takes_only_whole_databases_their_publisher_signed() {
         assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
         assert!(text(&output.stderr).contains(name), "{REQUIREMENT}");
     }
+
+    let deployment = Deployment::new("control-characters", &["daily.cvd"]);
+    fs::write(
+        deployment.source.join("local\u{1b}[2J\nforged.hdb"),
+        b"forged",
+    )
+    .unwrap();
+    let output = deployment.update(&[]);
+    assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
+    let printed = text(&output.stderr);
+    assert!(
+        printed.contains("local\\u{1b}[2J\\u{a}forged.hdb") && !printed.contains('\u{1b}'),
+        "{REQUIREMENT}: {output:?}"
+    );
 }
 
 #[test]
-fn a_database_s_version_is_read_only_from_what_its_signature_covers() {
-    const REQUIREMENT: &str = "A Database's Version Is Read Only From What Its Signature Covers";
+fn a_database_s_name_and_version_are_read_only_from_what_its_signature_covers() {
+    const REQUIREMENT: &str =
+        "A Database's Name And Version Are Read Only From What Its Signature Covers";
     for with_its_signature_renamed in [true, false] {
         let deployment = Deployment::new("relabelled", &["main.cvd", "main-63.cvd.sign"]);
         let database = deployment.source.join("main.cvd");
@@ -234,6 +250,24 @@ fn a_database_s_version_is_read_only_from_what_its_signature_covers() {
         let output = deployment.update(&[]);
         assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
     }
+
+    let deployment = Deployment::new("renamed", &["bytecode.cvd", "bytecode-339.cvd.sign"]);
+    fs::rename(
+        deployment.source.join("bytecode.cvd"),
+        deployment.source.join("main.cvd"),
+    )
+    .unwrap();
+    fs::rename(
+        deployment.source.join("bytecode-339.cvd.sign"),
+        deployment.source.join("main-339.cvd.sign"),
+    )
+    .unwrap();
+    let output = deployment.update(&[]);
+    assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("(bytecode)"),
+        "{REQUIREMENT}: {output:?}"
+    );
 
     let deployment = Deployment::new(
         "header-signed",
@@ -261,6 +295,20 @@ fn an_update_refuses_a_database_below_its_floor() {
     assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
     assert!(
         text(&output.stderr).contains("below its floor 64"),
+        "{REQUIREMENT}: {output:?}"
+    );
+
+    let deployment = Deployment::new("kept-below-a-raised-floor", EVERY_PINNED_FILE.as_slice());
+    let output = deployment.update(&[]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    let published = deployment.published();
+    for file in ["main.cvd", "main-63.cvd.sign"] {
+        fs::remove_file(deployment.source.join(file)).unwrap();
+    }
+    let output = deployment.update(&["--update.minimum-versions=main:64"]);
+    assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("main version 63 is below its floor 64"),
         "{REQUIREMENT}: {output:?}"
     );
 }

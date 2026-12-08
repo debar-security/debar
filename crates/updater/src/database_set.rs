@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+use debar_clamav_update_rules::RELEASE_FLOORS;
+
+use crate::UpdateSettings;
 use crate::generations::Generation;
 use crate::staging::TakenDatabase;
 use crate::update_error::UpdateError;
@@ -64,9 +67,10 @@ impl DatabaseSet {
         current: Option<&Generation>,
         offered: Vec<TakenDatabase>,
         minimum_versions: &MinimumVersions<'_>,
+        settings: &UpdateSettings,
     ) -> Result<Self, UpdateError> {
         let current_records = match current {
-            Some(current) => current.records()?,
+            Some(current) => current.records(settings)?,
             None => Vec::new(),
         };
         let current_version = |name: &str| {
@@ -78,27 +82,20 @@ impl DatabaseSet {
         let mut taken = Vec::new();
         for database in offered {
             let record = &database.record;
-            let floors = [
-                (database.release_floor, FloorSource::ThisRelease),
-                (
-                    current_version(&record.name),
-                    FloorSource::CurrentGeneration,
-                ),
-                (
-                    minimum_versions.of(&record.name),
-                    FloorSource::MinimumVersions,
-                ),
-            ];
-            for (floor, floor_from) in floors {
-                if let Some(floor) = floor.filter(|floor| record.version < *floor) {
-                    return Err(UpdateError::BelowItsFloor {
-                        database: record.name.clone(),
-                        version: record.version,
-                        floor,
-                        floor_from,
-                    });
-                }
-            }
+            refuse_below_a_floor(
+                record,
+                [
+                    (release_floor(&record.name), FloorSource::ThisRelease),
+                    (
+                        current_version(&record.name),
+                        FloorSource::CurrentGeneration,
+                    ),
+                    (
+                        minimum_versions.of(&record.name),
+                        FloorSource::MinimumVersions,
+                    ),
+                ],
+            )?;
             if current_version(&record.name) != Some(record.version) {
                 taken.push(database);
             }
@@ -107,6 +104,18 @@ impl DatabaseSet {
             .into_iter()
             .filter(|record| !taken.iter().any(|taken| taken.record.name == record.name))
             .collect();
+        for record in &kept {
+            refuse_below_a_floor(
+                record,
+                [
+                    (release_floor(&record.name), FloorSource::ThisRelease),
+                    (
+                        minimum_versions.of(&record.name),
+                        FloorSource::MinimumVersions,
+                    ),
+                ],
+            )?;
+        }
         if kept.is_empty() && taken.is_empty() {
             return Err(UpdateError::NoDatabases);
         }
@@ -142,6 +151,30 @@ impl DatabaseSet {
             .map(|record| record.bytes)
             .fold(0, u64::saturating_add)
     }
+}
+
+fn release_floor(database: &str) -> Option<u32> {
+    RELEASE_FLOORS
+        .iter()
+        .find(|(name, _)| *name == database)
+        .map(|(_, version)| *version)
+}
+
+fn refuse_below_a_floor<const FLOORS: usize>(
+    record: &DatabaseRecord,
+    floors: [(Option<u32>, FloorSource); FLOORS],
+) -> Result<(), UpdateError> {
+    for (floor, floor_from) in floors {
+        if let Some(floor) = floor.filter(|floor| record.version < *floor) {
+            return Err(UpdateError::BelowItsFloor {
+                database: record.name.clone(),
+                version: record.version,
+                floor,
+                floor_from,
+            });
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn refuse_a_stale_set(

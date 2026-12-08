@@ -10,7 +10,8 @@ use debar_interfaces::check_image_as_a_scanner_would;
 use debar_interfaces::{
     EffectiveSettings, FileResult, GivenSettings, Listing, Outcome, OutputFormat, Provenance,
     ScanEnd, image_digest, json_line, matched_content_lines, measure_scan, ready_image,
-    scan_exit_code, scan_paths, settings_listing, text_line, write_comparison_report,
+    scan_exit_code, scan_paths, settings_listing, terminal_safe, text_line,
+    write_comparison_report,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
@@ -22,7 +23,7 @@ use debar_scan::{
     NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SpillOfTheProcess,
 };
 use debar_updater::{
-    CompileConfinement, DatabaseRecord, SignedTime, UpdateOutcome, update_from_folder,
+    CompileConfinement, DatabaseRecord, Publication, SignedTime, UpdateOutcome, update_from_folder,
 };
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
@@ -52,9 +53,12 @@ const UPDATE_USAGE: &str = "usage: debar update --from FOLDER [--settings-file F
   and publishes it at image.path by one rename, as a new generation in update.directory.\n\
   Settings are given as debar settings takes them. Exits 0 when it publishes a new image or\n\
   finds nothing new, 1 when the update is refused or fails, leaving the current image as it\n\
-  was, and 4 when the options or settings are refused.";
+  was, 2 when it published the new image but a step after the publishing rename failed (the\n\
+  image is published; the warning says what may need attention), and 4 when the options or\n\
+  settings are refused.";
 
 const UPDATE_REFUSED: u8 = 1;
+const UPDATE_PUBLISHED_WITH_WARNINGS: u8 = 2;
 const FROM_OPTION: &str = "--from";
 
 const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
@@ -471,13 +475,23 @@ fn update_command(options: &[OsString]) -> ExitCode {
     };
     match update_from_folder(&settings, &from, &check_image_as_a_scanner_would) {
         Ok(outcome) => {
-            println!("{}", update_outcome_line(&outcome));
-            ExitCode::SUCCESS
+            println!("{}", terminal_safe(&update_outcome_line(&outcome)));
+            if let UpdateOutcome::PublishedWithWarnings { warnings, .. } = &outcome {
+                for warning in warnings {
+                    eprintln!("debar: warning: {}", terminal_safe(&warning.to_string()));
+                }
+                ExitCode::from(UPDATE_PUBLISHED_WITH_WARNINGS)
+            } else {
+                ExitCode::SUCCESS
+            }
         }
         Err(error) => {
             eprintln!(
-                "debar: the update is refused, and {} is unchanged: {error}",
-                settings.image_path.display()
+                "{}",
+                terminal_safe(&format!(
+                    "debar: the update is refused, and {} is unchanged: {error}",
+                    settings.image_path.display()
+                ))
             );
             ExitCode::from(UPDATE_REFUSED)
         }
@@ -499,10 +513,19 @@ fn update_outcome_line(outcome: &UpdateOutcome) -> String {
             .join(", ")
     };
     match outcome {
-        UpdateOutcome::Published {
+        UpdateOutcome::Published(Publication {
             generation,
             databases,
             confinement,
+        })
+        | UpdateOutcome::PublishedWithWarnings {
+            publication:
+                Publication {
+                    generation,
+                    databases,
+                    confinement,
+                },
+            ..
         } => {
             let confinement = match confinement {
                 CompileConfinement::Confined => "compiled confined".to_owned(),

@@ -20,15 +20,18 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - A database changed by one byte is refused, with its detached signature and without it.
 - A folder holding a locally patched, unsigned or loose database is refused.
 - A refused update exits 1, says `image.path` is unchanged, and leaves it as it was: the same file, or none.
+- A source file's name is printed with its control characters escaped.
 
-## A Database's Version Is Read Only From What Its Signature Covers
+## A Database's Name And Version Are Read Only From What Its Signature Covers
 
 - An old database whose header claims a newer version is refused, with its detached signature renamed to match and without it.
+- A database renamed to another database's name is refused, with its detached signature renamed to match.
 - A database signed only by the signature in its header is taken, with the version its signed contents carry.
 
 ## An Update Refuses A Database Below Its Floor
 
 - A database below `update.minimum-versions` is refused, naming the floor.
+- A database the current generation holds is refused when a raised `update.minimum-versions` puts it below its floor.
 
 ## An Update Refuses A Set Whose Newest Signature Is Older Than update.max-age
 

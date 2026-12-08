@@ -57,6 +57,7 @@ fn the_first_line_of_the_first_index_member_gives_the_version_and_signed_time() 
     assert_eq!(
         signed_index_line(&payload),
         Ok(SignedIndexLine {
+            database: "daily".to_owned(),
             version: Some(28_200),
             build_seconds: Some(1_790_000_000),
         })
@@ -83,6 +84,7 @@ fn an_index_line_without_a_build_time_gives_no_signed_time() {
     assert_eq!(
         signed_index_line(&payload),
         Ok(SignedIndexLine {
+            database: "main".to_owned(),
             version: Some(63),
             build_seconds: None,
         })

@@ -1,13 +1,14 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use debar_clamav_update_rules::{
-    RELEASE_FLOORS, SignatureForm, UpdateFile, detached_signature_name, update_file,
-    verify_whole_database,
+    SignatureForm, UpdateFile, detached_signature_name, update_file, verify_whole_database,
 };
 use debar_platform::filesystem::{
-    FilesystemError, make_private_folder, names_in, read_file, read_regular_file_within,
-    remove_folder_and_contents, size_of, write_new_read_only_file,
+    FilesystemError, make_private_folder, names_in, names_in_within, read_file,
+    read_regular_file_within, remove_folder_and_contents, size_of, size_of_within,
+    write_new_read_only_file,
 };
 use debar_platform::randomness::fill_with_random_bytes;
 
@@ -21,7 +22,6 @@ const RANDOM_NAME_BYTES: usize = 8;
 
 pub(crate) struct TakenDatabase {
     pub(crate) record: DatabaseRecord,
-    pub(crate) release_floor: Option<u32>,
     pub(crate) files: Vec<PathBuf>,
 }
 
@@ -47,7 +47,7 @@ impl Staging {
         settings: &UpdateSettings,
     ) -> Result<(), UpdateError> {
         let received = self.folder.join(RECEIVED_FOLDER);
-        for name in text_names_in(source)? {
+        for name in text_names_in_within(source, settings.download_time)? {
             let contents = read_regular_file_within(
                 &source.join(&name),
                 settings.download_size,
@@ -103,10 +103,6 @@ fn verified_database(
     for kept in &files {
         bytes = bytes.saturating_add(size_of(kept).map_err(UpdateError::Filesystem)?);
     }
-    let release_floor = RELEASE_FLOORS
-        .iter()
-        .find(|(name, _)| *name == verified.name)
-        .map(|(_, version)| *version);
     Ok(TakenDatabase {
         record: DatabaseRecord {
             name: verified.name,
@@ -120,7 +116,6 @@ fn verified_database(
                 .filter_map(|kept| kept.file_name()?.to_str().map(str::to_owned))
                 .collect(),
         },
-        release_floor,
         files,
     })
 }
@@ -128,6 +123,20 @@ fn verified_database(
 pub(crate) fn text_names_in(folder: &Path) -> Result<Vec<String>, UpdateError> {
     names_in(folder)
         .map_err(UpdateError::Filesystem)?
+        .into_iter()
+        .map(|name| {
+            name.into_string()
+                .map_err(|name| UpdateError::FileNameNotText(folder.join(name)))
+        })
+        .collect()
+}
+
+pub(crate) fn text_names_in_within(
+    folder: &Path,
+    time: Duration,
+) -> Result<Vec<String>, UpdateError> {
+    names_in_within(folder, time)
+        .map_err(UpdateError::SourceRead)?
         .into_iter()
         .map(|name| {
             name.into_string()
@@ -145,10 +154,11 @@ pub(crate) fn random_name(prefix: &str) -> Result<String, UpdateError> {
     }))
 }
 
-pub(crate) fn bytes_in(source: &Path) -> Result<u64, UpdateError> {
+pub(crate) fn bytes_in(source: &Path, time: Duration) -> Result<u64, UpdateError> {
     let mut bytes = 0u64;
-    for name in text_names_in(source)? {
-        bytes = bytes.saturating_add(size_of(&source.join(name)).map_err(UpdateError::Filesystem)?);
+    for name in text_names_in_within(source, time)? {
+        let size = size_of_within(&source.join(name), time).map_err(UpdateError::SourceRead)?;
+        bytes = bytes.saturating_add(size);
     }
     Ok(bytes)
 }

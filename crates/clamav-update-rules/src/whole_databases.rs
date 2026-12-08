@@ -5,7 +5,7 @@ use crate::header::{
     ContainerHeader, HEADER_LENGTH, HeaderError, SignatureForm, SignatureRefused, read_header,
     verify_signature,
 };
-use crate::signed_index::{SignedIndexError, signed_index_line};
+use crate::signed_index::{SignedIndexError, SignedIndexLine, signed_index_line};
 
 const WHOLE_DATABASE_SUFFIX: &str = ".cvd";
 const DETACHED_SIGNATURE_SUFFIX: &str = ".cvd.sign";
@@ -78,6 +78,10 @@ pub enum VerificationError {
         in_header: u32,
         signed: Option<u64>,
     },
+    NameNotSigned {
+        file: String,
+        signed: String,
+    },
 }
 
 impl fmt::Display for VerificationError {
@@ -105,6 +109,10 @@ impl fmt::Display for VerificationError {
                     "{file}: the header says version {in_header}, but the signed .info line names none"
                 ),
             },
+            Self::NameNotSigned { file, signed } => write!(
+                formatter,
+                "{file} is named for another database than the one its signed contents hold ({signed})"
+            ),
         }
     }
 }
@@ -142,9 +150,16 @@ pub fn verify_whole_database(
                 reason,
             },
         })?;
+    let index = signed_index(file_name, contents, &header)?;
+    if index.database != name {
+        return Err(VerificationError::NameNotSigned {
+            file: file_name.to_owned(),
+            signed: index.database,
+        });
+    }
     let signed_seconds = match form {
         SignatureForm::Detached => Some(header.build_seconds),
-        SignatureForm::Header => signed_by_the_index_line(file_name, contents, &header)?,
+        SignatureForm::Header => index.build_seconds,
     };
     Ok(VerifiedDatabase {
         name,
@@ -163,22 +178,22 @@ fn whole_database_name(file_name: &str) -> Result<String, VerificationError> {
     }
 }
 
-fn signed_by_the_index_line(
+fn signed_index(
     file_name: &str,
     contents: &[u8],
     header: &ContainerHeader,
-) -> Result<Option<u64>, VerificationError> {
+) -> Result<SignedIndexLine, VerificationError> {
     let payload = contents.get(HEADER_LENGTH..).unwrap_or_default();
-    let line = signed_index_line(payload).map_err(|reason| VerificationError::SignedIndex {
+    let index = signed_index_line(payload).map_err(|reason| VerificationError::SignedIndex {
         file: file_name.to_owned(),
         reason,
     })?;
-    if line.version != Some(u64::from(header.version)) {
+    if index.version != Some(u64::from(header.version)) {
         return Err(VerificationError::VersionNotSigned {
             file: file_name.to_owned(),
             in_header: header.version,
-            signed: line.version,
+            signed: index.version,
         });
     }
-    Ok(line.build_seconds)
+    Ok(index)
 }
