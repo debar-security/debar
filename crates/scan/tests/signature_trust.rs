@@ -395,12 +395,13 @@ fn a_certificate_table_is_examined_on_the_trust_time_alone() {
 
 #[derive(Default)]
 struct Cacheability {
-    finished: Vec<(LayerId, bool)>,
+    finished: Vec<(LayerId, bool, u64)>,
 }
 
 impl ObjectObserver for Cacheability {
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
-        self.finished.push((object.layer, object.cacheable));
+        self.finished
+            .push((object.layer, object.cacheable, object.bytes.length()));
     }
 }
 
@@ -441,7 +442,7 @@ fn a_certificate_table_cut_short_by_a_limit_is_never_cacheable() {
         cacheability
             .finished
             .iter()
-            .all(|(_, cacheable)| !cacheable),
+            .all(|(_, cacheable, _)| !cacheable),
         "a table whose scan a limit cut short, and the file holding it, are not cacheable: {:?}",
         cacheability.finished
     );
@@ -525,6 +526,13 @@ fn an_executable_whose_bytes_are_produced_again_is_never_judged_for_trust() {
         .end()
         .finish();
     let file = ContainerWriter::new().regenerated(&signed).end().finish();
+    let held_whole = scanned_with_trust(&signed, CertificateTrust::ByTrustingRules);
+    assert_eq!(
+        held_whole.verdict,
+        Verdict::Trusted,
+        "the same signed container held whole is trusted: {:?}",
+        held_whole.limits
+    );
 
     let trusting = scanned_with_trust(&file, CertificateTrust::ByTrustingRules);
     let not_trusting = scanned_with_trust(&file, CertificateTrust::Never);
@@ -534,4 +542,62 @@ fn an_executable_whose_bytes_are_produced_again_is_never_judged_for_trust() {
     assert_eq!(trusting.verdict, not_trusting.verdict);
     assert_eq!(reported_names(&trusting), reported_names(&not_trusting));
     assert_eq!(limits_named(&trusting), limits_named(&not_trusting));
+}
+
+fn scanned_with_a_short_trust_time(file: &[u8], cacheability: &mut Cacheability) -> ScanReport {
+    let image = signed_test_container_image_builder()
+        .unwrap()
+        .finish()
+        .unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        ..ScanSettings::default()
+    };
+    settings.limits.longest_certificate_trust = Some(TRUST_TIME_SHORTER_THAN_THE_TABLE);
+    scan_with_modules(
+        &image,
+        &Held(file),
+        &settings,
+        FormatModules::new(LISTING_CERTIFICATES),
+        cacheability,
+    )
+}
+
+#[test]
+fn an_executable_left_untrusted_because_the_trust_time_ran_out_is_never_cacheable() {
+    let signed = ContainerWriter::new()
+        .trusted_by_its_signature(CLEAN_TABLE)
+        .end()
+        .finish();
+    let alone = scanned_with_a_short_trust_time(&signed, &mut Cacheability::default());
+    assert_eq!(
+        alone.verdict,
+        Verdict::Trusted,
+        "trusted alone: {:?}",
+        alone.limits
+    );
+    let file = ContainerWriter::new()
+        .stored(&signed_container_with_a_costly_table())
+        .stored(&signed)
+        .end()
+        .finish();
+    let mut cacheability = Cacheability::default();
+
+    let report = scanned_with_a_short_trust_time(&file, &mut cacheability);
+
+    assert_ne!(report.verdict, Verdict::Trusted);
+    let signed_length = ObjectBytes::length(signed.as_slice());
+    let later: Vec<bool> = cacheability
+        .finished
+        .iter()
+        .filter(|(_, _, length)| *length == signed_length)
+        .map(|(_, cacheable, _)| *cacheable)
+        .collect();
+    assert_eq!(
+        later,
+        vec![false],
+        "the later executable, untrusted only because the trust time ran out, is not cacheable: {:?}",
+        cacheability.finished
+    );
 }

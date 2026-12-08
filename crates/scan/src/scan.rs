@@ -527,6 +527,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let the_scans_ledger = self.ledger.charging_trust_instead(trust_work.clone());
         let done = work(self);
         let ended_or_not = if self.ledger.signature_trusts_work_ended() {
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
             TrustsWork::Ended
         } else {
             TrustsWork::Continues
