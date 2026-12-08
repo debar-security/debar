@@ -164,6 +164,7 @@ pub(crate) struct LogicalState<'m> {
     counts: BTreeMap<u32, SubsignatureCount>,
     armed: Vec<u64>,
     armed_in_order: Vec<u32>,
+    left_incomplete: Vec<u64>,
     second_pass_wanted: bool,
 }
 
@@ -199,6 +200,7 @@ impl<'m> LogicalState<'m> {
             counts: BTreeMap::new(),
             armed: Vec::new(),
             armed_in_order: Vec::new(),
+            left_incomplete: Vec::new(),
             second_pass_wanted: false,
         }
     }
@@ -208,6 +210,10 @@ impl<'m> LogicalState<'m> {
             group: self.group,
             reason,
         })
+    }
+
+    pub(crate) fn leave_incomplete(&mut self, id: LogicalSignatureId) {
+        set_bit(&mut self.left_incomplete, id.0, self.view.signature_count());
     }
 
     pub(crate) fn is_armed(&self, id: LogicalSignatureId) -> bool {
@@ -451,7 +457,11 @@ impl<'m> LogicalState<'m> {
         candidates.extend(self.view.holding_with_no_matches().map(|id| id.0));
         candidates.sort_unstable();
         candidates.dedup();
-        for id in candidates.into_iter().map(LogicalSignatureId) {
+        for id in candidates
+            .into_iter()
+            .filter(|id| !bit_is_set(&self.left_incomplete, *id))
+            .map(LogicalSignatureId)
+        {
             let record = self
                 .view
                 .signature(id)

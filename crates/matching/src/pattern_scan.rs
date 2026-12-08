@@ -1707,7 +1707,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 .min(probe_limit);
             self.probe(pass_end)?;
             self.verify_ready()?;
-            self.give_up_waiting_beyond_their_bound();
+            self.give_up_waiting_beyond_their_bound()?;
         }
         if complete {
             while let Some(candidate) = self.positional.pop_front() {
@@ -1715,21 +1715,39 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             }
         }
         self.verify_ready()?;
-        self.give_up_waiting_beyond_their_bound();
+        self.give_up_waiting_beyond_their_bound()?;
         self.release_unneeded();
         Ok(())
     }
 
-    fn give_up_waiting_beyond_their_bound(&mut self) {
+    fn give_up_waiting_beyond_their_bound(&mut self) -> Result<(), PatternScanError> {
         let Some(bound) = self.settings.bounds.waiting_candidates else {
-            return;
+            return Ok(());
         };
         if self.far_reaching.entries() <= bound {
-            return;
+            return Ok(());
+        }
+        let given_up: Vec<SignatureKey> = self.far_reaching.signatures().collect();
+        for key in given_up {
+            self.leave_incomplete(key)?;
         }
         self.far_reaching.clear();
         self.programs_waiting_far.clear();
         self.waiting_far = WaitingFar::GivenUpPastTheBound;
+        Ok(())
+    }
+
+    fn leave_incomplete(&mut self, key: SignatureKey) -> Result<(), PatternScanError> {
+        let Some(group) = self.groups.get_mut(key.group) else {
+            return Ok(());
+        };
+        let record = group.view.signature(PatternSignatureId(key.signature))?;
+        if let RecordedOutcome::Subsignature { logical, .. } = record.outcome
+            && let Some(state) = group.logical.as_mut()
+        {
+            state.leave_incomplete(logical);
+        }
+        Ok(())
     }
 
     fn probe(&mut self, pass_end: u64) -> Result<(), PatternScanError> {
@@ -1974,7 +1992,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn insert_in_order(&mut self, candidate: Candidate) {
-        if candidate.reaches_beyond(self.settings.bounds.queued_reach, self.object_length) {
+        if candidate.reaches_beyond(self.settings.bounds.queued_reach, self.object_length)
+            && !self.finds_a_type(&candidate)
+        {
             self.arriving_far.push(candidate);
         } else {
             self.insert_in_queue(candidate);
@@ -1988,9 +2008,25 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.queue.insert(at, candidate);
     }
 
+    #[cold]
+    fn finds_a_type(&self, candidate: &Candidate) -> bool {
+        self.groups
+            .get(candidate.group)
+            .and_then(|group| {
+                let header = group.view.program_header(candidate.program).ok()?;
+                group
+                    .view
+                    .signature(PatternSignatureId(header.signature.get()))
+                    .ok()
+            })
+            .is_some_and(|record| matches!(record.outcome, RecordedOutcome::TypeFound(_)))
+    }
+
     #[inline]
     fn queue_or_wait_far(&mut self, candidate: Candidate) {
-        if candidate.reaches_beyond(self.settings.bounds.queued_reach, self.object_length) {
+        if candidate.reaches_beyond(self.settings.bounds.queued_reach, self.object_length)
+            && !self.finds_a_type(&candidate)
+        {
             self.arriving_far.push(candidate);
         } else {
             self.queue.push_back(candidate);
@@ -2171,7 +2207,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 candidate.first_start,
                 candidate,
             );
-            self.give_up_waiting_beyond_their_bound();
+            self.give_up_waiting_beyond_their_bound()?;
             return Ok(true);
         }
         self.verify(&candidate)?;
@@ -2191,15 +2227,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     #[inline(never)]
     fn wait_arrivals(&mut self) -> Result<(), PatternScanError> {
         for candidate in std::mem::take(&mut self.arriving_far) {
-            if let Some(queued) = self.wait_far(candidate)? {
-                self.insert_in_queue(queued);
-            }
-            self.give_up_waiting_beyond_their_bound();
+            self.wait_far(candidate)?;
+            self.give_up_waiting_beyond_their_bound()?;
         }
         Ok(())
     }
 
-    fn wait_far(&mut self, candidate: Candidate) -> Result<Option<Candidate>, PatternScanError> {
+    fn wait_far(&mut self, candidate: Candidate) -> Result<(), PatternScanError> {
         let signature = self.signature_of(&candidate)?;
         let record = self
             .groups
@@ -2207,9 +2241,6 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .ok_or(GroupMalformed::UnknownProgram(candidate.program))?
             .view
             .signature(PatternSignatureId(signature.signature))?;
-        if matches!(record.outcome, RecordedOutcome::TypeFound(_)) {
-            return Ok(Some(candidate));
-        }
         if self.programs_waiting_far.is_empty() {
             self.programs_waiting_far = self
                 .groups
@@ -2229,7 +2260,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             first_start: candidate.first_start,
         };
         self.far_reaching.wait(place, signature, candidate);
-        Ok(None)
+        Ok(())
     }
 
     fn forget_programs_waiting_far(
@@ -2303,7 +2334,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if self.far_reaching.waits_before(signature, place.anchor) {
             self.far_reaching
                 .hold(signature, place.anchor, place.first_start, candidate);
-            self.give_up_waiting_beyond_their_bound();
+            self.give_up_waiting_beyond_their_bound()?;
             return Ok(());
         }
         self.verify(&candidate)?;

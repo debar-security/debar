@@ -171,6 +171,13 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
             .collect()
     }
 
+    pub(crate) fn signatures(&self) -> impl Iterator<Item = K> + '_ {
+        self.waiting_anchors
+            .keys()
+            .chain(self.held_in_anchor_order.keys())
+            .copied()
+    }
+
     pub(crate) fn earliest_anchor(&self) -> Option<u64> {
         self.anchors.least()
     }

@@ -691,6 +691,117 @@ fn a_type_recognition_pattern_is_found_at_every_offset_it_matches() {
     assert_eq!(offsets, [2, 10]);
 }
 
+#[test]
+fn types_found_at_one_offset_keep_their_order_whether_or_not_one_waits_beside_the_queue() {
+    const RECOGNITION: SignatureGroup = SignatureGroup(15);
+    let reach = MatchingBounds::DEFAULT.queued_reach.unwrap();
+    let gap = u32::try_from(reach).unwrap().saturating_add(1);
+    let mark = || {
+        b"MARK"
+            .iter()
+            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+    };
+    let within: Vec<PatternElement> = mark().collect();
+    let beyond: Vec<PatternElement> = mark()
+        .chain([
+            PatternElement::Gap {
+                minimum: gap,
+                maximum: Some(gap),
+            },
+            PatternElement::Byte(MaskedByte::exactly(b'Z')),
+        ])
+        .collect();
+    let mut object = b"..MARK".to_vec();
+    object.resize(6 + usize::try_from(gap).unwrap(), b'.');
+    object.extend_from_slice(b"Z..");
+    for in_order in [
+        [(&beyond, ObjectKind::Rar), (&within, ObjectKind::Zip)],
+        [(&within, ObjectKind::Zip), (&beyond, ObjectKind::Rar)],
+    ] {
+        let mut builder = ImageBuilder::new();
+        for (elements, found) in in_order {
+            builder
+                .add_pattern_signature(&PatternSignature {
+                    group: RECOGNITION,
+                    category: Category::Malware,
+                    placement: Placement::Anywhere,
+                    report_rank: 0,
+                    pattern: &Pattern {
+                        before: None,
+                        elements: elements.clone(),
+                        after: None,
+                    },
+                    outcome: PatternOutcome::TypeFound(TypeFinding {
+                        found,
+                        required: None,
+                    }),
+                })
+                .unwrap();
+        }
+        recognising_types_in(&mut builder, RECOGNITION);
+        let bytes = builder.finish().unwrap();
+        let image = Image::open(&bytes).unwrap();
+        let types_found = |bounds: &MatchingBounds| {
+            let request = PatternRequest {
+                selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
+                settings: PatternSettings {
+                    bounds,
+                    potentially_unwanted: false,
+                    unwanted_categories: UnwantedCategories::Every,
+                    every_match: false,
+                    largest_object_for_regular_expressions: None,
+                },
+                object_length: object.len() as u64,
+                context: ObjectContext::TOP_LEVEL,
+                image_fuzzy_hash: None,
+            };
+            scan_object(&image, request, || Ok(None), &object)
+                .unwrap()
+                .types_found
+                .iter()
+                .map(|found| (found.kind, found.offset))
+                .collect::<Vec<_>>()
+        };
+        let in_anchor_order = types_found(&MatchingBounds {
+            queued_reach: None,
+            ..MatchingBounds::DEFAULT
+        });
+        assert_eq!(in_anchor_order.len(), 2, "{in_anchor_order:?}");
+        assert_eq!(
+            types_found(&MatchingBounds::DEFAULT),
+            in_anchor_order,
+            "added in the order {:?}",
+            in_order.map(|(_, kind)| kind)
+        );
+    }
+}
+
+fn recognising_types_in(builder: &mut ImageBuilder, recognition: SignatureGroup) {
+    builder.set_typing(TypingRules {
+        prefix_length: 16,
+        recognition_group: Some(recognition),
+        text_bytes: ByteSet::of(0x20..=0x7e),
+        wide_text_retry: None,
+        most_found_at_offsets: 10,
+    });
+    builder.describe_object_kind(
+        ObjectKind::BinaryData,
+        KindDescription {
+            format_name: "binary data".to_owned(),
+            groups: vec![GENERIC],
+            recognition: RecognitionRank::default(),
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: true,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: false,
+        },
+    );
+}
+
 const LETTERS_AND_SPACES: [u8; 6] = [0x41, 0x42, 0x61, 0x62, 0x0a, 0x20];
 
 fn letter_or_space(random: &mut Random) -> u8 {

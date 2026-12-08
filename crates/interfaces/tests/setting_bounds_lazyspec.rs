@@ -5035,6 +5035,45 @@ fn a_long_gap_waits_where_a_short_pattern_does_not(requirement: &str) {
     }
 }
 
+const ABSENT_AT_THE_END: &str = "Test.AbsentAtTheEnd";
+const LOST_NOTHING: &str = "Test.LostNothing";
+
+fn a_given_up_subsignature_is_not_counted_as_absent(requirement: &str) {
+    let waits_for_the_end = Subsignature::Content(ContentSubsignature {
+        placement: Placement::FromStart {
+            distance: 0,
+            shift: WAITED_ACROSS_BYTES,
+        },
+        patterns: vec![exact(FOUND_AT_THE_END)],
+    });
+    let absent_and_other = Expression::All(Box::new(found_exactly(0, 0)), Box::new(leaf(1)));
+    let image = logical_image(&[
+        (
+            ABSENT_AT_THE_END,
+            absent_and_other,
+            vec![waits_for_the_end, content(b"OTHERBODY")],
+        ),
+        (LOST_NOTHING, leaf(0), vec![content(b"OTHERBODY")]),
+    ]);
+    let object = found_at_the_end_after_waiting(b"....OTHERBODY....");
+    let setting = "memory.waiting-candidates";
+    for (value, limits) in [
+        (Some("0"), vec![Limit::WaitingCandidates]),
+        (None, Vec::new()),
+    ] {
+        let given: Vec<(&str, String)> = value
+            .map(|value| (setting, value.to_owned()))
+            .into_iter()
+            .collect();
+        let (found, named, _) = found_and_limits(&image, &object, &given);
+        assert_eq!(
+            (found, named),
+            (vec![LOST_NOTHING.to_owned()], limits),
+            "{requirement}: at {value:?}, a logical signature whose subsignature was given up is not evaluated as if it were absent"
+        );
+    }
+}
+
 #[test]
 fn memory_waiting_candidates_bounds_the_candidates_kept_waiting_for_bytes_far_ahead() {
     const REQUIREMENT: &str =
@@ -5056,6 +5095,7 @@ fn memory_waiting_candidates_bounds_the_candidates_kept_waiting_for_bytes_far_ah
         "{REQUIREMENT}: the scan that reached the bound is not complete: {completion:?}"
     );
     a_long_gap_waits_where_a_short_pattern_does_not(REQUIREMENT);
+    a_given_up_subsignature_is_not_counted_as_absent(REQUIREMENT);
     for allowed in [None, Some("1"), Some("unbounded")] {
         let given: Vec<(&str, String)> = allowed
             .map(|value| (setting, value.to_owned()))
