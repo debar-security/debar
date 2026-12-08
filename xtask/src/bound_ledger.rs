@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 70] = [
+pub const LEDGER: [RecordedBound; 84] = [
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
@@ -499,6 +499,104 @@ pub const LEDGER: [RecordedBound; 70] = [
         name: "HEADER_SEARCHED_WITHIN",
         basis: Basis::Observed {
             note: "knowledge/format-modules-documents.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder.rs",
+        name: "LONGEST_CODE",
+        basis: Basis::Format {
+            fact: "a Deflate code is at most 15 bits long",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder.rs",
+        name: "MOST_LITERAL_LENGTH_CODES",
+        basis: Basis::Format {
+            fact: "Deflate defines 286 literal and length codes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder.rs",
+        name: "MOST_DISTANCE_CODES",
+        basis: Basis::Format {
+            fact: "Deflate defines 30 distance codes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder.rs",
+        name: "LARGEST_WINDOW_BITS",
+        basis: Basis::Format {
+            fact: "a zlib stream's window is at most 2 to the 15th bytes, a window-bits value of 15",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzma_decoder.rs",
+        name: "LARGEST_COMBINED",
+        basis: Basis::Format {
+            fact: "the LZMA properties byte is (pb * 5 + lp) * 9 + lc with pb and lp at most 4 and lc at most 8, so at most 224",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzma_decoder.rs",
+        name: "LARGEST_POSITION_STATES",
+        basis: Basis::Format {
+            fact: "LZMA position bits are at most 4, so there are at most 16 position states",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzma_decoder.rs",
+        name: "LONGEST_SYMBOL_INPUT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-swf.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/flash/lzma_body.rs",
+        name: "LARGEST_DICTIONARY",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-swf.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables.rs",
+        name: "LARGEST_IMAGE",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables/attempts.rs",
+        name: "LARGEST_SKEW",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables/nrv_streams.rs",
+        name: "LARGEST_OFFSET_STEP",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables/nrv_streams.rs",
+        name: "LARGEST_LENGTH_STEP",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables/nrv_streams.rs",
+        name: "LARGEST_LENGTH_BEFORE_ITS_TWO",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upx_packed_executables/nrv_streams.rs",
+        name: "LARGEST_OFFSET_HIGH_PART",
+        basis: Basis::Observed {
+            note: "knowledge/upx.md",
         },
     },
 ];
