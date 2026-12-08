@@ -353,3 +353,26 @@ fn a_production_dropped_unfinished_after_a_spill_fault_fails_nothing() {
 
     assert!(kept.take_fault().is_none());
 }
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
+fn a_unit_written_over_a_freed_longer_one_keeps_none_of_its_bytes_and_spills_with_a_zero_tail() {
+    let (kept, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, a_spill());
+    let mut longer = kept.produce().unwrap();
+    longer.write(&vec![0xaa; 128 * 1024 + 1000]).unwrap();
+    drop(longer.finished());
+    let shorter_bytes = counting(3000);
+    let mut shorter = kept.produce().unwrap();
+    shorter.write(&shorter_bytes).unwrap();
+    let shorter = shorter.finished();
+
+    let chunk = kept.chunk_spilled_and_read_back(0).unwrap();
+
+    assert_eq!(read_whole(&*shorter), shorter_bytes);
+    assert_eq!(chunk.len(), 128 * 1024);
+    assert_eq!(chunk[..3000], shorter_bytes[..]);
+    assert!(chunk[3000..].iter().all(|byte| *byte == 0));
+}

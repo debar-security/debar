@@ -102,6 +102,17 @@ impl KeptBytes {
     }
 
     #[cfg(test)]
+    fn chunk_spilled_and_read_back(&self, index: usize) -> Option<Vec<u8>> {
+        let mut stack = self.stack.get()?.stack.borrow_mut();
+        stack.spill_chunk(index).ok()?;
+        stack.make_writable(index).ok()?;
+        match stack.chunks.get(index) {
+            Some(Chunk::InMemory { bytes, .. }) => Some(bytes.clone()),
+            Some(Chunk::Spilled { .. }) | None => None,
+        }
+    }
+
+    #[cfg(test)]
     fn chunks_spilled(&self) -> usize {
         self.stack.get().map_or(0, |stack| {
             stack
