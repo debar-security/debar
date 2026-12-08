@@ -9,6 +9,7 @@ unsound = "all"
 ignore = [
     { id = "RUSTSEC-2026-0649", reason = "not exposed: product code only writes JSON; the fixed 1.0.157 is under the 14-day age rule; remove when bumping, see #238" },
     { id = "RUSTSEC-2026-0650", reason = "not exposed: product code only writes JSON; the fixed 1.0.157 is under the 14-day age rule; remove when bumping, see #238" },
+    { id = "RUSTSEC-2026-0659", reason = "not exposed: product code only writes JSON and never deserializes into a map; remove when bumping, see #238" },
 ]
 
 [licenses]
