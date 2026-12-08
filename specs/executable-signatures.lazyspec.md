@@ -34,6 +34,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - A certificate whose validity does not end after it starts is skipped, reading a four-digit year as the reference scanner does: 2051 reads as 2020.
 - A certificate whose key is not RSA of 1,024 to 4,096 bits is skipped.
 - A version 2 certificate is skipped, as is one signed with MD2 or whose two signature algorithms differ.
+- When a certificate's two signature algorithms are compared, one Debar does not know counts as SHA-512 with RSA, so such a certificate beside SHA-512 with RSA is still blocked.
 - The other certificates in the same signature are still tested.
 
 ## A Blocked Certificate Stays Detected When Every Match Is Asked For, Even Where The File's Digest Matches

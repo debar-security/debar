@@ -102,6 +102,8 @@ fn is_scoped_name(name: &str) -> bool {
         .is_some_and(|(scope, setting)| words(scope) && words(setting))
 }
 
+const MOMENTS_THAT_BOUND_NOTHING: [&str; 1] = ["matching.certificate-validity-time"];
+
 #[test]
 fn every_setting_has_a_scoped_name_a_type_a_default_a_unit_and_a_description() {
     const REQUIREMENT: &str =
@@ -133,6 +135,13 @@ fn every_setting_has_a_scoped_name_a_type_a_default_a_unit_and_a_description() {
             fields["line"].starts_with(&format!("{name} = {} # ", fields["default"])),
             "{REQUIREMENT}: {name}"
         );
+        if fields["type"] == "moment" {
+            assert!(
+                MOMENTS_THAT_BOUND_NOTHING.contains(&name.as_str())
+                    && !fields.contains_key("bounds"),
+                "{REQUIREMENT}: {name} is a moment that is not known to bound nothing"
+            );
+        }
         if fields.contains_key("bounds") || !["switch", "moment"].contains(&fields["type"].as_str())
         {
             assert!(

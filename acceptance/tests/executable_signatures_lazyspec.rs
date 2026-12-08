@@ -22,9 +22,9 @@ use acceptance::database_container::unsigned_container;
 use acceptance::signed_executable::{
     Certificate, CertificateTableHeader, EC_PUBLIC_KEY, FIRST_CONTEXT, GENERALIZED_TIME,
     INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, OCTET_STRING, RSA_ENCRYPTION, SEQUENCE, SET,
-    SHA1_WITH_RSA, SIGNED_DATA, SignedData, UTC_TIME, algorithm, authenticode_sha256,
-    certificate_table, element, element_with_four_length_bytes, executable_signed_by,
-    name_contents, set_security_directory, signed_executable,
+    SHA1_WITH_RSA, SHA512_WITH_RSA, SIGNED_DATA, SignedData, UNKNOWN_SIGNATURE_ALGORITHM, UTC_TIME,
+    algorithm, authenticode_sha256, certificate_table, element, element_with_four_length_bytes,
+    executable_signed_by, name_contents, set_security_directory, signed_executable,
     signed_executable_whose_digest_matches, unsigned_executable, with_certificate_table,
 };
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
@@ -617,6 +617,13 @@ fn a_certificate_the_reference_scanner_skips_is_never_blocked() {
     let differing = skipped("Debar Test Differing", 10, &|certificate| {
         certificate.outer_algorithm = SHA1_WITH_RSA;
     });
+    let unknown_beside_sha512 = skipped("Debar Test Unknown Beside SHA-512", 11, &|certificate| {
+        certificate.inner_algorithm = UNKNOWN_SIGNATURE_ALGORITHM;
+        certificate.outer_algorithm = SHA512_WITH_RSA;
+    });
+    let unknown_beside_sha256 = skipped("Debar Test Unknown Beside SHA-256", 12, &|certificate| {
+        certificate.inner_algorithm = UNKNOWN_SIGNATURE_ALGORITHM;
+    });
     let every = [
         ("Test.Block.Leaf", &leaf),
         ("Test.Block.Ends2051", &ends_in_2051),
@@ -627,6 +634,8 @@ fn a_certificate_the_reference_scanner_skips_is_never_blocked() {
         ("Test.Block.VersionTwo", &version_two),
         ("Test.Block.Md2", &md2),
         ("Test.Block.Differing", &differing),
+        ("Test.Block.UnknownBesideSha512", &unknown_beside_sha512),
+        ("Test.Block.UnknownBesideSha256", &unknown_beside_sha256),
     ];
     let rules: Vec<Rule<'_>> = every
         .iter()
@@ -651,10 +660,11 @@ fn a_certificate_the_reference_scanner_skips_is_never_blocked() {
         sorted(&[
             "Test.Block.Leaf",
             "Test.Block.Ends2150",
-            "Test.Block.From2019To2051"
+            "Test.Block.From2019To2051",
+            "Test.Block.UnknownBesideSha512"
         ]),
         "{REQUIREMENT}: a four-digit year 2051 reads as 2020, so a certificate from 2020 to 2051 ends as it starts and is skipped; \
-         keys other than RSA of 1,024 to 4,096 bits, version 2, MD2 and differing algorithms are skipped; the others are still tested"
+         keys other than RSA of 1,024 to 4,096 bits, version 2, MD2 and differing algorithms are skipped, an unknown algorithm counting as SHA-512 with RSA; the others are still tested"
     );
 }
 
@@ -1770,7 +1780,6 @@ fn signing_times_read_within_their_field(requirement: &str, chain: &Chain) {
 }
 
 fn countersignatures_only_under_known_algorithms(requirement: &str, chain: &Chain) {
-    const UNKNOWN_ALGORITHM: &[u8] = &[0x2a, 0x03, 0x04, 0x05];
     let (directory, compiled) = root_trusted(
         "executable-signatures-countersignature-algorithm",
         chain,
@@ -1779,7 +1788,11 @@ fn countersignatures_only_under_known_algorithms(requirement: &str, chain: &Chai
     let certificates = [&chain.leaf, &chain.intermediate, &chain.stamper];
     for (signature_algorithm, trusts, case) in [
         (RSA_ENCRYPTION, true, "RSA"),
-        (UNKNOWN_ALGORITHM, false, "an algorithm Debar does not know"),
+        (
+            UNKNOWN_SIGNATURE_ALGORITHM,
+            false,
+            "an algorithm Debar does not know",
+        ),
     ] {
         let signing = Signing {
             countersigning: Some(Countersigning {

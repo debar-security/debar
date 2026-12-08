@@ -134,12 +134,12 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
         Version::Three => optional_fields(encoded, &mut fields)?,
     };
     let outer_algorithm = signature_algorithm(encoded, &mut certificate)?;
-    if inner_algorithm != outer_algorithm {
+    if inner_algorithm.as_the_reference_reads_it() != outer_algorithm.as_the_reference_reads_it() {
         return Err(Unread::Structure);
     }
-    let digest_algorithm = match inner_algorithm {
-        SignatureAlgorithm::Unknown => None,
-        known => Some(known.digest().ok_or(Unread::Structure)?),
+    let digest_algorithm = match (inner_algorithm, outer_algorithm) {
+        (SignatureAlgorithm::Unknown, _) | (_, SignatureAlgorithm::Unknown) => None,
+        (known, _) => Some(known.digest().ok_or(Unread::Structure)?),
     };
     let signature = encoded.expect(&mut certificate, BIT_STRING)?;
     if signature.contents.length > LONGEST_SIGNATURE || !certificate.is_empty() {
@@ -393,6 +393,13 @@ fn basic_constraints_allow_certificate_signing(
 }
 
 impl SignatureAlgorithm {
+    const fn as_the_reference_reads_it(self) -> Self {
+        match self {
+            Self::Unknown => Self::Sha512WithRsa,
+            known => known,
+        }
+    }
+
     pub const fn digest(self) -> Option<DigestAlgorithm> {
         match self {
             Self::Sha1WithRsa => Some(DigestAlgorithm::Sha1),
