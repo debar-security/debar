@@ -12,6 +12,7 @@ mod rar_archive;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
@@ -26,6 +27,7 @@ const FILE_TYPES: &str = "\
 0:0:52617221:RAR:CL_TYPE_ANY:CL_TYPE_RAR
 1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX
 0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 ";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const INNER: &str = "Test.Inner.UNOFFICIAL";
@@ -131,6 +133,47 @@ fn debar_scan(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]
         detections: texts("detections", "name"),
         limits_named: texts("findings", "limit"),
         finding_kinds: texts("findings", "kind"),
+    }
+}
+
+fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
+    directory: &Path,
+    compiled: &CompiledImage,
+    inside: &[u8],
+    file: &[u8],
+) {
+    const REQUIREMENT: &str = "limits.extra-files, limits.extra-size And limits.added-scan-time Leave Extra Content Out And Name Themselves";
+    for format in [Format::Rar4, Format::Rar5] {
+        let volume = Archive::new(
+            format,
+            &[
+                Entry::file("begun.txt", b"the start of a file").continued_after(),
+                Entry::file("after.txt", inside),
+            ],
+        )
+        .marked_as_a_volume()
+        .bytes();
+        let carrier = zip_archive(&[
+            Member::stored("volume.rar", &volume),
+            Member::stored("next.txt", file),
+        ]);
+
+        let out_of_time = debar_scan(
+            directory,
+            &compiled.image,
+            &carrier,
+            &["--limits.added-scan-time=0ms"],
+        );
+
+        assert_eq!(out_of_time.detections, [INNER], "{REQUIREMENT} {format:?}");
+        assert!(
+            out_of_time
+                .limits_named
+                .contains(&"added-scan-time".to_owned())
+                && !out_of_time.limits_named.contains(&"scan-time".to_owned()),
+            "{REQUIREMENT} {format:?} {:?}",
+            out_of_time.limits_named
+        );
     }
 }
 
@@ -275,6 +318,10 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
             "{REQUIREMENT} {setting}"
         );
     }
+
+    a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
+        &directory, &compiled, &inside, &file,
+    );
 
     let many_marks = self_extractor(&rar_archive(Format::Rar5, &[]).repeat(2_000));
     let queued = debar_scan(

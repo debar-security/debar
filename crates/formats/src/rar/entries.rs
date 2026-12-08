@@ -1,7 +1,7 @@
 use debar_image::FoundBy;
 use std::collections::VecDeque;
 
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact};
@@ -86,7 +86,10 @@ impl<'o> PartSource<'o> for Entries<'o> {
             match self.state {
                 State::Finished => return Ok(None),
                 State::Unopened => self.open(context)?,
-                State::Walking(walk) => self.next_block(walk, context)?,
+                State::Walking(walk) => {
+                    let read = self.next_block(walk, context);
+                    self.ended_if_the_work_beyond_the_reference_is_spent(read, context)?;
+                }
             }
         }
     }
@@ -500,6 +503,23 @@ impl Entries<'_> {
         }
         if let Some(work) = context.work_beyond_the_reference() {
             self.object = self.object.clone().read_again_and_metered_by(work);
+        }
+    }
+
+    fn ended_if_the_work_beyond_the_reference_is_spent(
+        &mut self,
+        read: Result<(), ModuleError>,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        match read {
+            Err(ModuleError::Input(InputError::WorkSpent))
+                if self.found_by() == FoundBy::DebarAlone =>
+            {
+                context.reached_silently(Limit::AddedScanTime);
+                self.finish();
+                Ok(())
+            }
+            read => read,
         }
     }
 
