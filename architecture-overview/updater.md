@@ -34,9 +34,9 @@ The operator's own unsigned files are never taken from either place. They are re
 
 ## Generations
 
-A **generation** is one image together with the verified databases it was built from. A generation is never changed once made, and the updater never compiles from anything but a generation's databases plus what it has just verified.
+A **generation** is one image together with every input it was built from: the verified databases, and a copy of the operator's own files from `update.own-databases` as they were when it was compiled. A generation is never changed once made, and the updater compiles only from a generation's own folder.
 
-- Generations live in `update.directory`, each a folder of its own holding its `databases` and its `image`, read-only.
+- Generations live in `update.directory`, each a folder of its own holding its `databases`, its `own-databases` copy and its `image`, read-only.
 - **The current generation is the one whose image is the file at `image.path`**: the same file, by a hard link, so one rename publishes a generation whole, and nothing else records which generation is current. `image.path` must be on the same filesystem as `update.directory`, or the updater refuses to start, naming both.
 - A new generation starts from hard links to the current generation's databases, with the newly verified databases beside them. It is complete, its image built and checked, before it is published.
 - The updater keeps `update.keep-previous` generations beside the current one, and removes the oldest beyond that after a publish. A process still mapping a removed image keeps a whole, unchanging file until it unmaps it: removing a name never touches the file a mapping holds, on the filesystems an image is mapped from in place ("Local only, or copied" below).
@@ -56,14 +56,15 @@ A **generation** is one image together with the verified databases it was built 
    - how a database is verified;
    - how old a database may be.
 
-   The updater knows none of these, and needs no service other than the folder or mirror. It hands the part the current generation's databases and a way to read from the source. The part answers with what to take: nothing, a patch from the version held, or a whole database.
+   The updater knows none of these, and needs no service other than the folder or mirror. It hands the part the current generation's databases and a way to read from the source. The part answers with what to take: nothing, a patch from the version held, or a whole database. Separately, the updater compares `update.own-databases` with the current generation's copy, by each file's name and digest; a change there alone makes a new generation and image, even when every part answers "nothing".
 2. **Take it into a private staging folder.** The staging folder is made exclusively under a random name inside `update.directory`, with mode 0700. It is swept as the spill's private directory is ([ARCHITECTURE.md](./ARCHITECTURE.md), "Setting the spill up"). Before anything is taken, the updater checks that the filesystem has room for the downloads and one image, and refuses the update otherwise, naming the space it needs.
-   - **From a folder,** each file is read through the filesystem gate, which bounds its size by `update.download-size`.
+   - **From a folder,** each file is read through the filesystem gate, which bounds its size by `update.download-size` and its time by `update.download-time`, as a download is. A read still blocked at that time, as on a stalled shared filesystem, fails the update loud, naming the file and the bound: the staging folder is discarded, the current generation stays, and the updater unlocks both locks itself before it ends, leaving the stalled read behind, so no stalled filesystem holds the locks.
    - **From a mirror,** every request goes through the network gate:
      - the response head is bounded to 16 KiB and 64 headers;
      - each download's size is bounded by `update.download-size` and its time by `update.download-time`;
      - a download receiving less than one byte a second for `update.receive-timeout` is ended;
      - at most 3 redirects are followed, and never from HTTPS to HTTP;
+     - proxy credentials are sent only to a proxy reached over HTTPS or on loopback; a proxy configured otherwise with credentials is refused at start, naming `update.proxy`, so the password never crosses a network in clear;
      - each mirror is tried at most `update.attempts` times before the next one in `update.mirrors`.
 
      When a mirror answers with a retry-later status, the updater keeps that time across runs. It stays away from that mirror until then, and reports the wait in its result and its exit status, never as an update made. The staging folder is bounded by `update.disk-space`. HTTP is allowed: integrity rests on the publisher's signature, not on the connection.
@@ -76,12 +77,12 @@ A **generation** is one image together with the verified databases it was built 
    Then:
    - **Signed.** Each database's signature must verify over the file as taken, before anything inside it is decompressed or read. The format part accepts the forms its publisher signs with. For the first format, there are two:
      - the detached signature, which covers the whole file, header included;
-     - when no detached signature verifies, the older signature in the header, which covers only the contents after the header.
+     - when no detached signature verifies, the older signature in the header, which covers only the contents after the header. Its header is then used for nothing: every value Debar takes from the database comes from the signed contents, so all that Debar uses of it is signed, which is what "signed as a whole" means here.
 
      A patch is applied only once its own signature verifies, and only as build step 5 allows.
    - **Version and time only from what is signed.** A database's version and the time the publisher signed it are read only from bytes its verified signature covers:
      - under the detached signature, the header itself;
-     - under the older form, the copy of those fields inside the signed contents, which must equal the header's, or the database is refused.
+     - under the older form, the copy of those fields inside the signed contents, which must equal the header's, or the database is refused. When the signed contents carry a version copy and no time copy, the database is taken, since the format's reader loads it, but it has no signed time: it contributes nothing to the freshness check below, and its age is reported as unknown. A set in which no database has a signed time is refused by `update.max-age`, unless that is `unbounded`.
 
      The header's values before verification, the detached signature's file name, and a mirror's version answer are hints for what to take, never trusted. So an old database relabelled with a newer version or time is refused.
    - **Forward only.** A database's version must be at least its floor: the version the current generation holds, the version this Debar release was built and tested with, and any minimum the operator sets in `update.minimum-versions`. A version below its floor is refused, and one equal to the current generation's is nothing new. A mirror cannot take a deployment back to signatures it has moved past, even when no generation exists yet.
@@ -89,10 +90,11 @@ A **generation** is one image together with the verified databases it was built 
    - **Not held.** A version held by a rollback (below) is skipped, and the database stays at the current generation's version.
 
    Any failure discards the staging folder, leaves the current generation as it is, and fails the update loud.
-4. **Compile in a separate process.** The updater makes the new generation's folder and runs the compiler as a child process through the process gate. The compiler reads that generation's databases, with `update.own-databases` beside them.
+4. **Compile in a separate process.** The updater makes the new generation's folder and runs the compiler as a child process through the process gate. The compiler reads only that generation's folder: its databases, and its copy of `update.own-databases`, made before the compile starts.
    - Before it reads a byte, the child limits its own memory to `update.compile-memory` through the platform's resource-limit gate.
    - The updater ends the child after `update.compile-time`.
    - The child holds no network gate. It starts with no inherited descriptors except its input and output folders.
+   - **The child is confined by the process gate** (a requirement on that gate, waiting for the §9 decision with build step 1): before its first read it is limited, by Landlock or the operating system's equivalent as Debar's own self-confinement is (`native-interfaces.md`, "Deployment setups and confinement"), to reading its generation's folder and writing its output folder, with no socket and no program started. Where the operating system lacks the filter, the compile runs unconfined, logged and reported, and with `confinement.required` on the update refuses instead.
 
    A compiler that fails, runs out of memory or time, or refuses a line fails the update loud. The new generation is removed, and the current generation stays unchanged.
 
@@ -102,10 +104,11 @@ A **generation** is one image together with the verified databases it was built 
 
 ## Rollback
 
-`debar update --rollback` makes the newest generation older than the current one current again: it hard-links that generation's image over `image.path` by one rename, the same commit a publish makes. "Older" is by publish order, so a generation rolled back from is never a rollback's target: a second rollback goes further back if `update.keep-previous` kept an older generation, and otherwise fails loud.
+`debar update --rollback` makes the newest generation older than the current one current again: it hard-links that generation's image over `image.path` by one rename, the same commit a publish makes. "Older" is by publish order, and a generation holding a version that is held is never a rollback's target, so a generation rolled back from never is: a second rollback goes further back if `update.keep-previous` kept an older generation, and otherwise fails loud.
 
 - **Before the rename,** the updater checks that the previous image opens on this engine as a scanner would open it. When there is no older generation, or its image will not open, the rollback fails loud and changes nothing.
-- **The versions held.** The versions it rolled back from are recorded as held in `update.directory`. Later updates skip exactly those versions, and every other database keeps the version of the restored generation. So the next update, whatever else changes, does not bring a held version back. A newer version than the one held is taken as usual.
+- **The hold comes first.** The versions it rolls back from are recorded as held in `update.directory`, and flushed to disk, before the rename. A crash before the rename leaves the hold with the newer generation still current, which changes nothing, since the hold only skips versions; running `--rollback` again completes it, and `--release` undoes it. A crash after the rename leaves both in place.
+- **The versions held.** The held versions are recorded in `update.directory`. Later updates skip exactly those versions, and every other database keeps the version of the restored generation. So the next update, whatever else changes, does not bring a held version back. A newer version than the one held is taken as usual.
 - **Releasing the hold.** `debar update --release` releases the hold.
 - **Running processes** swap back to the restored image as they swap forward.
 
@@ -114,7 +117,7 @@ A **generation** is one image together with the verified databases it was built 
 The format-neutral swap belongs to piece 8, in the interfaces layer's image handle. The library and the daemon both use it, and a long-running program linking the library gets it as the daemon does. Piece 9's daemon calls it, and a compatibility package's reload command means "check now".
 
 - **One image per scan.** A process holds its current image as one shared handle. Each scan takes the handle when it starts and keeps it to its end.
-- **The signal.** A new image is ready exactly when the identity of the file at `image.path` (its device and file number, read through the filesystem gate) differs from the identity of the image the process maps. Between scans, and at most once each `image.check-interval`, the process reads that identity. Nothing is sent to a process, so the updater needs no route into one, and the daemon changes no state from any endpoint.
+- **The signal.** A new image is ready exactly when the identity of the file at `image.path` (its device and file number, read through the filesystem gate) differs from the identity of the file the process opened its image from. For an image copied before it is mapped, that is the source it copied, kept with the copy, never the copy's own identity, so an unchanged source is never copied again. Between scans, and at most once each `image.check-interval`, the process reads that identity. Nothing is sent to a process, so the updater needs no route into one, and the daemon changes no state from any endpoint.
 - **Opening.** On the signal, the process opens the new image off the scan path, as a scanner opens one at start. It reads the header and the start tables and verifies their checksums. The open has a budget of its own, measured while scans run, not as a start: build step 2 writes it as a requirement, "A Newer Image Is Opened Within Its Budget While Scans Continue", beside the memory one. It does not read every section: the updater verified those before publishing, and every access is still bounds-checked. Then the process swaps the handle.
 - **Draining.** Scans admitted before the swap finish on the old image, and every scan admitted after takes the new one. No scan is lost, waits or is refused. The old image is unmapped when its last scan ends. A process holds at most two images: it does not open a third while scans still hold the oldest, and checks again once they have ended.
 - **A new image that will not open** (damaged, refused, or for a newer engine) is reported in the process's health. The process keeps the image it has and tries again at the next check.
@@ -132,7 +135,7 @@ A first install has no image until its first update succeeds, and an update that
 
 ## Staleness
 
-**The signatures' age** is how long ago the publisher signed the newest database in the current generation, not when the image was built. So an image rebuilt every night from a frozen source shows its signatures' true age. A process whose signatures are older than `image.stale-after` says so in its health and in each native result, and keeps scanning. `update.max-age` refuses a stale set at the updater, before it is compiled.
+**The signatures' age** is how long ago the publisher signed the newest database in the current generation, not when the image was built. Health and native results also give each database's own version and signed time (or unknown), so one database that stops advancing is visible beside fresher ones. Staleness is judged on the newest, since a publisher's databases advance at different rates and one may rightly stay unchanged for months. So an image rebuilt every night from a frozen source shows its signatures' true age. A process whose signatures are older than `image.stale-after` says so in its health and in each native result, and keeps scanning. `update.max-age` refuses a stale set at the updater, before it is compiled.
 
 ## Deployment shapes
 
@@ -156,7 +159,7 @@ The updater needs two things from the operating system that no scanner needs, an
 
 - **A child process for the compiler.** The compiler is the one program that parses databases in full, and a database is hostile until its signature verifies and a parser bug is possible after. Running the compile in a process of its own gives four things a thread in the updater cannot:
   - **A failure stays in the child.** A crash, an abort or memory corrupted through a parser bug ends only the child; the updater reports a failed update and the current generation stays.
-  - **What the child can reach is only what it is given.** It holds no network gate and inherits no descriptor but its input and output folders, so code run in it through a parser bug reaches neither the mirror nor the published image.
+  - **What the child can reach is only what it is given,** once the process gate confines it. Holding no network gate and inheriting no descriptor but its folders does not stop code run in it through a parser bug from opening a path, so the gate must also confine the child's filesystem to its generation's folder and its output folder (step 4). That is a requirement on the gate, met only when the gate is built, which waits for the §9 decision; until then nothing here claims it.
   - **It can be stopped.** The updater ends it at `update.compile-time` whatever it is doing; a thread cannot be ended from outside.
   - **Its memory goes back when it ends.** An updater run with `--every` holds none of the compile's memory between updates.
 - **A limit the child sets on its own memory.** Before it reads a byte, the child asks the kernel to refuse its allocations past `update.compile-memory`. However a database is crafted, the compile then fails loud at that bound, instead of growing until the operating system's out-of-memory killer picks a process to end, which on a shared host may be a scanner.
@@ -224,6 +227,8 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
    - **Checked by:**
      - a folder holding an older, a tampered, an unsigned, a locally patched and a too-old database, and an old database under a relabelled header (with its detached signature, renamed to match, and without it), each refused with the current generation unchanged, including when no generation exists;
      - a compile that fails, is killed, or runs out of memory or time;
+     - a change to `update.own-databases` alone, which publishes a new generation;
+     - a folder read that never returns, which fails the update within `update.download-time` and releases both locks;
      - a crash between any two operations, after which `image.path` names one whole generation;
      - an image outside the allow-list copied, and the copy mapped;
      - a first install with no image: `debar scan` fails loud naming `image.path` and the update command, and a failed first update leaves no image and says so;
@@ -233,6 +238,7 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
    - **Measures** an open's private memory and its time while scans run, on both architectures, before the memory requirement is written.
    - **Setting:** `image.check-interval`.
    - **Checked by:**
+     - an image copied from a filesystem outside the allow-list, unchanged across several checks, and copied once;
      - concurrent scans across a publish: `debar scan` over a tree at several `threads.scans`, and the library under a test harness, every scan getting a result that names one image and the detections that image gives it;
      - "Switching To A Newer Image Holds Private Memory Within Its Budget" and "A Newer Image Is Opened Within Its Budget While Scans Continue";
      - a run of publishes faster than a long scan, never holding a third image;
@@ -244,7 +250,8 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
    - **Checked by:**
      - a rollback during concurrent scans, which swaps them back;
      - a rollback with no older generation (a second rollback at the default depth among them), or one whose image will not open, which fails loud and changes nothing;
-     - a rollback followed by another database's update, after which the held version is not in the new generation or its image.
+     - a rollback followed by another database's update, after which the held version is not in the new generation or its image, and a second rollback that skips the generation holding it;
+     - a crash between the hold and the rename, after which a second `--rollback` completes it and `--release` undoes it.
 4. **The network gate, and whole databases from a mirror.**
    - **Builds:**
      - the network gate: HTTP and HTTPS, a proxy, every bound above, and a retry-later time that is kept and reported;
@@ -255,10 +262,11 @@ Not started. Each build step is one outcome a reviewer can check. It writes its 
    - **Settings:** `update.mirrors`, `update.proxy`, `update.proxy-credentials-file`, `update.attempts`, `update.connect-timeout`, `update.receive-timeout`, `update.download-time`, `update.disk-space`.
    - **Checked by:**
      - a mirror served on loopback by the test that serves an older version, a tampered file, an unsigned file, a too-old set to an empty folder, an old database under a relabelled header and version answer, a body without end, a stall, an oversized head, a redirect from HTTPS to HTTP, and a retry-later answer, each leaving the current generation in use;
+     - a proxy with credentials over plain HTTP to a remote address, refused at start;
      - a fuzz target over the part's reading of a mirror's version answer.
 5. **Incremental patches.**
    - **Before anything else,** confirm on a real official patch, recorded in the study folder, whether patches keep the signed index of a database's contents, so that a patched database can be verified before it is used.
-     - **If they do:** the format part applies its format's patches, verifies the result through that index (a bounded, fuzzed parse of its archive before verification), and fetches the whole database when a patch is missing, fails or is too far behind.
+     - **If they do:** the format part applies its format's patches and verifies the signed index before it reads anything else of the result: only the archive's framing (its compression and member headers, bounded and fuzzed) is parsed to reach the index, the index's signature is checked, and only then is any other member read, each checked against the index before it is used. That framing is the one exception to "verified before parsed", stated there in PRODUCT.md. The whole database is fetched when a patch is missing, fails or is too far behind.
      - **If they do not:** patches are not used, `update.incremental` is removed, and every update takes whole signed databases.
    - **Setting:** `update.incremental`.
    - **Checked by:**
