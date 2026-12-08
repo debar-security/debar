@@ -18,7 +18,7 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 
 ## A UPX-Packed Windows Executable Unpacks To The Bytes The Reference Scanner Scans
 
-- When the decoded data holds the program's own header, found after the imports the code at the entry point names or, failing that, searching back from the end of the data, the image is that header behind a fixed DOS header, with its sections laid out back to back from the first section-alignment boundary after the section table.
+- When the decoded data holds the program's own header, the image is that header behind a fixed DOS header, with its sections laid out back to back from the first section-alignment boundary after the section table; where the decoded data holds more than one header, the image is built from the one the reference scanner builds it from.
 - When the decoded data holds no header, the image is the decoded data behind a fixed header, its length rounded up to 4,096 bytes.
 - When the program's header lists a section outside the decoded data, the image is the decoded data, as long as both sections' room in memory together, with the table entries of the sections before that one already rewritten, as the reference scanner leaves them.
 - A hash signature of the unpacked image's bytes detects it.
@@ -40,6 +40,5 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 - The size limits are checked first: an executable they refuse names the size limit and not `decoder`.
 - With limit alerts asked for, that limit's alert is reported.
 - Unpacking holds the executable's packed data and a working image of its room in memory plus 8,192 bytes, together never more than `memory.decoder`.
-- An executable whose entry point names an NRV or LZMA decompressor and whose room in memory and packed data need more than that is not unpacked, whatever its size; `decoder` is named among the limits reached, and the scan is not wholly scanned.
-- One whose entry point names no decompressor is then not unpacked and names no limit.
+- An executable laid out as a UPX-packed one whose room in memory and packed data need more than that is not unpacked, whatever its size and whatever its entry point holds; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - Decoding counts against the scan time limit; a scan whose decoding reaches it stops there and names `scan-time`.

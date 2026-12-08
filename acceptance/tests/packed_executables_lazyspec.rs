@@ -5,18 +5,21 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "builders/upx_packed.rs"]
+mod upx_packed;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
 
-use acceptance::upx_packed::{
-    Decompressor, NrvStream, UnpackedSection, UpxPacked, nrv_compressed, nrv2b_run_cut_short,
-    unpacked_program,
-};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
+};
+use upx_packed::{
+    Decompressor, NrvStream, UnpackedSection, UpxPacked, nrv_compressed, nrv2b_run_cut_short,
+    unpacked_program,
 };
 
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
@@ -623,6 +626,15 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
     let nothing_named = matched_content_ending(&compiled.image, &input, &["--memory.decoder=1MiB"]);
     assert_eq!(
         nothing_named["limits"],
+        json!(["LargestDecoderHistory"]),
+        "{REQUIREMENT}: no decompressor named"
+    );
+    assert_eq!(
+        nothing_named["verdict"], "NotWhollyScanned",
+        "{REQUIREMENT}: no decompressor named"
+    );
+    assert_eq!(
+        nothing_named["reported"],
         json!([]),
         "{REQUIREMENT}: no decompressor named"
     );

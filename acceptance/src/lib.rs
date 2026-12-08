@@ -23,7 +23,6 @@ pub mod seven_zip_archive;
 pub mod signed_executable;
 pub mod small_object_cost;
 pub mod tar_archive;
-pub mod upx_packed;
 pub mod vba_project;
 pub mod windows_executable;
 pub mod xz_files;

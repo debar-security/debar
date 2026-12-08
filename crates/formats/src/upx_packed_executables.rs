@@ -17,7 +17,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::upx_packed_executables::attempts::{
-    ENTRY_CODE_BYTES, Outcome, PackedExecutable, names_a_decompressor, unpacked,
+    ENTRY_CODE_BYTES, Outcome, PackedExecutable, unpacked,
 };
 use crate::upx_packed_executables::rebuilt_image::{UnpackedImage, WORKING_ROOM_PAST_THE_IMAGE};
 use crate::upx_packed_executables::working_image::WorkingImage;
@@ -153,9 +153,7 @@ fn unpacked_image(
             } => (room, working_image_bytes),
             Room::NotAPackedPair => return Ok(None),
             Room::PastTheDecoderBound => {
-                if names_a_decompressor(&entry_code) {
-                    context.reached_silently(Limit::LargestDecoderHistory);
-                }
+                context.reached_silently(Limit::LargestDecoderHistory);
                 return Ok(None);
             }
         };

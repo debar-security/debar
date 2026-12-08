@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use xtask::reference_mentions::{REFERENCE_SCANNER_NAMES, mentions};
+use xtask::reference_mentions::{
+    MAY_HOLD_THE_REFERENCE_SCANNERS_OWN_BYTES, REFERENCE_SCANNER_NAMES, mentions,
+};
 
 fn every_name() -> impl Iterator<Item = &'static str> {
     REFERENCE_SCANNER_NAMES.iter().copied()
@@ -129,5 +131,37 @@ fn no_workflow_may_name_the_reference_scanner() {
         ".github/workflows/comparison.yml",
     ] {
         assert_eq!(mentions(workflow, line.as_bytes()).len(), 1, "{workflow}");
+    }
+}
+
+#[test]
+fn a_file_may_hold_exactly_the_reference_scanners_own_bytes_it_reproduces_and_no_other_mention() {
+    for allowed in MAY_HOLD_THE_REFERENCE_SCANNERS_OWN_BYTES {
+        let mut line = b"const MESSAGE: &[u8] = b\"".to_vec();
+        line.extend_from_slice(allowed.bytes);
+        line.extend_from_slice(b"\";");
+        assert_eq!(mentions(allowed.path, &line), vec![], "{}", allowed.path);
+
+        let mut with_another = line.clone();
+        with_another
+            .extend_from_slice(format!(" // as {} does", REFERENCE_SCANNER_NAMES[2]).as_bytes());
+        assert_eq!(
+            mentions(allowed.path, &with_another).len(),
+            1,
+            "{}",
+            allowed.path
+        );
+
+        let elsewhere = "crates/scan/src/verdict.rs";
+        assert_eq!(mentions(elsewhere, &line).len(), 1, "{elsewhere}");
+
+        let mut cut_short = allowed.bytes.to_vec();
+        cut_short.pop();
+        assert_eq!(
+            mentions(allowed.path, &cut_short).len(),
+            1,
+            "{}",
+            allowed.path
+        );
     }
 }

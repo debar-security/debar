@@ -1,9 +1,3 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
-    clippy::unwrap_used
-)]
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NrvStream {
     TwoB,
