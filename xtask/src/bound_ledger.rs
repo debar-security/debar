@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 87] = [
+pub const LEDGER: [RecordedBound; 90] = [
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
@@ -618,6 +618,27 @@ pub const LEDGER: [RecordedBound; 87] = [
         name: "LONGEST_START_TESTED",
         basis: Basis::Format {
             fact: "a compressed SWF file starts with the three bytes CWS or ZWS, the longest start any kind left unopened is told by",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cabinet/lzx.rs",
+        name: "LONGEST_LENGTH_HEADER",
+        basis: Basis::Format {
+            fact: "an LZX main-tree symbol carries a length header of 0 to 7, and 7 means a length-tree symbol follows",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cabinet/lzx.rs",
+        name: "LARGEST_EXTRA_BITS",
+        basis: Basis::Format {
+            fact: "an LZX position slot carries at most 17 extra bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cabinet/lzx_codes.rs",
+        name: "LONGEST_CODE_BITS",
+        basis: Basis::Format {
+            fact: "LZX code lengths run from 0 to 16 bits",
         },
     },
 ];
