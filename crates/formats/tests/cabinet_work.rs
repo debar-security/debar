@@ -29,6 +29,7 @@ const FOLDER_BYTES: usize = 8;
 const FILE_ENTRY_BYTES: usize = 18;
 const FILE_NAME: &[u8] = b"f\0";
 const BLOCK_HEADER_BYTES: usize = 8;
+const DEFAULT_DECODER_HISTORY: u64 = 64 * 1024 * 1024;
 const STORED: u16 = 0;
 const MSZIP: u16 = 1;
 const MSZIP_MARK: &[u8] = b"CK";
@@ -168,7 +169,7 @@ fn context_within(held: &ProducedBytesHeld, room: Room) -> ModuleContext<'_> {
             largest_page_without_tags: None,
             largest_text_normalised: None,
             largest_vba_module: None,
-            largest_decoder_history: 0,
+            largest_decoder_history: DEFAULT_DECODER_HISTORY,
             found_inside_another: false,
             facts_wanted: false,
             records_wanted: false,
@@ -567,6 +568,7 @@ const LZX_REPEATED_OFFSETS_AT_START: [u32; 3] = [1, 1, 1];
 const INPUT_REQUEST_BYTES: usize = 4096;
 const REQUESTS_READ_BEFORE_THE_FAILURE: usize = 3;
 const BYTES_DECODED_FOR_A_UNIT: usize = 256;
+const BYTES_READ_FOR_A_UNIT: usize = 1024;
 const LZX_BYTES_BEFORE_THE_RAW_BYTES: usize = 16;
 
 fn lzx_uncompressed_frame(raw: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -583,19 +585,20 @@ fn lzx_uncompressed_frame(raw: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Err
     Ok(packed)
 }
 
-struct UnreadablePast<'b> {
+struct BlocksUnreadablePast<'b> {
     bytes: &'b [u8],
+    blocks_from: u64,
     readable_up_to: u64,
 }
 
-impl ObjectBytes for UnreadablePast<'_> {
+impl ObjectBytes for BlocksUnreadablePast<'_> {
     fn length(&self) -> u64 {
         self.bytes.length()
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let end = offset.saturating_add(u64::try_from(into.len()).unwrap_or(u64::MAX));
-        if end > self.readable_up_to {
+        if offset >= self.blocks_from && end > self.readable_up_to {
             return Err(InputError::Unreadable {
                 offset,
                 reason: std::io::Error::other("the test makes these bytes unreadable"),
@@ -625,14 +628,11 @@ fn lzx_bytes_decoded_before_an_input_error_are_charged_and_the_error_is_handed_o
         }],
     )?;
     let readable_payload = REQUESTS_READ_BEFORE_THE_FAILURE * INPUT_REQUEST_BYTES;
-    let bytes = UnreadablePast {
+    let payload_at = cabinet.len().saturating_sub(payload_length);
+    let bytes = BlocksUnreadablePast {
         bytes: &cabinet,
-        readable_up_to: u64::try_from(
-            cabinet
-                .len()
-                .saturating_sub(payload_length)
-                .saturating_add(readable_payload),
-        )?,
+        blocks_from: u64::try_from(payload_at.saturating_sub(BLOCK_HEADER_BYTES))?,
+        readable_up_to: u64::try_from(payload_at.saturating_add(readable_payload))?,
     };
     let work = WorkMeter::unlimited();
     let held = ProducedBytesHeld::default();
@@ -657,10 +657,13 @@ fn lzx_bytes_decoded_before_an_input_error_are_charged_and_the_error_is_handed_o
     let decoded_before_the_error = readable_payload
         .saturating_sub(INPUT_REQUEST_BYTES)
         .saturating_sub(LZX_BYTES_BEFORE_THE_RAW_BYTES);
-    let charged_at_least = u64::try_from(decoded_before_the_error / BYTES_DECODED_FOR_A_UNIT)?;
+    let charged_at_least = u64::try_from(
+        (cabinet.len() / BYTES_READ_FOR_A_UNIT)
+            .saturating_add(decoded_before_the_error / BYTES_DECODED_FOR_A_UNIT),
+    )?;
     assert!(
         work.spent() >= charged_at_least,
-        "{} units spent, fewer than the {charged_at_least} the {decoded_before_the_error} decoded bytes cost",
+        "{} units spent, fewer than the {charged_at_least} that reading the catalogue and decoding {decoded_before_the_error} bytes cost",
         work.spent()
     );
     Ok(())
