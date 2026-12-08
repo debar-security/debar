@@ -36,6 +36,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content".
 - **Never a false positive because**: it is not a detection. No signature name is reported; the finding names content a signature could have been written against and Debar did not match. A record disappears when Debar gains the format module that opens that kind of content.
 
+## An RTF object refused while outer objects hold the scan room alerts its limit
+
+- **Debar reports**: in compatibility mode with `--alert-exceeds-max`, near `--max-scan-size`, `Heuristics.Limits.Exceeded.MaxScanSize` for an RTF document when an embedded object is refused because the bytes of objects waiting in its outer groups hold the room left to scan. Debar keeps those bytes in the room so that the objects scanned meanwhile cannot spend it (`specs/rtf-documents.lazyspec.md`, "RTF Objects Waiting In Outer Groups Share The Room Left To Scan").
+- **The reference scanner reports**: not yet recorded for this case. The reference does not count the bytes of objects waiting in outer groups against its scan size, so it is expected to scan that object and report `OK`.
+- **Settings that matter**: `--max-scan-size` (`MaxScanSize`) and `--alert-exceeds-max` (`AlertExceedsMax`). Without `--alert-exceeds-max` the refusal names `scan-size` and adds no detection.
+- **Proved by**: `specs/rtf-documents.lazyspec.md`, "RTF Objects Waiting In Outer Groups Share The Room Left To Scan", which proves the refusal and the named `scan-size` but runs without `--alert-exceeds-max`.
+- **Never a false positive because**: proof is owed. A comparison case with `--alert-exceeds-max` near `--max-scan-size` has to record what the reference scanner reports for the same file. The alert is a limit notice, not a signature's detection.
+
 ## A file identical to one the scan time limit cut short is still scanned
 
 - **Debar reports**: each file's own verdict and detections, as when it is scanned alone, even when an identical file earlier in the same run reached the scan time limit.

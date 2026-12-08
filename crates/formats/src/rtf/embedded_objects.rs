@@ -264,18 +264,18 @@ impl NativeBeingWritten {
         taken: &mut usize,
         writer: &mut Writer<'_, '_>,
     ) -> Result<(), ModuleError> {
+        let wanted = usize::try_from(self.still_to_come).unwrap_or(usize::MAX);
+        let now = left.get(..wanted.min(left.len())).unwrap_or_default();
         if self.kind.is_none() {
             if left == COMPOUND_FILE_START.get(..1).unwrap_or_default() {
                 writer.content_dropped();
             }
-            self.kind = Some(if left.starts_with(&COMPOUND_FILE_START) {
+            self.kind = Some(if now.starts_with(&COMPOUND_FILE_START) {
                 NativeKind::Compound
             } else {
                 NativeKind::Packaged(self.class)
             });
         }
-        let wanted = usize::try_from(self.still_to_come).unwrap_or(usize::MAX);
-        let now = left.get(..wanted.min(left.len())).unwrap_or_default();
         self.stored.write(now, writer)?;
         self.still_to_come = self
             .still_to_come

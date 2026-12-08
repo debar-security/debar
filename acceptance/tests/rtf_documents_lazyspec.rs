@@ -217,6 +217,8 @@ fn an_rtf_documents_embedded_objects_are_scanned_as_objects_of_their_own() {
         "{REQUIREMENT}"
     );
 
+    bytes_past_the_declared_size_leave_the_kind_alone(&directory, &compiled.image, REQUIREMENT);
+
     let (directory, compiled) = databases_typing_with(
         "rtf-typed-past-its-signature",
         "0:1:7b5c7274:RTF after a space:CL_TYPE_ANY:CL_TYPE_RTF\n",
@@ -227,6 +229,27 @@ fn an_rtf_documents_embedded_objects_are_scanned_as_objects_of_their_own() {
         children(&found).is_empty(),
         "{REQUIREMENT}: an RTF typed without its signature at the start is not opened"
     );
+}
+
+fn bytes_past_the_declared_size_leave_the_kind_alone(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let one_native_byte = hex(&ole1_object(b"Package\0", &[0xd0]));
+    for past_the_declared_size in ["cf", "00"] {
+        let rtf = embedding(&format!("{one_native_byte}{past_the_declared_size}"));
+        assert_eq!(
+            found_with_limits(directory, image, &rtf),
+            (vec![], vec!["damaged-structure".to_owned()]),
+            "{requirement}: a package of one native byte followed by {past_the_declared_size}"
+        );
+        assert_eq!(
+            native_verdict(directory, image, &rtf),
+            (json!("NotWhollyScanned"), json!(["DamagedStructure"])),
+            "{requirement}: a package of one native byte followed by {past_the_declared_size}"
+        );
+    }
 }
 
 fn native_verdict(directory: &Path, image: &Path, rtf: &[u8]) -> (Value, Value) {
@@ -267,6 +290,11 @@ fn rtf_object_data_starts_only_where_the_reference_starts_it() {
         found_in(format!("{{\\rtf1{{\\object}}{{\\*\\objdata {data}}}}}")),
         child,
         "{REQUIREMENT}"
+    );
+    assert_eq!(
+        found_in(format!("{{\\rtf1{{\\object{{\\*\\objdata  {data}}}}}}}")),
+        child,
+        "{REQUIREMENT}: the first of two spaces ends the word, and the second is skipped"
     );
     for without_a_start in [
         format!("{{\\rtf1{{\\object{{\\*\\objdata\n{data}}}}}}}"),
