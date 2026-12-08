@@ -912,14 +912,14 @@ fn a_library_scan_with_the_default_settings_spills_a_large_7z_member_and_reaches
     );
 }
 
-struct ScanningAgainFromAnObserver<'i> {
+struct ScanningAgainFromAnObserver<'i, 's> {
     image: &'i Image<'i>,
     file: &'i [u8],
-    settings: ScanSettings<'i>,
+    settings: ScanSettings<'s>,
     nested: Option<ScanReport>,
 }
 
-impl ObjectObserver for ScanningAgainFromAnObserver<'_> {
+impl ObjectObserver for ScanningAgainFromAnObserver<'_, '_> {
     fn object_finished(&mut self, _object: &FinishedObject<'_>) {
         if self.nested.is_none() {
             self.nested = Some(scan(
@@ -1056,6 +1056,82 @@ fn spill_file_refused_for_want_of_disk() -> StoreFault {
     })
 }
 
+fn a_nested_scan_that_cannot_spill_ends_with_its_fault<'i>(
+    image: &'i Image<'i>,
+    file: &'i [u8],
+    at_0b: &ScanSettings<'_>,
+) {
+    const REQUIREMENT: &str = "memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills";
+    let one_key = ProcessSpill::in_directory(Path::new("/tmp"), ThreadCount::ONE);
+    let with_one_key = ScanSettings {
+        spill: SpillOfTheProcess(&one_key),
+        ..*at_0b
+    };
+    let mut starting = ScanningAgainFromAnObserver {
+        image,
+        file,
+        settings: with_one_key,
+        nested: None,
+    };
+    let outer = scan(image, &file, &with_one_key, &mut starting);
+    let nested = starting.nested.unwrap();
+    assert!(
+        matches!(
+            nested.completion,
+            Completion::Incomplete(ScanFailure::Store(StoreFault::SpillNotSetUp(
+                SpillSetupError::KeyPages(KeyPagesError::EveryKeyTaken { .. })
+            )))
+        ),
+        "{REQUIREMENT}: a scan past the spill's keys: {nested:?}"
+    );
+    if let Completion::Incomplete(ScanFailure::Store(fault)) = &nested.completion {
+        assert_eq!(
+            fault.shortage(),
+            Some(Shortage::SpillKeys),
+            "{REQUIREMENT}: a shortage of spill keys the caller may retry"
+        );
+    }
+    let no_directory = ProcessSpill::in_directory(
+        Path::new("/no-such-directory/for-the-spill"),
+        ThreadCount::ONE,
+    );
+    let mut starting_without_a_spill = ScanningAgainFromAnObserver {
+        image,
+        file,
+        settings: ScanSettings {
+            spill: SpillOfTheProcess(&no_directory),
+            ..*at_0b
+        },
+        nested: None,
+    };
+    let outer_of_it = scan(image, &file, at_0b, &mut starting_without_a_spill);
+    let without_a_spill = starting_without_a_spill.nested.unwrap();
+    assert!(
+        matches!(
+            &without_a_spill.completion,
+            Completion::Incomplete(ScanFailure::Store(fault)) if fault.shortage().is_none()
+        ),
+        "{REQUIREMENT}: a spill fault that is no shortage: {without_a_spill:?}"
+    );
+    assert_eq!(
+        complete(outer_of_it),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: the scan whose observer started it"
+    );
+    for (fault, ran_short) in spill_faults_a_nested_scan_can_end_with() {
+        assert_eq!(
+            fault.shortage(),
+            Some(ran_short),
+            "{REQUIREMENT}: a shortage the caller may retry: {fault:?}"
+        );
+    }
+    assert_eq!(
+        complete(outer),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: the scan holding the only key"
+    );
+}
+
 #[test]
 fn memory_produced_bytes_at_0b_lets_a_scans_observer_start_or_wait_for_another_scan_that_spills() {
     const REQUIREMENT: &str = "memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills";
@@ -1094,47 +1170,7 @@ fn memory_produced_bytes_at_0b_lets_a_scans_observer_start_or_wait_for_another_s
         "{REQUIREMENT}: the scan it waited for"
     );
 
-    let one_key = ProcessSpill::in_directory(Path::new("/tmp"), ThreadCount::ONE);
-    let with_one_key = ScanSettings {
-        spill: SpillOfTheProcess(&one_key),
-        ..at_0b
-    };
-    let mut starting = ScanningAgainFromAnObserver {
-        image: &image,
-        file: &file,
-        settings: with_one_key,
-        nested: None,
-    };
-    let outer = scan(&image, &file.as_slice(), &with_one_key, &mut starting);
-    let nested = starting.nested.unwrap();
-    assert!(
-        matches!(
-            nested.completion,
-            Completion::Incomplete(ScanFailure::Store(StoreFault::SpillNotSetUp(
-                SpillSetupError::KeyPages(KeyPagesError::EveryKeyTaken { .. })
-            )))
-        ),
-        "{REQUIREMENT}: a scan past the spill's keys: {nested:?}"
-    );
-    if let Completion::Incomplete(ScanFailure::Store(fault)) = &nested.completion {
-        assert_eq!(
-            fault.shortage(),
-            Some(Shortage::SpillKeys),
-            "{REQUIREMENT}: a shortage of spill keys the caller may retry"
-        );
-    }
-    for (fault, ran_short) in spill_faults_a_nested_scan_can_end_with() {
-        assert_eq!(
-            fault.shortage(),
-            Some(ran_short),
-            "{REQUIREMENT}: a shortage the caller may retry: {fault:?}"
-        );
-    }
-    assert_eq!(
-        complete(outer),
-        [IN_A_MEMBER],
-        "{REQUIREMENT}: the scan holding the only key"
-    );
+    a_nested_scan_that_cannot_spill_ends_with_its_fault(&image, &file, &at_0b);
 }
 
 #[test]
