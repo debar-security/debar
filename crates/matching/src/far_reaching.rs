@@ -188,6 +188,9 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
     }
 
     pub(crate) fn clear(&mut self) {
+        if self.is_empty() {
+            return;
+        }
         *self = Self::default();
     }
 }

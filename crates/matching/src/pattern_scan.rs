@@ -351,8 +351,10 @@ impl Candidate {
     }
 
     #[inline]
-    fn reaches_beyond(&self, queued_reach: Option<u64>) -> bool {
-        queued_reach.is_some_and(|reach| self.ready_at.saturating_sub(self.anchor) > reach)
+    fn reaches_beyond(&self, queued_reach: Option<u64>, object_length: u64) -> bool {
+        queued_reach.is_some_and(|reach| {
+            self.ready_at.min(object_length).saturating_sub(self.anchor) > reach
+        })
     }
 }
 
@@ -360,6 +362,7 @@ enum QueuedRun {
     Paused,
     Drained,
     FarArrived,
+    FarComesFirst,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -976,7 +979,6 @@ struct SelectedGroup<'m> {
     deferred: BTreeMap<u32, VecDeque<DeferredPart>>,
     detected: IndexBits,
     programs_with_candidates: IndexBits,
-    programs_waiting_far: IndexBits,
 }
 
 impl SelectedGroup<'_> {
@@ -1026,6 +1028,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     queue: VecDeque<Candidate>,
     arriving_far: Vec<Candidate>,
     far_reaching: FarReaching<SignatureKey, Candidate>,
+    programs_waiting_far: Vec<IndexBits>,
     hits: ProbedHits,
     armed: ArmedParts,
     second_pass_search: Option<SecondPassSearch>,
@@ -1148,7 +1151,6 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 deferred: BTreeMap::new(),
                 detected: IndexBits::sized_for(view.signature_count()),
                 programs_with_candidates: IndexBits::sized_for(view.program_count()),
-                programs_waiting_far: IndexBits::sized_for(view.program_count()),
             });
         }
         let matched_ids: Vec<SignatureGroup> = groups.iter().map(|group| group.id).collect();
@@ -1185,6 +1187,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             beyond_probed: VecDeque::new(),
             arriving_far: Vec::new(),
             far_reaching: FarReaching::default(),
+            programs_waiting_far: Vec::new(),
             queue: VecDeque::new(),
             hits: ProbedHits::default(),
             armed: ArmedParts::default(),
@@ -1451,7 +1454,6 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             group.chains.clear();
             group.deferred.clear();
             group.programs_with_candidates.clear();
-            group.programs_waiting_far.clear();
         }
         self.retained.clear();
         self.first_retained = 0;
@@ -1462,6 +1464,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.queue.clear();
         self.arriving_far.clear();
         self.far_reaching.clear();
+        self.programs_waiting_far.clear();
         self.armed.clear();
         Ok(())
     }
@@ -1915,7 +1918,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn insert_in_order(&mut self, candidate: Candidate) {
-        if candidate.reaches_beyond(self.settings.bounds.queued_reach) {
+        if candidate.reaches_beyond(self.settings.bounds.queued_reach, self.object_length) {
             self.arriving_far.push(candidate);
         } else {
             self.insert_in_queue(candidate);
@@ -1931,7 +1934,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     #[inline]
     fn queue_or_wait_far(&mut self, candidate: Candidate) {
-        if candidate.reaches_beyond(self.settings.bounds.queued_reach) {
+        if candidate.reaches_beyond(self.settings.bounds.queued_reach, self.object_length) {
             self.arriving_far.push(candidate);
         } else {
             self.queue.push_back(candidate);
@@ -2019,10 +2022,15 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     fn verify_ready(&mut self) -> Result<(), PatternScanError> {
         let complete = self.fed == self.object_length;
         loop {
-            if self.arriving_far.is_empty() && !self.far_reaching.any_waiting() {
+            if self.arriving_far.is_empty() {
                 match self.verify_queued(complete)? {
-                    QueuedRun::Paused | QueuedRun::Drained => return Ok(()),
-                    QueuedRun::FarArrived => {}
+                    QueuedRun::Paused | QueuedRun::Drained if !self.far_reaching.any_waiting() => {
+                        return Ok(());
+                    }
+                    QueuedRun::Paused
+                    | QueuedRun::Drained
+                    | QueuedRun::FarArrived
+                    | QueuedRun::FarComesFirst => {}
                 }
             }
             if !self.verify_next_beside_far(complete)? {
@@ -2032,6 +2040,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn verify_queued(&mut self, complete: bool) -> Result<QueuedRun, PatternScanError> {
+        let far_ready_at = self.far_reaching.first_ready_position();
         while let Some(candidate) = self.queue.front() {
             if self.stopped {
                 self.queue.clear();
@@ -2041,8 +2050,16 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 .stop_once_past
                 .is_some_and(|window_end| candidate.anchor >= window_end)
             {
+                if far_ready_at.is_some() {
+                    return Ok(QueuedRun::FarComesFirst);
+                }
                 self.stopped = true;
                 continue;
+            }
+            if let Some(far_ready_at) = far_ready_at
+                && (far_ready_at < candidate.anchor || self.held_program(candidate))
+            {
+                return Ok(QueuedRun::FarComesFirst);
             }
             if !complete && candidate.ready_at > self.fed {
                 return Ok(QueuedRun::Paused);
@@ -2135,10 +2152,17 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if matches!(record.outcome, RecordedOutcome::TypeFound(_)) {
             return Ok(Some(candidate));
         }
-        if let Some(group) = self.groups.get_mut(candidate.group) {
+        if self.programs_waiting_far.is_empty() {
+            self.programs_waiting_far = self
+                .groups
+                .iter()
+                .map(|group| IndexBits::sized_for(group.view.program_count()))
+                .collect();
+        }
+        if let Some(programs) = self.programs_waiting_far.get_mut(candidate.group) {
             let first = record.first_program.0;
             for program in first..first.saturating_add(record.segment_count) {
-                group.programs_waiting_far.insert(program);
+                programs.insert(program);
             }
         }
         let place = Place {
@@ -2154,7 +2178,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         &mut self,
         signature: SignatureKey,
     ) -> Result<(), PatternScanError> {
-        let Some(group) = self.groups.get_mut(signature.group) else {
+        let (Some(group), Some(programs)) = (
+            self.groups.get(signature.group),
+            self.programs_waiting_far.get_mut(signature.group),
+        ) else {
             return Ok(());
         };
         let record = group
@@ -2162,7 +2189,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .signature(PatternSignatureId(signature.signature))?;
         let first = record.first_program.0;
         for program in first..first.saturating_add(record.segment_count) {
-            group.programs_waiting_far.remove(program);
+            programs.remove(program);
         }
         Ok(())
     }
@@ -2180,15 +2207,17 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         })
     }
 
+    fn held_program(&self, candidate: &Candidate) -> bool {
+        self.programs_waiting_far
+            .get(candidate.group)
+            .is_some_and(|programs| programs.contains(candidate.program.0))
+    }
+
     fn held_behind_its_own_waiting(
         &self,
         candidate: &Candidate,
     ) -> Result<Option<SignatureKey>, PatternScanError> {
-        if !self
-            .groups
-            .get(candidate.group)
-            .is_some_and(|group| group.programs_waiting_far.contains(candidate.program.0))
-        {
+        if !self.held_program(candidate) {
             return Ok(None);
         }
         let signature = self.signature_of(candidate)?;
