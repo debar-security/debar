@@ -1410,6 +1410,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::UndecodedCompression
             | Limit::DamagedStructure
             | Limit::MissingVolume
+            | Limit::AlternateDataStream
+            | Limit::ServiceData
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
             | Limit::IconGroupEntries
@@ -1642,6 +1644,8 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::UndecodedCompression
         | Limit::DamagedStructure
         | Limit::MissingVolume
+        | Limit::AlternateDataStream
+        | Limit::ServiceData
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries

@@ -4,7 +4,8 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, EntryData, EntryKind,
-    FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read,
+    FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, ServiceData,
+    service_block_named,
 };
 use crate::rar::names::rar4_name;
 use crate::rar::present::bytes_present;
@@ -49,6 +50,8 @@ const UNKNOWN_SIZE_PART: u32 = 0xffff_ffff;
 const LAST_SERVICE_METHOD: u8 = 5;
 
 const COMMENT_NAME: &[u8] = b"CMT";
+const OLD_STREAM_SUBTYPE: u16 = 0x0105;
+const OLD_SUBTYPE_AT: usize = 11;
 
 struct Header {
     read: Vec<u8>,
@@ -135,6 +138,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         END => BlockKind::End,
         FILE => BlockKind::File(file_header(&header, flags, header_end)),
         SERVICE => service_block(&header, flags, header_end),
+        OLD_SERVICE => old_service_block(&header, added),
         _ => BlockKind::Other,
     };
     Ok(Read::Block(Block {
@@ -294,8 +298,9 @@ fn service_block(header: &Header, flags: u16, data_at: u64) -> BlockKind {
         .iter()
         .position(|byte| *byte == 0)
         .unwrap_or(fields.name_field.len());
-    if fields.name_field.get(..name_end) != Some(COMMENT_NAME) {
-        return BlockKind::Other;
+    let name = fields.name_field.get(..name_end).unwrap_or_default();
+    if name != COMMENT_NAME {
+        return service_block_named(name, fields.data.packed_size);
     }
     BlockKind::Comment(CommentData {
         data: fields.data,
@@ -305,6 +310,14 @@ fn service_block(header: &Header, flags: u16, data_at: u64) -> BlockKind {
             || fields.version > LAST_VERSION
             || fields.data.size_passed() > LARGEST_COMMENT_READ,
     })
+}
+
+fn old_service_block(header: &Header, data_length: u64) -> BlockKind {
+    match header.u16_at(OLD_SUBTYPE_AT) {
+        _ if data_length == 0 => BlockKind::Other,
+        OLD_STREAM_SUBTYPE => BlockKind::ServiceData(ServiceData::AlternateDataStream),
+        _ => BlockKind::ServiceData(ServiceData::Other),
+    }
 }
 
 fn decoder_of(version: u8) -> Decoder {
@@ -356,6 +369,31 @@ mod tests {
             Read::Block(block) => block,
             other => panic!("not a block: {other:?}"),
         }
+    }
+
+    fn old_service_block_of(subtype: u16, data: &[u8]) -> BlockKind {
+        let mut fields = u32::try_from(data.len()).unwrap().to_le_bytes().to_vec();
+        fields.extend(subtype.to_le_bytes());
+        fields.push(0);
+        let mut bytes = rar4_block(OLD_SERVICE, &fields);
+        bytes.extend_from_slice(data);
+        read(bytes).kind
+    }
+
+    #[test]
+    fn an_old_service_block_holding_a_stream_or_other_data_is_named_by_what_it_holds() {
+        assert_eq!(
+            old_service_block_of(OLD_STREAM_SUBTYPE, b"stream bytes"),
+            BlockKind::ServiceData(ServiceData::AlternateDataStream)
+        );
+        assert_eq!(
+            old_service_block_of(0x0100, b"extended attributes"),
+            BlockKind::ServiceData(ServiceData::Other)
+        );
+        assert_eq!(
+            old_service_block_of(OLD_STREAM_SUBTYPE, b""),
+            BlockKind::Other
+        );
     }
 
     #[test]

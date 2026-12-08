@@ -15,6 +15,7 @@ const RAR4_DIRECTORY: u16 = 0x00e0;
 const RAR4_LARGE: u16 = 0x0100;
 const RAR4_UNICODE_NAME: u16 = 0x0200;
 const RAR4_HEADERS_ENCRYPTED: u16 = 0x0080;
+const RAR4_VOLUME: u16 = 0x0001;
 const RAR4_STORED: u8 = 0x30;
 const RAR4_BEST: u8 = 0x35;
 const RAR4_VERSION: u8 = 29;
@@ -64,6 +65,7 @@ pub enum EntryKind {
     File,
     Directory,
     SymbolicLink,
+    Service,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +118,14 @@ impl Entry {
         Self {
             kind: EntryKind::Directory,
             ..Self::file(name, b"")
+        }
+    }
+
+    #[must_use]
+    pub fn service(name: &str, contents: &[u8]) -> Self {
+        Self {
+            kind: EntryKind::Service,
+            ..Self::file(name, contents)
         }
     }
 
@@ -210,6 +220,8 @@ pub struct Archive {
     pub comment: Option<Comment>,
     pub headers_encrypted: bool,
     pub ended: bool,
+    pub volume: bool,
+    pub before_the_main_header: Vec<Entry>,
 }
 
 impl Archive {
@@ -221,6 +233,8 @@ impl Archive {
             comment: None,
             headers_encrypted: false,
             ended: true,
+            volume: false,
+            before_the_main_header: Vec::new(),
         }
     }
 
@@ -244,6 +258,22 @@ impl Archive {
     pub fn with_encrypted_headers(self) -> Self {
         Self {
             headers_encrypted: true,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn marked_as_a_volume(self) -> Self {
+        Self {
+            volume: true,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_a_file_before_its_main_header(self, entry: Entry) -> Self {
+        Self {
+            before_the_main_header: vec![entry],
             ..self
         }
     }
@@ -282,11 +312,17 @@ impl Archive {
         match self.format {
             Format::Rar4 => {
                 let mut head = RAR4_MARKER.to_vec();
-                let flags = if self.headers_encrypted {
+                let mut flags = if self.headers_encrypted {
                     RAR4_HEADERS_ENCRYPTED
                 } else {
                     0
                 };
+                if self.volume {
+                    flags |= RAR4_VOLUME;
+                }
+                for entry in &self.before_the_main_header {
+                    head.extend(rar4_file(entry));
+                }
                 match &self.comment {
                     None => head.extend(rar4_block(RAR4_MAIN, flags, &[0; 6])),
                     Some(Comment::InAServiceHeader(comment)) => {
@@ -308,7 +344,16 @@ impl Archive {
                     fields.extend([0x5a; 16]);
                     head.extend(rar5_block(RAR5_ENCRYPTION, 0, &fields, &[], None));
                 }
-                head.extend(rar5_block(RAR5_MAIN, 0, &vint(0), &[], None));
+                for entry in &self.before_the_main_header {
+                    head.extend(rar5_file(entry));
+                }
+                head.extend(rar5_block(
+                    RAR5_MAIN,
+                    0,
+                    &vint(u64::from(self.volume)),
+                    &[],
+                    None,
+                ));
                 match &self.comment {
                     None => {}
                     Some(
@@ -454,7 +499,9 @@ fn rar4_record(kind: u8, entry: &Entry, extra_flags: u16) -> Vec<u8> {
     };
     let attributes = match (entry.host, entry.kind) {
         (Host::Unix, EntryKind::SymbolicLink) => UNIX_SYMBOLIC_LINK,
-        (Host::Unix, EntryKind::File | EntryKind::Directory) => UNIX_REGULAR_FILE,
+        (Host::Unix, EntryKind::File | EntryKind::Directory | EntryKind::Service) => {
+            UNIX_REGULAR_FILE
+        }
         (Host::Windows, _) => 0x20,
     };
     let mut fields = Vec::new();
@@ -482,7 +529,12 @@ fn rar4_record(kind: u8, entry: &Entry, extra_flags: u16) -> Vec<u8> {
 }
 
 fn rar4_file(entry: &Entry) -> Vec<u8> {
-    rar4_record(RAR4_FILE, entry, 0)
+    let kind = if entry.kind == EntryKind::Service {
+        RAR4_SERVICE
+    } else {
+        RAR4_FILE
+    };
+    rar4_record(kind, entry, 0)
 }
 
 fn rar4_service(name: &[u8], data: &[u8]) -> Vec<u8> {
@@ -598,7 +650,12 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
 }
 
 fn rar5_file(entry: &Entry) -> Vec<u8> {
-    rar5_record(RAR5_FILE, entry)
+    let kind = if entry.kind == EntryKind::Service {
+        RAR5_SERVICE
+    } else {
+        RAR5_FILE
+    };
+    rar5_record(kind, entry)
 }
 
 fn rar5_service(name: &[u8], data: &[u8]) -> Vec<u8> {

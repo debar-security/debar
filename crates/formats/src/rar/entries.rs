@@ -9,16 +9,14 @@ use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
-use crate::rar::comment_text::{RegeneratedCommentText, comment_text};
+use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_of};
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, EntryKind, FileHeader, Format,
-    LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read,
+    LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, ServiceData,
 };
 use crate::rar::marker::{Opening, opening};
-use crate::rar::present::{bytes_present, crc32_of_present};
+use crate::rar::present::crc32_of_present;
 use crate::rar::{rar4_headers, rar5_headers};
-
-const LONGEST_COMMENT_TEXT: u64 = 65_535;
 
 pub struct Entries<'o> {
     object: Object<'o>,
@@ -170,19 +168,24 @@ impl Entries<'_> {
                 self.finish();
             }
             BlockKind::Other => {}
+            BlockKind::Comment(_) | BlockKind::File(_) | BlockKind::ServiceData(_)
+                if walk.main.is_none() =>
+            {
+                self.not_scanned(NotScanned::Damaged, context);
+            }
             BlockKind::Comment(comment) => {
-                if walk.main.is_some()
-                    && walk.comment == CommentState::StillLooking
+                if walk.comment == CommentState::StillLooking
                     && let Some(walking) = self.walk_mut()
                 {
                     walking.comment = CommentState::Held(comment);
                 }
             }
+            BlockKind::ServiceData(service) => {
+                self.not_scanned(NotScanned::ServiceData(service), context);
+            }
             BlockKind::File(file) => {
-                if walk.main.is_some() {
-                    self.settle_the_comment(context)?;
-                    self.file_header(file);
-                }
+                self.settle_the_comment(context)?;
+                self.file_header(file);
             }
         }
         Ok(())
@@ -269,17 +272,18 @@ impl Entries<'_> {
             .object
             .length()
             .saturating_sub(comment.data.at)
-            .min(comment.data.length_stored().min(LONGEST_COMMENT_TEXT));
+            .min(comment.data.length_stored().min(LARGEST_COMMENT_READ));
         let Some(stored) = self.object.window(comment.data.at, stored_length) else {
             return Ok(());
         };
-        let text = comment_text(format, &bytes_present(&stored, 0, stored_length)?);
+        let conversion = conversion_of(format, &stored)?;
+        let text = comment_text(conversion, &stored)?;
         let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
         let bytes = if length <= context.room_to_produce_a_part() {
             PartBytes::Produced(text)
         } else {
             PartBytes::Regenerable(Box::new(RegeneratedCommentText::new(
-                stored, format, length,
+                stored, conversion, length,
             )))
         };
         self.pending.push_back(ModuleOutput::Part(Part {
@@ -308,34 +312,34 @@ impl Entries<'_> {
         if context.admit(0).is_err() {
             return EntryOutcome::WalkEnded(None);
         }
-        if file.entry == EntryKind::Directory {
-            return EntryOutcome::NothingToScan;
-        }
         let in_a_volume = match &self.state {
             State::Walking(walk) => walk.main.is_some_and(|main| main.volume),
             State::Unopened | State::Finished => false,
         };
-        let skipped = |reason| {
+        let walk_ends_or = |outcome| {
             if in_a_volume && file.split_after {
                 EntryOutcome::WalkEnded(Some(NotScanned::MissingVolume))
             } else {
-                EntryOutcome::NotScanned(reason)
+                outcome
             }
         };
+        if file.entry == EntryKind::Directory {
+            return walk_ends_or(EntryOutcome::NothingToScan);
+        }
         if context.admit(file.data.size_passed()).is_err() {
-            return skipped(NotScanned::RefusedByALimit);
+            return walk_ends_or(EntryOutcome::NotScanned(NotScanned::RefusedByALimit));
         }
         if file.encrypted {
-            return match skipped(NotScanned::Encrypted) {
+            return match walk_ends_or(EntryOutcome::NotScanned(NotScanned::Encrypted)) {
                 EntryOutcome::WalkEnded(_) => EntryOutcome::EncryptedAndWalkEnded,
                 other => other,
             };
         }
         if file.entry == EntryKind::Link {
-            return EntryOutcome::NothingToScan;
+            return walk_ends_or(EntryOutcome::NothingToScan);
         }
         if file.split_before || file.split_after {
-            return EntryOutcome::NotScanned(NotScanned::MissingVolume);
+            return walk_ends_or(EntryOutcome::NotScanned(NotScanned::MissingVolume));
         }
         match file.data.content {
             Content::Stored => self.stored(file),
@@ -395,6 +399,12 @@ impl Entries<'_> {
                 context.reached_silently(Limit::UndecodedCompression);
             }
             NotScanned::Damaged => context.reached_silently(Limit::DamagedStructure),
+            NotScanned::ServiceData(ServiceData::AlternateDataStream) => {
+                context.reached_silently(Limit::AlternateDataStream);
+            }
+            NotScanned::ServiceData(ServiceData::Other) => {
+                context.reached_silently(Limit::ServiceData);
+            }
             NotScanned::LaterFormat => {
                 context.reached_silently(Limit::UndecodedCompression);
                 self.pending
@@ -442,6 +452,7 @@ enum NotScanned {
     UndecodedCompression,
     Damaged,
     LaterFormat,
+    ServiceData(ServiceData),
 }
 
 const fn encrypted_fact<'o>() -> ModuleOutput<'o> {

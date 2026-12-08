@@ -4,7 +4,7 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, EntryData, EntryKind,
-    FileHeader, LARGEST_COMMENT_READ, MainHeader, Read,
+    FileHeader, LARGEST_COMMENT_READ, MainHeader, Read, service_block_named,
 };
 use crate::rar::names::{Rar5Host, rar5_name};
 use crate::rar::present::bytes_present;
@@ -258,7 +258,7 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
                         || entry.header.data.size_passed() > LARGEST_COMMENT_READ,
                 })
             } else {
-                BlockKind::Other
+                service_block_named(entry.stored_name, data_size)
             }
         }
         _ => BlockKind::Other,

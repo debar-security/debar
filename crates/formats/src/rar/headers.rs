@@ -28,8 +28,28 @@ pub enum BlockKind {
     HeadersEncrypted,
     File(FileHeader),
     Comment(CommentData),
+    ServiceData(ServiceData),
     Other,
     End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceData {
+    AlternateDataStream,
+    Other,
+}
+
+const STREAM_NAME: &[u8] = b"STM";
+const QUICK_OPEN_NAME: &[u8] = b"QO";
+const RECOVERY_RECORD_NAME: &[u8] = b"RR";
+
+pub fn service_block_named(name: &[u8], data_length: u64) -> BlockKind {
+    match name {
+        _ if data_length == 0 => BlockKind::Other,
+        QUICK_OPEN_NAME | RECOVERY_RECORD_NAME => BlockKind::Other,
+        STREAM_NAME => BlockKind::ServiceData(ServiceData::AlternateDataStream),
+        _ => BlockKind::ServiceData(ServiceData::Other),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

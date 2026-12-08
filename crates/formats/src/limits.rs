@@ -13,6 +13,8 @@ pub enum Limit {
     UndecodedCompression,
     DamagedStructure,
     MissingVolume,
+    AlternateDataStream,
+    ServiceData,
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
     IconGroupEntries,

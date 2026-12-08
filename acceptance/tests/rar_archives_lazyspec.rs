@@ -263,6 +263,36 @@ fn each_rar_entry_is_tested_against_container_signatures_by_its_name_sizes_encry
         }
         assert_eq!(distinct(&found[0]), expected, "{REQUIREMENT} {format:?}");
     }
+
+    let early = text_holding(b"nothing", "a file before the main header", 3);
+    let after = b"a file after the main header\n";
+    for format in Format::ALL {
+        let (directory, compiled) = databases(
+            "rar-before-the-main-header",
+            "Test.Early:CL_TYPE_RAR:*:^early\\.txt$:*:*:*:*:*:\nTest.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:0:1:*:\n",
+        );
+        let archive = Archive::new(format, &[Entry::file("after.txt", after)])
+            .with_a_file_before_its_main_header(Entry::file("early.txt", &early))
+            .bytes();
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            distinct(&found[0]),
+            ["Test.After.UNOFFICIAL"],
+            "{REQUIREMENT} {format:?}"
+        );
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(after)],
+            "{REQUIREMENT} {format:?}"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure"],
+            "{REQUIREMENT} {format:?}"
+        );
+    }
 }
 
 fn rar5_comment_text_is_converted_as_names_are(file: &[u8]) {
@@ -275,6 +305,31 @@ fn rar5_comment_text_is_converted_as_names_are(file: &[u8]) {
     assert_eq!(
         hashes(&members(&found)),
         [sha256(b"notes: caf\0"), sha256(file)],
+        "{REQUIREMENT}"
+    );
+
+    let mut long = "notes: café ".to_owned();
+    long.push_str(&"words and words ".repeat(100));
+    long.push_str("INNERBODYTEXT ");
+    while long.len() <= 65_535 {
+        long.push_str("more words ");
+    }
+    long.push('\u{fffe}');
+    let marked_past_the_cap = Archive::new(Format::Rar5, &[Entry::file("file.txt", file)])
+        .with_comment(long.as_bytes())
+        .bytes();
+    let found = objects(&directory, &compiled.image, &marked_past_the_cap, &[]);
+    let mut text = long.replace('é', "_").replace('\u{fffe}', "").into_bytes();
+    text.truncate(65_535);
+    text.push(0);
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&text), sha256(file)],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        distinct(members(&found)[0]),
+        ["Test.Inner.UNOFFICIAL"],
         "{REQUIREMENT}"
     );
 
@@ -521,6 +576,39 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
             "{REQUIREMENT} {format:?}"
         );
     }
+
+    let after = text_holding(b"nothing", "a file after the split entry", 4);
+    for format in Format::ALL {
+        let (directory, compiled) = databases(
+            "rar-volume-walk-ends",
+            "Test.Split:CL_TYPE_RAR:*:^split$:*:*:*:1:*:\nTest.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:*:*:*:\n",
+        );
+        for split in [
+            Entry::directory("split").continued_after(),
+            Entry::file("split", b"the start of a file").continued_after(),
+            Entry::file("split", b"an encrypted start")
+                .encrypted()
+                .continued_after(),
+        ] {
+            let archive = Archive::new(format, &[split.clone(), Entry::file("after.txt", &after)])
+                .marked_as_a_volume()
+                .bytes();
+
+            let found = objects(&directory, &compiled.image, &archive, &[]);
+
+            assert_eq!(
+                distinct(&found[0]),
+                ["Test.Split.UNOFFICIAL"],
+                "{REQUIREMENT} {format:?} {split:?}"
+            );
+            assert!(members(&found).is_empty(), "{REQUIREMENT} {format:?}");
+            assert_eq!(
+                limits(&found[0]),
+                ["missing-volume"],
+                "{REQUIREMENT} {format:?} {split:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -674,6 +762,52 @@ fn a_rar_ends_at_the_file_count_limit() {
             every_detection(&found).contains(&MAX_FILES.to_owned()),
             "{REQUIREMENT} {format:?}"
         );
+    }
+}
+
+#[test]
+fn a_rars_alternate_data_streams_and_other_service_data_are_named_and_not_scanned() {
+    const REQUIREMENT: &str =
+        "A RAR's Alternate Data Streams And Other Service Data Are Named And Not Scanned";
+    let file = b"a file with service data\n";
+    let service_data = text_holding(b"INNERBODYTEXT", "service data", 3);
+    let after = text_holding(b"MEMBERBODY", "a file after the service data", 3);
+    for format in Format::ALL {
+        let (directory, compiled) = databases("rar-service-data", "");
+        for (service, named) in [
+            ("STM", vec!["alternate-data-stream"]),
+            ("ACL", vec!["service-data"]),
+            ("RR", vec![]),
+        ] {
+            let archive = rar_archive(
+                format,
+                &[
+                    Entry::file("file.txt", file),
+                    Entry::service(service, &service_data),
+                    Entry::file("after.txt", &after),
+                ],
+            );
+
+            let found = objects(&directory, &compiled.image, &archive, &[]);
+
+            assert_eq!(
+                hashes(&members(&found)),
+                [sha256(file), sha256(&after)],
+                "{REQUIREMENT} {format:?} {service}"
+            );
+            let in_members: Vec<String> =
+                members(&found).into_iter().flat_map(detections).collect();
+            assert_eq!(
+                in_members,
+                ["Test.Member.UNOFFICIAL"],
+                "{REQUIREMENT} {format:?} {service}"
+            );
+            assert_eq!(
+                limits(&found[0]),
+                named,
+                "{REQUIREMENT} {format:?} {service}"
+            );
+        }
     }
 }
 

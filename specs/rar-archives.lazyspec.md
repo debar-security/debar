@@ -19,6 +19,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 ## Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position
 
 - Every file header after the archive's main header is tested, directories, links and files that are not scanned included.
+- A file header before the archive's main header is neither tested nor scanned, and `damaged-structure` is named among the limits reached.
 - In a RAR 1.5 to 4.x name, `\` becomes `/`; in a RAR 5 name, `\` becomes `_` when the archive was made on Windows and stays otherwise.
 - A RAR 5 name with a file version other than zero ends in `;` and that version.
 - A name ends before its first character outside ASCII, except a RAR 1.5 to 4.x name stored without Unicode, which keeps its bytes.
@@ -29,8 +30,8 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 ## A RAR's Comment Is Scanned Before Its Entries
 
-- A stored comment is an object one level below the archive, holding its text up to its first zero byte and at most 65,535 bytes, followed by one zero byte.
-- A RAR 5 comment's text ends before its first character outside ASCII, as a name does, unless it holds U+FFFE: then U+FFFE is dropped, U+E080 to U+E0FF become the bytes 0x80 to 0xFF, every other character outside ASCII becomes `_`, and nothing is cut.
+- A stored comment is an object one level below the archive, holding its text up to its first zero byte, converted as the next bullet says and then cut to 65,535 bytes, followed by one zero byte.
+- A RAR 5 comment's text ends before its first character outside ASCII, as a name does, unless it holds U+FFFE anywhere before its first zero byte: then U+FFFE is dropped, U+E080 to U+E0FF become the bytes 0x80 to 0xFF, and every other character outside ASCII becomes `_`.
 - The comment is the one in a RAR 1.5 to 2.x main header, or else the first one before the archive's first file header.
 - It is the same object whatever `memory.produced-bytes` holds.
 - A comment of four characters or fewer is not an object.
@@ -44,13 +45,14 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 ## An Encrypted RAR File Is Tested And Not Scanned
 
-- An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned.
+- An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned unless it continues into a later volume of an archive marked as a volume.
 - An archive whose headers are encrypted has no entry tested or scanned.
 
 ## A RAR Split Across Volumes Is Read As The One Volume Scanned
 
 - No other file is opened to find another volume.
-- A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned.
+- A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned, but for the next bullet.
+- In an archive marked as a volume, an entry that continues into a later volume, a directory included, is the last entry tested: the entries after it are neither tested nor scanned.
 - `missing-volume` is named among the limits reached, and the scan is not wholly scanned.
 
 ## A RAR Ends At A Header It Cannot Read
@@ -62,7 +64,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 ## A RAR File A Size Limit Refuses Is Skipped And The Files After It Are Scanned
 
-- A file whose declared size exceeds the file-size limit, or what is left of the scan-size limit, is tested and not scanned.
+- A file whose declared size exceeds the file-size limit, or what is left of the scan-size limit, is tested and not scanned; the files after it are scanned unless it continues into a later volume of an archive marked as a volume.
 - A file of unknown size is refused by either limit.
 - The limit is reported when limit alerts are asked for.
 
@@ -70,6 +72,13 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 - The entry tested when the limit is reached is the last one tested.
 - The limit is reported when limit alerts are asked for.
+
+## A RAR's Alternate Data Streams And Other Service Data Are Named And Not Scanned
+
+- An NTFS alternate data stream stored in a RAR archive is not scanned, and `alternate-data-stream` is named among the limits reached.
+- Other service data holding bytes, such as access-control lists, owners and extended attributes, is not scanned, and `service-data` is named.
+- A comment, a quick-open record and a recovery record are not service data.
+- The scan is not wholly scanned, and the entries after them are scanned.
 
 ## A RAR Is Read From Its Marker
 

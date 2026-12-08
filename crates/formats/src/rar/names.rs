@@ -1,8 +1,8 @@
 const LONGEST_NAME_PASSED: usize = 1_023;
 const LONGEST_NAME_FIELD: usize = 8_191;
 const LONGEST_WIDE_NAME: usize = 2_048;
-const LAST_ASCII: u32 = 0x7f;
-const MAPPED_NAME_MARK: u32 = 0xfffe;
+pub const LAST_ASCII: u32 = 0x7f;
+pub const MAPPED_NAME_MARK: u32 = 0xfffe;
 const MAPPED_BYTES: std::ops::RangeInclusive<u32> = 0xe080..=0xe0ff;
 const MAPPED_BYTES_START: u32 = 0xe000;
 
@@ -59,18 +59,6 @@ pub fn rar5_name(stored: &[u8], host: Rar5Host, version: Option<u64>) -> Vec<u8>
     name
 }
 
-pub fn rar4_comment(stored: &[u8]) -> Vec<u8> {
-    stored
-        .iter()
-        .copied()
-        .take_while(|byte| *byte != 0)
-        .collect()
-}
-
-pub fn rar5_comment(stored: &[u8]) -> Vec<u8> {
-    in_the_posix_locale(&utf8_characters(stored))
-}
-
 fn rar4_separator(character: u32) -> u32 {
     if character == u32::from(b'\\') {
         u32::from(b'/')
@@ -102,7 +90,7 @@ fn in_the_posix_locale(characters: &[u32]) -> Vec<u8> {
         .collect()
 }
 
-fn mapped_byte(character: u32) -> u8 {
+pub fn mapped_byte(character: u32) -> u8 {
     if character <= LAST_ASCII {
         return u8::try_from(character).unwrap_or(b'_');
     }

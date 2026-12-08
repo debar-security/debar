@@ -45,6 +45,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: As above: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-11-28.
 
+## RAR alternate data streams and other service data
+
+- **What**: The data of a RAR archive's service headers: NTFS alternate data streams, and access-control lists, owners, extended attributes and other service data holding bytes. Comments are scanned; quick-open and recovery records hold no content of their own.
+- **What Debar does instead**: The data is not scanned, as the reference scanner does not scan it on the builds Debar is compatible with. The scan names `alternate-data-stream` or `service-data` among the limits reached, so it is not wholly scanned, and the entries after it are scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Alternate Data Streams And Other Service Data Are Named And Not Scanned").
+- **Why**: No signature observes this data as an object (Constitution §2), but a stream can carry a payload, so it is named, never passed over silently. Scanning it would be content beyond the reference, which needs a person's decision.
+- **Status**: Not planned. The owner kept the reference scanner's behaviour and had it named on 2026-12-08.
+
 # Not yet
 
 ## Compressed RAR files
@@ -56,8 +63,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## RAR comments and files the reference scanner drops
 
-- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment; and the files after a file that is skipped while it continues into a next volume, in an archive marked as a volume.
-- **What Debar does instead**: They are not scanned, as the reference scanner does not scan them, and the scan names `damaged-structure` (the comments) or `missing-volume` (the files) among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries" and "A RAR Split Across Volumes Is Read As The One Volume Scanned").
+- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment; the entries after one that continues into a next volume, a directory included, in an archive marked as a volume; and a file header before the archive's main header.
+- **What Debar does instead**: They are not scanned, as the reference scanner does not scan them, and the scan names `damaged-structure` (the comments and the file headers before the main header) or `missing-volume` (the entries after a split one) among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries", "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position" and "A RAR Split Across Volumes Is Read As The One Volume Scanned").
 - **Why**: Content the reference scanner does not scan must be scanned after everything it does scan, under limits of its own, so that it never takes room a detection the reference makes needs (Constitution §1). That ordering arrives with the RAR 5 self-extractors below.
 - **Status**: Not yet. Planned with the RAR 5 self-extractors, [#294](https://github.com/debar-security/debar/issues/294).
 
