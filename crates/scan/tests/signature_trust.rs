@@ -14,8 +14,9 @@ use debar_image::{
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, FormatModules, Limit, Matching, ObjectBytes, ProcessSpill, ScanReport,
-    ScanSettings, ScanTime, SpillOfTheProcess, Unobserved, Verdict, scan_with_modules,
+    CertificateTrust, Completion, FinishedObject, FormatModules, LayerId, Limit, Matching,
+    ObjectBytes, ObjectObserver, ProcessSpill, ScanReport, ScanSettings, ScanTime,
+    SpillOfTheProcess, Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
     ContainerWriter, RECOGNITION, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER,
@@ -390,4 +391,147 @@ fn a_certificate_table_is_examined_on_the_trust_time_alone() {
     assert_eq!(report.verdict, Verdict::Trusted, "{:?}", report.limits);
     assert_eq!(reported_names(&report), Vec::<&str>::new());
     assert!(report.limits.is_empty(), "{:?}", report.limits);
+}
+
+#[derive(Default)]
+struct Cacheability {
+    finished: Vec<(LayerId, bool)>,
+}
+
+impl ObjectObserver for Cacheability {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        self.finished.push((object.layer, object.cacheable));
+    }
+}
+
+#[test]
+fn a_certificate_table_cut_short_by_a_limit_is_never_cacheable() {
+    let table = ContainerWriter::new()
+        .quiet_limit()
+        .end()
+        .raw(&[0u8; 64])
+        .finish();
+    let file = ContainerWriter::new()
+        .trusted_by_its_signature(&table)
+        .end()
+        .finish();
+    let image = signed_test_container_image_builder()
+        .unwrap()
+        .finish()
+        .unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut cacheability = Cacheability::default();
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&file),
+        &ScanSettings::default(),
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut cacheability,
+    );
+
+    assert_ne!(report.verdict, Verdict::Trusted);
+    assert!(report.limits.is_empty(), "{:?}", report.limits);
+    assert!(
+        cacheability.finished.len() >= 2,
+        "the table and the file are finished: {:?}",
+        cacheability.finished
+    );
+    assert!(
+        cacheability
+            .finished
+            .iter()
+            .all(|(_, cacheable)| !cacheable),
+        "a table whose scan a limit cut short, and the file holding it, are not cacheable: {:?}",
+        cacheability.finished
+    );
+}
+
+fn scanned_with_trust(file: &[u8], certificate_trust: CertificateTrust) -> ScanReport {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        certificate_trust,
+        ..ScanSettings::default()
+    };
+    settings.limits.most_files = Some(MOST_FILES_WITH_THE_TABLE_COUNTED);
+    scan_with_modules(
+        &image,
+        &Held(file),
+        &settings,
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut Unobserved,
+    )
+}
+
+const MOST_FILES_WITH_THE_TABLE_COUNTED: u64 = 3;
+
+fn signed_container_then_a_detected_part(certificate_table: &[u8]) -> Vec<u8> {
+    let signed = ContainerWriter::new()
+        .trusted_by_its_signature(certificate_table)
+        .end()
+        .finish();
+    ContainerWriter::new()
+        .inverted(&signed)
+        .inverted(&detected_part())
+        .end()
+        .finish()
+}
+
+fn limits_named(report: &ScanReport) -> Vec<Limit> {
+    report.limits.iter().map(|reached| reached.limit).collect()
+}
+
+#[test]
+fn a_trusted_executables_certificate_table_counts_against_the_file_limit() {
+    let file = signed_container_then_a_detected_part(CLEAN_TABLE);
+
+    let trusting = scanned_with_trust(&file, CertificateTrust::ByTrustingRules);
+    let not_trusting = scanned_with_trust(&file, CertificateTrust::Never);
+
+    assert_eq!(reported_names(&trusting), Vec::<&str>::new());
+    assert_eq!(limits_named(&trusting), vec![Limit::MostFiles]);
+    assert_eq!(reported_names(&not_trusting), vec![DETECTION]);
+    assert_eq!(limits_named(&not_trusting), Vec::<Limit>::new());
+}
+
+#[test]
+fn an_untrusted_executables_certificate_table_leaves_the_file_count_as_with_trust_off() {
+    let mut detected_table = CLEAN_TABLE.to_vec();
+    detected_table.extend_from_slice(DETECTED_BODY);
+    let file = signed_container_then_a_detected_part(&detected_table);
+
+    let trusting = scanned_with_trust(&file, CertificateTrust::ByTrustingRules);
+    let not_trusting = scanned_with_trust(&file, CertificateTrust::Never);
+
+    assert_eq!(trusting.verdict, not_trusting.verdict);
+    assert_eq!(reported_names(&trusting), reported_names(&not_trusting));
+    assert_eq!(limits_named(&trusting), limits_named(&not_trusting));
+    assert!(
+        reported_names(&trusting).len() >= 2,
+        "the untrusted container and the part after it are both detected: {:?}",
+        reported_names(&trusting)
+    );
+}
+
+#[test]
+fn an_executable_whose_bytes_are_produced_again_is_never_judged_for_trust() {
+    let signed = ContainerWriter::new()
+        .stored(&detected_part())
+        .trusted_by_its_signature(CLEAN_TABLE)
+        .end()
+        .finish();
+    let file = ContainerWriter::new().regenerated(&signed).end().finish();
+
+    let trusting = scanned_with_trust(&file, CertificateTrust::ByTrustingRules);
+    let not_trusting = scanned_with_trust(&file, CertificateTrust::Never);
+
+    assert_ne!(trusting.verdict, Verdict::Trusted);
+    assert!(reported_names(&trusting).contains(&DETECTION));
+    assert_eq!(trusting.verdict, not_trusting.verdict);
+    assert_eq!(reported_names(&trusting), reported_names(&not_trusting));
+    assert_eq!(limits_named(&trusting), limits_named(&not_trusting));
 }

@@ -140,6 +140,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/executable-signatures.lazyspec.md`, "A Trusted Executable's Certificate Table Is Still Scanned" and "An Executable Is Trusted Only When Its Certificate Table Holds Nothing But Its Signature".
 - **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file without a trusting rule; the bytes they are found in are outside what the signature covers, so its trust says nothing about them. The reference trusts such a file without scanning its table, and its one option that removes that trust (`--nocerts`, `DisableCertCheck`) turns every certificate check off with it, so the same-trust proof Constitution §1 asks for cannot come from the reference: this kind is admitted by the owner's decision on pull request #226 as coming from a reference defect no option lifts, and the proof owed for each detection of it (the table's content shown in the file by an extraction independent of Debar, and the reference detecting that content with the same trust and context) is outstanding. The reference's verdict on the same files is recorded in the format's study folder.
 
+## An executable Debar would have to decode again is never trusted
+
+- **Debar reports**: in native mode, the detections of a signed Windows executable nested in another file, such as a stream of a PDF document, when Debar does not hold its decoded content and would have to decode it again to read it once more. Such an executable is scanned exactly as with `matching.certificate-trust` off, even when its Authenticode signature verifies through a trusting certificate rule.
+- **The reference scanner reports**: `OK` for that executable's content when its signature verifies through a trusting certificate rule.
+- **Settings that matter**: `memory.produced-bytes`, when it leaves no room to hold the decoded executable; trusting certificate rules (`.crb`); `matching.certificate-trust`.
+- **Proved by**: the tests `an_executable_whose_bytes_are_produced_again_is_never_judged_for_trust` in `crates/scan/tests/signature_trust.rs` and `an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off` in `acceptance/tests/executable_signatures_lazyspec.rs`; no requirement of its own.
+- **Never a false positive because**: the detections are of signatures matching the executable's content as written, and the reference scanner makes them for the same content without a trusting rule. With a `memory.produced-bytes` large enough to hold the executable, Debar trusts it as the reference does. The proof of each such detection with the same trust and context (Constitution §1) is outstanding, as for the other trust kinds on this page.
+
 # Gaps
 
 Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/debar-security/debar/issues/155) lists what each needs.

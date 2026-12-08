@@ -5,9 +5,12 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use num_bigint::BigUint;
 use serde_json::Value;
 use sha1::{Digest as _, Sha1};
@@ -40,6 +43,7 @@ const FILE_TYPES: &str = "\
 0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
+0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF
 ";
 
 const UNRELATED_SIGNATURE: &str = "Test.Unrelated:0:*:6e6f742d696e2d616e792d66696c65\n";
@@ -1151,6 +1155,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     judged_within_its_own_trust_time(REQUIREMENT, &chain);
     a_table_arming_a_costly_expression_leaves_a_later_member_detected(REQUIREMENT, &chain);
     untrusted_files_alike_with_trust_on_and_off(REQUIREMENT, &chain);
+    an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off(REQUIREMENT, &chain);
     blocked_alike_with_trust_on_and_off(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
     uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
@@ -1779,6 +1784,69 @@ fn cases_trust_must_leave_no_trace_on(chain: &Chain) -> Vec<UntrustedCase> {
     cases
 }
 
+const NOTHING_PRODUCED_IS_HELD: &str = "--memory.produced-bytes=0B";
+
+fn pdf_with_a_flated_stream_of(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(contents).unwrap();
+    let flated = encoder.finish().unwrap();
+    let mut document = b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length ".to_vec();
+    document.extend_from_slice(format!("{} >>\nstream\n", flated.len()).as_bytes());
+    document.extend_from_slice(&flated);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    document
+}
+
+fn an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off(
+    requirement: &str,
+    chain: &Chain,
+) {
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    let document = pdf_with_a_flated_stream_of(&signed);
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-trust-produced-again",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let not_trusting = native_scan(
+        &compiled.image,
+        &directory,
+        &["--matching.certificate-trust=false".to_owned()],
+        &document,
+    );
+    assert!(
+        native_detections(&not_trusting).contains(&MARKER.to_owned()),
+        "{requirement}: an executable in a stream is reached and detected with trust off: {not_trusting}"
+    );
+    let held = native_scan(&compiled.image, &directory, &[], &document);
+    assert!(
+        native_detections(&held).is_empty(),
+        "{requirement}: an executable in a stream held whole is trusted: {held}"
+    );
+    let produced_again = native_scan(
+        &compiled.image,
+        &directory,
+        &[NOTHING_PRODUCED_IS_HELD.to_owned()],
+        &document,
+    );
+    assert!(
+        native_detections(&produced_again).contains(&MARKER.to_owned()),
+        "{requirement}: an executable whose bytes would be produced again is not judged for trust and is scanned: {produced_again}"
+    );
+    for scan_time in SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED {
+        alike_with_trust_on_and_off(
+            requirement,
+            &format!("an executable in a stream produced again, at a scan time of {scan_time}"),
+            (&compiled.image, &directory),
+            &[
+                NOTHING_PRODUCED_IS_HELD.to_owned(),
+                format!("--limits.scan-time={scan_time}"),
+            ],
+            &document,
+        );
+    }
+}
+
 const COSTLY_EXPRESSION_ARMED_BY_A_TABLE: &str =
     "Test.Exhausting;Target:0;0&1;4:00020200;0/(a+)+\\1b/\n";
 const RUN_THE_EXPRESSION_BACKTRACKS_OVER: usize = 4096;
@@ -1800,9 +1868,11 @@ fn a_table_arming_a_costly_expression_leaves_a_later_member_detected(
         ),
     )];
     let armed = signed_with(&[&chain.leaf, &chain.intermediate], &signing);
+    let later = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
     let archive = tar_archive(&[
         Entry::file("signed.exe", &armed),
         Entry::file("member", MEMBER),
+        Entry::file("later.exe", &later),
     ]);
     let (directory, _) = root_trusted(
         "executable-signatures-trust-costly-table",
@@ -1816,14 +1886,24 @@ fn a_table_arming_a_costly_expression_leaves_a_later_member_detected(
         MEMBER.len(),
         MEMBER_DETECTION.trim_end_matches(".UNOFFICIAL")
     );
-    write_file(&databases.join("member.hdb"), member.as_bytes()).unwrap();
+    let later_scanned = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(&later)),
+        later.len(),
+        LATER_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    write_file(
+        &databases.join("member.hdb"),
+        format!("{member}{later_scanned}").as_bytes(),
+    )
+    .unwrap();
     write_file(
         &databases.join("exhausting.ldb"),
         COSTLY_EXPRESSION_ARMED_BY_A_TABLE.as_bytes(),
     )
     .unwrap();
     let compiled = compile(&databases, &directory, "costly-table").unwrap();
-    let member_detected = |trust: &str| {
+    let detected_with_trust = |trust: &str, input: &[u8]| {
         let scanned = native_scan(
             &compiled.image,
             &directory,
@@ -1831,21 +1911,33 @@ fn a_table_arming_a_costly_expression_leaves_a_later_member_detected(
                 format!("--matching.certificate-trust={trust}"),
                 format!("--limits.certificate-trust-time={TRUST_TIME_THE_TABLE_OUTLASTS}"),
                 format!("--limits.scan-time={SCAN_TIME_FOR_BOTH_MEMBERS}"),
+                "--limits.regular-expression-steps=unbounded".to_owned(),
                 "--matching.every-match=true".to_owned(),
             ],
-            &archive,
+            input,
         );
-        native_detections(&scanned).contains(&MEMBER_DETECTION.to_owned())
+        native_detections(&scanned)
     };
     assert!(
-        member_detected("false"),
+        detected_with_trust("false", &archive).contains(&MEMBER_DETECTION.to_owned()),
         "{requirement}: the later member is detected with trust off"
     );
+    let with_trust = detected_with_trust("true", &archive);
     assert!(
-        member_detected("true"),
-        "{requirement}: a certificate table arming a costly expression spends only the trust time, and the later member is still detected"
+        with_trust.contains(&MEMBER_DETECTION.to_owned()),
+        "{requirement}: a certificate table arming a costly expression spends only the trust time, and the later member is still detected: {with_trust:?}"
+    );
+    assert!(
+        !detected_with_trust("true", &later).contains(&LATER_DETECTION.to_owned()),
+        "{requirement}: the later signed executable alone is trusted"
+    );
+    assert!(
+        with_trust.contains(&LATER_DETECTION.to_owned()),
+        "{requirement}: once the first table has spent the scan's trust time, a later signed executable is not trusted and is scanned: {with_trust:?}"
     );
 }
+
+const LATER_DETECTION: &str = "Test.Later.UNOFFICIAL";
 
 const SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED: [&str; 7] =
     ["1ms", "2ms", "3ms", "5ms", "10ms", "50ms", "unbounded"];
@@ -1868,7 +1960,19 @@ fn blocked_alike_with_trust_on_and_off(requirement: &str, chain: &Chain) {
         Some(BUILT_WHILE_VALID),
     );
     let costly = costly_to_judge_yet_valid(chain);
-    let blocked = signed_with(&[&blocked_leaf, &chain.intermediate], &by_the_leaf(chain));
+    let blocked = signed_with(
+        &[&blocked_leaf, &chain.intermediate],
+        &by_the_leaf_certificate(&blocked_leaf),
+    );
+    let (trusting_directory, trusting) = root_trusted(
+        "executable-signatures-trust-blocked-alike-unblocked",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    assert!(
+        trusted(&trusting_directory, &trusting.image, &blocked),
+        "{requirement}: the executable whose leaf is blocked is trusted with only the trusting rule"
+    );
     let archive = tar_archive(&[
         Entry::file("costly.exe", &costly),
         Entry::file("blocked.exe", &blocked),
@@ -1894,11 +1998,18 @@ fn blocked_alike_with_trust_on_and_off(requirement: &str, chain: &Chain) {
                 );
                 native_detections(&scanned).contains(&block.name.to_owned())
             };
+            let (with_trust, without_trust) =
+                (blocked_with_trust("true"), blocked_with_trust("false"));
             assert_eq!(
-                blocked_with_trust("true"),
-                blocked_with_trust("false"),
+                with_trust, without_trust,
                 "{requirement}: {case} is blocked alike with trust on and off at a scan time of {scan_time}"
             );
+            if input == &blocked || scan_time == "unbounded" {
+                assert!(
+                    with_trust && without_trust,
+                    "{requirement}: {case} is blocked with trust on and off at a scan time of {scan_time}"
+                );
+            }
         }
     }
 }
@@ -2138,6 +2249,17 @@ fn judged_at_the_signed_databases_build_time(requirement: &str, chain: &Chain, s
         &[&ends_in_2026, &chain.intermediate],
         &by_the_leaf_certificate(&ends_in_2026),
     );
+    let countersigned = signed_with(
+        &[&chain.leaf, &chain.intermediate, &chain.stamper],
+        &Signing {
+            countersigning: Some(Countersigning::by(
+                &chain.stamper,
+                STAMPING_KEY,
+                SIGNED_WHILE_VALID,
+            )),
+            ..by_the_leaf(chain)
+        },
+    );
     for (test, pinned, unsigned_built, contents, trusts, case) in [
         (
             "executable-signatures-moment-signed",
@@ -2162,6 +2284,14 @@ fn judged_at_the_signed_databases_build_time(requirement: &str, chain: &Chain, s
             signed,
             false,
             "an unsigned database's build time, with no signed database, never counts",
+        ),
+        (
+            "executable-signatures-moment-unsigned-only-countersigned",
+            &[][..],
+            Some(BUILT_WHILE_VALID),
+            &countersigned[..],
+            true,
+            "a legacy countersignature that verifies trusts at any moment, with no signed build time recorded",
         ),
         (
             "executable-signatures-moment-unsigned-later",

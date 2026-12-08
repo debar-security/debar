@@ -428,7 +428,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 continue;
             }
             if module.engine_feature_needed() == Some(EngineFeature::ExecutableCertificates) {
-                let trusting = self.signature_trust()?.is_some();
+                let trusting = self.signature_trust_for_the_current()?.is_some();
                 if !trusting && self.blocking_rules()?.is_empty() {
                     continue;
                 }
@@ -531,7 +531,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         } else {
             TrustsWork::Continues
         };
-        self.ledger = the_scans_ledger;
+        let signature_trusts_ledger = std::mem::replace(&mut self.ledger, the_scans_ledger);
+        if self.current().trusted_by_its_signature {
+            self.ledger
+                .count_the_admissions_of(&signature_trusts_ledger);
+        }
         Ok((done?, ended_or_not))
     }
 
@@ -630,19 +634,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let PartRole::Child { kind } = certificate_table.role else {
             return Ok(TableExamination::NotWholeOrNotClean);
         };
-        let Some(trust_work) = self
-            .signature_trust
-            .loaded()
-            .map(|trust| trust.work.clone())
-        else {
+        if !self.ledger.charges_signature_trust() {
             return Ok(TableExamination::NotWholeOrNotClean);
-        };
-        let (examined, ended_or_not) = self.on_signature_trusts_ledger(&trust_work, |scan| {
-            scan.table_examined(kind, certificate_table.bytes)
-        })?;
-        Ok(match ended_or_not {
-            TrustsWork::Ended => TableExamination::NotWholeOrNotClean,
-            TrustsWork::Continues => examined,
+        }
+        let examined = self.table_examined(kind, certificate_table.bytes)?;
+        Ok(if self.ledger.signature_trusts_work_ended() {
+            TableExamination::NotWholeOrNotClean
+        } else {
+            examined
         })
     }
 
@@ -750,7 +749,16 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if module.engine_feature_needed() != Some(EngineFeature::ExecutableCertificates) {
             return Ok(None);
         }
-        Ok(self.signature_trust()?.cloned())
+        Ok(self.signature_trust_for_the_current()?.cloned())
+    }
+
+    fn signature_trust_for_the_current(
+        &mut self,
+    ) -> Result<Option<&Rc<SignatureTrust>>, ScanFailure> {
+        if self.current().bytes.is_regenerated() {
+            return Ok(None);
+        }
+        self.signature_trust()
     }
 
     fn module_context(
@@ -1708,6 +1716,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn record_the_limit(&mut self, limit: Limit) {
         if self.ledger.charges_signature_trust() {
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
             self.ledger.end_signature_trusts_work();
             return;
         }
@@ -1726,6 +1735,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn limit_reached(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
         if self.ledger.charges_signature_trust() {
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
             self.ledger.end_signature_trusts_work();
             return Ok(Flow::Abort);
         }
