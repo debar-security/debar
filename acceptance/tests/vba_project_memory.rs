@@ -1,16 +1,19 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::vba_project::{
     CHUNK_BYTES, Module, compressed_of_repeated_chunks, dir_stream, minimal_vba_project_stream,
 };
 use acceptance::{
-    CompiledImage, compile, lowercase_hex, scan_holding_produced_bytes, scratch_directory,
-    write_file,
+    CompiledImage, compile, lowercase_hex, release_binaries, scan_holding_produced_bytes,
+    scratch_directory, write_file,
 };
+use serde_json::Value;
 
 const MEBIBYTE: usize = 1024 * 1024;
 const PRODUCED_BYTES: &str = "16MiB";
@@ -21,7 +24,14 @@ const UNCACHED_MODULE_BYTES: usize = 9 * MEBIBYTE;
 const LINE: &[u8; 64] = b"MsgBox \"Hello World\" ' a line of a module, sixty-four bytes...\r\n";
 const LINES_IN_A_CHUNK: usize = 64;
 const NORMALISED_LINE: &[u8] = b"msgbox \"hello world\"";
-const FILE_TYPES: &str = "0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2\n";
+const FILE_TYPES: &str = "\
+0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
+";
+const FILLER_BYTES: usize = 1_200_000;
+const MODULE_PAST_THE_FILE_SIZE_BYTES: usize = 3 * MEBIBYTE;
+const PRODUCED_BYTES_BESIDE_THE_DOCUMENT: &str = "2MiB";
+const FILE_SIZE_UNDER_THE_MODULE: &str = "2MiB";
 const SIGNATURE: &str = "Test.ProjectText";
 
 #[test]
@@ -59,6 +69,69 @@ fn project_text_from_a_cached_and_an_uncached_module_holds_the_cache_among_the_p
         held_for_the_project <= PRODUCED_BYTES_HELD + WORKING_MEMORY_BEYOND_THE_PRODUCED_BYTES,
         "{held_for_the_project} bytes held, past {PRODUCED_BYTES} of produced bytes and the working memory beside them"
     );
+}
+
+#[test]
+fn project_text_whose_cache_would_need_kept_bytes_spilled_is_read_uncached_when_nothing_can_be_spilled()
+ {
+    let directory = scratch_directory("vba-project-cache-without-a-spill").unwrap();
+    let compiled = databases(&directory);
+    let packed = directory.join("document.gz");
+    write_file(&packed, &gzip_of(&document_beside_a_filler(&directory))).unwrap();
+
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(&compiled.image)
+        .arg(format!(
+            "--memory.produced-bytes={PRODUCED_BYTES_BESIDE_THE_DOCUMENT}"
+        ))
+        .arg(format!("--limits.file-size={FILE_SIZE_UNDER_THE_MODULE}"))
+        .arg(format!(
+            "--spill.directory={}",
+            directory.join("no-such-directory").display()
+        ))
+        .arg(&packed)
+        .output()
+        .unwrap();
+    let record: Value =
+        serde_json::from_slice(output.stdout.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
+
+    assert!(
+        record.get("error").is_none(),
+        "the cache never asks for a spill: {record}"
+    );
+    assert!(record.get("verdict").is_some(), "{record}");
+}
+
+fn gzip_of(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn document_beside_a_filler(directory: &Path) -> Vec<u8> {
+    let modules = [Module {
+        name: "Module1".to_owned(),
+        source: Vec::new(),
+    }];
+    let document = ole2_document(&[
+        Node::stream("Filler", &vec![0u8; FILLER_BYTES]),
+        Node::storage(
+            "VBA",
+            vec![
+                Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+                Node::stream(
+                    "dir",
+                    &acceptance::vba_project::compressed(&dir_stream("VBAProject", &modules)),
+                ),
+                Node::stream("Module1", &module_of(MODULE_PAST_THE_FILE_SIZE_BYTES)),
+            ],
+        ),
+    ]);
+    write_file(&directory.join("document.doc"), &document).unwrap();
+    document
 }
 
 fn databases(directory: &Path) -> CompiledImage {

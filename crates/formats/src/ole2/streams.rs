@@ -358,7 +358,7 @@ impl<'o> FolderPass<'o> {
             context.largest_vba_module(),
             room,
             &work,
-            &|bytes| context.hold(bytes),
+            &|bytes| context.hold_in_the_free_room(bytes),
         )?;
         if checked.cut_by_the_module_size {
             context.reached_silently(Limit::LargestVbaModule);
