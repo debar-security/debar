@@ -114,11 +114,13 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - The second pass over an object holds at most this many of the programs the first pass armed.
 - A logical signature whose subsignature is matched in the second pass is detected at `0`, `1`, the default and `unbounded`.
 
-## memory.waiting-candidate-bytes Bounds The Memory Held For Candidates Waiting Far Ahead
+## memory.waiting-candidates Bounds The Candidates Kept Waiting For Bytes Far Ahead
 
-- A signature whose candidate waits for bytes so far ahead that the bytes held back from its first possible start, with the candidates waiting, come to more than it, is not detected through that candidate; `waiting-candidate-bytes` is named among the limits reached and the scan is not complete.
+- When more candidates than it wait for bytes far ahead, counting the later candidates of the same signatures held behind them, every one of them is given up and not detected through; `waiting-candidates` is named among the limits reached and the scan is not complete.
+- At the default, an object whose signatures place more candidates than it waiting at once names it.
+- The bound stays named when the object then takes a second pass.
 - Allowed more, the same signature is detected, no limit is named and the scan is complete.
-- It takes a size, or `unbounded`.
+- It takes a whole number, or `unbounded`.
 
 ## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
 

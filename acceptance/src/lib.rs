@@ -436,34 +436,6 @@ pub fn scan_holding_produced_bytes(
     input: &Path,
     into: &Path,
 ) -> Outcome<ScanHoldingProducedBytes> {
-    let (seen, profile) = scanned_under_massif(image, held, input, into)?;
-    a_completed_scan(seen, &profile)
-}
-
-pub fn scan_holding_produced_bytes_to_a_limit(
-    image: &Path,
-    held: &str,
-    input: &Path,
-    into: &Path,
-) -> Outcome<ScanHoldingProducedBytes> {
-    let (seen, profile) = scanned_under_massif(image, held, input, into)?;
-    match seen.last() {
-        Some(ending) if ending["ending"] == "limit-reached" => Ok(ScanHoldingProducedBytes {
-            peak_heap_bytes: peak_heap_of(&profile)?,
-            seen,
-        }),
-        ending => Err(Failure(format!(
-            "the scan did not end at a limit: {ending:?}"
-        ))),
-    }
-}
-
-fn scanned_under_massif(
-    image: &Path,
-    held: &str,
-    input: &Path,
-    into: &Path,
-) -> Outcome<(Vec<Value>, PathBuf)> {
     let profile = into.join("massif.out");
     let output = run(Command::new("valgrind")
         .arg("--tool=massif")
@@ -478,7 +450,7 @@ fn scanned_under_massif(
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<Vec<Value>, _>>()?;
-    Ok((seen, profile))
+    a_completed_scan(seen, &profile)
 }
 
 fn a_completed_scan(seen: Vec<Value>, profile: &Path) -> Outcome<ScanHoldingProducedBytes> {

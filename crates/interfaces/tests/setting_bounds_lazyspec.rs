@@ -31,8 +31,9 @@ use debar_interfaces::{
     ComparisonReportError, EffectiveSettings, GivenSettings, write_comparison_report,
 };
 use debar_matching::{
-    DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint, ObjectContext, ObjectDigests,
-    PatternRequest, PatternSettings, SecondPassRoute, UnwantedCategories, WorkMeter, scan_object,
+    DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
+    ObjectContext, ObjectDigests, PatternRequest, PatternSettings, SecondPassRoute,
+    UnwantedCategories, WorkMeter, scan_object,
 };
 use debar_platform::filesystem::{publish_read_only_file, regular_files_in, write_file_atomically};
 use debar_platform::input::{InputError, ScannedFile};
@@ -1939,6 +1940,13 @@ fn logical_image_and_bodies(
     signatures: &[(&str, Expression, Vec<Subsignature>)],
     bodies: &[(&str, &[u8])],
 ) -> Vec<u8> {
+    logical_builder(signatures, bodies).finish().unwrap()
+}
+
+fn logical_builder(
+    signatures: &[(&str, Expression, Vec<Subsignature>)],
+    bodies: &[(&str, &[u8])],
+) -> ImageBuilder {
     let mut builder = builder_typing(MARK, ObjectKind::BinaryData);
     builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
     builder.add_type_magic(MagicTable::Files, 0, XZ_MAGIC, ObjectKind::Xz);
@@ -1971,7 +1979,7 @@ fn logical_image_and_bodies(
     for (name, body) in bodies {
         add_body(&mut builder, RAW, name, body);
     }
-    builder.finish().unwrap()
+    builder
 }
 
 fn backtracking_image(tree: ExpressionTree) -> Vec<u8> {
@@ -4887,29 +4895,12 @@ fn image_largest_copied_bounds_the_image_copied_before_it_is_mapped() {
     }
 }
 
-const WAITING_MAGIC: &[u8] = b"Waiting";
 const WAITS_FOR_THE_END: &str = "Test.WaitsForTheEnd";
 const FOUND_AT_THE_END: &[u8] = b"AxB";
 const WAITED_ACROSS_BYTES: u32 = 256 * 1024;
+const MORE_THAN_THE_DEFAULT_WAIT: u64 = DEFAULT_WAITING_CANDIDATES + 1;
 
-fn waiting_image() -> Vec<u8> {
-    let mut builder = builder_typing(WAITING_MAGIC, ObjectKind::Text);
-    builder.describe_object_kind(
-        ObjectKind::Text,
-        KindDescription {
-            format_name: "Text".to_owned(),
-            groups: vec![RAW],
-            recognition: RecognitionRank::default(),
-            own_bytes: OwnBytes::Matched {
-                as_kind: None,
-                recognising_types: false,
-            },
-            matched_again_as: None,
-            found_in_full_scan_retypes: Vec::new(),
-            found_at_an_offset: None,
-            executable: false,
-        },
-    );
+fn waits_for_the_end(builder: &mut ImageBuilder) {
     builder
         .add_pattern_signature(&PatternSignature {
             group: RAW,
@@ -4926,11 +4917,10 @@ fn waiting_image() -> Vec<u8> {
             },
         })
         .unwrap();
-    builder.finish().unwrap()
 }
 
-fn found_at_the_end_after_waiting() -> Vec<u8> {
-    let mut object = WAITING_MAGIC.to_vec();
+fn found_at_the_end_after_waiting(before_the_wait: &[u8]) -> Vec<u8> {
+    let mut object = marked(&[before_the_wait]);
     let waited = usize::try_from(WAITED_ACROSS_BYTES).unwrap();
     object.resize(waited.saturating_sub(FOUND_AT_THE_END.len()), b'z');
     object.extend_from_slice(FOUND_AT_THE_END);
@@ -4938,24 +4928,26 @@ fn found_at_the_end_after_waiting() -> Vec<u8> {
 }
 
 #[test]
-fn memory_waiting_candidate_bytes_bounds_the_memory_held_for_candidates_waiting_far_ahead() {
+fn memory_waiting_candidates_bounds_the_candidates_kept_waiting_for_bytes_far_ahead() {
     const REQUIREMENT: &str =
-        "memory.waiting-candidate-bytes Bounds The Memory Held For Candidates Waiting Far Ahead";
-    let image = waiting_image();
-    let object = found_at_the_end_after_waiting();
-    let setting = "memory.waiting-candidate-bytes";
+        "memory.waiting-candidates Bounds The Candidates Kept Waiting For Bytes Far Ahead";
+    let mut builder = logical_builder(&[], &[]);
+    waits_for_the_end(&mut builder);
+    let image = builder.finish().unwrap();
+    let object = found_at_the_end_after_waiting(b"");
+    let setting = "memory.waiting-candidates";
     let (found, limits, completion) =
-        found_and_limits(&image, &object, &[(setting, "64KiB".to_owned())]);
+        found_and_limits(&image, &object, &[(setting, "0".to_owned())]);
     assert_eq!(
         (found, limits),
-        (Vec::<String>::new(), vec![Limit::WaitingCandidateBytes]),
+        (Vec::<String>::new(), vec![Limit::WaitingCandidates]),
         "{REQUIREMENT}: a candidate waiting past the bound is given up and the bound named"
     );
     assert!(
         matches!(completion, Completion::LimitReached),
         "{REQUIREMENT}: the scan that reached the bound is not complete: {completion:?}"
     );
-    for allowed in [None, Some("512KiB"), Some("unbounded")] {
+    for allowed in [None, Some("1"), Some("unbounded")] {
         let given: Vec<(&str, String)> = allowed
             .map(|value| (setting, value.to_owned()))
             .into_iter()
@@ -4971,4 +4963,69 @@ fn memory_waiting_candidate_bytes_bounds_the_memory_held_for_candidates_waiting_
             "{REQUIREMENT}: allowed more ({allowed:?}), the scan is complete: {completion:?}"
         );
     }
+
+    let names: Vec<String> = (0..MORE_THAN_THE_DEFAULT_WAIT)
+        .map(|index| format!("Test.WaitsInTurn{index}"))
+        .collect();
+    let mut builder = logical_builder(&[], &[]);
+    for name in &names {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RAW,
+                category: Category::Malware,
+                placement: Placement::FromStart {
+                    distance: 0,
+                    shift: WAITED_ACROSS_BYTES,
+                },
+                report_rank: 0,
+                pattern: &exact(FOUND_AT_THE_END),
+                outcome: PatternOutcome::Detection {
+                    name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+    }
+    let many_waiting = builder.finish().unwrap();
+    let (_, limits, completion) = found_and_limits(&many_waiting, &object, &[]);
+    assert_eq!(
+        limits,
+        vec![Limit::WaitingCandidates],
+        "{REQUIREMENT}: more candidates waiting at once than the default name the bound"
+    );
+    assert!(
+        matches!(completion, Completion::LimitReached),
+        "{REQUIREMENT}: past the default the scan is not complete: {completion:?}"
+    );
+
+    let both = Expression::All(Box::new(leaf(0)), Box::new(leaf(1)));
+    let mut builder = logical_builder(
+        &[(
+            IN_THE_SECOND_PASS,
+            both,
+            vec![content(b"RAREBODY"), content(b"OTHERBODY")],
+        )],
+        &[],
+    );
+    waits_for_the_end(&mut builder);
+    let image = builder.finish().unwrap();
+    let object = found_at_the_end_after_waiting(b"....OTHERBODY....RAREBODY....");
+    let given = [(setting, "0".to_owned())];
+    assert!(
+        second_pass_route(&image, &object, &given).is_some(),
+        "{REQUIREMENT}: the object takes a second pass"
+    );
+    let (found, limits, completion) = found_and_limits(&image, &object, &given);
+    assert_eq!(
+        (found, limits),
+        (
+            vec![IN_THE_SECOND_PASS.to_owned()],
+            vec![Limit::WaitingCandidates]
+        ),
+        "{REQUIREMENT}: the bound reached in the first pass stays named after the second"
+    );
+    assert!(
+        matches!(completion, Completion::LimitReached),
+        "{REQUIREMENT}: after a second pass the scan is still not complete: {completion:?}"
+    );
 }

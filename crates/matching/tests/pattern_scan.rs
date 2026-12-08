@@ -16,9 +16,10 @@ use debar_image::{
     Placement, RecognitionRank, ReportWindows, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_matching::{
-    GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternScan, PatternSettings,
-    ScanProgress, UnwantedCategories, scan_object,
+    GroupSelection, MatchingBounds, ObjectContext, ObjectSource, PatternRequest, PatternScan,
+    PatternSettings, ScanProgress, UnwantedCategories, scan_object,
 };
+use debar_platform::input::{InputError, ObjectBytes};
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 
@@ -359,6 +360,24 @@ fn engine_detections_within(
     every_match: bool,
     bounds: &MatchingBounds,
 ) -> Vec<String> {
+    detections_reading(
+        image,
+        object,
+        ObjectSource::Held(object),
+        chunks,
+        every_match,
+        bounds,
+    )
+}
+
+fn detections_reading(
+    image: &Image<'_>,
+    object: &[u8],
+    source: ObjectSource<'_>,
+    chunks: &[usize],
+    every_match: bool,
+    bounds: &MatchingBounds,
+) -> Vec<String> {
     let settings = PatternSettings {
         bounds,
         potentially_unwanted: false,
@@ -373,7 +392,7 @@ fn engine_detections_within(
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut scan = PatternScan::new(image, request, || Ok(None)).unwrap();
+    let mut scan = PatternScan::new(image, request, source, || Ok(None)).unwrap();
     let mut rest = object;
     let mut sizes = chunks.iter().cycle();
     while !rest.is_empty() {
@@ -1026,6 +1045,83 @@ fn candidates_waiting_beside_the_queue_give_the_detections_of_verifying_in_ancho
                     }
                 }
             }
+        }
+    }
+}
+
+struct OnlyReadAgain<'b>(&'b [u8]);
+
+impl ObjectBytes for OnlyReadAgain<'_> {
+    fn length(&self) -> u64 {
+        self.0.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.read_at(offset, into)
+    }
+}
+
+#[test]
+fn a_candidate_waiting_far_ahead_is_verified_from_its_bytes_read_again() {
+    const REACH: u32 = 1 << 20;
+    let in_parts = two_parts(b"PQRS", 0, None, b"TU");
+    let model = Model {
+        names: vec![
+            "Test.FarAhead".to_owned(),
+            "Test.FarAheadInParts".to_owned(),
+        ],
+        patterns: vec![
+            Pattern {
+                before: None,
+                elements: exact_bytes(b"AxB").collect(),
+                after: None,
+            },
+            in_parts.patterns[0].clone(),
+        ],
+        placements: vec![
+            Placement::FromStart {
+                distance: 0,
+                shift: REACH,
+            },
+            Placement::FromStart {
+                distance: 0,
+                shift: REACH,
+            },
+        ],
+    };
+    let bytes = model.image();
+    let image = Image::open(&bytes).unwrap();
+    let object = object_with(
+        &[(100, b"PQRS"), (200, b"TU"), (300, b"AxB")],
+        REACH as usize,
+    );
+    let hidden = OnlyReadAgain(&object);
+    for every_match in [true, false] {
+        let in_memory = engine_detections_within(
+            &image,
+            &object,
+            &[object.len()],
+            every_match,
+            &MatchingBounds::DEFAULT,
+        );
+        for chunks in [&[4096][..], &[65_536][..], &[7, 13_001][..]] {
+            let read_again = detections_reading(
+                &image,
+                &object,
+                ObjectSource::Read(&hidden),
+                chunks,
+                every_match,
+                &MatchingBounds::DEFAULT,
+            );
+            assert_eq!(
+                read_again, in_memory,
+                "chunks {chunks:?}, every_match {every_match}"
+            );
+        }
+        if every_match {
+            let mut found = in_memory.clone();
+            found.sort();
+            assert_eq!(found, ["Test.FarAhead", "Test.FarAheadInParts"]);
         }
     }
 }

@@ -11,11 +11,11 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
     CompiledImage, compile, instructions_to_scan_one_small_file, lowercase_hex,
     median_seconds_to_scan_one_small_file, memory_once_ready, official_image,
-    peak_heap_bytes_to_scan, scan_holding_produced_bytes, scan_holding_produced_bytes_to_a_limit,
-    scratch_directory, write_file,
+    peak_heap_bytes_to_scan, scan_holding_produced_bytes, scratch_directory, write_file,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -174,56 +174,58 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
         "{REQUIREMENT}: {held_while_waiting} bytes while a signature waits for the end"
     );
 
-    waiting_past_the_bound_is_named_within_the_budget(
+    waiting_far_ahead_stays_within_the_budget(
         &waiting,
         nothing_scanned.peak_heap_bytes,
         REQUIREMENT,
     );
 }
 
-fn waiting_past_the_bound_is_named_within_the_budget(
+fn waiting_far_ahead_stays_within_the_budget(
     waiting: &Path,
     nothing_scanned_peak_heap_bytes: u64,
     requirement: &str,
 ) {
-    for (name, signature, file) in [
+    let range_to_the_end = format!(
+        "{WAITS_PAST_THE_BUDGET}:0:0,{BEYOND_THE_BUDGET_BYTES}:{}\n",
+        lowercase_hex(DETECTED_AT_THE_END)
+    );
+    let section_signature = format!(
+        "{IN_THE_WHOLE_SECTION};Engine:51-255,Target:1;0;SE0:{}\n",
+        lowercase_hex(AT_THE_SECTION_END)
+    );
+    for (name, databases, file, detected) in [
         (
             "a range from the start to the end",
-            format!(
-                "{WAITS_PAST_THE_BOUND}:0:0,{BEYOND_THE_BUDGET_BYTES}:{}\n",
-                lowercase_hex(DETECTED_AT_THE_END)
-            ),
+            vec![("local.ndb", range_to_the_end)],
             file_ending_in(waiting, "range-to-the-end", PLAIN_BYTE, DETECTED_AT_THE_END),
+            WAITS_PAST_THE_BUDGET,
         ),
         (
-            "a range found every 8 bytes",
-            format!(
-                "{WAITS_PAST_THE_BOUND}:0:0,{BEYOND_THE_BUDGET_BYTES}:{}\n",
-                lowercase_hex(FOUND_EVERY_EIGHT_BYTES)
-            ),
-            found_every_eight_bytes(waiting),
+            "a subsignature placed in a whole section",
+            vec![
+                ("types.ftm", WINDOWS_EXECUTABLE_TYPE.to_owned()),
+                ("local.ldb", section_signature),
+            ],
+            executable_with_a_section_beyond_the_budget(waiting),
+            IN_THE_WHOLE_SECTION,
         ),
     ] {
-        let databases = waiting.join(name.replace(' ', "-"));
-        std::fs::create_dir_all(&databases).unwrap();
-        write_file(&databases.join("local.ndb"), signature.as_bytes()).unwrap();
-        let image = compile(&databases, &databases, "past-the-bound").unwrap();
-        let scanned =
-            scan_holding_produced_bytes_to_a_limit(&image.image, "16MiB", &file, &databases)
-                .unwrap();
+        let directory = waiting.join(name.replace(' ', "-"));
+        let image = compiled_from(&directory, &databases);
+        let scanned = scan_holding_produced_bytes(&image, "16MiB", &file, &directory).unwrap();
         let held = scanned
             .peak_heap_bytes
             .saturating_sub(nothing_scanned_peak_heap_bytes);
         println!("peak heap bytes held for {name} across {BEYOND_THE_BUDGET_BYTES} bytes: {held}");
-        let report = scanned
-            .seen
-            .iter()
-            .find(|line| line.get("verdict").is_some())
-            .unwrap();
-        assert_eq!(
-            report["limits"],
-            serde_json::json!(["WaitingCandidateBytes"]),
-            "{requirement}: {name}: the bound on waiting candidates is not named: {report}"
+        let report = verdict_of(&scanned.seen);
+        assert!(
+            report["reported"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reported| *reported == format!("{detected}.UNOFFICIAL")),
+            "{requirement}: {name}: not detected: {report}"
         );
         assert!(
             held <= SCAN_MEMORY_BUDGET_BYTES,
@@ -233,27 +235,62 @@ fn waiting_past_the_bound_is_named_within_the_budget(
 }
 
 const BEYOND_THE_BUDGET_BYTES: usize = 40 * MEBIBYTE;
-const WAITS_PAST_THE_BOUND: &str = "Waits.Past.The.Bound";
+const WAITS_PAST_THE_BUDGET: &str = "Waits.Past.The.Budget";
+const IN_THE_WHOLE_SECTION: &str = "In.The.Whole.Section";
+const AT_THE_SECTION_END: &[u8] = b"SECTIONEND";
 const PLAIN_BYTE: u8 = b'z';
-const FOUND_EVERY_EIGHT_BYTES: &[u8] = b"PART";
+const WINDOWS_EXECUTABLE_TYPE: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
+const SECTION_STARTS_AT: usize = 0x400;
+
+fn compiled_from(directory: &Path, databases: &[(&str, String)]) -> PathBuf {
+    let signatures = directory.join("databases");
+    std::fs::create_dir_all(&signatures).unwrap();
+    for (name, contents) in databases {
+        write_file(&signatures.join(name), contents.as_bytes()).unwrap();
+    }
+    compile(&signatures, directory, "far-ahead").unwrap().image
+}
+
+fn verdict_of(seen: &[serde_json::Value]) -> &serde_json::Value {
+    seen.iter()
+        .find(|line| line.get("verdict").is_some())
+        .unwrap()
+}
+
+fn executable_with_a_section_beyond_the_budget(directory: &Path) -> PathBuf {
+    let section_bytes = u32::try_from(BEYOND_THE_BUDGET_BYTES).unwrap();
+    let executable = WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: u32::try_from(SECTION_STARTS_AT).unwrap(),
+        sections: vec![WindowsSection {
+            virtual_address: 0x1000,
+            virtual_size: section_bytes,
+            raw_pointer: u32::try_from(SECTION_STARTS_AT).unwrap(),
+            raw_size: section_bytes,
+        }],
+        length: SECTION_STARTS_AT.saturating_add(BEYOND_THE_BUDGET_BYTES),
+    };
+    let mut contents = executable.bytes();
+    let section_end = contents.len();
+    if let Some(section) = contents.get_mut(SECTION_STARTS_AT..section_end) {
+        section.fill(PLAIN_BYTE);
+    }
+    if let Some(end) =
+        contents.get_mut(section_end.saturating_sub(AT_THE_SECTION_END.len())..section_end)
+    {
+        end.copy_from_slice(AT_THE_SECTION_END);
+    }
+    let path = directory.join("executable-with-a-large-section");
+    write_file(&path, &contents).unwrap();
+    path
+}
 
 fn file_ending_in(directory: &Path, name: &str, filler: u8, ending: &[u8]) -> PathBuf {
     let mut contents = vec![filler; BEYOND_THE_BUDGET_BYTES.saturating_sub(ending.len())];
     contents.extend_from_slice(ending);
     let path = directory.join(name);
-    write_file(&path, &contents).unwrap();
-    path
-}
-
-fn found_every_eight_bytes(directory: &Path) -> PathBuf {
-    let contents: Vec<u8> = FOUND_EVERY_EIGHT_BYTES
-        .iter()
-        .chain(b"zzzz")
-        .copied()
-        .cycle()
-        .take(BEYOND_THE_BUDGET_BYTES)
-        .collect();
-    let path = directory.join("found-every-eight-bytes");
     write_file(&path, &contents).unwrap();
     path
 }

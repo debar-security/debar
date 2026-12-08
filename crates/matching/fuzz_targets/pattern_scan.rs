@@ -222,7 +222,8 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
         ],
         version_information: vec![2, 40],
     };
-    let mut scan = PatternScan::new(image, request, || Ok(Some(layout))).expect("the scan starts");
+    let mut scan =
+        PatternScan::new(image, request, object, || Ok(Some(layout))).expect("the scan starts");
     for piece in object.chunks(chunk.max(1)) {
         scan.feed(piece).expect("a chunk is accepted");
     }

@@ -15,6 +15,7 @@ mod paged_expression_search;
 mod part_ends;
 mod pattern_scan;
 mod plug_in_matching;
+mod released_bytes;
 mod second_pass_search;
 
 mod verification;
@@ -39,12 +40,13 @@ pub use hash_lookup::{
     whole_object_trust, whole_object_trust_digest_need,
 };
 pub use logical_state::{LogicalEvent, LogicalFindings, ObjectContext, UnwantedCategories};
-pub use matching_bounds::{DEFAULT_WAITING_CANDIDATE_BYTES, MatchingBounds};
+pub use matching_bounds::{DEFAULT_WAITING_CANDIDATES, MatchingBounds};
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,
     PatternScanError, PatternSettings, ScanEnd, ScanProgress, SecondPassRoute, TypeFound,
     WholeObjectEnd, scan_object, scan_object_within,
 };
+pub use released_bytes::ObjectSource;
 pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{ByteWork, SetupWork, WorkMeter};
