@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use xtask::borrowed_pieces::release_blockers;
-use xtask::bound_ledger::LEDGER;
+use xtask::bound_ledger::{LEDGER, UNSETTLED_ALLOWANCE};
 use xtask::bounds::{bound_findings, is_checked_source};
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
@@ -525,7 +525,7 @@ fn check_bounds(root: &Path) -> Result<(), Failure> {
             })
         })
         .collect::<Result<Vec<_>, Failure>>()?;
-    report_findings(&bound_findings(&sources, &LEDGER))
+    report_findings(&bound_findings(&sources, &LEDGER, UNSETTLED_ALLOWANCE))
 }
 
 fn workspace_members(root: &Path) -> Result<Vec<WorkspaceMember>, Failure> {
