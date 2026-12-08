@@ -36,7 +36,7 @@ use crate::typing::{
     TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
 };
 
-pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
+pub use debar_formats::LARGEST_OBJECT_LEFT_UNSCANNED;
 
 pub struct FinishedObject<'o> {
     pub layer: LayerId,
@@ -113,10 +113,12 @@ pub fn scan_with_modules(
         observer,
         blocking_rules: None,
     };
-    let completion = match scan.scan_top_level() {
-        Ok(Flow::Continue | Flow::Abort) if scan.limits.is_empty() => Completion::Complete,
-        Ok(Flow::Continue | Flow::Abort) => Completion::LimitReached,
-        Err(failure) => Completion::Incomplete(failure),
+    let finished = scan.scan_top_level();
+    let completion = match (finished, scan.kept.take_fault()) {
+        (_, Some(not_kept)) => Completion::Incomplete(ScanFailure::Store(not_kept)),
+        (Ok(Flow::Continue | Flow::Abort), None) if scan.limits.is_empty() => Completion::Complete,
+        (Ok(Flow::Continue | Flow::Abort), None) => Completion::LimitReached,
+        (Err(failure), None) => Completion::Incomplete(failure),
     };
     scan.report(completion)
 }
@@ -475,13 +477,20 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             .saturating_sub(self.held_by_modules.bytes())
     }
 
-    fn room_made_for(&self, bytes: u64) -> Result<u64, ScanFailure> {
+    fn room_made_for(&self, bytes: u64) -> u64 {
         let free = self.room_free_now();
         if bytes > free {
             self.kept.give_back_memory(bytes.saturating_sub(free));
-            if let Some(fault) = self.kept.take_fault() {
-                return Err(ScanFailure::Store(fault));
-            }
+        }
+        self.room_free_now()
+    }
+
+    fn room_made_for_admitted(&self, bytes: u64) -> Result<u64, ScanFailure> {
+        let free = self.room_free_now();
+        if bytes > free {
+            self.kept
+                .make_room_for_admitted(bytes.saturating_sub(free))
+                .map_err(ScanFailure::Store)?;
         }
         Ok(self.room_free_now())
     }
@@ -563,7 +572,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             }
             PartBytes::Produced(produced) => {
                 let length = ObjectBytes::length(produced.as_slice());
-                let room = self.room_made_for(length)?;
+                let room = self.room_made_for_admitted(length)?;
                 if length > room {
                     return Err(ScanFailure::ProducedBeyondRoom { length, room });
                 }
@@ -596,7 +605,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let room = self
             .room_to_produce()
             .min(self.ledger.room().largest_admitted().unwrap_or(u64::MAX));
-        if length > room || length > self.room_made_for(length)? {
+        if length > room || length > self.room_made_for(length) {
             return Ok((window, 0));
         }
         let Ok(fitting) = usize::try_from(length) else {

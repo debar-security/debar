@@ -11,7 +11,10 @@ use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document, ole2_document_with_layout,
 };
 use acceptance::tar_archive::{Entry, tar_archive};
-use acceptance::vba_project::{Module, compressed, dir_stream, minimal_vba_project_stream};
+use acceptance::vba_project::{
+    CHUNK_BYTES, Module, compressed, compressed_of_repeated_chunks, dir_stream,
+    minimal_vba_project_stream,
+};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report, comparison_report_objects, comparison_report_with, compile,
@@ -670,6 +673,19 @@ const DECLARED_BEYOND_EVERY_LIMIT: u32 = 0x7fff_ffff;
 const COMPRESSED_STREAM_HEADER: &[u8] = b"\x00\x00\x00\x00";
 const BEYOND_THE_HELD_PRODUCED_BYTES: usize = 17 * 1024 * 1024;
 const SCAN_SIZE_UNDER_THE_DECODED: &str = "250000";
+const VBA_LINES_IN_A_CHUNK: usize = 64;
+const VBA_LINE: &[u8; 64] = b"MsgBox \"Hello World\" ' a line of a module, sixty-four bytes...\r\n";
+const LARGE_MODULE_BYTES: usize = 64 * 1024 * 1024;
+const MAIL_PART_PAST_THE_SCAN_SIZE: usize = 3 * 1024 * 1024;
+const SCAN_SIZE_UNDER_THE_MAIL_PART: &str = "5242880";
+const TINY_PART: &[u8] = b"x";
+const TEXT_DATABASE: &str = "Test.TextAt5:7:5:68656c6c6f\n";
+const TEXT_NORMALISED_TO_THREE_BYTES: &[u8] = b"ab      ";
+const PART_PAST_THE_TINY: &[u8] = b"xxxxxx";
+const TINY_PART_IN_BASE64: &str = "eA==";
+const PART_PAST_THE_TINY_IN_BASE64: &str = "eHh4eHh4";
+const ZEROS_PAST_THE_SCAN_SIZE: usize = 64 * 1024 * 1024;
+const SCAN_SIZE_UNDER_THE_ZEROS: &str = "8388608";
 const SCAN_SIZE_LEFT_INSIDE_THE_DROPPED_CHUNK: usize = 202_000;
 const INCOMPRESSIBLE_DIR_STREAM: usize = 6 * 1024 * 1024;
 const MOST_BLANK_LED_LINES_IN_A_ROW: usize = 256 * 1024;
@@ -719,7 +735,40 @@ fn incompressible(length: usize) -> Vec<u8> {
         .collect()
 }
 
-fn project_whose_dir_stream_outgrows_the_room_two_held_archives_leave() -> Vec<u8> {
+fn project_whose_text_is_64_mib() -> Vec<u8> {
+    let module = compressed_of_repeated_chunks(
+        &VBA_LINE.repeat(VBA_LINES_IN_A_CHUNK),
+        LARGE_MODULE_BYTES / CHUNK_BYTES,
+        VBA_LINE,
+    );
+    let module_named = Module {
+        name: "Module1".to_owned(),
+        source: Vec::new(),
+    };
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream("VBAProject", &[module_named])),
+            ),
+            Node::stream("Module1", &module),
+        ],
+    )])
+}
+
+fn mail_with_a_base64_part_of(decoded_bytes: usize) -> Vec<u8> {
+    let line = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB\n";
+    let lines = decoded_bytes.div_ceil(54);
+    format!(
+        "{MAIL_HEAD}Content-Type: application/octet-stream\nContent-Transfer-Encoding: base64\n\n{}",
+        line.repeat(lines)
+    )
+    .into_bytes()
+}
+
+fn project_whose_dir_stream_fits_beside_the_archives_kept_above_it() -> Vec<u8> {
     let document = ole2_document(&[Node::storage(
         "VBA",
         vec![
@@ -838,6 +887,111 @@ fn the_compressed_ole2_stream_cut_alerts_when_asked(requirement: &str, scanned: 
     }
 }
 
+fn content_produced_past_a_limit_names_the_limit_it_passes(
+    requirement: &str,
+    scanned: &Scanned<'_>,
+) {
+    let limits_reached = |contents: &[u8], options: &[&str]| scanned(contents, options).1;
+    assert_eq!(
+        limits_reached(
+            &project_whose_text_is_64_mib(),
+            &[
+                "--max-file-size",
+                "33554432",
+                "--max-scan-size",
+                "134217728"
+            ]
+        ),
+        serde_json::json!(["file-size"]),
+        "{requirement}: a VBA project whose text passes the file-size limit"
+    );
+    assert_eq!(
+        limits_reached(
+            &mail_with_a_base64_part_of(MAIL_PART_PAST_THE_SCAN_SIZE),
+            &["--max-scan-size", SCAN_SIZE_UNDER_THE_MAIL_PART]
+        ),
+        serde_json::json!(["scan-size"]),
+        "{requirement}: a mail part decoded past the scan-size limit"
+    );
+    assert_eq!(
+        limits_reached(
+            &zip_archive(&[Member::deflated(
+                "zeros",
+                &vec![0u8; ZEROS_PAST_THE_SCAN_SIZE]
+            )]),
+            &[
+                "--max-file-size",
+                "0",
+                "--max-scan-size",
+                SCAN_SIZE_UNDER_THE_ZEROS
+            ],
+        ),
+        serde_json::json!(["scan-size"]),
+        "{requirement}: a ZIP member of zeros decoded past the scan-size limit with no file-size limit"
+    );
+}
+
+fn a_normalised_view_of_at_most_five_bytes_is_admitted_like_any_other(requirement: &str) {
+    let directory = scratch_directory("limits-named-for-a-short-normalised-view").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("text.ndb"), TEXT_DATABASE.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "text").unwrap();
+    let its_length = TEXT_NORMALISED_TO_THREE_BYTES.len();
+    for (scan_size_left, limits) in [
+        (0, serde_json::json!(["scan-size"])),
+        (3, serde_json::json!([])),
+    ] {
+        let scan_size = its_length.saturating_add(scan_size_left);
+        assert_eq!(
+            scanned_with_every_match(
+                &directory,
+                &compiled.image,
+                TEXT_NORMALISED_TO_THREE_BYTES,
+                &["--max-scan-size", &scan_size.to_string()],
+            )
+            .1,
+            limits,
+            "{requirement}: text normalised to 3 bytes, with {scan_size_left} bytes of scan size left"
+        );
+    }
+}
+
+fn a_part_of_at_most_five_bytes_reaches_no_size_limit(requirement: &str, scanned: &Scanned<'_>) {
+    let limits_at_the_files_own_size = |contents: &[u8]| {
+        let its_length = contents.len().to_string();
+        scanned(contents, &["--max-scan-size", &its_length]).1
+    };
+    for (bytes, encoded, limits) in [
+        (TINY_PART, TINY_PART_IN_BASE64, serde_json::json!([])),
+        (
+            PART_PAST_THE_TINY,
+            PART_PAST_THE_TINY_IN_BASE64,
+            serde_json::json!(["scan-size"]),
+        ),
+    ] {
+        assert_eq!(
+            limits_at_the_files_own_size(&zip_archive(&[Member::deflated("member", bytes)])),
+            limits,
+            "{requirement}: a ZIP member of {} bytes, with the scan size the archive's own",
+            bytes.len()
+        );
+        assert_eq!(
+            limits_at_the_files_own_size(&mail_with_a_base64_part_holding(encoded)),
+            limits,
+            "{requirement}: a mail part of {} bytes, with the scan size the message's own",
+            bytes.len()
+        );
+    }
+}
+
+fn mail_with_a_base64_part_holding(encoded: &str) -> Vec<u8> {
+    format!(
+        "{MAIL_HEAD}Content-Type: application/octet-stream\nContent-Transfer-Encoding: base64\n\n{encoded}\n"
+    )
+    .into_bytes()
+}
+
 fn the_mail_limits_are_named_without_an_alert(requirement: &str, scanned: &Scanned<'_>) {
     for (mail, name) in [
         (mail_ending_in_blank_led_lines(), "email-line-folds"),
@@ -889,6 +1043,9 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
         serde_json::json!(["file-size"]),
         "{REQUIREMENT}: an OLE2 stream declaring more than every limit"
     );
+    content_produced_past_a_limit_names_the_limit_it_passes(REQUIREMENT, &scanned);
+    a_part_of_at_most_five_bytes_reaches_no_size_limit(REQUIREMENT, &scanned);
+    a_normalised_view_of_at_most_five_bytes_is_admitted_like_any_other(REQUIREMENT);
     let plain_document = ole2_document(&[Node::stream("Plain", b"a plain stream")]);
     let its_length = plain_document.len().to_string();
     assert_eq!(
@@ -921,11 +1078,11 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
     );
     assert_eq!(
         limits_reached(
-            &project_whose_dir_stream_outgrows_the_room_two_held_archives_leave(),
+            &project_whose_dir_stream_fits_beside_the_archives_kept_above_it(),
             &[]
         ),
-        serde_json::json!(["held-bytes"]),
-        "{REQUIREMENT}: a VBA project whose dir stream itself does not fit the held bytes"
+        serde_json::json!([]),
+        "{REQUIREMENT}: a VBA project inside two ZIP members, whose kept bytes leave its dir stream room, is read and names no limit"
     );
 
     the_compressed_ole2_stream_cut_alerts_when_asked(REQUIREMENT, &scanned);

@@ -64,6 +64,12 @@ impl KeptBytes {
         }
     }
 
+    pub fn make_room_for_admitted(&self, bytes: u64) -> Result<(), StoreFault> {
+        self.stack.get().map_or(Ok(()), |stack| {
+            stack.stack.borrow_mut().give_back_memory(bytes)
+        })
+    }
+
     pub fn take_fault(&self) -> Option<StoreFault> {
         let stack = self.stack.get()?;
         if !stack.faulted.replace(false) {
@@ -88,6 +94,8 @@ impl KeptBytes {
                     settings: self.settings,
                     fault: None,
                     chunks_held: 0,
+                    #[cfg(test)]
+                    spills_fail_on_a_full_disk: false,
                 }),
             })
         })
@@ -104,6 +112,11 @@ impl KeptBytes {
                 .filter(|chunk| matches!(chunk, Chunk::Spilled { .. }))
                 .count()
         })
+    }
+
+    #[cfg(test)]
+    fn failing_every_spill_on_a_full_disk(&self) {
+        self.stack().stack.borrow_mut().spills_fail_on_a_full_disk = true;
     }
 
     #[cfg(test)]
@@ -150,15 +163,18 @@ impl SharedStack {
             stack,
             unit,
             finished: false,
+            not_kept: None,
         }))
     }
 
     fn give_back_memory(&self, bytes: u64) {
-        let mut stack = self.stack.borrow_mut();
-        if let Err(fault) = stack.give_back_memory(bytes) {
-            stack.fault.get_or_insert(fault);
-            self.faulted.set(true);
-        }
+        let optional = self.stack.borrow_mut().give_back_memory(bytes);
+        drop(optional);
+    }
+
+    fn record_the_fault(&self, fault: StoreFault) {
+        self.stack.borrow_mut().fault.get_or_insert(fault);
+        self.faulted.set(true);
     }
 }
 
@@ -173,6 +189,8 @@ struct Stack {
     settings: KeptBytesSettings,
     fault: Option<StoreFault>,
     chunks_held: u64,
+    #[cfg(test)]
+    spills_fail_on_a_full_disk: bool,
 }
 
 struct Spilled {
@@ -277,6 +295,14 @@ impl Stack {
     }
 
     fn spill_chunk(&mut self, index: usize) -> Result<(), StoreError> {
+        #[cfg(test)]
+        if self.spills_fail_on_a_full_disk {
+            return Err(StoreError::Fault(StoreFault::SpillNotWritten(
+                debar_platform::spill::SpillWriteError::DiskFull {
+                    reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
+                },
+            )));
+        }
         self.open_the_spill_file()?;
         let (Some(spilled), Some(Chunk::InMemory { bytes, held })) =
             (self.spilled.as_deref_mut(), self.chunks.get(index))
@@ -493,11 +519,21 @@ struct UnitBeingProduced {
     stack: Rc<SharedStack>,
     unit: UnitIndex,
     finished: bool,
+    not_kept: Option<StoreFault>,
 }
 
 impl Production for UnitBeingProduced {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
-        self.stack.stack.borrow_mut().write(self.unit, bytes)
+        if self.not_kept.is_some() {
+            return Ok(());
+        }
+        match self.stack.stack.borrow_mut().write(self.unit, bytes) {
+            Err(StoreError::Fault(fault)) => {
+                self.not_kept = Some(fault);
+                Ok(())
+            }
+            written => written,
+        }
     }
 
     fn length(&self) -> u64 {
@@ -519,11 +555,16 @@ impl Production for UnitBeingProduced {
             freed: false,
         });
         drop(stack);
+        let kept = self.not_kept.is_none();
+        if let Some(fault) = self.not_kept.take() {
+            self.stack.record_the_fault(fault);
+        }
         Rc::new(KeptUnit {
             stack: Rc::clone(&self.stack),
             unit: self.unit,
             start: place.start,
             length: place.length,
+            kept,
         })
     }
 }
@@ -543,6 +584,7 @@ struct KeptUnit {
     unit: UnitIndex,
     start: u64,
     length: u64,
+    kept: bool,
 }
 
 impl ObjectBytes for KeptUnit {
@@ -552,6 +594,13 @@ impl ObjectBytes for KeptUnit {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
+        if !self.kept {
+            return Err(InputError::BeyondTheEnd {
+                offset,
+                wanted,
+                length: self.length,
+            });
+        }
         let within = offset
             .checked_add(wanted)
             .is_some_and(|end| end <= self.length);

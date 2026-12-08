@@ -37,7 +37,7 @@ mod xz;
 mod zip;
 
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
-pub use context::{ContextOfTheObject, ModuleContext, PartOutcome};
+pub use context::{ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use executable_layout::{ExecutableIcons, executable_icons, executable_layout};
 pub use facts::{

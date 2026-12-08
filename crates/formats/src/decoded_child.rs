@@ -105,7 +105,7 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
             }
             return Ok(None);
         }
-        if context.admit(length).is_err() {
+        if context.admit_a_part(length).is_err() {
             return Ok(None);
         }
         if let Some(at) = damaged_at {

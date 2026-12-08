@@ -1,5 +1,5 @@
+use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BinaryHeap};
 use std::rc::Rc;
 
 use debar_matching::WorkMeter;
@@ -26,7 +26,6 @@ pub enum LocatedSegment {
 
 pub enum TextSegment {
     Text(Vec<u8>),
-    Held(Rc<[u8]>),
     Source(ConvertedModule),
 }
 
@@ -40,8 +39,6 @@ pub struct ConvertedModule {
 
 pub struct CheckedText {
     pub segments: Rc<[TextSegment]>,
-    pub length: u64,
-    pub held_bytes: u64,
     pub cut_by_the_module_size: bool,
 }
 
@@ -49,7 +46,6 @@ pub fn checked_text(
     sectors: &Rc<Sectors<'_>>,
     located: Vec<LocatedSegment>,
     largest_module: Option<u64>,
-    room_to_hold: u64,
     work: &WorkMeter,
 ) -> Result<CheckedText, InputError> {
     let mut modules = Modules {
@@ -57,9 +53,6 @@ pub fn checked_text(
         streams: BTreeMap::new(),
         indices: BTreeMap::new(),
         texts: Vec::new(),
-        held: BinaryHeap::new(),
-        held_bytes: 0,
-        most_held: room_to_hold.checked_div(2).unwrap_or(0),
         largest_module: largest_module.unwrap_or(u64::MAX),
         cut_by_the_module_size: false,
     };
@@ -102,11 +95,7 @@ struct ModuleKey {
 enum ModuleText {
     Nothing,
     Undecodable,
-    Converts {
-        module: ConvertedModule,
-        length: u64,
-        held: Option<Rc<[u8]>>,
-    },
+    Converts(ConvertedModule),
 }
 
 struct Modules<'o> {
@@ -114,9 +103,6 @@ struct Modules<'o> {
     streams: BTreeMap<StreamChain, ChainedStream<'o>>,
     indices: BTreeMap<ModuleKey, usize>,
     texts: Vec<ModuleText>,
-    held: BinaryHeap<(u64, usize)>,
-    held_bytes: u64,
-    most_held: u64,
     largest_module: u64,
     cut_by_the_module_size: bool,
 }
@@ -132,13 +118,10 @@ impl<'o> Modules<'o> {
         if let Some(index) = self.indices.get(&key) {
             return Ok(*index);
         }
-        let (text, normalised) = self.first_text(sectors, &key, chains, codepage)?;
+        let text = self.first_text(sectors, &key, chains, codepage)?;
         let index = self.texts.len();
         self.texts.push(text);
         self.indices.insert(key, index);
-        if let Some(normalised) = normalised {
-            self.offer_to_hold(index, normalised);
-        }
         Ok(index)
     }
 
@@ -148,7 +131,7 @@ impl<'o> Modules<'o> {
         key: &ModuleKey,
         chains: &[StreamChain],
         codepage: Codepage,
-    ) -> Result<(ModuleText, Option<Vec<u8>>), InputError> {
+    ) -> Result<ModuleText, InputError> {
         for chain in chains {
             let stream = measured(&mut self.streams, sectors, *chain)?;
             let mut container = StreamedContainer::new(stream, Reading::First);
@@ -166,122 +149,39 @@ impl<'o> Modules<'o> {
                 Verdict::NotDecompressed => continue,
                 Verdict::Undecodable => {
                     self.cut_by_the_module_size |= check.cut_by_the_module_size;
-                    return Ok((ModuleText::Undecodable, None));
+                    return Ok(ModuleText::Undecodable);
                 }
                 Verdict::Converts(converter) => {
                     self.cut_by_the_module_size |= check.cut_by_the_module_size;
                     converter
                 }
             };
-            let module = ConvertedModule {
+            return Ok(ModuleText::Converts(ConvertedModule {
                 chain: *chain,
                 offset: key.offset,
                 converter,
                 kept: check.kept,
-            };
-            let normalised = self.normalised(sectors, &module)?;
-            return Ok((
-                ModuleText::Converts {
-                    module,
-                    length: normalised.length,
-                    held: None,
-                },
-                normalised.bytes,
-            ));
+            }));
         }
-        Ok((ModuleText::Nothing, None))
-    }
-
-    fn normalised(
-        &self,
-        sectors: &Rc<Sectors<'_>>,
-        module: &ConvertedModule,
-    ) -> Result<Normalised, InputError> {
-        let mut normalised = Normalised {
-            length: 0,
-            bytes: Some(Vec::new()),
-        };
-        let mut reading = ModuleReading::new(
-            sectors,
-            module,
-            Decompression::from(u64::from(module.offset), self.work.clone()),
-        )?;
-        let mut piece = Vec::new();
-        while reading.pull(&mut piece)? {
-            normalised.length = normalised.length.saturating_add(piece.length());
-            normalised.bytes = normalised
-                .bytes
-                .take()
-                .filter(|_| normalised.length <= self.most_held)
-                .map(|mut bytes| {
-                    bytes.append(&mut piece);
-                    bytes
-                });
-            piece.clear();
-        }
-        Ok(normalised)
-    }
-
-    fn offer_to_hold(&mut self, index: usize, normalised: Vec<u8>) {
-        let length = normalised.length();
-        while self.held_bytes.saturating_add(length) > self.most_held {
-            match self.held.peek() {
-                Some(&(largest, _)) if largest > length => {}
-                _ => break,
-            }
-            let Some((released, released_index)) = self.held.pop() else {
-                break;
-            };
-            if let Some(ModuleText::Converts { held, .. }) = self.texts.get_mut(released_index) {
-                *held = None;
-            }
-            self.held_bytes = self.held_bytes.saturating_sub(released);
-        }
-        if self.held_bytes.saturating_add(length) > self.most_held {
-            return;
-        }
-        if let Some(ModuleText::Converts { held, .. }) = self.texts.get_mut(index) {
-            *held = Some(normalised.into());
-            self.held.push((length, index));
-            self.held_bytes = self.held_bytes.saturating_add(length);
-        }
+        Ok(ModuleText::Nothing)
     }
 
     fn text(self, written: Vec<Written>) -> CheckedText {
-        let mut length = 0u64;
-        let mut segments = Vec::new();
-        for written in written {
-            let segment = match written {
+        let segments: Vec<TextSegment> = written
+            .into_iter()
+            .filter_map(|written| match written {
                 Written::Text(text) => Some(TextSegment::Text(text)),
                 Written::Module(index) => match self.texts.get(index) {
                     None | Some(ModuleText::Nothing) => None,
                     Some(ModuleText::Undecodable) => {
                         Some(TextSegment::Text(UNDECODABLE_SOURCE.to_vec()))
                     }
-                    Some(ModuleText::Converts {
-                        held: Some(held), ..
-                    }) => Some(TextSegment::Held(Rc::clone(held))),
-                    Some(ModuleText::Converts {
-                        module,
-                        length: module_length,
-                        held: None,
-                    }) => {
-                        length = length.saturating_add(*module_length);
-                        Some(TextSegment::Source(module.clone()))
-                    }
+                    Some(ModuleText::Converts(module)) => Some(TextSegment::Source(module.clone())),
                 },
-            };
-            match &segment {
-                Some(TextSegment::Text(text)) => length = length.saturating_add(text.length()),
-                Some(TextSegment::Held(held)) => length = length.saturating_add(held.length()),
-                Some(TextSegment::Source(_)) | None => {}
-            }
-            segments.extend(segment);
-        }
+            })
+            .collect();
         CheckedText {
             segments: segments.into(),
-            length,
-            held_bytes: self.held_bytes,
             cut_by_the_module_size: self.cut_by_the_module_size,
         }
     }
@@ -298,11 +198,6 @@ fn measured<'s, 'o>(
             unmeasured.insert(ChainedStream::measured(Rc::clone(sectors), chain)?)
         }
     })
-}
-
-struct Normalised {
-    length: u64,
-    bytes: Option<Vec<u8>>,
 }
 
 struct Check {
@@ -430,15 +325,11 @@ impl Pull for ProjectTextReading<'_> {
                     into.extend_from_slice(text);
                     return Ok(true);
                 }
-                TextSegment::Held(held) => {
-                    into.extend_from_slice(held);
-                    return Ok(true);
-                }
                 TextSegment::Source(module) => {
                     self.module = Some(ModuleReading::new(
                         &self.sectors,
                         module,
-                        Decompression::reading_again(u64::from(module.offset), self.work.clone()),
+                        Decompression::from(u64::from(module.offset), self.work.clone()),
                     )?);
                 }
             }

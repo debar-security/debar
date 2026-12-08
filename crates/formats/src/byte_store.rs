@@ -14,6 +14,17 @@ pub trait ByteStore {
     fn give_back_memory(&self, bytes: u64);
 }
 
+pub fn write_within(
+    production: &mut dyn Production,
+    bytes: &[u8],
+    most_written: u64,
+) -> Result<(), StoreError> {
+    let room = usize::try_from(most_written.saturating_sub(production.length()))
+        .unwrap_or(usize::MAX)
+        .min(bytes.len());
+    production.write(bytes.get(..room).unwrap_or_default())
+}
+
 pub trait Production {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError>;
 
@@ -78,3 +89,43 @@ impl fmt::Display for StoreFault {
 impl std::error::Error for StoreError {}
 
 impl std::error::Error for StoreFault {}
+
+#[cfg(test)]
+#[derive(Default)]
+pub struct ProducedInMemory {
+    pub bytes: Vec<u8>,
+}
+
+#[cfg(test)]
+impl Production for ProducedInMemory {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(KeptInMemory(self.bytes))
+    }
+}
+
+#[cfg(test)]
+struct KeptInMemory(Vec<u8>);
+
+#[cfg(test)]
+impl ObjectBytes for KeptInMemory {
+    fn length(&self) -> u64 {
+        u64::try_from(self.0.len()).unwrap_or(u64::MAX)
+    }
+
+    fn read_at(
+        &self,
+        offset: u64,
+        into: &mut [u8],
+    ) -> Result<(), debar_platform::input::InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
+}

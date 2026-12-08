@@ -8,7 +8,7 @@ use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
 use crate::zip::catalogue::{Catalogue, Indexed};
-use crate::zip::decoded::{Decoded, Method, Regenerated, decode};
+use crate::zip::decoded::{Decoded, Method, decode};
 use crate::zip::headers::{LocalParse, Record, local_record_at};
 use crate::zip::imploded::ImplodedShape;
 
@@ -140,7 +140,7 @@ impl<'o> Members<'o> {
                 return Ok(1);
             }
             STORED => {
-                if self.decoded(Method::Deflate, data, context)? {
+                if self.decoded(Method::Deflate, &data, context)? {
                     self.stored(&record);
                 }
                 return Ok(2);
@@ -154,7 +154,7 @@ impl<'o> Members<'o> {
             }),
             _ => return Ok(0),
         };
-        Ok(u64::from(self.decoded(method, data, context)?))
+        Ok(u64::from(self.decoded(method, &data, context)?))
     }
 
     fn stored(&mut self, record: &Record) {
@@ -167,26 +167,28 @@ impl<'o> Members<'o> {
     fn decoded(
         &mut self,
         method: Method,
-        data: Object<'o>,
+        data: &Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
+        let mut production = context.produce()?;
         let (decoded, extent) = decode(
             method,
-            &data,
+            data,
             context.largest_file(),
-            context.room_to_produce_a_part(),
+            production.as_mut(),
+            context.most_written_before_admission(),
         )?;
         if matches!(extent, Extent::Cut { .. }) {
             context.reached_silently(Limit::LargestFile);
         }
-        let bytes = match decoded {
+        match decoded {
             Decoded::Failed => return Ok(false),
-            Decoded::Held(bytes) => PartBytes::Produced(bytes),
-            Decoded::Measured(length) => {
-                PartBytes::Regenerable(Box::new(Regenerated::new(method, data, length)))
+            Decoded::Kept { length } => {
+                if context.admit_a_part(length).is_ok() {
+                    self.member(PartBytes::Kept(production.finished()));
+                }
             }
-        };
-        self.member(bytes);
+        }
         Ok(true)
     }
 

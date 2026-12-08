@@ -12,7 +12,10 @@ use debar_image::{
 };
 use debar_interfaces::{EffectiveSettings, GivenSettings};
 use debar_platform::input::InputError;
-use debar_scan::{Limit, ObjectBytes, ScanReport, ScanSettings, Unobserved, scan};
+use debar_scan::{
+    Completion, Limit, ObjectBytes, ProcessSpill, ScanFailure, ScanReport, ScanSettings,
+    SpillOfTheProcess, Unobserved, Verdict, scan,
+};
 
 const SIGNATURES: SignatureGroup = SignatureGroup(0);
 const OLE2_SIGNATURE: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -40,6 +43,10 @@ const COMPRESSED_CHUNK: u16 = 0b1011 << 12;
 const CHUNK_BYTES: usize = 4096;
 const LITERALS_PER_FLAG_BYTE: usize = 8;
 const LONG_DOCSTRING_BYTES: usize = 1500;
+const COMMENT_PAST_THE_CHUNKS_IN_MEMORY: usize = 600 * 1024;
+const FILE_SIZE_UNDER_THE_PROJECT_TEXT: &str = "300KiB";
+const PRODUCED_BYTES_UNDER_THE_MODULE: &str = "16KiB";
+const NO_SUCH_DIRECTORY: &str = "/no-such-directory/for-the-spill";
 
 fn image() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
@@ -242,6 +249,17 @@ fn word_macro_document() -> Vec<u8> {
 }
 
 fn word_macro_document_with_a_dir_of(compressed_dir: Vec<u8>) -> Vec<u8> {
+    word_macro_document_of(compressed_dir, MODULE_SOURCE)
+}
+
+fn word_macro_document_of(compressed_dir: Vec<u8>, module_source: &[u8]) -> Vec<u8> {
+    word_macro_document_of_a_compressed_module(compressed_dir, compressed(module_source))
+}
+
+fn word_macro_document_of_a_compressed_module(
+    compressed_dir: Vec<u8>,
+    compressed_module: Vec<u8>,
+) -> Vec<u8> {
     let entries = [
         Entry {
             name: "Root Entry",
@@ -276,7 +294,7 @@ fn word_macro_document_with_a_dir_of(compressed_dir: Vec<u8>) -> Vec<u8> {
             kind: STREAM,
             right: NO_ENTRY,
             child: NO_ENTRY,
-            contents: compressed(MODULE_SOURCE),
+            contents: compressed_module,
         },
     ];
     let directory_sectors = entries.len().div_ceil(ENTRIES_PER_SECTOR);
@@ -455,5 +473,128 @@ fn a_dir_stream_larger_than_the_scan_size_left_still_gives_the_project_text() {
     assert!(
         detected,
         "the project text is given once the scan size leaves room for every stream"
+    );
+}
+
+fn long_module_document() -> Vec<u8> {
+    let mut source = MODULE_SOURCE.to_vec();
+    source.extend_from_slice(b"' ");
+    source.extend(std::iter::repeat_n(b'x', COMMENT_PAST_THE_CHUNKS_IN_MEMORY));
+    source.extend_from_slice(b"\r\n");
+    word_macro_document_of_a_compressed_module(
+        compressed(&dir_stream_of_one_module("Module1", b"")),
+        compressed_with_runs_copied(&source),
+    )
+}
+
+fn scanned_long_module(
+    produced_bytes: Option<&str>,
+    file_size: Option<&str>,
+    spill: Option<&std::sync::Arc<ProcessSpill>>,
+) -> ScanReport {
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    let document = long_module_document();
+    let mut command_line = vec![("matching.every-match".to_owned(), "true".to_owned())];
+    command_line
+        .extend(produced_bytes.map(|value| ("memory.produced-bytes".to_owned(), value.to_owned())));
+    command_line.extend(file_size.map(|value| ("limits.file-size".to_owned(), value.to_owned())));
+    let given = EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line,
+    })
+    .unwrap()
+    .scan_settings();
+    let settings = match spill {
+        Some(spill) => ScanSettings {
+            spill: SpillOfTheProcess(spill),
+            ..given
+        },
+        None => given,
+    };
+    scan(&image, &Held(&document), &settings, &mut Unobserved)
+}
+
+#[test]
+fn a_vba_project_costs_the_same_work_and_gives_the_same_result_at_any_produced_bytes() {
+    let held = scanned_long_module(None, None, None);
+    let spilled = scanned_long_module(Some(PRODUCED_BYTES_UNDER_THE_MODULE), None, None);
+    let unspillable = ProcessSpill::in_directory(std::path::Path::new(NO_SUCH_DIRECTORY));
+    let needing_the_spill = scanned_long_module(
+        Some(PRODUCED_BYTES_UNDER_THE_MODULE),
+        None,
+        Some(&unspillable),
+    );
+
+    assert!(
+        detections(&held).contains(&IN_THE_PROJECT_TEXT),
+        "the project text is matched: {:?}, {:?}",
+        held.reported,
+        held.completion
+    );
+    assert_eq!(held.work_spent, spilled.work_spent, "the work charged");
+    assert_eq!(held.verdict, spilled.verdict, "the verdict");
+    assert_eq!(detections(&held), detections(&spilled), "the detections");
+    assert_eq!(
+        held.limits.len(),
+        spilled.limits.len(),
+        "{:?}",
+        spilled.limits
+    );
+    assert!(
+        matches!(
+            needing_the_spill.completion,
+            Completion::Incomplete(ScanFailure::Store(_))
+        ),
+        "the scan at {PRODUCED_BYTES_UNDER_THE_MODULE} spills its project text: with no spill directory it ends {:?}",
+        needing_the_spill.completion
+    );
+}
+
+#[test]
+fn a_vba_project_text_past_the_file_size_names_the_file_size_even_when_nothing_can_be_spilled() {
+    let unspillable = ProcessSpill::in_directory(std::path::Path::new(NO_SUCH_DIRECTORY));
+
+    let report = scanned_long_module(
+        Some(PRODUCED_BYTES_UNDER_THE_MODULE),
+        Some(FILE_SIZE_UNDER_THE_PROJECT_TEXT),
+        Some(&unspillable),
+    );
+
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::LargestFile),
+        "the project text past {FILE_SIZE_UNDER_THE_PROJECT_TEXT} names the file-size limit: {:?}, {:?}",
+        report.limits,
+        report.completion
+    );
+    assert!(
+        !matches!(report.completion, Completion::Incomplete(_)),
+        "no spill is needed to refuse it: {:?}",
+        report.completion
+    );
+}
+
+#[test]
+fn a_vba_project_that_cannot_be_spilled_under_a_small_produced_bytes_is_never_a_clean_result() {
+    let unspillable = ProcessSpill::in_directory(std::path::Path::new(NO_SUCH_DIRECTORY));
+
+    let report = scanned_long_module(
+        Some(PRODUCED_BYTES_UNDER_THE_MODULE),
+        None,
+        Some(&unspillable),
+    );
+
+    assert!(
+        detections(&report).contains(&IN_THE_PROJECT_TEXT)
+            || (report.verdict != Verdict::NothingFound
+                && !matches!(report.completion, Completion::Complete)),
+        "the project text is either matched or the scan says it could not finish: {:?}, {:?}, {:?}",
+        report.verdict,
+        report.reported,
+        report.completion
     );
 }

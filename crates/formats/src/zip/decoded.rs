@@ -1,13 +1,13 @@
-use std::cell::RefCell;
-
 use debar_matching::{ByteWork, WorkMeter};
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::InputError;
 use flate2::{Decompress, FlushDecompress};
 
+use crate::byte_store::{Production, write_within};
 use crate::bzip2_stream::Bzip2;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoding::{Decoding, Filled};
 use crate::limits::Extent;
+use crate::module::ModuleError;
 use crate::object::Object;
 use crate::zip::deflate64::Deflate64;
 use crate::zip::imploded::{Imploded, ImplodedShape};
@@ -26,16 +26,16 @@ pub enum Method {
 
 pub enum Decoded {
     Failed,
-    Held(Vec<u8>),
-    Measured(u64),
+    Kept { length: u64 },
 }
 
 pub fn decode(
     method: Method,
     compressed: &Object<'_>,
     largest_file: Option<u64>,
-    most_held: u64,
-) -> Result<(Decoded, Extent), InputError> {
+    production: &mut dyn Production,
+    most_written: u64,
+) -> Result<(Decoded, Extent), ModuleError> {
     let whole_buffers_allowed = largest_file.map(|largest| {
         largest
             .checked_div(OUTPUT_BUFFER_BYTES)
@@ -45,21 +45,22 @@ pub fn decode(
     let decoded_at_most = whole_buffers_allowed.map_or(u64::MAX, |allowed| {
         allowed.saturating_add(OUTPUT_BUFFER_BYTES)
     });
+    let kept_as_decoded = whole_buffers_allowed.unwrap_or(u64::MAX);
     let mut stream = Stream::new(method, compressed.clone(), decoded_at_most);
-    let mut held = Some(Vec::new());
+    let mut past_what_is_kept_as_decoded = Vec::new();
     let mut window = vec![0u8; DECODED_WINDOW_BYTES];
     loop {
+        let before = stream.produced;
         let produced = stream.next_bytes(&mut window)?;
         let Some(fresh) = window.get(..produced).filter(|fresh| !fresh.is_empty()) else {
             break;
         };
-        if let Some(bytes) = &mut held {
-            if fresh.length().saturating_add(bytes.as_slice().length()) > most_held {
-                held = None;
-            } else {
-                bytes.extend_from_slice(fresh);
-            }
-        }
+        let kept_now = usize::try_from(kept_as_decoded.saturating_sub(before))
+            .unwrap_or(usize::MAX)
+            .min(fresh.len());
+        let (now, later) = fresh.split_at(kept_now);
+        write_within(production, now, most_written)?;
+        past_what_is_kept_as_decoded.extend_from_slice(later);
     }
     if stream.failed {
         return Ok((Decoded::Failed, Extent::Whole));
@@ -71,122 +72,12 @@ pub fn decode(
                 dropped_bytes_end_at: stream.produced,
             },
         ),
-        _ => (stream.produced, Extent::Whole),
+        _ => {
+            write_within(production, &past_what_is_kept_as_decoded, most_written)?;
+            (stream.produced, Extent::Whole)
+        }
     };
-    let decoded = match held {
-        Some(mut bytes) => {
-            bytes.truncate(usize::try_from(length).unwrap_or(usize::MAX));
-            Decoded::Held(bytes)
-        }
-        None => Decoded::Measured(length),
-    };
-    Ok((decoded, extent))
-}
-
-pub struct Regenerated<'o> {
-    method: Method,
-    compressed: Object<'o>,
-    length: u64,
-    reading: RefCell<Reading<'o>>,
-}
-
-impl<'o> Regenerated<'o> {
-    pub fn new(method: Method, compressed: Object<'o>, length: u64) -> Self {
-        let reading = RefCell::new(Reading::from_the_start(method, &compressed, length));
-        Self {
-            method,
-            compressed,
-            length,
-            reading,
-        }
-    }
-}
-
-impl ObjectBytes for Regenerated<'_> {
-    fn length(&self) -> u64 {
-        self.length
-    }
-
-    fn start_over(&self) {
-        *self.reading.borrow_mut() =
-            Reading::from_the_start(self.method, &self.compressed, self.length);
-    }
-
-    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        let wanted = into.length();
-        if offset
-            .checked_add(wanted)
-            .is_none_or(|end| end > self.length)
-        {
-            return Err(InputError::BeyondTheEnd {
-                offset,
-                wanted,
-                length: self.length,
-            });
-        }
-        let mut reading = self.reading.borrow_mut();
-        if offset < reading.window_start {
-            *reading = Reading::from_the_start(self.method, &self.compressed, self.length);
-        }
-        let mut filled = 0usize;
-        while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
-            let at = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
-            let copied = reading.copy_from(at, rest)?;
-            if copied == 0 {
-                return Err(InputError::BeyondTheEnd {
-                    offset: at,
-                    wanted: rest.length(),
-                    length: self.length,
-                });
-            }
-            filled = filled.saturating_add(copied);
-        }
-        Ok(())
-    }
-}
-
-struct Reading<'o> {
-    stream: Stream<'o>,
-    window: Vec<u8>,
-    window_start: u64,
-    window_length: usize,
-}
-
-impl<'o> Reading<'o> {
-    fn from_the_start(method: Method, compressed: &Object<'o>, length: u64) -> Self {
-        Self {
-            stream: Stream::new(method, compressed.clone(), length),
-            window: vec![0u8; DECODED_WINDOW_BYTES],
-            window_start: 0,
-            window_length: 0,
-        }
-    }
-
-    fn copy_from(&mut self, at: u64, into: &mut [u8]) -> Result<usize, InputError> {
-        loop {
-            let window_end = self
-                .window_start
-                .saturating_add(u64::try_from(self.window_length).unwrap_or(u64::MAX));
-            if at < window_end {
-                let skip = usize::try_from(at.saturating_sub(self.window_start)).unwrap_or(0);
-                let available = self
-                    .window
-                    .get(skip..self.window_length)
-                    .unwrap_or_default();
-                let copied = available.len().min(into.len());
-                if let (Some(to), Some(from)) = (into.get_mut(..copied), available.get(..copied)) {
-                    to.copy_from_slice(from);
-                }
-                return Ok(copied);
-            }
-            let produced = self.stream.next_bytes(&mut self.window)?;
-            if produced == 0 {
-                return Ok(0);
-            }
-            self.window_start = window_end;
-            self.window_length = produced;
-        }
-    }
+    Ok((Decoded::Kept { length }, extent))
 }
 
 struct Stream<'o> {
@@ -299,5 +190,36 @@ impl<'o> Deflate<'o> {
             Err(_) => Decoding::Failed,
         };
         Ok(Filled { written, decoding })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::io::Write;
+
+    use super::*;
+    use crate::byte_store::ProducedInMemory;
+
+    const ROOM: u64 = 1000;
+    const DECODED_BYTES: usize = 100_000;
+
+    #[test]
+    fn a_member_past_the_room_is_measured_whole_and_written_only_up_to_it() {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&vec![b'a'; DECODED_BYTES]).unwrap();
+        let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
+        let mut production = ProducedInMemory::default();
+
+        let (decoded, extent) =
+            decode(Method::Deflate, &compressed, None, &mut production, ROOM).unwrap();
+
+        assert!(
+            matches!(decoded, Decoded::Kept { length } if length == u64::try_from(DECODED_BYTES).unwrap())
+        );
+        assert_eq!(extent, Extent::Whole);
+        assert_eq!(production.length(), ROOM);
     }
 }

@@ -17,7 +17,7 @@ use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::mail::lines::Reading;
 use crate::mail::message::{Opened, open_message_file};
-use crate::mail::output::{Output, Produced, Regenerated, produce};
+use crate::mail::output::{Output, produce};
 use crate::mail::stored::StoredLines;
 use crate::mail::walk::{Plan, Walker};
 use crate::module::{
@@ -90,7 +90,7 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                         self.state = State::Finished;
                         continue;
                     };
-                    if let Some(bytes) = self.bytes_of(output, context)? {
+                    if let Some(bytes) = self.bytes_of(&output, context)? {
                         return Ok(Some(ModuleOutput::Part(Part {
                             bytes,
                             role: PartRole::Child { kind: None },
@@ -148,18 +148,19 @@ impl<'o> MessageParts<'o> {
 
     fn bytes_of(
         &self,
-        output: Output,
-        context: &ModuleContext,
+        output: &Output,
+        context: &mut ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
-        Ok(
-            match produce(&self.object, &output, context.room_to_produce_a_part())? {
-                Produced::Held(bytes) if bytes.is_empty() => None,
-                Produced::Held(bytes) => Some(PartBytes::Produced(bytes)),
-                Produced::Measured(0) => None,
-                Produced::Measured(length) => Some(PartBytes::Regenerable(Box::new(
-                    Regenerated::new(self.object.clone(), output, length),
-                ))),
-            },
-        )
+        let mut production = context.produce()?;
+        let length = produce(
+            &self.object,
+            output,
+            production.as_mut(),
+            context.most_written_before_admission(),
+        )?;
+        if length == 0 || context.admit_a_part(length).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(PartBytes::Kept(production.finished())))
     }
 }

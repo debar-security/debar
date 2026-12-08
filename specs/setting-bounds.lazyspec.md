@@ -41,7 +41,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A section over 1 GiB is not hashed, and `largest-hashed-section` is named among the limits reached.
 - Hashing reads the program in one forward pass, however its sections overlap.
 - Hashing a program that is the scanned file reads it outside `limits.reads-per-scanned-byte`.
-- A program produced again from a compressed member is decoded at most once more for hashing, its compressed bytes read like any other decode.
+- A program in a compressed member is hashed from the bytes its decoding kept, and is never decoded again for hashing.
 
 ## limits.icon-group-entries Bounds The Icon Group Entries Whose Icons Are Compared
 
@@ -58,15 +58,14 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member
 
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.
-- At `0B` the gzip member is decoded once, so the scan reads no more of the file than at the default.
-- At `0B` the ZIP member is decoded again from the file when read, so the scan reads more of the file than at the default.
+- At `0B` each is decoded once, so the scan reads no more of the file than at the default.
 
 ## memory.produced-bytes Leaves An Xz File, A 7z Member And A CAB File Decoded Once
 
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
 - At `0B` each is decoded once: the scan reads no more of the file, and spends no more of its time limit decoding it, than at the default.
 - An xz block that refers back beyond `memory.decoder` is decoded again from the block's start up to that point, at any value.
-- Content inside it that is produced again, such as a deflated ZIP member that is not held, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
+- Content inside it that is produced again, such as a PDF stream through its filters, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
 
 ## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
 
@@ -98,8 +97,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default, in scans that reach no limit.
 - At a value below an object's size, an object larger than one 128 KiB page read whose bytes are not already in memory is not held whole while it is matched; where the default holds that object whole, the scan reads more of the file again than at the default.
-- An object held whole in memory, such as a ZIP member produced and held, is matched where it is at any value.
-- An object kept in the scan's byte store, such as a decompressed gzip or xz file, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
+- An object held whole in memory, such as a PDF stream produced and held, is matched where it is at any value.
+- An object kept in the scan's byte store, such as a decompressed gzip or xz file or a ZIP member, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
 - Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-time`, so a smaller setting can reach the scan time limit sooner.
 - A scan that reaches the scan time limit names `scan-time` among the limits reached; at no setting does it end with fewer detections without naming it.
 - A plain file, or an object held once produced, whose searches read no part of it twice reaches the scan time limit with the same detections and limits named at `0B` as at the default.
@@ -112,9 +111,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
 
 - Scripts in a PDF object stream give the same detections and verdict at any value of `memory.produced-bytes`, holding the whole stream, only each object, or nothing, and name no limit, unless the scan-time limit is reached.
-- Known exception, a defect (#72): a PDF inside a member that is itself produced again, such as a ZIP member not held, reads that member's source again, and those reads count against `limits.reads-per-scanned-byte`, so a scan holding fewer produced bytes can stop on that limit, named, seeing alike up to the stop.
 - An object stream not held is decoded again from the file to find its objects and to read those that fit the produced bytes held, however many objects and indirect lengths it holds, and none of its objects is left out.
-- Every decoding of it again, to find its objects or to read them, is charged to `limits.scan-time`, as its first decoding is, and so is producing again a member that holds the PDF; a scan that reaches the limit doing so names it.
+- Every decoding of it again, to find its objects or to read them, is charged to `limits.scan-time`, as its first decoding is; a scan that reaches the limit doing so names it.
 
 ## memory.decoder Bounds The History An Xz Block Is Decoded With
 

@@ -1,17 +1,16 @@
-use std::cell::RefCell;
-
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_store::{Production, write_within};
 use crate::mail::headers::TransferEncoding;
 use crate::mail::line_decoding::{
     Base64Carry, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
 };
 use crate::mail::lines::{LineReader, Reading, up_to_the_first_nul};
 use crate::mail::stored::{Mark, Span, StoredLines, next_uudecoded_line};
+use crate::module::ModuleError;
 use crate::object::Object;
 
 const BOUNCE_HEADER: &[u8] = b"Received: by clamd (bounce)\n";
-const PIECE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decoding {
@@ -47,140 +46,21 @@ pub enum Output {
     Uudecoded { from: u64 },
 }
 
-pub enum Produced {
-    Held(Vec<u8>),
-    Measured(u64),
-}
-
 pub fn produce(
     object: &Object<'_>,
     output: &Output,
-    most_held: u64,
-) -> Result<Produced, InputError> {
+    production: &mut dyn Production,
+    most_written: u64,
+) -> Result<u64, ModuleError> {
     let mut stream = OutputStream::new(object, output.clone(), Reading::Again);
-    let mut held = Some(Vec::new());
     let mut length = 0u64;
     let mut piece = Vec::new();
     while stream.next_piece(&mut piece)? {
         length = length.saturating_add(piece.as_slice().length());
-        if let Some(bytes) = &mut held {
-            if length > most_held {
-                held = None;
-            } else {
-                bytes.extend_from_slice(&piece);
-            }
-        }
+        write_within(production, &piece, most_written)?;
         piece.clear();
     }
-    Ok(match held {
-        Some(bytes) => Produced::Held(bytes),
-        None => Produced::Measured(length),
-    })
-}
-
-pub struct Regenerated<'o> {
-    object: Object<'o>,
-    output: Output,
-    length: u64,
-    reading: RefCell<Window<'o>>,
-}
-
-struct Window<'o> {
-    stream: OutputStream<'o>,
-    bytes: Vec<u8>,
-    start: u64,
-}
-
-impl<'o> Regenerated<'o> {
-    pub fn new(object: Object<'o>, output: Output, length: u64) -> Self {
-        let reading = RefCell::new(Window::from_the_start(&object, &output));
-        Self {
-            object,
-            output,
-            length,
-            reading,
-        }
-    }
-}
-
-impl<'o> Window<'o> {
-    fn from_the_start(object: &Object<'o>, output: &Output) -> Self {
-        Self {
-            stream: OutputStream::new(object, output.clone(), Reading::Again),
-            bytes: Vec::new(),
-            start: 0,
-        }
-    }
-
-    fn end(&self) -> u64 {
-        self.start.saturating_add(self.bytes.as_slice().length())
-    }
-
-    fn copy_from(&mut self, at: u64, into: &mut [u8]) -> Result<usize, InputError> {
-        loop {
-            if at >= self.start && at < self.end() {
-                let skip = usize::try_from(at.saturating_sub(self.start)).unwrap_or(usize::MAX);
-                let available = self.bytes.get(skip..).unwrap_or_default();
-                let copied = available.len().min(into.len());
-                if let (Some(to), Some(from)) = (into.get_mut(..copied), available.get(..copied)) {
-                    to.copy_from_slice(from);
-                }
-                return Ok(copied);
-            }
-            let next_start = self.end();
-            self.bytes.clear();
-            while self.bytes.len() < PIECE_BYTES {
-                let mut piece = Vec::new();
-                if !self.stream.next_piece(&mut piece)? {
-                    break;
-                }
-                self.bytes.extend_from_slice(&piece);
-            }
-            self.start = next_start;
-            if self.bytes.is_empty() {
-                return Ok(0);
-            }
-        }
-    }
-}
-
-impl ObjectBytes for Regenerated<'_> {
-    fn length(&self) -> u64 {
-        self.length
-    }
-
-    fn start_over(&self) {
-        *self.reading.borrow_mut() = Window::from_the_start(&self.object, &self.output);
-    }
-
-    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        let wanted = into.length();
-        let beyond = |offset| InputError::BeyondTheEnd {
-            offset,
-            wanted,
-            length: self.length,
-        };
-        if offset
-            .checked_add(wanted)
-            .is_none_or(|end| end > self.length)
-        {
-            return Err(beyond(offset));
-        }
-        let mut reading = self.reading.borrow_mut();
-        if offset < reading.start {
-            *reading = Window::from_the_start(&self.object, &self.output);
-        }
-        let mut filled = 0usize;
-        while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
-            let at = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
-            let copied = reading.copy_from(at, rest)?;
-            if copied == 0 {
-                return Err(beyond(at));
-            }
-            filled = filled.saturating_add(copied);
-        }
-        Ok(())
-    }
+    Ok(length)
 }
 
 struct OutputStream<'o> {
@@ -455,5 +335,38 @@ fn finish(rule: LineRule, carry: &mut Base64Carry, piece: &mut Vec<u8>) {
             }
         }
         LineRule::Exported(_) | LineRule::AsText(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::byte_store::ProducedInMemory;
+
+    const ROOM: u64 = 1000;
+    const UUENCODED_45_BYTES: &[u8] =
+        b"M86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A\n";
+    const LINES: usize = 100;
+
+    #[test]
+    fn a_part_past_the_room_is_measured_whole_and_written_only_up_to_it() {
+        let object = Object::held(
+            UUENCODED_45_BYTES.repeat(LINES),
+            debar_matching::WorkMeter::unlimited(),
+        );
+        let mut production = ProducedInMemory::default();
+
+        let length = produce(
+            &object,
+            &Output::Uudecoded { from: 0 },
+            &mut production,
+            ROOM,
+        )
+        .unwrap();
+
+        assert_eq!(length, u64::try_from(45 * LINES).unwrap());
+        assert_eq!(production.length(), ROOM);
     }
 }
