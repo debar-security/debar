@@ -1,6 +1,6 @@
-use debar_image::{FactRegion, PointerNumbering, Width};
+use debar_image::{FactRegion, GlobalsView, PointerNumbering, Width};
 
-use super::{ProgramFault, ProgramLimit, RunStop};
+use super::{ProgramFault, ProgramLimit, RunStop, malformed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pointer(pub u64);
@@ -105,13 +105,13 @@ fn bytes_of(length: usize) -> u64 {
 impl Memory {
     pub fn new(
         numbering: PointerNumbering,
-        globals: &[u8],
+        globals: GlobalsView<'_>,
         facts: Vec<(i32, Vec<u8>)>,
         state_budget: u64,
     ) -> Result<Self, RunStop> {
         let held = facts
             .iter()
-            .fold(bytes_of(globals.len()), |held, (_, bytes)| {
+            .fold(u64::from(globals.length), |held, (_, bytes)| {
                 held.saturating_add(bytes_of(bytes.len()))
             });
         if held > state_budget {
@@ -119,7 +119,7 @@ impl Memory {
         }
         Ok(Self {
             numbering,
-            globals: globals.to_vec(),
+            globals: starting_globals(globals)?,
             facts,
             frames: Vec::new(),
             next_frame_region: numbering.first_frame,
@@ -309,6 +309,18 @@ impl Memory {
             .ok_or(RunStop::Fault(ProgramFault::OutsideRegion))?;
         Ok(value_of(held, width))
     }
+}
+
+fn starting_globals(globals: GlobalsView<'_>) -> Result<Vec<u8>, RunStop> {
+    let mut bytes = vec![0; usize::try_from(globals.length).map_err(|_| malformed())?];
+    for span in globals.spans() {
+        let (offset, written) = span.map_err(|_| malformed())?;
+        let length = u32::try_from(written.len()).map_err(|_| malformed())?;
+        span_mut(&mut bytes, offset, length)
+            .ok_or_else(malformed)?
+            .copy_from_slice(written);
+    }
+    Ok(bytes)
 }
 
 fn span(bytes: &[u8], offset: u32, length: u32) -> Option<&[u8]> {

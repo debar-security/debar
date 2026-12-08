@@ -1,10 +1,12 @@
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use debar_formats::{ProgramBounds, ProgramFault, ProgramLimit, RunEnd, TriggerFacts, run_program};
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Fact, FactField, FactRegion, HostCall, Operand,
-    PointerNumbering, ProgramBody, ProgramFunction, ProgramInstruction as I, ProgramKind,
-    ProgramRules, SignatureProgram, SignaturePrograms, Width, build_program_section,
+    Argument, ArgumentRange, Arithmetic, Fact, FactField, FactRegion, GlobalSpan, HostCall,
+    Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction as I, ProgramKind, ProgramRules, SignatureProgram, SignaturePrograms, Width,
+    build_program_section,
 };
 
 const GLOBALS: i32 = 7;
@@ -35,12 +37,19 @@ fn rules() -> ProgramRules {
     }
 }
 
+fn starting_with(bytes: Vec<u8>) -> ProgramGlobals {
+    ProgramGlobals {
+        length: u32::try_from(bytes.len()).unwrap(),
+        spans: vec![GlobalSpan { offset: 0, bytes }],
+    }
+}
+
 fn pointer_to_global(offset: u32) -> u64 {
     (u64::from(GLOBALS.cast_unsigned()) << 32) | u64::from(offset)
 }
 
 struct Program {
-    globals: Vec<u8>,
+    globals: ProgramGlobals,
     frame_bytes: u32,
     constants: Vec<u64>,
     instructions: Vec<I>,
@@ -118,7 +127,7 @@ fn argument(value: Operand, width: Width) -> Argument {
 fn host_then_return(call: HostCall, arguments: Vec<Argument>, constants: Vec<u64>) -> Program {
     let count = u32::try_from(arguments.len()).unwrap();
     Program {
-        globals: Vec::new(),
+        globals: starting_with(Vec::new()),
         frame_bytes: 0,
         constants,
         instructions: vec![
@@ -141,7 +150,7 @@ fn find_from(position: i32, object: &[u8], needle: &[u8]) -> u32 {
     let mut globals = vec![0u8; usize::try_from(NEEDLE_AT).unwrap()];
     globals.extend_from_slice(needle);
     let program = Program {
-        globals,
+        globals: starting_with(globals),
         frame_bytes: 0,
         constants: vec![
             u64::from(position.cast_unsigned()),
@@ -253,7 +262,7 @@ fn a_byte_past_the_end_of_the_object_reads_as_failure() {
 #[test]
 fn a_division_by_zero_ends_the_run_as_a_fault() {
     let program = Program {
-        globals: Vec::new(),
+        globals: starting_with(Vec::new()),
         frame_bytes: 0,
         constants: vec![7, 0],
         instructions: vec![
@@ -278,9 +287,27 @@ fn a_division_by_zero_ends_the_run_as_a_fault() {
 }
 
 #[test]
+fn a_global_block_larger_than_the_program_state_budget_is_that_limit_reached() {
+    let program = Program {
+        globals: ProgramGlobals {
+            length: (1 << 20) + 1,
+            spans: Vec::new(),
+        },
+        frame_bytes: 0,
+        constants: Vec::new(),
+        instructions: vec![I::ReturnNothing],
+        arguments: Vec::new(),
+    };
+    assert_eq!(
+        program.run_over(b"", 1_000),
+        RunEnd::LimitReached(ProgramLimit::State)
+    );
+}
+
+#[test]
 fn a_run_that_never_ends_stops_at_its_instruction_allowance() {
     let program = Program {
-        globals: Vec::new(),
+        globals: starting_with(Vec::new()),
         frame_bytes: 0,
         constants: Vec::new(),
         instructions: vec![I::Jump { to: 0 }],
@@ -297,7 +324,7 @@ fn a_detection_is_named_by_the_text_its_pointer_reaches_when_the_run_ends() {
     let mut globals = vec![0u8; usize::try_from(NEEDLE_AT).unwrap()];
     globals.extend_from_slice(b"Test.Name\0");
     let program = Program {
-        globals,
+        globals: starting_with(globals),
         frame_bytes: 0,
         constants: vec![pointer_to_global(NEEDLE_AT), 9],
         instructions: vec![
@@ -329,7 +356,7 @@ fn a_detection_is_named_by_the_text_its_pointer_reaches_when_the_run_ends() {
 #[test]
 fn a_pointer_outside_every_region_ends_the_run_as_a_fault() {
     let program = Program {
-        globals: Vec::new(),
+        globals: starting_with(Vec::new()),
         frame_bytes: 0,
         constants: vec![pointer_to_global(4_096)],
         instructions: vec![
@@ -403,7 +430,7 @@ fn a_pointer_to_a_frame_variable_taken_before_a_call_still_reaches_it_after_the_
             from_signed_container: false,
             triggered: true,
             body: Some(ProgramBody {
-                globals: Vec::new(),
+                globals: starting_with(Vec::new()),
                 functions: vec![caller, leaf],
             }),
         }],
@@ -477,7 +504,7 @@ fn a_pointer_into_the_frame_of_a_call_that_has_returned_ends_the_run_as_a_fault(
             from_signed_container: false,
             triggered: true,
             body: Some(ProgramBody {
-                globals: Vec::new(),
+                globals: starting_with(Vec::new()),
                 functions: vec![caller, leaf],
             }),
         }],

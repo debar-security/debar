@@ -4,9 +4,9 @@
 use debar_formats::{ProgramBounds, TriggerFacts, run_program};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    HostCall, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramInstruction,
-    ProgramKind, ProgramRules, Shift, SignatureProgram, SignaturePrograms, Width,
-    build_program_section,
+    GlobalSpan, HostCall, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction, ProgramKind, ProgramRules, Shift, SignatureProgram, SignaturePrograms,
+    Width, build_program_section,
 };
 
 const FRAME_BYTES: u32 = 96;
@@ -268,7 +268,13 @@ fn rules() -> ProgramRules {
 
 fn fuzzed(data: &[u8]) {
     let mut bytes = Bytes(data);
-    let globals = (0..64).map(|_| bytes.byte()).collect();
+    let globals = ProgramGlobals {
+        length: 64_u32.saturating_add(u32::from(bytes.byte())),
+        spans: vec![GlobalSpan {
+            offset: u32::from(bytes.byte() % 8),
+            bytes: (0..56).map(|_| bytes.byte()).collect(),
+        }],
+    };
     let (Some(first), Some(second)) = (function(&mut bytes), function(&mut bytes)) else {
         return;
     };
