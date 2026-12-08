@@ -33,14 +33,14 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## PDF streams filtered only by LZWDecode or RunLengthDecode
 
-- **What**: A PDF stream whose filters are only `LZWDecode` or `RunLengthDecode`, unless its object is also marked as an embedded file, page contents, a script, an open action or a launch action: those are decoded as child objects.
+- **What**: A PDF stream whose filters are only `LZWDecode` or `RunLengthDecode`, unless its object is also marked as an embedded file, page contents, a script, an open action or a launch action. Those are child objects holding the stream decoded by its filters, or its stored bytes when the first filter fails to decode, as with malformed `RunLengthDecode` data.
 - **What Debar does instead**: The stream is not an object of its own and is not decoded; its stored bytes stay part of the PDF, which is matched as its own bytes. No record is made: no signature observes such a stream as an object (`specs/pdf-documents.lazyspec.md`, "A PDF's Streams Are Scanned As Their Decoded Bytes").
 - **Why**: Signatures were written against objects that do not include these streams, and Debar produces the same objects (Constitution §2). Adding them would change what a signature can match, which needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-11-28.
 
 ## PDF image streams that are not JPEG
 
-- **What**: A PDF image stream with neither the `DCTDecode` filter (JPEG) nor the `JBIG2Decode` filter. An image stream with either is a child object holding its stored bytes.
+- **What**: A PDF image stream with neither the `DCTDecode` filter (JPEG) nor the `JBIG2Decode` filter. An image stream with either is a child object holding the stream decoded by the filters before the image filter, `ASCIIHexDecode` for example, and its stored bytes when none precedes it.
 - **What Debar does instead**: The stream is not an object of its own; its stored bytes stay part of the PDF, which is matched as its own bytes. No record is made: no signature observes such a stream as an object (`specs/pdf-documents.lazyspec.md`, "A PDF's Streams Are Scanned As Their Decoded Bytes").
 - **Why**: As above: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-11-28.
@@ -60,13 +60,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: As for Quantum above: each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression`.
 - **Why**: Not built yet. [#250](https://github.com/debar-security/debar/issues/250) builds it.
 - **Status**: Not yet. [#250](https://github.com/debar-security/debar/issues/250).
-
-## CPIO archives
-
-- **What**: CPIO archives and their entries.
-- **What Debar does instead**: The archive is matched as its own bytes; none of its entries is read. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
-- **Why**: Not built yet. [#237](https://github.com/debar-security/debar/issues/237) builds it, in review as [#242](https://github.com/debar-security/debar/pull/242).
-- **Status**: Not yet. [#237](https://github.com/debar-security/debar/issues/237).
 
 ## Other archive and compressed-file formats
 
@@ -103,7 +96,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## 7z folders compressed by a method Debar does not read
 
-- **What**: A 7z folder that is not one of these: a single copy, LZMA, LZMA2 or PPMd coder; one of them followed by the x86 or ARM branch filter; or BCJ2 with its main, call and jump streams each copy, LZMA, LZMA2 or PPMd. That leaves out other methods such as Deflate, and other filters such as Delta and the PowerPC, IA-64, SPARC, ARM Thumb and ARM64 branch filters, alone or after LZMA2.
+- **What**: A 7z folder that is not encrypted (see "Password-protected ZIP, 7z and OLE2 content") and is not one of these: a single copy, LZMA, LZMA2 or PPMd coder; one of them followed by the x86 or ARM branch filter; or BCJ2 with its main, call and jump streams each copy, LZMA, LZMA2 or PPMd. That leaves out other methods such as Deflate, and other filters such as Delta and the PowerPC, IA-64, SPARC, ARM Thumb and ARM64 branch filters, alone or after LZMA2.
 - **What Debar does instead**: The file that starts the folder's decoding is not scanned. Each later file of that folder is cut from what was decoded before the failure, followed by zeros, and is scanned when its own check holds or it has none. The scan names `damaged-structure` among the limits reached, and with nothing detected is reported not wholly scanned (`specs/seven-zip-archives.lazyspec.md`).
 - **Why**: Not built yet. [#263](https://github.com/debar-security/debar/issues/263) is where it is decided which of them to build.
 - **Status**: Not yet. [#263](https://github.com/debar-security/debar/issues/263).
