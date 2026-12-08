@@ -82,7 +82,7 @@ impl FolderFrames for MszipFrames<'_> {
     }
 
     fn repaired(&self) -> bool {
-        self.repaired
+        self.repaired || self.input.data_taken_past_its_end()
     }
 
     fn history_outgrown(&self) -> bool {
@@ -221,7 +221,7 @@ impl<'o> MszipFrames<'o> {
             filled = filled.saturating_add(1);
         }
         for slot in sizes.iter_mut().skip(filled) {
-            *slot = self.input_byte()?;
+            *slot = self.input_data_byte()?;
         }
         let length = u16::from_le_bytes([sizes[0], sizes[1]]);
         let complement = u16::from_le_bytes([sizes[2], sizes[3]]);
@@ -229,7 +229,7 @@ impl<'o> MszipFrames<'o> {
             return Err(Halt::Malformed);
         }
         for _ in 0..length {
-            let byte = self.input_byte()?;
+            let byte = self.input_data_byte()?;
             self.put(byte)?;
         }
         Ok(())
@@ -388,7 +388,17 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn input_byte(&mut self) -> Step<u8> {
-        self.input.byte().map_err(|halt| match halt {
+        let byte = self.input.byte();
+        self.halted_by(byte)
+    }
+
+    fn input_data_byte(&mut self) -> Step<u8> {
+        let byte = self.input.data_byte();
+        self.halted_by(byte)
+    }
+
+    fn halted_by(&mut self, byte: Result<u8, InputHalt>) -> Step<u8> {
+        byte.map_err(|halt| match halt {
             InputHalt::Input(error) => Halt::Input(error),
             InputHalt::Failed => {
                 self.failed = true;

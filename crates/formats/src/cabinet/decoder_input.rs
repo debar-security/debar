@@ -24,6 +24,7 @@ pub struct DecoderInput<'o> {
     held: Vec<u8>,
     used: usize,
     ended: bool,
+    data_taken_past_its_end: bool,
 }
 
 impl<'o> DecoderInput<'o> {
@@ -34,6 +35,7 @@ impl<'o> DecoderInput<'o> {
             held: Vec::with_capacity(INPUT_HELD_BYTES),
             used: 0,
             ended: false,
+            data_taken_past_its_end: false,
         }
     }
 
@@ -56,6 +58,18 @@ impl<'o> DecoderInput<'o> {
         let byte = self.held.get(self.used).copied().ok_or(InputHalt::Failed)?;
         self.used = self.used.saturating_add(1);
         Ok(byte)
+    }
+
+    pub fn data_byte(&mut self) -> Result<u8, InputHalt> {
+        let byte = self.byte()?;
+        if self.ended {
+            self.data_taken_past_its_end = true;
+        }
+        Ok(byte)
+    }
+
+    pub const fn data_taken_past_its_end(&self) -> bool {
+        self.data_taken_past_its_end
     }
 
     fn read(&mut self) -> Result<(), InputHalt> {

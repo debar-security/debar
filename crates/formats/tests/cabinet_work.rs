@@ -787,3 +787,54 @@ fn an_empty_file_starts_no_decoder_however_often_it_switches_folders() -> Outcom
     );
     Ok(())
 }
+
+const FINAL_STORED_DEFLATE_BLOCK: u8 = 0b001;
+const STORED_RUN_BYTES: u16 = 1000;
+
+fn mszip_stored_run_missing(missing: usize) -> Built {
+    let data = vec![b'r'; usize::from(STORED_RUN_BYTES)];
+    let mut payload = MSZIP_MARK.to_vec();
+    payload.push(FINAL_STORED_DEFLATE_BLOCK);
+    payload.extend_from_slice(&STORED_RUN_BYTES.to_le_bytes());
+    payload.extend_from_slice(&(!STORED_RUN_BYTES).to_le_bytes());
+    payload.extend_from_slice(&data);
+    payload.truncate(payload.len().saturating_sub(missing));
+    one_folder_cabinet(
+        MSZIP,
+        &[Block {
+            payload,
+            decoded_length: usize::from(STORED_RUN_BYTES),
+        }],
+        &[Member {
+            offset: 0,
+            length: u32::from(STORED_RUN_BYTES),
+        }],
+    )
+}
+
+#[test]
+fn an_mszip_stored_run_missing_its_last_bytes_is_handed_on_and_named_as_damage() -> Outcome {
+    let (whole_parts, whole_reached) = walked(
+        mszip_stored_run_missing(0)?,
+        WorkMeter::unlimited(),
+        UNBOUNDED,
+    )?;
+    assert_eq!(whole_parts, 1);
+    assert!(
+        whole_reached.is_empty(),
+        "a whole run reached {whole_reached:?}"
+    );
+    for missing in [1, 2] {
+        let (parts, reached) = walked(
+            mszip_stored_run_missing(missing)?,
+            WorkMeter::unlimited(),
+            UNBOUNDED,
+        )?;
+        assert_eq!(parts, 1, "{missing} bytes missing");
+        assert!(
+            reached.contains(&Reached::Silently(Limit::DamagedStructure)),
+            "{missing} bytes missing reached {reached:?}"
+        );
+    }
+    Ok(())
+}

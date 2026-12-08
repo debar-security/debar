@@ -144,7 +144,7 @@ impl FolderFrames for LzxFrames<'_> {
     }
 
     fn repaired(&self) -> bool {
-        false
+        self.input.data_taken_past_its_end()
     }
 
     fn history_outgrown(&self) -> bool {
@@ -401,7 +401,7 @@ impl<'o> LzxFrames<'o> {
         for slot in &mut self.repeated {
             let mut bytes = [0u8; 4];
             for byte in &mut bytes {
-                *byte = self.input.byte()?;
+                *byte = self.input.data_byte()?;
             }
             *slot = usize::try_from(u32::from_le_bytes(bytes)).unwrap_or(usize::MAX);
         }
@@ -411,7 +411,7 @@ impl<'o> LzxFrames<'o> {
 
     fn copied_bytes(&mut self, run: usize) -> Step<usize> {
         for _ in 0..run {
-            let byte = self.input.byte()?;
+            let byte = self.input.data_byte()?;
             self.put(byte)?;
         }
         Ok(run)

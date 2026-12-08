@@ -434,6 +434,33 @@ fn an_lzx_uncompressed_run_continues_across_cfdata_block_boundaries() {
 }
 
 #[test]
+fn an_lzx_uncompressed_run_missing_its_last_bytes_keeps_the_zeros_read_after_its_input_and_names_the_damage()
+ {
+    let (directory, compiled) = lzx_databases("cab-lzx-run-missing-its-end");
+    let contents = records_and_phrases(30_000);
+    for missing in [1, 2] {
+        let (folder, stream) = uncompressed_lzx_folder(&contents);
+        let cut = stream[..stream.len() - missing].to_vec();
+        let archive = cabinet(&[folder.with_packed_frames(vec![cut])]).unwrap();
+        let mut read = contents[..contents.len() - missing].to_vec();
+        read.resize(contents.len(), 0);
+
+        let found = files_of(&directory, &compiled, &archive, &[]);
+
+        assert_eq!(
+            member_hashes(&found),
+            [sha256(&read)],
+            "{missing} bytes missing are read as the zeros after the input"
+        );
+        assert_eq!(
+            found[0]["limits"],
+            serde_json::json!(["damaged-structure"]),
+            "{missing} bytes missing"
+        );
+    }
+}
+
+#[test]
 fn an_lzx_uncompressed_run_cut_short_keeps_its_whole_frames_and_names_the_damage() {
     let (directory, compiled) = lzx_databases("cab-lzx-run-cut-short");
     let contents = records_and_phrases(70_000);
