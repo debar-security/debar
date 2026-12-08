@@ -60,7 +60,12 @@ impl FilesystemFacts {
         }
         // SAFETY: fstatfs returned 0, so it filled every field of found.
         let found = unsafe { found.assume_init() };
-        let block_bytes = u64::try_from(found.f_bsize).unwrap_or(0);
+        let block_bytes = u64::try_from(found.f_bsize).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the filesystem reports a block size of {}", found.f_bsize),
+            )
+        })?;
         Ok(Self {
             kind: FilesystemType(found.f_type),
             available_bytes: found.f_bavail.saturating_mul(block_bytes),
@@ -159,6 +164,10 @@ pub enum MappingError {
     DeclaresNoLength {
         path: PathBuf,
     },
+    ReadingTheHeader {
+        path: PathBuf,
+        reason: io::Error,
+    },
     DeclaredLengthDisagrees {
         path: PathBuf,
         declared: u64,
@@ -179,6 +188,7 @@ pub enum MappingError {
 }
 
 impl fmt::Display for MappingError {
+    #[expect(clippy::too_many_lines)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Open { path, reason } => {
@@ -249,6 +259,11 @@ impl fmt::Display for MappingError {
             Self::DeclaresNoLength { path } => write!(
                 formatter,
                 "{} does not begin with an image header declaring its length, so it is not copied",
+                path.display()
+            ),
+            Self::ReadingTheHeader { path, reason } => write!(
+                formatter,
+                "cannot read the image header of {} before copying it: {reason}",
                 path.display()
             ),
             Self::DeclaredLengthDisagrees {
@@ -437,7 +452,7 @@ impl Mappable {
                 largest: rules.largest_copied,
             });
         }
-        let declared = declared_length_of(source, path, rules.declared_length)?;
+        let declared = declared_length_of(&source.file, path, rules.declared_length)?;
         if declared != source.length {
             return Err(MappingError::DeclaredLengthDisagrees {
                 path: path.to_path_buf(),
@@ -489,19 +504,22 @@ impl Mappable {
 }
 
 fn declared_length_of(
-    source: &UnchangeableFile,
+    file: &File,
     path: &Path,
     declared_length: DeclaredLength,
 ) -> Result<u64, MappingError> {
+    let declares_no_length = || MappingError::DeclaresNoLength {
+        path: path.to_path_buf(),
+    };
     let mut prefix = vec![0; declared_length.prefix_bytes];
-    source
-        .file
-        .read_exact_at(&mut prefix, 0)
-        .ok()
-        .and_then(|()| (declared_length.of)(&prefix))
-        .ok_or_else(|| MappingError::DeclaresNoLength {
+    match file.read_exact_at(&mut prefix, 0) {
+        Ok(()) => (declared_length.of)(&prefix).ok_or_else(declares_no_length),
+        Err(reason) if reason.kind() == io::ErrorKind::UnexpectedEof => Err(declares_no_length()),
+        Err(reason) => Err(MappingError::ReadingTheHeader {
             path: path.to_path_buf(),
-        })
+            reason,
+        }),
+    }
 }
 
 fn filesystem_holding(file: &File, path: &Path) -> Result<FilesystemType, MappingError> {
@@ -519,4 +537,36 @@ fn listed_filesystems() -> String {
         .map(|(_, name)| *name)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn any_eight_bytes(prefix: &[u8]) -> Option<u64> {
+        Some(u64::from_le_bytes(prefix.try_into().ok()?))
+    }
+
+    const EIGHT_BYTES: DeclaredLength = DeclaredLength {
+        prefix_bytes: 8,
+        of: any_eight_bytes,
+    };
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot open a directory as a file")]
+    fn a_header_that_cannot_be_read_is_reported_with_its_reason() {
+        let directory = std::env::temp_dir();
+        let unreadable = File::open(&directory).unwrap();
+
+        let refused = declared_length_of(&unreadable, &directory, EIGHT_BYTES);
+
+        assert!(
+            matches!(
+                &refused,
+                Err(MappingError::ReadingTheHeader { reason, .. })
+                    if reason.raw_os_error() == Some(libc::EISDIR)
+            ),
+            "{refused:?}"
+        );
+    }
 }
