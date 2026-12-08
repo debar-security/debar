@@ -75,6 +75,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Planned as its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)).
 - **Status**: Not yet. Planned after #286.
 
+## RAR 1.4 self-extracting archives
+
+- **What**: A RAR 1.4 archive inside an executable, the form a RAR 1.4 self-extractor takes.
+- **What Debar does instead**: The executable is matched as its own bytes; the archive in it is not found, as the reference scanner does not find it either. A RAR 1.4 archive found inside a file typed RAR is not decoded and names `undecoded-compression` ("Compressed RAR files" above).
+- **Why**: Not built yet. [#326](https://github.com/debar-security/debar/issues/326).
+- **Status**: Not yet. [#326](https://github.com/debar-security/debar/issues/326).
+
 ## CAB folders compressed with LZX
 
 - **What**: The files of a cabinet folder compressed with the LZX method.
