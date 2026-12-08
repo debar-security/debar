@@ -12,7 +12,7 @@ use crate::object::Object;
 use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_of};
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Encryption, EntryKind, FileHeader,
-    Format, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, ServiceData,
+    Format, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, Refusal, ServiceData,
 };
 use crate::rar::marker::{Opening, opening};
 use crate::rar::present::crc32_of_present;
@@ -145,7 +145,11 @@ impl Entries<'_> {
                 self.finish();
                 return Ok(());
             }
-            Read::Refused => {
+            Read::Refused(refusal) => {
+                if let Some(walking) = self.walk_mut() {
+                    walking.broken_while_opening |=
+                        walk.position == 0 && refusal == Refusal::Broken;
+                }
                 self.settle_the_comment(context)?;
                 self.not_scanned(NotScanned::Damaged, context);
                 self.finish();

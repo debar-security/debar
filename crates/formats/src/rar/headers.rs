@@ -10,7 +10,13 @@ pub enum Format {
 pub enum Read {
     Block(Block),
     EndOfFile,
-    Refused,
+    Refused(Refusal),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Broken,
+    EndedEarly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

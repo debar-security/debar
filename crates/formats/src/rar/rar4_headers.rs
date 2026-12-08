@@ -4,8 +4,8 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
-    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, ServiceData,
-    service_block_named,
+    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, Refusal,
+    ServiceData, service_block_named,
 };
 use crate::rar::names::rar4_name;
 use crate::rar::present::bytes_present;
@@ -113,7 +113,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
     let base = header_read(object, at, BASE_HEADER)?;
     let header_size = base.u16_at(5);
     if header_size < BASE_HEADER {
-        return Ok(Read::Refused);
+        return Ok(Read::Refused(Refusal::Broken));
     }
     let kind = base.byte(2);
     let flags = base.u16_at(3);
@@ -122,7 +122,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         header.fields_missing.set(true);
     }
     let Some(header_end) = at.checked_add(u64::from(header_size)) else {
-        return Ok(Read::Refused);
+        return Ok(Read::Refused(Refusal::Broken));
     };
     let added = match kind {
         FILE | SERVICE => packed_size(&header, flags),
@@ -135,7 +135,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         .checked_add(added)
         .filter(|next_at| *next_at > at)
     else {
-        return Ok(Read::Refused);
+        return Ok(Read::Refused(Refusal::Broken));
     };
     let kind = match kind {
         MAIN => BlockKind::Main(main_header(object, at, flags)?),

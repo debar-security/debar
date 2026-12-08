@@ -296,6 +296,62 @@ fn each_rar_entry_is_tested_against_container_signatures_by_its_name_sizes_encry
     }
 }
 
+fn a_comment_is_withheld_when_an_opening_header_is_broken(comment: &[u8]) {
+    const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
+    let text = b"a comment holding INNERBODYTEXT\0";
+    let (directory, compiled) = databases("rar-comment-opening-broken", "");
+    let mut rar5_file_without_its_fields = vec![2, 2, 0];
+    let mut crc = flate2::Crc::new();
+    crc.update(&rar5_file_without_its_fields);
+    let mut fields_run_out = crc.sum().to_le_bytes().to_vec();
+    fields_run_out.append(&mut rar5_file_without_its_fields);
+    for (format, case, after_the_comment, withheld) in [
+        (
+            Format::Rar4,
+            "header size below 7",
+            vec![0, 0, 0x74, 0, 0, 0, 0],
+            true,
+        ),
+        (Format::Rar5, "block size 0", vec![0; 7], true),
+        (
+            Format::Rar5,
+            "cut by the end of the file",
+            vec![0; 3],
+            false,
+        ),
+        (
+            Format::Rar5,
+            "fields run out",
+            fields_run_out.clone(),
+            false,
+        ),
+    ] {
+        let mut archive = Archive::new(format, &[])
+            .with_comment(comment)
+            .without_an_end()
+            .bytes();
+        archive.extend(after_the_comment);
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        let scanned = if withheld {
+            Vec::new()
+        } else {
+            vec![sha256(text)]
+        };
+        assert_eq!(
+            hashes(&members(&found)),
+            scanned,
+            "{REQUIREMENT} {format:?} {case}"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure"],
+            "{REQUIREMENT} {format:?} {case}"
+        );
+    }
+}
+
 fn rar5_comment_text_is_converted_as_names_are(file: &[u8]) {
     const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
     let (directory, compiled) = databases("rar-comment-outside-ascii", "");
@@ -423,6 +479,7 @@ fn a_rars_comment_is_scanned_before_its_entries() {
     assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
 
     rar5_comment_text_is_converted_as_names_are(&file);
+    a_comment_is_withheld_when_an_opening_header_is_broken(comment);
 
     let (directory, compiled) = databases("rar-comment-no-room", "");
     for format in Format::ALL {

@@ -4,7 +4,7 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
-    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, Read, ServiceData,
+    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, Read, Refusal, ServiceData,
     service_block_named,
 };
 use crate::rar::names::{LONGEST_NAME_FIELD, Rar5Host, rar5_name};
@@ -142,25 +142,28 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         return Ok(Read::EndOfFile);
     }
     if left < FIRST_READ_LENGTH {
-        return Ok(Read::Refused);
+        return Ok(Read::Refused(Refusal::EndedEarly));
     }
     let first = bytes_present(object, at, FIRST_READ_LENGTH)?;
-    let Some(extent) = BlockExtent::of(&first, at, left) else {
-        return Ok(Read::Refused);
+    let extent = match BlockExtent::of(&first, at, left) {
+        Ok(extent) => extent,
+        Err(refusal) => return Ok(Read::Refused(refusal)),
     };
     let block = bytes_present(object, at, extent.size)?;
     let crc_holds = block.get(..CRC_BYTES).is_some_and(|stored| {
         stored == crc32(block.get(CRC_BYTES..).unwrap_or_default()).to_le_bytes()
     });
-    Ok(parsed(&block, extent).map_or(Read::Refused, |parsed| {
-        Read::Block(Block {
-            kind: parsed.kind,
-            next_at: parsed.next_at,
-            cut_short: false,
-            fields_missing: parsed.fields_missing,
-            crc_holds,
-        })
-    }))
+    Ok(
+        parsed(&block, extent).map_or(Read::Refused(Refusal::Broken), |parsed| {
+            Read::Block(Block {
+                kind: parsed.kind,
+                next_at: parsed.next_at,
+                cut_short: false,
+                fields_missing: parsed.fields_missing,
+                crc_holds,
+            })
+        }),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,15 +174,26 @@ struct BlockExtent {
 }
 
 impl BlockExtent {
-    fn of(first: &[u8], start: u64, left: u64) -> Option<Self> {
-        let mut size_field = HeaderReader::of(first.get(CRC_BYTES..)?);
+    fn of(first: &[u8], start: u64, left: u64) -> Result<Self, Refusal> {
+        let mut size_field = HeaderReader::of(first.get(CRC_BYTES..).unwrap_or_default());
         let header_size = size_field.number();
         if size_field.fields_missing || header_size == 0 || header_size > LARGEST_HEADER {
-            return None;
+            return Err(Refusal::Broken);
         }
-        let header_at = CRC_BYTES.checked_add(size_field.at)?;
-        let size = u64::try_from(header_at).ok()?.checked_add(header_size)?;
-        (SHORTEST_BLOCK..=left).contains(&size).then_some(Self {
+        let header_at = CRC_BYTES
+            .checked_add(size_field.at)
+            .ok_or(Refusal::Broken)?;
+        let size = u64::try_from(header_at)
+            .ok()
+            .and_then(|header_at| header_at.checked_add(header_size))
+            .ok_or(Refusal::Broken)?;
+        if size < SHORTEST_BLOCK {
+            return Err(Refusal::Broken);
+        }
+        if size > left {
+            return Err(Refusal::EndedEarly);
+        }
+        Ok(Self {
             start,
             header_at,
             size,
@@ -487,12 +501,16 @@ mod tests {
     fn a_header_larger_than_the_largest_a_size_field_can_state_is_refused() {
         let mut too_large = vec![0; CRC_BYTES];
         too_large.extend([0x80, 0x80, 0x80, 0x01, 0, 0, 0]);
-        assert_eq!(read(too_large), Read::Refused);
+        assert_eq!(read(too_large), Read::Refused(Refusal::Broken));
     }
 
     #[test]
-    fn a_block_shorter_than_seven_bytes_is_refused() {
-        assert_eq!(read(block(&[1])), Read::Refused);
+    fn a_block_shorter_than_seven_bytes_is_refused_as_broken_and_one_cut_by_the_end_as_ended_early()
+    {
+        assert_eq!(read(block(&[1])), Read::Refused(Refusal::EndedEarly));
+        let mut declared_shorter = block(&[1]);
+        declared_shorter.push(0);
+        assert_eq!(read(declared_shorter), Read::Refused(Refusal::Broken));
     }
 
     #[test]
