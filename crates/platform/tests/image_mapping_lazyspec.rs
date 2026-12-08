@@ -71,13 +71,12 @@ fn an_image(contents: &[u8], test: &str) -> PathBuf {
     image
 }
 
+const MAPPED_IN_PLACE_OR_COPIED: &str =
+    "An Image Is Mapped In Place Only From A Local Filesystem, And Otherwise From A Private Copy";
+
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "Miri does not support file-backed memory mappings or fstatfs"
-)]
-fn an_image_is_mapped_in_place_only_from_a_local_filesystem_and_otherwise_from_a_private_copy() {
-    let requirement = "An Image Is Mapped In Place Only From A Local Filesystem, And Otherwise From A Private Copy";
+fn the_filesystem_decides_whether_an_image_is_mapped_in_place_or_copied() {
+    let requirement = MAPPED_IN_PLACE_OR_COPIED;
     for (name, filesystem) in MAPPED_IN_PLACE {
         assert!(
             FilesystemType(filesystem).is_mapped_in_place(),
@@ -120,7 +119,15 @@ fn an_image_is_mapped_in_place_only_from_a_local_filesystem_and_otherwise_from_a
             "{requirement}: {name} with image.map-overlay-in-place on"
         );
     }
+}
 
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not support file-backed memory mappings or fstatfs"
+)]
+fn an_image_on_tmpfs_is_mapped_in_place() {
+    let requirement = MAPPED_IN_PLACE_OR_COPIED;
     let contents = declaring(3 * 4096 + 17, 3 * 4096 + 17);
     let on_tmpfs_directory = scratch_directory(Path::new(TMPFS), "in-place");
     let on_tmpfs = on_tmpfs_directory.join("image");
@@ -136,7 +143,16 @@ fn an_image_is_mapped_in_place_only_from_a_local_filesystem_and_otherwise_from_a
         "{requirement}: tmpfs"
     );
     assert_eq!(in_place_bytes, contents, "{requirement}");
+}
 
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not support file-backed memory mappings or fstatfs"
+)]
+fn an_image_on_overlay_is_copied_unless_the_operator_vouches_for_its_lower_layers() {
+    let requirement = MAPPED_IN_PLACE_OR_COPIED;
+    let contents = declaring(3 * 4096 + 17, 3 * 4096 + 17);
     let on_overlay_directory =
         scratch_directory(Path::new(ON_THE_CONTAINERS_OWN_OVERLAY), "overlay");
     let on_overlay = on_overlay_directory.join("image");
@@ -163,7 +179,16 @@ fn an_image_is_mapped_in_place_only_from_a_local_filesystem_and_otherwise_from_a
         Placement::InPlace,
         "{requirement}: and mapped in place with image.map-overlay-in-place on"
     );
+}
 
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not support file-backed memory mappings or fstatfs"
+)]
+fn a_copy_keeps_its_bytes_and_leaves_no_name_in_a_directory_others_may_write() {
+    let requirement = MAPPED_IN_PLACE_OR_COPIED;
+    let contents = declaring(3 * 4096 + 17, 3 * 4096 + 17);
     let image = an_image(&contents, "copied");
     let copy_directory = scratch_directory(&std::env::temp_dir(), "copy-directory");
     std::fs::set_permissions(&copy_directory, std::fs::Permissions::from_mode(0o1777)).unwrap();
