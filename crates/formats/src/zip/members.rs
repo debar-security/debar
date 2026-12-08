@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use debar_platform::input::ObjectBytes;
 
 use crate::context::ModuleContext;
-use crate::facts::{EncryptedContent, Fact};
+use crate::facts::{EncryptedContent, Fact, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
@@ -122,7 +122,7 @@ impl<'o> Members<'o> {
         if record.compressed_size == 0 || record.end() > self.object.length() {
             return Ok(0);
         }
-        if record.encrypted && context.facts_wanted() {
+        if record.encrypted {
             self.pending.push_back(ModuleOutput::Fact(Fact::Encrypted {
                 content: EncryptedContent::Archive,
                 decryptable: false,
@@ -152,7 +152,12 @@ impl<'o> Members<'o> {
                 large_window: record.flags & LARGE_IMPLODE_WINDOW != 0,
                 literal_code: record.flags & IMPLODED_LITERAL_CODE != 0,
             }),
-            _ => return Ok(0),
+            _ => {
+                self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
+                    Unsupported::CompressionMethod,
+                )));
+                return Ok(0);
+            }
         };
         Ok(u64::from(self.decoded(method, &data, context)?))
     }

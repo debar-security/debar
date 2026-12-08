@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,10 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::seven_zip_archive::{
+    Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
+};
 use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
@@ -914,6 +919,294 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
         ended_within(unwritten)?.code(),
         Some(5),
         "{REQUIREMENT}: its record written to a pipe its reader closed"
+    );
+    Ok(())
+}
+
+const UNOPENED_TYPES: [(&str, &str); 35] = [
+    ("CL_TYPE_RAR", "rar-archive"),
+    ("CL_TYPE_ARJ", "arj-archive"),
+    ("CL_TYPE_LHA_LZH", "lha-archive"),
+    ("CL_TYPE_ALZ", "alz-archive"),
+    ("CL_TYPE_EGG", "egg-archive"),
+    ("CL_TYPE_XAR", "xar-archive"),
+    ("CL_TYPE_CPIO_NEWC", "cpio-archive"),
+    ("CL_TYPE_MSCHM", "chm-file"),
+    ("CL_TYPE_MSSZDD", "szdd-file"),
+    ("CL_TYPE_TNEF", "tnef-file"),
+    ("CL_TYPE_BINHEX", "binhex-file"),
+    ("CL_TYPE_SIS", "sis-file"),
+    ("CL_TYPE_ISO9660", "iso-9660-image"),
+    ("CL_TYPE_UDF", "udf-image"),
+    ("CL_TYPE_DMG", "dmg-image"),
+    ("CL_TYPE_PART_HFSPLUS", "hfs-plus-partition"),
+    ("CL_TYPE_GPT", "gpt-partition-table"),
+    ("CL_TYPE_APM", "apple-partition-map"),
+    ("CL_TYPE_MBR", "mbr-partition-table"),
+    ("CL_TYPE_NULSFT", "nsis-installer"),
+    ("CL_TYPE_AUTOIT", "autoit-script"),
+    ("CL_TYPE_ISHIELD_MSI", "installshield-installer"),
+    ("CL_TYPE_XML_WORD", "word-2003-xml-document"),
+    ("CL_TYPE_XML_XL", "excel-2003-xml-document"),
+    ("CL_TYPE_XDP", "xdp-package"),
+    ("CL_TYPE_HWP3", "hwp-document"),
+    ("CL_TYPE_XML_HWP", "hwp-xml-document"),
+    ("CL_TYPE_HWPOLE2", "hwp-ole2-document"),
+    ("CL_TYPE_ONENOTE", "onenote-document"),
+    ("CL_TYPE_RTF", "rtf-document"),
+    ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
+    ("CL_TYPE_UUENCODED", "uuencoded-file"),
+    ("CL_TYPE_SCRENC", "encoded-script"),
+    ("CL_TYPE_CRYPTFF", "cryptff-file"),
+    ("CL_TYPE_SWF", "compressed-flash-file"),
+];
+
+const CONTAINER_TYPES: &str = "\
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+0:0:377abcaf271c:7Z:CL_TYPE_ANY:CL_TYPE_7Z
+0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF
+";
+
+fn tag_of(index: usize) -> Vec<u8> {
+    format!("UNOPENED{index:02}").into_bytes()
+}
+
+fn tagged(index: usize) -> Vec<u8> {
+    let mut contents = tag_of(index);
+    contents.extend_from_slice(&clean_contents());
+    contents
+}
+
+fn unopened_type_rules() -> Checked<String> {
+    let mut rules = CONTAINER_TYPES.to_owned();
+    for (index, (type_name, _)) in UNOPENED_TYPES.iter().enumerate() {
+        if *type_name == "CL_TYPE_SWF" {
+            for magic in ["465753", "435753", "5a5753"] {
+                writeln!(rules, "0:0:{magic}:SWF:CL_TYPE_ANY:CL_TYPE_SWF")?;
+            }
+        } else {
+            writeln!(
+                rules,
+                "0:0:{}:Unopened:CL_TYPE_ANY:{type_name}",
+                lowercase_hex(&tag_of(index))
+            )?;
+        }
+    }
+    Ok(rules)
+}
+
+fn workbook_with_a_macro_sheet() -> Vec<u8> {
+    let mut stream = vec![0x09, 0x08, 0x08, 0x00, 0x00, 0x06, 0x05, 0x00, 0, 0, 0, 0];
+    stream.extend_from_slice(&[0x85, 0x00, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x01, 0x01, 0x00]);
+    stream.extend_from_slice(&[0x0a, 0x00, 0x00, 0x00]);
+    stream.extend_from_slice(&clean_contents());
+    stream
+}
+
+struct LeftUnopened {
+    name: String,
+    contents: Vec<u8>,
+    what: &'static str,
+    cause: &'static str,
+}
+
+fn left(name: &str, contents: Vec<u8>, what: &'static str, cause: &'static str) -> LeftUnopened {
+    LeftUnopened {
+        name: name.to_owned(),
+        contents,
+        what,
+        cause,
+    }
+}
+
+fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
+    let mut files = Vec::new();
+    for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
+        let contents = if *type_name == "CL_TYPE_SWF" {
+            let mut flash = b"CWS\x0a".to_vec();
+            flash.extend_from_slice(&clean_contents());
+            flash
+        } else {
+            tagged(index)
+        };
+        files.push(left(what, contents, what, "not-built"));
+    }
+    let inside = zip_archive(&[
+        Member::stored("plain", &clean_contents()),
+        Member::stored("inner", &tagged(0)),
+    ]);
+    files.push(left(
+        "rar-archive-inside-a-zip",
+        inside,
+        "rar-archive",
+        "not-built",
+    ));
+    files.push(left(
+        "encrypted-zip-member",
+        zip_archive(&[Member::stored("secret", &clean_contents()).flagged_encrypted()]),
+        "encrypted-archive-member",
+        "encrypted",
+    ));
+    files.push(left(
+        "zip-member-of-an-unread-method",
+        zip_archive(&[Member::coded(
+            "packed",
+            14,
+            0,
+            b"bytes of a method Debar does not read",
+            &clean_contents(),
+        )]),
+        "zip-member-compression-method",
+        "not-built",
+    ));
+    let encrypted_folder = Archive::new(
+        &[Folder::of(SevenZipMethod::Aes)],
+        vec![SevenZipEntry::file("secret.txt", &clean_contents(), 0)],
+    );
+    files.push(left(
+        "encrypted-7z-folder",
+        seven_zip_archive(&encrypted_folder)?.bytes,
+        "encrypted-archive-member",
+        "encrypted",
+    ));
+    files.push(left(
+        "encrypted-ole2-document",
+        ole2_document(&[
+            Node::stream("EncryptionInfo", &clean_contents()),
+            Node::stream("EncryptedPackage", &clean_contents()),
+        ]),
+        "encrypted-document",
+        "encrypted",
+    ));
+    files.push(left(
+        "excel-4-macro-sheet",
+        ole2_document(&[Node::stream("Workbook", &workbook_with_a_macro_sheet())]),
+        "excel-4-macro-sheet",
+        "not-built",
+    ));
+    files.push(left(
+        "pdf-encrypted-in-its-trailer",
+        pdf_with_a_trailer(b"<< /Root 1 0 R /Encrypt 2 0 R >>"),
+        "encrypted-document",
+        "encrypted",
+    ));
+    files.push(left(
+        "pdf-encrypted-in-its-cross-reference-stream",
+        pdf_with_an_encrypting_cross_reference_stream_far_from_its_end(),
+        "encrypted-document",
+        "encrypted",
+    ));
+    Ok(files)
+}
+
+const PDF_CATALOGUE: &[u8] = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\nendobj\n";
+
+fn pdf_with_a_trailer(trailer: &[u8]) -> Vec<u8> {
+    let mut document = PDF_CATALOGUE.to_vec();
+    document.extend_from_slice(b"trailer\n");
+    document.extend_from_slice(trailer);
+    document.extend_from_slice(b"\nstartxref\n0\n%%EOF\n");
+    document
+}
+
+fn pdf_with_an_encrypting_cross_reference_stream_far_from_its_end() -> Vec<u8> {
+    let mut document = PDF_CATALOGUE.to_vec();
+    let cross_reference = document.len();
+    document.extend_from_slice(
+        b"5 0 obj\n<< /Type /XRef /Encrypt 2 0 R /Length 3 >>\nstream\nabc\nendstream\nendobj\n",
+    );
+    for _ in 0..80 {
+        document.extend_from_slice(b"% a comment line that keeps the end of the file away\n");
+    }
+    document.extend_from_slice(format!("startxref\n{cross_reference}\n%%EOF\n").as_bytes());
+    document
+}
+
+fn content_findings(record: &Value) -> Checked<Vec<(String, String)>> {
+    let findings = record
+        .get("findings")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("no findings in {record}"))?;
+    findings
+        .iter()
+        .filter(|finding| finding.get("kind").and_then(Value::as_str) == Some("not-scanned"))
+        .map(|finding| {
+            Ok((
+                text_of(finding, "what")?.to_owned(),
+                text_of(finding, "cause")?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_that_content()
+-> Checked<()> {
+    const REQUIREMENT: &str =
+        "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content";
+    let directory = scratch_directory("scan-results-unopened")?;
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases)?;
+    write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
+    write_file(
+        &databases.join("types.ftm"),
+        unopened_type_rules()?.as_bytes(),
+    )?;
+    let compiled = compile(&databases, &directory, "loose")?;
+    let files = directory.join("files");
+    std::fs::create_dir(&files)?;
+    let left_unopened = content_left_unopened()?;
+    let mut command = debar_scan(&compiled.image)?;
+    for unopened in &left_unopened {
+        let path = files.join(&unopened.name);
+        write_file(&path, &unopened.contents)?;
+        command.arg(&path);
+    }
+    let uncompressed_flash = files.join("uncompressed-flash-file");
+    let mut flash = b"FWS\x0a".to_vec();
+    flash.extend_from_slice(&clean_contents());
+    write_file(&uncompressed_flash, &flash)?;
+    command.arg(&uncompressed_flash);
+    let unencrypted_pdf = files.join("unencrypted-pdf");
+    write_file(
+        &unencrypted_pdf,
+        &pdf_with_a_trailer(b"<< /Root 1 0 R /EncryptMetadata false >>"),
+    )?;
+    command.arg(&unencrypted_pdf);
+
+    let (_, records) = scanned(&mut command)?;
+
+    for LeftUnopened {
+        name, what, cause, ..
+    } in &left_unopened
+    {
+        let path = files.join(name);
+        let record = record_for(&records, &path)?;
+        assert_eq!(
+            record["verdict"], "incomplete",
+            "{REQUIREMENT}: {name}: {record}"
+        );
+        assert_eq!(
+            content_findings(record)?,
+            [((*what).to_owned(), (*cause).to_owned())],
+            "{REQUIREMENT}: {name}"
+        );
+        let reference = acceptance::comparison_report(&compiled.image, &path, &directory)?;
+        assert_eq!(
+            reference["verdict"], "nothing_found",
+            "{REQUIREMENT}: {name}"
+        );
+    }
+    let flash_record = record_for(&records, &uncompressed_flash)?;
+    assert_eq!(
+        flash_record["verdict"], "clean",
+        "{REQUIREMENT}: {flash_record}"
+    );
+    let pdf_record = record_for(&records, &unencrypted_pdf)?;
+    assert_eq!(
+        pdf_record["verdict"], "clean",
+        "{REQUIREMENT}: {pdf_record}"
     );
     Ok(())
 }

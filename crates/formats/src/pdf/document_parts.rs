@@ -1,10 +1,11 @@
 use debar_platform::input::ObjectBytes;
 
 use crate::context::{ModuleContext, PartOutcome};
-use crate::facts::{DocumentAction, Fact, ScriptLanguage};
+use crate::facts::{DocumentAction, EncryptedContent, Fact, ScriptLanguage};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
+use crate::pdf::encryption::declares_encryption;
 use crate::pdf::extraction::{Extracted, Extraction, PageText, page_text_bytes};
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
@@ -29,6 +30,7 @@ pub struct OpenDocument<'o> {
     table: ObjectTable,
     streams: ObjectStreams<'o>,
     signs: DocumentSigns,
+    encrypted: bool,
     next: usize,
     waiting: Waiting<'o>,
 }
@@ -105,6 +107,7 @@ fn open<'o>(object: &Object<'o>) -> Result<Option<OpenDocument<'o>>, ModuleError
             break;
         }
     }
+    let encrypted = declares_encryption(&document);
     document.take_failure()?;
     Ok(Some(OpenDocument {
         document,
@@ -112,6 +115,7 @@ fn open<'o>(object: &Object<'o>) -> Result<Option<OpenDocument<'o>>, ModuleError
         table,
         streams: ObjectStreams::default(),
         signs,
+        encrypted,
         next: 0,
         waiting: Waiting::Nothing,
     }))
@@ -180,6 +184,12 @@ impl<'o> OpenDocument<'o> {
         }
         if self.signs.common_name_escaped {
             facts.push(Fact::ObfuscatedNames);
+        }
+        if self.encrypted {
+            facts.push(Fact::Encrypted {
+                content: EncryptedContent::Document,
+                decryptable: false,
+            });
         }
         facts
     }

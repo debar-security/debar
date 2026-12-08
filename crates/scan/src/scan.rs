@@ -24,6 +24,9 @@ use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
 use crate::ledger::Ledger;
+use crate::not_scanned::{
+    ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned, kind_left_unopened, left_unscanned_by,
+};
 use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
 use crate::report::{
@@ -106,6 +109,7 @@ pub fn scan_with_modules(
         limits: Vec::new(),
         limit_alerted: false,
         facts: Vec::new(),
+        not_scanned: Vec::new(),
         held_by_modules,
         kept: &kept,
         uncounted_outputs: 0,
@@ -166,6 +170,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     limits: Vec<LimitEvent>,
     limit_alerted: bool,
     facts: Vec<ObjectFact>,
+    not_scanned: Vec<ContentNotScanned>,
     held_by_modules: ProducedBytesHeld,
     kept: &'b KeptBytes,
     uncounted_outputs: u64,
@@ -318,6 +323,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if self.settings.object_steps == ObjectSteps::RawOnly {
             return self.raw_only_pass();
         }
+        self.note_a_kind_left_unopened(kind)?;
         if self.run_modules(kind, Stage::BeforeOwnBytes)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
@@ -746,6 +752,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
         self.record_fact(fact);
+        if let Some(left) = left_unscanned_by(fact) {
+            self.record_left_unscanned(left);
+        }
         let Some(alert) = alerted_for(fact) else {
             return Ok(Flow::Continue);
         };
@@ -753,6 +762,37 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             return Ok(Flow::Continue);
         };
         self.alert(name.text, name.indicator)
+    }
+
+    fn note_a_kind_left_unopened(&mut self, kind: ObjectKind) -> Result<(), ScanFailure> {
+        let Some(unopened) = kind_left_unopened(kind) else {
+            return Ok(());
+        };
+        if self.modules.claim(kind) {
+            return Ok(());
+        }
+        let mut start = Vec::new();
+        if unopened.depends_on_its_start() {
+            let bytes = &self.current().bytes;
+            let tested = bytes.length().min(LONGEST_START_TESTED);
+            start = vec![0u8; usize::try_from(tested).unwrap_or(0)];
+            bytes.read_at(0, &mut start)?;
+        }
+        if let Some(left) = unopened.left_unscanned_when_it_starts(&start) {
+            self.record_left_unscanned(left);
+        }
+        Ok(())
+    }
+
+    fn record_left_unscanned(&mut self, left: LeftUnscanned) {
+        let record = ContentNotScanned {
+            layer: self.layers.nearest_object_and_its_parent().0,
+            what: left.what,
+            cause: left.cause,
+        };
+        if !self.not_scanned.contains(&record) {
+            self.not_scanned.push(record);
+        }
     }
 
     fn record_fact(&mut self, fact: Fact) {
@@ -895,6 +935,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn retype(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
         self.current_mut().kind = Some(kind);
+        self.note_a_kind_left_unopened(kind)?;
         self.run_modules(kind, Stage::BeforeOwnBytes)
     }
 
@@ -1376,6 +1417,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             (Verdict::NothingFound, Completion::LimitReached | Completion::Incomplete(_)) => {
                 Verdict::NotWhollyScanned
             }
+            (Verdict::NothingFound, Completion::Complete) if !self.not_scanned.is_empty() => {
+                Verdict::NotWhollyScanned
+            }
             (verdict, _) => verdict,
         };
         let mut reported = self.reported;
@@ -1401,6 +1445,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             completion,
             limits: self.limits,
             facts: self.facts,
+            not_scanned: self.not_scanned,
             work_spent: self.ledger.work_spent(),
         }
     }

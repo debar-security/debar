@@ -32,6 +32,14 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - A file whose regular-expression signatures are not matched because it is larger than `limits.regular-expression-object-size` is `incomplete`, naming that setting.
 - A file whose hash is listed as a false positive is `clean`.
 
+## A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content
+
+- A file with no detection that holds content Debar recognises but does not unpack or decode is `incomplete`, never `clean`, whether that content is the file itself or found inside it.
+- Its result names that content in a `not-scanned` finding, with `what` naming the kind of content and `cause` saying why: `not-built` for content Debar does not open yet, and `encrypted` for content that needs a password.
+- This holds for a RAR, ARJ, LHA, ALZ, EGG, XAR, CPIO, CHM, SZDD, TNEF, BinHex or SIS file; an ISO 9660, UDF or DMG image, an HFS+ partition and a GPT, Apple or MBR partition table; an NSIS, AutoIt or InstallShield installer; a Word or Excel 2003 XML document, an XDP package, an HWP document, a OneNote file or an RTF document; a compressed Flash file; a UTF-16 web page; a uuencoded file, an encoded script or a CryptFF file; an encrypted ZIP member, 7z folder or OLE2 document; a PDF whose trailer or cross-reference stream names an `/Encrypt` dictionary; a ZIP member compressed by a method Debar does not read; and an Excel 4 macro sheet.
+- An uncompressed Flash file and an unencrypted PDF with nothing detected are `clean`.
+- The reference's report (`debar comparison-report`) gives each of these files nothing found.
+
 ## A File That Cannot Be Scanned Gets An Error Record, And Is Never Clean
 
 - A path that cannot be opened gets a record with its `path` and an `error` holding its `kind`, a `message` and whether it is `retryable`; it has no `verdict` when nothing was detected.

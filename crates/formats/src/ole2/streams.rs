@@ -86,14 +86,14 @@ impl<'o> PartSource<'o> for DocumentStreams<'o> {
                     if pass.next_stream_as_read(context, &mut self.pending)? {
                         self.phase = Phase::StreamsAsRead(pass);
                     } else {
-                        self.finish(pass.findings, context);
+                        self.finish(pass.findings);
                     }
                 }
                 Phase::Folders(mut pass) => {
                     if pass.next_stream_in_a_folder(context, &mut self.pending)? {
                         self.phase = Phase::Folders(pass);
                     } else {
-                        self.finish(pass.findings, context);
+                        self.finish(pass.findings);
                     }
                 }
                 Phase::Finished => return Ok(None),
@@ -124,16 +124,14 @@ impl<'o> DocumentStreams<'o> {
             return Ok(Phase::Finished);
         }
         let findings = first.findings;
-        if context.facts_wanted() {
-            if findings.project.holds_a_vba_project {
-                self.pending
-                    .push_back(ModuleOutput::Fact(Fact::Macros(MacroLanguage::VisualBasic)));
-            }
-            if findings.workbook.has_macro_sheets {
-                self.pending.push_back(ModuleOutput::Fact(Fact::Macros(
-                    MacroLanguage::SpreadsheetFormulas,
-                )));
-            }
+        if context.facts_wanted() && findings.project.holds_a_vba_project {
+            self.pending
+                .push_back(ModuleOutput::Fact(Fact::Macros(MacroLanguage::VisualBasic)));
+        }
+        if findings.workbook.has_macro_sheets {
+            self.pending.push_back(ModuleOutput::Fact(Fact::Macros(
+                MacroLanguage::SpreadsheetFormulas,
+            )));
         }
         let second = Pass::new(sectors, findings, self.initial_scan_budget);
         if findings.streams_go_to_a_folder() {
@@ -142,9 +140,9 @@ impl<'o> DocumentStreams<'o> {
         Ok(Phase::StreamsAsRead(second))
     }
 
-    fn finish(&mut self, findings: Findings, context: &ModuleContext) {
+    fn finish(&mut self, findings: Findings) {
         self.phase = Phase::Finished;
-        if findings.encrypted && context.facts_wanted() {
+        if findings.encrypted {
             self.pending.push_back(ModuleOutput::Fact(Fact::Encrypted {
                 content: EncryptedContent::Document,
                 decryptable: false,

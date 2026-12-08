@@ -6,6 +6,7 @@ mod format_modules;
 mod layers;
 mod ledger;
 mod matched_content;
+mod not_scanned;
 mod object_bytes;
 mod own_bytes;
 mod process_spill;
@@ -20,6 +21,7 @@ mod typing;
 pub use debar_formats::{Limit, StoreFault};
 pub use format_modules::FormatModules;
 pub use matched_content::{MatchedContent, ScanEnding, matched_content};
+pub use not_scanned::{ContentNotScanned, NotScannedCause};
 pub use object_bytes::ObjectBytes;
 pub use process_spill::{DEFAULT_SPILL_DIRECTORY, ProcessSpill};
 pub use report::{

@@ -8,8 +8,8 @@ use debar_platform::spill::SpillWriteError;
 use debar_platform::threads::{Continue, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
-    Completion, LayerId, Limit, ProcessSpill, ScanFailure, ScanReport, ScanSettings,
-    SpillOfTheProcess, StoreFault, Unobserved, Verdict, scan,
+    Completion, LayerId, Limit, NotScannedCause, ProcessSpill, ScanFailure, ScanReport,
+    ScanSettings, SpillOfTheProcess, StoreFault, Unobserved, Verdict, scan,
 };
 use serde_json::{Map, Value, json};
 
@@ -34,10 +34,16 @@ pub enum FileVerdict {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotScanned {
-    pub limit: &'static str,
-    pub setting: Option<String>,
-    part: Option<LayerId>,
+pub enum NotScanned {
+    Limit {
+        limit: &'static str,
+        setting: Option<String>,
+        part: Option<LayerId>,
+    },
+    Content {
+        what: &'static str,
+        cause: NotScannedCause,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,7 +198,7 @@ fn refused_for_its_size(path: PathBuf) -> FileResult {
         path,
         verdict: FileVerdict::Incomplete,
         detections: Vec::new(),
-        not_scanned: vec![NotScanned {
+        not_scanned: vec![NotScanned::Limit {
             limit: limit_name(Limit::LargestFile),
             setting: setting_bounding(Limit::LargestFile),
             part: None,
@@ -207,8 +213,17 @@ fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
         .map(|reported| reported.name)
         .collect();
     let mut not_scanned: Vec<NotScanned> = Vec::new();
+    for content in &report.not_scanned {
+        let finding = NotScanned::Content {
+            what: content.what,
+            cause: content.cause,
+        };
+        if !not_scanned.contains(&finding) {
+            not_scanned.push(finding);
+        }
+    }
     let mut add = |limit: &'static str, setting: Option<String>, part: Option<LayerId>| {
-        let finding = NotScanned {
+        let finding = NotScanned::Limit {
             limit,
             setting,
             part,
@@ -528,7 +543,10 @@ fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
     if !not_scanned.is_empty() {
         let parts: Vec<&str> = not_scanned
             .iter()
-            .map(|finding| finding.setting.as_deref().unwrap_or(finding.limit))
+            .map(|finding| match finding {
+                NotScanned::Limit { limit, setting, .. } => setting.as_deref().unwrap_or(limit),
+                NotScanned::Content { what, .. } => what,
+            })
             .collect();
         let _ = write!(line, " (not scanned: {})", parts.join(", "));
     }
@@ -541,9 +559,17 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
             .map(|finding| {
                 let mut entry = Map::new();
                 entry.insert("kind".to_owned(), json!("not-scanned"));
-                entry.insert("limit".to_owned(), json!(finding.limit));
-                if let Some(setting) = &finding.setting {
-                    entry.insert("setting".to_owned(), json!(setting));
+                match finding {
+                    NotScanned::Limit { limit, setting, .. } => {
+                        entry.insert("limit".to_owned(), json!(limit));
+                        if let Some(setting) = setting {
+                            entry.insert("setting".to_owned(), json!(setting));
+                        }
+                    }
+                    NotScanned::Content { what, cause } => {
+                        entry.insert("what".to_owned(), json!(what));
+                        entry.insert("cause".to_owned(), json!(cause.name()));
+                    }
                 }
                 Value::Object(entry)
             })
@@ -688,7 +714,7 @@ mod tests {
             message: "failed".to_owned(),
             retryable: false,
             detections: vec!["Found".to_owned()],
-            not_scanned: vec![NotScanned {
+            not_scanned: vec![NotScanned::Limit {
                 limit: "file-size",
                 setting: Some("limits.file-size".to_owned()),
                 part: None,
