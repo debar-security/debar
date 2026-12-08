@@ -111,14 +111,10 @@ impl<'o> Entries<'o> {
         if left == 0 {
             return Ok(Step::Ended);
         }
-        if left < u64::try_from(header_bytes).unwrap_or(u64::MAX) {
-            return if self.trailer_seen {
-                Ok(Step::Ended)
-            } else {
-                Err(ModuleError::Damaged { at: header_at })
-            };
-        }
         let mut buffer = [0u8; LARGEST_HEADER_BYTES];
+        if left < u64::try_from(header_bytes).unwrap_or(u64::MAX) {
+            return self.remainder_shorter_than_a_header(header_at, left, &mut buffer);
+        }
         let held = buffer.get_mut(..header_bytes).unwrap_or_default();
         self.object.read_at(header_at, held)?;
         self.at = header_at.saturating_add(u64::try_from(header_bytes).unwrap_or(0));
@@ -157,6 +153,24 @@ impl<'o> Entries<'o> {
             },
             member,
         })
+    }
+
+    fn remainder_shorter_than_a_header(
+        &self,
+        header_at: u64,
+        left: u64,
+        buffer: &mut [u8; LARGEST_HEADER_BYTES],
+    ) -> Result<Step<'o>, ModuleError> {
+        let remainder = usize::try_from(left)
+            .ok()
+            .and_then(|length| buffer.get_mut(..length))
+            .unwrap_or_default();
+        self.object.read_at(header_at, remainder)?;
+        if self.trailer_seen && remainder.iter().all(|byte| *byte == 0) {
+            Ok(Step::Ended)
+        } else {
+            Err(ModuleError::Damaged { at: header_at })
+        }
     }
 
     fn read_name(&mut self, header_at: u64, declared: u32) -> Result<(), ModuleError> {

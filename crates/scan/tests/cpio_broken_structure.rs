@@ -366,3 +366,28 @@ fn damage_in_a_truncated_entry_is_recorded_though_its_detection_ends_the_scan_at
         );
     }
 }
+
+#[test]
+fn bytes_after_a_trailer_shorter_than_a_header_are_clean_as_zeros_and_damage_as_a_partial_magic() {
+    let clean = whole(&[entry("a.txt", b"words and words", 15)]);
+    let mut padded = clean.clone();
+    padded.resize(padded.len() + 100, 0);
+    assert_eq!(scanned(&padded), (vec![], Verdict::NothingFound));
+    assert_eq!(limits_of(&padded), []);
+
+    let mut truncated_next = clean.clone();
+    let cut_at = truncated_next.len();
+    truncated_next.extend_from_slice(&entry("b.txt", b"words and words", 15)[..60]);
+    assert_eq!(
+        scanned(&truncated_next),
+        (
+            vec![u64::try_from(cut_at).unwrap()],
+            Verdict::NotWhollyScanned
+        )
+    );
+    assert!(limits_of(&truncated_next).contains(&Limit::DamagedStructure));
+
+    let mut odd_padding = clean;
+    odd_padding.extend_from_slice(&[0, 0, 0, 7, 0]);
+    assert!(limits_of(&odd_padding).contains(&Limit::DamagedStructure));
+}
