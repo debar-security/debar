@@ -108,6 +108,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/executables.lazyspec.md`, "A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected".
 - **Never a false positive because**: the icon Debar detects is in the file, as an extraction independent of Debar shows, and the reference scanner detects that same icon under the same signature names and class when an ordinary executable holds it. The proof, run on both of the reference scanner's builds, is recorded in the study folder. Admitted by the owner's decision on pull request #209.
 
+## A RAR comment the reference scanner drops is scanned
+
+- **Debar reports**: the detections in a RAR archive's stored comment that the reference scanner drops: one whose data fails its checksum, one in an archive whose headers were damaged while it was opened, and one in a RAR 7 archive.
+- **The reference scanner reports**: nothing for that comment.
+- **Settings that matter**: RAR archive scanning on (the default).
+- **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries", which scans every stored comment before the first file header; no requirement names the dropped cases yet.
+- **Never a false positive because**: each detection is one the reference scanner makes on the same comment text in an archive whose checksums hold.
+
 # Gaps
 
 Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/debar-security/debar/issues/155) lists what each needs.
