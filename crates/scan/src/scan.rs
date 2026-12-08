@@ -118,14 +118,10 @@ pub fn scan_with_modules(
         observer,
         blocking_rules: None,
     };
-    let finished = scan
-        .scan_top_level()
-        .and_then(|flow| scan.trust_resolved_before_the_verdict().map(|()| flow));
-    let completion = match (finished, scan.kept.take_fault()) {
-        (_, Some(not_kept)) => Completion::Incomplete(ScanFailure::Store(not_kept)),
-        (Ok(Flow::Continue | Flow::Abort), None) if scan.limits.is_empty() => Completion::Complete,
-        (Ok(Flow::Continue | Flow::Abort), None) => Completion::LimitReached,
-        (Err(failure), None) => Completion::Incomplete(failure),
+    let completion = match scan.scan_top_level() {
+        Ok(Flow::Continue | Flow::Abort) if scan.limits.is_empty() => Completion::Complete,
+        Ok(Flow::Continue | Flow::Abort) => Completion::LimitReached,
+        Err(failure) => Completion::Incomplete(failure),
     };
     scan.report(completion)
 }
@@ -192,6 +188,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn scan_top_level(&mut self) -> Result<Flow, ScanFailure> {
         let flow = self.top_level_steps();
         let flow = self.stopped_if_the_work_was_spent(flow);
+        let flow = flow.and_then(|flow| self.trust_resolved_before_the_verdict().map(|()| flow));
+        let flow = match self.kept.take_fault() {
+            Some(not_kept) => Err(ScanFailure::Store(not_kept)),
+            None => flow,
+        };
         self.finish_layer_after(&flow);
         flow
     }
@@ -906,7 +907,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     OffsetAction::RetypesTheObject => description.acts_in(current_kind),
                     OffsetAction::Embedded(_) => description.acts_in(passed_as),
                 };
-                if would_act {
+                if would_act && found.offset > last_taken {
                     self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
                 }
                 continue;

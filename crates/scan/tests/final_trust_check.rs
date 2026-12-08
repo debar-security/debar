@@ -9,8 +9,8 @@ use debar_image::{Category, Digest, HashPurpose, HashSignature, HashedSize, Imag
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, FormatModules, Limit, Limits, ScanReport, ScanSettings, ScanTime, Unobserved,
-    Verdict, scan_with_modules,
+    Completion, FinishedObject, FormatModules, Limit, Limits, ObjectObserver, ScanReport,
+    ScanSettings, ScanTime, Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{MAGIC, test_container_image_builder};
 
@@ -23,6 +23,19 @@ impl debar_scan::ObjectBytes for Held<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.0.read_at(offset, into)
+    }
+}
+
+#[derive(Default)]
+struct TopLevelFinished {
+    cacheable: Vec<bool>,
+}
+
+impl ObjectObserver for TopLevelFinished {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        if object.depth == 0 {
+            self.cacheable.push(object.cacheable);
+        }
     }
 }
 
@@ -45,6 +58,15 @@ fn sha256_of(bytes: &[u8]) -> Digest {
 }
 
 fn scanned(file: &[u8], trusted: bool, longest_scan: Option<ScanTime>) -> ScanReport {
+    scanned_observed(file, trusted, longest_scan, &mut Unobserved)
+}
+
+fn scanned_observed(
+    file: &[u8],
+    trusted: bool,
+    longest_scan: Option<ScanTime>,
+    observer: &mut dyn ObjectObserver,
+) -> ScanReport {
     let mut builder = test_container_image_builder().unwrap();
     if trusted {
         builder
@@ -71,7 +93,7 @@ fn scanned(file: &[u8], trusted: bool, longest_scan: Option<ScanTime>) -> ScanRe
             ..ScanSettings::default()
         },
         FormatModules::new(&[]),
-        &mut Unobserved,
+        observer,
     )
 }
 
@@ -79,10 +101,12 @@ fn scanned(file: &[u8], trusted: bool, longest_scan: Option<ScanTime>) -> ScanRe
 fn a_trusted_file_whose_content_is_left_unopened_is_trusted() {
     let file = unopened_file();
 
-    let listed = scanned(&file, true, None);
+    let mut finished = TopLevelFinished::default();
+    let listed = scanned_observed(&file, true, None, &mut finished);
     let unlisted = scanned(&file, false, None);
 
     assert_eq!(listed.verdict, Verdict::Trusted);
+    assert_eq!(finished.cacheable, [true]);
     assert!(matches!(listed.completion, Completion::Complete));
     assert_eq!(unlisted.verdict, Verdict::NotWhollyScanned);
 }
@@ -98,7 +122,15 @@ fn the_trust_check_before_the_verdict_is_charged_to_the_scan_time_limit() {
         "the trust check must cost more than the rest of the millisecond: {work_before_the_trust_check} then {work_with_the_trust_check}"
     );
 
-    let report = scanned(&file, true, Some(ScanTime::from_milliseconds(milliseconds)));
+    let mut finished = TopLevelFinished::default();
+    let report = scanned_observed(
+        &file,
+        true,
+        Some(ScanTime::from_milliseconds(milliseconds)),
+        &mut finished,
+    );
+
+    assert_eq!(finished.cacheable, [false]);
 
     assert!(
         matches!(report.completion, Completion::LimitReached),

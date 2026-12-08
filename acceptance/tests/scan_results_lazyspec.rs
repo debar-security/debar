@@ -9,6 +9,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
@@ -1285,6 +1286,18 @@ fn holding_marks(start: &[u8], mark: &[u8], count: usize) -> Vec<u8> {
     contents
 }
 
+fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
+    let inner = holding_marks(b"\x00\x01inner", CAB_SELF_EXTRACTOR_MARK, 10);
+    let cab = cabinet(&[CabFolder::of(
+        Compression::Stored,
+        vec![CabFile::new("inner", &inner)],
+    )])?;
+    let mut host = b"\x00\x01binary host \xfe\xff".to_vec();
+    host.extend_from_slice(&cab);
+    host.extend_from_slice(&[0x01, 0x02, 0x03, 0xfe, 0xff, 0x00]);
+    Ok(host)
+}
+
 fn listed_as_a_false_positive() -> Vec<u8> {
     let mut contents = tagged(0);
     contents.extend_from_slice(b" and listed as a false positive");
@@ -1366,6 +1379,10 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
         (
             "pdf-with-eleven-autoit-marks",
             holding_marks(PDF_CATALOGUE, AUTOIT_MARK, 11),
+        ),
+        (
+            "cab-covering-ten-more-cab-self-extractor-marks",
+            cab_covering_ten_more_marks()?,
         ),
         (
             "ten-cab-self-extractors",
