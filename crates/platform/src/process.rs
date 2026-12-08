@@ -340,3 +340,58 @@ fn wait_within(
         std::thread::sleep(WAIT_BETWEEN_LOOKS);
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use super::{ProcessError, Program, run_to_end_starting_the_reader_by};
+    use crate::threads::ThreadsError;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot start a process")]
+    fn a_reader_that_cannot_start_ends_and_reaps_the_child_s_group_and_fails() {
+        let folder =
+            std::env::temp_dir().join(format!("debar-reader-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let started_file = folder.join("started");
+        let script = format!(
+            "sleep 600 & echo $$ $! > {0}.partial && mv {0}.partial {0}; wait",
+            started_file.display()
+        );
+        let arguments: Vec<OsString> = ["-c", script.as_str()].iter().map(OsString::from).collect();
+
+        let ended = run_to_end_starting_the_reader_by(
+            &Program::at(Path::new("/bin/sh")).unwrap(),
+            &arguments,
+            Duration::from_secs(60),
+            |_| {
+                let waiting_since = Instant::now();
+                while !started_file.exists() {
+                    assert!(waiting_since.elapsed() < Duration::from_secs(30));
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(ThreadsError::CannotStart(std::io::Error::from(
+                    std::io::ErrorKind::WouldBlock,
+                )))
+            },
+        );
+
+        assert!(matches!(
+            ended,
+            Err(ProcessError::ErrorOutputReaderNotStarted { .. })
+        ));
+        let started = std::fs::read_to_string(&started_file).unwrap();
+        for member in started.split_whitespace() {
+            assert!(
+                !Path::new("/proc").join(member).exists(),
+                "member {member} of the child's group still exists"
+            );
+        }
+    }
+}

@@ -3,11 +3,13 @@ use std::io;
 const LOAD_WORD_AT: u16 = 0x20;
 const JUMP_IF_EQUAL: u16 = 0x15;
 const JUMP_IF_AT_LEAST: u16 = 0x35;
+const JUMP_IF_GREATER: u16 = 0x25;
 const RETURN: u16 = 0x06;
 
 const INSTRUCTIONS_BEFORE_THE_CHECKS: usize = 4;
 const SYSTEM_CALL_NUMBER_OFFSET: u32 = 0;
 const ARCHITECTURE_OFFSET: u32 = 4;
+const SECOND_ARGUMENT_LOW_WORD_OFFSET: u32 = 24;
 
 const SET_MODE_FILTER: libc::c_uint = 1;
 const FILTER_FLAG_SYNCHRONISE_THREADS: libc::c_ulong = 1;
@@ -15,6 +17,22 @@ const FILTER_FLAG_SYNCHRONISE_THREADS: libc::c_ulong = 1;
 const KILL_THE_PROCESS: u32 = 0x8000_0000;
 const ALLOW: u32 = 0x7fff_0000;
 const REFUSE_AS_NOT_PERMITTED: u32 = 0x0005_0000 | 1;
+const REFUSE_AS_NOT_EXISTING: u32 = 0x0005_0000 | 0x26;
+
+const FCHMODAT2: libc::c_long = 452;
+const SETXATTRAT: libc::c_long = 463;
+const REMOVEXATTRAT: libc::c_long = 466;
+const FILE_SETATTR: libc::c_long = 469;
+const HIGHEST_REVIEWED_SYSTEM_CALL: u32 = 469;
+
+const SET_INODE_FLAGS: u32 = 0x4008_6602;
+const SET_INODE_FLAGS_OF_32_BITS: u32 = 0x4004_6602;
+const SET_EXTENDED_INODE_ATTRIBUTES: u32 = 0x401c_5820;
+const REFUSED_IOCTL_REQUESTS: [u32; 3] = [
+    SET_INODE_FLAGS,
+    SET_INODE_FLAGS_OF_32_BITS,
+    SET_EXTENDED_INODE_ATTRIBUTES,
+];
 
 #[cfg(target_arch = "x86_64")]
 const THIS_ARCHITECTURE: Option<Architecture> = Some(Architecture {
@@ -30,7 +48,7 @@ const THIS_ARCHITECTURE: Option<Architecture> = Some(Architecture {
 const THIS_ARCHITECTURE: Option<Architecture> = None;
 
 #[cfg(target_arch = "x86_64")]
-const REFUSED_SYSTEM_CALLS: [libc::c_long; 25] = [
+const REFUSED_SYSTEM_CALLS: [libc::c_long; 29] = [
     libc::SYS_socket,
     libc::SYS_socketpair,
     libc::SYS_execve,
@@ -50,6 +68,10 @@ const REFUSED_SYSTEM_CALLS: [libc::c_long; 25] = [
     libc::SYS_lremovexattr,
     libc::SYS_fremovexattr,
     libc::SYS_utimensat,
+    FCHMODAT2,
+    SETXATTRAT,
+    REMOVEXATTRAT,
+    FILE_SETATTR,
     libc::SYS_chmod,
     libc::SYS_chown,
     libc::SYS_lchown,
@@ -58,7 +80,7 @@ const REFUSED_SYSTEM_CALLS: [libc::c_long; 25] = [
     libc::SYS_futimesat,
 ];
 #[cfg(target_arch = "aarch64")]
-const REFUSED_SYSTEM_CALLS: [libc::c_long; 19] = [
+const REFUSED_SYSTEM_CALLS: [libc::c_long; 23] = [
     libc::SYS_socket,
     libc::SYS_socketpair,
     libc::SYS_execve,
@@ -78,6 +100,10 @@ const REFUSED_SYSTEM_CALLS: [libc::c_long; 19] = [
     libc::SYS_lremovexattr,
     libc::SYS_fremovexattr,
     libc::SYS_utimensat,
+    FCHMODAT2,
+    SETXATTRAT,
+    REMOVEXATTRAT,
+    FILE_SETATTR,
 ];
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 const REFUSED_SYSTEM_CALLS: [libc::c_long; 0] = [];
@@ -98,25 +124,39 @@ struct Instruction {
     operand: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rules<'a> {
+    refused: &'a [u32],
+    unreviewed_above: Option<u32>,
+    refused_requests: Option<(u32, &'a [u32])>,
+}
+
 pub(super) struct SystemCallFilter {
     instructions: Vec<libc::sock_filter>,
 }
 
 impl SystemCallFilter {
     pub(super) fn for_this_machine() -> Option<Self> {
-        Self::refusing_on_this_machine(&REFUSED_SYSTEM_CALLS)
+        let refused = numbers(&REFUSED_SYSTEM_CALLS)?;
+        let ioctl = u32::try_from(libc::SYS_ioctl).ok()?;
+        Self::on_this_machine(Rules {
+            refused: &refused,
+            unreviewed_above: Some(HIGHEST_REVIEWED_SYSTEM_CALL),
+            refused_requests: Some((ioctl, &REFUSED_IOCTL_REQUESTS)),
+        })
     }
 
     pub(super) fn keeping_every_process_in_its_group() -> Option<Self> {
-        Self::refusing_on_this_machine(&LEAVING_THE_PROCESS_GROUP)
+        let refused = numbers(&LEAVING_THE_PROCESS_GROUP)?;
+        Self::on_this_machine(Rules {
+            refused: &refused,
+            unreviewed_above: None,
+            refused_requests: None,
+        })
     }
 
-    fn refusing_on_this_machine(system_calls: &[libc::c_long]) -> Option<Self> {
-        let refused: Vec<u32> = system_calls
-            .iter()
-            .map(|number| u32::try_from(*number).ok())
-            .collect::<Option<_>>()?;
-        let instructions = refusing(THIS_ARCHITECTURE?, &refused)?
+    fn on_this_machine(rules: Rules<'_>) -> Option<Self> {
+        let instructions = filtering(THIS_ARCHITECTURE?, rules)?
             .into_iter()
             .map(|instruction| libc::sock_filter {
                 code: instruction.code,
@@ -156,16 +196,28 @@ impl SystemCallFilter {
     }
 }
 
-fn refusing(architecture: Architecture, refused: &[u32]) -> Option<Vec<Instruction>> {
-    let foreign_checks = usize::from(architecture.first_foreign_number.is_some());
-    let allow_at = INSTRUCTIONS_BEFORE_THE_CHECKS
-        .checked_add(foreign_checks)?
-        .checked_add(refused.len())?;
-    let refuse_at = allow_at.checked_add(1)?;
-    let jump_to_refuse_from = |index: usize| {
-        let next = index.checked_add(1)?;
-        u8::try_from(refuse_at.checked_sub(next)?).ok()
+fn numbers(system_calls: &[libc::c_long]) -> Option<Vec<u32>> {
+    system_calls
+        .iter()
+        .map(|number| u32::try_from(*number).ok())
+        .collect()
+}
+
+fn filtering(architecture: Architecture, rules: Rules<'_>) -> Option<Vec<Instruction>> {
+    let checks = usize::from(architecture.first_foreign_number.is_some())
+        .checked_add(usize::from(rules.unreviewed_above.is_some()))?
+        .checked_add(usize::from(rules.refused_requests.is_some()))?
+        .checked_add(rules.refused.len())?;
+    let allow_at = INSTRUCTIONS_BEFORE_THE_CHECKS.checked_add(checks)?;
+    let request_check_at = allow_at.checked_add(1)?;
+    let request_check_length = match rules.refused_requests {
+        Some((_, requests)) => requests.len().checked_add(2)?,
+        None => 0,
     };
+    let refuse_at = request_check_at.checked_add(request_check_length)?;
+    let not_existing_at = refuse_at.checked_add(1)?;
+    let distance =
+        |from: usize, to: usize| u8::try_from(to.checked_sub(from.checked_add(1)?)?).ok();
 
     let mut instructions = vec![
         load(ARCHITECTURE_OFFSET),
@@ -174,15 +226,34 @@ fn refusing(architecture: Architecture, refused: &[u32]) -> Option<Vec<Instructi
         load(SYSTEM_CALL_NUMBER_OFFSET),
     ];
     if let Some(first_foreign) = architecture.first_foreign_number {
-        let distance = jump_to_refuse_from(instructions.len())?;
-        instructions.push(jump(JUMP_IF_AT_LEAST, first_foreign, distance, 0));
+        let to_refuse = distance(instructions.len(), refuse_at)?;
+        instructions.push(jump(JUMP_IF_AT_LEAST, first_foreign, to_refuse, 0));
     }
-    for number in refused {
-        let distance = jump_to_refuse_from(instructions.len())?;
-        instructions.push(jump(JUMP_IF_EQUAL, *number, distance, 0));
+    if let Some(highest) = rules.unreviewed_above {
+        let to_not_existing = distance(instructions.len(), not_existing_at)?;
+        instructions.push(jump(JUMP_IF_GREATER, highest, to_not_existing, 0));
+    }
+    if let Some((system_call, _)) = rules.refused_requests {
+        let to_request_check = distance(instructions.len(), request_check_at)?;
+        instructions.push(jump(JUMP_IF_EQUAL, system_call, to_request_check, 0));
+    }
+    for number in rules.refused {
+        let to_refuse = distance(instructions.len(), refuse_at)?;
+        instructions.push(jump(JUMP_IF_EQUAL, *number, to_refuse, 0));
     }
     instructions.push(give(ALLOW));
+    if let Some((_, requests)) = rules.refused_requests {
+        instructions.push(load(SECOND_ARGUMENT_LOW_WORD_OFFSET));
+        for request in requests {
+            let to_refuse = distance(instructions.len(), refuse_at)?;
+            instructions.push(jump(JUMP_IF_EQUAL, *request, to_refuse, 0));
+        }
+        instructions.push(give(ALLOW));
+    }
     instructions.push(give(REFUSE_AS_NOT_PERMITTED));
+    if rules.unreviewed_above.is_some() {
+        instructions.push(give(REFUSE_AS_NOT_EXISTING));
+    }
     Some(instructions)
 }
 
@@ -232,7 +303,7 @@ mod tests {
         first_foreign_number: None,
     };
 
-    fn verdict(program: &[Instruction], architecture: u32, number: u32) -> u32 {
+    fn verdict(program: &[Instruction], architecture: u32, number: u32, request: u32) -> u32 {
         let mut accumulator = 0;
         let mut at = 0;
         loop {
@@ -243,14 +314,15 @@ mod tests {
                     accumulator = match instruction.operand {
                         SYSTEM_CALL_NUMBER_OFFSET => number,
                         ARCHITECTURE_OFFSET => architecture,
+                        SECOND_ARGUMENT_LOW_WORD_OFFSET => request,
                         other => panic!("loads an unexpected offset {other}"),
                     }
                 }
-                JUMP_IF_EQUAL | JUMP_IF_AT_LEAST => {
-                    let holds = if instruction.code == JUMP_IF_EQUAL {
-                        accumulator == instruction.operand
-                    } else {
-                        accumulator >= instruction.operand
+                JUMP_IF_EQUAL | JUMP_IF_AT_LEAST | JUMP_IF_GREATER => {
+                    let holds = match instruction.code {
+                        JUMP_IF_EQUAL => accumulator == instruction.operand,
+                        JUMP_IF_AT_LEAST => accumulator >= instruction.operand,
+                        _ => accumulator > instruction.operand,
                     };
                     at += usize::from(if holds {
                         instruction.jump_if_true
@@ -264,37 +336,94 @@ mod tests {
         }
     }
 
+    const IOCTL: u32 = 16;
+
+    fn confining(refused: &[u32]) -> Rules<'_> {
+        Rules {
+            refused,
+            unreviewed_above: Some(469),
+            refused_requests: Some((IOCTL, &REFUSED_IOCTL_REQUESTS)),
+        }
+    }
+
+    fn listing_only(refused: &[u32]) -> Rules<'_> {
+        Rules {
+            refused,
+            unreviewed_above: None,
+            refused_requests: None,
+        }
+    }
+
     #[test]
     fn the_filter_refuses_each_listed_call_and_allows_every_other() {
         for architecture in [X86_64, AARCH64] {
-            let program = refusing(architecture, &[41, 59, 322]).unwrap();
-            for refused in [41, 59, 322] {
-                assert_eq!(
-                    verdict(&program, architecture.audit_code, refused),
-                    REFUSE_AS_NOT_PERMITTED
-                );
-            }
-            for allowed in [0, 1, 40, 42, 60, 321, 323] {
-                assert_eq!(verdict(&program, architecture.audit_code, allowed), ALLOW);
+            for rules in [
+                confining(&[41, 59, 322, 452]),
+                listing_only(&[41, 59, 322, 452]),
+            ] {
+                let program = filtering(architecture, rules).unwrap();
+                for refused in [41, 59, 322, 452] {
+                    assert_eq!(
+                        verdict(&program, architecture.audit_code, refused, 0),
+                        REFUSE_AS_NOT_PERMITTED
+                    );
+                }
+                for allowed in [0, 1, 40, 42, 60, 321, 323, 451, 453] {
+                    assert_eq!(
+                        verdict(&program, architecture.audit_code, allowed, 0),
+                        ALLOW
+                    );
+                }
             }
         }
     }
 
     #[test]
+    fn a_call_above_the_highest_reviewed_is_refused_as_not_existing() {
+        for architecture in [X86_64, AARCH64] {
+            let program = filtering(architecture, confining(&[41])).unwrap();
+            assert_eq!(verdict(&program, architecture.audit_code, 469, 0), ALLOW);
+            for unreviewed in [470, 471, 600, 0x3fff_ffff] {
+                assert_eq!(
+                    verdict(&program, architecture.audit_code, unreviewed, 0),
+                    REFUSE_AS_NOT_EXISTING
+                );
+            }
+            let listing = filtering(architecture, listing_only(&[41])).unwrap();
+            assert_eq!(verdict(&listing, architecture.audit_code, 470, 0), ALLOW);
+        }
+    }
+
+    #[test]
+    fn the_filter_refuses_only_the_listed_requests_of_ioctl() {
+        let program = filtering(X86_64, confining(&[41])).unwrap();
+        for request in REFUSED_IOCTL_REQUESTS {
+            assert_eq!(
+                verdict(&program, X86_64.audit_code, IOCTL, request),
+                REFUSE_AS_NOT_PERMITTED
+            );
+        }
+        assert_eq!(verdict(&program, X86_64.audit_code, IOCTL, 0x5401), ALLOW);
+    }
+
+    #[test]
     fn the_filter_ends_a_process_calling_as_another_architecture() {
-        let program = refusing(X86_64, &[41]).unwrap();
-        assert_eq!(verdict(&program, AARCH64.audit_code, 0), KILL_THE_PROCESS);
+        let program = filtering(X86_64, confining(&[41])).unwrap();
+        assert_eq!(
+            verdict(&program, AARCH64.audit_code, 0, 0),
+            KILL_THE_PROCESS
+        );
     }
 
     #[test]
     fn the_filter_refuses_the_numbers_of_a_foreign_calling_convention() {
-        let program = refusing(X86_64, &[41]).unwrap();
+        let program = filtering(X86_64, confining(&[41])).unwrap();
         assert_eq!(
-            verdict(&program, X86_64.audit_code, 0x4000_0000 + 41),
+            verdict(&program, X86_64.audit_code, 0x4000_0000 + 41, 0),
             REFUSE_AS_NOT_PERMITTED
         );
         assert_eq!(
-            verdict(&program, X86_64.audit_code, 0x4000_0000),
+            verdict(&program, X86_64.audit_code, 0x4000_0000, 0),
             REFUSE_AS_NOT_PERMITTED
         );
     }
@@ -302,7 +431,39 @@ mod tests {
     #[test]
     fn a_filter_whose_jumps_would_not_fit_is_not_built() {
         let too_many: Vec<u32> = (0..300).collect();
-        assert!(refusing(X86_64, &too_many).is_none());
+        assert!(filtering(X86_64, listing_only(&too_many)).is_none());
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn this_machine_s_confinement_refuses_the_newer_metadata_calls_and_every_unreviewed_one() {
+        let architecture = THIS_ARCHITECTURE.unwrap();
+        let refused = numbers(&REFUSED_SYSTEM_CALLS).unwrap();
+        let ioctl = u32::try_from(libc::SYS_ioctl).unwrap();
+        let program = filtering(
+            architecture,
+            Rules {
+                refused: &refused,
+                unreviewed_above: Some(HIGHEST_REVIEWED_SYSTEM_CALL),
+                refused_requests: Some((ioctl, &REFUSED_IOCTL_REQUESTS)),
+            },
+        )
+        .unwrap();
+        for newer in [452, 463, 466, 469] {
+            assert_eq!(
+                verdict(&program, architecture.audit_code, newer, 0),
+                REFUSE_AS_NOT_PERMITTED,
+                "{newer}"
+            );
+        }
+        assert_eq!(
+            verdict(&program, architecture.audit_code, 470, 0),
+            REFUSE_AS_NOT_EXISTING
+        );
+        assert_eq!(
+            verdict(&program, architecture.audit_code, ioctl, SET_INODE_FLAGS),
+            REFUSE_AS_NOT_PERMITTED
+        );
     }
 
     #[test]
