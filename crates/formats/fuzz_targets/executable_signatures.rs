@@ -212,12 +212,20 @@ fn certificate_moduli(
             }
             Ok(Some(ModuleOutput::ObjectTrusted { certificate_table })) => {
                 assert!(ended && trusting);
-                assert!(matches!(
-                    certificate_table.bytes,
-                    PartBytes::Window { offset, length }
-                        if offset.checked_add(length) == Some(ObjectBytes::length(object))
+                match certificate_table.bytes {
+                    PartBytes::Window { offset, length } => assert!(
+                        offset.checked_add(length) == Some(ObjectBytes::length(object))
                             && table_written.is_none_or(|written| written == (offset, length))
-                ));
+                    ),
+                    PartBytes::Kept(kept) => {
+                        assert!(held_table_ends_the_object(object, kept.as_ref(), table_written));
+                    }
+                    PartBytes::Produced(_)
+                    | PartBytes::HeldElsewhere { .. }
+                    | PartBytes::Regenerable(_) => {
+                        panic!("a trusted table is the object's own end, as a window or held once")
+                    }
+                }
             }
             Ok(None) | Err(ModuleError::Input(InputError::WorkSpent)) => return moduli,
             Err(ModuleError::Damaged { at }) => {
@@ -231,6 +239,24 @@ fn certificate_moduli(
             }
         }
     }
+}
+
+fn held_table_ends_the_object(
+    object: &CountedReads<'_>,
+    kept: &dyn ObjectBytes,
+    table_written: Option<(u64, u64)>,
+) -> bool {
+    let table_length = kept.length();
+    let Some(offset) = ObjectBytes::length(object).checked_sub(table_length) else {
+        return false;
+    };
+    let mut held = vec![0u8; usize::try_from(table_length).unwrap_or(0)];
+    kept.read_at(0, &mut held).is_ok()
+        && usize::try_from(offset)
+            .ok()
+            .and_then(|offset| object.bytes.get(offset..))
+            == Some(held.as_slice())
+        && table_written.is_none_or(|written| written == (offset, table_length))
 }
 
 fn work_allowed(budget: u8) -> WorkMeter {

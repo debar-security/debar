@@ -1157,6 +1157,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     countersignatures_only_under_known_algorithms(REQUIREMENT, &chain);
     issued_only_by_an_authority(REQUIREMENT, &directory, &compiled.image, &chain);
     issued_while_the_issuer_was_valid(REQUIREMENT, &directory, &compiled.image, &chain);
+    issued_by_a_rule_only_for_an_issuer_not_embedded(REQUIREMENT, &directory, &compiled.image, &chain);
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     judged_within_its_own_trust_time(REQUIREMENT, &chain);
     a_table_arming_a_costly_expression_leaves_a_later_member_detected(REQUIREMENT, &chain);
@@ -1386,6 +1387,68 @@ fn issued_while_the_issuer_was_valid(
             "{requirement}: a signer issued by an embedded certificate {case}"
         );
     }
+}
+
+fn issued_by_a_rule_only_for_an_issuer_not_embedded(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    chain: &Chain,
+) {
+    let root_ended_before_the_intermediate_started = Certificate {
+        not_before: (UTC_TIME, "100101000000Z"),
+        not_after: (UTC_TIME, "191231000000Z"),
+        ..chain.root.clone()
+    };
+    for (embedded, trusts, case) in [
+        (
+            vec![&chain.leaf, &chain.intermediate],
+            true,
+            "a chain whose root only the rule stands for",
+        ),
+        (
+            vec![&chain.leaf, &chain.intermediate, &chain.root],
+            true,
+            "a chain that embeds a root valid when the intermediate starts",
+        ),
+        (
+            vec![
+                &chain.leaf,
+                &chain.intermediate,
+                &root_ended_before_the_intermediate_started,
+            ],
+            false,
+            "a chain that embeds its root, ended before the intermediate starts, which the rule does not stand in for",
+        ),
+    ] {
+        assert_eq!(
+            trusted(directory, image, &signed_with(&embedded, &by_the_leaf(chain))),
+            trusts,
+            "{requirement}: {case}"
+        );
+    }
+
+    let (later_directory, later) = trust_databases(
+        "executable-signatures-trust-embedded-root-rule-later",
+        &format!(
+            "Test.Trust.Root;1;{};{};{};010001;1;1;1;{LATER_THAN_THE_LEAF};;\n",
+            subject_identifier(&chain.root),
+            serial_identifier(&chain.root.serial),
+            chain.root.modulus_hex()
+        ),
+        Some(BUILT_WHILE_VALID),
+    );
+    assert!(
+        !trusted(
+            &later_directory,
+            &later.image,
+            &signed_with(
+                &[&chain.leaf, &chain.intermediate, &chain.root],
+                &by_the_leaf(chain)
+            )
+        ),
+        "{requirement}: an embedded root valid before a rule's start, whose intermediate starts before it too, issues nothing"
+    );
 }
 
 fn untrusted_when_broken(requirement: &str, directory: &Path, image: &Path, chain: &Chain) {

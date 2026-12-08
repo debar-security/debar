@@ -918,6 +918,108 @@ fn a_rejected_certificate_table_leaves_the_output_allowance_as_with_trust_off() 
     assert_eq!(trusting, not_trusting);
 }
 
+const BASE_OUTPUT_ALLOWANCE: u64 = 100_000;
+const TABLE_MEMBER_MARK: &[u8] = b"TABLEFACTS";
+const FACTS_OF_THE_TABLE_MEMBER: u64 = 90_000;
+const LATER_MEMBER_MARK: &[u8] = b"MEMBERFACTS";
+const FACTS_OF_THE_LATER_MEMBER: u64 = 20_000;
+
+struct FactsByMark;
+
+static FACTS_BY_MARK: FactsByMark = FactsByMark;
+
+impl FormatModule for FactsByMark {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::Text]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let mut start = vec![0u8; LATER_MEMBER_MARK.len()];
+        let read = object.read_at(0, &mut start).is_ok();
+        let left = if read && start.starts_with(TABLE_MEMBER_MARK) {
+            FACTS_OF_THE_TABLE_MEMBER
+        } else if read && start.starts_with(LATER_MEMBER_MARK) {
+            FACTS_OF_THE_LATER_MEMBER
+        } else {
+            0
+        };
+        Ok(Box::new(UnalertedFacts { left }))
+    }
+}
+
+const LISTING_CERTIFICATES_AND_EMITTING_FACTS_BY_MARK: &[&dyn FormatModule] = &[
+    &TEST_CONTAINER_MODULE,
+    &SIGNED_TEST_CONTAINER_MODULE,
+    &FACTS_BY_MARK,
+];
+
+fn scanned_with_a_base_output_allowance(
+    file: &[u8],
+    certificate_trust: CertificateTrust,
+) -> ScanReport {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        certificate_trust,
+        ..ScanSettings::default()
+    };
+    settings.limits.most_uncounted_module_outputs = BASE_OUTPUT_ALLOWANCE;
+    scan_with_modules(
+        &image,
+        &Held(file),
+        &settings,
+        FormatModules::new(LISTING_CERTIFICATES_AND_EMITTING_FACTS_BY_MARK),
+        &mut Unobserved,
+    )
+}
+
+#[test]
+fn an_accepted_certificate_table_leaves_the_output_allowance_as_with_trust_off() {
+    let mut table_member = TABLE_MEMBER_MARK.to_vec();
+    table_member.extend_from_slice(b" a member of the certificate table");
+    let table = ContainerWriter::new()
+        .stored(&table_member)
+        .end()
+        .raw(&[0u8; 64])
+        .finish();
+    let signed = ContainerWriter::new()
+        .trusted_by_its_signature(&table)
+        .end()
+        .finish();
+    let mut later_member = LATER_MEMBER_MARK.to_vec();
+    later_member.extend_from_slice(b" a member after the signed one");
+    let file = ContainerWriter::new()
+        .stored(&signed)
+        .stored(&later_member)
+        .end()
+        .finish();
+
+    let trusting = scanned_with_a_base_output_allowance(&file, CertificateTrust::ByTrustingRules);
+    let not_trusting = scanned_with_a_base_output_allowance(&file, CertificateTrust::Never);
+
+    assert!(
+        matches!(not_trusting.completion, Completion::Complete),
+        "{:?}",
+        not_trusting.completion
+    );
+    assert!(
+        matches!(trusting.completion, Completion::Complete),
+        "{:?}",
+        trusting.completion
+    );
+}
+
 #[test]
 fn a_member_of_a_certificate_table_cut_short_by_a_detection_is_never_cacheable() {
     let table = ContainerWriter::new()
@@ -1029,12 +1131,67 @@ fn a_read_that_fails_only_for_trust_declines_trust_and_the_executable_is_matched
     assert_eq!(reported_names(&trusting), reported_names(&not_trusting));
 }
 
-const BEYOND_THE_TABLE: u64 = 1 << 20;
+const FAILING_MEMBER_MARK: &[u8] = b"UNREADABLEMEMBER";
+
+struct FailsOnItsMark;
+
+static FAILS_ON_ITS_MARK: FailsOnItsMark = FailsOnItsMark;
+
+impl FormatModule for FailsOnItsMark {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::Text]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let mut start = vec![0u8; FAILING_MEMBER_MARK.len()];
+        if object.read_at(0, &mut start).is_ok() && start == FAILING_MEMBER_MARK {
+            return Err(ModuleError::Input(InputError::Unreadable {
+                offset: 0,
+                reason: std::io::Error::other("a member of the certificate table cannot be read"),
+            }));
+        }
+        Ok(Box::new(UnalertedFacts { left: 0 }))
+    }
+}
+
+const LISTING_CERTIFICATES_AND_FAILING_ON_A_MARK: &[&dyn FormatModule] = &[
+    &TEST_CONTAINER_MODULE,
+    &SIGNED_TEST_CONTAINER_MODULE,
+    &FAILS_ON_ITS_MARK,
+];
+
+fn scanned_failing_on_a_mark(file: &[u8], certificate_trust: CertificateTrust) -> ScanReport {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    scan_with_modules(
+        &image,
+        &Held(file),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            certificate_trust,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(LISTING_CERTIFICATES_AND_FAILING_ON_A_MARK),
+        &mut Unobserved,
+    )
+}
 
 #[test]
 fn a_failure_inside_trusts_work_declines_trust_and_the_executable_is_matched() {
+    let mut failing_member = FAILING_MEMBER_MARK.to_vec();
+    failing_member.extend_from_slice(b" a member of the certificate table");
     let table = ContainerWriter::new()
-        .window(BEYOND_THE_TABLE, 16)
+        .stored(&failing_member)
         .end()
         .raw(&[0u8; 64])
         .finish();
@@ -1044,8 +1201,8 @@ fn a_failure_inside_trusts_work_declines_trust_and_the_executable_is_matched() {
         .end()
         .finish();
 
-    let trusting = scanned_with_trust_and_room(&file, CertificateTrust::ByTrustingRules);
-    let not_trusting = scanned_with_trust_and_room(&file, CertificateTrust::Never);
+    let trusting = scanned_failing_on_a_mark(&file, CertificateTrust::ByTrustingRules);
+    let not_trusting = scanned_failing_on_a_mark(&file, CertificateTrust::Never);
 
     assert!(
         matches!(trusting.completion, Completion::Complete),

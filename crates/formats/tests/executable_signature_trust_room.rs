@@ -10,6 +10,7 @@ use debar_formats::{
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
+use debar_platform::input::{InputError, ObjectBytes};
 
 const SIGNED_WITH_TRUST: &[u8] =
     include_bytes!("../../../fuzz/seeds/executable_signatures/trusted_through_a_rule");
@@ -52,7 +53,7 @@ impl StoreHoldingEveryByte {
 
 impl ByteStore for StoreHoldingEveryByte {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-        panic!("judging trust produces no bytes")
+        Ok(Box::new(HeldTable(Vec::new())))
     }
 
     fn memory_it_can_give_back(&self) -> u64 {
@@ -65,6 +66,33 @@ impl ByteStore for StoreHoldingEveryByte {
         if self.gives_back {
             self.held.borrow_mut().clear();
         }
+    }
+}
+
+struct HeldTable(Vec<u8>);
+
+impl Production for HeldTable {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(*self)
+    }
+}
+
+impl ObjectBytes for HeldTable {
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
     }
 }
 

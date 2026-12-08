@@ -547,9 +547,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             TrustsWork::Continues
         };
         self.ledger = the_scans_ledger;
-        if !self.current().trusted_by_its_signature {
-            (self.uncounted_outputs, self.uncounted_outputs_allowed) = outputs_before;
-        }
+        (self.uncounted_outputs, self.uncounted_outputs_allowed) = outputs_before;
         Ok((done?, ended_or_not))
     }
 

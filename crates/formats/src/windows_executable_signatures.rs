@@ -169,23 +169,24 @@ impl<'o> EmbeddedCertificates<'o> {
         let trust_work = trust.work.clone();
         let charged_to_trust = self.object.read_again_on(trust_work.clone());
         let table = list.certificate_table();
-        let held_table = table_held_once(&charged_to_trust, table, context)?;
-        let read_through_the_held_table = Object::kept(
-            Rc::new(TableHeldOnce {
-                outside_the_table: self.object.read_again_on(WorkMeter::unlimited()),
-                table,
-                held: Rc::clone(&held_table),
-            }),
-            trust_work.clone(),
-        );
-        let judged = Self::judged(
-            &read_through_the_held_table,
-            list,
-            trust,
-            listed_for_blocking,
-            held_table,
-            context,
-        );
+        let judged = table_held_once(&charged_to_trust, table, context).and_then(|held_table| {
+            let read_through_the_held_table = Object::kept(
+                Rc::new(TableHeldOnce {
+                    outside_the_table: self.object.read_again_on(WorkMeter::unlimited()),
+                    table,
+                    held: Rc::clone(&held_table),
+                }),
+                trust_work.clone(),
+            );
+            Self::judged(
+                &read_through_the_held_table,
+                list,
+                trust,
+                listed_for_blocking,
+                held_table,
+                context,
+            )
+        });
         match judged {
             Err(ModuleError::Input(InputError::WorkSpent)) | Ok(_) if trust_work.ran_out() => {
                 Ok(None)
