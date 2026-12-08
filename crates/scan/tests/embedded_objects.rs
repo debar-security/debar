@@ -808,3 +808,86 @@ fn the_trust_digests_tested_for_each_layer_are_sighted_under_that_layer_even_whe
     );
     assert_eq!(seen.verdict, unobserved.verdict);
 }
+
+struct FailingFromTheStartAfter<'b> {
+    bytes: &'b [u8],
+    reads_from_the_start_allowed: Option<usize>,
+    reads_from_the_start: Cell<usize>,
+}
+
+impl ObjectBytes for FailingFromTheStartAfter<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        if offset == 0 {
+            let reads = self.reads_from_the_start.get().saturating_add(1);
+            self.reads_from_the_start.set(reads);
+            if self
+                .reads_from_the_start_allowed
+                .is_some_and(|allowed| reads > allowed)
+            {
+                return Err(InputError::BeyondTheEnd {
+                    offset,
+                    wanted: u64::try_from(into.len()).unwrap(),
+                    length: 0,
+                });
+            }
+        }
+        self.bytes.read_at(offset, into)
+    }
+}
+
+#[test]
+fn a_trust_digest_already_read_is_sighted_even_when_an_ancestor_s_trust_read_then_fails() {
+    let object = binary_with(&[ARCHIVE_MARK, INSIDE_BODY]);
+    let start = usize::try_from(offset_of(&object, ARCHIVE_MARK)).unwrap();
+    let child = &object[start..];
+    let same_length_as_the_child = vec![b'c'; child.len()];
+    let same_length_as_the_parent = vec![b'p'; object.len()];
+    let first_match = ScanSettings::default();
+    let reads_before_the_parent_s_trust_read = {
+        let image = image(&[&same_length_as_the_child]);
+        let image = Image::open(&image).unwrap();
+        let counting = FailingFromTheStartAfter {
+            bytes: &object,
+            reads_from_the_start_allowed: None,
+            reads_from_the_start: Cell::new(0),
+        };
+        scan(&image, &counting, &first_match, &mut Objects::default());
+        counting.reads_from_the_start.get()
+    };
+    let image = image(&[&same_length_as_the_child, &same_length_as_the_parent]);
+    let image = Image::open(&image).unwrap();
+    let failing = FailingFromTheStartAfter {
+        bytes: &object,
+        reads_from_the_start_allowed: Some(reads_before_the_parent_s_trust_read),
+        reads_from_the_start: Cell::new(0),
+    };
+
+    let seen = matched_content(|observer| scan(&image, &failing, &first_match, observer));
+
+    assert!(
+        matches!(seen.ending, ScanEnding::Incomplete(_)),
+        "{:?}",
+        seen.ending
+    );
+    let tested: Vec<_> = seen
+        .seen
+        .iter()
+        .filter(|sighting| matches!(sighting.sight, Sight::TrustTested(_)))
+        .map(|sighting| sighting.object)
+        .collect();
+    let alert = seen
+        .seen
+        .iter()
+        .find(|sighting| matches!(sighting.sight, Sight::Alert { .. }))
+        .map(|sighting| sighting.object);
+    assert_eq!(tested.len(), 1, "{:?}", seen.seen);
+    assert_eq!(
+        Some(tested[0]),
+        alert,
+        "the child's trust digest, read before the parent's failed"
+    );
+}
