@@ -81,3 +81,21 @@ fn reading_a_regenerated_object_beyond_the_reference_charges_only_the_extra_mete
         report.limits
     );
 }
+
+#[test]
+fn a_read_beyond_the_reference_asked_for_billions_of_times_ends() {
+    let found_by_fuzzing = [0x58, 0x01, 0x01, 0x00, 0xea, 0x01, 0x7a, 0xea, 0x43];
+    let container = ContainerWriter::new().raw(&found_by_fuzzing).finish();
+    let image = test_container_image_builder().unwrap().finish().unwrap();
+    let image = Image::open(&image).unwrap();
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&container),
+        &ScanSettings::default(),
+        FormatModules::new(MODULES),
+        &mut Unobserved,
+    );
+
+    assert!(report.reported.is_empty(), "{report:?}");
+}

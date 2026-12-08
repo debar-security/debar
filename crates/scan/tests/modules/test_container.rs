@@ -38,6 +38,7 @@ pub const DECODED: u8 = b'D';
 pub const STORED: u8 = b'S';
 pub const BEYOND_THE_REFERENCE: u8 = b'B';
 pub const READ_BEYOND_THE_REFERENCE: u8 = b'X';
+pub const MOST_READS_BEYOND_THE_REFERENCE: u64 = 16;
 pub const VIEW: u8 = b'V';
 pub const ENTRY: u8 = b'E';
 pub const FACT: u8 = b'F';
@@ -280,7 +281,7 @@ impl<'o> Records<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        let times = self.number()?;
+        let times = self.number()?.min(MOST_READS_BEYOND_THE_REFERENCE);
         let Some(work) = context.work_beyond_the_reference() else {
             return Ok(());
         };
