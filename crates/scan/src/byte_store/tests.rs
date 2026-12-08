@@ -286,6 +286,9 @@ fn a_scan_holding_spilled_bytes_can_wait_for_another_threads_scan_that_spills() 
     let (finished, waited_on) = mpsc::channel();
     let finished = Mutex::new(finished);
     let waited_on = Mutex::new(waited_on);
+    let (holding_spilled, spilled_while_held) = mpsc::channel();
+    let holding_spilled = Mutex::new(holding_spilled);
+    let spilled_while_held = Mutex::new(spilled_while_held);
 
     let outcomes = each_in_parallel(
         &[Side::Holding, Side::WaitedOn],
@@ -296,6 +299,7 @@ fn a_scan_holding_spilled_bytes_can_wait_for_another_threads_scan_that_spills() 
                 let mut production = holding.produce().unwrap();
                 production.write(&counting(4 * 128 * 1024)).unwrap();
                 let _unit = production.finished();
+                holding_spilled.lock().unwrap().send(()).unwrap();
                 let other_finished = waited_on
                     .lock()
                     .unwrap()
@@ -303,6 +307,13 @@ fn a_scan_holding_spilled_bytes_can_wait_for_another_threads_scan_that_spills() 
                 holding.chunks_spilled() > 0 && other_finished == Ok(true)
             }
             Side::WaitedOn => {
+                let holding = spilled_while_held
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(60));
+                if holding.is_err() {
+                    return false;
+                }
                 let spilled = spilled_and_read_back(&spill);
                 finished.lock().unwrap().send(spilled).unwrap();
                 spilled

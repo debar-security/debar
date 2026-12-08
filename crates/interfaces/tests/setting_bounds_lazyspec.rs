@@ -933,6 +933,7 @@ impl ObjectObserver for ScanningAgainFromAnObserver<'_> {
 }
 
 struct WaitingForAnotherThreadsScan<'w> {
+    waiting: &'w Mutex<mpsc::Sender<()>>,
     other_scan: &'w Mutex<mpsc::Receiver<ScanReport>>,
     waited_for: Option<Result<ScanReport, mpsc::RecvTimeoutError>>,
 }
@@ -940,6 +941,7 @@ struct WaitingForAnotherThreadsScan<'w> {
 impl ObjectObserver for WaitingForAnotherThreadsScan<'_> {
     fn object_finished(&mut self, _object: &FinishedObject<'_>) {
         if self.waited_for.is_none() {
+            self.waiting.lock().unwrap().send(()).unwrap();
             self.waited_for = Some(
                 self.other_scan
                     .lock()
@@ -953,6 +955,60 @@ impl ObjectObserver for WaitingForAnotherThreadsScan<'_> {
 enum ScanOnItsThread {
     WaitingInItsObserver,
     WaitedFor,
+}
+
+fn scanned_with_its_observer_waiting_for_the_other(
+    image: &Image<'_>,
+    file: &[u8],
+    at_0b: &ScanSettings<'_>,
+) -> (ScanReport, ScanReport) {
+    const REQUIREMENT: &str = "memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills";
+    let (finished, other_scan) = mpsc::channel();
+    let finished = Mutex::new(finished);
+    let other_scan = Mutex::new(other_scan);
+    let (waiting, observer_waiting) = mpsc::channel();
+    let waiting = Mutex::new(waiting);
+    let observer_waiting = Mutex::new(observer_waiting);
+    let mut scans = each_in_parallel(
+        &[
+            ScanOnItsThread::WaitingInItsObserver,
+            ScanOnItsThread::WaitedFor,
+        ],
+        ThreadCount::new(2).unwrap(),
+        |on_its_thread| match on_its_thread {
+            ScanOnItsThread::WaitingInItsObserver => {
+                let mut waiting = WaitingForAnotherThreadsScan {
+                    waiting: &waiting,
+                    other_scan: &other_scan,
+                    waited_for: None,
+                };
+                let own = scan(image, &file, at_0b, &mut waiting);
+                let waited_for = waiting.waited_for.unwrap();
+                assert!(
+                    waited_for.is_ok(),
+                    "{REQUIREMENT}: the scan on the other thread never finished"
+                );
+                Some((own, waited_for.ok()))
+            }
+            ScanOnItsThread::WaitedFor => {
+                let observer_is_waiting = observer_waiting
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(120));
+                assert!(
+                    observer_is_waiting.is_ok(),
+                    "{REQUIREMENT}: the observer never began waiting"
+                );
+                let report = scan(image, &file, at_0b, &mut Unobserved);
+                finished.lock().unwrap().send(report).unwrap();
+                None
+            }
+        },
+    )
+    .unwrap();
+
+    let (own, waited_for) = scans.swap_remove(0).unwrap();
+    (own, waited_for.unwrap())
 }
 
 #[test]
@@ -981,46 +1037,14 @@ fn memory_produced_bytes_at_0b_lets_a_scans_observer_start_or_wait_for_another_s
         "{REQUIREMENT}: the scan its observer started"
     );
 
-    let (finished, other_scan) = mpsc::channel();
-    let finished = Mutex::new(finished);
-    let other_scan = Mutex::new(other_scan);
-    let mut scans = each_in_parallel(
-        &[
-            ScanOnItsThread::WaitingInItsObserver,
-            ScanOnItsThread::WaitedFor,
-        ],
-        ThreadCount::new(2).unwrap(),
-        |on_its_thread| match on_its_thread {
-            ScanOnItsThread::WaitingInItsObserver => {
-                let mut waiting = WaitingForAnotherThreadsScan {
-                    other_scan: &other_scan,
-                    waited_for: None,
-                };
-                let own = scan(&image, &file.as_slice(), &at_0b, &mut waiting);
-                let waited_for = waiting.waited_for.unwrap();
-                assert!(
-                    waited_for.is_ok(),
-                    "{REQUIREMENT}: the scan on the other thread never finished"
-                );
-                Some((own, waited_for.ok()))
-            }
-            ScanOnItsThread::WaitedFor => {
-                let report = scan(&image, &file.as_slice(), &at_0b, &mut Unobserved);
-                finished.lock().unwrap().send(report).unwrap();
-                None
-            }
-        },
-    )
-    .unwrap();
-
-    let (own, waited_for) = scans.swap_remove(0).unwrap();
+    let (own, waited_for) = scanned_with_its_observer_waiting_for_the_other(&image, &file, &at_0b);
     assert_eq!(
         complete(own),
         [IN_A_MEMBER],
         "{REQUIREMENT}: the waiting scan"
     );
     assert_eq!(
-        complete(waited_for.unwrap()),
+        complete(waited_for),
         [IN_A_MEMBER],
         "{REQUIREMENT}: the scan it waited for"
     );
