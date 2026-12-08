@@ -63,11 +63,6 @@ impl Ledger {
         the_scans
     }
 
-    pub(crate) const fn count_the_admissions_of(&mut self, other: &Self) {
-        self.files = other.files;
-        self.scanned_bytes = other.scanned_bytes;
-    }
-
     pub(crate) const fn charges_signature_trust(&self) -> bool {
         matches!(self.charged, ChargedWork::SignatureTrusts { .. })
     }

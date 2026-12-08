@@ -59,7 +59,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - They read the scanned file outside `limits.reads-per-scanned-byte`.
 - Once `limits.certificate-trust-time` is spent, the executable is untrusted and scanned as any other, and no limit is named.
 - Once `limits.certificate-trust-time` is spent, including when a regular expression in a certificate table cannot reserve the work it needs, no later executable in the same scan is trusted by its signature.
-- The scan's own work allowance is the same with `matching.certificate-trust` on and off, so blocking and every detection outside an executable trusted by its signature come out alike.
+- The scan's own work, file-count and scan-size allowances are the same with `matching.certificate-trust` on and off, so blocking and every detection outside an executable trusted by its signature come out alike.
 - A file holding no executable trusted by its signature gives the same verdict, detections and limits reached with `matching.certificate-trust` on and off.
 - An executable whose bytes would have to be produced again to be read once more, such as one in a PDF stream that `memory.produced-bytes` leaves no room to hold, is never judged for trust and is scanned as with `matching.certificate-trust` off.
 - Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512; a signature, countersignature or certificate naming any other digest or signature algorithm does not trust the executable.
@@ -82,7 +82,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 ## A Trusted Executable's Certificate Table Is Still Scanned
 
-- Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, counted against the limits like any other but for its work, which counts against `limits.certificate-trust-time`.
+- Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, checked against what remains of the limits like any other, but spending none of the scan's file-count and scan-size allowances; its work counts against `limits.certificate-trust-time`.
 - A detection in the table, such as one in bytes the signature does not cover, leaves the executable untrusted and scanned as any other; the table's own scan reports nothing, so what is reported is what scanning the executable finds.
 - A table the limits refuse to scan, or whose scan reaches any limit, leaves the executable untrusted, scanned as any other, and no limit is named for it.
 

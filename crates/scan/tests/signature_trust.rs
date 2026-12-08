@@ -456,7 +456,7 @@ fn scanned_with_trust(file: &[u8], certificate_trust: CertificateTrust) -> ScanR
         file,
         certificate_trust,
         Facts::NotGathered,
-        Some(MOST_FILES_WITH_THE_TABLE_COUNTED),
+        Some(MOST_FILES_BUT_FOR_THE_TABLE),
     )
 }
 
@@ -498,7 +498,7 @@ fn scanned_with_trust_within(
     )
 }
 
-const MOST_FILES_WITH_THE_TABLE_COUNTED: u64 = 3;
+const MOST_FILES_BUT_FOR_THE_TABLE: u64 = 3;
 
 fn signed_container_then_a_detected_part(certificate_table: &[u8]) -> Vec<u8> {
     let signed = ContainerWriter::new()
@@ -517,14 +517,14 @@ fn limits_named(report: &ScanReport) -> Vec<Limit> {
 }
 
 #[test]
-fn a_trusted_executables_certificate_table_counts_against_the_file_limit() {
+fn a_trusted_executables_certificate_table_spends_none_of_the_file_limit() {
     let file = signed_container_then_a_detected_part(CLEAN_TABLE);
 
     let trusting = scanned_with_trust(&file, CertificateTrust::ByTrustingRules);
     let not_trusting = scanned_with_trust(&file, CertificateTrust::Never);
 
-    assert_eq!(reported_names(&trusting), Vec::<&str>::new());
-    assert_eq!(limits_named(&trusting), vec![Limit::MostFiles]);
+    assert_eq!(reported_names(&trusting), vec![DETECTION]);
+    assert_eq!(limits_named(&trusting), Vec::<Limit>::new());
     assert_eq!(reported_names(&not_trusting), vec![DETECTION]);
     assert_eq!(limits_named(&not_trusting), Vec::<Limit>::new());
 }
@@ -894,4 +894,71 @@ fn a_member_of_a_certificate_table_cut_short_by_a_detection_is_never_cacheable()
         "a member whose scan a detection ended while trust was judged is not cacheable: {:?}",
         cacheability.finished
     );
+}
+
+struct UnreadableWhereTheTableStarts<'b> {
+    file: &'b [u8],
+    table_at: u64,
+}
+
+impl ObjectBytes for UnreadableWhereTheTableStarts<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.file)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        if offset == self.table_at {
+            return Err(InputError::Unreadable {
+                offset,
+                reason: std::io::Error::other("the certificate table cannot be read again"),
+            });
+        }
+        self.file.read_at(offset, into)
+    }
+}
+
+fn scanned_with_the_table_unreadable(
+    file: &[u8],
+    certificate_trust: CertificateTrust,
+) -> ScanReport {
+    let table_at = file
+        .windows(CLEAN_TABLE.len())
+        .position(|window| window == CLEAN_TABLE)
+        .unwrap();
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    scan_with_modules(
+        &image,
+        &UnreadableWhereTheTableStarts {
+            file,
+            table_at: u64::try_from(table_at).unwrap(),
+        },
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            certificate_trust,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut Unobserved,
+    )
+}
+
+#[test]
+fn a_read_that_fails_only_for_trust_declines_trust_and_the_executable_is_matched() {
+    let file = signed_container_with_a_detected_part();
+
+    let trusting = scanned_with_the_table_unreadable(&file, CertificateTrust::ByTrustingRules);
+    let not_trusting = scanned_with_the_table_unreadable(&file, CertificateTrust::Never);
+
+    assert!(
+        matches!(trusting.completion, Completion::Complete),
+        "{:?}",
+        trusting.completion
+    );
+    assert_ne!(trusting.verdict, Verdict::Trusted);
+    assert!(reported_names(&trusting).contains(&DETECTION));
+    assert_eq!(trusting.verdict, not_trusting.verdict);
+    assert_eq!(reported_names(&trusting), reported_names(&not_trusting));
 }

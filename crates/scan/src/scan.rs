@@ -522,7 +522,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let Charged::ToTrust(work) = charged else {
             return step(self);
         };
-        let (stepped, ended_or_not) = self.on_signature_trusts_ledger(work, step)?;
+        let (stepped, ended_or_not) = match self.on_signature_trusts_ledger(work, step) {
+            Err(ScanFailure::Input(_)) => {
+                self.layers.mark_each_from_the_current_up_not_to_be_cached();
+                return Ok(Stepped::Ended(Flow::Continue));
+            }
+            judged => judged?,
+        };
         Ok(match ended_or_not {
             TrustsWork::Ended => Stepped::Ended(Flow::Continue),
             TrustsWork::Continues => stepped,
@@ -543,11 +549,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         } else {
             TrustsWork::Continues
         };
-        let signature_trusts_ledger = std::mem::replace(&mut self.ledger, the_scans_ledger);
-        if self.current().trusted_by_its_signature {
-            self.ledger
-                .count_the_admissions_of(&signature_trusts_ledger);
-        } else {
+        self.ledger = the_scans_ledger;
+        if !self.current().trusted_by_its_signature {
             (self.uncounted_outputs, self.uncounted_outputs_allowed) = outputs_before;
         }
         Ok((done?, ended_or_not))

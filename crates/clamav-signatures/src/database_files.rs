@@ -621,7 +621,9 @@ impl Loader<'_> {
                 declared_signature_count: container.header.signature_count,
                 functionality_level: container.header.functionality_level,
                 provenance: container.provenance,
-                built: Some(SecondsSinceTheEpoch(container.header.build_seconds)),
+                built: container
+                    .authenticated_build_seconds()
+                    .map(SecondsSinceTheEpoch),
             })
             .map_err(DatabaseError::Image)?;
         for member in &container.members {

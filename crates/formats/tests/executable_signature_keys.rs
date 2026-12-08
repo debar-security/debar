@@ -175,3 +175,69 @@ fn a_signature_verifies_only_under_the_key_its_certificate_was_trusted_for() {
         "a signature by another key is not trusted when the leaf's key reads as that key after the leaf was listed"
     );
 }
+
+struct ReadOneWayWhileListedThenAnother {
+    while_listed: Vec<u8>,
+    once_listed: Vec<u8>,
+    listed: Rc<Cell<bool>>,
+}
+
+impl ObjectBytes for ReadOneWayWhileListedThenAnother {
+    fn length(&self) -> u64 {
+        self.once_listed.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        if self.listed.get() {
+            self.once_listed.as_slice().read_at(offset, into)
+        } else {
+            self.while_listed.as_slice().read_at(offset, into)
+        }
+    }
+}
+
+fn trusted_when_listed_with_the_leaf_key_read_as(modulus: &str) -> bool {
+    let once_listed = SIGNED_BY_THE_LEAF[SEED_SETTINGS..].to_vec();
+    let leaf_modulus = bytes_of(LEAF_MODULUS);
+    let leaf_modulus_at = once_listed
+        .windows(leaf_modulus.len())
+        .position(|window| window == leaf_modulus)
+        .unwrap();
+    let mut while_listed = once_listed.clone();
+    while_listed[leaf_modulus_at..leaf_modulus_at + leaf_modulus.len()]
+        .copy_from_slice(&bytes_of(modulus));
+    let listed = Rc::new(Cell::new(false));
+    let object = Object::kept(
+        Rc::new(ReadOneWayWhileListedThenAnother {
+            while_listed,
+            once_listed,
+            listed: Rc::clone(&listed),
+        }),
+        WorkMeter::unlimited(),
+    );
+    let mut context = context();
+    let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
+        .open(object, &mut context)
+        .unwrap();
+    let mut trusted = false;
+    while let Some(output) = certificates.next(&mut context).unwrap() {
+        match output {
+            ModuleOutput::EveryEmbeddedCertificateRead => listed.set(true),
+            ModuleOutput::ObjectTrusted { .. } => trusted = true,
+            _ => {}
+        }
+    }
+    trusted
+}
+
+#[test]
+fn trust_is_judged_only_on_the_certificates_listed_for_blocking() {
+    assert!(
+        trusted_when_listed_with_the_leaf_key_read_as(LEAF_MODULUS),
+        "the executable is trusted when its certificates read the same for blocking and for trust"
+    );
+    assert!(
+        !trusted_when_listed_with_the_leaf_key_read_as(ANOTHER_MODULUS),
+        "an executable whose certificates read differently for trust than they were listed for blocking is not trusted"
+    );
+}

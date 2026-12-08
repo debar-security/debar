@@ -1161,6 +1161,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     judged_within_its_own_trust_time(REQUIREMENT, &chain);
     a_table_arming_a_costly_expression_leaves_a_later_member_detected(REQUIREMENT, &chain);
     untrusted_files_alike_with_trust_on_and_off(REQUIREMENT, &chain);
+    a_trusted_executable_spends_none_of_the_file_limit(REQUIREMENT, &chain);
     an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off(REQUIREMENT, &chain);
     blocked_alike_with_trust_on_and_off(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
@@ -1778,6 +1779,45 @@ fn untrusted_files_alike_with_trust_on_and_off(requirement: &str, chain: &Chain)
             );
         }
     }
+}
+
+const OBJECTS_BUT_FOR_THE_TABLE: usize = 3;
+
+fn a_trusted_executable_spends_none_of_the_file_limit(requirement: &str, chain: &Chain) {
+    let (directory, _) = root_trusted(
+        "executable-signatures-trust-spends-no-file-count",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let databases = directory.join("databases");
+    let member = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(MEMBER)),
+        MEMBER.len(),
+        MEMBER_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    write_file(&databases.join("member.hdb"), member.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "no-file-count").unwrap();
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    let archive = tar_archive(&[
+        Entry::file("signed.exe", &signed),
+        Entry::file("member", MEMBER),
+    ]);
+    let at_the_file_limit = [format!("--limits.files={OBJECTS_BUT_FOR_THE_TABLE}")];
+    for trust in ["true", "false"] {
+        let mut settings = at_the_file_limit.to_vec();
+        settings.push(format!("--matching.certificate-trust={trust}"));
+        let scanned = native_scan(&compiled.image, &directory, &settings, &archive);
+        assert!(
+            native_detections(&scanned).contains(&MEMBER_DETECTION.to_owned()),
+            "{requirement}: a member after a trusted executable, at a file limit with no room for its certificate table, is detected with trust {trust}: {scanned}"
+        );
+    }
+    let trusting = native_scan(&compiled.image, &directory, &at_the_file_limit, &signed);
+    assert!(
+        native_detections(&trusting).is_empty(),
+        "{requirement}: the executable alone is trusted: {trusting}"
+    );
 }
 
 type UntrustedCase = (String, Vec<String>, Vec<u8>);

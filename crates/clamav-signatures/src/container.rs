@@ -151,8 +151,21 @@ pub struct Container {
     pub index: Index,
 }
 
+impl Container {
+    pub const fn authenticated_build_seconds(&self) -> Option<i64> {
+        match self.provenance {
+            Provenance::DetachedSignatureVerified => Some(self.header.build_seconds),
+            Provenance::HeaderSignatureVerified | Provenance::IndexSignatureVerified => {
+                self.index.build_seconds
+            }
+            Provenance::UnsignedContainer => None,
+        }
+    }
+}
+
 pub struct Index {
     listed: Vec<(String, u64, [u8; 32])>,
+    build_seconds: Option<i64>,
 }
 
 impl Index {
@@ -408,6 +421,7 @@ fn read_index(
     if !agrees {
         return Err(ContainerError::IndexHeaderDisagrees);
     }
+    let build_seconds = field(8);
     let mut listed = Vec::new();
     for (index, line) in lines {
         let line_number = index.saturating_add(1);
@@ -417,7 +431,10 @@ fn read_index(
             if !index_signature_holds(signed_lines, signature) {
                 return Err(ContainerError::IndexSignatureDoesNotVerify);
             }
-            return Ok(Index { listed });
+            return Ok(Index {
+                listed,
+                build_seconds,
+            });
         }
         let malformed = ContainerError::IndexLineMalformed { line: line_number };
         let parts: Vec<&[u8]> = line.split(|byte| *byte == b':').collect();
@@ -450,6 +467,9 @@ fn read_index(
     if signed {
         Err(ContainerError::IndexUnsigned)
     } else {
-        Ok(Index { listed })
+        Ok(Index {
+            listed,
+            build_seconds,
+        })
     }
 }

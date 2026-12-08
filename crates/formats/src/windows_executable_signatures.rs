@@ -1,8 +1,9 @@
 use std::cell::Cell;
 
 use debar_image::{EngineFeature, ObjectKind};
-use debar_matching::ByteWork;
+use debar_matching::{ByteWork, EmbeddedCertificate, WorkMeter};
 use debar_platform::input::InputError;
+use sha2::{Digest as _, Sha256};
 
 use crate::authenticode::{
     CertificateList, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement, ListedCertificate,
@@ -56,7 +57,7 @@ impl FormatModule for WindowsExecutableSignatures {
             step: Step::ListingForBlocking {
                 list,
                 listed_again_for_trust: list,
-                trust,
+                trust: trust.map(|trust| (trust, Box::new(Sha256::new()))),
             },
         }))
     }
@@ -71,13 +72,36 @@ enum Step {
     ListingForBlocking {
         list: CertificateList,
         listed_again_for_trust: CertificateList,
-        trust: Option<SignatureTrust>,
+        trust: Option<(SignatureTrust, Box<Sha256>)>,
     },
     JudgingTrust {
         list: CertificateList,
         trust: SignatureTrust,
+        listed_for_blocking: CertificatesListed,
     },
     Done,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CertificatesListed([u8; 32]);
+
+fn listed_into(listing: &mut Sha256, certificate: &EmbeddedCertificate, work: &WorkMeter) {
+    let modulus_length = u64::try_from(certificate.modulus.len()).unwrap_or(u64::MAX);
+    listing.update(certificate.subject);
+    listing.update(certificate.serial);
+    listing.update(modulus_length.to_le_bytes());
+    listing.update(&certificate.modulus);
+    let digested = modulus_length.saturating_add(
+        u64::try_from(
+            certificate
+                .subject
+                .len()
+                .saturating_add(certificate.serial.len()),
+        )
+        .unwrap_or(u64::MAX)
+        .saturating_add(8),
+    );
+    work.charge_bytes(ByteWork::Digested, digested);
 }
 
 struct HeldCertificates {
@@ -98,29 +122,35 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
                 trust,
             } => match list.next(&self.object, &self.object.work())? {
                 ListedCertificate::Read { certificate, .. } => {
+                    let embedded = certificate.as_embedded();
+                    let trust = trust.map(|(trust, mut listing)| {
+                        listed_into(&mut listing, &embedded, &trust.work);
+                        (trust, listing)
+                    });
                     self.step = Step::ListingForBlocking {
                         list,
                         listed_again_for_trust,
                         trust,
                     };
-                    Ok(Some(ModuleOutput::EmbeddedCertificate(
-                        certificate.as_embedded(),
-                    )))
+                    Ok(Some(ModuleOutput::EmbeddedCertificate(embedded)))
                 }
                 ListedCertificate::EveryOneRead => {
-                    if let Some(trust) = trust {
+                    if let Some((trust, listing)) = trust {
                         self.step = Step::JudgingTrust {
                             list: listed_again_for_trust,
                             trust,
+                            listed_for_blocking: CertificatesListed((*listing).finalize().into()),
                         };
                     }
                     Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead))
                 }
                 ListedCertificate::ListUnreadable { at } => Err(ModuleError::Damaged { at }),
             },
-            Step::JudgingTrust { list, trust } => {
-                self.judged_on_the_trust_meter(list, trust, context)
-            }
+            Step::JudgingTrust {
+                list,
+                trust,
+                listed_for_blocking,
+            } => self.judged_on_the_trust_meter(list, trust, listed_for_blocking, context),
             Step::Done => Ok(None),
         }
     }
@@ -131,11 +161,12 @@ impl<'o> EmbeddedCertificates<'o> {
         &self,
         list: CertificateList,
         trust: SignatureTrust,
+        listed_for_blocking: CertificatesListed,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let trust_work = trust.work.clone();
         let charged_to_trust = self.object.read_again_on(trust_work.clone());
-        match Self::judged(&charged_to_trust, list, trust, context) {
+        match Self::judged(&charged_to_trust, list, trust, listed_for_blocking, context) {
             Err(ModuleError::Input(InputError::WorkSpent)) | Ok(_) if trust_work.ran_out() => {
                 Ok(None)
             }
@@ -147,6 +178,7 @@ impl<'o> EmbeddedCertificates<'o> {
         object: &Object<'o>,
         mut list: CertificateList,
         trust: SignatureTrust,
+        listed_for_blocking: CertificatesListed,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let mut held = HeldCertificates {
@@ -154,15 +186,22 @@ impl<'o> EmbeddedCertificates<'o> {
             held: Vec::new(),
             rooms: Vec::new(),
         };
+        let mut listing = Sha256::new();
         loop {
             match list.next(object, &object.work())? {
                 ListedCertificate::Read { certificate, at } => {
+                    listed_into(&mut listing, &certificate.as_embedded(), &object.work());
                     let Some(holding) = held.holding(&certificate, at, object, context)? else {
                         return Ok(None);
                     };
                     held = holding;
                 }
-                ListedCertificate::EveryOneRead => break,
+                ListedCertificate::EveryOneRead => {
+                    if CertificatesListed(listing.finalize().into()) != listed_for_blocking {
+                        return Ok(None);
+                    }
+                    break;
+                }
                 ListedCertificate::ListUnreadable { at } => {
                     return Err(ModuleError::Damaged { at });
                 }
