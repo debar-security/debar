@@ -687,12 +687,15 @@ struct FunctionLowering<'l> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StackValueRead {
-    Contents,
-    Address,
+enum StackValueStandsFor {
+    ItsContents,
+    ItsAddress,
 }
 
-fn stack_value_read(operation: ProgramOperation, position: usize) -> StackValueRead {
+fn what_a_stack_value_stands_for(
+    operation: ProgramOperation,
+    position: usize,
+) -> StackValueStandsFor {
     use ProgramOperation as Op;
     let address = match operation {
         Op::Load | Op::ElementPointerFromStart | Op::PointerToInteger64 => position == 0,
@@ -744,9 +747,9 @@ fn stack_value_read(operation: ProgramOperation, position: usize) -> StackValueR
         | Op::ByteSwap64 => false,
     };
     if address {
-        StackValueRead::Address
+        StackValueStandsFor::ItsAddress
     } else {
-        StackValueRead::Contents
+        StackValueStandsFor::ItsContents
     }
 }
 
@@ -784,7 +787,7 @@ impl FunctionLowering<'_> {
     fn operand(
         &self,
         operand: ProgramOperand,
-        read: StackValueRead,
+        stands_for: StackValueStandsFor,
     ) -> Result<Operand, ProgramNeed> {
         match operand {
             ProgramOperand::Value(id) => {
@@ -794,7 +797,7 @@ impl FunctionLowering<'_> {
                     .values
                     .get(usize::try_from(id).map_err(|_| ProgramNeed::LayoutBeyondForm)?)
                     .is_some_and(|value| value.stack_allocated);
-                Ok(if alloca && read == StackValueRead::Address {
+                Ok(if alloca && stands_for == StackValueStandsFor::ItsAddress {
                     Operand::FrameAddress(offset)
                 } else {
                     Operand::Frame(offset)
@@ -816,7 +819,10 @@ impl FunctionLowering<'_> {
             .operands
             .get(index)
             .ok_or(ProgramNeed::LayoutBeyondForm)?;
-        self.operand(operand, stack_value_read(instruction.operation, index))
+        self.operand(
+            operand,
+            what_a_stack_value_stands_for(instruction.operation, index),
+        )
     }
 
     fn destination(&self, instruction: &ProgramInstruction) -> Result<u32, ProgramNeed> {
@@ -1187,7 +1193,10 @@ impl FunctionLowering<'_> {
                 .ok_or(ProgramNeed::LayoutBeyondForm)?;
             let width = self.types.transfer_width(parameter.type_id)?;
             arguments.push(Argument {
-                value: self.operand(*operand, stack_value_read(instruction.operation, position))?,
+                value: self.operand(
+                    *operand,
+                    what_a_stack_value_stands_for(instruction.operation, position),
+                )?,
                 width,
                 to: *target_frame
                     .value_offsets
@@ -1238,7 +1247,10 @@ impl FunctionLowering<'_> {
             instruction.operands.iter().zip(parameters).enumerate()
         {
             arguments.push(Argument {
-                value: self.operand(*operand, stack_value_read(instruction.operation, position))?,
+                value: self.operand(
+                    *operand,
+                    what_a_stack_value_stands_for(instruction.operation, position),
+                )?,
                 width: width_class(*parameter),
                 to: 0,
             });
@@ -1602,6 +1614,32 @@ mod tests {
                 true
             ),
             Lowering::NotYetRunnable(needs) if needs.contains(&ProgramNeed::LayoutBeyondForm)
+        ));
+    }
+
+    #[test]
+    fn a_store_naming_a_stack_value_writes_through_the_pointer_its_slot_holds() {
+        let slot = ProgramOperand::Value(1);
+        let body = runnable(&program(
+            Vec::new(),
+            Vec::new(),
+            vec![returning(
+                vec![value(I32, false), value(65, true)],
+                vec![operation(
+                    ProgramOperation::Store,
+                    I32,
+                    0,
+                    vec![ProgramOperand::Value(0), slot],
+                )],
+            )],
+        ));
+        let pointer_slot = 8;
+        assert!(matches!(
+            body.functions[0].instructions[0],
+            Lowered::Store {
+                address: Operand::Frame(offset),
+                ..
+            } if offset == pointer_slot
         ));
     }
 }
