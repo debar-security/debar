@@ -119,7 +119,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
   - An archive with an encrypted header has no entry tested or scanned. In an archive with a readable header, no file of an encrypted folder is scanned, and the files of its other folders are.
   - A protected OLE2 document's streams are matched as stored.
   - An encrypted RAR file is tested and not scanned, and an archive with encrypted headers has no entry tested or scanned; either names `encrypted` among the limits reached, so the scan is not wholly scanned. A RAR 5 file whose encryption record has a version other than 0 is tested as not encrypted and its stored bytes are matched as stored, as the reference scanner does, and it names `encrypted` too (`specs/rar-archives.lazyspec.md`, "An Encrypted RAR File Is Tested And Not Scanned").
-  - With nothing detected, the file is reported not wholly scanned, naming `encrypted-archive-member` or `encrypted-document` with the cause `encrypted` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+  - For the ZIP, 7z and OLE2 content above, with nothing detected, the file is reported not wholly scanned, naming `encrypted-archive-member` or `encrypted-document` with the cause `encrypted` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Debar tries no password: reading a password database is listed as not built (`architecture-overview/ARCHITECTURE.md`, "What is not scanned").
 - **Status**: Not yet. Reported; decrypting is not built.
 

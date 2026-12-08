@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use debar_platform::input::ObjectBytes;
 
 use crate::context::{ModuleContext, PartOutcome};
-use crate::facts::{EncryptedContent, Fact, Unsupported};
+use crate::facts::{EncryptedContent, Fact};
 use crate::limits::Limit;
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -434,7 +434,7 @@ impl Entries<'_> {
             }
             NotScanned::EncryptedByAnUnknownVersion => context.reached_silently(Limit::Encrypted),
             NotScanned::MissingVolume => context.reached_silently(Limit::MissingVolume),
-            NotScanned::UndecodedCompression => {
+            NotScanned::UndecodedCompression | NotScanned::LaterFormat => {
                 context.reached_silently(Limit::UndecodedCompression);
             }
             NotScanned::Damaged => context.reached_silently(Limit::DamagedStructure),
@@ -443,11 +443,6 @@ impl Entries<'_> {
             }
             NotScanned::ServiceData(ServiceData::Other) => {
                 context.reached_silently(Limit::ServiceData);
-            }
-            NotScanned::LaterFormat => {
-                context.reached_silently(Limit::UndecodedCompression);
-                self.pending
-                    .push_back(ModuleOutput::Fact(Fact::Unsupported(Unsupported::Variant)));
             }
         }
     }
