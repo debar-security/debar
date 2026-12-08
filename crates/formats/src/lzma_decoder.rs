@@ -181,6 +181,18 @@ impl History {
         })
     }
 
+    fn lent(bytes: Vec<u8>, reach: usize) -> Result<Self, Vec<u8>> {
+        if bytes.is_empty() || reach > bytes.len() {
+            return Err(bytes);
+        }
+        Ok(Self {
+            bytes,
+            reach,
+            next: 0,
+            held: 0,
+        })
+    }
+
     fn reaches(&self, distance: u32) -> bool {
         usize::try_from(distance).is_ok_and(|distance| distance < self.reach.min(self.held))
     }
@@ -227,6 +239,7 @@ pub struct LzmaDecoder {
     pass_began_at: u64,
     pass_ends_after_the_symbol: bool,
     holding_input: bool,
+    output_ends_at: Option<u64>,
 }
 
 impl LzmaDecoder {
@@ -242,7 +255,27 @@ impl LzmaDecoder {
             .ok()
             .and_then(History::allocated)
             .ok_or(HistoryNotAllocated { bytes: reach })?;
-        Ok(Self {
+        Ok(Self::with_history(properties, history))
+    }
+
+    pub fn writing_into(
+        properties: LzmaProperties,
+        buffer: Vec<u8>,
+        output_length: usize,
+    ) -> Result<Self, Vec<u8>> {
+        let history = History::lent(buffer, output_length)?;
+        let mut decoder = Self::with_history(properties, history);
+        decoder.output_ends_at = u64::try_from(output_length).ok();
+        Ok(decoder)
+    }
+
+    #[must_use]
+    pub fn into_buffer(self) -> Vec<u8> {
+        self.history.bytes
+    }
+
+    fn with_history(properties: LzmaProperties, history: History) -> Self {
+        Self {
             properties,
             probabilities: Probabilities::new(properties),
             range: u32::MAX,
@@ -257,7 +290,8 @@ impl LzmaDecoder {
             pass_began_at: 0,
             pass_ends_after_the_symbol: false,
             holding_input: false,
-        })
+            output_ends_at: None,
+        }
     }
 
     #[must_use]
@@ -295,6 +329,12 @@ impl LzmaDecoder {
             self.started = true;
             *consumed = RANGE_CODER_START_BYTES;
         }
+        let room = match self.output_ends_at {
+            Some(end) => {
+                room.min(usize::try_from(end.saturating_sub(self.produced)).unwrap_or(usize::MAX))
+            }
+            None => room,
+        };
         let limit = output.len().saturating_add(room);
         let mut completing_held_input = std::mem::take(&mut self.holding_input);
         loop {
@@ -580,6 +620,45 @@ mod tests {
         most_output: u64::MAX,
         largest_history: 1 << 20,
     };
+
+    #[test]
+    fn decoding_into_a_lent_buffer_writes_the_stream_there_and_leaves_the_rest() {
+        let body = body();
+        let (properties, stream) = compressed(&body, false);
+        let mut buffer = vec![0xa5; body.len() + 100];
+        buffer[body.len()..].fill(0x5a);
+        let mut decoder = LzmaDecoder::writing_into(properties, buffer, body.len()).unwrap();
+        let mut consumed = 0;
+        loop {
+            let mut scratch = Vec::new();
+            let step = decoder.decode(&stream[consumed..], &mut scratch, 4096);
+            consumed += step.consumed;
+            if step.stop != LzmaStop::OutputFull
+                || decoder.produced() == u64::try_from(body.len()).unwrap()
+            {
+                break;
+            }
+        }
+        assert_eq!(decoder.produced(), u64::try_from(body.len()).unwrap());
+        let mut scratch = Vec::new();
+        assert_eq!(
+            decoder.decode(&stream[consumed..], &mut scratch, 4096).stop,
+            LzmaStop::OutputFull
+        );
+        assert_eq!(scratch, Vec::<u8>::new());
+        let buffer = decoder.into_buffer();
+        assert_eq!(&buffer[..body.len()], &body[..]);
+        assert!(buffer[body.len()..].iter().all(|byte| *byte == 0x5a));
+    }
+
+    #[test]
+    fn a_buffer_shorter_than_the_output_is_handed_back() {
+        let (properties, _) = compressed(b"short", false);
+        let refused = LzmaDecoder::writing_into(properties, vec![7; 4], 5)
+            .err()
+            .unwrap();
+        assert_eq!(refused, vec![7; 4]);
+    }
 
     fn body() -> Vec<u8> {
         let mut body = Vec::new();

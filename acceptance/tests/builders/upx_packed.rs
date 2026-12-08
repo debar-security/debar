@@ -19,6 +19,18 @@ pub const LZMA_DECOMPRESSOR: [u8; 20] = [
     0x90, 0x55, 0x57, 0x56,
 ];
 
+pub const LATER_LZMA_DECOMPRESSOR: [u8; 19] = [
+    0x56, 0x83, 0xc3, 0x04, 0x53, 0x50, 0xc7, 0x03, 0x03, 0x00, 0x02, 0x00, 0x55, 0x57, 0x56, 0x53,
+    0x83, 0xec, 0x7c,
+];
+pub const LZMA_READING_PROPERTIES_START: [u8; 8] = [0x56, 0x83, 0xc3, 0x04, 0x53, 0x50, 0xc7, 0x03];
+pub const LZMA_READING_PROPERTIES_END: [u8; 8] = [0x90, 0x90, 0x90, 0x55, 0x57, 0x56, 0x53, 0x83];
+const LZMA_READING_PROPERTIES_START_AT: usize = 0x39;
+const LZMA_READING_PROPERTIES_END_AT: usize = 0x45;
+const LZMA_READ_OUTPUT_LENGTH_AT: usize = 0x2b;
+const LZMA_READ_PROPERTIES_AT: usize = 0x41;
+const UPX_LZMA_HEADER: [u8; 2] = [0x5d, 0x00];
+
 const DECOMPRESSOR_NAMED_AT: usize = 0x69;
 const LZMA_DECOMPRESSOR_AT: usize = 0x2f;
 const LZMA_OUTPUT_LENGTH_AT: usize = 0x21;
@@ -240,7 +252,24 @@ fn length_code(stream: NrvStream, code: u32) -> (bool, Vec<Coded>) {
 pub enum Decompressor {
     Named(NrvStream),
     Lzma { output_length: u32 },
+    LzmaReadingProperties { output_length: u32, properties: u32 },
+    LaterLzma { output_length: u32 },
     Unnamed,
+}
+
+#[must_use]
+pub fn lzma_compressed(plain: &[u8], literal_context_bits: u32, position_bits: u32) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut options = lzma_rust2::LzmaOptions::with_preset(6);
+    options.dict_size = 1 << 16;
+    options.lc = literal_context_bits;
+    options.lp = 0;
+    options.pb = position_bits;
+    let mut writer = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+    writer.write_all(plain).unwrap();
+    let mut packed = UPX_LZMA_HEADER.to_vec();
+    packed.extend(writer.finish().unwrap());
+    packed
 }
 
 pub struct UpxPacked {
@@ -343,6 +372,25 @@ impl UpxPacked {
                     .copy_from_slice(&output_length.to_le_bytes());
                 code[LZMA_DECOMPRESSOR_AT..LZMA_DECOMPRESSOR_AT + LZMA_DECOMPRESSOR.len()]
                     .copy_from_slice(&LZMA_DECOMPRESSOR);
+            }
+            Decompressor::LzmaReadingProperties {
+                output_length,
+                properties,
+            } => {
+                code[LZMA_READ_OUTPUT_LENGTH_AT..LZMA_READ_OUTPUT_LENGTH_AT + 4]
+                    .copy_from_slice(&output_length.to_le_bytes());
+                code[LZMA_READ_PROPERTIES_AT..LZMA_READ_PROPERTIES_AT + 4]
+                    .copy_from_slice(&properties.to_le_bytes());
+                code[LZMA_READING_PROPERTIES_START_AT..LZMA_READING_PROPERTIES_START_AT + 8]
+                    .copy_from_slice(&LZMA_READING_PROPERTIES_START);
+                code[LZMA_READING_PROPERTIES_END_AT..LZMA_READING_PROPERTIES_END_AT + 8]
+                    .copy_from_slice(&LZMA_READING_PROPERTIES_END);
+            }
+            Decompressor::LaterLzma { output_length } => {
+                code[LZMA_OUTPUT_LENGTH_AT..LZMA_OUTPUT_LENGTH_AT + 4]
+                    .copy_from_slice(&output_length.to_le_bytes());
+                code[LZMA_DECOMPRESSOR_AT..LZMA_DECOMPRESSOR_AT + LATER_LZMA_DECOMPRESSOR.len()]
+                    .copy_from_slice(&LATER_LZMA_DECOMPRESSOR);
             }
             Decompressor::Unnamed => {}
         }

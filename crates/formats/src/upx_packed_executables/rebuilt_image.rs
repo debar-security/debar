@@ -47,6 +47,7 @@ struct ProgramHeader {
 pub enum UnpackedImage {
     InTheWorkingImage { length: u32 },
     Rebuilt(Rebuilt),
+    RebuiltOverTheWorkingImage { rebuilt: Rebuilt, length: u32 },
 }
 
 pub struct Rebuilt {
@@ -65,8 +66,18 @@ struct SectionBytes {
 impl UnpackedImage {
     pub const fn length(&self) -> u32 {
         match self {
-            Self::InTheWorkingImage { length } => *length,
+            Self::InTheWorkingImage { length }
+            | Self::RebuiltOverTheWorkingImage { length, .. } => *length,
             Self::Rebuilt(rebuilt) => rebuilt.length,
+        }
+    }
+
+    pub fn over_the_working_image(self, length: u32) -> Self {
+        match self {
+            Self::InTheWorkingImage { .. } => Self::InTheWorkingImage { length },
+            Self::Rebuilt(rebuilt) | Self::RebuiltOverTheWorkingImage { rebuilt, .. } => {
+                Self::RebuiltOverTheWorkingImage { rebuilt, length }
+            }
         }
     }
 
@@ -80,6 +91,21 @@ impl UnpackedImage {
                 Some(write(image.get(..usize::try_from(*length).ok()?)?))
             }
             Self::Rebuilt(rebuilt) => rebuilt.write_from(image, write),
+            Self::RebuiltOverTheWorkingImage { rebuilt, length } => {
+                let length = usize::try_from(*length).ok()?;
+                let rebuilt_length = usize::try_from(rebuilt.length).ok()?;
+                let mut left = length;
+                let mut written_within = |bytes: &[u8]| {
+                    let kept = bytes.get(..bytes.len().min(left)).unwrap_or_default();
+                    left = left.saturating_sub(kept.len());
+                    if kept.is_empty() { Ok(()) } else { write(kept) }
+                };
+                if let Err(error) = rebuilt.write_from(image, &mut written_within)? {
+                    return Some(Err(error));
+                }
+                let rest = image.get(rebuilt_length.min(length)..length)?;
+                Some(if rest.is_empty() { Ok(()) } else { write(rest) })
+            }
         }
     }
 }

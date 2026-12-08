@@ -18,8 +18,8 @@ use acceptance::{
     peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
 };
 use upx_packed::{
-    Decompressor, NrvStream, UnpackedSection, UpxPacked, nrv_compressed, nrv2b_run_cut_short,
-    unpacked_program,
+    Decompressor, NrvStream, UnpackedSection, UpxPacked, lzma_compressed, nrv_compressed,
+    nrv2b_run_cut_short, unpacked_program,
 };
 
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
@@ -32,6 +32,8 @@ const UPX_UNPACKING_OFF: &[u8] = b"PE:0xBFF5F\n";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const ROOM_BESIDE_THE_PACKED_DATA: u32 = 0x3000;
 
+const LZMA_REBUILT_OVER_THE_DATA_SHA256: &str =
+    "1956a3a899289ed696b0a888a2c4f0c4ded6500195af4e1b39ec79b3890ed329";
 const REBUILT_IMAGE_SHA256: &str =
     "6ca49ff108d6fee1f724263476bc5bd1b3aa0e33f3f2cd511061917a960016bf";
 const IMAGE_BEHIND_A_FIXED_HEADER_SHA256: &str =
@@ -129,6 +131,32 @@ fn headerless_data() -> Vec<u8> {
     }
     data.extend_from_slice(UNPACKED_MARKER);
     data
+}
+
+const LZMA_PLAIN_LENGTH: u32 = 0x2200;
+const BYTES_READ_PAST_THE_PACKED_DATA: u64 = 2;
+
+fn lzma_packed(named: Decompressor, plain: &[u8]) -> UpxPacked {
+    let (literal_context_bits, position_bits) = match named {
+        Decompressor::LzmaReadingProperties { properties, .. } => {
+            ((properties & 0xff).min(8), (properties >> 16) & 0xff)
+        }
+        _ => (3, 2),
+    };
+    UpxPacked {
+        packed: lzma_compressed(plain, literal_context_bits, position_bits.min(4)),
+        decompressor: named,
+        ..packed(NrvStream::TwoB, Decompressor::Unnamed, plain)
+    }
+}
+
+fn lzma_fixed_properties() -> UpxPacked {
+    lzma_packed(
+        Decompressor::Lzma {
+            output_length: LZMA_PLAIN_LENGTH,
+        },
+        &rebuilt_program(),
+    )
 }
 
 fn packed(stream: NrvStream, named: Decompressor, plain: &[u8]) -> UpxPacked {
@@ -264,6 +292,22 @@ fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
             "CL_TYPE_MSEXE",
         ),
         (
+            "LZMA, fixed properties",
+            lzma_fixed_properties(),
+            "CL_TYPE_MSEXE",
+        ),
+        (
+            "LZMA, properties read from the code at the entry point",
+            lzma_packed(
+                Decompressor::LzmaReadingProperties {
+                    output_length: LZMA_PLAIN_LENGTH,
+                    properties: 0x0000_0000,
+                },
+                &rebuilt_program(),
+            ),
+            "CL_TYPE_MSEXE",
+        ),
+        (
             "NRV2B, LZMA named with a longer output",
             packed(
                 NrvStream::TwoB,
@@ -356,6 +400,12 @@ fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_sc
             with_a_section_outside(),
             0x4000,
             DECODED_DATA_SHA256,
+        ),
+        (
+            "LZMA, its own header",
+            lzma_fixed_properties(),
+            0x4000,
+            LZMA_REBUILT_OVER_THE_DATA_SHA256,
         ),
     ] {
         let (directory, compiled) = databases(
@@ -493,13 +543,6 @@ fn recognised_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         packed: vec![0xff; 0x400],
         ..rebuilt()
     };
-    let lzma_named = packed(
-        NrvStream::TwoB,
-        Decompressor::Lzma {
-            output_length: 0x1000,
-        },
-        &rebuilt_program(),
-    );
     let found = objects(directory, image, &undecodable.bytes(), &[]);
     assert_eq!(
         found.len(),
@@ -545,11 +588,24 @@ fn recognised_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         "NotWhollyScanned",
         "{requirement}: longer LZMA output named, no stream decoded"
     );
+    lzma_named_but_not_unpacked_names_why(requirement, directory, image);
+}
+
+fn lzma_named_but_not_unpacked_names_why(requirement: &str, directory: &Path, image: &Path) {
+    let input = directory.join("input");
+    let lzma_named = packed(
+        NrvStream::TwoB,
+        Decompressor::Lzma {
+            output_length: 0x1000,
+        },
+        &rebuilt_program(),
+    );
     let lzma_named_over_nothing_decoded = UpxPacked {
         decompressor: Decompressor::Lzma {
             output_length: 0x1000,
         },
-        ..undecodable
+        packed: vec![0xff; 0x400],
+        ..rebuilt()
     };
     let found = objects(
         directory,
@@ -558,21 +614,50 @@ fn recognised_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         &[],
     );
     assert_eq!(
-        found[0]["limits"],
-        json!(["undecoded-compression"]),
-        "{requirement}: LZMA named, no stream decoded"
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: LZMA named, its data no LZMA stream: {found:?}"
     );
     let found = objects(directory, image, &lzma_named.bytes(), &[]);
-    assert_eq!(found.len(), 1, "{requirement}: LZMA named: {found:?}");
     assert_eq!(
-        found[0]["limits"],
-        json!(["undecoded-compression"]),
-        "{requirement}: LZMA named"
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: LZMA named over an NRV2B stream, which LZMA then fails on: {found:?}"
     );
     assert_eq!(
         matched_content_ending(image, &input, &[])["verdict"],
         "NotWhollyScanned",
-        "{requirement}: LZMA named"
+        "{requirement}: LZMA named over an NRV2B stream"
+    );
+    let later_lzma = lzma_packed(
+        Decompressor::LaterLzma {
+            output_length: LZMA_PLAIN_LENGTH,
+        },
+        &rebuilt_program(),
+    );
+    let found = objects(directory, image, &later_lzma.bytes(), &[]);
+    assert_eq!(
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["undecoded-compression"])),
+        "{requirement}: the LZMA decompressor of UPX 3.94 and later: {found:?}"
+    );
+    assert_eq!(
+        matched_content_ending(image, &input, &[])["verdict"],
+        "NotWhollyScanned",
+        "{requirement}: the LZMA decompressor of UPX 3.94 and later"
+    );
+    let lzma_properties_out_of_range = lzma_packed(
+        Decompressor::LzmaReadingProperties {
+            output_length: LZMA_PLAIN_LENGTH,
+            properties: 0x0002_0009,
+        },
+        &rebuilt_program(),
+    );
+    let found = objects(directory, image, &lzma_properties_out_of_range.bytes(), &[]);
+    assert_eq!(
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: LZMA named with 9 literal context bits: {found:?}"
     );
 }
 
@@ -661,6 +746,7 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
         &large_room,
     );
     refused_by_the_bound_whatever_the_entry_point_holds(REQUIREMENT, &compiled.image, &input);
+    the_copy_before_lzma_counts_against_the_bound(REQUIREMENT, &compiled.image, &input);
     write_file(&input, &contents).unwrap();
     let unpacked = matched_content_ending(&compiled.image, &input, &["--memory.decoder=2MiB"]);
     assert_eq!(unpacked["limits"], json!([]), "{REQUIREMENT}");
@@ -671,6 +757,39 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
 
     decoding_counts_against_the_scan_time(REQUIREMENT);
     unpacking_holds_only_the_packed_data_and_its_working_image(REQUIREMENT);
+}
+
+fn the_copy_before_lzma_counts_against_the_bound(requirement: &str, image: &Path, input: &Path) {
+    let nrv_under_an_lzma_name = packed(
+        NrvStream::TwoB,
+        Decompressor::Lzma {
+            output_length: 0x1000,
+        },
+        &rebuilt_program(),
+    );
+    write_file(input, &nrv_under_an_lzma_name.bytes()).unwrap();
+    let unpacking = u64::from(nrv_under_an_lzma_name.room_in_memory_together())
+        + 8192
+        + u64::from(nrv_under_an_lzma_name.packed_data_length())
+        + BYTES_READ_PAST_THE_PACKED_DATA;
+    let no_room_for_the_copy =
+        matched_content_ending(image, input, &[&format!("--memory.decoder={unpacking}B")]);
+    assert_eq!(
+        no_room_for_the_copy["limits"],
+        json!(["LargestDecoderHistory"]),
+        "{requirement}: no room to copy the rebuilt image before LZMA"
+    );
+    let rebuilt_image = 0x3000;
+    let room_for_the_copy = matched_content_ending(
+        image,
+        input,
+        &[&format!("--memory.decoder={}B", unpacking + rebuilt_image)],
+    );
+    assert_eq!(
+        room_for_the_copy["limits"],
+        json!(["DamagedStructure"]),
+        "{requirement}: room to copy, then LZMA fails on an NRV2B stream"
+    );
 }
 
 fn refused_by_the_bound_whatever_the_entry_point_holds(
@@ -753,7 +872,8 @@ fn the_decoder_bound_counts_everything_unpacking_holds(
     write_file(&input, &large_room.bytes()).unwrap();
     let needed = u64::from(large_room.room_in_memory_together())
         + 8192
-        + u64::from(large_room.packed_data_length());
+        + u64::from(large_room.packed_data_length())
+        + BYTES_READ_PAST_THE_PACKED_DATA;
     let just_short = matched_content_ending(
         image,
         &input,
