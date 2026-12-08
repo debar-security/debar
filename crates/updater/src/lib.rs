@@ -162,14 +162,7 @@ fn update_through(
     }
     let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
     refuse_a_stale_set(&set, settings.max_age, now)?;
-    let image_reckoned = match current {
-        Some(current) => current.image_bytes()?,
-        None => settings.image_size,
-    };
-    refuse_without_room(
-        settings,
-        own_databases.bytes().saturating_add(image_reckoned),
-    )?;
+    refuse_without_room_to_compile(settings, own_databases.bytes())?;
     let building = BuildingGeneration::start(generations)?;
     let finished = building.complete(
         current,
@@ -243,6 +236,16 @@ fn take_both_locks(
     Ok([directory_lock, image_lock])
 }
 
+const FILES_THE_COMPILE_WRITES: u64 = 2;
+
+fn refuse_without_room_to_compile(
+    settings: &UpdateSettings,
+    own_databases_bytes: u64,
+) -> Result<(), UpdateError> {
+    let compiled_bytes = settings.image_size.saturating_mul(FILES_THE_COMPILE_WRITES);
+    refuse_without_room(settings, own_databases_bytes.saturating_add(compiled_bytes))
+}
+
 pub(crate) fn refuse_without_room(
     settings: &UpdateSettings,
     needed: u64,
@@ -256,4 +259,42 @@ pub(crate) fn refuse_without_room(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn settings_in(directory: &Path, image_size: u64) -> UpdateSettings {
+        UpdateSettings {
+            image_path: directory.join("image"),
+            directory: directory.to_path_buf(),
+            own_databases: None,
+            minimum_versions: Vec::new(),
+            max_age: None,
+            compile_memory: 0,
+            compile_time: Duration::ZERO,
+            download_size: 0,
+            download_time: Duration::ZERO,
+            image_size,
+            confinement_required: true,
+        }
+    }
+
+    #[test]
+    fn a_compile_needs_room_for_both_files_it_writes_each_as_large_as_update_image_size() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let free = free_bytes_for_this_user(directory).unwrap();
+        let room_for_one_not_two = free / 10 * 6;
+        assert!(free > room_for_one_not_two);
+        let refused =
+            refuse_without_room_to_compile(&settings_in(directory, room_for_one_not_two), 0);
+        assert!(
+            matches!(refused, Err(UpdateError::NoRoom { needed, .. }) if needed == room_for_one_not_two * 2),
+            "{refused:?}"
+        );
+        assert!(refuse_without_room_to_compile(&settings_in(directory, free / 10), 0).is_ok());
+    }
 }

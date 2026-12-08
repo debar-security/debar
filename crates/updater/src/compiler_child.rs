@@ -105,8 +105,23 @@ fn run_compiler(
     let end =
         run_to_end(&program, &arguments, settings.compile_time).map_err(UpdateError::Process)?;
     let error_output = String::from_utf8_lossy(&end.error_output).into_owned();
-    match end.how {
-        HowItEnded::Exited(0) => Ok(confinement_reported(&error_output)),
+    judged(end.how, error_output, settings)
+}
+
+fn judged(
+    how: HowItEnded,
+    error_output: String,
+    settings: &UpdateSettings,
+) -> Result<CompileConfinement, UpdateError> {
+    match how {
+        HowItEnded::Exited(0) => match confinement_reported(&error_output) {
+            CompileConfinement::Unconfined { .. } if settings.confinement_required => {
+                Err(UpdateError::Compile(CompileFailure::Unconfined {
+                    error_output,
+                }))
+            }
+            confinement => Ok(confinement),
+        },
         HowItEnded::Exited(CONFINEMENT_REFUSED) if settings.confinement_required => {
             Err(UpdateError::Compile(CompileFailure::Unconfined {
                 error_output,
@@ -137,5 +152,63 @@ fn confinement_reported(error_output: &str) -> CompileConfinement {
         None => CompileConfinement::Unconfined {
             reported: "the compiler reported no confinement".to_owned(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::Duration;
+
+    use super::*;
+
+    fn settings(confinement_required: bool) -> UpdateSettings {
+        UpdateSettings {
+            image_path: "/nowhere/image".into(),
+            directory: "/nowhere".into(),
+            own_databases: None,
+            minimum_versions: Vec::new(),
+            max_age: None,
+            compile_memory: 0,
+            compile_time: Duration::ZERO,
+            download_size: 0,
+            download_time: Duration::ZERO,
+            image_size: 0,
+            confinement_required,
+        }
+    }
+
+    fn reporting(confinement: &str) -> String {
+        format!("{CONFINEMENT_LINE_PREFIX}{confinement}\n")
+    }
+
+    #[test]
+    fn a_compile_that_ends_well_but_unconfined_is_refused_while_confinement_is_required() {
+        for output in [
+            reporting("unconfined, missing a system call filter"),
+            String::new(),
+        ] {
+            let judged = judged(HowItEnded::Exited(0), output.clone(), &settings(true));
+            assert!(
+                matches!(
+                    judged,
+                    Err(UpdateError::Compile(CompileFailure::Unconfined { .. }))
+                ),
+                "{output:?}: {judged:?}"
+            );
+            assert!(matches!(
+                judged_with_no_requirement(&output),
+                Ok(CompileConfinement::Unconfined { .. })
+            ));
+        }
+        assert_eq!(
+            judged(HowItEnded::Exited(0), reporting(CONFINED), &settings(true)).unwrap(),
+            CompileConfinement::Confined
+        );
+    }
+
+    fn judged_with_no_requirement(output: &str) -> Result<CompileConfinement, UpdateError> {
+        judged(HowItEnded::Exited(0), output.to_owned(), &settings(false))
     }
 }

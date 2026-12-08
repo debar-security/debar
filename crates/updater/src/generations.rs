@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{
     FileIdentity, hard_link, identity_of, make_file_read_only_by_all, make_folder_read_only,
-    make_private_folder, read_file_or_pipe_within, remove_folder_and_contents, rename, size_of,
-    sync_folder, write_new_read_only_file,
+    make_private_folder, read_file_or_pipe_within, remove_folder_and_contents, rename, sync_folder,
+    write_new_read_only_file,
 };
 
 use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
@@ -112,10 +112,6 @@ impl Generation {
 
     fn image_identity(&self) -> Result<Option<FileIdentity>, UpdateError> {
         identity_of(&self.image_path()).map_err(UpdateError::Filesystem)
-    }
-
-    pub(crate) fn image_bytes(&self) -> Result<u64, UpdateError> {
-        size_of(&self.image_path()).map_err(UpdateError::Filesystem)
     }
 
     pub(crate) fn records(
