@@ -1333,7 +1333,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<bool, ScanFailure> {
         let image = self.image;
         let mut trusted_from = None;
-        for layer in self.layers.each_from_the_current_up() {
+        let mut tested = Vec::new();
+        for (levels_up, layer) in self.layers.each_from_the_current_up().enumerate() {
             let length = layer.bytes.length();
             let need = whole_object_trust_digest_need(image, length)?;
             if need.is_empty() {
@@ -1346,9 +1347,18 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 }
                 TrustWork::Charged => layer.digests(need)?,
             };
+            tested.push((levels_up, digests));
             if whole_object_trust(image, length, &digests)? == Trust::Trusted {
                 trusted_from = Some(layer.id);
                 break;
+            }
+        }
+        if self.observer.records_sightings() {
+            for (levels_up, digests) in tested {
+                let sighting = self
+                    .layers
+                    .sighting_from(levels_up, Sight::TrustTested(digests));
+                self.observer.sighted(sighting);
             }
         }
         if let Some(highest) = trusted_from {
@@ -1553,16 +1563,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn sighted(&mut self, sight: Sight) {
-        let (object, parent) = self.layers.nearest_object_and_its_parent();
-        let sighting = Sighting {
-            object,
-            parent,
-            depth: self.current().depth,
-            ancestors: self.layers.ancestor_kinds(),
-            within: self.layers.nearest_object_kind(),
-            kind: self.current_kind(),
-            sight,
-        };
+        let sighting = self.layers.sighting_from(0, sight);
         self.observer.sighted(sighting);
     }
 

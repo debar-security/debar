@@ -376,7 +376,7 @@ fn as_sighted(line: &Value) -> Result<Sighted, String> {
     };
     let seen = match line["sight"].as_str().unwrap_or_default() {
         "matched" => Seen::Matched,
-        "hashed" => Seen::Hashed,
+        "hashed" | "trust-tested" => Seen::Hashed,
         "section-hashed" => Seen::SectionHashed,
         "alert" => Seen::Alert,
         "entry" => Seen::Entry,

@@ -745,3 +745,66 @@ fn an_alert_whose_trust_check_fails_is_still_sighted_with_its_trust_unknown() {
 
     assert!(kept_through_a_failed_trust_check);
 }
+
+#[test]
+fn the_trust_digests_tested_for_each_layer_are_sighted_under_that_layer_even_when_a_child_s_alert_ends_the_scan()
+ {
+    let object = binary_with(&[ARCHIVE_MARK, INSIDE_BODY]);
+    let start = usize::try_from(offset_of(&object, ARCHIVE_MARK)).unwrap();
+    let child = &object[start..];
+    let same_length_as_the_parent = vec![b'p'; object.len()];
+    let same_length_as_the_child = vec![b'c'; child.len()];
+    let image_bytes = image(&[&same_length_as_the_parent, &same_length_as_the_child]);
+    let image = Image::open(&image_bytes).unwrap();
+    let first_match = ScanSettings::default();
+
+    let seen = matched_content(|observer| scan(&image, &Held(&object), &first_match, observer));
+    let unobserved = scan(
+        &image,
+        &Held(&object),
+        &first_match,
+        &mut Objects::default(),
+    );
+
+    let alert = seen
+        .seen
+        .iter()
+        .find(|sighting| matches!(sighting.sight, Sight::Alert { .. }))
+        .unwrap();
+    let parent = alert.parent.unwrap();
+    let tested: Vec<_> = seen
+        .seen
+        .iter()
+        .filter_map(|sighting| match sighting.sight {
+            Sight::TrustTested(digests) => Some((sighting.object, sighting.parent, digests.sha256)),
+            _ => None,
+        })
+        .collect();
+    let sha256 = |bytes: &[u8]| {
+        ObjectDigests::of(
+            bytes,
+            DigestNeed {
+                sha256: true,
+                ..DigestNeed::default()
+            },
+        )
+        .sha256
+    };
+    assert_eq!(
+        tested,
+        [
+            (alert.object, Some(parent), sha256(child)),
+            (parent, None, sha256(&object)),
+        ]
+    );
+    assert_eq!(seen.verdict, Verdict::StrongIndicator);
+    assert_eq!(
+        seen.reported,
+        unobserved
+            .reported
+            .iter()
+            .map(|found| found.name.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(seen.verdict, unobserved.verdict);
+}
