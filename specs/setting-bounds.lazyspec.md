@@ -119,6 +119,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - When more candidates than it wait for bytes far ahead, counting the later candidates of the same signatures held behind them, every one of them is given up and not detected through; `waiting-candidates` is named among the limits reached and the scan is not complete.
 - At the default, an object whose signatures place more candidates than it waiting at once names it.
+- A signature whose anchor is followed by a gap of 10,000 bytes waits for bytes far ahead too: at `0` it is given up and the bound named, while a short anchored signature at `0` is detected and the scan complete.
 - The bound stays named when the object then takes a second pass.
 - Allowed more, the same signature is detected, no limit is named and the scan is complete.
 - It takes a whole number, or `unbounded`.

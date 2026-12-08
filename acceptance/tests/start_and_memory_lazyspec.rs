@@ -198,15 +198,27 @@ fn waiting_far_ahead_stays_within_the_budget(
         "{COUNTED_IN_THE_WHOLE_SECTION};Engine:51-255,Target:1;0>{COUNTED_MORE_THAN};SE0:{}\n",
         lowercase_hex(REPEATED_IN_THE_SECTION)
     );
+    let anchors_before_a_long_gap = format!(
+        "{BEFORE_A_LONG_GAP}:0:*:{}{}{}\n",
+        lowercase_hex(REPEATED_ANCHOR),
+        "{127}".repeat(GAPS_OF_127_BYTES),
+        lowercase_hex(AFTER_THE_GAP)
+    );
     for (name, databases, file, detected) in [
         (
-            "a range from the start to the end",
+            "an anchor repeated throughout 4 MiB before a long gap",
+            vec![("local.ndb", anchors_before_a_long_gap)],
+            file_repeating_an_anchor_before_a_long_gap(waiting),
+            BEFORE_A_LONG_GAP,
+        ),
+        (
+            "a range from the start to the end of 40 MiB",
             vec![("local.ndb", range_to_the_end)],
             file_ending_in(waiting, "range-to-the-end", PLAIN_BYTE, DETECTED_AT_THE_END),
             WAITS_PAST_THE_BUDGET,
         ),
         (
-            "a subsignature placed in a whole section",
+            "a subsignature placed in a whole section of 40 MiB",
             vec![
                 ("types.ftm", WINDOWS_EXECUTABLE_TYPE.to_owned()),
                 ("local.ldb", section_signature),
@@ -220,7 +232,7 @@ fn waiting_far_ahead_stays_within_the_budget(
             IN_THE_WHOLE_SECTION,
         ),
         (
-            "a subsignature counted in a whole section that repeats it",
+            "a subsignature counted in a whole section of 40 MiB that repeats it",
             vec![
                 ("types.ftm", WINDOWS_EXECUTABLE_TYPE.to_owned()),
                 ("local.ldb", counted_signature),
@@ -240,7 +252,7 @@ fn waiting_far_ahead_stays_within_the_budget(
         let held = scanned
             .peak_heap_bytes
             .saturating_sub(nothing_scanned_peak_heap_bytes);
-        println!("peak heap bytes held for {name} across {BEYOND_THE_BUDGET_BYTES} bytes: {held}");
+        println!("peak heap bytes held for {name}: {held}");
         let report = verdict_of(&scanned.seen);
         assert!(
             report["reported"]
@@ -250,11 +262,34 @@ fn waiting_far_ahead_stays_within_the_budget(
                 .any(|reported| *reported == format!("{detected}.UNOFFICIAL")),
             "{requirement}: {name}: not detected: {report}"
         );
+        assert_eq!(
+            report["limits"],
+            serde_json::json!([]),
+            "{requirement}: {name}: a limit named: {report}"
+        );
         assert!(
             held <= SCAN_MEMORY_BUDGET_BYTES,
             "{requirement}: {held} bytes for {name}"
         );
     }
+}
+
+const BEFORE_A_LONG_GAP: &str = "Before.A.Long.Gap";
+const REPEATED_ANCHOR: &[u8] = b"ABCD";
+const AFTER_THE_GAP: &[u8] = b"Z";
+const GAPS_OF_127_BYTES: usize = 80;
+
+fn file_repeating_an_anchor_before_a_long_gap(directory: &Path) -> PathBuf {
+    let mut contents: Vec<u8> = REPEATED_ANCHOR
+        .iter()
+        .copied()
+        .cycle()
+        .take(WAITING_FILE_BYTES.saturating_sub(REPEATED_ANCHOR.len()))
+        .collect();
+    contents.extend_from_slice(AFTER_THE_GAP);
+    let path = directory.join("anchor-repeated-before-a-long-gap");
+    write_file(&path, &contents).unwrap();
+    path
 }
 
 const BEYOND_THE_BUDGET_BYTES: usize = 40 * MEBIBYTE;

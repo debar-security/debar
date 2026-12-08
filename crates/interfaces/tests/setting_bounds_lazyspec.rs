@@ -4962,6 +4962,79 @@ fn found_at_the_end_after_waiting(before_the_wait: &[u8]) -> Vec<u8> {
     object
 }
 
+const ACROSS_A_LONG_GAP: &str = "Test.AcrossALongGap";
+const SHORT_PATTERN: &str = "Test.ShortPattern";
+const LONG_GAP_BYTES: u32 = 10_000;
+
+fn a_long_gap_waits_where_a_short_pattern_does_not(requirement: &str) {
+    let across_a_long_gap = Pattern {
+        before: None,
+        elements: b"ABCD"
+            .iter()
+            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+            .chain([
+                PatternElement::Gap {
+                    minimum: LONG_GAP_BYTES,
+                    maximum: Some(LONG_GAP_BYTES),
+                },
+                PatternElement::Byte(MaskedByte::exactly(b'Z')),
+            ])
+            .collect(),
+        after: None,
+    };
+    let mut object = b"ABCD".to_vec();
+    object.resize(
+        object
+            .len()
+            .saturating_add(usize::try_from(LONG_GAP_BYTES).unwrap()),
+        b'z',
+    );
+    object.push(b'Z');
+    let zero = [("memory.waiting-candidates", "0".to_owned())];
+    for (name, pattern, waits) in [
+        (ACROSS_A_LONG_GAP, across_a_long_gap, true),
+        (SHORT_PATTERN, exact(b"ABCD"), false),
+    ] {
+        let mut builder = logical_builder(&[], &[]);
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RAW,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &pattern,
+                outcome: PatternOutcome::Detection {
+                    name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+        let image = builder.finish().unwrap();
+        let (found, limits, completion) = found_and_limits(&image, &object, &zero);
+        if waits {
+            assert_eq!(
+                (found, limits),
+                (Vec::<String>::new(), vec![Limit::WaitingCandidates]),
+                "{requirement}: an anchor followed by a gap of {LONG_GAP_BYTES} bytes waits and is given up at 0"
+            );
+            assert!(
+                matches!(completion, Completion::LimitReached),
+                "{requirement}: {completion:?}"
+            );
+        } else {
+            assert_eq!(
+                (found, limits),
+                (vec![name.to_owned()], Vec::new()),
+                "{requirement}: a short anchored pattern does not wait at 0"
+            );
+            assert!(
+                matches!(completion, Completion::Complete),
+                "{requirement}: {completion:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn memory_waiting_candidates_bounds_the_candidates_kept_waiting_for_bytes_far_ahead() {
     const REQUIREMENT: &str =
@@ -4982,6 +5055,7 @@ fn memory_waiting_candidates_bounds_the_candidates_kept_waiting_for_bytes_far_ah
         matches!(completion, Completion::LimitReached),
         "{REQUIREMENT}: the scan that reached the bound is not complete: {completion:?}"
     );
+    a_long_gap_waits_where_a_short_pattern_does_not(REQUIREMENT);
     for allowed in [None, Some("1"), Some("unbounded")] {
         let given: Vec<(&str, String)> = allowed
             .map(|value| (setting, value.to_owned()))

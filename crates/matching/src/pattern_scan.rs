@@ -1750,7 +1750,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             if let Some(candidate) =
                 self.candidate_from_hit(position, group_index, hit, FoundAs::OnItsOwn)?
             {
-                self.queue.push_back(candidate);
+                self.queue_or_wait_far(candidate);
             }
         }
         if !armed_hits.is_empty() {
