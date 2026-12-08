@@ -24,7 +24,7 @@ use crate::object_kinds::{KindsMalformed, ObjectKinds};
 use crate::pattern_group::{GroupMalformed, PatternGroup};
 use crate::plug_in_subsignatures::{PlugInSubsignatures, PlugInsMalformed};
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
-use crate::signature_programs::SignaturePrograms;
+use crate::signature_programs::{ProgramIndex, SignaturePrograms};
 use crate::type_magic::{MagicMalformed, TypeMagic};
 use crate::unwanted_categories::{CategoriesMalformed, UnwantedCategories};
 use crate::url_rules::UrlRules;
@@ -184,6 +184,7 @@ pub struct Image<'m> {
     digest: &'m [u8],
     sections: Vec<SectionExtent>,
     automata: ValidatedAutomata<'m>,
+    programs: Option<ProgramIndex<'m>>,
 }
 
 impl<'m> Image<'m> {
@@ -224,12 +225,27 @@ impl<'m> Image<'m> {
             .ok_or(ImageError::TooShort)?
             .next_multiple_of(SECTION_ALIGNMENT);
         let sections = section_extents(directory, bytes.len(), directory_end)?;
-        Ok(Self {
+        let mut image = Self {
             bytes,
             digest: checksum,
             sections,
             automata: ValidatedAutomata::default(),
-        })
+            programs: None,
+        };
+        image.programs = image.indexed_programs()?;
+        Ok(image)
+    }
+
+    fn indexed_programs(&self) -> Result<Option<ProgramIndex<'m>>, ImageError> {
+        self.signature_programs()?
+            .map(|programs| programs.index())
+            .transpose()
+            .map_err(|_| ImageError::CarriedSectionMalformed(SectionKind::SignaturePrograms))
+    }
+
+    #[must_use]
+    pub fn program_index(&self) -> Option<&ProgramIndex<'m>> {
+        self.programs.as_ref()
     }
 
     #[must_use]

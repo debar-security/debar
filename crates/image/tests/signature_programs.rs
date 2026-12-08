@@ -699,3 +699,46 @@ fn a_section_holding_a_function_that_does_not_decode_is_not_indexed() {
     assert!(read.programs().next().unwrap().is_ok());
     assert!(read.index().is_err());
 }
+
+fn image_holding(program: SignatureProgram) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_program_rules(rules());
+    builder.add_signature_program(program).unwrap();
+    builder.finish().unwrap()
+}
+
+#[test]
+fn an_opened_image_holds_its_programs_indexed() {
+    let image = image_holding(returning_operand(Operand::Zero));
+    let opened = Image::open(&image).unwrap();
+    let index = opened.program_index().unwrap();
+    assert_eq!(index.rules(), &rules());
+    let program = index.program(SignatureProgramId(0)).unwrap();
+    assert_eq!(program.identifier, "edge.cbc");
+    assert!(program.code.as_ref().unwrap().function(0).is_some());
+}
+
+#[test]
+fn an_image_whose_program_framing_is_damaged_is_refused_when_opened() {
+    let mut program = returning_operand(Operand::Zero);
+    let body = program.body.as_mut().unwrap();
+    body.functions.push(body.functions[0].clone());
+    let mut image = image_holding(program);
+    let (section, first_function) = two_function_section();
+    let section_at = image
+        .windows(section.len())
+        .position(|window| window == section.as_slice())
+        .unwrap();
+    let constants_length = section_at + first_function + 4 + 8;
+    image[constants_length..constants_length + 4].copy_from_slice(&1u32.to_le_bytes());
+    assert!(matches!(
+        Image::open(&image),
+        Err(ImageError::CarriedSectionMalformed(_))
+    ));
+}
+
+#[test]
+fn an_image_with_no_programs_has_no_program_index() {
+    let image = ImageBuilder::new().finish().unwrap();
+    assert!(Image::open(&image).unwrap().program_index().is_none());
+}
