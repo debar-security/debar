@@ -61,7 +61,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 - The entries before that header are still scanned.
 - A header whose checksum fails is read all the same, and the damage is named.
-- A RAR 1.5 to 4.x main header shorter than its fixed fields is read all the same, its missing fields taken as 0, and the damage is named.
+- A RAR 1.5 to 4.x main header declaring 7 to 12 bytes is read all the same, its missing fields taken as 0, and the damage is named; one declaring fewer than 7 bytes is not read, the walk ends there, and the damage is named.
 - `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
 - A file whose data the archive cuts short is scanned as far as it goes, and the damage is named.
 - A header whose data runs past the archive's end names the damage, whatever the header holds.

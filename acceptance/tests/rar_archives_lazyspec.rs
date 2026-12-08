@@ -745,27 +745,30 @@ fn a_main_header_shorter_than_its_fixed_fields_names_the_damage(
     const MARKER_AND_MAIN_HEADER: usize = 7 + 13;
     let body = text_holding(b"MEMBERBODY", "a file after a short main header", 4);
     let whole = rar_archive(Format::Rar4, &[Entry::file("file.txt", &body)]);
-    let fields = [0x73, 0, 0, 7, 0];
-    let mut crc = flate2::Crc::new();
-    crc.update(&fields);
-    let low_crc = u16::try_from(crc.sum() & 0xffff).unwrap();
-    let mut archive = whole[..MARKER_LENGTH].to_vec();
-    archive.extend(low_crc.to_le_bytes());
-    archive.extend(fields);
-    archive.extend_from_slice(&whole[MARKER_AND_MAIN_HEADER..]);
+    for (declared_size, read) in [(7u8, true), (6, false)] {
+        let fields = [0x73, 0, 0, declared_size, 0];
+        let mut crc = flate2::Crc::new();
+        crc.update(&fields);
+        let low_crc = u16::try_from(crc.sum() & 0xffff).unwrap();
+        let mut archive = whole[..MARKER_LENGTH].to_vec();
+        archive.extend(low_crc.to_le_bytes());
+        archive.extend(fields);
+        archive.extend_from_slice(&whole[MARKER_AND_MAIN_HEADER..]);
 
-    let found = objects(directory, &compiled.image, &archive, &[]);
+        let found = objects(directory, &compiled.image, &archive, &[]);
 
-    assert_eq!(
-        hashes(&members(&found)),
-        [sha256(&body)],
-        "{REQUIREMENT} short main header"
-    );
-    assert_eq!(
-        limits(&found[0]),
-        ["damaged-structure"],
-        "{REQUIREMENT} short main header"
-    );
+        let scanned = if read { vec![sha256(&body)] } else { vec![] };
+        assert_eq!(
+            hashes(&members(&found)),
+            scanned,
+            "{REQUIREMENT} main header of {declared_size} bytes"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure"],
+            "{REQUIREMENT} main header of {declared_size} bytes"
+        );
+    }
 }
 
 fn an_archive_that_ends_before_its_main_header_names_the_damage(
