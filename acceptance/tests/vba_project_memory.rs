@@ -19,8 +19,8 @@ const MEBIBYTE: usize = 1024 * 1024;
 const PRODUCED_BYTES: &str = "16MiB";
 const PRODUCED_BYTES_HELD: u64 = 16 * 1024 * 1024;
 const WORKING_MEMORY_BEYOND_THE_PRODUCED_BYTES: u64 = 4 * 1024 * 1024;
-const CACHED_MODULE_BYTES: usize = 7 * MEBIBYTE;
-const UNCACHED_MODULE_BYTES: usize = 9 * MEBIBYTE;
+const FIRST_MODULE_BYTES: usize = 7 * MEBIBYTE;
+const SECOND_MODULE_BYTES: usize = 9 * MEBIBYTE;
 const LINE: &[u8; 64] = b"MsgBox \"Hello World\" ' a line of a module, sixty-four bytes...\r\n";
 const LINES_IN_A_CHUNK: usize = 64;
 const NORMALISED_LINE: &[u8] = b"msgbox \"hello world\"";
@@ -35,10 +35,10 @@ const FILE_SIZE_UNDER_THE_MODULE: &str = "2MiB";
 const SIGNATURE: &str = "Test.ProjectText";
 
 #[test]
-fn project_text_from_a_cached_and_an_uncached_module_holds_the_cache_among_the_produced_bytes() {
+fn project_text_from_two_modules_holds_no_more_than_the_produced_bytes() {
     let directory = scratch_directory("vba-project-memory").unwrap();
     let compiled = databases(&directory);
-    let project = project_of_a_cached_and_an_uncached_module(&directory);
+    let project = project_of_two_modules(&directory);
     let unscanned = directory.join("unscanned");
     write_file(&unscanned, b"MARK").unwrap();
 
@@ -72,8 +72,7 @@ fn project_text_from_a_cached_and_an_uncached_module_holds_the_cache_among_the_p
 }
 
 #[test]
-fn project_text_whose_cache_would_need_kept_bytes_spilled_is_read_uncached_when_nothing_can_be_spilled()
- {
+fn project_text_that_cannot_be_spilled_beside_kept_bytes_is_never_a_clean_result() {
     let directory = scratch_directory("vba-project-cache-without-a-spill").unwrap();
     let compiled = databases(&directory);
     let packed = directory.join("document.gz");
@@ -98,11 +97,14 @@ fn project_text_whose_cache_would_need_kept_bytes_spilled_is_read_uncached_when_
     let record: Value =
         serde_json::from_slice(output.stdout.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
 
+    let named_a_limit = record["findings"]
+        .as_array()
+        .is_some_and(|findings| !findings.is_empty());
     assert!(
-        record.get("error").is_none(),
-        "the cache never asks for a spill: {record}"
+        record["error"]["kind"] == "spill-write-failed" || named_a_limit,
+        "the scan names a limit or says its produced bytes could not be spilled: {record}"
     );
-    assert!(record.get("verdict").is_some(), "{record}");
+    assert_ne!(record["verdict"], "clean", "{record}");
 }
 
 fn gzip_of(contents: &[u8]) -> Vec<u8> {
@@ -146,8 +148,8 @@ fn databases(directory: &Path) -> CompiledImage {
     compile(&databases, directory, "vba-project-memory").unwrap()
 }
 
-fn project_of_a_cached_and_an_uncached_module(directory: &Path) -> PathBuf {
-    let modules = ["Cached", "Uncached"].map(|name| Module {
+fn project_of_two_modules(directory: &Path) -> PathBuf {
+    let modules = ["First", "Second"].map(|name| Module {
         name: name.to_owned(),
         source: Vec::new(),
     });
@@ -159,8 +161,8 @@ fn project_of_a_cached_and_an_uncached_module(directory: &Path) -> PathBuf {
                 "dir",
                 &acceptance::vba_project::compressed(&dir_stream("VBAProject", &modules)),
             ),
-            Node::stream("Cached", &module_of(CACHED_MODULE_BYTES)),
-            Node::stream("Uncached", &module_of(UNCACHED_MODULE_BYTES)),
+            Node::stream("First", &module_of(FIRST_MODULE_BYTES)),
+            Node::stream("Second", &module_of(SECOND_MODULE_BYTES)),
         ],
     )]);
     let path = directory.join("project.doc");

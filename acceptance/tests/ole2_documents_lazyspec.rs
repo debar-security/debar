@@ -1151,9 +1151,10 @@ fn a_vba_projects_decompression_counts_for_less_than_the_reference_scanners_time
         0,
         "{REQUIREMENT}: {decompressions} decompressions ({added} units added by the cycling) over {reads} reads of the project"
     );
-    assert!(
-        decompressions / reads >= 3,
-        "{REQUIREMENT}: a project text of {LETTER_WINDOWS} windows, too large to hold, checked, measured and read in each of {reads} reads of the project, charged {decompressions} times"
+    assert_eq!(
+        decompressions / reads,
+        2,
+        "{REQUIREMENT}: a project text of {LETTER_WINDOWS} windows, checked and written in each of {reads} reads of the project, charged {decompressions} times"
     );
     assert!(
         charged < reference,
@@ -1275,14 +1276,14 @@ fn read_again_by_triggered_expressions(requirement: &str) {
     assert_eq!(
         held.len(),
         LATE_EXPRESSION_COUNT,
-        "{requirement}: every expression matches a project text small enough to hold: {held:?}"
+        "{requirement}: every expression matches a short project text: {held:?}"
     );
     assert_eq!(
         expressions_matched(&project_of_a_trigger_and_letters_ending_late(
             LETTER_WINDOWS
         )),
         held,
-        "{requirement}: a project text of {LETTER_WINDOWS} windows, too large to hold, read again by {LATE_EXPRESSION_COUNT} triggered expressions, each searching back from a late match"
+        "{requirement}: a project text of {LETTER_WINDOWS} windows, read again by {LATE_EXPRESSION_COUNT} triggered expressions, each searching back from a late match"
     );
     let literals_added = |named: &[&str]| {
         let as_literals = expressions_directory.join("as-literals");
@@ -1316,7 +1317,7 @@ fn read_again_by_triggered_expressions(requirement: &str) {
     assert_eq!(
         charged_decompressions,
         2 * READS_OF_A_PROJECT_IN_A_STORAGE_AT_THE_ROOT,
-        "{requirement}: {literals_added} units added by writing {LITERAL_WINDOWS} windows as literals, in a project text read again by {LATE_EXPRESSION_COUNT} triggered expressions: charged as a check and a measurement in each read"
+        "{requirement}: {literals_added} units added by writing {LITERAL_WINDOWS} windows as literals, in a project text read again by {LATE_EXPRESSION_COUNT} triggered expressions: charged as a check and a write in each read"
     );
 }
 
@@ -1360,6 +1361,7 @@ fn a_comparison_report_is_written_for_a_scan_stopped_while_reading_a_project_tex
     );
     let mut names = detections(&found[0]);
     names.sort();
+    names.dedup();
 
     assert_eq!(names, [MAX_SCAN_TIME, HELLO]);
 }

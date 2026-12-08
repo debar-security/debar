@@ -62,8 +62,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## Decompressing A VBA Project Counts Against The Scan Time Limit
 
-- Every position a module or `dir` stream is decompressed through counts against the scan time limit each time it is checked or measured, whether or not its bytes are written out.
-- Reading a project text again counts only the positions a module stream passes after 4,096 since its last window was written out, and the tokens that pass them.
+- Every position a module or `dir` stream is decompressed through counts against the scan time limit each time it is checked or written into the project text, whether or not its bytes are written out.
 - A decompression counts however it ends: at the stream's end, at damage, past a bound on what it writes out, or left part way.
 - A project whose decompression passes the scan time limit stops the scan as that limit does.
 - A `dir` stream is bounded by the bytes it is decompressed into, never by the positions it passes through.

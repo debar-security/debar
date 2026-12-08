@@ -21,7 +21,7 @@ use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
 use crate::ole2::zlib_stream::{Inflation, inflate};
-use crate::pulled::{PullFactory, pull_into};
+use crate::pulled::pull_into;
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
@@ -352,31 +352,20 @@ impl<'o> FolderPass<'o> {
                 return Ok(None);
             }
         };
-        let checked = checked_text(
-            &self.sectors,
-            located,
-            context.largest_vba_module(),
-            room,
-            &work,
-            &|bytes| context.hold_in_the_free_room(bytes),
-        )?;
+        let checked = checked_text(&self.sectors, located, context.largest_vba_module(), &work)?;
         if checked.cut_by_the_module_size {
             context.reached_silently(Limit::LargestVbaModule);
         }
-        let sectors = Rc::clone(&self.sectors);
-        let segments = checked.segments;
-        let reading: PullFactory<'o> = Box::new(move || {
-            Box::new(ProjectTextReading::new(
-                Rc::clone(&sectors),
-                Rc::clone(&segments),
-                work.clone(),
-            ))
-        });
-        if context.admit_a_view(checked.length).is_err() {
+        let mut reading = ProjectTextReading::new(Rc::clone(&self.sectors), checked.segments, work);
+        let mut production = context.produce()?;
+        let length = pull_into(
+            &mut reading,
+            production.as_mut(),
+            context.most_written_before_admission(),
+        )?;
+        if context.admit_a_view(length).is_err() {
             return Ok(None);
         }
-        let mut production = context.produce()?;
-        pull_into(reading().as_mut(), production.as_mut())?;
         Ok(Some(PartBytes::Kept(production.finished())))
     }
 

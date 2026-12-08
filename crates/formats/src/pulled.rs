@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::byte_store::Production;
+use crate::byte_store::{Production, write_within};
 use crate::module::ModuleError;
 use crate::object::Object;
 
@@ -59,13 +59,16 @@ impl Pull for WindowSource<'_> {
 pub fn pull_into(
     source: &mut dyn Pull,
     production: &mut dyn Production,
-) -> Result<(), ModuleError> {
+    most_written: u64,
+) -> Result<u64, ModuleError> {
+    let mut length = 0u64;
     let mut fresh = Vec::new();
     while source.pull(&mut fresh)? {
-        production.write(&fresh)?;
+        length = length.saturating_add(fresh.as_slice().length());
+        write_within(production, &fresh, most_written)?;
         fresh.clear();
     }
-    Ok(())
+    Ok(length)
 }
 
 pub fn pull_all(source: &mut dyn Pull, most_held: u64) -> Result<PulledWhole, InputError> {
