@@ -50,9 +50,16 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## Compressed RAR files
 
 - **What**: The files and comments of a RAR archive that are compressed, in every version: RAR 5 and RAR 7 (with their filters), RAR 2.9 to 4.x (LZ, PPMd and the standard filters), RAR 1.5 and 2.x (including the audio filters), and RAR 1.3 and 1.4 archives as a whole. Solid archives are compressed in the same way.
-- **What Debar does instead**: Every file header is still tested against container signatures, and stored files and comments are scanned. A compressed file or comment is not scanned, and the scan names `undecoded-compression` among the limits reached and is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned").
+- **What Debar does instead**: Every file header is still tested against container signatures, and stored files and stored comments are scanned. A compressed file or comment is not scanned, and the scan names `undecoded-compression` among the limits reached and is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned"). An archive of a RAR format later than RAR 5 is not read, and names the same limit.
 - **Why**: Not built yet. Built in three steps, each its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)): the RAR 5 decoder, then the RAR 2.9 to 4.x decoder, then RAR 1.5, 2.x, 1.3 and 1.4.
 - **Status**: Not yet. Planned next, in that order.
+
+## RAR comments and files the reference scanner drops
+
+- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment; and the files after a file that is skipped while it continues into a next volume, in an archive marked as a volume.
+- **What Debar does instead**: They are not scanned, as the reference scanner does not scan them, and the scan names `damaged-structure` (the comments) or `missing-volume` (the files) among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries" and "A RAR Split Across Volumes Is Read As The One Volume Scanned").
+- **Why**: Content the reference scanner does not scan must be scanned after everything it does scan, under limits of its own, so that it never takes room a detection the reference makes needs (Constitution §1). That ordering arrives with the RAR 5 self-extractors below.
+- **Status**: Not yet. Planned with the RAR 5 self-extractors, [#294](https://github.com/debar-security/debar/issues/294).
 
 ## RAR 5 self-extracting archives
 

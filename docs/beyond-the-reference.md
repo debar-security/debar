@@ -108,6 +108,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/executables.lazyspec.md`, "A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected".
 - **Never a false positive because**: the icon Debar detects is in the file, as an extraction independent of Debar shows, and the reference scanner detects that same icon under the same signature names and class when an ordinary executable holds it. The proof, run on both of the reference scanner's builds, is recorded in the study folder. Admitted by the owner's decision on pull request #209.
 
+## A RAR marker in the last bytes of the first 2 MiB is found
+
+- **Debar reports**: the entries and files of a RAR archive whose marker, in an object that starts with `Rar!` but not with a marker, begins in the last nine bytes before the object's 2 MiB mark, so that the marker still lies wholly within those 2 MiB.
+- **The reference scanner reports**: nothing in that archive; its search for a marker ends nine bytes before the 2 MiB mark.
+- **Settings that matter**: RAR archive scanning on (the default).
+- **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Is Read From Its Marker".
+- **Never a false positive because**: each detection is one the reference scanner makes on the same archive with the bytes before its marker shortened, so that the marker lies within its search.
+
 # Gaps
 
 Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/debar-security/debar/issues/155) lists what each needs.

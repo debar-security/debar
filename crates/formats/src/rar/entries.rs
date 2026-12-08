@@ -9,12 +9,12 @@ use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
+use crate::rar::comment_text::{RegeneratedCommentText, comment_text};
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, EntryKind, FileHeader, Format,
     LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read,
 };
 use crate::rar::marker::{Opening, opening};
-use crate::rar::names::{rar4_comment, rar5_comment};
 use crate::rar::present::{bytes_present, crc32_of_present};
 use crate::rar::{rar4_headers, rar5_headers};
 
@@ -119,7 +119,9 @@ impl Entries<'_> {
             }
             Opening::Rar14 => self.not_scanned(NotScanned::UndecodedCompression, context),
             Opening::LaterFormat => self.not_scanned(NotScanned::LaterFormat, context),
-            Opening::NotFound => self.not_scanned(NotScanned::Damaged, context),
+            Opening::CutShort | Opening::NotFound => {
+                self.not_scanned(NotScanned::Damaged, context);
+            }
         }
         Ok(())
     }
@@ -133,6 +135,7 @@ impl Entries<'_> {
             kind,
             next_at,
             cut_short,
+            fields_missing,
             crc_holds,
         } = match read {
             Read::Block(block) => block,
@@ -148,7 +151,7 @@ impl Entries<'_> {
                 return Ok(());
             }
         };
-        if cut_short {
+        if cut_short || fields_missing {
             self.not_scanned(NotScanned::Damaged, context);
         }
         let opening = walk.position == 0;
@@ -157,7 +160,7 @@ impl Entries<'_> {
             walking.broken_while_opening |= opening && !crc_holds;
         }
         match kind {
-            BlockKind::Main(main) => self.main_header(main, walk.format, context)?,
+            BlockKind::Main(main) => self.main_header(main, context),
             BlockKind::HeadersEncrypted => {
                 self.not_scanned(NotScanned::Encrypted, context);
                 self.finish();
@@ -197,16 +200,11 @@ impl Entries<'_> {
         Ok(())
     }
 
-    fn main_header(
-        &mut self,
-        main: MainHeader,
-        format: Format,
-        context: &mut ModuleContext,
-    ) -> Result<(), ModuleError> {
+    fn main_header(&mut self, main: MainHeader, context: &mut ModuleContext) {
         if main.headers_encrypted {
             self.not_scanned(NotScanned::Encrypted, context);
             self.finish();
-            return Ok(());
+            return;
         }
         let first = self.walk_mut().is_some_and(|walk| walk.main.is_none());
         if let Some(walk) = self.walk_mut() {
@@ -214,21 +212,19 @@ impl Entries<'_> {
         }
         match main.old_style_comment {
             Some(old) if first => {
-                if let Some(walk) = self.walk_mut() {
-                    walk.comment = CommentState::Settled;
-                }
-                match old {
-                    OldStyleComment::Readable(comment) => {
-                        self.comment(format, &comment, false, context)?;
-                    }
+                let held = match old {
+                    OldStyleComment::Readable(comment) => CommentState::Held(comment),
                     OldStyleComment::Refused => {
                         self.not_scanned(NotScanned::Damaged, context);
+                        CommentState::Settled
                     }
+                };
+                if let Some(walk) = self.walk_mut() {
+                    walk.comment = held;
                 }
             }
             Some(_) | None => {}
         }
-        Ok(())
     }
 
     fn file_header(&mut self, file: FileHeader) {
@@ -269,18 +265,25 @@ impl Entries<'_> {
             self.not_scanned(NotScanned::Damaged, context);
             return Ok(());
         }
-        let stored = bytes_present(
-            &self.object,
-            comment.data.at,
-            comment.data.length_stored().min(LONGEST_COMMENT_TEXT),
-        )?;
-        let mut text = match format {
-            Format::Rar4 => rar4_comment(&stored),
-            Format::Rar5 => rar5_comment(&stored),
+        let stored_length = self
+            .object
+            .length()
+            .saturating_sub(comment.data.at)
+            .min(comment.data.length_stored().min(LONGEST_COMMENT_TEXT));
+        let Some(stored) = self.object.window(comment.data.at, stored_length) else {
+            return Ok(());
         };
-        text.push(0);
+        let text = comment_text(format, &bytes_present(&stored, 0, stored_length)?);
+        let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let bytes = if length <= context.room_to_produce_a_part() {
+            PartBytes::Produced(text)
+        } else {
+            PartBytes::Regenerable(Box::new(RegeneratedCommentText::new(
+                stored, format, length,
+            )))
+        };
         self.pending.push_back(ModuleOutput::Part(Part {
-            bytes: PartBytes::Produced(text),
+            bytes,
             role: PartRole::Child { kind: None },
         }));
         Ok(())
@@ -392,9 +395,11 @@ impl Entries<'_> {
                 context.reached_silently(Limit::UndecodedCompression);
             }
             NotScanned::Damaged => context.reached_silently(Limit::DamagedStructure),
-            NotScanned::LaterFormat => self
-                .pending
-                .push_back(ModuleOutput::Fact(Fact::Unsupported(Unsupported::Variant))),
+            NotScanned::LaterFormat => {
+                context.reached_silently(Limit::UndecodedCompression);
+                self.pending
+                    .push_back(ModuleOutput::Fact(Fact::Unsupported(Unsupported::Variant)));
+            }
         }
     }
 

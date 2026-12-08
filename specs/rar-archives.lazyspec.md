@@ -30,13 +30,15 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 ## A RAR's Comment Is Scanned Before Its Entries
 
 - A stored comment is an object one level below the archive, holding its text up to its first zero byte and at most 65,535 bytes, followed by one zero byte.
-- The comment is the first one before the archive's first file header.
+- A RAR 5 comment's text ends before its first character outside ASCII, as a name does.
+- The comment is the one in a RAR 1.5 to 2.x main header, or else the first one before the archive's first file header.
+- It is the same object whatever `memory.produced-bytes` holds.
 - A comment of four characters or fewer is not an object.
-- A comment whose data fails its checksum, or one in an archive whose headers before its first file header fail theirs, is not an object, and `damaged-structure` is named among the limits reached.
+- A comment whose data fails its checksum, or one in an archive whose headers up to and including its first file header fail theirs, is not an object, and `damaged-structure` is named among the limits reached.
 
 ## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
 
-- A compressed file, or a compressed comment, is tested against container signatures and not scanned.
+- A compressed file is tested against container signatures and not scanned; a compressed comment is not scanned.
 - `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
 - The files after it are scanned.
 
@@ -71,4 +73,5 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 ## A RAR Is Read From Its Marker
 
-- An archive that starts with `Rar!` but not with a marker is read from the first marker within its first 2 MiB, found from its seventh byte on.
+- An archive that starts with `Rar!` but not with a marker is read from the first marker that lies wholly within its first 2 MiB, found from its seventh byte on.
+- An archive of a RAR format later than RAR 5 is not read; `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.

@@ -11,7 +11,6 @@ use crate::rar::present::bytes_present;
 
 const CRC_BYTES: usize = 4;
 const FIRST_READ_LENGTH: u64 = 7;
-const LONGEST_NUMBER_BYTES: usize = 10;
 
 const MAIN: u64 = 1;
 const FILE: u64 = 2;
@@ -47,54 +46,70 @@ const LAST_SERVICE_METHOD: u64 = 5;
 
 const COMMENT_NAME: &[u8] = b"CMT";
 
-struct Numbers<'h> {
+const SHORTEST_BLOCK: u64 = 7;
+const VINT_PAYLOAD_BITS: u32 = 7;
+const VINT_CONTINUES: u8 = 0x80;
+const BITS_IN_A_NUMBER: u32 = 64;
+
+struct HeaderReader<'h> {
     bytes: &'h [u8],
     at: usize,
+    fields_missing: bool,
 }
 
-impl<'h> Numbers<'h> {
+impl<'h> HeaderReader<'h> {
     const fn of(bytes: &'h [u8]) -> Self {
-        Self { bytes, at: 0 }
+        Self {
+            bytes,
+            at: 0,
+            fields_missing: false,
+        }
+    }
+
+    const fn left(&self) -> usize {
+        self.bytes.len().saturating_sub(self.at)
     }
 
     fn number(&mut self) -> u64 {
-        self.terminated_number().unwrap_or_else(|| {
-            self.at = self.bytes.len();
-            0
-        })
-    }
-
-    fn terminated_number(&mut self) -> Option<u64> {
         let mut value = 0u64;
-        for index in 0..LONGEST_NUMBER_BYTES {
-            let byte = *self.bytes.get(self.at.checked_add(index)?)?;
-            let shift = u32::try_from(index.checked_mul(7)?).ok()?;
-            value |= u64::from(byte & 0x7f).checked_shl(shift).unwrap_or(0);
-            if byte & 0x80 == 0 {
-                self.at = self.at.checked_add(index)?.checked_add(1)?;
-                return Some(value);
+        let mut shift = 0u32;
+        while shift < BITS_IN_A_NUMBER {
+            let Some(byte) = self.bytes.get(self.at).copied() else {
+                break;
+            };
+            self.at = self.at.saturating_add(1);
+            value = value.wrapping_add(u64::from(byte & !VINT_CONTINUES).wrapping_shl(shift));
+            if byte & VINT_CONTINUES == 0 {
+                return value;
             }
+            shift = shift.saturating_add(VINT_PAYLOAD_BITS);
         }
-        None
+        self.fields_missing = true;
+        0
     }
 
     fn u32(&mut self) -> u32 {
-        let mut field = [0u8; 4];
-        for byte in &mut field {
-            *byte = self.bytes.get(self.at).copied().unwrap_or(0);
-            self.at = self.at.saturating_add(1);
-        }
+        let field = self
+            .at
+            .checked_add(4)
+            .and_then(|end| self.bytes.get(self.at..end));
+        let Some(field) = field.and_then(|field| <[u8; 4]>::try_from(field).ok()) else {
+            self.fields_missing = true;
+            return 0;
+        };
+        self.at = self.at.saturating_add(4);
         u32::from_le_bytes(field)
     }
 
     fn bytes(&mut self, length: u64) -> &'h [u8] {
-        let start = self.at.min(self.bytes.len());
-        let end = usize::try_from(length)
-            .ok()
-            .and_then(|length| start.checked_add(length))
-            .map_or(self.bytes.len(), |end| end.min(self.bytes.len()));
-        self.at = end;
-        self.bytes.get(start..end).unwrap_or_default()
+        let wanted = usize::try_from(length).unwrap_or(usize::MAX);
+        let taken = wanted.min(self.left());
+        if taken < wanted {
+            self.fields_missing = true;
+        }
+        let start = self.at;
+        self.at = self.at.saturating_add(taken);
+        self.bytes.get(start..self.at).unwrap_or_default()
     }
 }
 
@@ -107,40 +122,60 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         return Ok(Read::Refused);
     }
     let first = bytes_present(object, at, FIRST_READ_LENGTH)?;
-    let mut size_field = Numbers::of(first.get(CRC_BYTES..).unwrap_or_default());
-    let Some(header_size) = size_field.terminated_number().filter(|size| *size != 0) else {
+    let Some(extent) = BlockExtent::of(&first, at, left) else {
         return Ok(Read::Refused);
     };
-    let prefix = CRC_BYTES.saturating_add(size_field.at);
-    let Some(block_size) = u64::try_from(prefix)
-        .ok()
-        .and_then(|prefix| prefix.checked_add(header_size))
-    else {
-        return Ok(Read::Refused);
-    };
-    if block_size > left {
-        return Ok(Read::Refused);
-    }
-    let block = bytes_present(object, at, block_size)?;
+    let block = bytes_present(object, at, extent.size)?;
     let crc_holds = block.get(..CRC_BYTES).is_some_and(|stored| {
         stored == crc32(block.get(CRC_BYTES..).unwrap_or_default()).to_le_bytes()
     });
-    let header = block.get(prefix..).unwrap_or_default();
-    let header_end = at.saturating_add(block_size);
-    Ok(
-        parsed(header, header_end, block_size).map_or(Read::Refused, |(kind, next_at)| {
-            Read::Block(Block {
-                kind,
-                next_at,
-                cut_short: false,
-                crc_holds,
-            })
-        }),
-    )
+    Ok(parsed(&block, extent).map_or(Read::Refused, |parsed| {
+        Read::Block(Block {
+            kind: parsed.kind,
+            next_at: parsed.next_at,
+            cut_short: false,
+            fields_missing: parsed.fields_missing,
+            crc_holds,
+        })
+    }))
 }
 
-fn parsed(header: &[u8], header_end: u64, block_size: u64) -> Option<(BlockKind, u64)> {
-    let mut fields = Numbers::of(header);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BlockExtent {
+    start: u64,
+    header_at: usize,
+    size: u64,
+}
+
+impl BlockExtent {
+    fn of(first: &[u8], start: u64, left: u64) -> Option<Self> {
+        let mut size_field = HeaderReader::of(first.get(CRC_BYTES..)?);
+        let header_size = size_field.number();
+        if size_field.fields_missing || header_size == 0 {
+            return None;
+        }
+        let header_at = CRC_BYTES.checked_add(size_field.at)?;
+        let size = u64::try_from(header_at).ok()?.checked_add(header_size)?;
+        (SHORTEST_BLOCK..=left).contains(&size).then_some(Self {
+            start,
+            header_at,
+            size,
+        })
+    }
+
+    fn end(self) -> Option<u64> {
+        self.start.checked_add(self.size)
+    }
+}
+
+struct Parsed {
+    kind: BlockKind,
+    next_at: u64,
+    fields_missing: bool,
+}
+
+fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
+    let mut fields = HeaderReader::of(block.get(extent.header_at..)?);
     let kind = fields.number();
     let flags = fields.number();
     let extra_size = if flags & HAS_EXTRA == 0 {
@@ -148,7 +183,7 @@ fn parsed(header: &[u8], header_end: u64, block_size: u64) -> Option<(BlockKind,
     } else {
         fields.number()
     };
-    if extra_size >= block_size {
+    if extra_size >= extent.size {
         return None;
     }
     let data_size = if flags & HAS_DATA == 0 {
@@ -156,11 +191,8 @@ fn parsed(header: &[u8], header_end: u64, block_size: u64) -> Option<(BlockKind,
     } else {
         fields.number()
     };
+    let header_end = extent.end()?;
     let next_at = header_end.checked_add(data_size)?;
-    let extra_at = header
-        .len()
-        .saturating_sub(usize::try_from(extra_size).ok()?);
-    let extra = header.get(extra_at..).unwrap_or_default();
     let kind = match kind {
         MAIN => {
             let archive_flags = fields.number();
@@ -172,11 +204,28 @@ fn parsed(header: &[u8], header_end: u64, block_size: u64) -> Option<(BlockKind,
         }
         ENCRYPTION => BlockKind::HeadersEncrypted,
         END => BlockKind::End,
-        FILE => {
-            BlockKind::File(file_fields(&mut fields, extra, header_end, data_size, flags).header)
-        }
+        FILE => BlockKind::File(
+            file_fields(
+                &mut fields,
+                block,
+                extent,
+                extra_size,
+                header_end,
+                data_size,
+                flags,
+            )
+            .header,
+        ),
         SERVICE => {
-            let entry = file_fields(&mut fields, extra, header_end, data_size, flags);
+            let entry = file_fields(
+                &mut fields,
+                block,
+                extent,
+                extra_size,
+                header_end,
+                data_size,
+                flags,
+            );
             if entry.stored_name == COMMENT_NAME {
                 BlockKind::Comment(CommentData {
                     data: entry.header.data,
@@ -194,7 +243,27 @@ fn parsed(header: &[u8], header_end: u64, block_size: u64) -> Option<(BlockKind,
         }
         _ => BlockKind::Other,
     };
-    Some((kind, next_at))
+    Some(Parsed {
+        kind,
+        next_at,
+        fields_missing: fields.fields_missing,
+    })
+}
+
+fn extra_area(block: &[u8], extent: BlockExtent, extra_size: u64, fields_end: usize) -> &[u8] {
+    let extra_at = extent
+        .size
+        .checked_sub(extra_size)
+        .and_then(|at| usize::try_from(at).ok());
+    let after_the_fields = extent.header_at.checked_add(fields_end);
+    match (extra_at, after_the_fields) {
+        (Some(extra_at), Some(after_the_fields))
+            if extra_size != 0 && extra_at >= after_the_fields =>
+        {
+            block.get(extra_at..).unwrap_or_default()
+        }
+        _ => &[],
+    }
 }
 
 struct FileFields<'h> {
@@ -206,8 +275,10 @@ struct FileFields<'h> {
 }
 
 fn file_fields<'h>(
-    fields: &mut Numbers<'h>,
-    extra: &[u8],
+    fields: &mut HeaderReader<'h>,
+    block: &[u8],
+    extent: BlockExtent,
+    extra_size: u64,
     data_at: u64,
     data_size: u64,
     flags: u64,
@@ -223,7 +294,7 @@ fn file_fields<'h>(
     let host = fields.number();
     let name_length = fields.number();
     let stored_name = fields.bytes(name_length);
-    let records = Records::of(extra);
+    let records = Records::of(extra_area(block, extent, extra_size, fields.at));
     let host = if host == HOST_WINDOWS {
         Rar5Host::Windows
     } else {
@@ -279,25 +350,35 @@ struct Records {
 impl Records {
     fn of(extra: &[u8]) -> Self {
         let mut found = Self::default();
-        let mut records = Numbers::of(extra);
-        while records.at < extra.len() {
+        let mut records = HeaderReader::of(extra);
+        while records.left() >= 2 {
             let size = records.number();
-            let record = records.bytes(size);
-            if record.is_empty() {
+            let left = u64::try_from(records.left()).unwrap_or(u64::MAX);
+            if size == 0 || left == 0 || size > left || i64::try_from(size).is_err() {
                 break;
             }
-            let mut fields = Numbers::of(record);
-            match fields.number() {
+            let Some(next) = usize::try_from(size)
+                .ok()
+                .and_then(|size| records.at.checked_add(size))
+            else {
+                break;
+            };
+            let record_type = records.number();
+            if records.at > next {
+                break;
+            }
+            match record_type {
                 ENCRYPTION_RECORD => {
-                    found.encrypted |= fields.number() == DECRYPTED_ENCRYPTION_VERSION;
+                    found.encrypted |= records.number() == DECRYPTED_ENCRYPTION_VERSION;
                 }
                 VERSION_RECORD => {
-                    let _flags = fields.number();
-                    found.version = Some(fields.number());
+                    let _flags = records.number();
+                    found.version = Some(records.number());
                 }
                 REDIRECTION_RECORD => found.redirected = true,
                 _ => {}
             }
+            records.at = next;
         }
         found
     }
@@ -307,4 +388,68 @@ fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = flate2::Crc::new();
     crc.update(bytes);
     crc.sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    fn block(header: &[u8]) -> Vec<u8> {
+        let mut sized = vec![u8::try_from(header.len()).unwrap()];
+        sized.extend_from_slice(header);
+        let mut block = crc32(&sized).to_le_bytes().to_vec();
+        block.extend(sized);
+        block
+    }
+
+    fn read(bytes: Vec<u8>) -> Read {
+        block_at(&Object::held(bytes, WorkMeter::unlimited()), 0).unwrap()
+    }
+
+    fn file_header(extra_size: u8, extra: &[u8]) -> Vec<u8> {
+        let mut header = vec![2, 1, extra_size, 0, 0, 0, 0, 0, 1, b'a'];
+        header.extend_from_slice(extra);
+        header
+    }
+
+    fn encrypted(read: Read) -> bool {
+        match read {
+            Read::Block(Block {
+                kind: BlockKind::File(file),
+                ..
+            }) => file.encrypted,
+            other => panic!("not a file header: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_header_whose_fields_run_out_is_read_as_the_reference_reads_it_and_named() {
+        let Read::Block(read) = read(block(&[2, 0, 0x80])) else {
+            panic!("refused");
+        };
+        assert!(read.fields_missing);
+        assert!(read.crc_holds);
+        let Read::Block(whole) = read_whole_main_header() else {
+            panic!("refused");
+        };
+        assert!(!whole.fields_missing);
+    }
+
+    fn read_whole_main_header() -> Read {
+        read(block(&[1, 0, 0]))
+    }
+
+    #[test]
+    fn a_block_shorter_than_seven_bytes_is_refused() {
+        assert_eq!(read(block(&[1])), Read::Refused);
+    }
+
+    #[test]
+    fn extra_records_are_read_only_after_the_header_fields() {
+        let record = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        assert!(encrypted(read(block(&file_header(3, &record)))));
+        assert!(!encrypted(read(block(&file_header(12, &record)))));
+    }
 }

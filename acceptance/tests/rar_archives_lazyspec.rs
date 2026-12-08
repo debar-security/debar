@@ -11,7 +11,7 @@ mod rar_archive;
 use std::path::{Path, PathBuf};
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
 use rar_archive::{Archive, Entry, Format, Host, rar_archive};
@@ -28,6 +28,9 @@ Test.Inner:0:*:494e4e4552424f445954455854
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
 const AT_LEAST_THE_LARGEST_LINE_NUMBER: &str = "4294967295-0";
+const RAR4_MAIN_HEADER_RESERVED_AT: usize = 7 + 7;
+const SEARCH_WINDOW: usize = 2 * 1024 * 1024;
+const MARKER_LENGTH: usize = 7;
 
 fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
@@ -104,6 +107,22 @@ fn limits(object: &Value) -> Vec<String> {
             .map(|limit| limit.as_str().unwrap().to_owned())
             .collect()
     })
+}
+
+fn debar_scan(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]) -> Value {
+    let input = directory.join("scanned");
+    write_file(&input, contents).unwrap();
+    let output = std::process::Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg("--matching.every-match=true")
+        .args(settings)
+        .arg(&input)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 fn every_detection(found: &[Value]) -> Vec<String> {
@@ -303,6 +322,55 @@ fn a_rars_comment_is_scanned_before_its_entries() {
             ["damaged-structure"],
             "{REQUIREMENT} {format:?}"
         );
+    }
+
+    let (directory, compiled) = databases("rar-comment-old-style", "");
+    let old_style = Archive::new(Format::Rar4, &[Entry::file("file.txt", &file)])
+        .with_old_style_comment(comment)
+        .bytes();
+    let found = objects(&directory, &compiled.image, &old_style, &[]);
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(b"a comment holding INNERBODYTEXT\0"), sha256(&file)],
+        "{REQUIREMENT}"
+    );
+    assert!(limits(&found[0]).is_empty(), "{REQUIREMENT}");
+
+    let mut broken_main_header = old_style;
+    broken_main_header[RAR4_MAIN_HEADER_RESERVED_AT] ^= 0xff;
+    let found = objects(&directory, &compiled.image, &broken_main_header, &[]);
+    assert_eq!(hashes(&members(&found)), [sha256(&file)], "{REQUIREMENT}");
+    assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
+
+    let (directory, compiled) = databases("rar-comment-outside-ascii", "");
+    let outside_ascii = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
+        .with_comment("notes: café INNERBODYTEXT".as_bytes())
+        .bytes();
+    let found = objects(&directory, &compiled.image, &outside_ascii, &[]);
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(b"notes: caf\0"), sha256(&file)],
+        "{REQUIREMENT}"
+    );
+
+    let (directory, compiled) = databases("rar-comment-no-room", "");
+    for format in Format::ALL {
+        let archive = Archive::new(format, &[Entry::file("file.txt", &file)])
+            .with_comment(comment)
+            .bytes();
+        let held = debar_scan(&directory, &compiled.image, &archive, &[]);
+        let none_held = debar_scan(
+            &directory,
+            &compiled.image,
+            &archive,
+            &["--memory.produced-bytes=0B"],
+        );
+        assert!(
+            none_held.get("error").is_none(),
+            "{REQUIREMENT} {none_held}"
+        );
+        assert_eq!(none_held["verdict"], held["verdict"], "{REQUIREMENT}");
+        assert_eq!(none_held["detections"], held["detections"], "{REQUIREMENT}");
     }
 }
 
@@ -625,6 +693,45 @@ fn a_rar_is_read_from_its_marker() {
             "{REQUIREMENT} {format:?}"
         );
     }
+    let (directory, compiled) = databases("rar-marker-window", "");
+    let archive = rar_archive(Format::Rar4, &[Entry::file("file.txt", &file)]);
+    for (marker_at, found_in_the_window) in [
+        (SEARCH_WINDOW - MARKER_LENGTH, true),
+        (SEARCH_WINDOW - MARKER_LENGTH + 1, false),
+    ] {
+        let mut searched = b"Rar!".to_vec();
+        searched.resize(marker_at, b'.');
+        searched.extend_from_slice(&archive);
+        let found = objects(&directory, &compiled.image, &searched, &[]);
+        let expected: Vec<String> = if found_in_the_window {
+            vec![sha256(&file)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            hashes(&members(&found)),
+            expected,
+            "{REQUIREMENT} {marker_at}"
+        );
+    }
+
+    let (directory, compiled) = databases("rar-marker-later-format", "");
+    for later in [&b"Rar!\x1a\x07\x01\x01"[..], b"Rar!\x1a\x07\x02\x00"] {
+        let mut archive = later.to_vec();
+        archive.extend([b'.'; 40]);
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+        assert!(members(&found).is_empty(), "{REQUIREMENT}");
+        assert_eq!(
+            debar_scan(&directory, &compiled.image, &archive, &[])["verdict"],
+            "incomplete",
+            "{REQUIREMENT}"
+        );
+        assert!(
+            limits(&found[0]).contains(&"undecoded-compression".to_owned()),
+            "{REQUIREMENT}"
+        );
+    }
+
     for shorter_than_a_marker in [&b"Rar!\x1a\x07"[..], b"Rar!\x1a\x07\x01"] {
         let (directory, compiled) = databases("rar-marker-short", "");
         let found = objects(&directory, &compiled.image, shorter_than_a_marker, &[]);

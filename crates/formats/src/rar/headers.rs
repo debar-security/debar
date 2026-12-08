@@ -18,6 +18,7 @@ pub struct Block {
     pub kind: BlockKind,
     pub next_at: u64,
     pub cut_short: bool,
+    pub fields_missing: bool,
     pub crc_holds: bool,
 }
 

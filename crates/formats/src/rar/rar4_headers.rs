@@ -1,6 +1,5 @@
 use debar_platform::input::ObjectBytes;
 
-use crate::little_endian::Fields;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
@@ -11,7 +10,7 @@ use crate::rar::names::rar4_name;
 use crate::rar::present::bytes_present;
 
 const BASE_HEADER: u16 = 7;
-const MAIN_FIXED_HEADER: u64 = 13;
+const MAIN_FIXED_HEADER: u16 = 13;
 const OLD_COMMENT_HEADER: u16 = 13;
 const FILE_FIELDS: usize = 32;
 const LARGE_SIZE_FIELDS: usize = 8;
@@ -52,22 +51,54 @@ const LAST_SERVICE_METHOD: u8 = 5;
 const COMMENT_NAME: &[u8] = b"CMT";
 
 struct Header {
-    bytes: Vec<u8>,
-    present: usize,
+    read: Vec<u8>,
+    length_read: usize,
+    fields_missing: std::cell::Cell<bool>,
 }
 
 impl Header {
-    fn fields(&self) -> Fields<'_> {
-        Fields::of(&self.bytes)
-    }
-
-    fn crc_holds(&self) -> bool {
-        let read = self.bytes.get(2..self.present).unwrap_or_default();
-        low_crc16(read) == self.fields().u16_at(0)
+    fn field<const N: usize>(&self, at: usize) -> [u8; N] {
+        let field = at
+            .checked_add(N)
+            .and_then(|end| self.read.get(at..end))
+            .and_then(|field| <[u8; N]>::try_from(field).ok());
+        field.unwrap_or_else(|| {
+            self.fields_missing.set(true);
+            [0; N]
+        })
     }
 
     fn byte(&self, at: usize) -> u8 {
-        self.bytes.get(at).copied().unwrap_or(0)
+        u8::from_le_bytes(self.field(at))
+    }
+
+    fn u16_at(&self, at: usize) -> u16 {
+        u16::from_le_bytes(self.field(at))
+    }
+
+    fn u32_at(&self, at: usize) -> u32 {
+        u32::from_le_bytes(self.field(at))
+    }
+
+    fn bytes(&self, at: usize, length: usize) -> &[u8] {
+        let end = at.saturating_add(length).min(self.read.len());
+        let bytes = self.read.get(at..end).unwrap_or_default();
+        if bytes.len() < length {
+            self.fields_missing.set(true);
+        }
+        bytes
+    }
+
+    fn crc_holds(&self) -> bool {
+        let read = self.read.get(2..).unwrap_or_default();
+        let stored = self.read.get(..2).map_or(0, |crc| {
+            u16::from_le_bytes(<[u8; 2]>::try_from(crc).unwrap_or_default())
+        });
+        low_crc16(read) == stored
+    }
+
+    fn cut_short(&self) -> bool {
+        self.read.len() < self.length_read
     }
 }
 
@@ -75,26 +106,30 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
     if at >= object.length() {
         return Ok(Read::EndOfFile);
     }
-    let base = zero_filled(object, at, BASE_HEADER)?;
-    let header_size = base.fields().u16_at(5);
+    let base = header_read(object, at, BASE_HEADER)?;
+    let header_size = base.u16_at(5);
     if header_size < BASE_HEADER {
         return Ok(Read::Refused);
     }
-    let header = zero_filled(object, at, header_size)?;
-    let kind = header.byte(2);
-    let flags = header.fields().u16_at(3);
-    let header_end = at.saturating_add(u64::from(header_size));
+    let kind = base.byte(2);
+    let flags = base.u16_at(3);
+    let header = header_read(object, at, length_read(kind, flags, header_size))?;
+    let Some(header_end) = at.checked_add(u64::from(header_size)) else {
+        return Ok(Read::Refused);
+    };
     let added = match kind {
         FILE | SERVICE => packed_size(&header, flags),
-        PROTECT | OLD_SERVICE => u64::from(header.fields().u32_at(7)),
+        PROTECT | OLD_SERVICE => u64::from(header.u32_at(7)),
         MAIN | OLD_COMMENT | END => 0,
-        _ if flags & ADDED_SIZE_FOLLOWS != 0 => u64::from(header.fields().u32_at(7)),
+        _ if flags & ADDED_SIZE_FOLLOWS != 0 => u64::from(header.u32_at(7)),
         _ => 0,
     };
-    let next_at = header_end.checked_add(added).unwrap_or(0);
-    if next_at <= at {
+    let Some(next_at) = header_end
+        .checked_add(added)
+        .filter(|next_at| *next_at > at)
+    else {
         return Ok(Read::Refused);
-    }
+    };
     let kind = match kind {
         MAIN => BlockKind::Main(main_header(object, at, flags)?),
         END => BlockKind::End,
@@ -105,24 +140,34 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
     Ok(Read::Block(Block {
         kind,
         next_at,
-        cut_short: header.present < header.bytes.len(),
+        cut_short: header.cut_short(),
+        fields_missing: header.fields_missing.get(),
         crc_holds: header.crc_holds(),
     }))
 }
 
-fn zero_filled(object: &Object<'_>, at: u64, length: u16) -> Result<Header, ModuleError> {
-    let mut bytes = bytes_present(object, at, u64::from(length))?;
-    let present = bytes.len();
-    bytes.resize(usize::from(length), 0);
-    Ok(Header { bytes, present })
+const fn length_read(kind: u8, flags: u16, header_size: u16) -> u16 {
+    match kind {
+        OLD_COMMENT => OLD_COMMENT_HEADER,
+        MAIN if flags & HAS_OLD_COMMENT != 0 => MAIN_FIXED_HEADER,
+        _ => header_size,
+    }
+}
+
+fn header_read(object: &Object<'_>, at: u64, length: u16) -> Result<Header, ModuleError> {
+    Ok(Header {
+        read: bytes_present(object, at, u64::from(length))?,
+        length_read: usize::from(length),
+        fields_missing: std::cell::Cell::new(false),
+    })
 }
 
 fn packed_size(header: &Header, flags: u16) -> u64 {
-    let low = u64::from(header.fields().u32_at(7));
+    let low = u64::from(header.u32_at(7));
     if flags & LARGE == 0 {
         return low;
     }
-    u64::from(header.fields().u32_at(FILE_FIELDS)) << 32 | low
+    u64::from(header.u32_at(FILE_FIELDS)) << 32 | low
 }
 
 fn main_header(object: &Object<'_>, at: u64, flags: u16) -> Result<MainHeader, ModuleError> {
@@ -131,7 +176,7 @@ fn main_header(object: &Object<'_>, at: u64, flags: u16) -> Result<MainHeader, M
     } else {
         Some(old_style_comment(
             object,
-            at.saturating_add(MAIN_FIXED_HEADER),
+            at.saturating_add(u64::from(MAIN_FIXED_HEADER)),
         )?)
     };
     Ok(MainHeader {
@@ -142,8 +187,8 @@ fn main_header(object: &Object<'_>, at: u64, flags: u16) -> Result<MainHeader, M
 }
 
 fn old_style_comment(object: &Object<'_>, at: u64) -> Result<OldStyleComment, ModuleError> {
-    let header = zero_filled(object, at, OLD_COMMENT_HEADER)?;
-    let size = header.fields().u16_at(5);
+    let header = header_read(object, at, OLD_COMMENT_HEADER)?;
+    let size = header.u16_at(5);
     if header.byte(2) != OLD_COMMENT || size < OLD_COMMENT_HEADER || !header.crc_holds() {
         return Ok(OldStyleComment::Refused);
     }
@@ -164,12 +209,12 @@ fn old_style_comment(object: &Object<'_>, at: u64) -> Result<OldStyleComment, Mo
             declared_size: Some(if content == Content::Stored {
                 packed_size
             } else {
-                u64::from(header.fields().u16_at(7))
+                u64::from(header.u16_at(7))
             }),
             content,
         },
         encrypted: false,
-        check: CommentCheck::LowCrc16(header.fields().u16_at(11)),
+        check: CommentCheck::LowCrc16(header.u16_at(11)),
         refused_by_its_header: false,
     }))
 }
@@ -186,23 +231,21 @@ struct FileFields {
 }
 
 fn file_fields(header: &Header, flags: u16, data_at: u64) -> FileFields {
-    let fields = header.fields();
-    let unpacked_low = fields.u32_at(11);
+    let unpacked_low = header.u32_at(11);
     let (unpacked_size, name_at) = if flags & LARGE == 0 {
         (
             (unpacked_low != UNKNOWN_SIZE_PART).then_some(u64::from(unpacked_low)),
             FILE_FIELDS,
         )
     } else {
-        let unpacked_high = fields.u32_at(FILE_FIELDS.saturating_add(4));
+        let unpacked_high = header.u32_at(FILE_FIELDS.saturating_add(4));
         let unknown = unpacked_low == UNKNOWN_SIZE_PART && unpacked_high == UNKNOWN_SIZE_PART;
         (
             (!unknown).then_some(u64::from(unpacked_high) << 32 | u64::from(unpacked_low)),
             FILE_FIELDS.saturating_add(LARGE_SIZE_FIELDS),
         )
     };
-    let name_length = usize::from(fields.u16_at(26));
-    let name_end = name_at.saturating_add(name_length).min(header.bytes.len());
+    let name_length = usize::from(header.u16_at(26));
     let version = header.byte(24);
     let method = header.byte(25);
     FileFields {
@@ -212,17 +255,13 @@ fn file_fields(header: &Header, flags: u16, data_at: u64) -> FileFields {
             declared_size: unpacked_size,
             content: content_of(version, method),
         },
-        name_field: header
-            .bytes
-            .get(name_at..name_end)
-            .unwrap_or_default()
-            .to_vec(),
+        name_field: header.bytes(name_at, name_length).to_vec(),
         encrypted: flags & ENCRYPTED != 0,
         version,
         host: header.byte(15),
         method,
-        crc: fields.u32_at(16),
-        attributes: fields.u32_at(28),
+        crc: header.u32_at(16),
+        attributes: header.u32_at(28),
     }
 }
 
@@ -291,4 +330,60 @@ fn low_crc16(bytes: &[u8]) -> u16 {
     let mut crc = flate2::Crc::new();
     crc.update(bytes);
     u16::try_from(crc.sum() & 0xffff).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    fn rar4_block(kind: u8, fields: &[u8]) -> Vec<u8> {
+        let mut header = vec![kind, 0, 0];
+        header.extend(
+            u16::try_from(fields.len().checked_add(7).unwrap())
+                .unwrap()
+                .to_le_bytes(),
+        );
+        header.extend_from_slice(fields);
+        let mut block = low_crc16(&header).to_le_bytes().to_vec();
+        block.extend(header);
+        block
+    }
+
+    fn read(bytes: Vec<u8>) -> Block {
+        match block_at(&Object::held(bytes, WorkMeter::unlimited()), 0).unwrap() {
+            Read::Block(block) => block,
+            other => panic!("not a block: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_file_header_too_short_for_its_fields_is_read_and_named() {
+        let short = read(rar4_block(FILE, &[]));
+        assert!(short.fields_missing);
+        assert!(short.crc_holds);
+        assert_eq!(short.next_at, 7);
+    }
+
+    #[test]
+    fn a_header_whose_checksum_fails_is_read_all_the_same() {
+        let mut damaged = rar4_block(END, &[]);
+        damaged[0] ^= 0xff;
+        let read = read(damaged);
+        assert!(!read.crc_holds);
+        assert!(!read.fields_missing);
+    }
+
+    #[test]
+    fn a_main_header_with_an_old_style_comment_is_checked_over_its_fixed_fields() {
+        let mut fixed = vec![MAIN];
+        fixed.extend(HAS_OLD_COMMENT.to_le_bytes());
+        fixed.extend(40u16.to_le_bytes());
+        fixed.extend([0; 6]);
+        let mut block = low_crc16(&fixed).to_le_bytes().to_vec();
+        block.extend(fixed);
+        block.extend([0x55; 27]);
+        assert!(read(block).crc_holds);
+    }
 }

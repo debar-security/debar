@@ -59,20 +59,31 @@ pub enum Host {
     Unix,
 }
 
-#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Directory,
+    SymbolicLink,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Split {
+    Whole,
+    ContinuedFromBefore,
+    ContinuedAfter,
+}
+
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub name: Vec<u8>,
     pub data: Vec<u8>,
     pub declared_size: Option<u64>,
-    pub directory: bool,
+    pub kind: EntryKind,
     pub host: Host,
     pub encrypted: bool,
     pub compressed: bool,
     pub version_record: Option<u64>,
-    pub split_before: bool,
-    pub split_after: bool,
-    pub symbolic_link: bool,
+    pub split: Split,
     pub size_unknown: bool,
     pub unicode_name: Option<Vec<u16>>,
 }
@@ -89,14 +100,12 @@ impl Entry {
             name: name.to_vec(),
             data: contents.to_vec(),
             declared_size: None,
-            directory: false,
+            kind: EntryKind::File,
             host: Host::Windows,
             encrypted: false,
             compressed: false,
             version_record: None,
-            split_before: false,
-            split_after: false,
-            symbolic_link: false,
+            split: Split::Whole,
             size_unknown: false,
             unicode_name: None,
         }
@@ -105,7 +114,7 @@ impl Entry {
     #[must_use]
     pub fn directory(name: &str) -> Self {
         Self {
-            directory: true,
+            kind: EntryKind::Directory,
             ..Self::file(name, b"")
         }
     }
@@ -158,7 +167,7 @@ impl Entry {
     #[must_use]
     pub fn continued_from_before(self) -> Self {
         Self {
-            split_before: true,
+            split: Split::ContinuedFromBefore,
             ..self
         }
     }
@@ -166,7 +175,7 @@ impl Entry {
     #[must_use]
     pub fn continued_after(self) -> Self {
         Self {
-            split_after: true,
+            split: Split::ContinuedAfter,
             ..self
         }
     }
@@ -174,7 +183,7 @@ impl Entry {
     #[must_use]
     pub fn symbolic_link(self) -> Self {
         Self {
-            symbolic_link: true,
+            kind: EntryKind::SymbolicLink,
             host: Host::Unix,
             ..self
         }
@@ -198,7 +207,7 @@ impl Entry {
 pub struct Archive {
     pub format: Format,
     pub entries: Vec<Entry>,
-    pub comment: Option<Vec<u8>>,
+    pub comment: Option<Comment>,
     pub headers_encrypted: bool,
     pub ended: bool,
 }
@@ -218,7 +227,15 @@ impl Archive {
     #[must_use]
     pub fn with_comment(self, comment: &[u8]) -> Self {
         Self {
-            comment: Some(comment.to_vec()),
+            comment: Some(Comment::InAServiceHeader(comment.to_vec())),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_old_style_comment(self, comment: &[u8]) -> Self {
+        Self {
+            comment: Some(Comment::InTheMainHeader(comment.to_vec())),
             ..self
         }
     }
@@ -270,9 +287,15 @@ impl Archive {
                 } else {
                     0
                 };
-                head.extend(rar4_block(RAR4_MAIN, flags, &[0; 6]));
-                if let Some(comment) = &self.comment {
-                    head.extend(rar4_service(b"CMT", comment));
+                match &self.comment {
+                    None => head.extend(rar4_block(RAR4_MAIN, flags, &[0; 6])),
+                    Some(Comment::InAServiceHeader(comment)) => {
+                        head.extend(rar4_block(RAR4_MAIN, flags, &[0; 6]));
+                        head.extend(rar4_service(b"CMT", comment));
+                    }
+                    Some(Comment::InTheMainHeader(comment)) => {
+                        head.extend(rar4_main_with_old_style_comment(flags, comment));
+                    }
                 }
                 head
             }
@@ -286,8 +309,13 @@ impl Archive {
                     head.extend(rar5_block(RAR5_ENCRYPTION, 0, &fields, &[], None));
                 }
                 head.extend(rar5_block(RAR5_MAIN, 0, &vint(0), &[], None));
-                if let Some(comment) = &self.comment {
-                    head.extend(rar5_service(b"CMT", comment));
+                match &self.comment {
+                    None => {}
+                    Some(
+                        Comment::InAServiceHeader(comment) | Comment::InTheMainHeader(comment),
+                    ) => {
+                        head.extend(rar5_service(b"CMT", comment));
+                    }
                 }
                 head
             }
@@ -315,6 +343,41 @@ impl Archive {
         }
         archive
     }
+}
+
+#[derive(Debug, Clone)]
+pub enum Comment {
+    InAServiceHeader(Vec<u8>),
+    InTheMainHeader(Vec<u8>),
+}
+
+const RAR4_HAS_OLD_STYLE_COMMENT: u16 = 0x0002;
+const RAR4_OLD_STYLE_COMMENT: u8 = 0x75;
+const RAR4_COMMENT_VERSION: u8 = 20;
+
+fn low_crc16(bytes: &[u8]) -> [u8; 2] {
+    u16::try_from(crc32(bytes) & 0xffff).unwrap().to_le_bytes()
+}
+
+fn rar4_main_with_old_style_comment(flags: u16, comment: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(comment.len()).unwrap();
+    let mut comment_header = vec![RAR4_OLD_STYLE_COMMENT];
+    comment_header.extend(0u16.to_le_bytes());
+    comment_header.extend((13 + length).to_le_bytes());
+    comment_header.extend(length.to_le_bytes());
+    comment_header.push(RAR4_COMMENT_VERSION);
+    comment_header.push(RAR4_STORED);
+    comment_header.extend(low_crc16(comment));
+    let mut main = vec![RAR4_MAIN];
+    main.extend((flags | RAR4_HAS_OLD_STYLE_COMMENT).to_le_bytes());
+    main.extend((13 + 13 + length).to_le_bytes());
+    main.extend([0; 6]);
+    let mut block = low_crc16(&main).to_vec();
+    block.extend(main);
+    block.extend(low_crc16(&comment_header));
+    block.extend(comment_header);
+    block.extend_from_slice(comment);
+    block
 }
 
 #[must_use]
@@ -363,18 +426,17 @@ fn rar4_name(entry: &Entry) -> (Vec<u8>, u16) {
 fn rar4_record(kind: u8, entry: &Entry, extra_flags: u16) -> Vec<u8> {
     let (name, name_flag) = rar4_name(entry);
     let mut flags = RAR4_DATA_FOLLOWS | name_flag | extra_flags;
-    if entry.directory {
+    if entry.kind == EntryKind::Directory {
         flags |= RAR4_DIRECTORY;
     }
     if entry.encrypted {
         flags |= RAR4_ENCRYPTED;
     }
-    if entry.split_before {
-        flags |= RAR4_SPLIT_BEFORE;
-    }
-    if entry.split_after {
-        flags |= RAR4_SPLIT_AFTER;
-    }
+    flags |= match entry.split {
+        Split::Whole => 0,
+        Split::ContinuedFromBefore => RAR4_SPLIT_BEFORE,
+        Split::ContinuedAfter => RAR4_SPLIT_AFTER,
+    };
     let packed = u64::try_from(entry.data.len()).unwrap();
     let declared = if entry.size_unknown {
         u64::MAX
@@ -390,9 +452,9 @@ fn rar4_record(kind: u8, entry: &Entry, extra_flags: u16) -> Vec<u8> {
         Host::Windows => RAR4_HOST_WINDOWS,
         Host::Unix => RAR4_HOST_UNIX,
     };
-    let attributes = match (entry.host, entry.symbolic_link) {
-        (Host::Unix, true) => UNIX_SYMBOLIC_LINK,
-        (Host::Unix, false) => UNIX_REGULAR_FILE,
+    let attributes = match (entry.host, entry.kind) {
+        (Host::Unix, EntryKind::SymbolicLink) => UNIX_SYMBOLIC_LINK,
+        (Host::Unix, EntryKind::File | EntryKind::Directory) => UNIX_REGULAR_FILE,
         (Host::Windows, _) => 0x20,
     };
     let mut fields = Vec::new();
@@ -476,7 +538,7 @@ fn rar5_extra_record(kind: u64, data: &[u8]) -> Vec<u8> {
 
 fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
     let mut file_flags = RAR5_CRC_PRESENT;
-    if entry.directory {
+    if entry.kind == EntryKind::Directory {
         file_flags |= RAR5_DIRECTORY;
     }
     if entry.size_unknown {
@@ -517,20 +579,18 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
         record.extend(vint(version));
         extra.extend(rar5_extra_record(RAR5_VERSION_RECORD, &record));
     }
-    if entry.symbolic_link {
+    if entry.kind == EntryKind::SymbolicLink {
         let mut record = vint(RAR5_UNIX_SYMBOLIC_LINK);
         record.extend(vint(0));
         record.extend(vint(u64::try_from(entry.data.len()).unwrap()));
         record.extend_from_slice(&entry.data);
         extra.extend(rar5_extra_record(RAR5_REDIRECTION_RECORD, &record));
     }
-    let mut flags = 0;
-    if entry.split_before {
-        flags |= RAR5_SPLIT_BEFORE;
-    }
-    if entry.split_after {
-        flags |= RAR5_SPLIT_AFTER;
-    }
+    let flags = match entry.split {
+        Split::Whole => 0,
+        Split::ContinuedFromBefore => RAR5_SPLIT_BEFORE,
+        Split::ContinuedAfter => RAR5_SPLIT_AFTER,
+    };
     let packed = u64::try_from(entry.data.len()).unwrap();
     let mut record = rar5_block(kind, flags, &fields, &extra, Some(packed));
     record.extend_from_slice(&entry.data);

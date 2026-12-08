@@ -1,3 +1,4 @@
+mod comment_text;
 mod entries;
 mod headers;
 mod marker;

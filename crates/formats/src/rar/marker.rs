@@ -13,13 +13,15 @@ const RAR14_MARKER: &[u8] = b"RE~^";
 const RAR14_SELF_EXTRACTOR_MARK: &[u8] = b"RSFX";
 const RAR14_SELF_EXTRACTOR_MARK_AT: usize = 28;
 const SEARCH_STARTS_AT: u64 = 7;
-const SEARCH_BYTES: u64 = 2 * 1024 * 1024 - 16;
+const SEARCH_ENDS_AT: u64 = 2 * 1024 * 1024;
+const SEARCH_BYTES: u64 = SEARCH_ENDS_AT - SEARCH_STARTS_AT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opening {
     Archive { format: Format, blocks_at: u64 },
     Rar14,
     LaterFormat,
+    CutShort,
     NotFound,
 }
 
@@ -89,13 +91,13 @@ fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Opening, Mod
         },
         Marker::Rar5 => {
             let eighth_at = at.saturating_add(MARKER_LENGTH);
-            if bytes_present(object, eighth_at, 1)? == [RAR5_EIGHTH_BYTE] {
-                Opening::Archive {
+            match bytes_present(object, eighth_at, 1)?.as_slice() {
+                [RAR5_EIGHTH_BYTE] => Opening::Archive {
                     format: Format::Rar5,
                     blocks_at: eighth_at.saturating_add(1),
-                }
-            } else {
-                Opening::LaterFormat
+                },
+                [] => Opening::CutShort,
+                _ => Opening::LaterFormat,
             }
         }
         Marker::LaterFormat => Opening::LaterFormat,
