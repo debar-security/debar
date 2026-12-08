@@ -36,7 +36,7 @@ use debar_matching::{
 };
 use debar_platform::filesystem::{publish_read_only_file, regular_files_in, write_file_atomically};
 use debar_platform::input::{InputError, ScannedFile};
-use debar_platform::mapped_file::{MappedFile, MappingError};
+use debar_platform::mapped_file::{CopyRefusal, MappedFile, MappingError};
 use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
@@ -4856,8 +4856,10 @@ fn image_largest_copied_bounds_the_image_copied_before_it_is_mapped() {
     assert!(
         matches!(
             &refused,
-            Err(MappingError::TooLargeToCopy { length, largest, .. })
-                if *length == 2 * COPIED_MEBIBYTE && *largest == COPIED_MEBIBYTE
+            Err(MappingError::NotCopied {
+                refusal: CopyRefusal::TooLarge { length, largest },
+                ..
+            }) if *length == 2 * COPIED_MEBIBYTE && *largest == COPIED_MEBIBYTE
         ),
         "{REQUIREMENT}: {:?}",
         refused.as_ref().err()

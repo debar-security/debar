@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::publish_read_only_file;
 use debar_platform::mapped_file::{
-    DeclaredLength, FilesystemType, MappedFile, MappingError, MappingRules, Placement,
+    CopyRefusal, DeclaredLength, FilesystemType, MappedFile, MappingError, MappingRules, Placement,
 };
 
 const MAPPED_IN_PLACE: [(&str, i64); 6] = [
@@ -170,7 +170,10 @@ fn a_copied_image_is_only_the_length_its_header_declares_into_a_directory_with_r
     assert!(
         matches!(
             MappedFile::open_copied(&no_header, &rules(&absent)),
-            Err(MappingError::DeclaresNoLength { .. })
+            Err(MappingError::NotCopied {
+                refusal: CopyRefusal::DeclaresNoLength,
+                ..
+            })
         ),
         "{requirement}: no header"
     );
@@ -179,7 +182,10 @@ fn a_copied_image_is_only_the_length_its_header_declares_into_a_directory_with_r
         assert!(
             matches!(
                 MappedFile::open_copied(&image, &rules(&absent)),
-                Err(MappingError::DeclaredLengthDisagrees { length: 6000, .. })
+                Err(MappingError::NotCopied {
+                    refusal: CopyRefusal::DeclaredLengthDisagrees { length: 6000, .. },
+                    ..
+                })
             ),
             "{requirement}: {test} than it declares"
         );
@@ -200,8 +206,9 @@ fn a_copied_image_is_only_the_length_its_header_declares_into_a_directory_with_r
     let left_in_the_copy_directory = std::fs::read_dir(&on_tmpfs).unwrap().count();
     std::fs::remove_dir_all(&on_tmpfs).unwrap();
     std::fs::remove_dir_all(huge.parent().unwrap()).unwrap();
-    let Err(MappingError::NoRoomForTheCopy {
-        needed, available, ..
+    let Err(MappingError::NotCopied {
+        refusal: CopyRefusal::NoRoom { needed, available },
+        ..
     }) = &refused
     else {
         panic!("{requirement}: {:?}", refused.err());

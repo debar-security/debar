@@ -10,6 +10,7 @@ use super::sealing::{
     CHUNK_BYTES, ChunkPlace, OpeningError, PageInChunk, SLOT_BYTES, ScanKey, Seal, SealedSlot,
     SealingError, ciphertext_offset_in_slot, tag_offset_in_slot,
 };
+use crate::directory_descriptor::PrivateFileFault;
 
 const NAMED_FILE_PREFIX: &str = "spill-";
 const RANDOM_NAME_BYTES: usize = 16;
@@ -190,6 +191,12 @@ fn unnamed_file_in(private: &PrivateDirectory) -> Result<File, SpillSetupError> 
     }
     private.descriptor().open_private_file(
         || random_name(RANDOM_NAME_BYTES, NAMED_FILE_PREFIX).map(OsString::from),
-        failed,
+        |fault| match fault {
+            PrivateFileFault::Failed(reason) => failed(reason),
+            PrivateFileFault::StillLinked { links } => SpillSetupError::SpillFileStillNamed {
+                path: private.path().to_path_buf(),
+                links,
+            },
+        },
     )
 }

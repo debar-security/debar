@@ -5,12 +5,13 @@ use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use memmap2::{Advice, Mmap};
 
-use crate::directory_descriptor::DirectoryDescriptor;
+use crate::directory_descriptor::{DirectoryDescriptor, PrivateFileFault};
 use crate::effective_user::EffectiveUser;
 use crate::randomness::{RandomnessUnavailable, random_name};
 
@@ -153,44 +154,10 @@ pub enum MappingError {
         path: PathBuf,
         reason: io::Error,
     },
-    CopyDirectoryNotListed {
-        copy_directory: PathBuf,
-        filesystem: FilesystemType,
-    },
-    Copy {
+    NotCopied {
         path: PathBuf,
         copy_directory: PathBuf,
-        reason: io::Error,
-    },
-    ShortenedWhileCopied {
-        path: PathBuf,
-        expected: u64,
-        copied: u64,
-    },
-    TooLargeToCopy {
-        path: PathBuf,
-        length: u64,
-        largest: u64,
-    },
-    DeclaresNoLength {
-        path: PathBuf,
-    },
-    ReadingTheHeader {
-        path: PathBuf,
-        reason: io::Error,
-    },
-    DeclaredLengthDisagrees {
-        path: PathBuf,
-        declared: u64,
-        length: u64,
-    },
-    NoRoomForTheCopy {
-        copy_directory: PathBuf,
-        needed: u64,
-        available: u64,
-    },
-    CopyNameNotDrawn {
-        reason: RandomnessUnavailable,
+        refusal: CopyRefusal,
     },
     RangeOutsideTheFile {
         range: Range<usize>,
@@ -201,8 +168,76 @@ pub enum MappingError {
     },
 }
 
+#[derive(Debug)]
+pub enum CopyRefusal {
+    TooLarge { length: u64, largest: u64 },
+    DeclaresNoLength,
+    ReadingTheHeader { reason: io::Error },
+    DeclaredLengthDisagrees { declared: u64, length: u64 },
+    DirectoryNotListed { filesystem: FilesystemType },
+    NoRoom { needed: u64, available: u64 },
+    NameNotDrawn { reason: RandomnessUnavailable },
+    StillNamed { links: u64 },
+    ShortenedWhileCopied { expected: u64, copied: u64 },
+    Failed { reason: io::Error },
+}
+
+impl CopyRefusal {
+    fn describe(
+        &self,
+        path: &Path,
+        copy_directory: &Path,
+        formatter: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        let path = path.display();
+        let copy_directory = copy_directory.display();
+        match self {
+            Self::TooLarge { length, largest } => write!(
+                formatter,
+                "{path} is {length} bytes, more than the {largest} bytes image.largest-copied lets Debar copy before mapping it"
+            ),
+            Self::DeclaresNoLength => write!(
+                formatter,
+                "{path} does not begin with an image header declaring its length, so it is not copied"
+            ),
+            Self::ReadingTheHeader { reason } => write!(
+                formatter,
+                "cannot read the image header of {path} before copying it: {reason}"
+            ),
+            Self::DeclaredLengthDisagrees { declared, length } => write!(
+                formatter,
+                "{path} declares {declared} bytes but is {length} bytes long, so it is not copied"
+            ),
+            Self::DirectoryNotListed { filesystem } => write!(
+                formatter,
+                "{path} must be copied before it is mapped, but the copy directory {copy_directory} is on {filesystem}, where another party could change the copy; choose an image.copy-directory on {}",
+                listed_filesystems()
+            ),
+            Self::NoRoom { needed, available } => write!(
+                formatter,
+                "copying {path} needs {needed} bytes in {copy_directory}, which has {available} bytes available"
+            ),
+            Self::NameNotDrawn { reason } => write!(
+                formatter,
+                "cannot draw a name for the private copy of {path} in {copy_directory}: {reason}"
+            ),
+            Self::StillNamed { links } => write!(
+                formatter,
+                "the private copy of {path} made in {copy_directory} still has {links} names after it was unlinked, so another party could reach it; it is not used"
+            ),
+            Self::ShortenedWhileCopied { expected, copied } => write!(
+                formatter,
+                "{path} held {copied} bytes when copied, not the {expected} it held when opened"
+            ),
+            Self::Failed { reason } => write!(
+                formatter,
+                "cannot copy {path} into {copy_directory} before mapping it: {reason}"
+            ),
+        }
+    }
+}
+
 impl fmt::Display for MappingError {
-    #[expect(clippy::too_many_lines)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Open { path, reason } => {
@@ -233,75 +268,11 @@ impl fmt::Display for MappingError {
                 "cannot tell which filesystem holds {}: {reason}",
                 path.display()
             ),
-            Self::CopyDirectoryNotListed {
-                copy_directory,
-                filesystem,
-            } => write!(
-                formatter,
-                "the image must be copied before it is mapped, but the copy directory {} is on {filesystem}, where another party could change the copy; choose an image.copy-directory on {}",
-                copy_directory.display(),
-                listed_filesystems()
-            ),
-            Self::Copy {
+            Self::NotCopied {
                 path,
                 copy_directory,
-                reason,
-            } => write!(
-                formatter,
-                "cannot copy {} into {} before mapping it: {reason}",
-                path.display(),
-                copy_directory.display()
-            ),
-            Self::ShortenedWhileCopied {
-                path,
-                expected,
-                copied,
-            } => write!(
-                formatter,
-                "{} held {copied} bytes when copied, not the {expected} it held when opened",
-                path.display()
-            ),
-            Self::TooLargeToCopy {
-                path,
-                length,
-                largest,
-            } => write!(
-                formatter,
-                "{} is {length} bytes, more than the {largest} bytes image.largest-copied lets Debar copy before mapping it",
-                path.display()
-            ),
-            Self::DeclaresNoLength { path } => write!(
-                formatter,
-                "{} does not begin with an image header declaring its length, so it is not copied",
-                path.display()
-            ),
-            Self::ReadingTheHeader { path, reason } => write!(
-                formatter,
-                "cannot read the image header of {} before copying it: {reason}",
-                path.display()
-            ),
-            Self::DeclaredLengthDisagrees {
-                path,
-                declared,
-                length,
-            } => write!(
-                formatter,
-                "{} declares {declared} bytes but is {length} bytes long, so it is not copied",
-                path.display()
-            ),
-            Self::NoRoomForTheCopy {
-                copy_directory,
-                needed,
-                available,
-            } => write!(
-                formatter,
-                "copying the image needs {needed} bytes in {}, which has {available} bytes available",
-                copy_directory.display()
-            ),
-            Self::CopyNameNotDrawn { reason } => write!(
-                formatter,
-                "cannot draw a name for the private copy of the image: {reason}"
-            ),
+                refusal,
+            } => refusal.describe(path, copy_directory, formatter),
             Self::RangeOutsideTheFile { range, length } => write!(
                 formatter,
                 "the range {range:?} is outside a mapped file of {length} bytes"
@@ -465,47 +436,53 @@ impl Mappable {
         rules: &MappingRules<'_>,
         open_copy: OpenCopy,
     ) -> Result<Self, MappingError> {
-        if source.length > rules.largest_copied {
-            return Err(MappingError::TooLargeToCopy {
+        Self::copy_or_refuse(source, copied_from, rules, open_copy).map_err(|refusal| {
+            MappingError::NotCopied {
                 path: path.to_path_buf(),
+                copy_directory: rules.copy_directory.to_path_buf(),
+                refusal,
+            }
+        })
+    }
+
+    fn copy_or_refuse(
+        source: &UnchangeableFile,
+        copied_from: FilesystemType,
+        rules: &MappingRules<'_>,
+        open_copy: OpenCopy,
+    ) -> Result<Self, CopyRefusal> {
+        if source.length > rules.largest_copied {
+            return Err(CopyRefusal::TooLarge {
                 length: source.length,
                 largest: rules.largest_copied,
             });
         }
-        let declared = declared_length_of(&source.file, path, rules.declared_length)?;
+        let declared = declared_length_of(&source.file, rules.declared_length)?;
         if declared != source.length {
-            return Err(MappingError::DeclaredLengthDisagrees {
-                path: path.to_path_buf(),
+            return Err(CopyRefusal::DeclaredLengthDisagrees {
                 declared,
                 length: source.length,
             });
         }
-        let copy_directory = rules.copy_directory;
-        let failed = |reason| MappingError::Copy {
-            path: path.to_path_buf(),
-            copy_directory: copy_directory.to_path_buf(),
-            reason,
-        };
-        let directory = DirectoryDescriptor::open(copy_directory).map_err(failed)?;
-        let mut copy = open_copy(&directory, &failed)?;
+        let failed = |reason| CopyRefusal::Failed { reason };
+        let directory = DirectoryDescriptor::open(rules.copy_directory).map_err(failed)?;
+        sweep_leftover_copies(&directory).map_err(failed)?;
+        let mut copy = open_copy(&directory)?;
         let room = FilesystemFacts::of(&copy).map_err(failed)?;
         if !room.kind.can_hold_a_private_copy() {
-            return Err(MappingError::CopyDirectoryNotListed {
-                copy_directory: copy_directory.to_path_buf(),
+            return Err(CopyRefusal::DirectoryNotListed {
                 filesystem: room.kind,
             });
         }
         if room.available_bytes < declared {
-            return Err(MappingError::NoRoomForTheCopy {
-                copy_directory: copy_directory.to_path_buf(),
+            return Err(CopyRefusal::NoRoom {
                 needed: declared,
                 available: room.available_bytes,
             });
         }
         let copied = io::copy(&mut (&source.file).take(declared), &mut copy).map_err(failed)?;
         if copied != declared {
-            return Err(MappingError::ShortenedWhileCopied {
-                path: path.to_path_buf(),
+            return Err(CopyRefusal::ShortenedWhileCopied {
                 expected: declared,
                 copied,
             });
@@ -518,38 +495,57 @@ impl Mappable {
     }
 }
 
-type OpenCopy =
-    fn(&DirectoryDescriptor, &dyn Fn(io::Error) -> MappingError) -> Result<File, MappingError>;
+type OpenCopy = fn(&DirectoryDescriptor) -> Result<File, CopyRefusal>;
 
-fn open_private_copy(
-    directory: &DirectoryDescriptor,
-    failed: &dyn Fn(io::Error) -> MappingError,
-) -> Result<File, MappingError> {
-    directory.open_private_file(copy_name, failed)
+fn open_private_copy(directory: &DirectoryDescriptor) -> Result<File, CopyRefusal> {
+    directory.open_private_file(copy_name, refusal_of)
 }
 
-fn copy_name() -> Result<OsString, MappingError> {
+fn refusal_of(fault: PrivateFileFault) -> CopyRefusal {
+    match fault {
+        PrivateFileFault::Failed(reason) => CopyRefusal::Failed { reason },
+        PrivateFileFault::StillLinked { links } => CopyRefusal::StillNamed { links },
+    }
+}
+
+fn copy_name() -> Result<OsString, CopyRefusal> {
     random_name(COPY_NAME_RANDOM_BYTES, COPY_NAME_PREFIX)
         .map(OsString::from)
-        .map_err(|reason| MappingError::CopyNameNotDrawn { reason })
+        .map_err(|reason| CopyRefusal::NameNotDrawn { reason })
 }
 
-fn declared_length_of(
-    file: &File,
-    path: &Path,
-    declared_length: DeclaredLength,
-) -> Result<u64, MappingError> {
-    let declares_no_length = || MappingError::DeclaresNoLength {
-        path: path.to_path_buf(),
-    };
+fn sweep_leftover_copies(directory: &DirectoryDescriptor) -> io::Result<()> {
+    let this_user = EffectiveUser::of_this_process();
+    for name in directory.names()? {
+        if !name.as_bytes().starts_with(COPY_NAME_PREFIX.as_bytes()) {
+            continue;
+        }
+        let found = match directory.child_identity(&name) {
+            Ok(found) => found,
+            Err(gone) if gone.kind() == io::ErrorKind::NotFound => continue,
+            Err(reason) => return Err(reason),
+        };
+        let left_by_a_crash =
+            found.file_type().is_file() && found.len() == 0 && this_user.is(found.uid());
+        if left_by_a_crash {
+            match directory.remove_child(&name, false) {
+                Ok(()) => {}
+                Err(gone) if gone.kind() == io::ErrorKind::NotFound => {}
+                Err(reason) => return Err(reason),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn declared_length_of(file: &File, declared_length: DeclaredLength) -> Result<u64, CopyRefusal> {
     let mut prefix = vec![0; declared_length.prefix_bytes];
     match file.read_exact_at(&mut prefix, 0) {
-        Ok(()) => (declared_length.of)(&prefix).ok_or_else(declares_no_length),
-        Err(reason) if reason.kind() == io::ErrorKind::UnexpectedEof => Err(declares_no_length()),
-        Err(reason) => Err(MappingError::ReadingTheHeader {
-            path: path.to_path_buf(),
-            reason,
-        }),
+        Ok(()) => (declared_length.of)(&prefix).ok_or(CopyRefusal::DeclaresNoLength),
+        Err(reason) if reason.kind() == io::ErrorKind::UnexpectedEof => {
+            Err(CopyRefusal::DeclaresNoLength)
+        }
+        Err(reason) => Err(CopyRefusal::ReadingTheHeader { reason }),
     }
 }
 
@@ -588,12 +584,12 @@ mod tests {
         let directory = std::env::temp_dir();
         let unreadable = File::open(&directory).unwrap();
 
-        let refused = declared_length_of(&unreadable, &directory, EIGHT_BYTES);
+        let refused = declared_length_of(&unreadable, EIGHT_BYTES);
 
         assert!(
             matches!(
                 &refused,
-                Err(MappingError::ReadingTheHeader { reason, .. })
+                Err(CopyRefusal::ReadingTheHeader { reason })
                     if reason.raw_os_error() == Some(libc::EISDIR)
             ),
             "{refused:?}"
@@ -626,13 +622,9 @@ mod tests {
         };
 
         let source = UnchangeableFile::open(&image).unwrap();
-        let copied = Mappable::copy(
-            &source,
-            FilesystemType(0),
-            &image,
-            &rules,
-            |directory, failed| directory.open_unlinked_file(copy_name, failed),
-        )
+        let copied = Mappable::copy(&source, FilesystemType(0), &image, &rules, |directory| {
+            directory.open_unlinked_file(copy_name, refusal_of)
+        })
         .unwrap();
         let mapped = MappedFile::map(&copied, &image).unwrap();
         let names_left = std::fs::read_dir(&copy_directory).unwrap().count();
@@ -642,5 +634,33 @@ mod tests {
 
         assert_eq!(bytes, contents);
         assert_eq!(names_left, 0, "the copy leaves no name");
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH or list a descriptor through /proc"
+    )]
+    fn a_copy_sweeps_only_empty_leftover_copies_this_user_owns() {
+        let copy_directory =
+            std::env::temp_dir().join(format!("debar-copy-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        let leftover = copy_directory.join(format!("{COPY_NAME_PREFIX}left-by-a-crash"));
+        let holding_bytes = copy_directory.join(format!("{COPY_NAME_PREFIX}holding-bytes"));
+        let a_link = copy_directory.join(format!("{COPY_NAME_PREFIX}a-link"));
+        let unrelated = copy_directory.join("unrelated");
+        std::fs::write(&leftover, b"").unwrap();
+        std::fs::write(&holding_bytes, b"bytes").unwrap();
+        std::fs::write(&unrelated, b"").unwrap();
+        std::os::unix::fs::symlink(&unrelated, &a_link).unwrap();
+
+        sweep_leftover_copies(&DirectoryDescriptor::open(&copy_directory).unwrap()).unwrap();
+        let kept = [&leftover, &holding_bytes, &unrelated]
+            .map(|path| std::fs::symlink_metadata(path).is_ok());
+        let link_kept = std::fs::symlink_metadata(&a_link).is_ok();
+        std::fs::remove_dir_all(&copy_directory).unwrap();
+
+        assert_eq!(kept, [false, true, true]);
+        assert!(link_kept, "a link is never followed or removed");
     }
 }
