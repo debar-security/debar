@@ -40,8 +40,11 @@ What users of ClamAV's daemon, client and one-shot scanner depend on, and so wha
 - **The client's and the one-shot scanner's results, exact.** `clamdscan` and `clamscan` result lines (`PATH: OK`, `PATH: NAME FOUND`, `PATH: MESSAGE ERROR` and the others), their summaries (`--allmatch` exact in the set of names for each file, as `ALLMATCHSCAN` is), and their exit codes: 0 nothing found, 1 something found, 2 an error, a detection winning over an error; and their commonly used options, `clamdscan` sending files by stream or by descriptor as its options say.
 - **Where the package is more secure.** Each is named at start whenever the configuration relies on ClamAV's behaviour, with the change that keeps it working:
   - a Unix socket is made `0660` when `LocalSocketMode` is unset, where ClamAV makes it `0666`; setting `LocalSocketMode 666` restores ClamAV's;
+  - a TCP listener binds loopback unless `TCPAddr` is set; setting `TCPAddr` to the address wanted listens there;
   - the path commands (`SCAN`, `CONTSCAN`, `MULTISCAN`, `ALLMATCHSCAN`) are refused over TCP unless the operator turns them on in the package's configuration, since a path a client names is opened with the daemon's rights;
   - `VirusEvent`, which starts a program, is refused at start, naming the result stream and the log as what to read instead;
+  - `freshclam.conf`'s keys that run a command on an update, an error or an outdated engine (`OnUpdateExecute`, `OnErrorExecute`, `OnOutdatedExecute`) start a program, so they are refused at start, naming `debar update`'s exit code and log as what to act on instead;
+  - `LeaveTemporaryFiles` is refused at start, with the reason: content a scan sets aside is private to that scan and never outlives it, so it cannot be left for anyone to read;
   - only databases their publisher signed are taken from `DatabaseDirectory`: an unsigned file there makes the update refuse, naming it, and the operator's own files go in `update.own-databases`.
 - **Other stated differences,** in the package's documentation and printed in its log, none of which changes a detection:
   - a database file dropped in either folder takes effect after the next update, not at a `RELOAD` alone, because only the updater compiles;
