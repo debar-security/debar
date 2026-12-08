@@ -13,6 +13,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - A file is opened as RTF only when its first four bytes are `{\rt`.
 - Each OLE1 object in the hex of an `\objdata` destination is an object one level below the document, typed from its bytes, in the order the objects end.
 - An object whose native data starts `D0 CF` is that native data; any other is read as a packaged file, and the object is the file it packages.
+- A packaged object holding no file yields nothing and reports damaged structure.
 - A detection in an object is reported on it, and the container it is tested in is the RTF document.
 
 ## RTF Object Data Starts Only Where The Reference Starts It

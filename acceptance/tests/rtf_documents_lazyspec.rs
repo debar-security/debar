@@ -175,6 +175,18 @@ fn an_rtf_documents_embedded_objects_are_scanned_as_objects_of_their_own() {
         "{REQUIREMENT}"
     );
 
+    let holding_no_file = [b"\x02\x00".as_slice(), b"a label with no end"].concat();
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &embedding(&hex(&ole1_object(b"Package\0", &holding_no_file))),
+    );
+    assert!(
+        children(&found).is_empty(),
+        "{REQUIREMENT}: a packaged object holding no file"
+    );
+    assert_eq!(limits_of(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
+
     let mut shifted = b" ".to_vec();
     shifted.extend_from_slice(&embedding(&hex(&packaged(&payload))));
     let found = objects(&directory, &compiled.image, &shifted);
@@ -475,8 +487,13 @@ fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
     assert_eq!(limits_of(&found[0]), ["scan-size"], "{REQUIREMENT}");
 
     a_partly_kept_object_names_scan_size(&directory, &compiled.image, REQUIREMENT);
+    a_packaged_file_past_what_was_kept_names_scan_size(&directory, &compiled.image, REQUIREMENT);
     a_waiting_objects_room_is_not_given_to_others(&directory, &compiled.image, REQUIREMENT);
-    room_held_across_pulls_is_granted_once(&directory, &compiled.image, REQUIREMENT);
+    the_bytes_held_across_pulls_stop_at_the_room_plus_one_allowance(
+        &directory,
+        &compiled.image,
+        REQUIREMENT,
+    );
     descendants_spend_the_room_a_waiting_object_is_left(&directory, &compiled.image, REQUIREMENT);
 
     let alone = embedding(&hex(&ole1_object(b"Word.Document.8\0", &inner)));
@@ -628,21 +645,54 @@ fn package_with_a_long_label(label_bytes: usize, payload: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-fn room_held_across_pulls_is_granted_once(directory: &Path, image: &Path, requirement: &str) {
-    let payload = text_holding(b"MEMBERBODY", "a packaged file past the allowance", 300);
-    let native = package_with_a_long_label(1_150_000, &payload);
-    let object_hex = hex(&ole1_object(b"Package\0", &native));
-    let header_hex = 2 * (8 + 4 + b"Package\0".len() + 8 + 4);
-    let (before, after) = object_hex.split_at(header_hex + 2 * 1_090_000);
-    let ending_a_pull = hex(&ole1_object(b"Tiny\0", &[0xd0, 0xcf, 0x41, 0x41, 0x41]));
-    let rtf = embedding(&format!("{before}{{\\objdata {ending_a_pull}}}{after}"));
-    let scan_size = (rtf.len() + 60_000).to_string();
+fn the_bytes_held_across_pulls_stop_at_the_room_plus_one_allowance(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    const ROOM_LEFT_TO_SCAN: usize = 60_000;
+    const ONE_ALLOWANCE: usize = 1 << 20;
+    const SCANNED_BETWEEN_PULLS: [usize; 1] = [1_000];
+    const REFUSED_BETWEEN_PULLS: [usize; 3] = [400_000, 800_000, 1_090_000];
+    let tiny = [[0xd0, 0xcf].as_slice(), &[BINARY_FILLER; 14]].concat();
+    let payload = text_holding(b"MEMBERBODY", "a packaged file at the bound", 300);
+    let most_held = ROOM_LEFT_TO_SCAN + ONE_ALLOWANCE - tiny.len();
+    let ending_at = |native_length: usize| {
+        let label = native_length - package_with_a_long_label(0, &payload).len();
+        let object_hex = hex(&ole1_object(
+            b"Package\0",
+            &package_with_a_long_label(label, &payload),
+        ));
+        let header_hex = 2 * (8 + 4 + b"Package\0".len() + 8 + 4);
+        let mut rtf_hex = String::new();
+        let mut taken = 0;
+        for decoded in SCANNED_BETWEEN_PULLS.iter().chain(&REFUSED_BETWEEN_PULLS) {
+            let at = header_hex + 2 * decoded;
+            rtf_hex.push_str(&object_hex[taken..at]);
+            rtf_hex.push_str("{\\objdata ");
+            rtf_hex.push_str(&hex(&ole1_object(b"Tiny\0", &tiny)));
+            rtf_hex.push('}');
+            taken = at;
+        }
+        rtf_hex.push_str(&object_hex[taken..]);
+        let rtf = embedding(&rtf_hex);
+        let scan_size = (rtf.len() + ROOM_LEFT_TO_SCAN).to_string();
+        objects_with(directory, image, &rtf, &["--max-scan-size", &scan_size])
+    };
 
-    let found = objects_with(directory, image, &rtf, &["--max-scan-size", &scan_size]);
+    let found = ending_at(most_held);
+    assert_eq!(
+        sha256s(&found),
+        [sha256(&tiny), sha256(&payload)],
+        "{requirement}: every byte up to the room plus one allowance is kept across pulls"
+    );
+    assert_eq!(limits_of(&found[0]), ["scan-size"], "{requirement}");
 
-    assert!(
-        sha256s(&found).is_empty(),
-        "{requirement}: a pull that ends while bytes are held grants no second allowance past the room left"
+    let found = ending_at(most_held + 1);
+    assert_eq!(
+        sha256s(&found),
+        [sha256(&tiny)],
+        "{requirement}: no pull grants a byte past the room plus one allowance"
     );
     assert_eq!(limits_of(&found[0]), ["scan-size"], "{requirement}");
 }
@@ -695,3 +745,44 @@ fn descendants_spend_the_room_a_waiting_object_is_left(
 }
 
 const BINARY_FILLER: u8 = 0x01;
+
+fn a_packaged_file_past_what_was_kept_names_scan_size(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let cut_before_its_length = package_with_a_long_label(1_150_000, b"MEMBERBODY");
+    let fitting_once_released = package_with_a_long_label(
+        1_100_000,
+        &text_holding(b"MEMBERBODY", "a file reaching past what was kept", 150_000),
+    );
+    for (case, native, room_left_to_scan) in [
+        (
+            "its length field past what was kept",
+            cut_before_its_length,
+            60_000,
+        ),
+        (
+            "its file past what was kept",
+            fitting_once_released,
+            200_000,
+        ),
+    ] {
+        let rtf = embedding(&hex(&ole1_object(b"Package\0", &native)));
+        let scan_size = (rtf.len() + room_left_to_scan).to_string();
+        let found = objects_with(
+            directory,
+            image,
+            &rtf,
+            &["--max-scan-size", &scan_size, "--alert-exceeds-max"],
+        );
+        assert!(children(&found).is_empty(), "{requirement}: {case}");
+        assert_eq!(limits_of(&found[0]), ["scan-size"], "{requirement}: {case}");
+        assert!(
+            detections(&found[0])
+                .iter()
+                .all(|name| !name.starts_with("Heuristics.Limits")),
+            "{requirement}: {case} is named without a limit alert"
+        );
+    }
+}

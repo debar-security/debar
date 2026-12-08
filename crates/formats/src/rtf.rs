@@ -92,14 +92,25 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
                 Step::FinishingPausedObjects => self.finish_a_paused_object(),
                 Step::Finished => return Ok(None),
             };
-            if let Some(finished) = finished
-                && let Some(bytes) = self.child_of(finished, context)?
-            {
-                self.groups.close_the_open_production();
-                return Ok(Some(ModuleOutput::Part(Part {
-                    bytes,
-                    role: PartRole::Child { kind: None },
-                })));
+            let Some(finished) = finished else {
+                continue;
+            };
+            match self.outcome_of(finished, context)? {
+                ObjectOutcome::Child(bytes) => {
+                    self.groups.close_the_open_production();
+                    return Ok(Some(ModuleOutput::Part(Part {
+                        bytes,
+                        role: PartRole::Child { kind: None },
+                    })));
+                }
+                ObjectOutcome::NothingInIt => {}
+                ObjectOutcome::NoPackagedFile => context.reached_silently(Limit::DamagedStructure),
+                ObjectOutcome::PackagedFileBeyondWhatIsKept => {
+                    context.reached_silently(Limit::LargestScan);
+                }
+                ObjectOutcome::NotWhollyKept { length } => {
+                    let _limit_recorded_when_refused = context.admit(length);
+                }
             }
         }
     }
@@ -234,11 +245,11 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         }
     }
 
-    fn child_of(
+    fn outcome_of(
         &mut self,
         finished: FinishedObject,
         context: &mut ModuleContext,
-    ) -> Result<Option<PartBytes<'o>>, ModuleError> {
+    ) -> Result<ObjectOutcome<'o>, ModuleError> {
         let native = finished.native;
         self.budget.released(native.stored(), context);
         let written = native.written();
@@ -260,19 +271,26 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                     };
                     (start, length)
                 }
-                PackagedFile::Absent => return Ok(None),
-                PackagedFile::BeyondWhatIsKept => (0, written),
+                PackagedFile::Absent => return Ok(ObjectOutcome::NoPackagedFile),
+                PackagedFile::BeyondWhatIsKept => {
+                    return Ok(ObjectOutcome::PackagedFileBeyondWhatIsKept);
+                }
             },
         };
         Ok(match native.child(start, length) {
-            ChildBytes::Kept(bytes) => Some(PartBytes::Kept(bytes)),
-            ChildBytes::Empty => None,
-            ChildBytes::NotKept { length } => {
-                let _limit_recorded_when_refused = context.admit(length);
-                None
-            }
+            ChildBytes::Kept(bytes) => ObjectOutcome::Child(PartBytes::Kept(bytes)),
+            ChildBytes::Empty => ObjectOutcome::NothingInIt,
+            ChildBytes::NotKept { length } => ObjectOutcome::NotWhollyKept { length },
         })
     }
+}
+
+enum ObjectOutcome<'o> {
+    Child(PartBytes<'o>),
+    NothingInIt,
+    NoPackagedFile,
+    PackagedFileBeyondWhatIsKept,
+    NotWhollyKept { length: u64 },
 }
 
 fn in_whole_blocks(bytes: u64) -> u64 {
