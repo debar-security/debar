@@ -54,7 +54,9 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - An embedded certificate is trusted directly by a trusting rule with its subject and the rule's public key, its serial unless the rule does not compare serials, a validity starting no earlier than the rule's, and uses within the rule's.
 - An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
 - A trusting rule signs an embedded certificate only when the rule may sign certificates and the certificate's validity starts no earlier than the rule's.
-- Judging trust uses only the scan time left beyond what matching the executable's own bytes once needs; a judgement that cannot finish within it leaves the executable untrusted and scanned as any other.
+- Judging trust, and scanning the certificate table before it, count against `limits.certificate-trust-time`, never against `limits.scan-time`.
+- Once `limits.certificate-trust-time` is spent, the executable is untrusted and scanned as any other, and no limit is named.
+- The scan's own work allowance is the same with `matching.certificate-trust` on and off, so blocking and every detection outside an executable trusted by its signature come out alike.
 - Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512; a signature, countersignature or certificate naming any other digest or signature algorithm does not trust the executable.
 - A signature written with leading zero bytes verifies when, without them, it is at most one byte shorter than the key's modulus.
 - No signature verifies whose value is not below the key's modulus.
@@ -75,7 +77,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 ## A Trusted Executable's Certificate Table Is Still Scanned
 
-- Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, counted against the limits like any other.
+- Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, counted against the limits like any other but for its work, which counts against `limits.certificate-trust-time`.
 - A detection in the table, such as one in bytes the signature does not cover, is reported, and the executable is not trusted and is scanned as any other.
 - A table the limits refuse to scan, or whose scan reaches any limit, leaves the executable untrusted, scanned as any other.
 
@@ -93,6 +95,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - Set to a fixed moment, the same file, databases and settings give the same verdict on every run.
 - A countersignature by a certificate trusted for time stamping, signed at a time within both the signer's validity and its own, trusts the executable at any moment; one that does not verify keeps the signature from trusting it.
 - A countersignature's signing time is read within its field; one written as GeneralizedTime counts only when it falls within the signer's validity both as written and with its year read as its first two digits twice.
+- A countersignature's signing time counts only on a day its month has, in every year it is read in.
 - A timestamp in the RFC 3161 form is not verified: a signature carrying only that needs the validity moment.
 
 ## A Certificate Embedded Again Counts Only As Its Earlier Copy

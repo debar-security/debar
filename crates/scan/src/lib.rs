@@ -32,7 +32,7 @@ pub use scan::{
     FinishedObject, LARGEST_OBJECT_LEFT_UNSCANNED, ObjectObserver, Unobserved, scan,
     scan_with_modules,
 };
-pub use scan_time::{DEFAULT_LONGEST_SCAN, ScanTime};
+pub use scan_time::{DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN, ScanTime};
 pub use settings::{
     CertificateTrust, DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_DECODER_HISTORY, DEFAULT_LARGEST_FILE,
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PAGE_NORMALISED,

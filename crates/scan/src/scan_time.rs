@@ -2,6 +2,7 @@ use debar_matching::WorkMeter;
 
 const WORK_PER_MILLISECOND: u64 = 31_590;
 pub const DEFAULT_LONGEST_SCAN: ScanTime = ScanTime::from_milliseconds(120_000);
+pub const DEFAULT_LONGEST_CERTIFICATE_TRUST: ScanTime = ScanTime::from_milliseconds(10_000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanTime {

@@ -6,7 +6,7 @@ use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
 
 use crate::process_spill::ProcessSpill;
-use crate::scan_time::{DEFAULT_LONGEST_SCAN, ScanTime};
+use crate::scan_time::{DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN, ScanTime};
 
 const MEBIBYTE: u64 = 1024 * 1024;
 pub const DEFAULT_LARGEST_FILE: u64 = 100 * MEBIBYTE;
@@ -86,6 +86,7 @@ pub enum ObjectSteps {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub longest_scan: Option<ScanTime>,
+    pub longest_certificate_trust: Option<ScanTime>,
     pub largest_file: Option<u64>,
     pub largest_scan: Option<u64>,
     pub most_files: Option<u64>,
@@ -108,6 +109,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             longest_scan: Some(DEFAULT_LONGEST_SCAN),
+            longest_certificate_trust: Some(DEFAULT_LONGEST_CERTIFICATE_TRUST),
             largest_file: Some(DEFAULT_LARGEST_FILE),
             largest_scan: Some(DEFAULT_LARGEST_SCAN),
             most_files: Some(DEFAULT_MOST_FILES),

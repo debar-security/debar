@@ -123,6 +123,7 @@ fn judged_beside(gives_back: bool) -> Judged {
     .with_signature_trust(Some(SignatureTrust {
         rules: Rc::new(the_trusting_root()),
         moment: Some(JUDGED_AT),
+        work: WorkMeter::unlimited(),
     }));
     let object = Object::held(
         SIGNED_WITH_TRUST[SEED_SETTINGS..].to_vec(),

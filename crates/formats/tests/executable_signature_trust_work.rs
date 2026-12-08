@@ -96,6 +96,7 @@ fn rules(count: u8) -> TrustingRules {
 fn context(
     rules: Option<TrustingRules>,
     moment: Option<SecondsSinceTheEpoch>,
+    trust_work: WorkMeter,
 ) -> ModuleContext<'static> {
     ModuleContext::new(
         ContextOfTheObject {
@@ -126,6 +127,7 @@ fn context(
     .with_signature_trust(rules.map(|rules| SignatureTrust {
         rules: Rc::new(rules),
         moment,
+        work: trust_work,
     }))
 }
 
@@ -150,7 +152,7 @@ fn work_walking(
     moment: Option<SecondsSinceTheEpoch>,
 ) -> u64 {
     let work = WorkMeter::unlimited();
-    let mut context = context(rules, moment);
+    let mut context = context(rules, moment, work.clone());
     let object = Object::held(executable, work.clone());
     let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
         .open(object, &mut context)
@@ -166,7 +168,7 @@ struct Judged {
 
 fn judged_at(executable: Vec<u8>, moment: Option<SecondsSinceTheEpoch>) -> Judged {
     let work = WorkMeter::unlimited();
-    let mut context = context(Some(the_trusting_root()), moment);
+    let mut context = context(Some(the_trusting_root()), moment, work.clone());
     let object = Object::held(executable, work.clone());
     let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
         .open(object, &mut context)
@@ -349,7 +351,12 @@ fn a_signer_out_of_date_is_judged_without_digesting_the_file_or_verifying_a_key(
 fn every_certificate_is_listed_for_blocking_before_any_trust_work() {
     let listing_alone = work_walking(signed_executable(), None, Some(JUDGED_AT));
     let work = WorkMeter::allowing(listing_alone + 1);
-    let mut context = context(Some(the_trusting_root()), Some(JUDGED_AT));
+    let trust_work = WorkMeter::allowing(1);
+    let mut context = context(
+        Some(the_trusting_root()),
+        Some(JUDGED_AT),
+        trust_work.clone(),
+    );
     let object = Object::held(signed_executable(), work.clone());
     let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
         .open(object, &mut context)
@@ -370,10 +377,15 @@ fn every_certificate_is_listed_for_blocking_before_any_trust_work() {
     );
     assert!(
         matches!(certificates.next(&mut context), Ok(None)),
-        "trust work past its share leaves the executable untrusted"
+        "trust work past its own allowance leaves the executable untrusted"
     );
     assert!(
-        !work.ran_out(),
-        "trust work past its share never refuses the scan's own work"
+        trust_work.ran_out(),
+        "the judgement spent the trust allowance"
+    );
+    assert!(
+        !work.ran_out() && work.spent() <= listing_alone + 1,
+        "trust work never draws on the scan's own work: {} spent beside {listing_alone} for listing",
+        work.spent()
     );
 }

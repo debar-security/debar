@@ -1,7 +1,8 @@
 use std::cell::Cell;
 
 use debar_image::{EngineFeature, ObjectKind};
-use debar_matching::{ByteWork, WithinAShare};
+use debar_matching::ByteWork;
+use debar_platform::input::InputError;
 
 use crate::authenticode::{
     CertificateList, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement, ListedCertificate,
@@ -118,7 +119,7 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
                 ListedCertificate::ListUnreadable { at } => Err(ModuleError::Damaged { at }),
             },
             Step::JudgingTrust { list, trust } => {
-                self.judged_within_its_share(list, trust, context)
+                self.judged_on_the_trust_meter(list, trust, context)
             }
             Step::Done => Ok(None),
         }
@@ -126,20 +127,19 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
 }
 
 impl<'o> EmbeddedCertificates<'o> {
-    fn judged_within_its_share(
+    fn judged_on_the_trust_meter(
         &self,
         list: CertificateList,
         trust: SignatureTrust,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        let kept = context.work_kept_for_its_own_pass();
-        match self
-            .object
-            .work()
-            .within_a_share(kept, || Self::judged(&self.object, list, trust, context))
-        {
-            WithinAShare::Finished(judged) => judged,
-            WithinAShare::ShareSpent => Ok(None),
+        let trust_work = trust.work.clone();
+        let charged_to_trust = self.object.charging(trust_work.clone());
+        match Self::judged(&charged_to_trust, list, trust, context) {
+            Err(ModuleError::Input(InputError::WorkSpent)) | Ok(_) if trust_work.ran_out() => {
+                Ok(None)
+            }
+            judged => judged,
         }
     }
 

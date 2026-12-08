@@ -11,10 +11,9 @@ use debar_image::{
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, Trust, TrustingRules, TypeFound, WithinAShare, WorkMeter,
-    container_entry_detections, executable_section_detections, executable_section_digest_need,
-    whole_object_detections, whole_object_digest_need, whole_object_trust,
-    whole_object_trust_digest_need,
+    PatternRequest, PatternSettings, Trust, TrustingRules, TypeFound, container_entry_detections,
+    executable_section_detections, executable_section_digest_need, whole_object_detections,
+    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::sync::Arc;
@@ -28,11 +27,12 @@ use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers, OwnBytesPass};
 use crate::ledger::Ledger;
-use crate::object_bytes::{CHUNK_LENGTH, ObjectBytes};
+use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
+use crate::scan_time::work_meter_for;
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{
     CertificateTrust, Facts, Matching, ObjectSteps, ScanSettings, ValidityMoment,
@@ -143,12 +143,6 @@ impl TrustingRulesLoaded {
             Self::Loaded(Some(trust)) => Some(trust),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TrustToJudge {
-    trust: SignatureTrust,
-    work_kept_for_its_own_pass: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,7 +520,29 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let PartRole::Child { kind } = certificate_table.role else {
             return Ok(TableExamination::NotWholeOrNotClean);
         };
-        let Some((bytes, produced)) = self.certificate_table_bytes(certificate_table.bytes)? else {
+        let Some(trust_work) = self
+            .signature_trust
+            .loaded()
+            .map(|trust| trust.work.clone())
+        else {
+            return Ok(TableExamination::NotWholeOrNotClean);
+        };
+        let the_scans_ledger = self.ledger.charging_trust_instead(trust_work.clone());
+        let examined = self.table_examined(kind, certificate_table.bytes);
+        self.ledger = the_scans_ledger;
+        let examined = examined?;
+        if trust_work.ran_out() {
+            return Ok(TableExamination::NotWholeOrNotClean);
+        }
+        Ok(examined)
+    }
+
+    fn table_examined(
+        &mut self,
+        kind: Option<ObjectKind>,
+        table_bytes: PartBytes<'o>,
+    ) -> Result<TableExamination, ScanFailure> {
+        let Some((bytes, produced)) = self.certificate_table_bytes(table_bytes)? else {
             self.limit_reached_silently(Limit::MostProducedBytesHeld);
             return Ok(TableExamination::NotWholeOrNotClean);
         };
@@ -540,12 +556,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             Some(_) => return Ok(TableExamination::NotWholeOrNotClean),
             None => {}
         }
-        let kept = self.work_kept_while_its_certificate_table_is_scanned()?;
-        let work = self.ledger.shared_work();
-        match work.within_a_share(kept, || self.table_scanned(kind, bytes)) {
-            WithinAShare::Finished(examined) => examined,
-            WithinAShare::ShareSpent => Ok(TableExamination::NotWholeOrNotClean),
-        }
+        self.table_scanned(kind, bytes)
     }
 
     fn table_scanned(
@@ -581,9 +592,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         bytes: PartBytes<'o>,
     ) -> Result<Option<(Object<'o>, u64)>, ScanFailure> {
         match bytes {
-            PartBytes::Window { offset, length } => {
-                Ok(Some((self.window_of_the_current(offset, length)?, 0)))
-            }
+            PartBytes::Window { offset, length } => Ok(Some((
+                self.window_of_the_current(offset, length)?
+                    .charging(self.ledger.shared_work()),
+                0,
+            ))),
             PartBytes::Produced(produced) => {
                 let length = ObjectBytes::length(produced.as_slice());
                 if length > self.room_made_for(length) {
@@ -626,23 +639,17 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn trust_the_module_judges(
         &mut self,
         module: &dyn FormatModule,
-    ) -> Result<Option<TrustToJudge>, ScanFailure> {
+    ) -> Result<Option<SignatureTrust>, ScanFailure> {
         if module.engine_feature_needed() != Some(EngineFeature::ExecutableCertificates) {
             return Ok(None);
         }
-        let Some(trust) = self.signature_trust()?.cloned() else {
-            return Ok(None);
-        };
-        Ok(Some(TrustToJudge {
-            trust,
-            work_kept_for_its_own_pass: self.work_its_own_pass_needs()?,
-        }))
+        Ok(self.signature_trust()?.cloned())
     }
 
     fn module_context(
         &self,
         last_part: Option<PartOutcome>,
-        trust: Option<&TrustToJudge>,
+        trust: Option<&SignatureTrust>,
     ) -> Result<ModuleContext<'b>, ScanFailure> {
         let text_normalised_in_pieces_of = self
             .image
@@ -671,33 +678,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             self.ledger.shared_work(),
             &self.held_by_modules,
         )
-        .with_signature_trust(trust.map(|judged| judged.trust.clone()))
-        .keeping_work_for_its_own_pass(trust.map_or(0, |judged| judged.work_kept_for_its_own_pass))
+        .with_signature_trust(trust.cloned())
         .keeping_produced_bytes_in(self.kept))
-    }
-
-    fn work_kept_while_its_certificate_table_is_scanned(&self) -> Result<u64, ScanFailure> {
-        let one_chunk_matched_past_the_share = WorkMeter::parts_to_read_match_and_digest(
-            u64::try_from(CHUNK_LENGTH).unwrap_or(u64::MAX),
-            0,
-        );
-        Ok(self
-            .work_its_own_pass_needs()?
-            .saturating_add(one_chunk_matched_past_the_share))
-    }
-
-    fn work_its_own_pass_needs(&self) -> Result<u64, ScanFailure> {
-        let length = self.current().bytes.length();
-        let digests = self
-            .current()
-            .digests
-            .missing_from(whole_object_digest_need(
-                self.image,
-                length,
-                self.settings.hashes(),
-            )?)
-            .digests();
-        Ok(WorkMeter::parts_to_read_match_and_digest(length, digests))
     }
 
     fn room_to_produce(&self) -> u64 {
@@ -978,6 +960,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(Some(SignatureTrust {
             rules: Rc::new(rules),
             moment,
+            work: work_meter_for(self.settings.limits.longest_certificate_trust),
         }))
     }
 
@@ -1596,7 +1579,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_the_limit(&mut self, limit: Limit) {
-        if self.only_the_share_of_the_work_spent(limit) {
+        if self.only_signature_trusts_work_spent(limit) {
             return;
         }
         if self.observer.records_sightings() {
@@ -1645,12 +1628,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn only_the_share_of_the_work_spent(&self, limit: Limit) -> bool {
-        limit == Limit::ScanTime && self.ledger.share_of_the_work_spent()
+    fn only_signature_trusts_work_spent(&self, limit: Limit) -> bool {
+        limit == Limit::ScanTime && self.ledger.charges_signature_trust()
     }
 
     fn alert_the_limit(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
-        if self.only_the_share_of_the_work_spent(limit) {
+        if self.only_signature_trusts_work_spent(limit) {
             return Ok(Flow::Abort);
         }
         let Some(alert) = exceeded(limit) else {

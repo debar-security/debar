@@ -4,11 +4,19 @@ use debar_matching::WorkMeter;
 use crate::scan_time::work_meter_for;
 use crate::settings::Limits;
 
+#[derive(Clone)]
 pub(crate) struct Ledger {
     limits: Limits,
     files: u64,
     scanned_bytes: u64,
     work: WorkMeter,
+    charged: ChargedWork,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChargedWork {
+    TheScans,
+    SignatureTrusts,
 }
 
 impl Ledger {
@@ -18,6 +26,7 @@ impl Ledger {
             files: 0,
             scanned_bytes: 0,
             work: work_meter_for(limits.longest_scan),
+            charged: ChargedWork::TheScans,
         }
     }
 
@@ -47,8 +56,15 @@ impl Ledger {
         self.work.clone()
     }
 
-    pub(crate) fn share_of_the_work_spent(&self) -> bool {
-        self.work.share_spent()
+    pub(crate) fn charging_trust_instead(&mut self, trust_work: WorkMeter) -> Self {
+        let the_scans = self.clone();
+        self.work = trust_work;
+        self.charged = ChargedWork::SignatureTrusts;
+        the_scans
+    }
+
+    pub(crate) fn charges_signature_trust(&self) -> bool {
+        self.charged == ChargedWork::SignatureTrusts
     }
 
     pub(crate) fn scan_time_spent(&self) -> bool {

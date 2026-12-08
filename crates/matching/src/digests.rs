@@ -20,13 +20,6 @@ impl DigestNeed {
     }
 
     #[must_use]
-    pub fn digests(self) -> u64 {
-        u64::from(self.md5)
-            .saturating_add(u64::from(self.sha1))
-            .saturating_add(u64::from(self.sha256))
-    }
-
-    #[must_use]
     pub const fn joined_with(self, other: Self) -> Self {
         Self {
             md5: self.md5 || other.md5,

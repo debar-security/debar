@@ -1123,7 +1123,8 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     countersignatures_only_under_known_algorithms(REQUIREMENT, &chain);
     issued_only_by_an_authority(REQUIREMENT, &directory, &compiled.image, &chain);
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
-    judged_only_within_its_share_of_the_scan_time(REQUIREMENT, &chain);
+    judged_within_its_own_trust_time(REQUIREMENT, &chain);
+    a_table_arming_a_costly_expression_leaves_a_later_member_detected(REQUIREMENT, &chain);
     blocked_alike_with_trust_on_and_off(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
     uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
@@ -1525,8 +1526,6 @@ fn rules_that_do_not_trust_the_signer(requirement: &str, chain: &Chain) {
     );
 }
 
-const SCAN_TIME_FOR_MATCHING_BUT_NOT_A_COSTLY_JUDGEMENT: &str = "2";
-const NO_SCAN_TIME_LIMIT: &str = "0";
 const COSTLY_EXPONENT_BYTES: usize = 128;
 const COSTLY_ISSUERS: u8 = 20;
 const HASH_DETECTION: &str = "Test.WholeFile.UNOFFICIAL";
@@ -1546,53 +1545,144 @@ fn costly_to_judge_yet_valid(chain: &Chain) -> Vec<u8> {
     signed_with(&embedded, &by_the_leaf(chain))
 }
 
-fn judged_only_within_its_share_of_the_scan_time(requirement: &str, chain: &Chain) {
+const TRUST_TIME_TOO_SHORT_FOR_A_COSTLY_JUDGEMENT: &str = "1ms";
+const EXPRESSION_DETECTION: &str = "Test.Expression.UNOFFICIAL";
+const EXPRESSION_AT_THE_START: &str = "Test.Expression;Target:1;0&1;0:4d5a;0/^MZ/\n";
+
+fn judged_within_its_own_trust_time(requirement: &str, chain: &Chain) {
     let executable = costly_to_judge_yet_valid(chain);
     let archive = tar_archive(&[Entry::file("signed.exe", &executable)]);
+    let (directory, _) = root_trusted(
+        "executable-signatures-trust-time",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let databases = directory.join("databases");
+    let whole_file = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(&executable)),
+        executable.len(),
+        HASH_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    write_file(&databases.join("local.hdb"), whole_file.as_bytes()).unwrap();
+    write_file(
+        &databases.join("expression.ldb"),
+        EXPRESSION_AT_THE_START.as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "trust-time").unwrap();
     for (input, case) in [(&executable, "an executable"), (&archive, "a TAR member")] {
-        let (directory, _) = root_trusted(
-            &format!("executable-signatures-trust-share-{}", input.len()),
-            chain,
-            Some(BUILT_WHILE_VALID),
-        );
-        let whole_file = format!(
-            "{}:{}:{}\n",
-            lowercase_hex(&md5::Md5::digest(&executable)),
-            executable.len(),
-            HASH_DETECTION.trim_end_matches(".UNOFFICIAL")
-        );
-        let databases = directory.join("databases");
-        write_file(&databases.join("local.hdb"), whole_file.as_bytes()).unwrap();
-        let compiled_with_the_hash = compile(&databases, &directory, "trust-share").unwrap();
-        let scanned = |limit: &str| {
-            reports(
+        let scanned = |trust: &str, trust_time: &str, scan_time: &str| {
+            let scanned = native_scan(
+                &compiled.image,
                 &directory,
-                &compiled_with_the_hash.image,
-                &["--every-match", "--max-scan-time", limit],
+                &[
+                    format!("--matching.certificate-trust={trust}"),
+                    format!("--limits.certificate-trust-time={trust_time}"),
+                    format!("--limits.scan-time={scan_time}"),
+                    "--matching.every-match=true".to_owned(),
+                ],
                 input,
-            )
+            );
+            let mut detections = native_detections(&scanned);
+            detections.sort();
+            detections
         };
-        let the_executable = |reports: &[Value]| -> Vec<String> {
-            let mut found: Vec<String> = reports
-                .iter()
-                .filter(|report| report["size"] == executable.len())
-                .flat_map(detections)
-                .collect();
-            found.sort();
-            found
-        };
-        let unlimited = scanned(NO_SCAN_TIME_LIMIT);
+        let its_own = [EXPRESSION_DETECTION, HASH_DETECTION, MARKER].map(str::to_owned);
+        let trusted = scanned("true", "unbounded", "unbounded");
         assert!(
-            the_executable(&unlimited).is_empty(),
-            "{requirement}: {case} costly to judge is trusted when the judgement can finish: {unlimited:?}"
+            !trusted.contains(&its_own[0]) && !trusted.contains(&its_own[1]),
+            "{requirement}: {case} costly to judge is trusted when its trust time allows the judgement: {trusted:?}"
         );
-        let tight = scanned(SCAN_TIME_FOR_MATCHING_BUT_NOT_A_COSTLY_JUDGEMENT);
-        assert_eq!(
-            the_executable(&tight),
-            sorted(&[HASH_DETECTION, MARKER]),
-            "{requirement}: {case} whose judgement cannot finish within its share is scanned, its hash looked up and matched: {tight:?}"
+        let untrusted = scanned("false", "unbounded", "unbounded");
+        assert!(
+            its_own.iter().all(|name| untrusted.contains(name)),
+            "{requirement}: {case} scanned with trust off: {untrusted:?}"
         );
+        for scan_time in SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED {
+            assert_eq!(
+                scanned(
+                    "true",
+                    TRUST_TIME_TOO_SHORT_FOR_A_COSTLY_JUDGEMENT,
+                    scan_time
+                ),
+                scanned(
+                    "false",
+                    TRUST_TIME_TOO_SHORT_FOR_A_COSTLY_JUDGEMENT,
+                    scan_time
+                ),
+                "{requirement}: {case} whose judgement outlasts its trust time is scanned as with trust off, at a scan time of {scan_time}"
+            );
+        }
     }
+}
+
+const COSTLY_EXPRESSION_ARMED_BY_A_TABLE: &str =
+    "Test.Exhausting;Target:0;0&1;4:00020200;0/(a+)+\\1b/\n";
+const RUN_THE_EXPRESSION_BACKTRACKS_OVER: usize = 4096;
+const MEMBER_DETECTION: &str = "Test.Member.UNOFFICIAL";
+const MEMBER: &[u8] = b"a member scanned after the signed executable";
+const SCAN_TIME_FOR_BOTH_MEMBERS: &str = "200ms";
+const TRUST_TIME_THE_TABLE_OUTLASTS: &str = "50ms";
+
+fn a_table_arming_a_costly_expression_leaves_a_later_member_detected(
+    requirement: &str,
+    chain: &Chain,
+) {
+    let mut signing = by_the_leaf(chain);
+    signing.unauthenticated = vec![attribute(
+        UNKNOWN_ATTRIBUTE,
+        &element(
+            OCTET_STRING,
+            &vec![b'a'; RUN_THE_EXPRESSION_BACKTRACKS_OVER],
+        ),
+    )];
+    let armed = signed_with(&[&chain.leaf, &chain.intermediate], &signing);
+    let archive = tar_archive(&[
+        Entry::file("signed.exe", &armed),
+        Entry::file("member", MEMBER),
+    ]);
+    let (directory, _) = root_trusted(
+        "executable-signatures-trust-costly-table",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let databases = directory.join("databases");
+    let member = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(MEMBER)),
+        MEMBER.len(),
+        MEMBER_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    write_file(&databases.join("member.hdb"), member.as_bytes()).unwrap();
+    write_file(
+        &databases.join("exhausting.ldb"),
+        COSTLY_EXPRESSION_ARMED_BY_A_TABLE.as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "costly-table").unwrap();
+    let member_detected = |trust: &str| {
+        let scanned = native_scan(
+            &compiled.image,
+            &directory,
+            &[
+                format!("--matching.certificate-trust={trust}"),
+                format!("--limits.certificate-trust-time={TRUST_TIME_THE_TABLE_OUTLASTS}"),
+                format!("--limits.scan-time={SCAN_TIME_FOR_BOTH_MEMBERS}"),
+                "--matching.every-match=true".to_owned(),
+            ],
+            &archive,
+        );
+        native_detections(&scanned).contains(&MEMBER_DETECTION.to_owned())
+    };
+    assert!(
+        member_detected("false"),
+        "{requirement}: the later member is detected with trust off"
+    );
+    assert!(
+        member_detected("true"),
+        "{requirement}: a certificate table arming a costly expression spends only the trust time, and the later member is still detected"
+    );
 }
 
 const SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED: [&str; 7] =

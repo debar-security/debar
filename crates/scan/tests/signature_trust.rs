@@ -301,7 +301,9 @@ fn a_certificate_table_the_store_cannot_make_room_for_never_trusts() {
 
 const COSTLY_TABLE_BYTES: usize = 400_000;
 const WHOLE_FILE_DETECTION: &str = "Test.WholeFile";
-const ROOM_FOR_THE_OWN_PASS_BUT_NOT_THE_TABLE_TOO: ScanTime = ScanTime::from_milliseconds(20);
+const SCAN_TIME_FOR_THE_OWN_PASS: ScanTime = ScanTime::from_milliseconds(20);
+const SCAN_TIME_SHORTER_THAN_THE_TABLE: ScanTime = ScanTime::from_milliseconds(10);
+const TRUST_TIME_SHORTER_THAN_THE_TABLE: ScanTime = ScanTime::from_milliseconds(1);
 
 fn signed_container_with_a_costly_table() -> Vec<u8> {
     let mut table = b"\x00\x00\x00\x00".to_vec();
@@ -312,7 +314,11 @@ fn signed_container_with_a_costly_table() -> Vec<u8> {
         .finish()
 }
 
-fn scanned_with_a_whole_file_hash(file: &[u8], longest_scan: Option<ScanTime>) -> ScanReport {
+fn scanned_with_a_whole_file_hash(
+    file: &[u8],
+    longest_scan: Option<ScanTime>,
+    longest_certificate_trust: Option<ScanTime>,
+) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
     let need = DigestNeed {
         sha256: true,
@@ -335,6 +341,7 @@ fn scanned_with_a_whole_file_hash(file: &[u8], longest_scan: Option<ScanTime>) -
         ..ScanSettings::default()
     };
     settings.limits.longest_scan = longest_scan;
+    settings.limits.longest_certificate_trust = longest_certificate_trust;
     scan_with_modules(
         &image,
         &Held(file),
@@ -345,11 +352,14 @@ fn scanned_with_a_whole_file_hash(file: &[u8], longest_scan: Option<ScanTime>) -
 }
 
 #[test]
-fn a_certificate_table_that_runs_out_of_its_share_leaves_its_object_scanned_whole() {
+fn a_certificate_table_that_outlasts_the_trust_time_leaves_its_object_scanned_whole() {
     let file = signed_container_with_a_costly_table();
 
-    let report =
-        scanned_with_a_whole_file_hash(&file, Some(ROOM_FOR_THE_OWN_PASS_BUT_NOT_THE_TABLE_TOO));
+    let report = scanned_with_a_whole_file_hash(
+        &file,
+        Some(SCAN_TIME_FOR_THE_OWN_PASS),
+        Some(TRUST_TIME_SHORTER_THAN_THE_TABLE),
+    );
 
     assert_eq!(
         report.verdict,
@@ -377,11 +387,13 @@ fn a_certificate_table_that_runs_out_of_its_share_leaves_its_object_scanned_whol
 }
 
 #[test]
-fn a_certificate_table_examined_within_its_share_trusts_its_object() {
+fn a_certificate_table_is_examined_on_the_trust_time_alone() {
     let file = signed_container_with_a_costly_table();
 
-    let report = scanned_with_a_whole_file_hash(&file, None);
+    let report =
+        scanned_with_a_whole_file_hash(&file, Some(SCAN_TIME_SHORTER_THAN_THE_TABLE), None);
 
-    assert_eq!(report.verdict, Verdict::Trusted);
+    assert_eq!(report.verdict, Verdict::Trusted, "{:?}", report.limits);
     assert_eq!(reported_names(&report), Vec::<&str>::new());
+    assert!(report.limits.is_empty(), "{:?}", report.limits);
 }

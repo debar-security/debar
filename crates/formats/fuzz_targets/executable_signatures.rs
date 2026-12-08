@@ -132,7 +132,7 @@ fn set_memory_limit(bytes: usize) {
     ALLOCATOR.set_limit(bytes).unwrap();
 }
 
-fn trust() -> SignatureTrust {
+fn trust(judging_work: WorkMeter) -> SignatureTrust {
     SignatureTrust {
         rules: Rc::new(TrustingRules::listed_newest_first(vec![TrustingRule {
             subject: TRUSTED_ROOT_SUBJECT,
@@ -147,10 +147,11 @@ fn trust() -> SignatureTrust {
             not_before: SecondsSinceTheEpoch(0),
         }])),
         moment: Some(JUDGED_AT),
+        work: judging_work,
     }
 }
 
-fn fresh_context(trusting: bool) -> ModuleContext<'static> {
+fn fresh_context(trusting: bool, judging_work: WorkMeter) -> ModuleContext<'static> {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -182,7 +183,7 @@ fn fresh_context(trusting: bool) -> ModuleContext<'static> {
         WorkMeter::unlimited(),
         &ProducedBytesHeld::default(),
     )
-    .with_signature_trust(trusting.then(trust))
+    .with_signature_trust(trusting.then(|| trust(judging_work)))
 }
 
 #[expect(clippy::panic)]
@@ -192,7 +193,7 @@ fn certificate_moduli(
     trusting: bool,
     table_written: Option<(u64, u64)>,
 ) -> Vec<usize> {
-    let mut context = fresh_context(trusting);
+    let mut context = fresh_context(trusting, work.clone());
     let mut moduli = Vec::new();
     let mut certificates =
         match WINDOWS_EXECUTABLE_SIGNATURES.open(Object::borrowed(object, work), &mut context) {

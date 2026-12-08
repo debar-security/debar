@@ -2,10 +2,11 @@ use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_DECODER_HISTORY, DEFAULT_LARGEST_FILE,
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PAGE_NORMALISED,
     DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED,
-    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
-    DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
-    DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
-    DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
+    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN,
+    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
+    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
+    DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
+    LARGEST_DECODER_HISTORY_TAKEN,
 };
 
 use debar_matching::{
@@ -71,6 +72,7 @@ pub enum SettingId {
     Files,
     Depth,
     ScanTime,
+    CertificateTrustTime,
     DecodedScriptSize,
     VbaModuleSize,
     RegularExpressionObjectSize,
@@ -169,7 +171,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 33] {
+pub fn settings_table() -> [Setting; 34] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -243,6 +245,21 @@ pub fn settings_table() -> [Setting; 33] {
             bound: Bound::Resource {
                 bounds: "the processor work of one scan",
                 sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::CertificateTrustTime,
+            scope: Scope::Limits,
+            setting: "certificate-trust-time",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_LONGEST_CERTIFICATE_TRUST.milliseconds()),
+            },
+            does: "The work one scan may do deciding whether Windows executables are trusted by their Authenticode signatures, converted from this time by the same fixed rate as `limits.scan-time` and counted apart from it: reading and checking signatures and certificates, and scanning a signed executable's certificate table before its signature may trust it. Once it is spent, no further executable in the scan is trusted by its signature, each is scanned as any other, and no limit is named, since nothing is left unscanned. This work never draws on `limits.scan-time`, so turning `matching.certificate-trust` on or off leaves the scan's own work allowance unchanged.",
+            bound: Bound::Resource {
+                bounds: "the processor work one scan spends deciding signature trust, beside the work `limits.scan-time` allows",
+                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; a scan's processor work is at most the sum of this and `limits.scan-time`; a legitimate signature takes a small fraction of the default",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

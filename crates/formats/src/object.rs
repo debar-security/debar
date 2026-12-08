@@ -95,6 +95,17 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
+    pub fn charging(&self, work: WorkMeter) -> Self {
+        Self {
+            whole: Rc::clone(&self.whole),
+            source: self.source,
+            start: self.start,
+            length: self.length,
+            work,
+        }
+    }
+
+    #[must_use]
     pub fn onward_from(&self, offset: u64) -> Option<Self> {
         self.window(offset, self.length.checked_sub(offset)?)
     }

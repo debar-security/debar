@@ -123,6 +123,7 @@ fn context() -> ModuleContext<'static> {
     .with_signature_trust(Some(SignatureTrust {
         rules: Rc::new(the_trusting_root()),
         moment: Some(JUDGED_AT),
+        work: WorkMeter::unlimited(),
     }))
 }
 

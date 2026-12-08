@@ -89,6 +89,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::Files
             | SettingId::Depth
             | SettingId::ScanTime
+            | SettingId::CertificateTrustTime
             | SettingId::DecodedScriptSize
             | SettingId::VbaModuleSize
             | SettingId::RegularExpressionObjectSize
@@ -452,6 +453,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ScanTime, Value::Amount(amount)) => {
             limits.longest_scan = amount.limit().map(ScanTime::from_milliseconds);
         }
+        (SettingId::CertificateTrustTime, Value::Amount(amount)) => {
+            limits.longest_certificate_trust = amount.limit().map(ScanTime::from_milliseconds);
+        }
         (SettingId::DecodedScriptSize, Value::Amount(amount)) => {
             limits.most_decoded_script_bytes = amount.limit();
         }
@@ -540,6 +544,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::Files
             | SettingId::Depth
             | SettingId::ScanTime
+            | SettingId::CertificateTrustTime
             | SettingId::DecodedScriptSize
             | SettingId::VbaModuleSize
             | SettingId::RegularExpressionObjectSize
