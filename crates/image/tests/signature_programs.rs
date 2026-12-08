@@ -69,6 +69,21 @@ impl Seeded {
     fn word(&mut self) -> u32 {
         u32::try_from(self.next() & u64::from(u32::MAX)).unwrap()
     }
+
+    fn byte(&mut self) -> u8 {
+        self.word().to_le_bytes()[0]
+    }
+
+    fn width(&mut self) -> Width {
+        self.pick(&WIDTHS)
+    }
+
+    fn argument_range(&mut self) -> ArgumentRange {
+        ArgumentRange {
+            first: self.word(),
+            count: self.word(),
+        }
+    }
 }
 
 const WIDTHS: [Width; 5] = [
@@ -116,137 +131,216 @@ const HOST_CALLS: [HostCall; 9] = [
     HostCall::CheckTextNotEmpty,
 ];
 
-#[allow(clippy::too_many_lines)]
+const INSTRUCTION_KINDS: [fn(&mut Seeded) -> ProgramInstruction; 23] = [
+    arithmetic,
+    shift,
+    compare,
+    select,
+    copy,
+    resize,
+    sign_extend,
+    constant,
+    byte_swap,
+    element_address,
+    member_address,
+    load,
+    store,
+    fill_memory,
+    copy_memory,
+    compare_memory,
+    branch,
+    jump,
+    call,
+    host,
+    return_value,
+    |_| ProgramInstruction::ReturnNothing,
+    |_| ProgramInstruction::Abort,
+];
+
 fn instruction(seed: &mut Seeded) -> ProgramInstruction {
-    let width = seed.pick(&WIDTHS);
-    let destination = seed.word();
-    let range = ArgumentRange {
-        first: seed.word(),
-        count: seed.word(),
-    };
-    match seed.below(23) {
-        0 => ProgramInstruction::Arithmetic {
-            operation: seed.pick(&ARITHMETIC),
-            width,
-            destination,
-            left: seed.operand(),
-            right: seed.operand(),
-        },
-        1 => ProgramInstruction::Shift {
-            shift: seed.pick(&[Shift::Left, Shift::RightLogical, Shift::RightArithmetic]),
-            width,
-            widest_amount: seed.word().to_le_bytes()[0],
-            destination,
-            value: seed.operand(),
-            amount: seed.operand(),
-        },
-        2 => ProgramInstruction::Compare {
-            comparison: seed.pick(&COMPARISONS),
-            width,
-            destination,
-            left: seed.operand(),
-            right: seed.operand(),
-        },
-        3 => ProgramInstruction::Select {
-            width,
-            destination,
-            condition: seed.operand(),
-            if_set: seed.operand(),
-            if_clear: seed.operand(),
-        },
-        4 => ProgramInstruction::Copy {
-            width,
-            destination,
-            source: seed.operand(),
-        },
-        5 => ProgramInstruction::Resize {
-            from: seed.pick(&WIDTHS),
-            to: width,
-            destination,
-            source: seed.operand(),
-        },
-        6 => ProgramInstruction::SignExtend {
-            from: seed.pick(&WIDTHS),
-            sign_bit: seed.word().to_le_bytes()[0],
-            to: width,
-            destination,
-            source: seed.operand(),
-        },
-        7 => ProgramInstruction::Constant {
-            width,
-            destination,
-            value: seed.word(),
-        },
-        8 => ProgramInstruction::ByteSwap {
-            width,
-            destination,
-            source: seed.operand(),
-        },
-        9 => ProgramInstruction::ElementAddress {
-            destination,
-            base: seed.operand(),
-            index: seed.operand(),
-            index_width: width,
-            scale: seed.word(),
-        },
-        10 => ProgramInstruction::MemberAddress {
-            destination,
-            base: seed.operand(),
-            offset: seed.word(),
-        },
-        11 => ProgramInstruction::Load {
-            width,
-            destination,
-            address: seed.operand(),
-        },
-        12 => ProgramInstruction::Store {
-            width,
-            value: seed.operand(),
-            address: seed.operand(),
-        },
-        13 => ProgramInstruction::FillMemory {
-            address: seed.operand(),
-            value: seed.operand(),
-            length: seed.operand(),
-            length_width: width,
-        },
-        14 => ProgramInstruction::CopyMemory {
-            to: seed.operand(),
-            from: seed.operand(),
-            length: seed.operand(),
-            length_width: width,
-        },
-        15 => ProgramInstruction::CompareMemory {
-            width,
-            destination,
-            left: seed.operand(),
-            right: seed.operand(),
-            length: seed.operand(),
-            length_width: seed.pick(&WIDTHS),
-        },
-        16 => ProgramInstruction::Branch {
-            condition: seed.operand(),
-            if_set: seed.word(),
-            if_clear: seed.word(),
-        },
-        17 => ProgramInstruction::Jump { to: seed.word() },
-        18 => ProgramInstruction::Call {
-            function: seed.word(),
-            destination,
-            arguments: range,
-        },
-        19 => ProgramInstruction::Host {
-            call: seed.pick(&HOST_CALLS),
-            width,
-            destination,
-            arguments: range,
-        },
-        20 => ProgramInstruction::Return {
-            width,
-            value: seed.operand(),
-        },
-        21 => ProgramInstruction::ReturnNothing,
-        _ => ProgramInstruction::Abort,
+    seed.pick(&INSTRUCTION_KINDS)(seed)
+}
+
+fn arithmetic(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Arithmetic {
+        operation: seed.pick(&ARITHMETIC),
+        width: seed.width(),
+        destination: seed.word(),
+        left: seed.operand(),
+        right: seed.operand(),
+    }
+}
+
+fn shift(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Shift {
+        shift: seed.pick(&[Shift::Left, Shift::RightLogical, Shift::RightArithmetic]),
+        width: seed.width(),
+        widest_amount: seed.byte(),
+        destination: seed.word(),
+        value: seed.operand(),
+        amount: seed.operand(),
+    }
+}
+
+fn compare(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Compare {
+        comparison: seed.pick(&COMPARISONS),
+        width: seed.width(),
+        destination: seed.word(),
+        left: seed.operand(),
+        right: seed.operand(),
+    }
+}
+
+fn select(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Select {
+        width: seed.width(),
+        destination: seed.word(),
+        condition: seed.operand(),
+        if_set: seed.operand(),
+        if_clear: seed.operand(),
+    }
+}
+
+fn copy(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Copy {
+        width: seed.width(),
+        destination: seed.word(),
+        source: seed.operand(),
+    }
+}
+
+fn resize(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Resize {
+        from: seed.width(),
+        to: seed.width(),
+        destination: seed.word(),
+        source: seed.operand(),
+    }
+}
+
+fn sign_extend(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::SignExtend {
+        from: seed.width(),
+        sign_bit: seed.byte(),
+        to: seed.width(),
+        destination: seed.word(),
+        source: seed.operand(),
+    }
+}
+
+fn constant(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Constant {
+        width: seed.width(),
+        destination: seed.word(),
+        value: seed.word(),
+    }
+}
+
+fn byte_swap(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::ByteSwap {
+        width: seed.width(),
+        destination: seed.word(),
+        source: seed.operand(),
+    }
+}
+
+fn element_address(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::ElementAddress {
+        destination: seed.word(),
+        base: seed.operand(),
+        index: seed.operand(),
+        index_width: seed.width(),
+        scale: seed.word(),
+    }
+}
+
+fn member_address(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::MemberAddress {
+        destination: seed.word(),
+        base: seed.operand(),
+        offset: seed.word(),
+    }
+}
+
+fn load(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Load {
+        width: seed.width(),
+        destination: seed.word(),
+        address: seed.operand(),
+    }
+}
+
+fn store(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Store {
+        width: seed.width(),
+        value: seed.operand(),
+        address: seed.operand(),
+    }
+}
+
+fn fill_memory(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::FillMemory {
+        address: seed.operand(),
+        value: seed.operand(),
+        length: seed.operand(),
+        length_width: seed.width(),
+    }
+}
+
+fn copy_memory(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::CopyMemory {
+        to: seed.operand(),
+        from: seed.operand(),
+        length: seed.operand(),
+        length_width: seed.width(),
+    }
+}
+
+fn compare_memory(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::CompareMemory {
+        width: seed.width(),
+        destination: seed.word(),
+        left: seed.operand(),
+        right: seed.operand(),
+        length: seed.operand(),
+        length_width: seed.width(),
+    }
+}
+
+fn branch(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Branch {
+        condition: seed.operand(),
+        if_set: seed.word(),
+        if_clear: seed.word(),
+    }
+}
+
+fn jump(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Jump { to: seed.word() }
+}
+
+fn call(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Call {
+        function: seed.word(),
+        destination: seed.word(),
+        arguments: seed.argument_range(),
+    }
+}
+
+fn host(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Host {
+        call: seed.pick(&HOST_CALLS),
+        width: seed.width(),
+        destination: seed.word(),
+        arguments: seed.argument_range(),
+    }
+}
+
+fn return_value(seed: &mut Seeded) -> ProgramInstruction {
+    ProgramInstruction::Return {
+        width: seed.width(),
+        value: seed.operand(),
     }
 }
 
@@ -260,7 +354,7 @@ fn program(seed: &mut Seeded) -> SignatureProgram {
             arguments: (0..seed.below(6))
                 .map(|_| Argument {
                     value: seed.operand(),
-                    width: seed.pick(&WIDTHS),
+                    width: seed.width(),
                     to: seed.word(),
                 })
                 .collect(),
