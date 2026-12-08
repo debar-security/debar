@@ -42,6 +42,7 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - A file at a higher offset in that folder holds only bytes the folder still had when its data ended, and is empty when it had none.
 - A file listed after it at a lower offset in that folder holds the same bytes it holds when listed first.
 - An LZX file holds the whole 32 KiB frames its folder decoded before the damage, and nothing of the frame being decoded.
+- An LZX frame whose uncompressed data lacks only its last one or two bytes at the end of the folder's data is kept, with zeros in their place, and the file names `damaged-structure`.
 - After an LZX folder fails to decode, a file at a higher offset in that folder is empty.
 - An LZX folder whose last data block is first read after its last frame has begun decodes that frame as a whole 32 KiB, so the frame is lost however valid its data, and the file names `damaged-structure`; split so that the last block is read sooner, the same data decodes whole.
 - A file left shorter than it declares, or empty, or decoded at or after an MSZIP block that failed to decode, names `damaged-structure` among the limits reached.

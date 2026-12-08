@@ -259,7 +259,7 @@ impl<'s> ModuleContext<'s> {
             .then(|| ChargedRoom::charged_to(&self.produced_bytes_held, bytes))
     }
 
-    pub fn history(&self, length: usize) -> Result<DecoderHistory, Limit> {
+    pub(crate) fn history(&self, length: usize) -> Result<DecoderHistory, Limit> {
         DecoderHistory::within(
             &self.decoder_history_held,
             self.largest_decoder_history,
@@ -268,7 +268,7 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub fn decoder_history_left(&self) -> u64 {
+    pub(crate) fn decoder_history_left(&self) -> u64 {
         self.largest_decoder_history
             .saturating_sub(self.decoder_history_held.bytes())
     }
