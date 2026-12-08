@@ -15,6 +15,7 @@ use debar_image::{
 };
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
+use debar_platform::threads::ThreadCount;
 use debar_scan::{
     CertificateTrust, Completion, Facts, FinishedObject, FormatModules, LayerId, Limit, Matching,
     ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime,
@@ -257,7 +258,7 @@ const MEMORY_THE_STORE_WORKS_IN: u64 =
 #[test]
 fn a_certificate_table_the_store_cannot_make_room_for_never_trusts() {
     let no_spill_directory = std::path::Path::new("/nonexistent/debar-signature-trust");
-    let spill = ProcessSpill::in_directory(no_spill_directory);
+    let spill = ProcessSpill::in_directory(no_spill_directory, ThreadCount::ONE);
     let room = 2 * STORE_CHUNK_BYTES + MEMORY_THE_STORE_WORKS_IN;
     let table_past_the_free_room =
         vec![0u8; usize::try_from(room - STORE_CHUNK_BYTES / 2).unwrap()];

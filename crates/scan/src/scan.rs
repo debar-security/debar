@@ -1722,22 +1722,38 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<bool, ScanFailure> {
         let image = self.image;
         let mut trusted_from = None;
-        for layer in self.layers.each_from_the_current_up() {
-            let length = layer.bytes.length();
-            let need = whole_object_trust_digest_need(image, length)?;
-            if need.is_empty() {
-                continue;
-            }
-            let digests = match work {
-                TrustWork::UnstoppedForADetection => {
-                    let meter = layer.bytes.work();
-                    meter.unstopped_while(|| layer.digests(need))?
+        let mut levels_up = 0;
+        loop {
+            let read = {
+                let Some(layer) = self.layers.each_from_the_current_up().nth(levels_up) else {
+                    break;
+                };
+                let length = layer.bytes.length();
+                let need = whole_object_trust_digest_need(image, length)?;
+                if need.is_empty() {
+                    None
+                } else {
+                    let digests = match work {
+                        TrustWork::UnstoppedForADetection => {
+                            let meter = layer.bytes.work();
+                            meter.unstopped_while(|| layer.digests(need))?
+                        }
+                        TrustWork::Charged => layer.digests(need)?,
+                    };
+                    Some((length, layer.id, digests))
                 }
-                TrustWork::Charged => layer.digests(need)?,
             };
-            if whole_object_trust(image, length, &digests)? == Trust::Trusted {
-                trusted_from = Some(layer.id);
-                break;
+            if let Some((length, id, digests)) = read {
+                if self.observer.records_sightings() {
+                    let sighting = self
+                        .layers
+                        .sighting_from(levels_up, Sight::TrustTested(digests));
+                    self.observer.sighted(sighting);
+                }
+                if whole_object_trust(image, length, &digests)? == Trust::Trusted {
+                    trusted_from = Some(id);
+                    break;
+                }
             }
             levels_up = levels_up.saturating_add(1);
         }
