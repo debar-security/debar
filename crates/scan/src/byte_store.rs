@@ -91,6 +91,7 @@ impl KeptBytes {
                     extent: 0,
                     units: Vec::new(),
                     producing: false,
+                    residence: Residence::HeldWhileThereIsRoom,
                     held: self.held.clone(),
                     settings: self.settings,
                     fault: None,
@@ -159,7 +160,11 @@ impl Drop for KeptBytes {
 
 impl ByteStore for KeptBytes {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-        self.stack().produce()
+        self.stack().produce(Residence::HeldWhileThereIsRoom)
+    }
+
+    fn produce_out_of_memory(&self) -> Result<Box<dyn Production>, StoreError> {
+        self.stack().produce(Residence::OutOfMemoryOnceSettled)
     }
 
     fn memory_it_can_give_back(&self) -> u64 {
@@ -176,11 +181,11 @@ impl ByteStore for KeptBytes {
 }
 
 impl SharedStack {
-    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+    fn produce(&self, residence: Residence) -> Result<Box<dyn Production>, StoreError> {
         let Some(stack) = self.itself.upgrade() else {
             return Err(StoreError::Fault(StoreFault::ProducedWhileProducing));
         };
-        let unit = self.stack.borrow_mut().begin_a_unit()?;
+        let unit = self.stack.borrow_mut().begin_a_unit(residence)?;
         Ok(Box::new(UnitBeingProduced {
             stack,
             unit,
@@ -207,6 +212,7 @@ struct Stack {
     extent: u64,
     units: Vec<UnitPlace>,
     producing: bool,
+    residence: Residence,
     held: ProducedBytesHeld,
     settings: KeptBytesSettings,
     fault: Option<StoreFault>,
@@ -245,12 +251,19 @@ struct UnitPlace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct UnitIndex(usize);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Residence {
+    HeldWhileThereIsRoom,
+    OutOfMemoryOnceSettled,
+}
+
 impl Stack {
-    fn begin_a_unit(&mut self) -> Result<UnitIndex, StoreError> {
+    fn begin_a_unit(&mut self, residence: Residence) -> Result<UnitIndex, StoreError> {
         if self.producing {
             return Err(StoreError::Fault(StoreFault::ProducedWhileProducing));
         }
         self.producing = true;
+        self.residence = residence;
         self.units.push(UnitPlace {
             start: self.extent,
             length: 0,
@@ -307,7 +320,11 @@ impl Stack {
     }
 
     fn settle(&mut self, index: usize) -> Result<(), StoreError> {
-        if self.room_to_hold_a_chunk() {
+        let held_in_memory = match self.residence {
+            Residence::HeldWhileThereIsRoom => self.room_to_hold_a_chunk(),
+            Residence::OutOfMemoryOnceSettled => false,
+        };
+        if held_in_memory {
             if let Some(Chunk::InMemory { held, .. }) = self.chunks.get_mut(index) {
                 *held = Some(ChargedRoom::charged_to(&self.held, CHUNK_LENGTH));
                 self.chunks_held = self.chunks_held.saturating_add(1);
@@ -436,6 +453,7 @@ impl Stack {
 
     fn finish(&mut self) {
         self.producing = false;
+        self.residence = Residence::HeldWhileThereIsRoom;
     }
 
     fn free(&mut self, unit: UnitIndex) {

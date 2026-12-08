@@ -9,6 +9,10 @@ use crate::limits::Limit;
 pub trait ByteStore {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError>;
 
+    fn produce_out_of_memory(&self) -> Result<Box<dyn Production>, StoreError> {
+        self.produce()
+    }
+
     fn memory_it_can_give_back(&self) -> u64;
 
     fn give_back_memory(&self, bytes: u64);

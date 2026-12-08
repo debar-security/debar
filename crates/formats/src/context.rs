@@ -128,6 +128,13 @@ impl<'s> ModuleContext<'s> {
         }
     }
 
+    pub fn produce_out_of_memory(&self) -> Result<Box<dyn Production>, StoreError> {
+        match self.store {
+            Some(store) => store.produce_out_of_memory(),
+            None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
+        }
+    }
+
     #[must_use]
     pub fn with_signature_trust(mut self, signature_trust: Option<SignatureTrust>) -> Self {
         self.signature_trust = signature_trust.map(Rc::new);

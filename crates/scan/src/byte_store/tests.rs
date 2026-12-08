@@ -73,6 +73,24 @@ fn bytes_produced_within_memory_are_read_back_as_written_without_a_spill() {
     miri,
     ignore = "the spill locks memory and reads /proc, which Miri cannot"
 )]
+fn bytes_produced_out_of_memory_hold_no_chunk_once_it_leaves_the_top() {
+    let (kept, held) = kept_within(12 * CHUNK_LENGTH, a_spill());
+    let bytes = counting(5 * 128 * 1024 + 17);
+
+    let mut production = kept.produce_out_of_memory().unwrap();
+    production.write(&bytes).unwrap();
+    let unit = production.finished();
+
+    assert_eq!(read_whole(&*unit), bytes);
+    assert_eq!(held.bytes(), 0);
+    assert_eq!(kept.chunks_spilled(), 4);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
 fn bytes_beyond_memory_are_spilled_and_read_back_as_written_in_any_order() {
     let (kept, held) = kept_within(CHUNK_LENGTH + MEMORY_THE_STORE_WORKS_IN, a_spill());
     let outer = counting(3 * 128 * 1024 + 5);

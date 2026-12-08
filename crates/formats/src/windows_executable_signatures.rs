@@ -316,7 +316,7 @@ fn table_held_once(
     table: CertificateTable,
     context: &ModuleContext,
 ) -> Result<Rc<dyn ObjectBytes>, ModuleError> {
-    let mut production = context.produce()?;
+    let mut production = context.produce_out_of_memory()?;
     let mut piece = [0u8; TABLE_COPIED_IN_PIECES_OF];
     let mut copied = 0u64;
     while copied < table.length {
