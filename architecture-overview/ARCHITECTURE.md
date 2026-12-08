@@ -187,6 +187,7 @@ Everything Debar knows it did not hand to matching is a **record** with its caus
 | **not built** | required content Debar does not produce yet, a Constitution §1 floor gap tracked per part | as the rest of the scan |
 | **unsupported** | inside a supported structure, content stored by a method no supported format defines a way to open, such as a member compressed by an unknown method | as the rest of the scan |
 | **encrypted** | content that needs a key; whatever the signatures expect to see without one is still matched | as the rest of the scan |
+| **program fault** | a signature program's run failed for its own reason (an access outside a region, a division by zero, the call depth, an abort), so the check it makes was not finished; a run a Debar bound stopped is that limit instead | as the rest of the scan |
 | **program stop** | a signature program at a hook point stopped a module's walk of an object, as the format lets it, leaving what the module had not handed over | as the rest of the scan |
 | **damage** | a data error that ends a walk or a decode before its object's end, leaving the rest; it also gives a `broken-structure` finding | as the rest of the scan |
 
