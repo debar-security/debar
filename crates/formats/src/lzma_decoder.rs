@@ -283,12 +283,14 @@ impl LzmaDecoder {
         }
         self.pass_began_at = self.produced;
         if !self.started {
-            let Some(&[first, c0, c1, c2, c3]) = input.get(..RANGE_CODER_START_BYTES) else {
+            match input.first() {
+                None => return LzmaStop::InputShort,
+                Some(0) => {}
+                Some(_) => return self.stop(LzmaStop::Corrupt),
+            }
+            let Some(&[_, c0, c1, c2, c3]) = input.get(..RANGE_CODER_START_BYTES) else {
                 return LzmaStop::InputShort;
             };
-            if first != 0 {
-                return self.stop(LzmaStop::Corrupt);
-            }
             self.code = u32::from_be_bytes([c0, c1, c2, c3]);
             self.started = true;
             *consumed = RANGE_CODER_START_BYTES;
@@ -674,5 +676,24 @@ mod tests {
                 .decode(&stream, &mut output, usize::MAX);
         assert_eq!(decoded.stop, LzmaStop::Corrupt);
         assert_eq!(output, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn a_first_byte_is_checked_before_the_rest_of_the_start_arrives() {
+        let (properties, _) = compressed(&body(), true);
+        for (start, stop) in [
+            (&[1u8][..], LzmaStop::Corrupt),
+            (&[1, 0], LzmaStop::Corrupt),
+            (&[0], LzmaStop::InputShort),
+            (&[], LzmaStop::InputShort),
+        ] {
+            let mut output = Vec::new();
+            let decoded = LzmaDecoder::new(properties, BOUNDS).unwrap().decode(
+                start,
+                &mut output,
+                usize::MAX,
+            );
+            assert_eq!(decoded.stop, stop, "{start:?}");
+        }
     }
 }

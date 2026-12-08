@@ -393,6 +393,22 @@ fn corrupt_lzma_data_in_a_flash_file_keeps_the_body_decoded_before_its_decoding_
         "Corrupt LZMA Data In A Flash File Keeps The Body Decoded Before Its Decoding Pass";
     let (directory, compiled) = databases("flash-lzma-corrupt");
     check_measured(&directory, &compiled.image, CORRUPT_DATA_CASES, REQUIREMENT);
+
+    let found = |data: &[u8]| {
+        objects(
+            &directory,
+            &compiled.image,
+            &flash_zws(data, 1000, DICTIONARY),
+            &[],
+        )
+    };
+    for short_and_corrupt in [&[1u8][..], &[1, 0, 0]] {
+        no_child(&found(short_and_corrupt), REQUIREMENT);
+    }
+    let header_alone = header(*b"FWS", 1000);
+    for short_and_sound in [&[0u8][..], &[0, 0, 0]] {
+        assert_child_is(&found(short_and_sound), &header_alone, REQUIREMENT);
+    }
 }
 
 #[test]
