@@ -105,7 +105,7 @@ Debar adds no authentication, TLS or network policy of its own to any of them: t
 - **The spill is always encrypted,** with a key held only in locked memory and never written, and no setting turns that off.
 - **Load never changes a verdict.** A scan short of room waits a bounded time, oldest first, then fails. Unless its answer was already final, as early verdict defines it, that result is not final: the detections found so far, marked partial, with no verdict. The interface retries it, or answers it as an error the caller retries, and the retry gives the scan's whole result.
 - **What the signatures expect to see is never given up for what Debar adds.** Content Debar adds beyond it never changes what that content gives, its bounds, its charge or where it is kept. It counts against the nesting limit and against budgets of its own, never spills, waits or makes a scan fail, and is left out only by those, never for memory, with a finding naming why.
-- **Everything not scanned is reported with its cause,** and a scan that leaves any content unscanned, whether a limit, damage, encryption or a part not yet built left it, is never reported as nothing found.
+- **Everything not scanned is reported with its cause,** and a scan that leaves any content unscanned, whether a limit, damage, encryption or a part not yet built left it, is never reported as nothing found. What Debar does not scan, and why, is in [docs/not-scanned.md](./docs/not-scanned.md).
 
 How this is built is in [ARCHITECTURE.md](./architecture-overview/ARCHITECTURE.md), "Where an object's bytes live".
 
