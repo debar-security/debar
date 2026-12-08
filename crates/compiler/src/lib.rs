@@ -23,6 +23,11 @@ pub enum CompileError {
     Database(DatabaseError),
     Build(BuildError),
     BuiltImageUnreadable(ImageError),
+    LargerThanAllowed {
+        path: PathBuf,
+        bytes: u64,
+        most_bytes: u64,
+    },
 }
 
 impl fmt::Display for CompileError {
@@ -40,6 +45,15 @@ impl fmt::Display for CompileError {
             Self::BuiltImageUnreadable(error) => {
                 write!(formatter, "the image just built does not open: {error}")
             }
+            Self::LargerThanAllowed {
+                path,
+                bytes,
+                most_bytes,
+            } => write!(
+                formatter,
+                "{} would take {bytes} bytes, more than the {most_bytes} bytes this compile may write to one file",
+                path.display()
+            ),
         }
     }
 }
@@ -85,12 +99,33 @@ pub fn compile_to_files(
     databases: &[&Path],
     image_path: &Path,
     report_path: &Path,
+    most_file_bytes: Option<u64>,
 ) -> Result<Compilation, CompileError> {
     let compilation = compile_directories(databases)?;
     let report = account_report(&compilation.account, &compilation.image)
         .map_err(CompileError::BuiltImageUnreadable)?;
+    let report = report.to_string();
+    if let Some(most_bytes) = most_file_bytes {
+        for (path, contents) in [
+            (image_path, &compilation.image[..]),
+            (report_path, report.as_bytes()),
+        ] {
+            refuse_past(path, contents, most_bytes)?;
+        }
+    }
     publish_read_only_file(image_path, &compilation.image).map_err(CompileError::Filesystem)?;
-    write_file_atomically(report_path, report.to_string().as_bytes())
-        .map_err(CompileError::Filesystem)?;
+    write_file_atomically(report_path, report.as_bytes()).map_err(CompileError::Filesystem)?;
     Ok(compilation)
+}
+
+fn refuse_past(path: &Path, contents: &[u8], most_bytes: u64) -> Result<(), CompileError> {
+    let bytes = u64::try_from(contents.len()).unwrap_or(u64::MAX);
+    if bytes > most_bytes {
+        return Err(CompileError::LargerThanAllowed {
+            path: path.to_path_buf(),
+            bytes,
+            most_bytes,
+        });
+    }
+    Ok(())
 }

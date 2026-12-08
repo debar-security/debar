@@ -5,17 +5,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
-use debar_compiler::{CONFINEMENT_LINE_PREFIX, compile_to_files};
+use debar_compiler::{CONFINEMENT_LINE_PREFIX, CompileError, compile_to_files};
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
-    Confinement, MemoryLimit, MissingFilter, confine_this_process, limit_this_process_memory,
+    Confinement, FileSizeLimit, MemoryLimit, MissingFilter, confine_this_process,
+    limit_each_file_this_process_writes, limit_this_process_memory,
 };
 
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
-                     [--most-memory BYTES] [--confine [--confinement-required]]\n\
+                     [--most-memory BYTES] [--most-file-bytes BYTES] [--confine [--confinement-required]]\n\
   Compiles every database in each DIRECTORY into the image FILE, and writes an account of every\n\
   database line (compiled, left out, or not yet compiled) to the account FILE as JSON.\n\
-  --most-memory limits this process's memory to BYTES before it reads a byte. --confine limits\n\
+  --most-memory limits this process's memory to BYTES before it reads a byte. --most-file-bytes\n\
+  refuses an image or account larger than BYTES, and limits each file this process writes to it. --confine limits\n\
   it, before it reads a byte, to reading the DIRECTORYs and writing the folders of FILE, with no\n\
   socket and no program started; where the system cannot, it compiles unconfined and says so,\n\
   unless --confinement-required, when it ends without compiling.";
@@ -23,12 +25,14 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
 const USAGE_REFUSED: u8 = 2;
 const CURRENT_FOLDER: &str = ".";
 const CONFINEMENT_REFUSED: u8 = 3;
+const LARGER_THAN_ALLOWED: u8 = 4;
 
 struct Request {
     databases: Vec<PathBuf>,
     image: PathBuf,
     account: PathBuf,
     most_memory: Option<u64>,
+    most_file_bytes: Option<u64>,
     confinement: ConfinementAsked,
 }
 
@@ -67,12 +71,12 @@ fn main() -> ExitCode {
     if let Err(code) = bound_this_process(&request) {
         return code;
     }
-    compile(&request.databases, &request.image, &request.account)
+    compile(&request)
 }
 
-fn compile(databases: &[PathBuf], image: &Path, account: &Path) -> ExitCode {
-    let databases: Vec<&Path> = databases.iter().map(PathBuf::as_path).collect();
-    match compile_to_files(&databases, image, account) {
+fn compile(request: &Request) -> ExitCode {
+    let (image, account) = (&request.image, &request.account);
+    match compile_to_files(&request.reading(), image, account, request.most_file_bytes) {
         Ok(compilation) => {
             let compiled: usize = compilation
                 .account
@@ -88,6 +92,10 @@ fn compile(databases: &[PathBuf], image: &Path, account: &Path) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+        Err(error @ CompileError::LargerThanAllowed { .. }) => {
+            eprintln!("debar-compiler: {error}");
+            ExitCode::from(LARGER_THAN_ALLOWED)
+        }
         Err(error) => {
             eprintln!("debar-compiler: {error}");
             ExitCode::FAILURE
@@ -101,6 +109,18 @@ fn bound_this_process(request: &Request) -> Result<(), ExitCode> {
             Ok(MemoryLimit::Set) => {}
             Ok(MemoryLimit::NotEnforcedHere) => {
                 eprintln!("debar-compiler: this system does not enforce a memory limit");
+            }
+            Err(error) => {
+                eprintln!("debar-compiler: {error}");
+                return Err(ExitCode::FAILURE);
+            }
+        }
+    }
+    if let Some(most_bytes) = request.most_file_bytes {
+        match limit_each_file_this_process_writes(most_bytes) {
+            Ok(FileSizeLimit::Set) => {}
+            Ok(FileSizeLimit::NotEnforcedHere) => {
+                eprintln!("debar-compiler: this system does not enforce a file-size limit");
             }
             Err(error) => {
                 eprintln!("debar-compiler: {error}");
@@ -153,6 +173,7 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
     let mut image = None;
     let mut account = None;
     let mut most_memory = None;
+    let mut most_file_bytes = None;
     let mut confinement = ConfinementAsked::None;
     let mut arguments = arguments.into_iter();
     while let Some(flag) = arguments.next() {
@@ -175,6 +196,9 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
             "--most-memory" if most_memory.is_none() => {
                 most_memory = Some(value.to_str()?.parse().ok()?);
             }
+            "--most-file-bytes" if most_file_bytes.is_none() => {
+                most_file_bytes = Some(value.to_str()?.parse().ok()?);
+            }
             _ => return None,
         }
     }
@@ -186,6 +210,7 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
         image: image?,
         account: account?,
         most_memory,
+        most_file_bytes,
         confinement,
     })
 }

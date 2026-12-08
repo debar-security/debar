@@ -3,11 +3,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use debar_clamav_update_rules::VerificationError;
+
+use crate::compiler_child::CompileFailure;
 use debar_platform::clock::ClockBeforeTheEpoch;
 use debar_platform::filesystem::{
     FilesystemError, FolderLockError, FolderRefusal, InvalidFileName, TimedReadError,
 };
-use debar_platform::process::{HowItEnded, ProcessError};
+use debar_platform::process::ProcessError;
 use debar_platform::randomness::RandomnessUnavailable;
 
 use crate::database_set::FloorSource;
@@ -60,13 +62,7 @@ pub enum UpdateError {
     Randomness(RandomnessUnavailable),
     Process(ProcessError),
     CompilerName(InvalidFileName),
-    ChildFailed {
-        how: HowItEnded,
-        error_output: String,
-    },
-    Unconfined {
-        error_output: String,
-    },
+    Compile(CompileFailure),
     ImageRefused {
         reason: String,
     },
@@ -158,14 +154,7 @@ impl fmt::Display for UpdateError {
             Self::Randomness(error) => write!(formatter, "{error}"),
             Self::Process(error) => write!(formatter, "{error}"),
             Self::CompilerName(error) => write!(formatter, "{error}"),
-            Self::ChildFailed { how, error_output } => {
-                write_child_failure(formatter, how, error_output)
-            }
-            Self::Unconfined { error_output } => write!(
-                formatter,
-                "the compiler could not be confined and confinement.required is on: {}",
-                error_output.trim_end()
-            ),
+            Self::Compile(failure) => write!(formatter, "{failure}"),
             Self::ImageRefused { reason } => write!(
                 formatter,
                 "the new image does not pass the check a scanner makes: {reason}"
@@ -200,19 +189,4 @@ fn write_a_database_s_age(
             max_age.as_secs()
         ),
     }
-}
-
-fn write_child_failure(
-    formatter: &mut fmt::Formatter<'_>,
-    how: &HowItEnded,
-    error_output: &str,
-) -> fmt::Result {
-    let how = match how {
-        HowItEnded::Exited(code) => format!("ended with {code}"),
-        HowItEnded::EndedBySignal(signal) => format!(
-            "was ended by signal {signal}, as an allocation past update.compile-memory ends it"
-        ),
-        HowItEnded::OutOfTime => "ran past update.compile-time and was ended".to_owned(),
-    };
-    write!(formatter, "the compiler {how}: {}", error_output.trim_end())
 }

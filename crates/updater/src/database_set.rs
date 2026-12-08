@@ -146,13 +146,6 @@ impl DatabaseSet {
         records.sort_by(|left, right| left.name.cmp(&right.name));
         records
     }
-
-    pub(crate) fn every_database_bytes(&self) -> u64 {
-        self.records()
-            .iter()
-            .map(|record| record.bytes)
-            .fold(0, u64::saturating_add)
-    }
 }
 
 fn refuse_unless_the_format_lists(record: &DatabaseRecord) -> Result<(), UpdateError> {
@@ -255,6 +248,7 @@ mod tests {
             compile_time: std::time::Duration::ZERO,
             download_size: 0,
             download_time: std::time::Duration::ZERO,
+            image_size: 0,
             confinement_required: false,
         }
     }

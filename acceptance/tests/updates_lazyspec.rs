@@ -399,6 +399,21 @@ fn the_compile_runs_in_its_own_process_within_update_compile_memory_and_update_c
 }
 
 #[test]
+fn an_update_refuses_an_image_larger_than_update_image_size() {
+    const REQUIREMENT: &str = "An Update Refuses An Image Larger Than update.image-size";
+    let deployment = Deployment::new("image-size", &EVERY_PINNED_FILE);
+    let output = deployment.update(&["--update.image-size=100MiB"]);
+    assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("update.image-size"),
+        "{REQUIREMENT}: {output:?}"
+    );
+
+    let output = deployment.update(&[]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+}
+
+#[test]
 fn a_change_to_update_own_databases_alone_publishes_a_new_generation() {
     const REQUIREMENT: &str = "A Change To update.own-databases Alone Publishes A New Generation";
     let deployment = Deployment::new("own-databases", &EVERY_PINNED_FILE);

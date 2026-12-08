@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::fmt;
 use std::path::Path;
 
 use debar_platform::filesystem::PlainFileName;
@@ -10,12 +11,59 @@ use crate::update_error::UpdateError;
 const COMPILER_PROGRAM: &str = "debar-compiler";
 const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
 const CONFINEMENT_REFUSED: i32 = 3;
+const LARGER_THAN_ALLOWED: i32 = 4;
 const CONFINED: &str = "confined";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompileConfinement {
     Confined,
     Unconfined { reported: String },
+}
+
+#[derive(Debug)]
+pub enum CompileFailure {
+    ChildFailed {
+        how: HowItEnded,
+        error_output: String,
+    },
+    Unconfined {
+        error_output: String,
+    },
+    ImageLargerThanAllowed {
+        most_bytes: u64,
+        error_output: String,
+    },
+}
+
+impl fmt::Display for CompileFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (failure, error_output) = match self {
+            Self::ChildFailed { how, error_output } => (
+                match how {
+                    HowItEnded::Exited(code) => format!("the compiler ended with {code}"),
+                    HowItEnded::EndedBySignal(signal) => format!(
+                        "the compiler was ended by signal {signal}, as an allocation past update.compile-memory ends it"
+                    ),
+                    HowItEnded::OutOfTime => {
+                        "the compiler ran past update.compile-time and was ended".to_owned()
+                    }
+                },
+                error_output,
+            ),
+            Self::Unconfined { error_output } => (
+                "the compiler could not be confined and confinement.required is on".to_owned(),
+                error_output,
+            ),
+            Self::ImageLargerThanAllowed {
+                most_bytes,
+                error_output,
+            } => (
+                format!("the compiled image is larger than update.image-size, {most_bytes} bytes"),
+                error_output,
+            ),
+        };
+        write!(formatter, "{failure}: {}", error_output.trim_end())
+    }
 }
 
 pub(crate) fn compile_in_a_child(
@@ -47,6 +95,8 @@ fn run_compiler(
     arguments.extend([
         "--most-memory".into(),
         settings.compile_memory.to_string().into(),
+        "--most-file-bytes".into(),
+        settings.image_size.to_string().into(),
         "--confine".into(),
     ]);
     if settings.confinement_required {
@@ -58,9 +108,20 @@ fn run_compiler(
     match end.how {
         HowItEnded::Exited(0) => Ok(confinement_reported(&error_output)),
         HowItEnded::Exited(CONFINEMENT_REFUSED) if settings.confinement_required => {
-            Err(UpdateError::Unconfined { error_output })
+            Err(UpdateError::Compile(CompileFailure::Unconfined {
+                error_output,
+            }))
         }
-        how => Err(UpdateError::ChildFailed { how, error_output }),
+        HowItEnded::Exited(LARGER_THAN_ALLOWED) => Err(UpdateError::Compile(
+            CompileFailure::ImageLargerThanAllowed {
+                most_bytes: settings.image_size,
+                error_output,
+            },
+        )),
+        how => Err(UpdateError::Compile(CompileFailure::ChildFailed {
+            how,
+            error_output,
+        })),
     }
 }
 

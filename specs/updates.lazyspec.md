@@ -47,6 +47,11 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - Either leaves `image.path` as it was.
 - On a system that can confine it, the update says the compile ran confined.
 
+## An Update Refuses An Image Larger Than update.image-size
+
+- A compile whose image is larger than `update.image-size` fails the update, naming the setting.
+- It leaves `image.path` as it was.
+
 ## A Change To update.own-databases Alone Publishes A New Generation
 
 - The operator's own signatures are detected through the new image.

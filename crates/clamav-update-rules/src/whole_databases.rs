@@ -16,8 +16,6 @@ pub const RELEASE_FLOORS: [(&str, u32); 3] = [("bytecode", 339), ("daily", 28_16
 
 pub const DATABASES_EXPECTED_TO_MOVE: [&str; 1] = ["daily"];
 
-pub const IMAGE_BYTES_PER_DATABASE_BYTE: u64 = 4;
-
 pub const TEST_OBJECT: &[u8] =
     b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 

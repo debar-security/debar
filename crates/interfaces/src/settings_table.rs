@@ -25,6 +25,8 @@ pub const DEFAULT_COMPILE_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
 pub const DEFAULT_DOWNLOAD_SIZE: u64 = 512 << 20;
 pub const LARGEST_DOWNLOAD_SIZE: u64 = 64 << 30;
 pub const DEFAULT_DOWNLOAD_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
+pub const DEFAULT_IMAGE_SIZE: u64 = 2 << 30;
+pub const LARGEST_IMAGE_SIZE: u64 = 1 << 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -127,6 +129,7 @@ pub enum SettingId {
     CompileTime,
     DownloadSize,
     DownloadTime,
+    ImageSize,
     ConfinementRequired,
 }
 
@@ -196,7 +199,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 41] {
+pub fn settings_table() -> [Setting; 42] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -678,7 +681,7 @@ pub fn settings_table() -> [Setting; 41] {
             does: "Where `debar update` keeps each generation (an image with the verified databases and the own databases it was built from) and its lock. It must be owned by this user and writable by no other.",
             bound: Bound::Resource {
                 bounds: "the filesystem holding every generation",
-                sizing: "each generation holds its image and the databases that changed; an update refuses to start without room for its downloads and one image",
+                sizing: "each generation holds its image and the databases that changed; an update refuses to start without room for its downloads and its image, the current generation's size or, for a first update, `update.image-size`",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -782,6 +785,22 @@ pub fn settings_table() -> [Setting; 41] {
             bound: Bound::Resource {
                 bounds: "the time one source folder is taken in for",
                 sizing: "a read left blocked holds one thread until it returns",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ImageSize,
+            scope: Scope::Update,
+            setting: "image-size",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_IMAGE_SIZE,
+                largest: LARGEST_IMAGE_SIZE,
+            },
+            does: "The largest image `debar update` accepts. The compiler refuses a larger image before writing it, and cannot write any file larger, so a compile that would fails the update. A first update refuses to start without room for its downloads and this much. Keep it no larger than `image.largest-copied` where the image is copied before it is mapped, or an image the update accepts could be refused at start.",
+            bound: Bound::Resource {
+                bounds: "the size of each file the compile writes, the image among them",
+                sizing: "the official databases compile to an image of about 493MiB; each generation holds one image",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

@@ -11,14 +11,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use debar_clamav_update_rules::{IMAGE_BYTES_PER_DATABASE_BYTE, TEST_OBJECT};
+use debar_clamav_update_rules::TEST_OBJECT;
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
     FilesystemError, FolderLock, free_bytes_for_this_user, on_the_same_filesystem,
     refuse_unless_only_this_user_may_write,
 };
 
-pub use compiler_child::CompileConfinement;
+pub use compiler_child::{CompileConfinement, CompileFailure};
 pub use database_set::{DatabaseRecord, SignedTime};
 pub use update_error::UpdateError;
 
@@ -39,6 +39,7 @@ pub struct UpdateSettings {
     pub compile_time: Duration,
     pub download_size: u64,
     pub download_time: Duration,
+    pub image_size: u64,
     pub confinement_required: bool,
 }
 
@@ -163,9 +164,7 @@ fn update_through(
     refuse_a_stale_set(&set, settings.max_age, now)?;
     let image_reckoned = match current {
         Some(current) => current.image_bytes()?,
-        None => set
-            .every_database_bytes()
-            .saturating_mul(IMAGE_BYTES_PER_DATABASE_BYTE),
+        None => settings.image_size,
     };
     refuse_without_room(
         settings,
