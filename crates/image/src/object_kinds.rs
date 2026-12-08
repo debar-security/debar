@@ -12,6 +12,7 @@ const ENDS_RECOGNITION: u8 = 4;
 const EXECUTABLE: u8 = 8;
 const OWN_BYTES_MATCHED: u8 = 16;
 const RECOGNISES_TYPES_IN_FULL_SCAN: u8 = 32;
+const FOUND_BY_DEBAR_ALONE: u8 = 64;
 const NO_KIND: u16 = 0;
 const NOT_NORMALISED: u32 = 0;
 
@@ -76,11 +77,22 @@ pub struct RecognitionRank {
     pub always_replaces: bool,
     pub left_for_the_full_scan: bool,
     pub ends_recognition: bool,
+    pub found_by: FoundBy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FoundBy {
+    #[default]
+    TheReference,
+    DebarAlone,
 }
 
 impl RecognitionRank {
     #[must_use]
     pub fn replaces(self, winning_priority: Option<u32>) -> bool {
+        if self.found_by == FoundBy::DebarAlone {
+            return false;
+        }
         self.ends_recognition
             || self.always_replaces
             || winning_priority.is_none_or(|priority| self.priority > priority)
@@ -189,6 +201,7 @@ fn flags_of(description: &KindDescription) -> u8 {
         (rank.always_replaces, ALWAYS_REPLACES),
         (rank.left_for_the_full_scan, LEFT_FOR_THE_FULL_SCAN),
         (rank.ends_recognition, ENDS_RECOGNITION),
+        (rank.found_by == FoundBy::DebarAlone, FOUND_BY_DEBAR_ALONE),
         (description.executable, EXECUTABLE),
     ] {
         if set {
@@ -516,6 +529,11 @@ impl<'m> ObjectKinds<'m> {
                 always_replaces: flag(ALWAYS_REPLACES),
                 left_for_the_full_scan: flag(LEFT_FOR_THE_FULL_SCAN),
                 ends_recognition: flag(ENDS_RECOGNITION),
+                found_by: if flag(FOUND_BY_DEBAR_ALONE) {
+                    FoundBy::DebarAlone
+                } else {
+                    FoundBy::TheReference
+                },
             },
             own_bytes,
             matched_again_as: kind_or_none(entry.matched_again_as.get())?,

@@ -95,6 +95,7 @@ fn image() -> Vec<u8> {
             always_replaces: true,
             left_for_the_full_scan: false,
             ends_recognition: false,
+            ..RecognitionRank::default()
         },
         Vec::new(),
     );
@@ -119,6 +120,7 @@ fn image() -> Vec<u8> {
             always_replaces: true,
             left_for_the_full_scan: true,
             ends_recognition: false,
+            ..RecognitionRank::default()
         },
         Vec::new(),
     );
@@ -130,6 +132,7 @@ fn image() -> Vec<u8> {
             always_replaces: true,
             left_for_the_full_scan: false,
             ends_recognition: true,
+            ..RecognitionRank::default()
         },
         Vec::new(),
     );

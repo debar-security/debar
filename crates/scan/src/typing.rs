@@ -1,7 +1,7 @@
 use std::fmt;
 
 use debar_image::{
-    ByteSet, Image, ImageError, KindsMalformed, MagicMalformed, MagicTable, ObjectKind,
+    ByteSet, FoundBy, Image, ImageError, KindsMalformed, MagicMalformed, MagicTable, ObjectKind,
     ObjectKinds, TypingRules,
 };
 use debar_matching::{
@@ -298,6 +298,9 @@ fn winning_kind(
             continue;
         };
         let rank = description.recognition;
+        if rank.found_by == FoundBy::DebarAlone {
+            continue;
+        }
         if rank.ends_recognition {
             return Ok(Some(found.kind));
         }

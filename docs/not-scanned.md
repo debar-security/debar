@@ -58,22 +58,15 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 - **What**: The files and comments of a RAR archive that are compressed, in every version: RAR 5 and RAR 7 (with their filters), RAR 2.9 to 4.x (LZ, PPMd and the standard filters), RAR 1.5 and 2.x (including the audio filters), and RAR 1.3 and 1.4 archives as a whole. Solid archives are compressed in the same way.
 - **What Debar does instead**: Every file header is still tested against container signatures, and stored files and the stored archive comment are scanned; any other comment, such as one stored after a file header, is service data, named and not scanned. A compressed file or comment is not scanned, and the scan names `undecoded-compression` among the limits reached and is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned"). An archive of a RAR format later than RAR 5 is not read, and names the same limit.
-- **Why**: Not built yet. Built in three steps, each its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)): the RAR 5 decoder, then the RAR 2.9 to 4.x decoder, then RAR 1.5, 2.x, 1.3 and 1.4.
+- **Why**: Not built yet. Built in three steps, each its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)) and the self-extractors ([#294](https://github.com/debar-security/debar/issues/294)): the RAR 5 decoder, then the RAR 2.9 to 4.x decoder, then RAR 1.5, 2.x, 1.3 and 1.4.
 - **Status**: Not yet. Planned next, in that order.
 
-## RAR comments and files the reference scanner drops
+## RAR file headers before the main header
 
-- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment; the entries after one that continues into a next volume, a directory included, in an archive marked as a volume; an archive whose marker starts in the last 16 bytes of the first 2 MiB and lies wholly within them; and a file header before the archive's main header.
-- **What Debar does instead**: They are not scanned, as the reference scanner does not scan them, and the scan names `damaged-structure` (the comments, the archives and the file headers before the main header) or `missing-volume` (the entries after a split one) among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries", "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position", "A RAR Split Across Volumes Is Read As The One Volume Scanned" and "A RAR Is Read From Its Marker").
-- **Why**: Content the reference scanner does not scan must be scanned after everything it does scan, under limits of its own, so that it never takes room a detection the reference makes needs (Constitution §1). That ordering arrives with the RAR 5 self-extractors below.
-- **Status**: Not yet. Planned with the RAR 5 self-extractors, [#294](https://github.com/debar-security/debar/issues/294).
-
-## RAR 5 self-extracting archives
-
-- **What**: A RAR 5 archive inside an executable, the form a RAR 5 self-extractor takes.
-- **What Debar does instead**: The executable is matched as its own bytes; the archive in it is not found, as the reference scanner does not find it either. Nothing is named, so with nothing else detected the verdict is clean and the scan reads as wholly scanned. A RAR 1.5 to 4.x self-extractor is found and scanned.
-- **Why**: A defect: content Debar does not scan passes silently. Finding the archive and scanning it is open work in [#296](https://github.com/debar-security/debar/pull/296), for [#294](https://github.com/debar-security/debar/issues/294).
-- **Status**: Not yet. [#296](https://github.com/debar-security/debar/pull/296).
+- **What**: A file header, comment or service data that comes before a RAR archive's main header.
+- **What Debar does instead**: It is neither tested nor scanned, as the reference scanner skips everything before the main header, and the scan names `damaged-structure` among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position").
+- **Why**: Not built yet. Such content could be scanned as extra content, after everything the reference finds; no issue yet.
+- **Status**: Not yet.
 
 ## RAR 1.4 self-extracting archives
 

@@ -5,8 +5,8 @@ use debar_formats::{
     holds_an_mbr_partition_table, starts_with_an_arj_main_header,
 };
 use debar_image::{
-    EngineAlert, EngineFeature, IconGroups, Image, Indicator, KindView, ObjectKind, OffsetAction,
-    OwnBytes, TypingRules,
+    EngineAlert, EngineFeature, FoundBy, IconGroups, Image, Indicator, KindView, ObjectKind,
+    OffsetAction, OwnBytes, TypingRules,
 };
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
@@ -926,6 +926,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             let Some(action) = description.offset_action else {
                 continue;
             };
+            let beyond_the_reference = description.recognition.found_by == FoundBy::DebarAlone;
             let cap = match action {
                 OffsetAction::Embedded(embedded) if embedded.recorded_up_to_the_file_count => {
                     self.settings.limits.most_files
@@ -934,20 +935,22 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 | OffsetAction::RetypesTheObject
                 | OffsetAction::Embedded(_) => Some(most_recorded),
             };
-            if cap.is_some_and(|cap| recorded >= cap) {
-                if found.offset > last_taken
-                    && self.settings.not_scanned == NotScannedRecords::Kept
-                    && self.would_act_past_the_count(action, &description, found.kind, passed_as)
-                {
-                    self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
+            if !beyond_the_reference {
+                if cap.is_some_and(|cap| recorded >= cap) {
+                    if found.offset > last_taken
+                        && self.settings.not_scanned == NotScannedRecords::Kept
+                        && self.would_act_past_the_count(action, &description, found.kind, passed_as)
+                    {
+                        self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
+                    }
+                    continue;
                 }
-                continue;
+                recorded = recorded.saturating_add(1);
+                if found.offset <= last_taken {
+                    continue;
+                }
+                last_taken = found.offset;
             }
-            recorded = recorded.saturating_add(1);
-            if found.offset <= last_taken {
-                continue;
-            }
-            last_taken = found.offset;
             let current_kind = self.current().kind.unwrap_or(passed_as);
             match action {
                 OffsetAction::Recorded => {
@@ -996,7 +999,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                             continue;
                         }
                         Ok(HeaderCheck::Holds { length }) => {
-                            last_taken = end_of_checked_header(found.offset, length);
+                            if !beyond_the_reference {
+                                last_taken = end_of_checked_header(found.offset, length);
+                            }
                             checked_extent(from, length)
                         }
                     };

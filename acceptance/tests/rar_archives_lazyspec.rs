@@ -21,6 +21,7 @@ use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "\
 0:0:52617221:RAR:CL_TYPE_ANY:CL_TYPE_RAR
+1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX
 ";
 const BODIES: &str = "\
 Test.Member:0:*:4d454d424552424f4459
@@ -1360,5 +1361,41 @@ fn a_rar_is_read_from_its_marker() {
 
         assert!(members(&found).is_empty(), "{REQUIREMENT}");
         assert_eq!(found[0]["type"], "CL_TYPE_RAR", "{REQUIREMENT}");
+    }
+}
+
+#[test]
+fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let file = text_holding(b"INNERBODYTEXT", "a file inside a self-extractor", 5);
+    for format in Format::ALL {
+        let (directory, compiled) = databases("rar-self-extractor", "");
+        let archive = rar_archive(format, &[Entry::file("inside.txt", &file)]);
+        let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+        carrier.extend((0u8..=255).cycle().take(600));
+        let marker_at = carrier.len();
+        carrier.extend_from_slice(&archive);
+
+        let found = objects(&directory, &compiled.image, &carrier, &[]);
+
+        assert_ne!(found[0]["type"], "CL_TYPE_RAR", "{REQUIREMENT} {format:?}");
+        let inner = members(&found);
+        assert_eq!(inner.len(), 1, "{REQUIREMENT} {format:?}");
+        assert_eq!(
+            inner[0]["sha256"],
+            sha256(&carrier[marker_at..]),
+            "{REQUIREMENT} {format:?}"
+        );
+        assert_eq!(inner[0]["type"], "CL_TYPE_RAR", "{REQUIREMENT} {format:?}");
+        let files: Vec<&Value> = found
+            .iter()
+            .filter(|object| object["parent"] == inner[0]["id"])
+            .collect();
+        assert_eq!(hashes(&files), [sha256(&file)], "{REQUIREMENT} {format:?}");
+        assert_eq!(
+            distinct(files[0]),
+            ["Test.Inner.UNOFFICIAL"],
+            "{REQUIREMENT} {format:?}"
+        );
     }
 }

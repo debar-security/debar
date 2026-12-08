@@ -3,8 +3,8 @@
 
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Digest, EmbeddedObject, EngineAlert, Expression,
-    FoundAtAnOffset, HashPurpose, HashSignature, HashedSize, Hosts, Image, ImageBuilder, Indicator,
-    KindCondition, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
+    FoundAtAnOffset, FoundBy, HashPurpose, HashSignature, HashedSize, Hosts, Image, ImageBuilder,
+    Indicator, KindCondition, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
     MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, RecognitionRank, SignatureGroup, Subsignature, TypeFinding,
     TypingRules,
@@ -27,6 +27,7 @@ const ARCHIVE_HEAD: &[u8] = b"ARCHIVEHEAD";
 const INSTALLER_MARK: &[u8] = b"INSTALLERMARK";
 const DISK_MARK: &[u8] = b"DISKIMAGEMARK";
 const RECORDED_MARK: &[u8] = b"RECORDEDMARK";
+const BEYOND_THE_REFERENCE_MARK: &[u8] = b"BEYONDMARK";
 const EMBEDDED_BODY: &[u8] = b"EMBEDDEDBODY";
 const WEAK_BODY: &[u8] = b"WEAKBODY";
 const RESCAN_BODY: &[u8] = b"RESCANBODY";
@@ -149,6 +150,36 @@ fn sha256_of(object: &[u8]) -> Digest {
     Digest::Sha256(ObjectDigests::of(object, need).sha256.unwrap())
 }
 
+fn describe_found_beyond_the_reference(builder: &mut ImageBuilder) {
+    builder.describe_object_kind(
+        ObjectKind::Rar5SelfExtracting,
+        KindDescription {
+            format_name: "Rar5SelfExtracting".to_owned(),
+            groups: vec![GENERIC],
+            recognition: RecognitionRank {
+                left_for_the_full_scan: true,
+                found_by: FoundBy::DebarAlone,
+                ..RecognitionRank::default()
+            },
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: ObjectKind::Rar,
+                    starts_before_the_match: 0,
+                    recorded_up_to_the_file_count: false,
+                },
+                hosts: Hosts::NotIn(vec![ObjectKind::Rar]),
+            }),
+            executable: false,
+        },
+    );
+}
+
 fn describe_found_at_offsets(builder: &mut ImageBuilder) {
     let any_but_archives = Hosts::NotIn(vec![ObjectKind::Rar]);
     describe(
@@ -208,6 +239,12 @@ fn image(trusted: &[&[u8]]) -> Vec<u8> {
         describe(&mut builder, kind, None);
     }
     describe_found_at_offsets(&mut builder);
+    describe_found_beyond_the_reference(&mut builder);
+    recognise(
+        &mut builder,
+        BEYOND_THE_REFERENCE_MARK,
+        ObjectKind::Rar5SelfExtracting,
+    );
     recognise(&mut builder, ARCHIVE_MARK, ObjectKind::RarSelfExtracting);
     recognise(
         &mut builder,
@@ -394,6 +431,34 @@ fn an_archive_found_at_an_offset_is_scanned_as_a_child_from_there_to_the_end() {
     );
     assert_eq!(scanned.names_on(0), ["Test.Embedded"]);
     assert_eq!(scanned.names_on(1), ["Test.Embedded"]);
+}
+
+#[test]
+fn a_kind_found_beyond_the_reference_takes_none_of_the_references_offsets() {
+    let object = binary_with(&[
+        BEYOND_THE_REFERENCE_MARK,
+        ARCHIVE_MARK,
+        ARCHIVE_MARK,
+        ARCHIVE_MARK,
+        ARCHIVE_MARK,
+    ]);
+    let length = u64::try_from(object.len()).unwrap();
+    let beyond = offset_of(&object, BEYOND_THE_REFERENCE_MARK);
+
+    let scanned = scanned(&object);
+
+    let children: Vec<u64> = scanned
+        .children()
+        .iter()
+        .filter(|child| child.parent == Some(0))
+        .map(|child| child.length)
+        .collect();
+    assert_eq!(
+        children.len(),
+        1 + usize::try_from(MOST_FOUND_AT_OFFSETS).unwrap()
+    );
+    assert_eq!(children[0], length - beyond);
+    assert_eq!(scanned.children()[0].kind, Some(ObjectKind::Rar));
 }
 
 #[test]

@@ -246,6 +246,7 @@ fn describe_executables(builder: &mut ImageBuilder) {
                 always_replaces: true,
                 left_for_the_full_scan: false,
                 ends_recognition: false,
+                ..RecognitionRank::default()
             },
             own_bytes: OwnBytes::Matched {
                 as_kind: None,

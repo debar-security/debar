@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use debar_image::{
     BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, HashEntryId,
     HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome, LogicalSignature,
-    MagicTable, PartMemory, Pattern, PatternOutcome, PatternSignature, Placement, ProgramKind,
-    ReportWindows, SignatureGroup, SignatureProgram, TextNormalisation, TypeFinding,
-    UnwantedCategory, UrlRule,
+    MagicTable, MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, ProgramKind, ReportWindows, SignatureGroup, SignatureProgram, TextNormalisation,
+    TypeFinding, UnwantedCategory, UrlRule,
 };
 
 use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
@@ -33,8 +33,8 @@ use crate::program_text::{
     MalformedProgram, ParsedProgram, ProgramSkip, ReadProgram, read_program,
 };
 use crate::type_names::{
-    GENERIC_GROUP, GROUPS_MATCHED_AGAINST_NORMALISED_TEXT, TEXT_TARGET_GROUP,
-    TYPE_RECOGNITION_GROUP, describe_object_kinds,
+    GENERIC_GROUP, GROUPS_MATCHED_AGAINST_NORMALISED_TEXT, KINDS_FOUND_BEYOND_THE_REFERENCE,
+    TEXT_TARGET_GROUP, TYPE_RECOGNITION_GROUP, describe_object_kinds,
 };
 use crate::url_lines::{
     self, MalformedUrlLine, ReadUrlLine, UrlFile, shadowed_by_an_allowed_digest,
@@ -495,6 +495,7 @@ struct LinePlace {
 impl Loader<'_> {
     fn finish(mut self) -> Result<Account, DatabaseError> {
         self.withdraw_unreported_duplicates()?;
+        self.recognise_kinds_beyond_the_reference()?;
         for magic in self.magic.iter().rev() {
             let table = match magic.target {
                 MagicTarget::File => MagicTable::Files,
@@ -1293,6 +1294,40 @@ impl Loader<'_> {
                 outcome,
             })
             .map_err(DatabaseError::Image)
+    }
+
+    fn recognise_kinds_beyond_the_reference(&mut self) -> Result<(), DatabaseError> {
+        let enabled = self.switches.enabled_features();
+        for found in KINDS_FOUND_BEYOND_THE_REFERENCE
+            .iter()
+            .filter(|found| enabled.contains(&found.gate))
+        {
+            let pattern = Pattern {
+                before: None,
+                elements: found
+                    .mark
+                    .iter()
+                    .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                    .collect(),
+                after: None,
+            };
+            self.lengthen(
+                TYPE_RECOGNITION_GROUP,
+                u32::try_from(found.mark.len()).unwrap_or(u32::MAX),
+            );
+            self.add_pattern(
+                TYPE_RECOGNITION_GROUP,
+                Category::Malware,
+                Placement::Anywhere,
+                &pattern,
+                true,
+                PatternOutcome::TypeFound(TypeFinding {
+                    found: found.kind,
+                    required: None,
+                }),
+            )?;
+        }
+        Ok(())
     }
 
     fn lengthen(&mut self, group: SignatureGroup, longest_part: u32) {
