@@ -261,6 +261,9 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         let native = finished.native;
         self.budget.released(native.stored(), context);
         let written = native.written();
+        if written < u64::from(finished.declared) {
+            context.reached_silently(Limit::DamagedStructure);
+        }
         let (start, length) = match finished.kind {
             NativeKind::Absent => return Ok(ObjectOutcome::NothingInIt),
             NativeKind::Compound => (0, written),

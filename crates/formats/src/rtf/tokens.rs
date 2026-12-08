@@ -96,7 +96,7 @@ impl Tokeniser {
     fn in_a_control_word(&mut self, read: &mut usize, byte: u8) -> Option<Token> {
         if self.letters_read == LONGEST_CONTROL_WORD {
             self.reading = Reading::Between;
-            return Some(Token::ControlWordDropped);
+            return continues_the_word(byte).then_some(Token::ControlWordDropped);
         }
         if byte.is_ascii_alphabetic() {
             if let Some(letter) = self.letters.get_mut(self.letters_read) {
@@ -159,6 +159,10 @@ impl Tokeniser {
         }
         None
     }
+}
+
+fn continues_the_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'-'
 }
 
 fn is_white_space(byte: u8) -> bool {

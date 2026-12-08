@@ -325,6 +325,23 @@ fn rtf_object_data_starts_only_where_the_reference_starts_it() {
         (json!("NotWhollyScanned"), json!(["DamagedStructure"])),
         "{REQUIREMENT}: a control word of 33 letters"
     );
+
+    for (after_the_32nd_letter, limits) in [
+        (" ", vec![]),
+        ("\\par ", vec![]),
+        ("0", vec!["damaged-structure".to_owned()]),
+    ] {
+        let a_word_of_32_letters = embedding(&format!(
+            "{}\\{}{after_the_32nd_letter}",
+            hex(&packaged(&matching_nothing)),
+            "x".repeat(32)
+        ));
+        assert_eq!(
+            found_with_limits(&directory, &compiled.image, &a_word_of_32_letters),
+            (vec![sha256(&matching_nothing)], limits),
+            "{REQUIREMENT}: a control word of 32 letters followed by {after_the_32nd_letter:?}"
+        );
+    }
 }
 
 #[test]
@@ -389,6 +406,28 @@ fn an_rtf_object_cut_short_is_scanned_as_far_as_it_goes() {
     ]
     .concat();
     assert_eq!(
+        found_with_limits(&directory, &compiled.image, &embedding(&hex(&cut))),
+        (
+            vec![sha256(&compound)],
+            vec!["damaged-structure".to_owned()]
+        ),
+        "{REQUIREMENT}: an object ended before its declared size"
+    );
+    let whole_blocks = text_holding(b"nothing", "exactly one block", BLOCK);
+    let cut_at_a_block = [ole1_header(b"Package\0", 20_000), whole_blocks.clone()].concat();
+    assert_eq!(
+        found_with_limits(
+            &directory,
+            &compiled.image,
+            &embedding(&hex(&cut_at_a_block))
+        ),
+        (
+            vec![sha256(&whole_blocks)],
+            vec!["damaged-structure".to_owned()]
+        ),
+        "{REQUIREMENT}: an object ended before its declared size at a whole block"
+    );
+    assert_eq!(
         found_in(&embedding(&hex(&cut))),
         [sha256(&compound)],
         "{REQUIREMENT}"
@@ -442,6 +481,14 @@ fn an_rtf_object_cut_short_is_scanned_as_far_as_it_goes() {
         "{REQUIREMENT}"
     );
 
+    a_tail_cut_from_whole_blocks_is_not_wholly_scanned(&directory, &compiled.image, REQUIREMENT);
+}
+
+fn a_tail_cut_from_whole_blocks_is_not_wholly_scanned(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
     let matching_nothing = text_holding(b"nothing", "content no signature matches", 10_000);
     let cut_short_matching_nothing =
         [ole1_header(b"Package\0", 20_000), matching_nothing.clone()].concat();
@@ -460,9 +507,9 @@ fn an_rtf_object_cut_short_is_scanned_as_far_as_it_goes() {
         ),
     ] {
         assert_eq!(
-            native_verdict(&directory, &compiled.image, &rtf),
+            native_verdict(directory, image, &rtf),
             (json!("NotWhollyScanned"), json!(["DamagedStructure"])),
-            "{REQUIREMENT}: {case} loses its tail past whole blocks, so it is not wholly scanned"
+            "{requirement}: {case} loses its tail past whole blocks, so it is not wholly scanned"
         );
     }
 }
@@ -728,14 +775,20 @@ fn rtf_object_data_nested_deeper_than_its_setting_ends_the_reading() {
 
     assert_eq!(
         found_with_limits(&directory, &compiled.image, &nested_so_deep(65_536)),
-        (vec![sha256(&payload), sha256(&outer)], vec![]),
-        "{REQUIREMENT}"
+        (
+            vec![sha256(&payload), sha256(&outer)],
+            vec!["damaged-structure".to_owned()]
+        ),
+        "{REQUIREMENT}: the outer object ends before its declared size"
     );
     assert_eq!(
         found_with_limits(&directory, &compiled.image, &nested_so_deep(65_537)),
         (
             vec![sha256(&outer)],
-            vec!["rtf-object-data-depth".to_owned()]
+            vec![
+                "damaged-structure".to_owned(),
+                "rtf-object-data-depth".to_owned()
+            ]
         ),
         "{REQUIREMENT}"
     );
