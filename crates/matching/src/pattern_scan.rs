@@ -2974,6 +2974,14 @@ fn starts_counted(
     let mut any_matched = false;
     let mut malformed = false;
     each_window_of_starts(retained, object, reach, starts, |window, starts| {
+        match earliest_end(program, window, starts) {
+            Ok(None) => return ControlFlow::Continue(()),
+            Ok(Some(_)) => {}
+            Err(_) => {
+                malformed = true;
+                return ControlFlow::Break(());
+            }
+        }
         for start in starts.positions() {
             if any_matched && counted.len() >= left.left {
                 return ControlFlow::Break(());
