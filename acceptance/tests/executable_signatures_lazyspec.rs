@@ -860,29 +860,54 @@ fn trust_beyond_the_held_room(requirement: &str) {
         ],
         &signed,
     );
-    assert!(
-        room_for_the_held_certificates_alone["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| finding["setting"] == "memory.produced-bytes"),
-        "{requirement}: {room_for_the_held_certificates_alone}"
-    );
     assert_eq!(
         room_for_the_held_certificates_alone["verdict"], "detected",
-        "{requirement}: room for the held certificates alone refuses the certificate budget as a whole; the report names the setting, not the stage: {room_for_the_held_certificates_alone}"
+        "{requirement}: room for the held certificates alone refuses the certificate budget as a whole: {room_for_the_held_certificates_alone}"
     );
     assert_eq!(
         cramped["detections"][0]["name"], MARKER,
         "{requirement}: {cramped}"
     );
-    assert!(
-        cramped["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| finding["setting"] == "memory.produced-bytes"),
-        "{requirement}: {cramped}"
+    for room in [
+        "0B".to_owned(),
+        format!("{}B", ROOM_FOR_FOUR_HELD_CERTIFICATES + 1),
+    ] {
+        alike_with_trust_on_and_off(
+            requirement,
+            &format!("an executable whose certificates do not fit {room}, which names no limit"),
+            (&compiled.image, &directory),
+            &[
+                validity_time_setting(WHILE_VALID),
+                format!("--memory.produced-bytes={room}"),
+            ],
+            &signed,
+        );
+    }
+}
+
+fn alike_with_trust_on_and_off(
+    requirement: &str,
+    case: &str,
+    (image, directory): (&Path, &Path),
+    settings: &[String],
+    input: &[u8],
+) {
+    let scanned = |trust: &str| {
+        let mut with_trust = settings.to_vec();
+        with_trust.push(format!("--matching.certificate-trust={trust}"));
+        let scanned = native_scan(image, directory, &with_trust, input);
+        let mut detections = native_detections(&scanned);
+        detections.sort();
+        (
+            scanned["verdict"].clone(),
+            detections,
+            scanned["findings"].clone(),
+        )
+    };
+    assert_eq!(
+        scanned("true"),
+        scanned("false"),
+        "{requirement}: {case} gives the same verdict, detections and limits reached with trust on and off"
     );
 }
 
@@ -1125,6 +1150,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     judged_within_its_own_trust_time(REQUIREMENT, &chain);
     a_table_arming_a_costly_expression_leaves_a_later_member_detected(REQUIREMENT, &chain);
+    untrusted_files_alike_with_trust_on_and_off(REQUIREMENT, &chain);
     blocked_alike_with_trust_on_and_off(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
     uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
@@ -1615,6 +1641,95 @@ fn judged_within_its_own_trust_time(requirement: &str, chain: &Chain) {
             );
         }
     }
+}
+
+const PADDING_COPIES: usize = 2_000;
+const TIGHTEST_REGULAR_EXPRESSION_STEPS: &str = "1";
+
+fn padded_with_a_wrong_file_digest(chain: &Chain) -> Vec<u8> {
+    let executable = unsigned_executable();
+    let mut padded: Vec<&Certificate> = std::iter::repeat_n(&chain.leaf, PADDING_COPIES).collect();
+    padded.push(&chain.intermediate);
+    let mut signed_data = SignedData::embedding(&padded);
+    let mut wrong_digest = authenticode_sha256(&executable);
+    wrong_digest[0] ^= 0xff;
+    signed_data.file_digest = wrong_digest;
+    signed_data.signer_info =
+        Some(by_the_leaf(chain).signer_info(&indirect_data_contents(&signed_data.file_digest)));
+    with_certificate_table(
+        executable,
+        &certificate_table(
+            CertificateTableHeader::default(),
+            &signed_data.content_info(),
+        ),
+    )
+}
+
+fn untrusted_files_alike_with_trust_on_and_off(requirement: &str, chain: &Chain) {
+    let (directory, _) = root_trusted(
+        "executable-signatures-trust-leaves-no-trace",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let databases = directory.join("databases");
+    let member = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(MEMBER)),
+        MEMBER.len(),
+        MEMBER_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    write_file(&databases.join("member.hdb"), member.as_bytes()).unwrap();
+    write_file(
+        &databases.join("exhausting.ldb"),
+        COSTLY_EXPRESSION_ARMED_BY_A_TABLE.as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "no-trace").unwrap();
+    let scanned_with = (compiled.image.as_path(), directory.as_path());
+
+    let padded = tar_archive(&[
+        Entry::file("padded.exe", &padded_with_a_wrong_file_digest(chain)),
+        Entry::file("member", MEMBER),
+    ]);
+    for scan_time in SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED {
+        alike_with_trust_on_and_off(
+            requirement,
+            &format!(
+                "a TAR whose padded certificate set comes before a detected member, at a scan time of {scan_time}"
+            ),
+            scanned_with,
+            &[format!("--limits.scan-time={scan_time}")],
+            &padded,
+        );
+    }
+
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    alike_with_trust_on_and_off(
+        requirement,
+        "a signed executable at limits.files=1, whose table may not be pushed",
+        scanned_with,
+        &["--limits.files=1".to_owned()],
+        &signed,
+    );
+
+    let mut signing = by_the_leaf(chain);
+    signing.unauthenticated = vec![attribute(
+        UNKNOWN_ATTRIBUTE,
+        &element(
+            OCTET_STRING,
+            &vec![b'a'; RUN_THE_EXPRESSION_BACKTRACKS_OVER],
+        ),
+    )];
+    let armed = signed_with(&[&chain.leaf, &chain.intermediate], &signing);
+    alike_with_trust_on_and_off(
+        requirement,
+        "a signed executable whose table trips a regular expression's step bound",
+        scanned_with,
+        &[format!(
+            "--limits.regular-expression-steps={TIGHTEST_REGULAR_EXPRESSION_STEPS}"
+        )],
+        &armed,
+    );
 }
 
 const COSTLY_EXPRESSION_ARMED_BY_A_TABLE: &str =

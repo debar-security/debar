@@ -16,7 +16,7 @@ pub(crate) struct Ledger {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChargedWork {
     TheScans,
-    SignatureTrusts,
+    SignatureTrusts { ended: bool },
 }
 
 impl Ledger {
@@ -59,12 +59,22 @@ impl Ledger {
     pub(crate) fn charging_trust_instead(&mut self, trust_work: WorkMeter) -> Self {
         let the_scans = self.clone();
         self.work = trust_work;
-        self.charged = ChargedWork::SignatureTrusts;
+        self.charged = ChargedWork::SignatureTrusts { ended: false };
         the_scans
     }
 
-    pub(crate) fn charges_signature_trust(&self) -> bool {
-        self.charged == ChargedWork::SignatureTrusts
+    pub(crate) const fn charges_signature_trust(&self) -> bool {
+        matches!(self.charged, ChargedWork::SignatureTrusts { .. })
+    }
+
+    pub(crate) fn end_signature_trusts_work(&mut self) {
+        if self.charges_signature_trust() {
+            self.charged = ChargedWork::SignatureTrusts { ended: true };
+        }
+    }
+
+    pub(crate) fn signature_trusts_work_ended(&self) -> bool {
+        self.charged == ChargedWork::SignatureTrusts { ended: true } || self.work.ran_out()
     }
 
     pub(crate) fn scan_time_spent(&self) -> bool {

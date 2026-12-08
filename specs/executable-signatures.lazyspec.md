@@ -46,7 +46,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 - A signature whose algorithm identifier is declared 16 MiB long adds less than 1 MiB to a scan's peak heap over the same file with a certificate table that is not read.
 - So does a signature embedding 20,000 copies of one certificate.
-- What the trust check keeps for each distinct embedded certificate, and its bookkeeping while judging them, counts against `memory.produced-bytes`; a signature whose certificates do not fit there does not trust the executable, which is scanned as any other, and `memory.produced-bytes` is named among the limits reached.
+- What the trust check keeps for each distinct embedded certificate, and its bookkeeping while judging them, counts against `memory.produced-bytes`; a signature whose certificates do not fit there does not trust the executable, which is scanned as any other, and no limit is named.
 
 ## A Windows Executable Whose Signature Verifies Through A Trusting Rule Is Trusted And Not Scanned
 
@@ -56,7 +56,9 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - A trusting rule signs an embedded certificate only when the rule may sign certificates and the certificate's validity starts no earlier than the rule's.
 - Judging trust, and scanning the certificate table before it, count against `limits.certificate-trust-time`, never against `limits.scan-time`.
 - Once `limits.certificate-trust-time` is spent, the executable is untrusted and scanned as any other, and no limit is named.
+- Once `limits.certificate-trust-time` is spent, including when a regular expression in a certificate table cannot reserve the work it needs, no later executable in the same scan is trusted by its signature.
 - The scan's own work allowance is the same with `matching.certificate-trust` on and off, so blocking and every detection outside an executable trusted by its signature come out alike.
+- A file holding no executable trusted by its signature gives the same verdict, detections and limits reached with `matching.certificate-trust` on and off.
 - Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512; a signature, countersignature or certificate naming any other digest or signature algorithm does not trust the executable.
 - A signature written with leading zero bytes verifies when, without them, it is at most one byte shorter than the key's modulus.
 - No signature verifies whose value is not below the key's modulus.
@@ -79,7 +81,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 - Before its signature trusts an executable, the whole certificate table is scanned as an object inside it, counted against the limits like any other but for its work, which counts against `limits.certificate-trust-time`.
 - A detection in the table, such as one in bytes the signature does not cover, is reported, and the executable is not trusted and is scanned as any other.
-- A table the limits refuse to scan, or whose scan reaches any limit, leaves the executable untrusted, scanned as any other.
+- A table the limits refuse to scan, or whose scan reaches any limit, leaves the executable untrusted, scanned as any other, and no limit is named for it.
 
 ## matching.certificate-trust Turned Off Trusts No Executable By Its Signature
 

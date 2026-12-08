@@ -283,18 +283,11 @@ fn a_certificate_table_the_store_cannot_make_room_for_never_trusts() {
     );
 
     assert!(
-        matches!(report.completion, Completion::LimitReached),
-        "{:?}",
+        matches!(report.completion, Completion::Complete),
+        "trust's refused room leaves no trace on the scan: {:?}",
         report.completion
     );
-    assert!(
-        report
-            .limits
-            .iter()
-            .any(|reached| reached.limit == Limit::MostProducedBytesHeld),
-        "{:?}",
-        report.limits
-    );
+    assert!(report.limits.is_empty(), "{:?}", report.limits);
     assert_eq!(report.verdict, Verdict::StrongIndicator);
     assert_eq!(reported_names(&report), vec![DETECTION, DETECTION]);
 }
