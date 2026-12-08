@@ -97,8 +97,6 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::AiModel
         | ObjectKind::WindowsShortcut
         | ObjectKind::Other
-        | ObjectKind::Rar
-        | ObjectKind::RarSelfExtracting
         | ObjectKind::Ignored => None,
         ObjectKind::WindowsExecutable => Some(content("windows-executable")),
         ObjectKind::MachOUniversal => Some(content("mach-o-universal-binary")),
@@ -124,6 +122,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::CpioOld | ObjectKind::CpioOdc | ObjectKind::CpioNewc | ObjectKind::CpioCrc => {
             Some(content("cpio-archive"))
         }
+        ObjectKind::Rar | ObjectKind::RarSelfExtracting => Some(content("rar-archive")),
         ObjectKind::Arj => Some(content("arj-archive")),
         ObjectKind::ArjSelfExtracting => Some(KindLeftUnopened {
             shown_by: Some(Structure::ArjMainHeader),

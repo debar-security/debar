@@ -71,9 +71,9 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## RAR 5 self-extracting archives
 
 - **What**: A RAR 5 archive inside an executable, the form a RAR 5 self-extractor takes.
-- **What Debar does instead**: The executable is matched as its own bytes; the archive in it is not found, as the reference scanner does not find it either. A RAR 1.5 to 4.x self-extractor is found and scanned.
-- **Why**: Not built yet. Planned as its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)).
-- **Status**: Not yet. Planned after #286.
+- **What Debar does instead**: The executable is matched as its own bytes; the archive in it is not found, as the reference scanner does not find it either. Nothing is named, so with nothing else detected the verdict is clean and the scan reads as wholly scanned. A RAR 1.5 to 4.x self-extractor is found and scanned.
+- **Why**: A defect: content Debar does not scan passes silently. Finding the archive and scanning it is open work in [#296](https://github.com/debar-security/debar/pull/296), for [#294](https://github.com/debar-security/debar/issues/294).
+- **Status**: Not yet. [#296](https://github.com/debar-security/debar/pull/296).
 
 ## RAR 1.4 self-extracting archives
 

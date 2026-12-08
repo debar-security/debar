@@ -451,7 +451,7 @@ pub fn add_body(builder: &mut ImageBuilder, name: &str, body: &[u8]) -> Result<(
     })
 }
 
-fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<FoundAtAnOffset>) {
+pub fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<FoundAtAnOffset>) {
     builder.describe_object_kind(
         kind,
         KindDescription {

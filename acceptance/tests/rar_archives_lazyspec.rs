@@ -14,6 +14,7 @@ use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
+use md5::Md5;
 use rar_archive::{Archive, Entry, Format, Host, block_of_an_unknown_kind, rar_archive};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -34,6 +35,23 @@ const MARKER_LENGTH: usize = 7;
 const THE_LAST_MARKER_START_READ: usize = 2_097_136;
 
 fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
+    databases_holding(test, container_signatures, &[])
+}
+
+fn databases_trusting(test: &str, trusted: &[u8]) -> (PathBuf, CompiledImage) {
+    let false_positive = format!(
+        "{}:{}:Test.Trusted\n",
+        lowercase_hex(&Md5::digest(trusted)),
+        trusted.len()
+    );
+    databases_holding(test, "", &[("local.fp", &false_positive)])
+}
+
+fn databases_holding(
+    test: &str,
+    container_signatures: &str,
+    more: &[(&str, &str)],
+) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -41,6 +59,7 @@ fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage)
     if !container_signatures.is_empty() {
         files.push(("local.cdb", container_signatures));
     }
+    files.extend_from_slice(more);
     for (name, contents) in files {
         write_file(&databases.join(name), contents.as_bytes()).unwrap();
     }
@@ -654,6 +673,28 @@ fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_sca
             "{REQUIREMENT} {format:?}"
         );
     }
+    a_trusted_rar_holding_a_compressed_file_is_clean();
+}
+
+fn a_trusted_rar_holding_a_compressed_file_is_clean() {
+    const REQUIREMENT: &str =
+        "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned";
+    for format in Format::ALL {
+        let archive = rar_archive(
+            format,
+            &[Entry::file("packed.bin", b"bytes that stand for compressed data").compressed()],
+        );
+        let (directory, compiled) = databases("rar-untrusted-undecoded", "");
+        let untrusted = debar_scan(&directory, &compiled.image, &archive, &[]);
+        let (directory, compiled) = databases_trusting("rar-trusted-undecoded", &archive);
+        let trusted = debar_scan(&directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            untrusted["verdict"], "incomplete",
+            "{REQUIREMENT} {format:?}"
+        );
+        assert_eq!(trusted["verdict"], "clean", "{REQUIREMENT} {format:?}");
+    }
 }
 
 #[test]
@@ -877,6 +918,8 @@ fn a_rar_ends_at_a_header_it_cannot_read() {
 
         a_header_whose_data_runs_past_the_end_names_the_damage(format, &directory, &compiled);
 
+        a_size_with_its_top_bit_set_is_tested_as_stored_and_scanned_as_0(format);
+
         an_archive_that_ends_before_its_main_header_names_the_damage(format, &directory, &compiled);
 
         let mut failing = rar_archive(
@@ -1001,9 +1044,23 @@ fn a_header_whose_data_runs_past_the_end_names_the_damage(
             limits(&found[0])
         );
     }
+}
 
+fn a_size_with_its_top_bit_set_is_tested_as_stored_and_scanned_as_0(format: Format) {
+    const REQUIREMENT: &str = "A RAR Ends At A Header It Cannot Read";
+    let body = text_holding(b"MEMBERBODY", "a file", 6);
+    let (directory, compiled) = databases(
+        "rar-top-bit-size",
+        "Test.Huge:CL_TYPE_RAR:*:^huge\\.txt$:*:1-0:*:*:*:\nTest.Empty:CL_TYPE_RAR:*:^huge\\.txt$:*:0:*:*:*:\n",
+    );
     let archive = rar_archive(format, &[Entry::file("huge.txt", &body).declaring(1 << 63)]);
-    let found = objects(directory, &compiled.image, &archive, &[]);
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+    let detected = distinct(&found[0]);
+    assert!(
+        detected.contains(&"Test.Huge.UNOFFICIAL".to_owned())
+            && !detected.contains(&"Test.Empty.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT} {format:?} top bit: {detected:?}"
+    );
     assert!(
         limits(&found[0]).contains(&"damaged-structure".to_owned()),
         "{REQUIREMENT} {format:?} top bit: {:?}",
