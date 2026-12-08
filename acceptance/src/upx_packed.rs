@@ -242,6 +242,8 @@ pub struct UpxPacked {
     pub packed_room_in_memory: Option<u32>,
     pub wide: bool,
     pub bytes_after_the_entry_point: Option<usize>,
+    pub skew: usize,
+    pub import_pointer: Option<u32>,
 }
 
 const NEW_HEADER_AT: usize = 0x80;
@@ -251,14 +253,20 @@ const SECTION_ALIGNMENT: u32 = 0x1000;
 const UNPACKED_AT: u32 = 0x1000;
 const IMAGE_BASE: u32 = 0x0040_0000;
 const ENTRY_CODE_BYTES: usize = 0x200;
+const SKEW_FILLER: u8 = 0x90;
+const PACKED_DATA_ADDRESS_AT: usize = 2;
+const NRV2B_IMPORT_POINTER_AT: usize = 0x108;
+const LOAD_IMPORTS: [u8; 2] = [0x8d, 0xbe];
 
 impl UpxPacked {
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
-        let entry_at_in_data = self.packed.len().next_multiple_of(16);
-        let mut data = self.packed.clone();
+        let mut data = vec![SKEW_FILLER; self.skew];
+        data.extend_from_slice(&self.packed);
+        let entry_at_in_data = data.len().next_multiple_of(16);
         data.resize(entry_at_in_data, 0);
-        data.extend(self.entry_code());
+        let packed_at = UNPACKED_AT + self.room_in_memory;
+        data.extend(self.entry_code(packed_at));
         let raw_size = data.len().next_multiple_of(FILE_ALIGNMENT);
         data.resize(raw_size, 0);
         let packed_room = self.packed_room_in_memory.unwrap_or_else(|| {
@@ -266,7 +274,6 @@ impl UpxPacked {
                 .unwrap()
                 .next_multiple_of(SECTION_ALIGNMENT)
         });
-        let packed_at = UNPACKED_AT + self.room_in_memory;
         let entry_point = packed_at + u32::try_from(entry_at_in_data).unwrap();
         let mut file = self.headers(packed_room, packed_at, entry_point, raw_size);
         file.extend(data);
@@ -276,10 +283,19 @@ impl UpxPacked {
         file
     }
 
-    fn entry_code(&self) -> Vec<u8> {
+    fn entry_code(&self, packed_at: u32) -> Vec<u8> {
         let mut code = vec![0u8; ENTRY_CODE_BYTES];
         code[0] = 0x60;
         code[1] = 0xbe;
+        let packed_data_address = IMAGE_BASE + packed_at + u32::try_from(self.skew).unwrap();
+        code[PACKED_DATA_ADDRESS_AT..PACKED_DATA_ADDRESS_AT + 4]
+            .copy_from_slice(&packed_data_address.to_le_bytes());
+        if let Some(pointer) = self.import_pointer {
+            code[NRV2B_IMPORT_POINTER_AT - 2..NRV2B_IMPORT_POINTER_AT]
+                .copy_from_slice(&LOAD_IMPORTS);
+            code[NRV2B_IMPORT_POINTER_AT..NRV2B_IMPORT_POINTER_AT + 4]
+                .copy_from_slice(&pointer.to_le_bytes());
+        }
         match &self.decompressor {
             Decompressor::Named(stream) => {
                 let named = match stream {

@@ -510,9 +510,9 @@ pub fn settings_table() -> [Setting; 31] {
                 default: DEFAULT_LARGEST_DECODER_HISTORY,
                 largest: LARGEST_DECODER_HISTORY_TAKEN,
             },
-            does: "The most history one decoder keeps while it decompresses, such as an xz block's LZMA2 dictionary; a decoder keeps only the history the content it has produced needs, never more than its stream declares. Content that refers back further than this is decoded only up to that point, `decoder` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`. The default holds the dictionary of every standard xz preset.",
+            does: "The most history one decoder keeps while it decompresses, such as an xz block's LZMA2 dictionary; a decoder keeps only the history the content it has produced needs, never more than its stream declares. Content that refers back further than this is decoded only up to that point, `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which must fit within this; past it, nothing is unpacked and `decoder` is named. It takes no `unbounded`. The default holds the dictionary of every standard xz preset.",
             bound: Bound::Resource {
-                bounds: "the history one decoder holds",
+                bounds: "the history one decoder holds, and the working image a UPX-packed executable is unpacked into",
                 sizing: "peak memory per scan grows by up to this amount while a decoder runs, independent of `memory.produced-bytes`",
             },
             per_request: PerRequest::NotAllowed,

@@ -49,27 +49,38 @@ impl NrvStream {
     }
 }
 
-pub fn decoded_length(
+pub struct Decoding {
+    pub written: u32,
+    pub end: Option<u32>,
+}
+
+pub fn decoded(stream: NrvStream, packed: &[u8], image: &mut [u8], room: u32) -> Decoding {
+    let mut written: u32 = 0;
+    let end = decoded_into(stream, packed, image, room, &mut written);
+    Decoding { written, end }
+}
+
+fn decoded_into(
     stream: NrvStream,
     packed: &[u8],
     image: &mut [u8],
     room: u32,
+    written: &mut u32,
 ) -> Option<u32> {
     let mut bits = Bits {
         packed,
         at: 0,
         register: 0,
     };
-    let mut written: u32 = 0;
     let mut last_offset: u32 = u32::MAX;
     loop {
         while bits.next()? {
             let literal = bits.byte()?;
-            if written >= room {
+            if *written >= room {
                 return None;
             }
-            *image.get_mut(usize::try_from(written).ok()?)? = literal;
-            written = written.checked_add(1)?;
+            *image.get_mut(usize::try_from(*written).ok()?)? = literal;
+            *written = written.checked_add(1)?;
         }
         let gamma = offset_gamma(stream, &mut bits)?;
         let first_length_bit = if gamma == OFFSET_GAMMA_OF_THE_LAST_OFFSET {
@@ -86,7 +97,7 @@ pub fn decoded_length(
             }
             let coded = !(high_part.checked_shl(8)? | u32::from(low_part));
             if coded == 0 {
-                return Some(written);
+                return Some(*written);
             }
             if stream.carries_a_length_bit_in_the_offset() {
                 last_offset = arithmetic_half(coded);
@@ -101,15 +112,15 @@ pub fn decoded_length(
         let length = code
             .wrapping_add(far)
             .wrapping_add(stream.length_beyond_its_code());
-        let from = i64::from(written).checked_add(i64::from(signed(last_offset)))?;
+        let from = i64::from(*written).checked_add(i64::from(signed(last_offset)))?;
         if signed(last_offset) >= 0
             || !within(room, from, length)
-            || !within(room, i64::from(written), length)
+            || !within(room, i64::from(*written), length)
         {
             return None;
         }
-        copy_forward(image, usize::try_from(from).ok()?, written, length)?;
-        written = written.checked_add(length)?;
+        copy_forward(image, usize::try_from(from).ok()?, *written, length)?;
+        *written = written.checked_add(length)?;
     }
 }
 

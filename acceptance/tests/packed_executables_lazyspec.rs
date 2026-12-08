@@ -32,6 +32,8 @@ const REBUILT_IMAGE_SHA256: &str =
     "6ca49ff108d6fee1f724263476bc5bd1b3aa0e33f3f2cd511061917a960016bf";
 const IMAGE_BEHIND_A_FIXED_HEADER_SHA256: &str =
     "e8fa1d564e89b2015f67f22ea1f81dbcf6c8d677f80417a08819623d6dbccaca";
+const GAVE_UP_ON_THE_DECOY_SHA256: &str =
+    "b088ac59d79ae484e1192f3713583f62a86b40b862124e7b911c63d92925e632";
 const DECODED_DATA_SHA256: &str =
     "1616ae5c4b4e3264085236a0746fe3c61bce2dd65f930f92f40333964e56ec99";
 
@@ -83,6 +85,14 @@ fn marked_text() -> Vec<u8> {
 }
 
 fn program_with_its_header(sections: &[(u32, u32, Vec<u8>)]) -> Vec<u8> {
+    program_with_its_header_at(sections, 0x2000, 0x2200)
+}
+
+fn program_with_its_header_at(
+    sections: &[(u32, u32, Vec<u8>)],
+    header_at: usize,
+    length: usize,
+) -> Vec<u8> {
     let sections: Vec<UnpackedSection> = sections
         .iter()
         .map(|(address, size_in_memory, bytes)| UnpackedSection {
@@ -91,7 +101,7 @@ fn program_with_its_header(sections: &[(u32, u32, Vec<u8>)]) -> Vec<u8> {
             bytes: bytes.clone(),
         })
         .collect();
-    unpacked_program(&sections, 0x2000, 0x2200)
+    unpacked_program(&sections, header_at, length)
 }
 
 fn rebuilt_program() -> Vec<u8> {
@@ -125,6 +135,50 @@ fn packed(stream: NrvStream, named: Decompressor, plain: &[u8]) -> UpxPacked {
         packed_room_in_memory: None,
         wide: false,
         bytes_after_the_entry_point: None,
+        skew: 0,
+        import_pointer: None,
+    }
+}
+
+const IMPORTS_AT: u32 = 0x2000;
+const HEADER_AFTER_THE_IMPORTS_AT: usize = 0x2004;
+const DECOY_HEADER_AT: usize = 0x2200;
+
+fn program_behind_a_decoy_header() -> Vec<u8> {
+    let mut program = program_with_its_header_at(
+        &[
+            (0x1000, 0x800, marked_text()),
+            (0x2000, 0x600, b"data of the program, ".repeat(30)),
+        ],
+        HEADER_AFTER_THE_IMPORTS_AT,
+        0x2400,
+    );
+    program[DECOY_HEADER_AT..DECOY_HEADER_AT + 4].copy_from_slice(b"PE\0\0");
+    program[DECOY_HEADER_AT + 6..DECOY_HEADER_AT + 8].copy_from_slice(&1u16.to_le_bytes());
+    program[DECOY_HEADER_AT + 0x38..DECOY_HEADER_AT + 0x3c]
+        .copy_from_slice(&0x1000u32.to_le_bytes());
+    program
+}
+
+fn found_through_the_imports() -> UpxPacked {
+    UpxPacked {
+        import_pointer: Some(IMPORTS_AT),
+        ..found_searching_backwards()
+    }
+}
+
+fn found_searching_backwards() -> UpxPacked {
+    packed(
+        NrvStream::TwoB,
+        Decompressor::Named(NrvStream::TwoB),
+        &program_behind_a_decoy_header(),
+    )
+}
+
+fn skewed() -> UpxPacked {
+    UpxPacked {
+        skew: 0x15,
+        ..rebuilt()
     }
 }
 
@@ -228,6 +282,24 @@ fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_sc
     for (case, executable, length, sha256) in [
         ("its own header", rebuilt(), 0x3000, REBUILT_IMAGE_SHA256),
         (
+            "packed data 21 bytes in",
+            skewed(),
+            0x3000,
+            REBUILT_IMAGE_SHA256,
+        ),
+        (
+            "its own header after the imports",
+            found_through_the_imports(),
+            0x3000,
+            REBUILT_IMAGE_SHA256,
+        ),
+        (
+            "a decoy header found first searching backwards",
+            found_searching_backwards(),
+            0x4000,
+            GAVE_UP_ON_THE_DECOY_SHA256,
+        ),
+        (
             "no header",
             behind_a_fixed_header(),
             0x2200,
@@ -302,7 +374,6 @@ fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone
             "167 bytes after the entry point",
             short_after_the_entry_point,
         ),
-        ("LZMA named, a defect (#252)", lzma_named),
     ] {
         let found = objects(&directory, &compiled.image, &executable.bytes(), &[]);
         assert_eq!(found.len(), 1, "{REQUIREMENT}: {case}: {found:?}");
@@ -312,6 +383,19 @@ fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone
         );
         assert_eq!(found[0]["limits"], json!([]), "{REQUIREMENT}: {case}");
     }
+    let found = objects(&directory, &compiled.image, &lzma_named.bytes(), &[]);
+    assert_eq!(found.len(), 1, "{REQUIREMENT}: LZMA named: {found:?}");
+    assert_eq!(
+        found[0]["limits"],
+        json!(["undecoded-compression"]),
+        "{REQUIREMENT}: LZMA named"
+    );
+    let input = directory.join("input");
+    assert_eq!(
+        matched_content_ending(&compiled.image, &input, &[])["verdict"],
+        "NotWhollyScanned",
+        "{REQUIREMENT}: LZMA named"
+    );
     let enough_after_the_entry_point = UpxPacked {
         bytes_after_the_entry_point: Some(168),
         ..rebuilt()
@@ -398,6 +482,18 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
     );
     assert_eq!(held_back["verdict"], "NotWhollyScanned", "{REQUIREMENT}");
     assert_eq!(held_back["reported"], json!([]), "{REQUIREMENT}");
+    let unnamed = UpxPacked {
+        decompressor: Decompressor::Unnamed,
+        ..large_room
+    };
+    write_file(&input, &unnamed.bytes()).unwrap();
+    let nothing_named = matched_content_ending(&compiled.image, &input, &["--memory.decoder=1MiB"]);
+    assert_eq!(
+        nothing_named["limits"],
+        json!([]),
+        "{REQUIREMENT}: no decompressor named"
+    );
+    write_file(&input, &contents).unwrap();
     let unpacked = matched_content_ending(&compiled.image, &input, &["--memory.decoder=2MiB"]);
     assert_eq!(unpacked["limits"], json!([]), "{REQUIREMENT}");
     assert_eq!(

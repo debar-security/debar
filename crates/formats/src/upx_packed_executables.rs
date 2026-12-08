@@ -15,8 +15,9 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::upx_packed_executables::attempts::{
-    ENTRY_CODE_BYTES, Outcome, PackedExecutable, unpacked,
+    ENTRY_CODE_BYTES, Outcome, PackedExecutable, names_a_decompressor, unpacked,
 };
+use crate::upx_packed_executables::rebuilt_image::{UnpackedImage, WORKING_ROOM_PAST_THE_IMAGE};
 
 pub struct UpxPackedExecutables;
 
@@ -25,7 +26,6 @@ pub static UPX_PACKED_EXECUTABLES: UpxPackedExecutables = UpxPackedExecutables;
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::WindowsExecutable];
 const LEAST_PACKED_BYTES: u32 = 0x1a;
 const LARGEST_IMAGE: u32 = 1 << 30;
-const ROOM_BEYOND_THE_IMAGE: u32 = 8192;
 
 impl FormatModule for UpxPackedExecutables {
     fn kinds(&self) -> &[ObjectKind] {
@@ -45,17 +45,17 @@ impl FormatModule for UpxPackedExecutables {
         object: Object<'o>,
         _context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Ok(Box::new(UnpackedImage {
+        Ok(Box::new(UnpackedChild {
             object: Some(object),
         }))
     }
 }
 
-struct UnpackedImage<'o> {
+struct UnpackedChild<'o> {
     object: Option<Object<'o>>,
 }
 
-impl<'o> PartSource<'o> for UnpackedImage<'o> {
+impl<'o> PartSource<'o> for UnpackedChild<'o> {
     fn next(
         &mut self,
         context: &mut ModuleContext,
@@ -63,11 +63,16 @@ impl<'o> PartSource<'o> for UnpackedImage<'o> {
         let Some(object) = self.object.take() else {
             return Ok(None);
         };
-        let Some(image) = unpacked_image(&object, context)? else {
+        let Some((working_image, unpacked)) = unpacked_image(&object, context)? else {
             return Ok(None);
         };
         let mut production = context.produce()?;
-        production.write(&image)?;
+        let written = unpacked.write_from(&working_image, &mut |bytes| production.write(bytes));
+        drop(working_image);
+        match written {
+            Some(written) => written?,
+            None => return Ok(None),
+        }
         Ok(Some(ModuleOutput::Part(Part {
             bytes: PartBytes::Kept(production.finished()),
             role: PartRole::Child { kind: None },
@@ -83,7 +88,7 @@ struct PackedPair {
 fn unpacked_image(
     object: &Object<'_>,
     context: &mut ModuleContext,
-) -> Result<Option<Vec<u8>>, ModuleError> {
+) -> Result<Option<(Vec<u8>, UnpackedImage)>, ModuleError> {
     let Some(layout) = narrow_packing_layout(object)? else {
         return Ok(None);
     };
@@ -112,9 +117,11 @@ fn unpacked_image(
     if packed_length < LEAST_PACKED_BYTES || room <= packed_length || room > LARGEST_IMAGE {
         return Ok(None);
     }
-    let working_bytes = u64::from(room).saturating_add(u64::from(ROOM_BEYOND_THE_IMAGE));
+    let working_bytes = u64::from(room).saturating_add(u64::from(WORKING_ROOM_PAST_THE_IMAGE));
     if working_bytes > context.largest_decoder_history() {
-        context.reached_silently(Limit::LargestDecoderHistory);
+        if names_a_decompressor(&entry_code) {
+            context.reached_silently(Limit::LargestDecoderHistory);
+        }
         return Ok(None);
     }
     let Some(packed) = read_within(
@@ -142,14 +149,16 @@ fn unpacked_image(
         &mut image,
     );
     object.count_decoded_after_the_budget(
-        usize::try_from(unpacking.streams_decoded.saturating_mul(u64::from(room)))
-            .unwrap_or(usize::MAX),
+        usize::try_from(unpacking.bytes_decoded).unwrap_or(usize::MAX),
     );
-    let Outcome::Unpacked { length } = unpacking.outcome else {
-        return Ok(None);
-    };
-    image.truncate(usize::try_from(length).unwrap_or(usize::MAX));
-    Ok(Some(image))
+    match unpacking.outcome {
+        Outcome::Unpacked(unpacked) => Ok(Some((image, unpacked))),
+        Outcome::LeftForLzma => {
+            context.reached_silently(Limit::UndecodedCompression);
+            Ok(None)
+        }
+        Outcome::NotUnpacked => Ok(None),
+    }
 }
 
 fn packed_pair(layout: &PackingLayout) -> Option<PackedPair> {

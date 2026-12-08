@@ -531,14 +531,14 @@ fn cut_at_the_end(start: u32, length: u32, object_length: u64) -> u32 {
         .unwrap_or(length)
 }
 
-fn aligned_down(value: u32, alignment: u32) -> u32 {
+pub fn aligned_down(value: u32, alignment: u32) -> u32 {
     match value.checked_div(alignment) {
         Some(whole) => whole.wrapping_mul(alignment),
         None => value,
     }
 }
 
-fn aligned_up(value: u32, alignment: u32) -> u32 {
+pub fn aligned_up(value: u32, alignment: u32) -> u32 {
     match (value.checked_div(alignment), value.checked_rem(alignment)) {
         (Some(whole), Some(rest)) => whole
             .wrapping_add(u32::from(rest != 0))

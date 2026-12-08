@@ -1,6 +1,6 @@
 use crate::upx_packed_executables::image_fields::u32_at;
-use crate::upx_packed_executables::nrv_streams::{EVERY_NRV_STREAM, NrvStream, decoded_length};
-use crate::upx_packed_executables::rebuilt_image::{Decoded, rebuilt_length};
+use crate::upx_packed_executables::nrv_streams::{EVERY_NRV_STREAM, NrvStream, decoded};
+use crate::upx_packed_executables::rebuilt_image::{Decoded, UnpackedImage, rebuilt};
 
 pub const ENTRY_CODE_BYTES: usize = 168;
 
@@ -15,14 +15,14 @@ pub struct PackedExecutable<'p> {
 }
 
 pub enum Outcome {
-    Unpacked { length: u32 },
+    Unpacked(UnpackedImage),
     NotUnpacked,
     LeftForLzma,
 }
 
 pub struct Unpacking {
     pub outcome: Outcome,
-    pub streams_decoded: u64,
+    pub bytes_decoded: u64,
 }
 
 const NRV2B_DECOMPRESSOR: [u8; 24] = [
@@ -58,27 +58,38 @@ const LZMA_READ_PROPERTIES_END: [u8; 8] = [0x90, 0x90, 0x90, 0x55, 0x57, 0x56, 0
 const LZMA_READ_PROPERTIES_END_AT: usize = 0x45;
 const LZMA_READ_PROPERTIES_LENGTH_AT: usize = 0x2b;
 
+pub fn names_a_decompressor(entry_code: &[u8; ENTRY_CODE_BYTES]) -> bool {
+    named_stream(entry_code).is_some() || lzma_output_length(entry_code).is_some()
+}
+
 pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut [u8]) -> Unpacking {
     let named = named_stream(executable.entry_code);
-    let mut streams_decoded: u64 = 0;
-    let mut length = None;
+    let mut bytes_decoded: u64 = 0;
+    let mut unpacked = None;
     for (stream, skew) in tries(executable, named) {
-        streams_decoded = streams_decoded.saturating_add(1);
-        length = decoded_from(executable, image, stream, skew);
-        if length.is_some() {
+        let (written, image_made) = decoded_from(executable, image, stream, skew);
+        bytes_decoded = bytes_decoded.saturating_add(u64::from(written));
+        if let Some(made) = image_made {
+            bytes_decoded = bytes_decoded.saturating_add(u64::from(made.length()));
+            unpacked = Some(made);
             break;
         }
     }
-    let outcome = match (length, lzma_output_length(executable.entry_code)) {
-        (unpacked, Some(lzma_length)) if lzma_length <= unpacked.unwrap_or(executable.room) => {
-            Outcome::LeftForLzma
-        }
-        (Some(length), _) => Outcome::Unpacked { length },
-        (None, _) => Outcome::NotUnpacked,
+    let lzma_output_length = lzma_output_length(executable.entry_code);
+    let left_for_lzma = lzma_output_length.is_some_and(|lzma_length| {
+        lzma_length
+            <= unpacked
+                .as_ref()
+                .map_or(executable.room, UnpackedImage::length)
+    });
+    let outcome = match unpacked {
+        _ if left_for_lzma => Outcome::LeftForLzma,
+        Some(made) => Outcome::Unpacked(made),
+        None => Outcome::NotUnpacked,
     };
     Unpacking {
         outcome,
-        streams_decoded,
+        bytes_decoded,
     }
 }
 
@@ -146,9 +157,17 @@ fn decoded_from(
     image: &mut [u8],
     stream: NrvStream,
     skew: u32,
-) -> Option<u32> {
-    let packed = executable.packed.get(usize::try_from(skew).ok()?..)?;
-    let end_of_the_data = decoded_length(stream, packed, image, executable.room)?;
+) -> (u32, Option<UnpackedImage>) {
+    let Some(packed) = usize::try_from(skew)
+        .ok()
+        .and_then(|skew| executable.packed.get(skew..))
+    else {
+        return (0, None);
+    };
+    let decoding = decoded(stream, packed, image, executable.room);
+    let Some(end_of_the_data) = decoding.end else {
+        return (decoding.written, None);
+    };
     let decoded = Decoded {
         packed,
         import_pointer_places: stream.import_pointer_places(),
@@ -157,7 +176,7 @@ fn decoded_from(
         packed_address: executable.packed_address,
         end_of_the_data,
     };
-    rebuilt_length(&decoded, image, executable.room)
+    (decoding.written, rebuilt(&decoded, image, executable.room))
 }
 
 fn lzma_output_length(entry_code: &[u8; ENTRY_CODE_BYTES]) -> Option<u32> {

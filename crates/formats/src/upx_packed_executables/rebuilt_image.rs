@@ -1,8 +1,11 @@
+use crate::executable_layout::{aligned_down, aligned_up};
 use crate::upx_packed_executables::fixed_headers::{
     FIXED_DOS_HEADER_BYTES, FIXED_HEADERS_END, TIME_DATE_STAMP, fixed_dos_header,
     fixed_headers_over,
 };
 use crate::upx_packed_executables::image_fields::{put_u32, u16_at, u32_at, within};
+
+pub const WORKING_ROOM_PAST_THE_IMAGE: u32 = 8192;
 
 pub struct Decoded<'p> {
     pub packed: &'p [u8],
@@ -32,7 +35,7 @@ const PLACE_IN_THE_FILE_AT: usize = 20;
 const IMPORT_ENTRY_BYTES: i64 = 8;
 const AFTER_THE_IMPORTS: i64 = 4;
 const FIXED_HEADER_PAGE: u32 = 0x1000;
-const ROOM_BEYOND_THE_DECODED_IMAGE: u32 = 8192;
+const ZEROS_WRITTEN_AT_ONCE: usize = 4096;
 
 struct ProgramHeader {
     at: u32,
@@ -40,7 +43,97 @@ struct ProgramHeader {
     section_count: u32,
 }
 
-pub fn rebuilt_length(decoded: &Decoded<'_>, image: &mut [u8], room: u32) -> Option<u32> {
+pub enum UnpackedImage {
+    InTheWorkingImage { length: u32 },
+    Rebuilt(Rebuilt),
+}
+
+pub struct Rebuilt {
+    headers_at: usize,
+    headers_length: usize,
+    first_section_at: usize,
+    sections: Vec<SectionBytes>,
+    length: u32,
+}
+
+struct SectionBytes {
+    from: usize,
+    length: usize,
+}
+
+impl UnpackedImage {
+    pub const fn length(&self) -> u32 {
+        match self {
+            Self::InTheWorkingImage { length } => *length,
+            Self::Rebuilt(rebuilt) => rebuilt.length,
+        }
+    }
+
+    pub fn write_from<E>(
+        &self,
+        image: &[u8],
+        write: &mut dyn FnMut(&[u8]) -> Result<(), E>,
+    ) -> Option<Result<(), E>> {
+        match self {
+            Self::InTheWorkingImage { length } => {
+                Some(write(image.get(..usize::try_from(*length).ok()?)?))
+            }
+            Self::Rebuilt(rebuilt) => rebuilt.write_from(image, write),
+        }
+    }
+}
+
+impl Rebuilt {
+    fn write_from<E>(
+        &self,
+        image: &[u8],
+        write: &mut dyn FnMut(&[u8]) -> Result<(), E>,
+    ) -> Option<Result<(), E>> {
+        let dos_header = fixed_dos_header()?;
+        let headers =
+            image.get(self.headers_at..self.headers_at.checked_add(self.headers_length)?)?;
+        let headers_end = FIXED_DOS_HEADER_BYTES.checked_add(self.headers_length)?;
+        let zeros_between = self.first_section_at.checked_sub(headers_end)?;
+        let sections = self
+            .sections
+            .iter()
+            .map(|section| image.get(section.from..section.from.checked_add(section.length)?))
+            .collect::<Option<Vec<&[u8]>>>()?;
+        Some(written_in_order(
+            &dos_header,
+            headers,
+            zeros_between,
+            &sections,
+            write,
+        ))
+    }
+}
+
+fn written_in_order<E>(
+    dos_header: &[u8],
+    headers: &[u8],
+    zeros_between: usize,
+    sections: &[&[u8]],
+    write: &mut dyn FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    write(dos_header)?;
+    write(headers)?;
+    let zeros = [0u8; ZEROS_WRITTEN_AT_ONCE];
+    let mut zeros_left = zeros_between;
+    while let Some(now) = zeros.get(..zeros_left.min(ZEROS_WRITTEN_AT_ONCE)) {
+        if now.is_empty() {
+            break;
+        }
+        write(now)?;
+        zeros_left = zeros_left.saturating_sub(now.len());
+    }
+    for section in sections {
+        write(section)?;
+    }
+    Ok(())
+}
+
+pub fn rebuilt(decoded: &Decoded<'_>, image: &mut [u8], room: u32) -> Option<UnpackedImage> {
     let after_the_imports = import_pointer(decoded)
         .and_then(|imports_at| header_after_the_imports(image, room, imports_at));
     let (header, data_length) = match after_the_imports {
@@ -50,10 +143,18 @@ pub fn rebuilt_length(decoded: &Decoded<'_>, image: &mut [u8], room: u32) -> Opt
                 let data_length = header.at;
                 (header, data_length)
             }
-            None => return behind_the_fixed_headers(image, decoded.end_of_the_data),
+            None => {
+                return behind_the_fixed_headers(image, decoded.end_of_the_data)
+                    .map(|length| UnpackedImage::InTheWorkingImage { length });
+            }
         },
     };
-    Some(laid_out(image, room, &header, data_length, decoded.unpacked_address).unwrap_or(room))
+    Some(
+        laid_out(image, room, &header, data_length, decoded.unpacked_address).map_or(
+            UnpackedImage::InTheWorkingImage { length: room },
+            UnpackedImage::Rebuilt,
+        ),
+    )
 }
 
 fn import_pointer(decoded: &Decoded<'_>) -> Option<u32> {
@@ -201,13 +302,14 @@ fn laid_out(
     header: &ProgramHeader,
     data_length: u32,
     unpacked_address: u32,
-) -> Option<u32> {
+) -> Option<Rebuilt> {
     let alignment = header.section_alignment;
     let table_length = header.section_count.checked_mul(SECTION_ENTRY_BYTES)?;
     let headers_length = SECTION_TABLE_AT.checked_add(table_length)?;
     let dos_header_length = u32::try_from(FIXED_DOS_HEADER_BYTES).ok()?;
-    let mut place_in_the_file =
-        aligned_up(dos_header_length.checked_add(headers_length)?, alignment);
+    let first_section_at = aligned_up(dos_header_length.checked_add(headers_length)?, alignment);
+    let mut place_in_the_file = first_section_at;
+    let mut sections = Vec::new();
     let table_at = usize::try_from(header.at.checked_add(SECTION_TABLE_AT)?).ok()?;
     for index in 0..header.section_count {
         let entry =
@@ -229,6 +331,10 @@ fn laid_out(
             place_in_the_file,
         )?;
         place_in_the_file = place_in_the_file.checked_add(length)?;
+        sections.push(SectionBytes {
+            from: usize::try_from(address.checked_sub(unpacked_address)?).ok()?,
+            length: usize::try_from(length).ok()?,
+        });
     }
     let header_at = usize::try_from(header.at).ok()?;
     put_u32(
@@ -237,54 +343,34 @@ fn laid_out(
         TIME_DATE_STAMP,
     )?;
     put_u32(image, header_at.checked_add(FILE_ALIGNMENT_AT)?, alignment)?;
-    if place_in_the_file > room.checked_add(ROOM_BEYOND_THE_DECODED_IMAGE)? {
+    if place_in_the_file > room.checked_add(WORKING_ROOM_PAST_THE_IMAGE)? {
         return None;
     }
-    let rebuilt = rebuilt_bytes(
-        image,
-        header,
-        headers_length,
-        place_in_the_file,
-        unpacked_address,
-    )?;
-    image.get_mut(..rebuilt.len())?.copy_from_slice(&rebuilt);
-    Some(place_in_the_file)
+    let rebuilt = Rebuilt {
+        headers_at: header_at,
+        headers_length: usize::try_from(headers_length).ok()?,
+        first_section_at: usize::try_from(first_section_at).ok()?,
+        sections,
+        length: place_in_the_file,
+    };
+    rebuilt.lies_within(image).then_some(rebuilt)
 }
 
-fn rebuilt_bytes(
-    image: &[u8],
-    header: &ProgramHeader,
-    headers_length: u32,
-    length: u32,
-    unpacked_address: u32,
-) -> Option<Vec<u8>> {
-    let mut rebuilt = vec![0u8; usize::try_from(length).ok()?];
-    rebuilt
-        .get_mut(..FIXED_DOS_HEADER_BYTES)?
-        .copy_from_slice(&fixed_dos_header()?);
-    let header_at = usize::try_from(header.at).ok()?;
-    let headers =
-        image.get(header_at..header_at.checked_add(usize::try_from(headers_length).ok()?)?)?;
-    rebuilt
-        .get_mut(FIXED_DOS_HEADER_BYTES..FIXED_DOS_HEADER_BYTES.checked_add(headers.len())?)?
-        .copy_from_slice(headers);
-    let table_at = header_at.checked_add(usize::try_from(SECTION_TABLE_AT).ok()?)?;
-    for index in 0..header.section_count {
-        let entry =
-            table_at.checked_add(usize::try_from(index.checked_mul(SECTION_ENTRY_BYTES)?).ok()?)?;
-        let place =
-            usize::try_from(u32_at(image, entry.checked_add(PLACE_IN_THE_FILE_AT)?)?).ok()?;
-        let section_length =
-            usize::try_from(u32_at(image, entry.checked_add(LENGTH_IN_THE_FILE_AT)?)?).ok()?;
-        let from = usize::try_from(
-            u32_at(image, entry.checked_add(ADDRESS_AT)?)?.checked_sub(unpacked_address)?,
-        )
-        .ok()?;
-        rebuilt
-            .get_mut(place..place.checked_add(section_length)?)?
-            .copy_from_slice(image.get(from..from.checked_add(section_length)?)?);
+impl Rebuilt {
+    fn lies_within(&self, image: &[u8]) -> bool {
+        let within_the_image = |from: usize, length: usize| {
+            from.checked_add(length)
+                .is_some_and(|end| end <= image.len())
+        };
+        within_the_image(self.headers_at, self.headers_length)
+            && FIXED_DOS_HEADER_BYTES
+                .checked_add(self.headers_length)
+                .is_some_and(|headers_end| headers_end <= self.first_section_at)
+            && self
+                .sections
+                .iter()
+                .all(|section| within_the_image(section.from, section.length))
     }
-    Some(rebuilt)
 }
 
 fn inside_the_data(unpacked_address: u32, data_length: u32, address: u32, length: u32) -> bool {
@@ -298,20 +384,4 @@ fn inside_the_data(unpacked_address: u32, data_length: u32, address: u32, length
         && address >= start
         && address < end
         && address.saturating_add(length) <= end
-}
-
-const fn aligned_up(value: u32, alignment: u32) -> u32 {
-    match (value.checked_div(alignment), value.checked_rem(alignment)) {
-        (Some(whole), Some(rest)) => whole
-            .wrapping_add(if rest == 0 { 0 } else { 1 })
-            .wrapping_mul(alignment),
-        _ => value,
-    }
-}
-
-const fn aligned_down(value: u32, alignment: u32) -> u32 {
-    match value.checked_div(alignment) {
-        Some(whole) => whole.wrapping_mul(alignment),
-        None => value,
-    }
 }
