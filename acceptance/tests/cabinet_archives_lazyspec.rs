@@ -13,7 +13,7 @@ use acceptance::cabinet::{
     BLOCK_BYTES, Compression, DATA_HEADER_BYTES, FOLDER_INDEX_AT, File, Folder, cabinet,
     cabinet_listing,
 };
-use acceptance::lzx_compression::{LzxBlocks, LzxSettings};
+use acceptance::lzx_compression::{LzxBlocks, LzxSettings, lzx_copying_from_a_loaded_offset};
 use acceptance::produced_bytes::{seen_by_signatures, seen_by_signatures_with};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
@@ -51,6 +51,7 @@ const DEFLATE_BLOCK_TYPE_BITS: u8 = 0b110;
 const DEFLATE_FINAL_BIT: u8 = 0b1;
 const DECODED_BEFORE_THE_FAILURE: usize = 64;
 const INPUT_REQUEST_BYTES: usize = 4096;
+const LZX_BYTES_BEFORE_THE_RAW_BYTES: usize = 16;
 const LARGEST_FILE_END: u32 = 32_768 * 65_535;
 
 fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
@@ -958,6 +959,11 @@ fn a_cab_file_whose_lzx_folder_refers_back_beyond_memory_decoder_keeps_the_frame
             "{REQUIREMENT}"
         );
     }
+    offsets_beyond_the_window_refer_back_only_as_far_as_they_copy(
+        &directory,
+        &compiled,
+        REQUIREMENT,
+    );
 }
 
 #[test]
@@ -1073,6 +1079,85 @@ fn assert_holds_its_own_bytes(lines: &[Value], sibling: &[u8], requirement: &str
             );
         }
     }
+}
+
+fn loaded_offset_cabinet(window_bits: u32, raw: &[u8], offset: u32, copied: usize) -> Vec<u8> {
+    let stream = lzx_copying_from_a_loaded_offset(window_bits, raw, offset, copied);
+    let whole_frames = (raw.len() + copied) / BLOCK_BYTES;
+    let mut blocks = vec![BLOCK_BYTES; whole_frames];
+    blocks[0] += LZX_BYTES_BEFORE_THE_RAW_BYTES;
+    blocks.push(stream.len() - blocks.iter().sum::<usize>());
+    cabinet(&[Folder::of(
+        Compression::lzx(window_bits, LzxBlocks::Verbatim),
+        vec![File::new("loaded.bin", &vec![0; raw.len() + copied])],
+    )
+    .with_packed_frames(vec![stream])
+    .with_packed_blocks_of(blocks)])
+    .unwrap()
+}
+
+fn offsets_beyond_the_window_refer_back_only_as_far_as_they_copy(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    const BACK: usize = 50;
+    let copied = 100;
+    let copied_back = |raw: &[u8]| {
+        let mut expected = raw.to_vec();
+        for _ in 0..copied {
+            expected.push(expected[expected.len() - BACK]);
+        }
+        expected
+    };
+    let raw = noise(77, 66_000);
+    let expected = copied_back(&raw);
+    let back = u32::try_from(BACK).unwrap();
+    let in_a_32k_window = loaded_offset_cabinet(15, &raw, 32_768 + back, copied);
+    let found = objects(directory, &compiled.image, &in_a_32k_window, &[]);
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&expected)],
+        "{requirement}: an offset of the window plus {BACK} copies the byte {BACK} back"
+    );
+    assert_eq!(limits_of(&found[0]), names(&[]), "{requirement}");
+
+    let seen = |archive: &[u8], name: &str| {
+        let input = directory.join(name);
+        write_file(&input, archive).unwrap();
+        seen_by_signatures_with(&compiled.image, &input, &["--memory.decoder=32KiB"]).unwrap()
+    };
+    let past_a_wrapped_64k_window = noise(78, 100_000);
+    let near = seen(
+        &loaded_offset_cabinet(16, &past_a_wrapped_64k_window, 65_536 + back, copied),
+        "offset-near.cab",
+    );
+    let far = seen(
+        &loaded_offset_cabinet(16, &past_a_wrapped_64k_window, 40_000, copied),
+        "offset-far.cab",
+    );
+    let report_of = |lines: &[Value]| {
+        let [.., report, _ending] = lines else {
+            panic!("{requirement}: the scan printed no report");
+        };
+        (report["verdict"].clone(), report["limits"].clone())
+    };
+    assert_eq!(
+        report_of(&near),
+        (json!("NothingFound"), json!([])),
+        "{requirement}: a 64 KiB window held in 32 KiB serves an offset that copies {BACK} bytes back"
+    );
+    assert_holds_its_own_bytes(&near, &copied_back(&past_a_wrapped_64k_window), requirement);
+    assert_eq!(
+        report_of(&far),
+        (json!("NotWhollyScanned"), json!(["LargestDecoderHistory"])),
+        "{requirement}: an offset that copies 40,000 bytes back is beyond a 32 KiB history"
+    );
+    assert!(
+        far.iter()
+            .any(|line| line["sight"] == "matched" && line["length"] == json!(3 * BLOCK_BYTES)),
+        "{requirement}: the folder keeps the whole frames before the refused match"
+    );
 }
 
 #[test]

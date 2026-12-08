@@ -7,7 +7,9 @@
 )]
 
 use acceptance::cabinet::{BLOCK_BYTES, Compression, File, Folder, cabinet};
-use acceptance::lzx_compression::{LzxBlocks, LzxSettings, lzx_coded, lzx_copying_at_offset_zero};
+use acceptance::lzx_compression::{
+    LzxBlocks, LzxSettings, lzx_coded, lzx_copying_from_a_loaded_offset,
+};
 use acceptance::produced_bytes::{NONE_HELD, UNBOUNDED, first_difference, seen_by_signatures};
 use acceptance::{comparison_report_objects, compile, scratch_directory, write_file};
 use serde_json::Value;
@@ -264,7 +266,7 @@ fn an_lzx_match_at_offset_zero_copies_what_the_window_already_held() {
         Compression::lzx(15, LzxBlocks::Verbatim),
         vec![File::new("zero.bin", &decoded)],
     )
-    .with_packed_frames(vec![lzx_copying_at_offset_zero(&raw, copied)])])
+    .with_packed_frames(vec![lzx_copying_from_a_loaded_offset(15, &raw, 0, copied)])])
     .unwrap();
 
     let found = files_of(&directory, &compiled, &archive, &[]);

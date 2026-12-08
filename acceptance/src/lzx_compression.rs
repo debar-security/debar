@@ -73,15 +73,20 @@ pub fn lzx_frames(contents: &[u8], settings: LzxSettings) -> Vec<Vec<u8>> {
 }
 
 #[must_use]
-pub fn lzx_copying_at_offset_zero(raw: &[u8], copied: usize) -> Vec<u8> {
+pub fn lzx_copying_from_a_loaded_offset(
+    window_bits: u32,
+    raw: &[u8],
+    offset: u32,
+    copied: usize,
+) -> Vec<u8> {
     let mut encoder = Encoder::new(LzxSettings {
-        window_bits: SMALLEST_WINDOW_BITS,
+        window_bits,
         blocks: LzxBlocks::Verbatim,
         translation_size: None,
     });
     encoder.out.bits(0, 1);
     encoder.header(UNCOMPRESSED_BLOCK, raw.len());
-    encoder.uncompressed(raw, [0, 1, 1]);
+    encoder.uncompressed(raw, [offset, 1, 1]);
     encoder.header(VERBATIM_BLOCK, copied);
     encoder.tokens_block(
         &[Coded::Match {

@@ -496,12 +496,7 @@ impl<'o> LzxFrames<'o> {
         } else {
             self.window_position.saturating_sub(offset)
         };
-        let distance = if offset == 0 {
-            self.window_size
-        } else {
-            offset
-        };
-        if distance > self.history {
+        if self.distance_back_to(from) > self.history {
             return Err(Halt::HistoryOutgrown);
         }
         let mut source = from;
@@ -517,6 +512,18 @@ impl<'o> LzxFrames<'o> {
             }
         }
         Ok(())
+    }
+
+    fn distance_back_to(&self, from: usize) -> usize {
+        match self
+            .window_position
+            .saturating_add(self.window_size)
+            .saturating_sub(from)
+            .checked_rem(self.window_size)
+        {
+            Some(0) | None => self.window_size,
+            Some(distance) => distance,
+        }
     }
 
     fn held_at(&self, position: usize) -> usize {

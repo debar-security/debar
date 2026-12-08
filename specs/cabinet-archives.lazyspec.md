@@ -49,6 +49,7 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 ## A CAB File Whose LZX Folder Refers Back Beyond memory.decoder Keeps The Frames Before It
 
 - An LZX folder whose window is larger than what remains of `memory.decoder` is decoded holding no more history than remains.
+- How far a match refers back is measured in the window, from the byte it writes to the byte it copies, so an offset larger than the window that copies a recent byte refers back only that far.
 - A match that refers back further than that history ends the folder at the frame that holds it, and its files keep the whole 32 KiB frames decoded before it.
 - A file of that folder left short or empty by this names `decoder` among the limits reached, and the scan is not wholly scanned.
 - A later file of that folder cut short for another reason names that reason, such as `damaged-structure` for a file reaching past the largest file end.
@@ -76,7 +77,6 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - A negative target no further below 0 than that position, and below the translation size, becomes the target plus the translation size.
 - Any other target is left as it is.
 - E8 bytes in the last 10 bytes of each 32 KiB frame are left as they are, and the four bytes after each E8 byte the search reaches are not searched for another, whether or not its target was turned.
-- Calls from the folder's 32,769th 32 KiB frame on, past its first GiB, are left as they are.
 - A folder that declares no translation size is left as it decodes.
 
 ## A CAB File Compressed With Quantum Is Tested And Reported As Not Wholly Scanned
