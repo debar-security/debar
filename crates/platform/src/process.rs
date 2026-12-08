@@ -1,6 +1,8 @@
 mod confinement;
 mod inherited_descriptors;
 mod memory_limit;
+mod process_group;
+mod readable_pipe;
 
 #[cfg(target_os = "linux")]
 mod landlock_ruleset;
@@ -12,20 +14,28 @@ mod system_call_filter;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read as _};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::filesystem::PlainFileName;
 
-pub use confinement::{Confinement, MissingFilter, confine_this_process};
+pub use confinement::{Confinement, MissingFilter, NotEnforced, confine_this_process};
+
 pub use memory_limit::{MemoryLimit, limit_this_process_memory};
+use process_group::ProcessGroup;
+use readable_pipe::ReadablePipe;
 
 pub const MOST_ERROR_OUTPUT_KEPT: usize = 64 * 1024;
 
 const WAIT_BETWEEN_LOOKS: Duration = Duration::from_millis(5);
 const GRACE_FOR_ERROR_OUTPUT: Duration = Duration::from_secs(1);
+const LONGEST_WAIT_FOR_ERROR_OUTPUT: Duration = Duration::from_millis(50);
+const OWN_PROCESS_GROUP: i32 = 0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
@@ -86,6 +96,13 @@ pub enum ProcessError {
         program: PathBuf,
         reason: io::Error,
     },
+    ErrorOutputUnreadable {
+        program: PathBuf,
+        reason: io::Error,
+    },
+    ErrorOutputReaderLost {
+        program: PathBuf,
+    },
     ExitUnexplained {
         program: PathBuf,
     },
@@ -119,6 +136,16 @@ impl fmt::Display for ProcessError {
             Self::End { program, reason } => {
                 write!(formatter, "cannot end {}: {reason}", program.display())
             }
+            Self::ErrorOutputUnreadable { program, reason } => write!(
+                formatter,
+                "cannot read the error output of {}: {reason}",
+                program.display()
+            ),
+            Self::ErrorOutputReaderLost { program } => write!(
+                formatter,
+                "the thread reading the error output of {} ended without its result",
+                program.display()
+            ),
             Self::ExitUnexplained { program } => write!(
                 formatter,
                 "{} ended with neither an exit code nor a signal",
@@ -149,60 +176,123 @@ pub fn run_to_end(
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(OWN_PROCESS_GROUP);
     inherited_descriptors::keep_only_the_standard_streams(&mut command);
     let mut child = command.spawn().map_err(|reason| ProcessError::Start {
         program: program.path.clone(),
         reason,
     })?;
-    let error_output = child.stderr.take().map(ErrorOutput::read_aside);
-    let how = wait_within(&mut child, &program.path, started_at, time_allowed)?;
-    let error_output = error_output.map_or_else(Vec::new, |output| {
-        output.kept_by(
-            started_at,
-            time_allowed.saturating_add(GRACE_FOR_ERROR_OUTPUT),
-        )
-    });
+    let reader = child.stderr.take().map(ErrorOutput::read_aside);
+    let ended = ProcessGroup::led_by(&child)
+        .map_err(|reason| ProcessError::End {
+            program: program.path.clone(),
+            reason,
+        })
+        .and_then(|group| {
+            let how = wait_within(&mut child, &group, &program.path, started_at, time_allowed)?;
+            Ok((group, how))
+        });
+    let (group, how) = match ended {
+        Ok(ended) => ended,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(reader) = reader {
+                let _ = reader.stop_and_join();
+            }
+            return Err(error);
+        }
+    };
+    let error_output = match reader {
+        Some(reader) => {
+            let deadline = time_allowed.saturating_add(GRACE_FOR_ERROR_OUTPUT);
+            reader.finish_by(started_at, deadline, &group, &program.path)?
+        }
+        None => Vec::new(),
+    };
     Ok(ChildEnd { how, error_output })
 }
 
 struct ErrorOutput {
-    kept: Arc<Mutex<Vec<u8>>>,
-    finished: mpsc::Receiver<()>,
+    stop: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+    reader: JoinHandle<io::Result<Vec<u8>>>,
 }
 
 impl ErrorOutput {
-    fn read_aside(mut stream: std::process::ChildStderr) -> Self {
-        let kept = Arc::new(Mutex::new(Vec::new()));
-        let (finish, finished) = mpsc::channel();
-        let kept_by_reader = Arc::clone(&kept);
-        std::thread::spawn(move || {
-            let mut buffer = [0u8; 4096];
-            while let Ok(read) = stream.read(&mut buffer) {
-                if read == 0 {
-                    break;
-                }
-                if let Ok(mut kept) = kept_by_reader.lock() {
-                    let room = MOST_ERROR_OUTPUT_KEPT.saturating_sub(kept.len());
-                    kept.extend(buffer.iter().take(read.min(room)));
-                }
-            }
-            let _ = finish.send(());
+    fn read_aside(stream: std::process::ChildStderr) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let (stop_seen, finished_told) = (Arc::clone(&stop), Arc::clone(&finished));
+        let reader = std::thread::spawn(move || {
+            let read = read_until_closed_or_stopped(ReadablePipe::new(stream), &stop_seen);
+            finished_told.store(true, Ordering::Release);
+            read
         });
-        Self { kept, finished }
+        Self {
+            stop,
+            finished,
+            reader,
+        }
     }
 
-    fn kept_by(self, started_at: Instant, time_allowed: Duration) -> Vec<u8> {
-        let time_left = time_allowed.saturating_sub(started_at.elapsed());
-        let _ = self.finished.recv_timeout(time_left);
-        self.kept
-            .lock()
-            .map_or_else(|_| Vec::new(), |kept| kept.clone())
+    fn finish_by(
+        self,
+        started_at: Instant,
+        deadline: Duration,
+        group: &ProcessGroup,
+        program: &Path,
+    ) -> Result<Vec<u8>, ProcessError> {
+        while !self.finished.load(Ordering::Acquire) && started_at.elapsed() < deadline {
+            std::thread::sleep(WAIT_BETWEEN_LOOKS);
+        }
+        if !self.finished.load(Ordering::Acquire) {
+            group
+                .end_every_member()
+                .map_err(|reason| ProcessError::End {
+                    program: program.to_path_buf(),
+                    reason,
+                })?;
+        }
+        self.stop_and_join()
+            .map_err(|()| ProcessError::ErrorOutputReaderLost {
+                program: program.to_path_buf(),
+            })?
+            .map_err(|reason| ProcessError::ErrorOutputUnreadable {
+                program: program.to_path_buf(),
+                reason,
+            })
+    }
+
+    fn stop_and_join(self) -> Result<io::Result<Vec<u8>>, ()> {
+        self.stop.store(true, Ordering::Release);
+        self.reader.join().map_err(|_| ())
+    }
+}
+
+fn read_until_closed_or_stopped(mut pipe: ReadablePipe, stop: &AtomicBool) -> io::Result<Vec<u8>> {
+    let mut kept = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        if !pipe.wait_until_readable(LONGEST_WAIT_FOR_ERROR_OUTPUT)? {
+            if stop.load(Ordering::Acquire) {
+                return Ok(kept);
+            }
+            continue;
+        }
+        let read = pipe.stream().read(&mut buffer)?;
+        if read == 0 {
+            return Ok(kept);
+        }
+        let room = MOST_ERROR_OUTPUT_KEPT.saturating_sub(kept.len());
+        kept.extend(buffer.iter().take(read.min(room)));
     }
 }
 
 fn wait_within(
     child: &mut Child,
+    group: &ProcessGroup,
     program: &Path,
     started_at: Instant,
     time_allowed: Duration,
@@ -216,10 +306,12 @@ fn wait_within(
             return how_it_ended(status, program);
         }
         if started_at.elapsed() >= time_allowed {
-            child.kill().map_err(|reason| ProcessError::End {
-                program: program.to_path_buf(),
-                reason,
-            })?;
+            group
+                .end_every_member()
+                .map_err(|reason| ProcessError::End {
+                    program: program.to_path_buf(),
+                    reason,
+                })?;
             child.wait().map_err(|reason| ProcessError::Wait {
                 program: program.to_path_buf(),
                 reason,

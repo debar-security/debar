@@ -66,7 +66,13 @@ impl LandlockRuleset {
                 0u32,
             )
         };
-        let descriptor = owned_descriptor(created)?;
+        let raw = libc::c_int::try_from(created)
+            .ok()
+            .filter(|raw| *raw >= 0)
+            .ok_or_else(io::Error::last_os_error)?;
+        // SAFETY: `raw` was just returned by landlock_create_ruleset as a new descriptor
+        // that nothing else in this process owns or will close.
+        let descriptor = unsafe { OwnedFd::from_raw_fd(raw) };
         Ok(Some(Self {
             descriptor,
             handled_filesystem_access: attributes.handled_access_fs,
@@ -76,6 +82,10 @@ impl LandlockRuleset {
 
     pub(super) fn version(&self) -> i64 {
         self.version
+    }
+
+    pub(super) fn restricts_truncation(&self) -> bool {
+        self.handled_filesystem_access & TRUNCATE != 0
     }
 
     pub(super) fn allow_reading_beneath(&mut self, folder: &Path) -> io::Result<()> {
@@ -187,20 +197,4 @@ fn attributes_size_for(version: i64) -> usize {
         1
     };
     std::mem::size_of::<u64>().saturating_mul(fields)
-}
-
-fn owned_descriptor(returned: libc::c_long) -> io::Result<OwnedFd> {
-    let Ok(raw) = libc::c_int::try_from(returned) else {
-        return Err(io::Error::last_os_error());
-    };
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(take_ownership(raw))
-}
-
-fn take_ownership(raw: libc::c_int) -> OwnedFd {
-    // SAFETY: `raw` was just returned by landlock_create_ruleset as a new descriptor that
-    // nothing else in this process owns or will close.
-    unsafe { OwnedFd::from_raw_fd(raw) }
 }

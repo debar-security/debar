@@ -138,7 +138,7 @@ fn a_confined_process_reaches_only_its_folders_and_starts_no_program_or_socket()
     let lines = reported_lines(&end);
     assert_eq!(end.how, HowItEnded::Exited(0), "{lines:?}");
     assert!(
-        lines[0].starts_with("confinement Confined"),
+        lines[0].starts_with("confinement Whole"),
         "this kernel must confine: {lines:?}"
     );
     assert_eq!(
@@ -159,4 +159,16 @@ fn a_confined_process_reaches_only_its_folders_and_starts_no_program_or_socket()
 fn a_child_ended_by_a_signal_is_reported_by_it() {
     let end = run_child(&["abort"], ENOUGH_TIME);
     assert_eq!(end.how, HowItEnded::EndedBySignal(SIGNAL_ABORT));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_descendant_holding_the_error_output_is_ended_with_the_child_s_group() {
+    let started = Instant::now();
+    let end = run_child(&["leave-a-writer"], Duration::from_secs(1));
+    assert_eq!(end.how, HowItEnded::Exited(0));
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "the error output was waited on past its deadline"
+    );
 }
