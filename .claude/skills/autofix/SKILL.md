@@ -77,6 +77,7 @@ Every finding is fixed in one round, then the same questions go to a fresh revie
 1. The targeted checks of Step 3, waited on until they report (unattended.md, **The turn is the run**). A failure is fixed at its cause (Step 3 again) or, when the environment is at fault, the issue is released (unattended.md). The full `cargo xtask check` is not run locally: CI runs it on the pull request.
 2. `./in-toolchain cargo xtask check-claim <issue>`.
 3. The `pr` skill: a draft pull request, a **Root cause** section after **What changes**, and every decision the run made alone under **What needs a decision**. Then `./in-toolchain cargo xtask ready-for-review`.
+4. Wait for CI's required checks on the pushed head (unattended.md, **The turn is the run**). A red result is fixed at its cause and pushed again within the run; one the run cannot fix is handed back on the issue with the failing check named.
 
 ## 6. Report
 

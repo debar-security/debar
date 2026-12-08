@@ -112,7 +112,7 @@ Everything builds and runs inside the toolchain image, on CI and on a developer 
 
 | To… | Run |
 | --- | --- |
-| run every check CI runs, for anyone who wants it locally (agents push without it) | `./in-toolchain cargo xtask check` |
+| run CI's `check` job locally, for anyone who wants it (agents push without it; Miri and fuzzing are separate jobs, below) | `./in-toolchain cargo xtask check` |
 | run one of them | `./in-toolchain cargo xtask <check>`, where `<check>` is `format`, `lints`, `tests`, `dependencies`, `lint-tables`, `layers`, `reference-mentions`, `requirements`, `unsafe-code`, `workflows` or `fuzz-targets` |
 | fetch the pinned databases the acceptance tests need, once, on the host | `crates/clamav-signatures/fetch-pinned-databases target/pinned-databases` (needs `curl` 7.79 or later; it downloads them from the release the script names and checks them against `pinned-databases.sha256`) |
 | run the platform crate's tests under Miri | `./in-toolchain cargo xtask miri` |
