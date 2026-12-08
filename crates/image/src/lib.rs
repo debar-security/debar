@@ -100,7 +100,8 @@ pub use signature_programs::{
     Argument, ArgumentRange, Arithmetic, BodyView, Comparison, DivisionOverflow, Fact, FactField,
     FactRegion, FunctionView, HostCall, Instruction as ProgramInstruction, MOST_OPERAND_OFFSET,
     Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramKind, ProgramRecord,
-    ProgramRules, ProgramsMalformed, Shift, SignatureProgram, SignaturePrograms, Width,
+    ProgramRules, ProgramsMalformed, ProgramsNotBuilt, Shift, SignatureProgram, SignaturePrograms,
+    Width, build as build_program_section,
 };
 pub use type_magic::{MagicMalformed, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;

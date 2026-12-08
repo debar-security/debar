@@ -43,7 +43,7 @@ use crate::plug_in_subsignatures::{
     self, PendingComparison, PendingExpression, PendingImageHash, PendingPlugIns, PlugInsNotBuilt,
 };
 use crate::selection_filters::{self, GroupAnchors};
-use crate::signature_programs::{self, ProgramRules, SignatureProgram};
+use crate::signature_programs::{self, ProgramRules, ProgramsNotBuilt, SignatureProgram};
 use crate::type_magic::{self, MagicTable, PendingMagic};
 use crate::unwanted_categories;
 use crate::url_rules::{self, UrlRule, UrlRulesNotBuilt};
@@ -84,6 +84,7 @@ pub enum BuildError {
     ContainerSignatures(ContainerSignaturesNotBuilt),
     CarriedSection(SectionKind),
     ProgramRulesMissing,
+    SignaturePrograms(ProgramsNotBuilt),
     UrlRules(UrlRulesNotBuilt),
     ObjectKinds(KindsNotBuilt),
     TypeMagicTooLarge,
@@ -137,6 +138,9 @@ impl fmt::Display for BuildError {
                 group.0
             ),
             Self::CarriedSection(kind) => write!(formatter, "the {kind:?} section is too large"),
+            Self::SignaturePrograms(reason) => {
+                write!(formatter, "cannot build the signature programs: {reason:?}")
+            }
             Self::ProgramRulesMissing => write!(
                 formatter,
                 "signature programs were added without the rules their form is read by"
@@ -957,8 +961,7 @@ fn carried_sections(
         sections.push(carried_section(
             kind,
             programs.len(),
-            signature_programs::build(rules, programs)
-                .map_err(|_| BuildError::CarriedSection(kind))?,
+            signature_programs::build(rules, programs).map_err(BuildError::SignaturePrograms)?,
         )?);
     }
     Ok(sections)

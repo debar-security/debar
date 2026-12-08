@@ -423,6 +423,18 @@ struct ArgumentEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramsMalformed;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramsNotBuilt {
+    TooLarge,
+    OperandBeyondForm,
+}
+
+impl From<RecordTooLarge> for ProgramsNotBuilt {
+    fn from(_: RecordTooLarge) -> Self {
+        Self::TooLarge
+    }
+}
+
 impl From<RecordMalformed> for ProgramsMalformed {
     fn from(_: RecordMalformed) -> Self {
         Self
@@ -452,13 +464,17 @@ fn width_of(code: u8) -> Result<Width, ProgramsMalformed> {
     decoded(&Width::ALL, code)
 }
 
-fn operand_code(operand: Operand) -> u32 {
-    match operand {
-        Operand::Frame(offset) => OPERAND_FRAME | (offset & MOST_OPERAND_OFFSET),
-        Operand::FrameAddress(offset) => OPERAND_FRAME_ADDRESS | (offset & MOST_OPERAND_OFFSET),
-        Operand::Global(offset) => OPERAND_GLOBAL | (offset & MOST_OPERAND_OFFSET),
-        Operand::Zero => OPERAND_ZERO,
+fn operand_code(operand: Operand) -> Result<u32, ProgramsNotBuilt> {
+    let (tag, offset) = match operand {
+        Operand::Frame(offset) => (OPERAND_FRAME, offset),
+        Operand::FrameAddress(offset) => (OPERAND_FRAME_ADDRESS, offset),
+        Operand::Global(offset) => (OPERAND_GLOBAL, offset),
+        Operand::Zero => (OPERAND_ZERO, 0),
+    };
+    if offset > MOST_OPERAND_OFFSET {
+        return Err(ProgramsNotBuilt::OperandBeyondForm);
     }
+    Ok(tag | offset)
 }
 
 fn operand_of(code: U32) -> Operand {
@@ -480,21 +496,24 @@ fn entry(op: u8, destination: u32) -> InstructionEntry {
     }
 }
 
-fn operands(mut entry: InstructionEntry, operands: &[Operand]) -> InstructionEntry {
+fn operands(
+    mut entry: InstructionEntry,
+    operands: &[Operand],
+) -> Result<InstructionEntry, ProgramsNotBuilt> {
     {
         let mut slots = [&mut entry.a, &mut entry.b, &mut entry.c, &mut entry.d].into_iter();
         for operand in operands {
             if let Some(slot) = slots.next() {
-                *slot = U32::new(operand_code(*operand));
+                *slot = U32::new(operand_code(*operand)?);
             }
         }
     }
-    entry
+    Ok(entry)
 }
 
 #[allow(clippy::too_many_lines)]
-fn encode(instruction: &Instruction) -> InstructionEntry {
-    match *instruction {
+fn encode(instruction: &Instruction) -> Result<InstructionEntry, ProgramsNotBuilt> {
+    Ok(match *instruction {
         Instruction::Arithmetic {
             operation,
             width,
@@ -504,7 +523,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
         } => InstructionEntry {
             variant: position(&ARITHMETIC, &operation),
             width: width_code(width),
-            ..operands(entry(OP_ARITHMETIC, destination), &[left, right])
+            ..operands(entry(OP_ARITHMETIC, destination), &[left, right])?
         },
         Instruction::Shift {
             shift,
@@ -517,7 +536,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
             variant: position(&SHIFTS, &shift),
             width: width_code(width),
             extra: widest_amount,
-            ..operands(entry(OP_SHIFT, destination), &[value, amount])
+            ..operands(entry(OP_SHIFT, destination), &[value, amount])?
         },
         Instruction::Compare {
             comparison,
@@ -528,7 +547,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
         } => InstructionEntry {
             variant: position(&COMPARISONS, &comparison),
             width: width_code(width),
-            ..operands(entry(OP_COMPARE, destination), &[left, right])
+            ..operands(entry(OP_COMPARE, destination), &[left, right])?
         },
         Instruction::Select {
             width,
@@ -541,7 +560,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
             ..operands(
                 entry(OP_SELECT, destination),
                 &[condition, if_set, if_clear],
-            )
+            )?
         },
         Instruction::Copy {
             width,
@@ -549,7 +568,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
             source,
         } => InstructionEntry {
             width: width_code(width),
-            ..operands(entry(OP_COPY, destination), &[source])
+            ..operands(entry(OP_COPY, destination), &[source])?
         },
         Instruction::Resize {
             from,
@@ -559,7 +578,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
         } => InstructionEntry {
             width: width_code(to),
             extra: width_code(from),
-            ..operands(entry(OP_RESIZE, destination), &[source])
+            ..operands(entry(OP_RESIZE, destination), &[source])?
         },
         Instruction::SignExtend {
             from,
@@ -571,7 +590,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
             width: width_code(to),
             extra: width_code(from),
             variant: sign_bit,
-            ..operands(entry(OP_SIGN_EXTEND, destination), &[source])
+            ..operands(entry(OP_SIGN_EXTEND, destination), &[source])?
         },
         Instruction::Constant {
             width,
@@ -588,7 +607,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
             source,
         } => InstructionEntry {
             width: width_code(width),
-            ..operands(entry(OP_BYTE_SWAP, destination), &[source])
+            ..operands(entry(OP_BYTE_SWAP, destination), &[source])?
         },
         Instruction::ElementAddress {
             destination,
@@ -599,7 +618,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
         } => InstructionEntry {
             width: width_code(index_width),
             c: U32::new(scale),
-            ..operands(entry(OP_ELEMENT_ADDRESS, destination), &[base, index])
+            ..operands(entry(OP_ELEMENT_ADDRESS, destination), &[base, index])?
         },
         Instruction::MemberAddress {
             destination,
@@ -607,7 +626,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
             offset,
         } => InstructionEntry {
             b: U32::new(offset),
-            ..operands(entry(OP_MEMBER_ADDRESS, destination), &[base])
+            ..operands(entry(OP_MEMBER_ADDRESS, destination), &[base])?
         },
         Instruction::Load {
             width,
@@ -615,7 +634,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
             address,
         } => InstructionEntry {
             width: width_code(width),
-            ..operands(entry(OP_LOAD, destination), &[address])
+            ..operands(entry(OP_LOAD, destination), &[address])?
         },
         Instruction::Store {
             width,
@@ -623,7 +642,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
             address,
         } => InstructionEntry {
             width: width_code(width),
-            ..operands(entry(OP_STORE, 0), &[value, address])
+            ..operands(entry(OP_STORE, 0), &[value, address])?
         },
         Instruction::FillMemory {
             address,
@@ -632,7 +651,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
             length_width,
         } => InstructionEntry {
             width: width_code(length_width),
-            ..operands(entry(OP_FILL_MEMORY, 0), &[address, value, length])
+            ..operands(entry(OP_FILL_MEMORY, 0), &[address, value, length])?
         },
         Instruction::CopyMemory {
             to,
@@ -641,7 +660,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
             length_width,
         } => InstructionEntry {
             width: width_code(length_width),
-            ..operands(entry(OP_COPY_MEMORY, 0), &[to, from, length])
+            ..operands(entry(OP_COPY_MEMORY, 0), &[to, from, length])?
         },
         Instruction::CompareMemory {
             width,
@@ -656,7 +675,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
             ..operands(
                 entry(OP_COMPARE_MEMORY, destination),
                 &[left, right, length],
-            )
+            )?
         },
         Instruction::Branch {
             condition,
@@ -665,7 +684,7 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
         } => InstructionEntry {
             b: U32::new(if_set),
             c: U32::new(if_clear),
-            ..operands(entry(OP_BRANCH, 0), &[condition])
+            ..operands(entry(OP_BRANCH, 0), &[condition])?
         },
         Instruction::Jump { to } => InstructionEntry {
             a: U32::new(to),
@@ -695,11 +714,11 @@ fn encode(instruction: &Instruction) -> InstructionEntry {
         },
         Instruction::Return { width, value } => InstructionEntry {
             width: width_code(width),
-            ..operands(entry(OP_RETURN, 0), &[value])
+            ..operands(entry(OP_RETURN, 0), &[value])?
         },
         Instruction::ReturnNothing => entry(OP_RETURN_NOTHING, 0),
         Instruction::Abort => entry(OP_ABORT, 0),
-    }
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -873,18 +892,24 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
 fn put_function(
     fields: &mut RecordFields,
     function: &ProgramFunction,
-) -> Result<(), RecordTooLarge> {
-    let instructions: Vec<InstructionEntry> = function.instructions.iter().map(encode).collect();
-    let arguments: Vec<ArgumentEntry> = function
+) -> Result<(), ProgramsNotBuilt> {
+    let instructions = function
+        .instructions
+        .iter()
+        .map(encode)
+        .collect::<Result<Vec<InstructionEntry>, _>>()?;
+    let arguments = function
         .arguments
         .iter()
-        .map(|argument| ArgumentEntry {
-            value: U32::new(operand_code(argument.value)),
-            width: width_code(argument.width),
-            reserved: [0; 3],
-            to: U32::new(argument.to),
+        .map(|argument| {
+            Ok(ArgumentEntry {
+                value: U32::new(operand_code(argument.value)?),
+                width: width_code(argument.width),
+                reserved: [0; 3],
+                to: U32::new(argument.to),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<ArgumentEntry>, ProgramsNotBuilt>>()?;
     let constants: Vec<u8> = function
         .constants
         .iter()
@@ -902,7 +927,7 @@ fn put_function(
 pub fn build(
     rules: &ProgramRules,
     programs: &[SignatureProgram],
-) -> Result<Vec<u8>, RecordTooLarge> {
+) -> Result<Vec<u8>, ProgramsNotBuilt> {
     let mut writer = RecordWriter::default();
     let mut header = RecordFields::default();
     put_rules(&mut header, rules)?;
@@ -1031,9 +1056,14 @@ impl<'m> BodyView<'m> {
         &self,
     ) -> impl Iterator<Item = Result<FunctionView<'m>, ProgramsMalformed>> + 'm {
         let mut fields = FieldReader::over(self.functions);
-        (0..self.function_count).map(move |_| {
-            let bytes = fields.bytes()?;
-            function_of(bytes)
+        let mut framed = true;
+        (0..self.function_count).map_while(move |_| {
+            if !framed {
+                return None;
+            }
+            let bytes = fields.bytes().map_err(ProgramsMalformed::from);
+            framed = bytes.is_ok();
+            Some(bytes.and_then(function_of))
         })
     }
 
@@ -1065,6 +1095,11 @@ impl FunctionView<'_> {
     #[must_use]
     pub fn instruction_count(&self) -> usize {
         self.instructions.len()
+    }
+
+    #[must_use]
+    pub fn argument_count(&self) -> u32 {
+        u32::try_from(self.arguments.len()).unwrap_or(u32::MAX)
     }
 
     pub fn instruction(&self, index: u32) -> Result<Instruction, ProgramsMalformed> {
@@ -1114,6 +1149,11 @@ fn program_of(mut fields: FieldReader<'_>) -> Result<ProgramRecord<'_>, Programs
         let globals = fields.bytes()?;
         let function_count = u32::try_from(fields.count(4)?).map_err(|_| ProgramsMalformed)?;
         let functions = fields.rest();
+        let mut framing = FieldReader::over(functions);
+        for _ in 0..function_count {
+            framing.bytes()?;
+        }
+        framing.finish()?;
         Some(BodyView {
             globals,
             function_count,

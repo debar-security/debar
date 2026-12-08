@@ -769,8 +769,9 @@ fn every_signature_program_in_the_pinned_databases_is_verified_and_compiled_into
 }
 
 #[test]
-fn every_compiled_signature_program_is_lowered_into_debars_own_form_or_named_not_yet_runnable() {
-    const REQUIREMENT: &str = "Every Compiled Signature Program Is Lowered Into Debar's Own Form Or Named Not Yet Runnable";
+fn the_compilers_account_names_every_compiled_signature_program_runnable_or_says_what_it_waits_for()
+{
+    const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable Or Says What It Waits For";
     let compiled = official_image().unwrap();
     let report = &compiled.account["signature_programs"];
     assert_eq!(report["runnable"], 65, "{REQUIREMENT}");
@@ -789,6 +790,12 @@ fn every_compiled_signature_program_is_lowered_into_debars_own_form_or_named_not
         "{REQUIREMENT}"
     );
     for program in programs {
+        assert_eq!(
+            program["code_in_image"].as_bool(),
+            Some(program["state"] == "runnable"),
+            "{REQUIREMENT}: the image carries the code of exactly the runnable programs, {}",
+            program["identifier"]
+        );
         if program["state"] == "runnable" {
             continue;
         }

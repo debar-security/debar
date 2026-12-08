@@ -39,6 +39,7 @@ const SUBSIGNATURE_SLOTS: u32 = 64;
 const NEVER_MATCHED: u64 = 0xffff_fffe;
 const MOST_ACTIVE_FRAMES: u32 = 10_001;
 const LARGEST_FRAME: u32 = 65_535;
+const LARGEST_GLOBALS: u32 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProgramNeed {
@@ -109,9 +110,7 @@ pub fn program_rules() -> ProgramRules {
 
 #[must_use]
 pub fn lower(program: &ParsedProgram<'_>, triggered: bool) -> Lowering {
-    let types = Types {
-        defined: &program.types,
-    };
+    let types = Types::new(&program.types);
     let mut needs = Vec::new();
     if program.kind != ProgramKind::Logical || !triggered {
         needs.push(ProgramNeed::HookPoint(program.kind));
@@ -121,11 +120,16 @@ pub fn lower(program: &ParsedProgram<'_>, triggered: bool) -> Lowering {
             needs.push(ProgramNeed::HostCall(name));
         }
     }
+    if program.functions.is_empty() {
+        needs.push(ProgramNeed::Operation(
+            "a program with no function to enter",
+        ));
+    }
     let Ok(globals) = GlobalLayout::of(&types, &program.globals) else {
         needs.push(ProgramNeed::LayoutBeyondForm);
         return Lowering::NotYetRunnable(needs);
     };
-    if GlobalLayout::reaches_region(&program.globals, EXECUTABLE_FACTS_REGION) {
+    if GlobalLayout::reaches_region(&types, &program.globals, EXECUTABLE_FACTS_REGION) {
         needs.push(ProgramNeed::ExecutableFacts);
     }
     let lowered = lower_functions(&types, &globals, &program.functions);
@@ -195,8 +199,12 @@ fn missing_host_call(api: u16) -> Option<&'static str> {
     mapping_of(name).is_none().then_some(name)
 }
 
-struct Types<'t> {
-    defined: &'t [ProgramType],
+#[derive(Clone, Copy)]
+enum Shape<'t> {
+    Pointer(u16),
+    Function,
+    Members(&'t [u16]),
+    Array { length: u32, element: u16 },
 }
 
 #[derive(Clone, Copy)]
@@ -205,101 +213,195 @@ struct Layout {
     alignment: u32,
 }
 
-impl Types<'_> {
-    fn defined(&self, id: u16) -> Option<ProgramType> {
+const fn integer_layout(bytes: u32) -> Layout {
+    Layout {
+        size: bytes,
+        alignment: bytes,
+    }
+}
+
+fn integer_type_layout(id: u16) -> Option<Layout> {
+    match id {
+        0 => Some(Layout {
+            size: 0,
+            alignment: 1,
+        }),
+        1..=8 => Some(integer_layout(1)),
+        9..=16 => Some(integer_layout(2)),
+        17..=32 => Some(integer_layout(4)),
+        33..=64 => Some(integer_layout(8)),
+        _ => None,
+    }
+}
+
+struct Types<'t> {
+    defined: &'t [ProgramType],
+    layouts: Vec<Option<Result<Layout, ProgramNeed>>>,
+    member_offsets: Vec<Vec<u32>>,
+}
+
+impl<'t> Types<'t> {
+    fn new(defined: &'t [ProgramType]) -> Self {
+        let mut types = Self {
+            defined,
+            layouts: vec![None; defined.len()],
+            member_offsets: vec![Vec::new(); defined.len()],
+        };
+        for index in 0..defined.len() {
+            if let Some(id) = u16::try_from(index)
+                .ok()
+                .and_then(|index| FIRST_DEFINED_TYPE.checked_add(index))
+            {
+                let _ = types.compute(id, 0);
+            }
+        }
+        types
+    }
+
+    fn defined_index(id: u16) -> Option<usize> {
+        id.checked_sub(FIRST_DEFINED_TYPE).map(usize::from)
+    }
+
+    fn shape(&self, id: u16) -> Option<Shape<'t>> {
         if id < BUILT_IN_POINTERS {
             return None;
         }
-        if id < FIRST_DEFINED_TYPE {
+        let Some(index) = Self::defined_index(id) else {
             let pointee = 8u16.checked_shl(u32::from(id.saturating_sub(BUILT_IN_POINTERS)))?;
-            return Some(ProgramType::Pointer(pointee));
-        }
-        self.defined
-            .get(usize::from(id.saturating_sub(FIRST_DEFINED_TYPE)))
-            .cloned()
-    }
-
-    fn layout(&self, id: u16, depth: usize) -> Result<Layout, ProgramNeed> {
-        if depth > DEEPEST_TYPE {
-            return Err(ProgramNeed::LayoutBeyondForm);
-        }
-        let integer = |bytes| Layout {
-            size: bytes,
-            alignment: bytes,
+            return Some(Shape::Pointer(pointee));
         };
-        Ok(match id {
-            0 => Layout {
-                size: 0,
-                alignment: 1,
-            },
-            1..=8 => integer(1),
-            9..=16 => integer(2),
-            17..=32 => integer(4),
-            33..=64 => integer(8),
-            _ => match self.defined(id).ok_or(ProgramNeed::LayoutBeyondForm)? {
-                ProgramType::Pointer(_) | ProgramType::Function { .. } => integer(POINTER_BYTES),
-                ProgramType::PackedStruct(members) | ProgramType::Struct(members) => {
-                    let mut size = 0u32;
-                    for member in members {
-                        size = size
-                            .checked_add(self.layout(member, depth.saturating_add(1))?.size)
-                            .ok_or(ProgramNeed::LayoutBeyondForm)?;
-                    }
-                    Layout {
-                        size,
-                        alignment: STRUCT_ALIGNMENT,
-                    }
-                }
-                ProgramType::Array { length, element } => {
-                    let element = self.layout(element, depth.saturating_add(1))?;
-                    Layout {
-                        size: element
-                            .size
-                            .checked_mul(length)
-                            .ok_or(ProgramNeed::LayoutBeyondForm)?,
-                        alignment: element.alignment,
-                    }
-                }
+        Some(match self.defined.get(index)? {
+            ProgramType::Pointer(pointee) => Shape::Pointer(*pointee),
+            ProgramType::Function { .. } => Shape::Function,
+            ProgramType::PackedStruct(members) | ProgramType::Struct(members) => {
+                Shape::Members(members)
+            }
+            ProgramType::Array { length, element } => Shape::Array {
+                length: *length,
+                element: *element,
             },
         })
     }
 
+    fn compute(&mut self, id: u16, depth: usize) -> Result<Layout, ProgramNeed> {
+        if let Some(layout) = integer_type_layout(id) {
+            return Ok(layout);
+        }
+        let Some(index) = Self::defined_index(id) else {
+            return self
+                .shape(id)
+                .map(|_| integer_layout(POINTER_BYTES))
+                .ok_or(ProgramNeed::LayoutBeyondForm);
+        };
+        if let Some(known) = self.layouts.get(index).copied().flatten() {
+            return known;
+        }
+        let slot = self
+            .layouts
+            .get_mut(index)
+            .ok_or(ProgramNeed::LayoutBeyondForm)?;
+        *slot = Some(Err(ProgramNeed::LayoutBeyondForm));
+        if depth > DEEPEST_TYPE {
+            return Err(ProgramNeed::LayoutBeyondForm);
+        }
+        let layout = self.computed(id, index, depth.saturating_add(1));
+        if let Some(slot) = self.layouts.get_mut(index) {
+            *slot = Some(layout);
+        }
+        layout
+    }
+
+    fn computed(&mut self, id: u16, index: usize, depth: usize) -> Result<Layout, ProgramNeed> {
+        Ok(match self.shape(id).ok_or(ProgramNeed::LayoutBeyondForm)? {
+            Shape::Pointer(_) | Shape::Function => integer_layout(POINTER_BYTES),
+            Shape::Members(members) => {
+                let mut offsets = Vec::with_capacity(members.len());
+                let mut size = 0u32;
+                for member in members {
+                    offsets.push(size);
+                    size = size
+                        .checked_add(self.compute(*member, depth)?.size)
+                        .ok_or(ProgramNeed::LayoutBeyondForm)?;
+                }
+                if let Some(slot) = self.member_offsets.get_mut(index) {
+                    *slot = offsets;
+                }
+                Layout {
+                    size,
+                    alignment: STRUCT_ALIGNMENT,
+                }
+            }
+            Shape::Array { length, element } => {
+                let element = self.compute(element, depth)?;
+                Layout {
+                    size: element
+                        .size
+                        .checked_mul(length)
+                        .ok_or(ProgramNeed::LayoutBeyondForm)?,
+                    alignment: element.alignment,
+                }
+            }
+        })
+    }
+
+    fn layout(&self, id: u16) -> Result<Layout, ProgramNeed> {
+        if let Some(layout) = integer_type_layout(id) {
+            return Ok(layout);
+        }
+        match Self::defined_index(id) {
+            None => self
+                .shape(id)
+                .map(|_| integer_layout(POINTER_BYTES))
+                .ok_or(ProgramNeed::LayoutBeyondForm),
+            Some(index) => self
+                .layouts
+                .get(index)
+                .copied()
+                .flatten()
+                .unwrap_or(Err(ProgramNeed::LayoutBeyondForm)),
+        }
+    }
+
     fn size(&self, id: u16) -> Result<u32, ProgramNeed> {
-        self.layout(id, 0).map(|layout| layout.size)
+        self.layout(id).map(|layout| layout.size)
     }
 
     fn member_offset(&self, structure: u16, member: u64) -> Result<u32, ProgramNeed> {
-        let Some(ProgramType::Struct(members) | ProgramType::PackedStruct(members)) =
-            self.defined(structure)
-        else {
-            return Err(ProgramNeed::LayoutBeyondForm);
-        };
-        let before = usize::try_from(member).map_err(|_| ProgramNeed::LayoutBeyondForm)?;
-        members
-            .iter()
-            .take(before)
-            .try_fold(0u32, |offset, member| {
-                offset
-                    .checked_add(self.size(*member)?)
-                    .ok_or(ProgramNeed::LayoutBeyondForm)
-            })
+        self.layout(structure)?;
+        let offsets = Self::defined_index(structure)
+            .and_then(|index| self.member_offsets.get(index))
+            .ok_or(ProgramNeed::LayoutBeyondForm)?;
+        usize::try_from(member)
+            .ok()
+            .and_then(|member| offsets.get(member))
+            .copied()
+            .ok_or(ProgramNeed::LayoutBeyondForm)
     }
 
     fn is_structure(&self, id: u16) -> bool {
-        matches!(
-            self.defined(id),
-            Some(ProgramType::Struct(_) | ProgramType::PackedStruct(_))
-        )
+        matches!(self.shape(id), Some(Shape::Members(_)))
     }
 
     fn is_pointer(&self, id: u16) -> bool {
-        matches!(self.defined(id), Some(ProgramType::Pointer(_)))
+        matches!(self.shape(id), Some(Shape::Pointer(_)))
     }
 
     fn pointee(&self, id: u32) -> Option<u16> {
-        match self.defined(u16::try_from(id).ok()?)? {
-            ProgramType::Pointer(pointee) => Some(pointee),
+        match self.shape(u16::try_from(id).ok()?)? {
+            Shape::Pointer(pointee) => Some(pointee),
             _ => None,
+        }
+    }
+
+    fn transfer_width(&self, id: u16) -> Result<Width, ProgramNeed> {
+        match self.size(id)? {
+            1 => Ok(Width::Byte),
+            2 => Ok(Width::Half),
+            4 => Ok(Width::Word),
+            8 => Ok(Width::Double),
+            _ => Err(ProgramNeed::Operation(
+                "a call passing a structure or array",
+            )),
         }
     }
 }
@@ -335,12 +437,15 @@ impl GlobalLayout {
         let mut offsets = Vec::new();
         let mut end = 0u32;
         for global in globals {
-            let layout = types.layout(global.type_id, 0)?;
+            let layout = types.layout(global.type_id)?;
             let offset = aligned(end, layout.alignment)?;
             end = offset
                 .checked_add(layout.size)
                 .ok_or(ProgramNeed::LayoutBeyondForm)?;
             offsets.push(offset);
+        }
+        if end > LARGEST_GLOBALS {
+            return Err(ProgramNeed::LayoutBeyondForm);
         }
         let mut layout = Self {
             offsets,
@@ -383,7 +488,7 @@ impl GlobalLayout {
                 .map_or(0, |(region, at)| composed_pointer(region, at));
             return self.write(start, &value.to_le_bytes());
         }
-        let Some(ProgramType::Array { element, .. }) = types.defined(global.type_id) else {
+        let Some(Shape::Array { element, .. }) = types.shape(global.type_id) else {
             return Ok(());
         };
         let element_bytes = match element {
@@ -415,13 +520,14 @@ impl GlobalLayout {
         Ok(())
     }
 
-    fn reaches_region(globals: &[ProgramGlobal], region: i32) -> bool {
+    fn reaches_region(types: &Types<'_>, globals: &[ProgramGlobal], region: i32) -> bool {
         globals.iter().any(|global| {
-            global.initial.get(1).is_some_and(|target| {
-                *target >= ENGINE_GLOBALS
-                    && i64::try_from(target.wrapping_sub(ENGINE_GLOBALS))
-                        .is_ok_and(|index| index.saturating_add(1) == i64::from(region))
-            })
+            types.is_pointer(global.type_id)
+                && global.initial.get(1).is_some_and(|target| {
+                    *target >= ENGINE_GLOBALS
+                        && i64::try_from(target.wrapping_sub(ENGINE_GLOBALS))
+                            .is_ok_and(|index| index.saturating_add(1) == i64::from(region))
+                })
         })
     }
 
@@ -455,7 +561,7 @@ impl FrameLayout {
         let mut value_offsets = Vec::new();
         let mut end = 0u32;
         for value in &function.values {
-            let layout = types.layout(value.type_id, 0)?;
+            let layout = types.layout(value.type_id)?;
             let offset = aligned(end, layout.alignment)?;
             end = offset
                 .checked_add(layout.size)
@@ -936,9 +1042,10 @@ impl FunctionLowering<'_> {
                 .values
                 .get(position)
                 .ok_or(ProgramNeed::LayoutBeyondForm)?;
+            let width = self.types.transfer_width(parameter.type_id)?;
             arguments.push(Argument {
                 value: self.operand(*operand, Position::Value)?,
-                width: width_class(parameter.type_id),
+                width,
                 to: *target_frame
                     .value_offsets
                     .get(position)
@@ -998,5 +1105,179 @@ impl FunctionLowering<'_> {
             destination,
             arguments,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::panic, clippy::indexing_slicing)]
+
+    use super::{Lowering, ProgramNeed, lower};
+    use crate::parsed_program::{
+        ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramOperand,
+        ProgramOperation, ProgramType, ProgramValue,
+    };
+    use crate::program_text::ParsedProgram;
+    use debar_image::{ProgramInstruction as Lowered, ProgramKind, Width};
+
+    const I32: u16 = 32;
+    const POINTER_TO_I16: u16 = 66;
+
+    fn returning(
+        values: Vec<ProgramValue>,
+        instructions: Vec<ProgramInstruction>,
+    ) -> ProgramFunction {
+        let mut block = instructions;
+        block.push(ProgramInstruction {
+            operation: ProgramOperation::Return,
+            result_type: I32,
+            destination: 0,
+            operands: vec![ProgramOperand::Constant(0)],
+            blocks: Vec::new(),
+            callee: None,
+            type_operand: None,
+        });
+        ProgramFunction {
+            argument_count: 0,
+            return_type: I32,
+            values,
+            constants: vec![ProgramConstant { value: 0, bits: 32 }],
+            blocks: vec![block],
+        }
+    }
+
+    fn program(
+        types: Vec<ProgramType>,
+        globals: Vec<ProgramGlobal>,
+        functions: Vec<ProgramFunction>,
+    ) -> ParsedProgram<'static> {
+        ParsedProgram {
+            kind: ProgramKind::Logical,
+            trigger: Some(b"Test;Target:0;0;41"),
+            apis: Vec::new(),
+            types,
+            globals,
+            functions,
+        }
+    }
+
+    #[test]
+    fn a_program_with_no_function_to_enter_is_not_runnable() {
+        let Lowering::NotYetRunnable(needs) =
+            lower(&program(Vec::new(), Vec::new(), Vec::new()), true)
+        else {
+            panic!("a program with no function was lowered as runnable");
+        };
+        assert!(needs.contains(&ProgramNeed::Operation(
+            "a program with no function to enter"
+        )));
+        assert!(matches!(
+            lower(
+                &program(
+                    Vec::new(),
+                    Vec::new(),
+                    vec![returning(Vec::new(), Vec::new())]
+                ),
+                true
+            ),
+            Lowering::Runnable(_)
+        ));
+    }
+
+    #[test]
+    fn an_integer_array_holding_a_region_number_keeps_its_program_runnable() {
+        let integers = program(
+            vec![ProgramType::Array {
+                length: 2,
+                element: I32,
+            }],
+            vec![ProgramGlobal {
+                type_id: 69,
+                initial: vec![0, 0x8003],
+            }],
+            vec![returning(Vec::new(), Vec::new())],
+        );
+        assert!(matches!(lower(&integers, true), Lowering::Runnable(_)));
+        let pointer = program(
+            vec![ProgramType::Pointer(8)],
+            vec![ProgramGlobal {
+                type_id: 69,
+                initial: vec![0, 0x8003],
+            }],
+            vec![returning(Vec::new(), Vec::new())],
+        );
+        let Lowering::NotYetRunnable(needs) = lower(&pointer, true) else {
+            panic!("a pointer to the executable facts was lowered as runnable");
+        };
+        assert!(needs.contains(&ProgramNeed::ExecutableFacts));
+    }
+
+    #[test]
+    fn a_pointer_argument_is_passed_whole() {
+        for pointer in [65, POINTER_TO_I16] {
+            let leaf = ProgramFunction {
+                argument_count: 1,
+                ..returning(
+                    vec![ProgramValue {
+                        type_id: pointer,
+                        stack_allocated: false,
+                    }],
+                    Vec::new(),
+                )
+            };
+            let caller = returning(
+                vec![
+                    ProgramValue {
+                        type_id: pointer,
+                        stack_allocated: false,
+                    },
+                    ProgramValue {
+                        type_id: I32,
+                        stack_allocated: false,
+                    },
+                ],
+                vec![ProgramInstruction {
+                    operation: ProgramOperation::CallFunction,
+                    result_type: I32,
+                    destination: 1,
+                    operands: vec![ProgramOperand::Value(0)],
+                    blocks: Vec::new(),
+                    callee: Some(1),
+                    type_operand: None,
+                }],
+            );
+            let Lowering::Runnable(body) =
+                lower(&program(Vec::new(), Vec::new(), vec![caller, leaf]), true)
+            else {
+                panic!("a call passing a pointer was not lowered");
+            };
+            let entry = &body.functions[0];
+            assert!(matches!(entry.instructions[0], Lowered::Call { .. }));
+            assert_eq!(
+                entry.arguments[0].width,
+                Width::Double,
+                "pointer type {pointer}"
+            );
+        }
+    }
+
+    #[test]
+    fn structures_sharing_their_members_are_laid_out_once_each() {
+        let mut types = vec![ProgramType::Struct(vec![I32, I32])];
+        for previous in 69u16..69 + 60 {
+            types.push(ProgramType::Struct(vec![previous, previous]));
+        }
+        let shared = program(
+            types,
+            vec![ProgramGlobal {
+                type_id: 69 + 60,
+                initial: Vec::new(),
+            }],
+            vec![returning(Vec::new(), Vec::new())],
+        );
+        assert!(matches!(
+            lower(&shared, true),
+            Lowering::NotYetRunnable(needs) if needs.contains(&ProgramNeed::LayoutBeyondForm)
+        ));
     }
 }

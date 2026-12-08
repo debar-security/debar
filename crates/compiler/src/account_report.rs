@@ -44,7 +44,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         })
         .collect();
     Ok(json!({
-        "signature_programs": programs_report(&account.programs),
+        "signature_programs": programs_report(&account.programs, &programs_with_code(&opened)),
         "image": {
             "bytes": image.len(),
             "sha256": lowercase_hex(&Sha256::digest(image)),
@@ -119,7 +119,22 @@ fn section_report(
     })
 }
 
-fn programs_report(programs: &[ProgramAccount]) -> Value {
+fn programs_with_code(image: &Image<'_>) -> Vec<String> {
+    image
+        .signature_programs()
+        .ok()
+        .flatten()
+        .map_or_else(Vec::new, |programs| {
+            programs
+                .programs()
+                .filter_map(Result::ok)
+                .filter(|program| program.body.is_some())
+                .map(|program| program.identifier.to_owned())
+                .collect()
+        })
+}
+
+fn programs_report(programs: &[ProgramAccount], with_code: &[String]) -> Value {
     let runnable = programs
         .iter()
         .filter(|program| program.readiness == ProgramReadiness::Runnable)
@@ -130,11 +145,13 @@ fn programs_report(programs: &[ProgramAccount]) -> Value {
             ProgramReadiness::Runnable => json!({
                 "identifier": program.identifier,
                 "state": "runnable",
+                "code_in_image": with_code.contains(&program.identifier),
             }),
             ProgramReadiness::NotYetRunnable(needs) => json!({
                 "identifier": program.identifier,
                 "state": "not yet runnable",
                 "awaits": needs.iter().map(|need| need_name(*need)).collect::<Vec<_>>(),
+                "code_in_image": with_code.contains(&program.identifier),
             }),
         })
         .collect();

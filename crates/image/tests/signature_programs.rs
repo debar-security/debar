@@ -1,0 +1,430 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use debar_image::{
+    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
+    HostCall, Image, ImageBuilder, ImageError, MOST_OPERAND_OFFSET, Operand, PointerNumbering,
+    ProgramBody, ProgramFunction, ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt,
+    Shift, SignatureProgram, SignaturePrograms, Width, build_program_section,
+};
+
+fn rules() -> ProgramRules {
+    ProgramRules {
+        pointers: PointerNumbering {
+            globals: 7,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: vec![FactRegion {
+            number: 6,
+            bytes: 256,
+            fields: vec![FactField {
+                fact: Fact::SubsignatureFirstOffset,
+                offset: 0,
+                width: Width::Word,
+                count: 64,
+                absent: 0xffff_fffe,
+            }],
+        }],
+        most_active_frames: 10_001,
+        largest_frame: 65_535,
+    }
+}
+
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, count: u64) -> u32 {
+        u32::try_from(self.next().checked_rem(count).unwrap()).unwrap()
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[usize::try_from(
+            self.next()
+                .checked_rem(u64::try_from(from.len()).unwrap())
+                .unwrap(),
+        )
+        .unwrap()]
+    }
+
+    fn operand(&mut self) -> Operand {
+        let offset = self.below(u64::from(MOST_OPERAND_OFFSET) + 1);
+        match self.below(4) {
+            0 => Operand::Frame(offset),
+            1 => Operand::FrameAddress(offset),
+            2 => Operand::Global(offset),
+            _ => Operand::Zero,
+        }
+    }
+
+    fn word(&mut self) -> u32 {
+        u32::try_from(self.next() & u64::from(u32::MAX)).unwrap()
+    }
+}
+
+const WIDTHS: [Width; 5] = [
+    Width::Bit,
+    Width::Byte,
+    Width::Half,
+    Width::Word,
+    Width::Double,
+];
+const ARITHMETIC: [Arithmetic; 12] = [
+    Arithmetic::Add,
+    Arithmetic::Subtract,
+    Arithmetic::Multiply,
+    Arithmetic::UnsignedDivide,
+    Arithmetic::UnsignedRemainder,
+    Arithmetic::SignedDivide(DivisionOverflow::Wraps),
+    Arithmetic::SignedDivide(DivisionOverflow::Faults),
+    Arithmetic::SignedRemainder(DivisionOverflow::Wraps),
+    Arithmetic::SignedRemainder(DivisionOverflow::Faults),
+    Arithmetic::And,
+    Arithmetic::Or,
+    Arithmetic::Xor,
+];
+const COMPARISONS: [Comparison; 10] = [
+    Comparison::Equal,
+    Comparison::NotEqual,
+    Comparison::UnsignedGreater,
+    Comparison::UnsignedGreaterOrEqual,
+    Comparison::UnsignedLess,
+    Comparison::UnsignedLessOrEqual,
+    Comparison::SignedGreater,
+    Comparison::SignedGreaterOrEqual,
+    Comparison::SignedLess,
+    Comparison::SignedLessOrEqual,
+];
+const HOST_CALLS: [HostCall; 9] = [
+    HostCall::ReadObject,
+    HostCall::SeekObject,
+    HostCall::FindInObject,
+    HostCall::FindInObjectWithin,
+    HostCall::ObjectByteAt,
+    HostCall::ReadNumber,
+    HostCall::ReportDetection,
+    HostCall::CheckText,
+    HostCall::CheckTextNotEmpty,
+];
+
+#[allow(clippy::too_many_lines)]
+fn instruction(seed: &mut Seeded) -> ProgramInstruction {
+    let width = seed.pick(&WIDTHS);
+    let destination = seed.word();
+    let range = ArgumentRange {
+        first: seed.word(),
+        count: seed.word(),
+    };
+    match seed.below(23) {
+        0 => ProgramInstruction::Arithmetic {
+            operation: seed.pick(&ARITHMETIC),
+            width,
+            destination,
+            left: seed.operand(),
+            right: seed.operand(),
+        },
+        1 => ProgramInstruction::Shift {
+            shift: seed.pick(&[Shift::Left, Shift::RightLogical, Shift::RightArithmetic]),
+            width,
+            widest_amount: seed.word().to_le_bytes()[0],
+            destination,
+            value: seed.operand(),
+            amount: seed.operand(),
+        },
+        2 => ProgramInstruction::Compare {
+            comparison: seed.pick(&COMPARISONS),
+            width,
+            destination,
+            left: seed.operand(),
+            right: seed.operand(),
+        },
+        3 => ProgramInstruction::Select {
+            width,
+            destination,
+            condition: seed.operand(),
+            if_set: seed.operand(),
+            if_clear: seed.operand(),
+        },
+        4 => ProgramInstruction::Copy {
+            width,
+            destination,
+            source: seed.operand(),
+        },
+        5 => ProgramInstruction::Resize {
+            from: seed.pick(&WIDTHS),
+            to: width,
+            destination,
+            source: seed.operand(),
+        },
+        6 => ProgramInstruction::SignExtend {
+            from: seed.pick(&WIDTHS),
+            sign_bit: seed.word().to_le_bytes()[0],
+            to: width,
+            destination,
+            source: seed.operand(),
+        },
+        7 => ProgramInstruction::Constant {
+            width,
+            destination,
+            value: seed.word(),
+        },
+        8 => ProgramInstruction::ByteSwap {
+            width,
+            destination,
+            source: seed.operand(),
+        },
+        9 => ProgramInstruction::ElementAddress {
+            destination,
+            base: seed.operand(),
+            index: seed.operand(),
+            index_width: width,
+            scale: seed.word(),
+        },
+        10 => ProgramInstruction::MemberAddress {
+            destination,
+            base: seed.operand(),
+            offset: seed.word(),
+        },
+        11 => ProgramInstruction::Load {
+            width,
+            destination,
+            address: seed.operand(),
+        },
+        12 => ProgramInstruction::Store {
+            width,
+            value: seed.operand(),
+            address: seed.operand(),
+        },
+        13 => ProgramInstruction::FillMemory {
+            address: seed.operand(),
+            value: seed.operand(),
+            length: seed.operand(),
+            length_width: width,
+        },
+        14 => ProgramInstruction::CopyMemory {
+            to: seed.operand(),
+            from: seed.operand(),
+            length: seed.operand(),
+            length_width: width,
+        },
+        15 => ProgramInstruction::CompareMemory {
+            width,
+            destination,
+            left: seed.operand(),
+            right: seed.operand(),
+            length: seed.operand(),
+            length_width: seed.pick(&WIDTHS),
+        },
+        16 => ProgramInstruction::Branch {
+            condition: seed.operand(),
+            if_set: seed.word(),
+            if_clear: seed.word(),
+        },
+        17 => ProgramInstruction::Jump { to: seed.word() },
+        18 => ProgramInstruction::Call {
+            function: seed.word(),
+            destination,
+            arguments: range,
+        },
+        19 => ProgramInstruction::Host {
+            call: seed.pick(&HOST_CALLS),
+            width,
+            destination,
+            arguments: range,
+        },
+        20 => ProgramInstruction::Return {
+            width,
+            value: seed.operand(),
+        },
+        21 => ProgramInstruction::ReturnNothing,
+        _ => ProgramInstruction::Abort,
+    }
+}
+
+fn program(seed: &mut Seeded) -> SignatureProgram {
+    let functions = (0..seed.below(4))
+        .map(|_| ProgramFunction {
+            frame_bytes: seed.word(),
+            constants_at: seed.word(),
+            constants: (0..seed.below(5)).map(|_| seed.next()).collect(),
+            instructions: (0..seed.below(40)).map(|_| instruction(seed)).collect(),
+            arguments: (0..seed.below(6))
+                .map(|_| Argument {
+                    value: seed.operand(),
+                    width: seed.pick(&WIDTHS),
+                    to: seed.word(),
+                })
+                .collect(),
+        })
+        .collect();
+    SignatureProgram {
+        identifier: format!("{}.cbc", seed.word()),
+        kind: seed.pick(&ProgramKind::ALL),
+        from_signed_container: seed.below(2) == 1,
+        triggered: seed.below(2) == 1,
+        body: (seed.below(4) != 0).then(|| ProgramBody {
+            globals: (0..seed.below(64))
+                .map(|_| seed.word().to_le_bytes()[0])
+                .collect(),
+            functions,
+        }),
+    }
+}
+
+fn read_back(programs: &[SignatureProgram]) -> Vec<SignatureProgram> {
+    let section = build_program_section(&rules(), programs).unwrap();
+    let read = SignaturePrograms::read(&section).unwrap();
+    assert_eq!(read.rules(), &rules());
+    read.programs()
+        .map(|record| {
+            let record = record.unwrap();
+            SignatureProgram {
+                identifier: record.identifier.to_owned(),
+                kind: record.kind,
+                from_signed_container: record.from_signed_container,
+                triggered: record.triggered,
+                body: record.body.map(|body| ProgramBody {
+                    globals: body.globals.to_vec(),
+                    functions: body
+                        .functions()
+                        .map(|function| {
+                            let function = function.unwrap();
+                            let count = u32::try_from(function.instruction_count()).unwrap();
+                            ProgramFunction {
+                                frame_bytes: function.frame_bytes,
+                                constants_at: function.constants_at,
+                                constants: function.constants().collect(),
+                                instructions: (0..count)
+                                    .map(|index| function.instruction(index).unwrap())
+                                    .collect(),
+                                arguments: (0..function.argument_count())
+                                    .map(|index| function.argument(index).unwrap())
+                                    .collect(),
+                            }
+                        })
+                        .collect(),
+                }),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn every_program_the_builder_accepts_reads_back_exactly() {
+    let mut seed = Seeded(0x9e37_79b9_7f4a_7c15);
+    for _ in 0..200 {
+        let programs: Vec<SignatureProgram> =
+            (0..seed.below(5)).map(|_| program(&mut seed)).collect();
+        assert_eq!(read_back(&programs), programs);
+    }
+}
+
+fn returning_operand(operand: Operand) -> SignatureProgram {
+    SignatureProgram {
+        identifier: "edge.cbc".to_owned(),
+        kind: ProgramKind::Logical,
+        from_signed_container: false,
+        triggered: true,
+        body: Some(ProgramBody {
+            globals: Vec::new(),
+            functions: vec![ProgramFunction {
+                frame_bytes: 8,
+                constants_at: 8,
+                constants: Vec::new(),
+                instructions: vec![ProgramInstruction::Return {
+                    width: Width::Word,
+                    value: operand,
+                }],
+                arguments: Vec::new(),
+            }],
+        }),
+    }
+}
+
+#[test]
+fn the_largest_operand_offset_reads_back_and_the_next_is_refused() {
+    let largest = vec![returning_operand(Operand::Global(MOST_OPERAND_OFFSET))];
+    assert_eq!(read_back(&largest), largest);
+    assert_eq!(
+        build_program_section(
+            &rules(),
+            &[returning_operand(Operand::Global(MOST_OPERAND_OFFSET + 1))]
+        ),
+        Err(ProgramsNotBuilt::OperandBeyondForm)
+    );
+}
+
+fn two_function_section() -> (Vec<u8>, usize) {
+    let mut program = returning_operand(Operand::Zero);
+    let body = program.body.as_mut().unwrap();
+    body.functions.push(body.functions[0].clone());
+    let section = build_program_section(&rules(), &[program]).unwrap();
+    let rules_record =
+        usize::try_from(u32::from_le_bytes(section[4..8].try_into().unwrap())).unwrap();
+    let program_record = rules_record.checked_add(12).unwrap();
+    let identifier = "edge.cbc".len().checked_add(4).unwrap();
+    let first_function = program_record
+        .checked_add(identifier)
+        .and_then(|at| at.checked_add(12))
+        .unwrap();
+    (section, first_function)
+}
+
+#[test]
+fn a_function_whose_length_runs_past_its_program_ends_the_walk_of_its_functions() {
+    let (section, _) = two_function_section();
+    let read = SignaturePrograms::read(&section).unwrap();
+    let body = read.programs().next().unwrap().unwrap().body.unwrap();
+    assert!(body.function(1).is_ok());
+
+    let (mut damaged, first_function) = two_function_section();
+    damaged[first_function..first_function.wrapping_add(4)]
+        .copy_from_slice(&u32::MAX.to_le_bytes());
+    let read = SignaturePrograms::read(&damaged).unwrap();
+    assert!(read.programs().next().unwrap().is_err());
+}
+
+#[test]
+fn a_program_record_with_bytes_after_its_last_function_is_refused() {
+    let (section, _) = two_function_section();
+    let rules_record =
+        usize::try_from(u32::from_le_bytes(section[4..8].try_into().unwrap())).unwrap();
+    let length_at = rules_record.wrapping_add(8);
+    let mut damaged = section.clone();
+    let length = u32::from_le_bytes(
+        damaged[length_at..length_at.wrapping_add(4)]
+            .try_into()
+            .unwrap(),
+    );
+    damaged[length_at..length_at.wrapping_add(4)]
+        .copy_from_slice(&length.wrapping_add(1).to_le_bytes());
+    damaged.push(0);
+    let read = SignaturePrograms::read(&damaged).unwrap();
+    assert!(read.programs().next().unwrap().is_err());
+    let read = SignaturePrograms::read(&section).unwrap();
+    assert!(read.programs().next().unwrap().is_ok());
+}
+
+#[test]
+fn an_image_of_the_previous_layout_is_refused_as_an_unsupported_layout() {
+    let mut builder = ImageBuilder::new();
+    builder.set_program_rules(rules());
+    builder
+        .add_signature_program(returning_operand(Operand::Zero))
+        .unwrap();
+    let mut image = builder.finish().unwrap();
+    image[8..12].copy_from_slice(&10u32.to_le_bytes());
+    assert!(matches!(
+        Image::open(&image),
+        Err(ImageError::UnsupportedLayout { found: 10 })
+    ));
+}
