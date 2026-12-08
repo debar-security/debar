@@ -1532,9 +1532,11 @@ fn repeating_marks_cost_a_small_multiple_of_the_file(
     files: &Path,
 ) -> Checked<()> {
     let marks = files.join("repeating-arj-marks");
-    write_file(&marks, &repeating_arj_marks())?;
+    let contents = repeating_arj_marks();
+    write_file(&marks, &contents)?;
     let (_, records) = scanned(
         debar_scan(image)?
+            .arg(format!("--limits.scan-size={}B", contents.len()))
             .arg("--limits.reads-per-scanned-byte=4")
             .arg(&marks),
     )?;
