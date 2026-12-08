@@ -10,7 +10,7 @@ use debar_platform::filesystem::{
 
 use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
 use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
-use crate::staging::{Intake, STAGING_PREFIX, random_name, text_names_in};
+use crate::staging::{Intake, STAGING_PREFIX, names_that_are_text_in, random_name};
 use crate::update_error::UpdateError;
 use crate::{ImageCheck, UpdateSettings};
 
@@ -49,7 +49,7 @@ impl Generations {
     }
 
     pub(crate) fn sweep_unfinished(&self) -> Result<(), UpdateError> {
-        for name in text_names_in(&self.root)? {
+        for name in names_that_are_text_in(&self.root)? {
             if name.starts_with(UNFINISHED_PREFIX) || name.starts_with(STAGING_PREFIX) {
                 remove_folder_and_contents(&self.root.join(name))
                     .map_err(UpdateError::Filesystem)?;
@@ -105,7 +105,7 @@ impl Generations {
         served_at_the_start: Option<&str>,
         keep_previous: u64,
     ) -> Result<(), UpdateError> {
-        let names = text_names_in(&self.root)?;
+        let names = names_that_are_text_in(&self.root)?;
         let mut others: Vec<Generation> = self
             .finished()?
             .into_iter()

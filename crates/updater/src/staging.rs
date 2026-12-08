@@ -143,6 +143,14 @@ pub(crate) fn text_names_in(folder: &Path) -> Result<Vec<String>, UpdateError> {
         .collect()
 }
 
+pub(crate) fn names_that_are_text_in(folder: &Path) -> Result<Vec<String>, UpdateError> {
+    Ok(names_in(folder)
+        .map_err(UpdateError::Filesystem)?
+        .into_iter()
+        .filter_map(|name| name.into_string().ok())
+        .collect())
+}
+
 fn keep(
     received: &Path,
     name: &str,

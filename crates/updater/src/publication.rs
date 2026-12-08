@@ -3,7 +3,7 @@ use std::path::Path;
 
 use debar_platform::filesystem::{hard_link, remove_file, rename, sync_folder};
 
-use crate::staging::text_names_in;
+use crate::staging::names_that_are_text_in;
 use debar_platform::randomness::fill_with_random_bytes;
 
 use crate::AfterPublishing;
@@ -55,7 +55,7 @@ pub(crate) fn sweep_partial_links(image_path: &Path) -> Result<(), UpdateError> 
         return Err(UpdateError::ImagePathHasNoFolder(image_path.to_path_buf()));
     };
     let image_name = image_name.to_string_lossy();
-    for name in text_names_in(folder)? {
+    for name in names_that_are_text_in(folder)? {
         if is_a_partial_link_name(&name, &image_name) {
             remove_file(&folder.join(name)).map_err(UpdateError::Filesystem)?;
         }

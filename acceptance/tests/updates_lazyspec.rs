@@ -782,8 +782,14 @@ fn an_update_refuses_to_publish_over_an_image_no_generation_in_update_directory_
 fn an_update_directory_serves_one_image_path() {
     const REQUIREMENT: &str = "An update.directory Serves One image.path";
     let deployment = Deployment::new("one-image-path", &[]);
-    for inside in ["image-path", "lock", "image"] {
-        let inside = deployment.directory.join(inside);
+    let alias = deployment.root.join("alias-of-the-store");
+    std::os::unix::fs::symlink(&deployment.directory, &alias).unwrap();
+    for inside in [
+        deployment.directory.join("image-path"),
+        deployment.directory.join("lock"),
+        deployment.directory.join("image"),
+        alias.join("image"),
+    ] {
         let refused_inside = deployment.update(&[&format!("--image.path={}", inside.display())]);
         assert_eq!(
             refused_inside.status.code(),
@@ -796,13 +802,6 @@ fn an_update_directory_serves_one_image_path() {
         );
         assert!(!inside.exists(), "{REQUIREMENT}");
     }
-    assert!(
-        fs::read_dir(&deployment.directory)
-            .unwrap()
-            .next()
-            .is_none(),
-        "{REQUIREMENT}: nothing is written"
-    );
     let mistyped_image_path = deployment.root.join("published").join("mistyped");
     let refused_first =
         deployment.update(&[&format!("--image.path={}", mistyped_image_path.display())]);

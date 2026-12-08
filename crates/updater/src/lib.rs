@@ -121,10 +121,10 @@ pub fn update_from_folder(
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
     let image_folder = refuse_unsafe_folders(settings)?;
-    let served_image_path = served_image_path(settings, &image_folder)?;
-    refuse_an_image_path_inside_the_update_directory(settings, &served_image_path)?;
     let _locks = take_both_locks(settings, &image_folder)?;
-    let image_path_record =
+    refuse_an_image_folder_inside_the_update_directory(settings, &image_folder)?;
+    let served_image_path = served_image_path(settings, &image_folder)?;
+    let mut image_path_record =
         refuse_a_store_serving_another_image_path(settings, &served_image_path)?;
     publication::sweep_partial_links(&settings.image_path)?;
     let generations = Generations::in_directory(&settings.directory)?;
@@ -132,6 +132,10 @@ pub fn update_from_folder(
     let current = generations.current(&settings.image_path)?;
     if let Some(current) = &current {
         generations.record_as_published(current.name())?;
+        if image_path_record == ImagePathRecord::NotYetRecorded {
+            record_the_image_path(settings, &served_image_path).map_err(UpdateError::Filesystem)?;
+            image_path_record = ImagePathRecord::Recorded;
+        }
     }
     refuse_an_image_no_generation_accounts_for(settings, current.as_ref(), unaccounted)?;
     let staging = Staging::start(generations.root())?;
@@ -266,19 +270,32 @@ fn served_image_path(
         .join(file_name))
 }
 
-fn refuse_an_image_path_inside_the_update_directory(
+fn refuse_an_image_folder_inside_the_update_directory(
     settings: &UpdateSettings,
-    served: &Path,
+    image_folder: &Path,
 ) -> Result<(), UpdateError> {
-    if served.starts_with(real_path_of(&settings.directory).map_err(UpdateError::Filesystem)?) {
-        return Err(UpdateError::ImagePathRefused(
-            ImagePathRefusal::InsideTheUpdateDirectory {
-                image_path: settings.image_path.clone(),
-                directory: settings.directory.clone(),
-            },
-        ));
+    let store = identity_of(&settings.directory).map_err(UpdateError::Filesystem)?;
+    let real_image_folder = real_path_of(image_folder).map_err(UpdateError::Filesystem)?;
+    for folder in real_image_folder.ancestors() {
+        if identity_of(folder).map_err(UpdateError::Filesystem)? == store {
+            return Err(UpdateError::ImagePathRefused(
+                ImagePathRefusal::InsideTheUpdateDirectory {
+                    image_path: settings.image_path.clone(),
+                    directory: settings.directory.clone(),
+                },
+            ));
+        }
     }
     Ok(())
+}
+
+fn record_the_image_path(settings: &UpdateSettings, served: &Path) -> Result<(), FilesystemError> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    publish_read_only_file(
+        &settings.directory.join(IMAGE_PATH_RECORD),
+        served.as_os_str().as_bytes(),
+    )
 }
 
 fn refuse_a_store_serving_another_image_path(
@@ -315,8 +332,6 @@ fn record_the_served_image_path(
     served: &Path,
     record: ImagePathRecord,
 ) -> UpdateOutcome {
-    use std::os::unix::ffi::OsStrExt as _;
-
     let (publication, mut warnings) = match (outcome, record) {
         (outcome @ UpdateOutcome::NothingNew { .. }, _) | (outcome, ImagePathRecord::Recorded) => {
             return outcome;
@@ -332,10 +347,7 @@ fn record_the_served_image_path(
             ImagePathRecord::NotYetRecorded,
         ) => (publication, warnings),
     };
-    if let Err(error) = publish_read_only_file(
-        &settings.directory.join(IMAGE_PATH_RECORD),
-        served.as_os_str().as_bytes(),
-    ) {
+    if let Err(error) = record_the_image_path(settings, served) {
         warnings.push(AfterPublishing::ImagePathNotRecorded(Box::new(
             UpdateError::Filesystem(error),
         )));
