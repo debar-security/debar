@@ -17,13 +17,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 # Not planned
 
-## CAB folders compressed with Quantum
-
-- **What**: The files of a cabinet folder compressed with the Quantum method.
-- **What Debar does instead**: The cabinet's other files are scanned. Each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression` (`specs/cabinet-archives.lazyspec.md`, "A CAB File Compressed With LZX Or Quantum Is Tested And Reported As Not Wholly Scanned").
-- **Why**: No signature in the supported databases needs it, it is practically extinct in real cabinets, and a decoder with its fuzzing is not worth its cost.
-- **Status**: Not planned. Decided 2026-12-08.
-
 ## Signature-program hook points inside a PDF
 
 - **What**: The points in the reading of a PDF at which a signature program attached to PDFs would run.
@@ -54,12 +47,12 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 (format modules) lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
-## CAB folders compressed with LZX
+## CAB folders compressed with Quantum
 
-- **What**: The files of a cabinet folder compressed with the LZX method.
-- **What Debar does instead**: As for Quantum above: each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression`.
-- **Why**: Not built yet. [#250](https://github.com/debar-security/debar/issues/250) builds it.
-- **Status**: Not yet. [#250](https://github.com/debar-security/debar/issues/250).
+- **What**: The files of a cabinet folder compressed with the Quantum method.
+- **What Debar does instead**: The cabinet's other files are scanned. Each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression` (`specs/cabinet-archives.lazyspec.md`, "A CAB File Compressed With Quantum Is Tested And Reported As Not Wholly Scanned").
+- **Why**: Not built yet. Roadmap piece 6 lists it, after LZX.
+- **Status**: Not yet. Roadmap piece 6.
 
 ## Other archive and compressed-file formats
 
