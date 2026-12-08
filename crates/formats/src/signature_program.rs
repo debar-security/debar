@@ -580,7 +580,7 @@ impl<'r> Run<'r> {
 
     fn return_from(&mut self, returned: Option<(Width, u64)>) -> Result<Next, RunStop> {
         let memory = self.memory_mut()?;
-        memory.pop_frame().ok_or_else(malformed)?;
+        memory.pop_frame()?;
         if let Some((width, value)) = returned {
             match memory.frames.last() {
                 Some(caller) => {

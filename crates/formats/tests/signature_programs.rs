@@ -427,3 +427,77 @@ fn a_pointer_to_a_frame_variable_taken_before_a_call_still_reaches_it_after_the_
     .unwrap();
     assert_eq!(returning(run.end), 0x1234);
 }
+
+#[test]
+fn a_pointer_into_the_frame_of_a_call_that_has_returned_ends_the_run_as_a_fault() {
+    let caller = ProgramFunction {
+        frame_bytes: 16,
+        constants_at: 16,
+        constants: Vec::new(),
+        instructions: vec![
+            I::Call {
+                function: 1,
+                destination: 8,
+                arguments: ArgumentRange { first: 0, count: 0 },
+            },
+            I::Load {
+                width: Width::Word,
+                destination: 0,
+                address: Operand::Frame(8),
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: Vec::new(),
+    };
+    let leaf = ProgramFunction {
+        frame_bytes: 16,
+        constants_at: 16,
+        constants: Vec::new(),
+        instructions: vec![
+            I::MemberAddress {
+                destination: 8,
+                base: Operand::FrameAddress(0),
+                offset: 0,
+            },
+            I::Return {
+                width: Width::Double,
+                value: Operand::Frame(8),
+            },
+        ],
+        arguments: Vec::new(),
+    };
+    let section = build_program_section(
+        &rules(),
+        &[SignatureProgram {
+            identifier: "test".to_owned(),
+            kind: ProgramKind::Logical,
+            from_signed_container: false,
+            triggered: true,
+            body: Some(ProgramBody {
+                globals: Vec::new(),
+                functions: vec![caller, leaf],
+            }),
+        }],
+    )
+    .unwrap();
+    let programs = SignaturePrograms::read(&section).unwrap();
+    let program = programs.programs().next().unwrap().unwrap();
+    let run = run_program(
+        programs.rules(),
+        &program.body.unwrap(),
+        &b"".as_slice(),
+        TriggerFacts {
+            counts: &[],
+            first_offsets: &[],
+        },
+        ProgramBounds {
+            instructions: 100,
+            state_bytes: 1 << 20,
+        },
+    )
+    .unwrap();
+    assert_eq!(run.end, RunEnd::Fault(ProgramFault::OutsideRegion));
+}

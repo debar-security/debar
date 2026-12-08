@@ -29,13 +29,63 @@ impl Pointer {
     }
 }
 
+const NUMBER_RUN_BYTES: u64 = 12;
+
+#[derive(Clone, Copy)]
+struct NumberRun {
+    first: i32,
+    step: i32,
+    count: u32,
+}
+
+impl NumberRun {
+    fn last(self) -> i32 {
+        self.first.wrapping_add(
+            self.step
+                .wrapping_mul(self.count.wrapping_sub(1).cast_signed()),
+        )
+    }
+
+    fn holds(self, number: i32) -> bool {
+        let distance = i64::from(number).saturating_sub(i64::from(self.first));
+        if self.step == 0 {
+            return distance == 0;
+        }
+        let step = i64::from(self.step);
+        distance.checked_rem(step) == Some(0)
+            && distance
+                .checked_div(step)
+                .is_some_and(|index| (0..i64::from(self.count)).contains(&index))
+    }
+}
+
 pub struct Frame {
-    pub first_region: i32,
+    numbers: Vec<NumberRun>,
     pub region: i32,
     pub bytes: Vec<u8>,
     pub function: u32,
     pub resume_at: u32,
     pub result_slot: u32,
+}
+
+impl Frame {
+    fn renumber(&mut self, region: i32) -> bool {
+        self.region = region;
+        if let Some(run) = self.numbers.last_mut() {
+            let step = region.wrapping_sub(run.last());
+            if run.count == 1 || run.step == step {
+                run.step = step;
+                run.count = run.count.saturating_add(1);
+                return false;
+            }
+        }
+        self.numbers.push(NumberRun {
+            first: region,
+            step: 0,
+            count: 1,
+        });
+        true
+    }
 }
 
 pub struct Memory {
@@ -89,14 +139,21 @@ impl Memory {
     }
 
     pub fn push_frame(&mut self, bytes: Vec<u8>, function: u32) -> Result<(), RunStop> {
-        let held = self.held.saturating_add(bytes_of(bytes.len()));
+        let held = self
+            .held
+            .saturating_add(bytes_of(bytes.len()))
+            .saturating_add(NUMBER_RUN_BYTES);
         if held > self.state_budget {
             return Err(RunStop::Limit(ProgramLimit::State));
         }
         self.held = held;
         let region = self.fresh_frame_region();
         self.frames.push(Frame {
-            first_region: region,
+            numbers: vec![NumberRun {
+                first: region,
+                step: 0,
+                count: 1,
+            }],
             region,
             bytes,
             function,
@@ -106,16 +163,30 @@ impl Memory {
         Ok(())
     }
 
-    pub fn pop_frame(&mut self) -> Option<Frame> {
-        let frame = self.frames.pop()?;
-        self.held = self.held.saturating_sub(bytes_of(frame.bytes.len()));
-        if self.numbering.renumbered_on_return {
+    pub fn pop_frame(&mut self) -> Result<Frame, RunStop> {
+        let frame = self
+            .frames
+            .pop()
+            .ok_or(RunStop::Fault(ProgramFault::Malformed))?;
+        let runs = u64::try_from(frame.numbers.len()).unwrap_or(u64::MAX);
+        self.held = self
+            .held
+            .saturating_sub(bytes_of(frame.bytes.len()))
+            .saturating_sub(runs.saturating_mul(NUMBER_RUN_BYTES));
+        if self.numbering.renumbered_on_return && !self.frames.is_empty() {
             let region = self.fresh_frame_region();
-            if let Some(caller) = self.frames.last_mut() {
-                caller.region = region;
+            let grew = self
+                .frames
+                .last_mut()
+                .is_some_and(|caller| caller.renumber(region));
+            if grew {
+                self.held = self.held.saturating_add(NUMBER_RUN_BYTES);
+                if self.held > self.state_budget {
+                    return Err(RunStop::Limit(ProgramLimit::State));
+                }
             }
         }
-        Some(frame)
+        Ok(frame)
     }
 
     pub fn current(&self) -> Result<&Frame, RunStop> {
@@ -135,15 +206,9 @@ impl Memory {
     }
 
     fn frame_holding(&self, region: i32) -> Option<usize> {
-        let descending = self.numbering.frame_step < 0;
-        self.frames.iter().rposition(|frame| {
-            let (low, high) = if descending {
-                (frame.region, frame.first_region)
-            } else {
-                (frame.first_region, frame.region)
-            };
-            (low..=high).contains(&region)
-        })
+        self.frames
+            .iter()
+            .rposition(|frame| frame.numbers.iter().any(|run| run.holds(region)))
     }
 
     fn region_mut(&mut self, region: i32) -> Option<&mut Vec<u8>> {
