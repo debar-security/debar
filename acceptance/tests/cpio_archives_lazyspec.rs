@@ -261,8 +261,8 @@ fn a_cpio_ends_at_a_header_it_cannot_read() {
     let never = text_holding(b"nothing", "an entry after the damage", 6);
     for variant in Variant::ALL {
         let signatures = format!(
-            "Test.Next:{}:*:^next\\.txt$:*:*:0:*:*:\n",
-            variant.type_name()
+            "Test.Next:{container}:*:^next\\.txt$:*:*:0:*:*:\nTest.Capped:{container}:*:^n+$:*:*:0:*:*:\n",
+            container = variant.type_name()
         );
         let (directory, compiled) = databases("cpio-unreadable-header", &signatures);
         let before = Entry::file("first.txt", &first).record(variant);
@@ -270,6 +270,7 @@ fn a_cpio_ends_at_a_header_it_cannot_read() {
         let mut damaged: Vec<Vec<u8>> = vec![
             [vec![b'x'; 200], after.clone()].concat(),
             after[..variant.header_bytes() + 3].to_vec(),
+            after[..variant.header_bytes() + 8].to_vec(),
         ];
         if let Some((at, width)) = match variant {
             Variant::Odc => Some((59, 6)),
@@ -286,10 +287,6 @@ fn a_cpio_ends_at_a_header_it_cannot_read() {
             Variant::OldBinaryLittleEndian | Variant::OldBinaryBigEndian => Variant::Odc,
         };
         damaged.push(Entry::file("never.txt", &never).record(another));
-        let long_name = Entry::file(&"n".repeat(519), &never)
-            .declaring_a_name_of(600)
-            .record(variant);
-        damaged.push(long_name[..variant.header_bytes() + 520].to_vec());
         for tail in damaged {
             let archive = [before.clone(), tail].concat();
 
@@ -332,6 +329,32 @@ fn a_cpio_ends_at_a_header_it_cannot_read() {
         );
         assert!(
             !distinct(&found[0]).contains(&"Test.Next.UNOFFICIAL".to_owned()),
+            "{REQUIREMENT} {variant:?}"
+        );
+
+        let capped = Entry::file(&"n".repeat(519), &never)
+            .declaring_a_name_of(600)
+            .record(variant);
+        let archive = [
+            before.clone(),
+            capped[..variant.header_bytes() + 520].to_vec(),
+        ]
+        .concat();
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(&first)],
+            "{REQUIREMENT} {variant:?}"
+        );
+        assert_eq!(
+            found[0]["limits"],
+            serde_json::json!(["damaged-structure"]),
+            "{REQUIREMENT} {variant:?}"
+        );
+        assert!(
+            distinct(&found[0]).contains(&"Test.Capped.UNOFFICIAL".to_owned()),
             "{REQUIREMENT} {variant:?}"
         );
     }

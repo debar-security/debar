@@ -34,7 +34,8 @@ What a scan finds inside a CPIO archive (old binary in either byte order, `odc`,
 
 - The entries before that header are still scanned.
 - `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
-- A header whose magic is wrong, even another kind's or one that only starts with a zero byte, whose numbers cannot be read, or whose name runs past the end of the archive cannot be read.
+- A header whose magic is wrong, even another kind's or one that only starts with a zero byte, whose numbers cannot be read, or whose first 513 name bytes run past the end of the archive cannot be read.
+- A name declared longer than the bytes left, whose first 513 bytes are there, is tested with those bytes, and the damage is named.
 
 ## A CPIO Entry Cut Short By The End Of The Archive Is Scanned As Far As It Goes
 
