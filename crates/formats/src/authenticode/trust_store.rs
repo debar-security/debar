@@ -117,6 +117,10 @@ fn within_the_rules_validity(rule: &TrustingRule, validity: Validity) -> bool {
     })
 }
 
+fn issued_while_its_issuer_was_valid(issuer: Validity, issued: Validity) -> bool {
+    issuer.holds_at(issued.not_before)
+}
+
 fn key_digest(
     modulus: &[u8],
     exponent: &[u8],
@@ -421,10 +425,10 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
                 rule.uses.certificate_signing
                     && within_the_rules_validity(rule, certificate.validity)
             }
-            Entry::Held { index, .. } => self
-                .held
-                .get(*index)
-                .is_some_and(|held| held.may_issue_certificates),
+            Entry::Held { index, .. } => self.held.get(*index).is_some_and(|held| {
+                held.may_issue_certificates
+                    && issued_while_its_issuer_was_valid(held.validity, certificate.validity)
+            }),
         }
     }
 
