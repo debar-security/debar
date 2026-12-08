@@ -961,6 +961,121 @@ fn a_cab_file_whose_lzx_folder_refers_back_beyond_memory_decoder_keeps_the_frame
 }
 
 #[test]
+fn the_decoder_histories_of_a_cabs_folders_are_held_together_within_memory_decoder() {
+    const REQUIREMENT: &str =
+        "The Decoder Histories Of A CAB's Folders Are Held Together Within memory.decoder";
+    let (directory, compiled) = databases("cab-history-held", "");
+    let inner_file = text_of_length("a file of the nested cabinet", 3000);
+    let sibling = noise(41, 40 * 1024);
+    for (inner_compression, inner_name) in [
+        (Compression::lzx(17, LzxBlocks::Verbatim), "lzx"),
+        (Compression::Mszip, "mszip"),
+    ] {
+        let inner = cabinet(&[Folder::of(
+            inner_compression,
+            vec![File::new("inner.txt", &inner_file)],
+        )])
+        .unwrap();
+        let outer = cabinet(&[Folder::of(
+            Compression::lzx(17, LzxBlocks::Verbatim),
+            vec![
+                File::new("inner.cab", &inner),
+                File::new("sibling.bin", &sibling),
+            ],
+        )])
+        .unwrap();
+        let input = directory.join(format!("nested-{inner_name}.cab"));
+        write_file(&input, &outer).unwrap();
+        let seen =
+            |settings: &[&str]| seen_by_signatures_with(&compiled.image, &input, settings).unwrap();
+
+        let one_history_fits = seen(&["--memory.decoder=150KiB"]);
+        let both_fit = seen(&["--memory.decoder=256KiB"]);
+        let both_fit_holding_nothing =
+            seen(&["--memory.decoder=256KiB", "--memory.produced-bytes=0B"]);
+
+        let report_of = |lines: &[Value]| {
+            let [.., report, _ending] = lines else {
+                panic!("{REQUIREMENT}: the scan printed no report");
+            };
+            (report["verdict"].clone(), report["limits"].clone())
+        };
+        let inner_scanned = |lines: &[Value]| {
+            lines
+                .iter()
+                .any(|line| line["sight"] == "matched" && line["length"] == json!(inner_file.len()))
+        };
+        assert_eq!(
+            report_of(&one_history_fits),
+            (json!("NotWhollyScanned"), json!(["LargestDecoderHistory"])),
+            "{REQUIREMENT}: a {inner_name} folder's history does not fit beside the enclosing folder's"
+        );
+        assert!(
+            !inner_scanned(&one_history_fits),
+            "{REQUIREMENT}: no file of the refused {inner_name} folder is scanned"
+        );
+        for (lines, held) in [(&both_fit, "16MiB"), (&both_fit_holding_nothing, "0B")] {
+            assert_eq!(
+                report_of(lines),
+                (json!("NothingFound"), json!([])),
+                "{REQUIREMENT}: both histories fit, holding {held} of produced bytes"
+            );
+            assert!(
+                inner_scanned(lines),
+                "{REQUIREMENT}: the nested {inner_name} file is scanned, holding {held} of produced bytes"
+            );
+        }
+        for lines in [&one_history_fits, &both_fit] {
+            assert_holds_its_own_bytes(lines, &sibling, REQUIREMENT);
+        }
+    }
+    let lzx_only = cabinet(&[Folder::of(
+        Compression::lzx(17, LzxBlocks::Verbatim),
+        vec![File::new(
+            "outer.cab",
+            &cabinet(&[Folder::of(
+                Compression::lzx(17, LzxBlocks::Verbatim),
+                vec![File::new("inner.txt", &inner_file)],
+            )])
+            .unwrap(),
+        )],
+    )])
+    .unwrap();
+    let input = directory.join("nested-lzx-32k.cab");
+    write_file(&input, &lzx_only).unwrap();
+    let a_smaller_history_fits =
+        seen_by_signatures_with(&compiled.image, &input, &["--memory.decoder=160KiB"]).unwrap();
+    assert!(
+        a_smaller_history_fits
+            .iter()
+            .any(|line| line["sight"] == "matched" && line["length"] == json!(inner_file.len())),
+        "{REQUIREMENT}: the nested LZX folder holds the 32 KiB that remain, and its file is scanned"
+    );
+}
+
+fn assert_holds_its_own_bytes(lines: &[Value], sibling: &[u8], requirement: &str) {
+    let siblings: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["sight"] == "matched" && line["length"] == json!(sibling.len()))
+        .collect();
+    assert!(
+        !siblings.is_empty(),
+        "{requirement}: the sibling is scanned"
+    );
+    for line in siblings {
+        for read in line["reads"].as_array().unwrap() {
+            let offset = usize::try_from(read["offset"].as_u64().unwrap()).unwrap();
+            let length = usize::try_from(read["length"].as_u64().unwrap()).unwrap();
+            assert_eq!(
+                read["sha256"],
+                json!(sha256(&sibling[offset..offset + length])),
+                "{requirement}: the sibling after the nested cabinet holds its own bytes"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_cab_file_over_a_size_limit_is_cut_to_fit() {
     const REQUIREMENT: &str = "A CAB File Over A Size Limit Is Cut To Fit";
     let (directory, compiled) = databases(

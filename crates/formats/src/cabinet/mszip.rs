@@ -6,6 +6,7 @@ use debar_platform::input::InputError;
 use crate::cabinet::data_blocks::DataBlocks;
 use crate::cabinet::decoder_input::{DecoderInput, InputHalt};
 use crate::cabinet::folder_bytes::{FRAME_BYTES, FolderFrames, Frame};
+use crate::decoder_history::DecoderHistory;
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode, Shape};
 
@@ -68,7 +69,7 @@ pub struct MszipFrames<'o> {
     repaired: bool,
     bit_buffer: u64,
     bits_left: u32,
-    window: Vec<u8>,
+    window: DecoderHistory,
     window_position: usize,
     flushed: usize,
     fixed: Option<Rc<Codes>>,
@@ -89,7 +90,7 @@ impl FolderFrames for MszipFrames<'_> {
     }
 
     fn decoded(&self, length: usize) -> Option<&[u8]> {
-        self.window.get(..length)
+        self.window.bytes(0..length)
     }
 
     fn next_frame(&mut self) -> Result<Frame, InputError> {
@@ -129,7 +130,7 @@ impl FolderFrames for MszipFrames<'_> {
 }
 
 impl<'o> MszipFrames<'o> {
-    pub fn new(cabinet: Object<'o>, blocks: DataBlocks) -> Self {
+    pub fn new(cabinet: Object<'o>, blocks: DataBlocks, window: DecoderHistory) -> Self {
         Self {
             work: cabinet.work(),
             fixed: None,
@@ -138,7 +139,7 @@ impl<'o> MszipFrames<'o> {
             repaired: false,
             bit_buffer: 0,
             bits_left: 0,
-            window: vec![0u8; FRAME_BYTES],
+            window,
             window_position: 0,
             flushed: 0,
         }
@@ -149,7 +150,7 @@ impl<'o> MszipFrames<'o> {
         if self.flushed == 0 && self.window_position > 0 {
             self.flushed = self.window_position;
         }
-        if let Some(lost) = self.window.get_mut(self.flushed..) {
+        if let Some(lost) = self.window.bytes_mut(self.flushed..FRAME_BYTES) {
             lost.fill(0);
         }
         self.flushed = FRAME_BYTES;
@@ -263,7 +264,7 @@ impl<'o> MszipFrames<'o> {
                 .wrapping_sub(distance)
                 % FRAME_BYTES;
             for _ in 0..length {
-                let byte = self.window.get(from).copied().unwrap_or(0);
+                let byte = self.window.byte(from).unwrap_or(0);
                 self.put(byte)?;
                 from = from.saturating_add(1) % FRAME_BYTES;
             }
@@ -321,7 +322,7 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn put(&mut self, byte: u8) -> Step<()> {
-        if let Some(slot) = self.window.get_mut(self.window_position) {
+        if let Some(slot) = self.window.byte_mut(self.window_position) {
             *slot = byte;
         }
         self.window_position = self.window_position.saturating_add(1);

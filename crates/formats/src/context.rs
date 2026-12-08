@@ -5,6 +5,7 @@ use debar_matching::WorkMeter;
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
+use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld};
 use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
 use crate::limits::{Limit, Reached, Room};
 
@@ -31,6 +32,7 @@ pub struct ModuleContext<'s> {
     work: WorkMeter,
     refusals: Vec<Reached>,
     produced_bytes_held: ProducedBytesHeld,
+    decoder_history_held: DecoderHistoryHeld,
     store: Option<&'s dyn ByteStore>,
 }
 
@@ -100,8 +102,15 @@ impl<'s> ModuleContext<'s> {
             work,
             refusals: Vec::new(),
             produced_bytes_held: produced_bytes_held.clone(),
+            decoder_history_held: DecoderHistoryHeld::default(),
             store: None,
         }
+    }
+
+    #[must_use]
+    pub fn holding_decoder_history_in(mut self, held: &DecoderHistoryHeld) -> Self {
+        self.decoder_history_held = held.clone();
+        self
     }
 
     #[must_use]
@@ -253,6 +262,20 @@ impl<'s> ModuleContext<'s> {
     pub(crate) fn charge(&self, bytes: u64) -> Option<ChargedRoom> {
         self.room_made_for(bytes)
             .then(|| ChargedRoom::charged_to(&self.produced_bytes_held, bytes))
+    }
+
+    pub fn history(&self, length: usize) -> Result<DecoderHistory, Limit> {
+        DecoderHistory::within(
+            &self.decoder_history_held,
+            self.largest_decoder_history,
+            length,
+        )
+    }
+
+    #[must_use]
+    pub fn decoder_history_left(&self) -> u64 {
+        self.largest_decoder_history
+            .saturating_sub(self.decoder_history_held.bytes())
     }
 
     pub fn hold(&self, bytes: Vec<u8>) -> Result<HeldBytes, Vec<u8>> {

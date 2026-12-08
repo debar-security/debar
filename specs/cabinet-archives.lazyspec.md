@@ -48,10 +48,18 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 
 ## A CAB File Whose LZX Folder Refers Back Beyond memory.decoder Keeps The Frames Before It
 
-- An LZX folder whose window is larger than `memory.decoder` is decoded holding no more history than `memory.decoder`.
+- An LZX folder whose window is larger than what remains of `memory.decoder` is decoded holding no more history than remains.
 - A match that refers back further than that history ends the folder at the frame that holds it, and its files keep the whole 32 KiB frames decoded before it.
 - A file of that folder left short or empty by this names `decoder` among the limits reached, and the scan is not wholly scanned.
 - A later file of that folder cut short for another reason names that reason, such as `damaged-structure` for a file reaching past the largest file end.
+
+## The Decoder Histories Of A CAB's Folders Are Held Together Within memory.decoder
+
+- An MSZIP folder's 32 KiB history and an LZX folder's history count against `memory.decoder` while the folder is decoded, together with every other such history held at that moment, at every depth.
+- An LZX folder holds the largest power of two of at least 32 KiB and at most its window that fits what remains of `memory.decoder`.
+- A folder whose history does not fit what remains has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- A file of an enclosing folder listed after a nested cabinet whose folder was refused still holds its own bytes.
+- `memory.produced-bytes` does not change which folders are decoded.
 
 ## A CAB File Over A Size Limit Is Cut To Fit
 

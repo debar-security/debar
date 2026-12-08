@@ -2,8 +2,10 @@ use debar_platform::input::ObjectBytes;
 
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
-use crate::cabinet::folder_bytes::{DecodedFolder, FolderFrames, StoredFolder, Wanted, cut_to};
-use crate::cabinet::lzx::LzxFrames;
+use crate::cabinet::folder_bytes::{
+    DecodedFolder, FRAME_BYTES, FolderFrames, StoredFolder, Wanted, cut_to,
+};
+use crate::cabinet::lzx::{LzxFrames, lzx_history_bytes};
 use crate::cabinet::mszip::MszipFrames;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::limits::Limit;
@@ -44,6 +46,7 @@ enum Decoder<'o> {
     Mszip(Box<DecodedFolder<MszipFrames<'o>>>),
     Lzx(Box<DecodedFolder<LzxFrames<'o>>>),
     NotYetDecoded,
+    HistoryRefused(Limit),
 }
 
 enum Step<'o> {
@@ -257,12 +260,7 @@ impl<'o> Walking<'o> {
             let Some(blocks) = DataBlocks::opened(cabinet, layout, read_before_up_to) else {
                 return Ok(Extraction::NoFile);
             };
-            let Some(decoder) = decoder_for(
-                cabinet,
-                folder.compression,
-                blocks,
-                context.largest_decoder_history(),
-            ) else {
+            let Some(decoder) = decoder_for(cabinet, folder.compression, blocks, context) else {
                 return Ok(Extraction::NoFile);
             };
             self.active = Some(Active {
@@ -285,6 +283,7 @@ impl<'o> Walking<'o> {
             Decoder::Mszip(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
             Decoder::Lzx(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
             Decoder::NotYetDecoded => Extraction::NotYetDecoded,
+            Decoder::HistoryRefused(limit) => Extraction::Lost(*limit),
         };
         Ok(match extraction {
             Extraction::Bytes {
@@ -316,19 +315,37 @@ fn decoder_for<'o>(
     cabinet: &Object<'o>,
     compression: Compression,
     blocks: DataBlocks,
-    largest_history: u64,
+    context: &ModuleContext,
 ) -> Option<Decoder<'o>> {
-    match compression {
-        Compression::Stored => Some(Decoder::Stored(StoredFolder::new(blocks))),
-        Compression::Mszip => Some(Decoder::Mszip(Box::new(DecodedFolder::new(
-            MszipFrames::new(cabinet.clone(), blocks),
-        )))),
-        Compression::Lzx(window) => Some(Decoder::Lzx(Box::new(DecodedFolder::new(
-            LzxFrames::new(cabinet.clone(), blocks, window, largest_history),
-        )))),
-        Compression::Quantum => Some(Decoder::NotYetDecoded),
-        Compression::Unreadable => None,
-    }
+    let history_of = |bytes| context.history(bytes);
+    Some(match compression {
+        Compression::Stored => Decoder::Stored(StoredFolder::new(blocks)),
+        Compression::Mszip => match history_of(FRAME_BYTES) {
+            Ok(window) => Decoder::Mszip(Box::new(DecodedFolder::new(MszipFrames::new(
+                cabinet.clone(),
+                blocks,
+                window,
+            )))),
+            Err(limit) => Decoder::HistoryRefused(limit),
+        },
+        Compression::Lzx(window) => {
+            let history = lzx_history_bytes(window, context.decoder_history_left());
+            if history < FRAME_BYTES {
+                return Some(Decoder::HistoryRefused(Limit::LargestDecoderHistory));
+            }
+            match history_of(history) {
+                Ok(history) => Decoder::Lzx(Box::new(DecodedFolder::new(LzxFrames::new(
+                    cabinet.clone(),
+                    blocks,
+                    window,
+                    history,
+                )))),
+                Err(limit) => Decoder::HistoryRefused(limit),
+            }
+        }
+        Compression::Quantum => Decoder::NotYetDecoded,
+        Compression::Unreadable => return None,
+    })
 }
 
 impl Decoder<'_> {
@@ -337,7 +354,7 @@ impl Decoder<'_> {
             Self::Stored(stored) => stored.at(),
             Self::Mszip(stream) => stream.at(),
             Self::Lzx(stream) => stream.at(),
-            Self::NotYetDecoded => 0,
+            Self::NotYetDecoded | Self::HistoryRefused(_) => 0,
         }
     }
 
@@ -346,7 +363,7 @@ impl Decoder<'_> {
             Self::Stored(stored) => stored.read_up_to(),
             Self::Mszip(stream) => stream.read_up_to(),
             Self::Lzx(stream) => stream.read_up_to(),
-            Self::NotYetDecoded => 0,
+            Self::NotYetDecoded | Self::HistoryRefused(_) => 0,
         }
     }
 }

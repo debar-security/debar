@@ -6,6 +6,7 @@ use crate::cabinet::folder_bytes::{FRAME_BYTES, FolderFrames, Frame};
 use crate::cabinet::lzx_calls::{CALL_BYTE, calls_translated_back};
 use crate::cabinet::lzx_codes::{LONGEST_CODE_BITS, LzxCode, TABLE_ENTRIES};
 use crate::cabinet::lzx_window::LzxWindow;
+use crate::decoder_history::DecoderHistory;
 use crate::object::Object;
 
 const LITERALS: usize = 256;
@@ -42,7 +43,6 @@ const LONGEST_LENGTH_HEADER: usize = LENGTH_HEADERS - 1;
 const REPEATED_OFFSETS: usize = 3;
 const OFFSET_FORMAT_SHIFT: usize = 2;
 const LARGEST_EXTRA_BITS: u32 = 17;
-const LONGEST_MATCH: usize = SHORTEST_MATCH + LONGEST_LENGTH_HEADER + LENGTH_TREE_SYMBOLS - 1;
 const WORD_BITS: u32 = 16;
 const BUFFER_BITS: u32 = 64;
 
@@ -98,7 +98,7 @@ pub struct LzxFrames<'o> {
     header_read: bool,
     translation_size: u32,
     translation_possible: bool,
-    window: Vec<u8>,
+    window: DecoderHistory,
     window_size: usize,
     history: usize,
     window_position: usize,
@@ -157,7 +157,7 @@ impl<'o> LzxFrames<'o> {
         cabinet: Object<'o>,
         blocks: DataBlocks,
         window: LzxWindow,
-        largest_history: u64,
+        history: DecoderHistory,
     ) -> Self {
         let main_symbols =
             LITERALS.saturating_add(window.position_slots().saturating_mul(LENGTH_HEADERS));
@@ -169,9 +169,9 @@ impl<'o> LzxFrames<'o> {
             header_read: false,
             translation_size: 0,
             translation_possible: false,
-            window: Vec::new(),
             window_size: window.bytes(),
-            history: history_held(window, largest_history),
+            history: history.len(),
+            window: history,
             window_position: 0,
             frame_start: 0,
             frames_decoded: 0,
@@ -202,19 +202,6 @@ impl<'o> LzxFrames<'o> {
         }
         if self.history < FRAME_BYTES {
             return Err(Halt::HistoryOutgrown);
-        }
-        let held = self.history.min(
-            self.frame_start
-                .saturating_add(frame_size)
-                .saturating_add(LONGEST_MATCH),
-        );
-        if self.window.len() < held {
-            let grown = held
-                .max(self.window.len().saturating_mul(2))
-                .min(self.history);
-            self.window
-                .reserve_exact(grown.saturating_sub(self.window.len()));
-            self.window.resize(held, 0);
         }
         let frame_end = self.frame_start.saturating_add(frame_size);
         while self.window_position < frame_end {
@@ -250,7 +237,7 @@ impl<'o> LzxFrames<'o> {
         let held_start = self.held_at(self.frame_start);
         self.frame.extend_from_slice(
             self.window
-                .get(held_start..held_start.saturating_add(frame_size))
+                .bytes(held_start..held_start.saturating_add(frame_size))
                 .ok_or(Halt::Malformed)?,
         );
         if self.translation_possible {
@@ -521,8 +508,7 @@ impl<'o> LzxFrames<'o> {
         for _ in 0..length {
             let byte = self
                 .window
-                .get(self.held_at(source))
-                .copied()
+                .byte(self.held_at(source))
                 .ok_or(Halt::Malformed)?;
             self.put(byte)?;
             source = source.saturating_add(1);
@@ -550,7 +536,7 @@ impl<'o> LzxFrames<'o> {
             .charge_decoded(1)
             .map_err(Halt::Input)?;
         let held_at = self.held_at(self.window_position);
-        let slot = self.window.get_mut(held_at).ok_or(Halt::Malformed)?;
+        let slot = self.window.byte_mut(held_at).ok_or(Halt::Malformed)?;
         *slot = byte;
         self.window_position = self.window_position.saturating_add(1);
         Ok(())
@@ -618,7 +604,7 @@ fn less_by(previous: u8, delta: u16) -> Step<u8> {
     u8::try_from(length.rem_euclid(LENGTH_BYTE_VALUES)).map_err(|_| Halt::Malformed)
 }
 
-fn history_held(window: LzxWindow, largest_history: u64) -> usize {
+pub fn lzx_history_bytes(window: LzxWindow, largest_history: u64) -> usize {
     let largest = usize::try_from(largest_history).unwrap_or(usize::MAX);
     if window.bytes() <= largest {
         return window.bytes();
