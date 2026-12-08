@@ -253,6 +253,8 @@ pub struct UpxPacked {
     pub skew: usize,
     pub import_pointer: Option<u32>,
     pub packed_address: Option<u32>,
+    pub file_alignment: Option<u32>,
+    pub packed_bytes_in_the_file: Option<u32>,
 }
 
 const NEW_HEADER_AT: usize = 0x80;
@@ -375,7 +377,10 @@ impl UpxPacked {
         put(optional + 32, &SECTION_ALIGNMENT.to_le_bytes());
         put(
             optional + 36,
-            &u32::try_from(FILE_ALIGNMENT).unwrap().to_le_bytes(),
+            &self
+                .file_alignment
+                .unwrap_or_else(|| u32::try_from(FILE_ALIGNMENT).unwrap())
+                .to_le_bytes(),
         );
         put(optional + 56, &image_end.to_le_bytes());
         put(
@@ -390,7 +395,8 @@ impl UpxPacked {
                 b"UPX1",
                 packed_room,
                 packed_at,
-                u32::try_from(raw).unwrap(),
+                self.packed_bytes_in_the_file
+                    .unwrap_or_else(|| u32::try_from(raw).unwrap()),
                 u32::try_from(HEADERS_BYTES).unwrap(),
             ),
         ];

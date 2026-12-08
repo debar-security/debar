@@ -26,9 +26,9 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 ## A Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone
 
 - Data that decodes as none of the three streams gives no unpacked object.
-- When the code at the entry point names a decompressor, and the data decodes as none of the three streams and is not left for UPX's LZMA method below, `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
+- When the code at the entry point names a decompressor and nothing is unpacked, because its packed data is under 26 bytes, its room in memory is no larger than its packed data, or its data decodes as none of the three streams and is not left for UPX's LZMA method below, `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
 - A 64-bit Windows executable is never unpacked.
-- An executable whose two sections' room in memory together is no larger than its packed data is not unpacked.
+- An executable whose packed data is under 26 bytes, or whose two sections' room in memory together is no larger than its packed data, is not unpacked.
 - An executable with fewer than 168 bytes from its entry point to its end is not unpacked.
 - With a switch line turning UPX unpacking off, nothing is unpacked.
 - Known exception, a defect: an executable whose entry point holds UPX's LZMA decompressor, declaring an output no longer than the image the three streams gave or, when they gave none, its room in memory, is not unpacked, though the reference scanner unpacks it; `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
@@ -40,5 +40,5 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 - The size limits are checked first: an executable they refuse names the size limit and not `decoder`.
 - With limit alerts asked for, that limit's alert is reported.
 - Unpacking holds the executable's packed data and a working image of its room in memory plus 8,192 bytes, together never more than `memory.decoder`.
-- An executable laid out as a UPX-packed one whose room in memory and packed data need more than that is not unpacked, whatever its size and whatever its entry point holds; `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- An executable laid out as a UPX-packed one whose room in memory and packed data need more than that is not unpacked, whatever its size, whatever its entry point holds and however few bytes follow it; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - Decoding counts against the scan time limit; a scan whose decoding reaches it stops there and names `scan-time`.

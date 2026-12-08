@@ -142,6 +142,8 @@ fn packed(stream: NrvStream, named: Decompressor, plain: &[u8]) -> UpxPacked {
         skew: 0,
         import_pointer: None,
         packed_address: None,
+        file_alignment: None,
+        packed_bytes_in_the_file: None,
     }
 }
 
@@ -387,10 +389,8 @@ fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone
         ..rebuilt()
     };
     let room_no_larger_than_the_packed_data = UpxPacked {
-        packed: vec![0x55; 0x3000],
-        room_in_memory: 0x1000,
-        packed_room_in_memory: Some(0x200),
-        ..rebuilt()
+        decompressor: Decompressor::Unnamed,
+        ..room_no_larger_than_the_packed_data()
     };
     let short_after_the_entry_point = UpxPacked {
         bytes_after_the_entry_point: Some(167),
@@ -424,6 +424,7 @@ fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone
         assert_eq!(found[0]["limits"], json!([]), "{REQUIREMENT}: {case}");
     }
     recognised_but_not_unpacked_names_why(REQUIREMENT, &directory, &compiled.image);
+    too_little_to_unpack_names_why(REQUIREMENT, &directory, &compiled.image);
     let enough_after_the_entry_point = UpxPacked {
         bytes_after_the_entry_point: Some(168),
         ..rebuilt()
@@ -444,6 +445,46 @@ fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone
     let found = objects(&directory, &compiled.image, &rebuilt().bytes(), &[]);
     assert_eq!(found.len(), 1, "{REQUIREMENT}: switched off: {found:?}");
     assert_eq!(found[0]["verdict"], "nothing_found", "{REQUIREMENT}");
+}
+
+fn room_no_larger_than_the_packed_data() -> UpxPacked {
+    UpxPacked {
+        packed: vec![0x55; 0x3000],
+        room_in_memory: 0x1000,
+        packed_room_in_memory: Some(0x200),
+        ..rebuilt()
+    }
+}
+
+fn too_little_packed_data() -> UpxPacked {
+    UpxPacked {
+        packed: Vec::new(),
+        file_alignment: Some(0x10),
+        packed_bytes_in_the_file: Some(0x10),
+        ..rebuilt()
+    }
+}
+
+fn too_little_to_unpack_names_why(requirement: &str, directory: &Path, image: &Path) {
+    for (case, executable) in [
+        ("16 bytes of packed data", too_little_packed_data()),
+        (
+            "room no larger than the packed data",
+            room_no_larger_than_the_packed_data(),
+        ),
+    ] {
+        let found = objects(directory, image, &executable.bytes(), &[]);
+        assert_eq!(
+            (found.len(), &found[0]["limits"]),
+            (1, &json!(["damaged-structure"])),
+            "{requirement}: named, {case}: {found:?}"
+        );
+        assert_eq!(
+            matched_content_ending(image, &directory.join("input"), &[])["verdict"],
+            "NotWhollyScanned",
+            "{requirement}: named, {case}"
+        );
+    }
 }
 
 fn recognised_but_not_unpacked_names_why(requirement: &str, directory: &Path, image: &Path) {
@@ -618,26 +659,7 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
         &compiled.image,
         &large_room,
     );
-    let unnamed = UpxPacked {
-        decompressor: Decompressor::Unnamed,
-        ..large_room
-    };
-    write_file(&input, &unnamed.bytes()).unwrap();
-    let nothing_named = matched_content_ending(&compiled.image, &input, &["--memory.decoder=1MiB"]);
-    assert_eq!(
-        nothing_named["limits"],
-        json!(["LargestDecoderHistory"]),
-        "{REQUIREMENT}: no decompressor named"
-    );
-    assert_eq!(
-        nothing_named["verdict"], "NotWhollyScanned",
-        "{REQUIREMENT}: no decompressor named"
-    );
-    assert_eq!(
-        nothing_named["reported"],
-        json!([]),
-        "{REQUIREMENT}: no decompressor named"
-    );
+    refused_by_the_bound_whatever_the_entry_point_holds(REQUIREMENT, &compiled.image, &input);
     write_file(&input, &contents).unwrap();
     let unpacked = matched_content_ending(&compiled.image, &input, &["--memory.decoder=2MiB"]);
     assert_eq!(unpacked["limits"], json!([]), "{REQUIREMENT}");
@@ -648,6 +670,53 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
 
     decoding_counts_against_the_scan_time(REQUIREMENT);
     unpacking_holds_only_the_packed_data_and_its_working_image(REQUIREMENT);
+}
+
+fn refused_by_the_bound_whatever_the_entry_point_holds(
+    requirement: &str,
+    image: &Path,
+    input: &Path,
+) {
+    let unnamed = UpxPacked {
+        decompressor: Decompressor::Unnamed,
+        room_in_memory: 0x10_0000,
+        ..rebuilt()
+    };
+    write_file(input, &unnamed.bytes()).unwrap();
+    let nothing_named = matched_content_ending(image, input, &["--memory.decoder=1MiB"]);
+    assert_eq!(
+        nothing_named["limits"],
+        json!(["LargestDecoderHistory"]),
+        "{requirement}: no decompressor named"
+    );
+    assert_eq!(
+        nothing_named["verdict"], "NotWhollyScanned",
+        "{requirement}: no decompressor named"
+    );
+    assert_eq!(
+        nothing_named["reported"],
+        json!([]),
+        "{requirement}: no decompressor named"
+    );
+    let short_after_the_entry_point = UpxPacked {
+        bytes_after_the_entry_point: Some(167),
+        decompressor: Decompressor::Unnamed,
+        room_in_memory: 0x10_0000,
+        ..rebuilt()
+    };
+    write_file(input, &short_after_the_entry_point.bytes()).unwrap();
+    let entry_window_cut_short = matched_content_ending(image, input, &["--memory.decoder=1MiB"]);
+    assert_eq!(
+        (
+            &entry_window_cut_short["limits"],
+            &entry_window_cut_short["verdict"]
+        ),
+        (
+            &json!(["LargestDecoderHistory"]),
+            &json!("NotWhollyScanned")
+        ),
+        "{requirement}: 167 bytes after the entry point"
+    );
 }
 
 fn the_decoder_bound_counts_everything_unpacking_holds(

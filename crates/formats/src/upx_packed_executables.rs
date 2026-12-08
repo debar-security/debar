@@ -17,7 +17,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::upx_packed_executables::attempts::{
-    ENTRY_CODE_BYTES, Outcome, PackedExecutable, unpacked,
+    ENTRY_CODE_BYTES, Outcome, PackedExecutable, names_a_decompressor, unpacked,
 };
 use crate::upx_packed_executables::rebuilt_image::{UnpackedImage, WORKING_ROOM_PAST_THE_IMAGE};
 use crate::upx_packed_executables::working_image::WorkingImage;
@@ -93,21 +93,18 @@ enum Room {
         room: u32,
         working_image_bytes: usize,
     },
-    NotAPackedPair,
+    TooLittleToUnpack,
     PastTheDecoderBound,
 }
 
 fn room_to_unpack(room: u64, packed_length: u32, largest_decoder_history: u64) -> Room {
     if packed_length < LEAST_PACKED_BYTES || room <= u64::from(packed_length) {
-        return Room::NotAPackedPair;
+        return Room::TooLittleToUnpack;
     }
     let working_image_bytes = room.saturating_add(u64::from(WORKING_ROOM_PAST_THE_IMAGE));
     let held_while_unpacking = working_image_bytes.saturating_add(u64::from(packed_length));
-    if held_while_unpacking > largest_decoder_history {
+    if held_while_unpacking > largest_decoder_history || room > u64::from(LARGEST_IMAGE) {
         return Room::PastTheDecoderBound;
-    }
-    if room > u64::from(LARGEST_IMAGE) {
-        return Room::NotAPackedPair;
     }
     match (u32::try_from(room), usize::try_from(working_image_bytes)) {
         (Ok(room), Ok(working_image_bytes)) => Room::Unpackable {
@@ -118,6 +115,18 @@ fn room_to_unpack(room: u64, packed_length: u32, largest_decoder_history: u64) -
     }
 }
 
+fn entry_code_of(
+    object: &Object<'_>,
+    layout: &PackingLayout,
+) -> Result<Option<[u8; ENTRY_CODE_BYTES]>, InputError> {
+    let entry_code = read_within(
+        object,
+        u64::from(layout.entry_point),
+        u64::try_from(ENTRY_CODE_BYTES).unwrap_or(u64::MAX),
+    )?;
+    Ok(entry_code.and_then(|code| <[u8; ENTRY_CODE_BYTES]>::try_from(code).ok()))
+}
+
 fn unpacked_image(
     object: &Object<'_>,
     context: &mut ModuleContext,
@@ -126,17 +135,6 @@ fn unpacked_image(
         return Ok(None);
     };
     let Some(pair) = packed_pair(&layout) else {
-        return Ok(None);
-    };
-    let Some(entry_code) = read_within(
-        object,
-        u64::from(layout.entry_point),
-        u64::try_from(ENTRY_CODE_BYTES).unwrap_or(u64::MAX),
-    )?
-    else {
-        return Ok(None);
-    };
-    let Ok(entry_code) = <[u8; ENTRY_CODE_BYTES]>::try_from(entry_code) else {
         return Ok(None);
     };
     let packed_length = pair.packed.length;
@@ -151,12 +149,20 @@ fn unpacked_image(
                 room,
                 working_image_bytes,
             } => (room, working_image_bytes),
-            Room::NotAPackedPair => return Ok(None),
+            Room::TooLittleToUnpack => {
+                if entry_code_of(object, &layout)?.is_some_and(|code| names_a_decompressor(&code)) {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
+                return Ok(None);
+            }
             Room::PastTheDecoderBound => {
                 context.reached_silently(Limit::LargestDecoderHistory);
                 return Ok(None);
             }
         };
+    let Some(entry_code) = entry_code_of(object, &layout)? else {
+        return Ok(None);
+    };
     let Some(packed) = read_within(
         object,
         u64::from(pair.packed.start),
