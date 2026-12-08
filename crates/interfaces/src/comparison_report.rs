@@ -55,8 +55,10 @@ pub fn write_comparison_report(
     report: &Path,
     objects: Option<&Path>,
     settings: &ScanSettings<'_>,
+    image_copy_directory: &Path,
 ) -> Result<(), ComparisonReportError> {
-    let mapped = MappedFile::open(image_path).map_err(ComparisonReportError::Mapping)?;
+    let mapped = MappedFile::open(image_path, image_copy_directory)
+        .map_err(ComparisonReportError::Mapping)?;
     let image = ready_image(&mapped).map_err(|error| match error {
         ReadyImageError::Mapping(error) => ComparisonReportError::Mapping(error),
         ReadyImageError::Image(error) => ComparisonReportError::Image(error),

@@ -28,7 +28,8 @@ use debar_image::{
     TextNormalisation, TreeRepetition, TypingRules, ValueComparison, compile_backtracking,
 };
 use debar_interfaces::{
-    ComparisonReportError, EffectiveSettings, GivenSettings, write_comparison_report,
+    ComparisonReportError, DEFAULT_IMAGE_COPY_DIRECTORY, EffectiveSettings, GivenSettings,
+    write_comparison_report,
 };
 use debar_matching::{
     DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint, ObjectContext, ObjectDigests,
@@ -1187,7 +1188,14 @@ fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
             spill: SpillOfTheProcess(spill),
             ..settings(&[("memory.produced-bytes", "0B".to_owned())])
         };
-        write_comparison_report(&image, &input, &report, None, &settings)
+        write_comparison_report(
+            &image,
+            &input,
+            &report,
+            None,
+            &settings,
+            Path::new(DEFAULT_IMAGE_COPY_DIRECTORY),
+        )
     };
 
     let into_a_directory_that_exists = report_with(&ProcessSpill::in_directory(

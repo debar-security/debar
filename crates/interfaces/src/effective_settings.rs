@@ -12,8 +12,8 @@ use toml::{Table, Value as TomlValue};
 use crate::comparison_report::lowercase_hex;
 use crate::setting_values::{MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken};
 use crate::settings_table::{
-    DEFAULT_SPILL_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, SCOPE_SEPARATOR, Setting,
-    SettingId, settings_table,
+    DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_SPILL_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX,
+    SCOPE_SEPARATOR, Setting, SettingId, settings_table,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,7 @@ pub struct CommandSettings {
     pub scans_at_once: Threads,
     pub deepest_level: u64,
     pub spill_directory: PathBuf,
+    pub image_copy_directory: PathBuf,
 }
 
 impl CommandSettings {
@@ -41,11 +42,15 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
         (SettingId::ScansAtOnce, Value::Threads(threads)) => command.scans_at_once = threads,
         (SettingId::WalkDepth, Value::Count(levels)) => command.deepest_level = levels,
         (SettingId::SpillDirectory, Value::Directory(path)) => command.spill_directory = path,
+        (SettingId::ImageCopyDirectory, Value::Directory(path)) => {
+            command.image_copy_directory = path;
+        }
         (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
-            | SettingId::SpillDirectory,
+            | SettingId::SpillDirectory
+            | SettingId::ImageCopyDirectory,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
@@ -368,6 +373,7 @@ impl EffectiveSettings {
             scans_at_once: Threads::Auto,
             deepest_level: DEFAULT_WALK_DEPTH,
             spill_directory: PathBuf::from(DEFAULT_SPILL_DIRECTORY),
+            image_copy_directory: PathBuf::from(DEFAULT_IMAGE_COPY_DIRECTORY),
         };
         for entry in &self.settings {
             apply_to_command(entry.setting.id, entry.value.clone(), &mut command);
@@ -531,7 +537,8 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
-            | SettingId::SpillDirectory,
+            | SettingId::SpillDirectory
+            | SettingId::ImageCopyDirectory,
             _,
         ) => {}
     }

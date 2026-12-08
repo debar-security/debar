@@ -11,6 +11,8 @@ use debar_matching::{
 use debar_platform::command_line::arguments;
 use debar_platform::input::ScannedFile;
 use debar_platform::mapped_file::MappedFile;
+
+const IMAGE_COPY_DIRECTORY: &str = "/var/tmp";
 use debar_platform::stopwatch::Stopwatch;
 
 fn main() -> ExitCode {
@@ -35,7 +37,7 @@ fn main() -> ExitCode {
 }
 
 fn measure(image_path: &Path, files: &[PathBuf]) -> Result<String, Box<dyn std::error::Error>> {
-    let mapped = MappedFile::open(image_path)?;
+    let mapped = MappedFile::open(image_path, std::path::Path::new(IMAGE_COPY_DIRECTORY))?;
     let image = Image::open(mapped.bytes())?;
     let settings = PatternSettings {
         bounds: &debar_matching::MatchingBounds::DEFAULT,

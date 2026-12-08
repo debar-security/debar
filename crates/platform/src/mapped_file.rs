@@ -1,8 +1,10 @@
 use std::fmt;
-use std::fs::File;
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
+use std::mem::MaybeUninit;
 use std::ops::Range;
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use memmap2::{Advice, Mmap};
@@ -11,9 +13,64 @@ use crate::effective_user::EffectiveUser;
 
 const ANY_WRITE_PERMISSION: u32 = 0o222;
 const PERMISSION_BITS: u32 = 0o7777;
+const ONLY_THIS_USER_READS_AND_WRITES: u32 = 0o600;
+
+const MAPPED_IN_PLACE_FROM: [(FilesystemType, &str); 7] = [
+    (FilesystemType(0xEF53), "ext2, ext3 or ext4"),
+    (FilesystemType(0x5846_5342), "XFS"),
+    (FilesystemType(0x9123_683E), "Btrfs"),
+    (FilesystemType(0xF2F5_2010), "F2FS"),
+    (FilesystemType(0x2FC1_2FC1), "ZFS"),
+    (FilesystemType(0x0102_1994), "tmpfs"),
+    (FilesystemType(0x794C_7630), "overlay"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilesystemType(pub i64);
+
+impl FilesystemType {
+    #[must_use]
+    pub fn is_mapped_in_place(self) -> bool {
+        MAPPED_IN_PLACE_FROM
+            .iter()
+            .any(|(listed, _)| *listed == self)
+    }
+
+    fn of(file: &File) -> io::Result<Self> {
+        let mut found = MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: the descriptor is open for as long as file, and found is room for
+        // one statfs, which fstatfs only writes.
+        let outcome = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
+        if outcome != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fstatfs returned 0, so it filled every field of found.
+        let found = unsafe { found.assume_init() };
+        Ok(Self(found.f_type))
+    }
+}
+
+impl fmt::Display for FilesystemType {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match MAPPED_IN_PLACE_FROM
+            .iter()
+            .find(|(listed, _)| listed == self)
+        {
+            Some((_, name)) => write!(formatter, "{name}"),
+            None => write!(formatter, "a filesystem of type {:#x}", self.0),
+        }
+    }
+}
 
 pub struct MappedFile {
     contents: Contents,
+    placement: Placement,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    InPlace,
+    PrivateCopy { copied_from: FilesystemType },
 }
 
 enum Contents {
@@ -30,13 +87,50 @@ pub enum ExpectedAccess {
 
 #[derive(Debug)]
 pub enum MappingError {
-    Open { path: PathBuf, reason: io::Error },
-    NotARegularFile { path: PathBuf },
-    Writable { path: PathBuf, mode: u32 },
-    OwnedByAnotherUser { path: PathBuf, owner: u32 },
-    Map { path: PathBuf, reason: io::Error },
-    RangeOutsideTheFile { range: Range<usize>, length: usize },
-    Advise { reason: io::Error },
+    Open {
+        path: PathBuf,
+        reason: io::Error,
+    },
+    NotARegularFile {
+        path: PathBuf,
+    },
+    Writable {
+        path: PathBuf,
+        mode: u32,
+    },
+    OwnedByAnotherUser {
+        path: PathBuf,
+        owner: u32,
+    },
+    Map {
+        path: PathBuf,
+        reason: io::Error,
+    },
+    Filesystem {
+        path: PathBuf,
+        reason: io::Error,
+    },
+    CopyDirectoryNotListed {
+        copy_directory: PathBuf,
+        filesystem: FilesystemType,
+    },
+    Copy {
+        path: PathBuf,
+        copy_directory: PathBuf,
+        reason: io::Error,
+    },
+    ShortenedWhileCopied {
+        path: PathBuf,
+        expected: u64,
+        copied: u64,
+    },
+    RangeOutsideTheFile {
+        range: Range<usize>,
+        length: usize,
+    },
+    Advise {
+        reason: io::Error,
+    },
 }
 
 impl fmt::Display for MappingError {
@@ -65,6 +159,39 @@ impl fmt::Display for MappingError {
                     path.display()
                 )
             }
+            Self::Filesystem { path, reason } => write!(
+                formatter,
+                "cannot tell which filesystem holds {}: {reason}",
+                path.display()
+            ),
+            Self::CopyDirectoryNotListed {
+                copy_directory,
+                filesystem,
+            } => write!(
+                formatter,
+                "the image must be copied before it is mapped, but the copy directory {} is on {filesystem}, where another party could change the copy; choose an image.copy-directory on {}",
+                copy_directory.display(),
+                listed_filesystems()
+            ),
+            Self::Copy {
+                path,
+                copy_directory,
+                reason,
+            } => write!(
+                formatter,
+                "cannot copy {} into {} before mapping it: {reason}",
+                path.display(),
+                copy_directory.display()
+            ),
+            Self::ShortenedWhileCopied {
+                path,
+                expected,
+                copied,
+            } => write!(
+                formatter,
+                "{} held {copied} bytes when copied, not the {expected} it held when opened",
+                path.display()
+            ),
             Self::RangeOutsideTheFile { range, length } => write!(
                 formatter,
                 "the range {range:?} is outside a mapped file of {length} bytes"
@@ -82,23 +209,39 @@ impl fmt::Display for MappingError {
 impl std::error::Error for MappingError {}
 
 impl MappedFile {
-    pub fn open(path: &Path) -> Result<Self, MappingError> {
-        let file = UnchangeableFile::open(path)?;
-        if file.length == 0 {
+    pub fn open(path: &Path, copy_directory: &Path) -> Result<Self, MappingError> {
+        Self::map(&Mappable::in_place_or_copied(path, copy_directory)?, path)
+    }
+
+    pub fn open_copied(path: &Path, copy_directory: &Path) -> Result<Self, MappingError> {
+        Self::map(&Mappable::copied(path, copy_directory)?, path)
+    }
+
+    #[must_use]
+    pub fn placement(&self) -> Placement {
+        self.placement
+    }
+
+    fn map(mappable: &Mappable, path: &Path) -> Result<Self, MappingError> {
+        let placement = mappable.placement;
+        if mappable.length == 0 {
             return Ok(Self {
                 contents: Contents::Empty,
+                placement,
             });
         }
-        // SAFETY: an UnchangeableFile is a regular file no one may write, owned by this
-        // user or the administrator, so no other user can change or shorten the bytes
-        // beneath the returned slices while they are mapped. The administrator, or this
-        // user after first making the file writable, still could.
-        let mapping = unsafe { Mmap::map(&file.file) }.map_err(|reason| MappingError::Map {
+        // SAFETY: a Mappable is either a regular file no one may write, owned by this user
+        // or the administrator, on a filesystem where every writer passes the local
+        // kernel's permission checks, or an unnamed copy only this process holds, on such
+        // a filesystem. No one but the administrator or the file's owner, who are the
+        // operator Debar trusts, can change or shorten its bytes while they are mapped.
+        let mapping = unsafe { Mmap::map(&mappable.file) }.map_err(|reason| MappingError::Map {
             path: path.to_path_buf(),
             reason,
         })?;
         Ok(Self {
             contents: Contents::Mapped(mapping),
+            placement,
         })
     }
 
@@ -168,4 +311,88 @@ impl UnchangeableFile {
             length: metadata.len(),
         })
     }
+}
+
+struct Mappable {
+    file: File,
+    length: u64,
+    placement: Placement,
+}
+
+impl Mappable {
+    fn in_place_or_copied(path: &Path, copy_directory: &Path) -> Result<Self, MappingError> {
+        let source = UnchangeableFile::open(path)?;
+        let filesystem = filesystem_holding(&source.file, path)?;
+        if filesystem.is_mapped_in_place() {
+            Ok(Self {
+                file: source.file,
+                length: source.length,
+                placement: Placement::InPlace,
+            })
+        } else {
+            Self::copy(&source, filesystem, path, copy_directory)
+        }
+    }
+
+    fn copied(path: &Path, copy_directory: &Path) -> Result<Self, MappingError> {
+        let source = UnchangeableFile::open(path)?;
+        let filesystem = filesystem_holding(&source.file, path)?;
+        Self::copy(&source, filesystem, path, copy_directory)
+    }
+
+    fn copy(
+        source: &UnchangeableFile,
+        copied_from: FilesystemType,
+        path: &Path,
+        copy_directory: &Path,
+    ) -> Result<Self, MappingError> {
+        let failed = |reason| MappingError::Copy {
+            path: path.to_path_buf(),
+            copy_directory: copy_directory.to_path_buf(),
+            reason,
+        };
+        let mut copy = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .mode(ONLY_THIS_USER_READS_AND_WRITES)
+            .custom_flags(libc::O_TMPFILE | libc::O_CLOEXEC)
+            .open(copy_directory)
+            .map_err(failed)?;
+        let filesystem = FilesystemType::of(&copy).map_err(failed)?;
+        if !filesystem.is_mapped_in_place() {
+            return Err(MappingError::CopyDirectoryNotListed {
+                copy_directory: copy_directory.to_path_buf(),
+                filesystem,
+            });
+        }
+        let copied =
+            io::copy(&mut (&source.file).take(source.length), &mut copy).map_err(failed)?;
+        if copied != source.length {
+            return Err(MappingError::ShortenedWhileCopied {
+                path: path.to_path_buf(),
+                expected: source.length,
+                copied,
+            });
+        }
+        Ok(Self {
+            file: copy,
+            length: copied,
+            placement: Placement::PrivateCopy { copied_from },
+        })
+    }
+}
+
+fn filesystem_holding(file: &File, path: &Path) -> Result<FilesystemType, MappingError> {
+    FilesystemType::of(file).map_err(|reason| MappingError::Filesystem {
+        path: path.to_path_buf(),
+        reason,
+    })
+}
+
+fn listed_filesystems() -> String {
+    MAPPED_IN_PLACE_FROM
+        .iter()
+        .map(|(_, name)| *name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }

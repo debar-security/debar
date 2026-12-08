@@ -23,4 +23,7 @@ pub use matched_content_lines::{MatchedContentError, matched_content_lines};
 pub use scan_measurement::{ScanMeasurementError, measure_scan};
 pub use setting_values::{Amount, Kind, OutputFormat, Threads, Value, ValueNotTaken};
 pub use settings_listing::{Listing, settings_listing};
-pub use settings_table::{Applies, Bound, PerRequest, Scope, Setting, SettingId, settings_table};
+pub use settings_table::{
+    Applies, Bound, DEFAULT_IMAGE_COPY_DIRECTORY, PerRequest, Scope, Setting, SettingId,
+    settings_table,
+};

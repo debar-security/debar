@@ -16,7 +16,7 @@ pub struct UnsafeModule {
 pub const UNSAFE_BLOCKS: [UnsafeModule; 14] = [
     UnsafeModule {
         path: "crates/platform/src/mapped_file.rs",
-        blocks: 1,
+        blocks: 3,
     },
     UnsafeModule {
         path: "crates/platform/src/effective_user.rs",

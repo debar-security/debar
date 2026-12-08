@@ -23,6 +23,10 @@ fn permission_bits(path: &std::path::Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
+fn copy_directory() -> PathBuf {
+    std::env::temp_dir()
+}
+
 fn scratch_directory(test: &str) -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
     let _ = std::fs::remove_dir_all(&directory);
@@ -37,7 +41,7 @@ fn a_mapped_file_shows_the_bytes_written_to_it() {
     let contents: Vec<u8> = (0..=255u8).cycle().take(10_000).collect();
     publish(&path, &contents);
 
-    let mapped = MappedFile::open(&path).unwrap();
+    let mapped = MappedFile::open(&path, &copy_directory()).unwrap();
 
     assert_eq!(mapped.bytes(), contents.as_slice());
 }
@@ -48,7 +52,7 @@ fn an_empty_file_maps_to_no_bytes() {
     write(&path, &[]);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
 
-    let mapped = MappedFile::open(&path).unwrap();
+    let mapped = MappedFile::open(&path, &copy_directory()).unwrap();
 
     assert_eq!(mapped.bytes(), []);
     assert!(mapped.advise(0..0, ExpectedAccess::Random).is_ok());
@@ -59,7 +63,7 @@ fn a_missing_file_cannot_be_mapped() {
     let path = scratch_directory("mapped_missing").join("absent");
 
     assert!(matches!(
-        MappedFile::open(&path),
+        MappedFile::open(&path, &copy_directory()),
         Err(MappingError::Open { .. })
     ));
 }
@@ -69,7 +73,7 @@ fn a_missing_file_cannot_be_mapped() {
 fn advice_is_accepted_inside_the_file_and_refused_outside_it() {
     let path = scratch_directory("mapped_advice").join("image");
     publish(&path, &vec![7u8; 3 * 4096 + 17]);
-    let mapped = MappedFile::open(&path).unwrap();
+    let mapped = MappedFile::open(&path, &copy_directory()).unwrap();
 
     for access in [
         ExpectedAccess::Random,
@@ -92,7 +96,7 @@ fn a_file_anyone_may_write_is_never_mapped() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
     assert!(matches!(
-        MappedFile::open(&path),
+        MappedFile::open(&path, &copy_directory()),
         Err(MappingError::Writable { mode: 0o644, .. })
     ));
 }
@@ -104,7 +108,7 @@ fn a_file_only_its_owner_may_write_is_never_mapped() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     assert!(matches!(
-        MappedFile::open(&path),
+        MappedFile::open(&path, &copy_directory()),
         Err(MappingError::Writable { .. })
     ));
 }
@@ -119,7 +123,7 @@ fn a_file_owned_by_another_user_is_never_mapped() {
     std::os::unix::fs::chown(&path, Some(ANOTHER_USER), None).unwrap();
 
     assert!(matches!(
-        MappedFile::open(&path),
+        MappedFile::open(&path, &copy_directory()),
         Err(MappingError::OwnedByAnotherUser {
             owner: ANOTHER_USER,
             ..
@@ -133,7 +137,7 @@ fn a_directory_is_never_mapped() {
     let directory = scratch_directory("mapped_directory");
 
     assert!(matches!(
-        MappedFile::open(&directory),
+        MappedFile::open(&directory, &copy_directory()),
         Err(MappingError::NotARegularFile { .. })
     ));
 }

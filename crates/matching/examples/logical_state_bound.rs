@@ -8,6 +8,8 @@ use debar_matching::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
 use debar_platform::command_line::arguments;
 use debar_platform::mapped_file::MappedFile;
 
+const IMAGE_COPY_DIRECTORY: &str = "/var/tmp";
+
 const BITS_PER_BYTE: u64 = 8;
 const MAP_ENTRY_BYTES: u64 = 64;
 const COUNTED_START_BYTES: u64 = 8;
@@ -56,7 +58,7 @@ fn group_bound(
 }
 
 fn bound(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    let mapped = MappedFile::open(path)?;
+    let mapped = MappedFile::open(path, std::path::Path::new(IMAGE_COPY_DIRECTORY))?;
     let image = Image::open(mapped.bytes())?;
     let search = largest_armed_search_bytes(DEFAULT_SECOND_PASS_PROGRAMS);
     let kinds = image

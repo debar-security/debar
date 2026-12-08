@@ -10,6 +10,8 @@ use debar_matching::{
 };
 use debar_platform::command_line::arguments;
 use debar_platform::mapped_file::MappedFile;
+
+const IMAGE_COPY_DIRECTORY: &str = "/var/tmp";
 use debar_platform::stopwatch::Stopwatch;
 
 const LOOKUPS: u32 = 2_000_000;
@@ -33,7 +35,7 @@ fn main() -> ExitCode {
 }
 
 fn measure(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
-    let mapped = MappedFile::open(path)?;
+    let mapped = MappedFile::open(path, std::path::Path::new(IMAGE_COPY_DIRECTORY))?;
     let image = Image::open(mapped.bytes())?;
     let settings = HashSettings::default();
     let mut found = 0usize;

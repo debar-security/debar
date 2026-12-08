@@ -44,8 +44,10 @@ pub fn measure_scan(
     threads: ThreadCount,
     matching: Matching,
     inputs: &[PathBuf],
+    image_copy_directory: &Path,
 ) -> Result<Value, ScanMeasurementError> {
-    let mapped = MappedFile::open(image_path).map_err(ScanMeasurementError::Mapping)?;
+    let mapped = MappedFile::open(image_path, image_copy_directory)
+        .map_err(ScanMeasurementError::Mapping)?;
     let image = ready_image(&mapped).map_err(ScanMeasurementError::Image)?;
     let mut files = Vec::new();
     for input in inputs {

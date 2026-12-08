@@ -3,13 +3,14 @@
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_interfaces::{
-    EffectiveSettings, FileResult, GivenSettings, Listing, Outcome, OutputFormat, Provenance,
-    ScanEnd, image_digest, json_line, matched_content_lines, measure_scan, ready_image,
-    scan_exit_code, scan_paths, settings_listing, text_line, write_comparison_report,
+    DEFAULT_IMAGE_COPY_DIRECTORY, EffectiveSettings, FileResult, GivenSettings, Listing, Outcome,
+    OutputFormat, Provenance, ScanEnd, image_digest, json_line, matched_content_lines,
+    measure_scan, ready_image, scan_exit_code, scan_paths, settings_listing, text_line,
+    write_comparison_report,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
@@ -188,6 +189,7 @@ fn main() -> ExitCode {
                 largest_object_for_regular_expressions,
                 &scan_limits,
             ),
+            Path::new(DEFAULT_IMAGE_COPY_DIRECTORY),
         )
         .map_err(|error| error.to_string()),
         Request::MeasureScan {
@@ -195,9 +197,15 @@ fn main() -> ExitCode {
             threads,
             matching,
             inputs,
-        } => measure_scan(&image, threads, matching, &inputs)
-            .map(|measurement| println!("{measurement}"))
-            .map_err(|error| error.to_string()),
+        } => measure_scan(
+            &image,
+            threads,
+            matching,
+            &inputs,
+            Path::new(DEFAULT_IMAGE_COPY_DIRECTORY),
+        )
+        .map(|measurement| println!("{measurement}"))
+        .map_err(|error| error.to_string()),
         Request::MatchedContent {
             image,
             given_settings,
@@ -205,9 +213,14 @@ fn main() -> ExitCode {
         } => given_settings
             .and_then(matched_content_limits)
             .and_then(|limits| {
-                matched_content_lines(&image, &input, limits)
-                    .map(|lines| print!("{lines}"))
-                    .map_err(|error| error.to_string())
+                matched_content_lines(
+                    &image,
+                    &input,
+                    limits,
+                    Path::new(DEFAULT_IMAGE_COPY_DIRECTORY),
+                )
+                .map(|lines| print!("{lines}"))
+                .map_err(|error| error.to_string())
             }),
     };
     match outcome {
@@ -318,7 +331,10 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
-    let mapped = match MappedFile::open(&image_path) {
+    let mapped = match MappedFile::open(
+        &image_path,
+        &effective.command_settings().image_copy_directory,
+    ) {
         Ok(mapped) => mapped,
         Err(error) => {
             eprintln!("debar: cannot map the image: {error}");

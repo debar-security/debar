@@ -33,8 +33,10 @@ pub fn matched_content_lines(
     image_path: &Path,
     input: &Path,
     limits: Limits,
+    image_copy_directory: &Path,
 ) -> Result<String, MatchedContentError> {
-    let mapped = MappedFile::open(image_path).map_err(MatchedContentError::Mapping)?;
+    let mapped =
+        MappedFile::open(image_path, image_copy_directory).map_err(MatchedContentError::Mapping)?;
     let image = ready_image(&mapped).map_err(MatchedContentError::Image)?;
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
