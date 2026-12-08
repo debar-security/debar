@@ -1,7 +1,7 @@
 pub const LONGEST_CODE_BITS: u32 = 16;
 const CODE_LENGTHS: usize = 17;
 const TABLE_BITS: u32 = 10;
-const TABLE_ENTRIES: usize = 1 << TABLE_BITS;
+pub const TABLE_ENTRIES: usize = 1 << TABLE_BITS;
 const NO_ENTRY: u16 = u16::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,13 +49,17 @@ impl LzxCode {
             code = code.saturating_add(count).saturating_mul(2);
             index = index.saturating_add(count);
         }
-        let mut sorted = Vec::with_capacity(lengths.len());
-        for bits in 1..=LONGEST_CODE_BITS {
-            for (value, length) in lengths.iter().enumerate() {
-                if u32::from(*length) == bits {
-                    sorted.push(u16::try_from(value).unwrap_or(NO_ENTRY));
-                }
+        let mut sorted = vec![NO_ENTRY; usize::try_from(index).ok()?];
+        let mut placed = first_index;
+        for (value, length) in lengths.iter().enumerate() {
+            if *length == 0 {
+                continue;
             }
+            let Some(at) = placed.get_mut(usize::from(*length)) else {
+                continue;
+            };
+            *sorted.get_mut(usize::try_from(*at).ok()?)? = u16::try_from(value).ok()?;
+            *at = at.saturating_add(1);
         }
         let mut table = vec![(NO_ENTRY, 0u8); TABLE_ENTRIES];
         let mut next = [0u32; CODE_LENGTHS];

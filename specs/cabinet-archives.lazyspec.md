@@ -43,6 +43,7 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - A file listed after it at a lower offset in that folder holds the same bytes it holds when listed first.
 - An LZX file holds the whole 32 KiB frames its folder decoded before the damage, and nothing of the frame being decoded.
 - After an LZX folder fails to decode, a file at a higher offset in that folder is empty.
+- An LZX folder whose last data block is first read after its last frame has begun decodes that frame as a whole 32 KiB, so the frame is lost however valid its data, and the file names `damaged-structure`; split so that the last block is read sooner, the same data decodes whole.
 - A file left shorter than it declares, or empty, or decoded at or after an MSZIP block that failed to decode, names `damaged-structure` among the limits reached.
 
 ## A CAB File Over A Size Limit Is Cut To Fit
@@ -55,8 +56,12 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 
 ## Calls In A CAB File's LZX Folder Are Translated Back To Relative Targets
 
-- In an LZX folder that declares a translation size, the four bytes after each E8 byte hold a call target; when that target lies within the translation size it is turned from absolute to relative to the E8 byte's position in the folder.
-- E8 bytes in the last 10 bytes of each 32 KiB frame are left as they are, and the four bytes after a translated E8 byte are not searched for another.
+- In an LZX folder that declares a translation size, the four bytes after each E8 byte hold a signed call target.
+- A target from 0 up to the translation size becomes the target less the E8 byte's position in the folder.
+- A negative target no further below 0 than that position becomes the target plus the translation size.
+- Any other target is left as it is.
+- E8 bytes in the last 10 bytes of each 32 KiB frame are left as they are, and the four bytes after each E8 byte the search reaches are not searched for another, whether or not its target was turned.
+- Calls from the folder's 32,769th 32 KiB frame on, past its first GiB, are left as they are.
 - A folder that declares no translation size is left as it decodes.
 
 ## A CAB File Compressed With Quantum Is Tested And Reported As Not Wholly Scanned

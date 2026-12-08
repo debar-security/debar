@@ -94,6 +94,8 @@ pub trait FolderFrames {
     fn read_up_to(&self) -> u64;
 
     fn repaired(&self) -> bool;
+
+    fn history_outgrown(&self) -> bool;
 }
 
 pub struct DecodedFolder<F> {
@@ -133,6 +135,10 @@ impl<F: FolderFrames> DecodedFolder<F> {
 
     pub fn repaired(&self) -> bool {
         self.frames.repaired()
+    }
+
+    pub fn history_outgrown(&self) -> bool {
+        self.frames.history_outgrown()
     }
 
     pub fn reached(&mut self, offset: u64) -> Result<bool, InputError> {

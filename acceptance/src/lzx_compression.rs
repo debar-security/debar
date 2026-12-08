@@ -1,5 +1,5 @@
-use crate::prefix_code_lengths::{canonical_codes, code_lengths};
-use crate::repeated_strings::{Token, tokens};
+use crate::prefix_code_lengths::{canonical_codes, code_lengths, sparse_code_lengths};
+use crate::repeated_strings::Matcher;
 
 pub const FRAME_BYTES: usize = 32 * 1024;
 const LITERALS: usize = 256;
@@ -23,6 +23,17 @@ const FIRST_NEW_OFFSET_SLOT: usize = 3;
 const LARGEST_SLOT: usize = 50;
 const LARGEST_EXTRA_BITS: u32 = 17;
 const REPEATED_OFFSETS_AT_START: u32 = 1;
+const REPEATED_OFFSETS: usize = 3;
+const ALIGNED_LONGEST: u32 = 7;
+const ZEROS_SHORT: u16 = 17;
+const ZEROS_LONG: u16 = 18;
+const SAME_RUN: u16 = 19;
+const ZEROS_SHORT_RUNS: std::ops::RangeInclusive<usize> = 4..=19;
+const ZEROS_LONG_RUNS: std::ops::RangeInclusive<usize> = 20..=51;
+const SAME_RUNS: std::ops::RangeInclusive<usize> = 4..=5;
+const ZEROS_SHORT_BITS: u32 = 4;
+const ZEROS_LONG_BITS: u32 = 5;
+const SAME_RUN_BITS: u32 = 1;
 const SHORTEST_ENCODED_MATCH: usize = 3;
 const SMALLEST_WINDOW_BITS: u32 = 15;
 const POSITION_SLOTS_FROM_THE_SMALLEST_WINDOW: [usize; 7] = [30, 32, 34, 36, 38, 42, 50];
@@ -41,12 +52,34 @@ pub struct LzxSettings {
     pub translation_size: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LzxCodingUsed {
+    pub repeated_offset_slots: [usize; REPEATED_OFFSETS],
+    pub zero_runs_up_to_19: usize,
+    pub zero_runs_up_to_51: usize,
+    pub runs_of_one_length: usize,
+    pub uneven_aligned_trees: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LzxCoded {
+    pub frames: Vec<Vec<u8>>,
+    pub used: LzxCodingUsed,
+}
+
 #[must_use]
 pub fn lzx_frames(contents: &[u8], settings: LzxSettings) -> Vec<Vec<u8>> {
+    lzx_coded(contents, settings).frames
+}
+
+#[must_use]
+pub fn lzx_coded(contents: &[u8], settings: LzxSettings) -> LzxCoded {
     let mut encoder = Encoder {
         out: SixteenBitWords::default(),
         previous_main: vec![0; main_symbols(settings.window_bits)],
         previous_length: vec![0; LENGTH_SYMBOLS],
+        repeated: [1; REPEATED_OFFSETS],
+        used: LzxCodingUsed::default(),
         settings,
     };
     match settings.translation_size {
@@ -64,7 +97,10 @@ pub fn lzx_frames(contents: &[u8], settings: LzxSettings) -> Vec<Vec<u8>> {
         encoder.out.align();
         frames.push(std::mem::take(&mut encoder.out.bytes));
     }
-    frames
+    LzxCoded {
+        frames,
+        used: encoder.used,
+    }
 }
 
 #[must_use]
@@ -125,10 +161,27 @@ impl SixteenBitWords {
     }
 }
 
+enum Coded {
+    Literal(u8),
+    Match {
+        length: usize,
+        offset: usize,
+        slot: usize,
+    },
+}
+
+struct TreeSymbol {
+    symbol: u16,
+    extra: Option<(u64, u32)>,
+    inner: Option<u16>,
+}
+
 struct Encoder {
     out: SixteenBitWords,
     previous_main: Vec<u32>,
     previous_length: Vec<u32>,
+    repeated: [usize; REPEATED_OFFSETS],
+    used: LzxCodingUsed,
     settings: LzxSettings,
 }
 
@@ -148,50 +201,62 @@ impl Encoder {
             .unwrap_or_default();
         if kind == UNCOMPRESSED_BLOCK {
             self.out.pad_to_the_next_word();
-            for _ in 0..3 {
+            for _ in 0..REPEATED_OFFSETS {
                 self.out
                     .bytes
                     .extend_from_slice(&REPEATED_OFFSETS_AT_START.to_le_bytes());
             }
+            self.repeated = [1; REPEATED_OFFSETS];
             self.out.bytes.extend_from_slice(frame);
             if length % 2 == 1 {
                 self.out.bytes.push(0);
             }
             return;
         }
-        let farthest = 1usize
-            .wrapping_shl(self.settings.window_bits)
-            .wrapping_sub(FARTHEST_OFFSET_BELOW_THE_WINDOW);
-        let tokens = tokens(
-            contents,
-            start..start.wrapping_add(length),
-            farthest,
-            SHORTEST_ENCODED_MATCH,
-            LONGEST_MATCH,
-        );
+        let aligned = kind == ALIGNED_BLOCK;
+        let tokens = self.coded(contents, start, start.wrapping_add(length));
         let mut main = Vec::new();
         let mut lengths = Vec::new();
+        let mut aligned_values = Vec::new();
         for token in &tokens {
             match token {
-                Token::Literal(byte) => main.push(u16::from(*byte)),
-                Token::Match { length, offset } => {
-                    let (symbol, footer) = match_symbols(*length, *offset);
+                Coded::Literal(byte) => main.push(u16::from(*byte)),
+                Coded::Match {
+                    length,
+                    offset,
+                    slot,
+                } => {
+                    let (symbol, footer) = match_symbols(*length, *slot);
                     main.push(symbol);
                     if let Some(footer) = footer {
                         lengths.push(footer);
                     }
+                    if let Some((_, value, extra)) = new_offset_bits(*offset, *slot)
+                        && extra >= ALIGNED_LENGTH
+                    {
+                        aligned_values.push(u16::try_from(value & 7).unwrap_or(0));
+                    }
                 }
             }
         }
-        let main_lengths = code_lengths(&main, self.previous_main.len(), MAIN_LONGEST);
-        let length_lengths = code_lengths(&lengths, LENGTH_SYMBOLS, MAIN_LONGEST);
-        let aligned = kind == ALIGNED_BLOCK;
-        if aligned {
-            for _ in 0..ALIGNED_SYMBOLS {
-                self.out
-                    .bits(u64::from(ALIGNED_LENGTH), ALIGNED_LENGTH_BITS);
+        let main_lengths =
+            sparse_code_lengths(&main, self.previous_main.len(), MAIN_LONGEST, false);
+        let length_lengths = sparse_code_lengths(&lengths, LENGTH_SYMBOLS, MAIN_LONGEST, true);
+        let aligned_codes = if aligned {
+            let aligned_lengths = code_lengths(&aligned_values, ALIGNED_SYMBOLS, ALIGNED_LONGEST);
+            if aligned_lengths
+                .iter()
+                .any(|length| *length != ALIGNED_LENGTH)
+            {
+                self.used.uneven_aligned_trees = self.used.uneven_aligned_trees.wrapping_add(1);
             }
-        }
+            for length in &aligned_lengths {
+                self.out.bits(u64::from(*length), ALIGNED_LENGTH_BITS);
+            }
+            Some(canonical_codes(&aligned_lengths, ALIGNED_LONGEST))
+        } else {
+            None
+        };
         let previous_main = std::mem::take(&mut self.previous_main);
         self.tree_lengths(
             previous_main.get(..LITERALS).unwrap_or_default(),
@@ -205,21 +270,107 @@ impl Encoder {
         self.tree_lengths(&previous_length, &length_lengths);
         let main_codes = canonical_codes(&main_lengths, MAIN_LONGEST);
         let length_codes = canonical_codes(&length_lengths, MAIN_LONGEST);
-        for token in &tokens {
+        self.write_tokens(
+            &tokens,
+            &main_codes,
+            &length_codes,
+            aligned_codes.as_deref(),
+        );
+        self.previous_main = main_lengths;
+        self.previous_length = length_lengths;
+    }
+
+    fn write_tokens(
+        &mut self,
+        tokens: &[Coded],
+        main_codes: &[(u64, u32)],
+        length_codes: &[(u64, u32)],
+        aligned_codes: Option<&[(u64, u32)]>,
+    ) {
+        for token in tokens {
             match token {
-                Token::Literal(byte) => self.code(&main_codes, usize::from(*byte)),
-                Token::Match { length, offset } => {
-                    let (symbol, footer) = match_symbols(*length, *offset);
-                    self.code(&main_codes, usize::from(symbol));
+                Coded::Literal(byte) => self.code(main_codes, usize::from(*byte)),
+                Coded::Match {
+                    length,
+                    offset,
+                    slot,
+                } => {
+                    let (symbol, footer) = match_symbols(*length, *slot);
+                    self.code(main_codes, usize::from(symbol));
                     if let Some(footer) = footer {
-                        self.code(&length_codes, usize::from(footer));
+                        self.code(length_codes, usize::from(footer));
                     }
-                    self.offset_bits(*offset, aligned);
+                    if let Some((_, value, extra)) = new_offset_bits(*offset, *slot) {
+                        match aligned_codes {
+                            Some(codes) if extra >= ALIGNED_LENGTH => {
+                                self.out.bits(
+                                    value >> ALIGNED_LENGTH,
+                                    extra.wrapping_sub(ALIGNED_LENGTH),
+                                );
+                                self.code(codes, usize::try_from(value & 7).unwrap_or(0));
+                            }
+                            _ => self.out.bits(value, extra),
+                        }
+                    }
                 }
             }
         }
-        self.previous_main = main_lengths;
-        self.previous_length = length_lengths;
+    }
+
+    fn coded(&mut self, contents: &[u8], start: usize, end: usize) -> Vec<Coded> {
+        let farthest = 1usize
+            .wrapping_shl(self.settings.window_bits)
+            .wrapping_sub(FARTHEST_OFFSET_BELOW_THE_WINDOW);
+        let mut matcher = Matcher::new(contents, start, farthest);
+        let mut coded = Vec::new();
+        let mut at = start;
+        while at < end {
+            let most = end.wrapping_sub(at).min(LONGEST_MATCH);
+            let (longest, longest_offset) = matcher.longest(at, most);
+            let repeat = self
+                .repeated
+                .iter()
+                .enumerate()
+                .map(|(slot, offset)| (slot, *offset, matcher.length_at(at, *offset, most)))
+                .find(|(_, _, length)| {
+                    *length >= SHORTEST_ENCODED_MATCH && length.wrapping_add(1) >= longest
+                });
+            let chosen = match repeat {
+                Some((slot, offset, length)) => Some((slot, offset, length)),
+                None if longest >= SHORTEST_ENCODED_MATCH => Some((
+                    slot_of(longest_offset.wrapping_add(2)),
+                    longest_offset,
+                    longest,
+                )),
+                None => None,
+            };
+            let Some((slot, offset, length)) = chosen else {
+                matcher.remember(at);
+                coded.push(Coded::Literal(contents.get(at).copied().unwrap_or(0)));
+                at = at.wrapping_add(1);
+                continue;
+            };
+            let [first, second, third] = self.repeated;
+            self.repeated = match slot {
+                0 => [first, second, third],
+                1 => [second, first, third],
+                2 => [third, second, first],
+                _ => [offset, first, second],
+            };
+            if let Some(count) = self.used.repeated_offset_slots.get_mut(slot) {
+                *count = count.wrapping_add(1);
+            }
+            for covered in at..at.wrapping_add(length) {
+                matcher.remember(covered);
+            }
+            coded.push(Coded::Match {
+                length,
+                offset,
+                slot,
+            });
+            at = at.wrapping_add(length);
+        }
+        coded
     }
 
     fn code(&mut self, codes: &[(u64, u32)], symbol: usize) {
@@ -228,37 +379,109 @@ impl Encoder {
     }
 
     fn tree_lengths(&mut self, previous: &[u32], wanted: &[u32]) {
-        let deltas: Vec<u16> = previous
+        let symbols = self.tree_symbols(previous, wanted);
+        let counted: Vec<u16> = symbols
             .iter()
-            .zip(wanted)
-            .map(|(old, new)| {
-                u16::try_from(old.wrapping_add(DELTA_MODULUS).wrapping_sub(*new) % DELTA_MODULUS)
-                    .unwrap_or(0)
-            })
+            .flat_map(|symbol| std::iter::once(symbol.symbol).chain(symbol.inner))
             .collect();
-        let pretree = code_lengths(&deltas, PRETREE_SYMBOLS, PRETREE_LONGEST);
+        let pretree = code_lengths(&counted, PRETREE_SYMBOLS, PRETREE_LONGEST);
         for length in &pretree {
             self.out.bits(u64::from(*length), PRETREE_LENGTH_BITS);
         }
         let codes = canonical_codes(&pretree, PRETREE_LONGEST);
-        for delta in deltas {
-            self.code(&codes, usize::from(delta));
+        for symbol in symbols {
+            self.code(&codes, usize::from(symbol.symbol));
+            if let Some((value, count)) = symbol.extra {
+                self.out.bits(value, count);
+            }
+            if let Some(inner) = symbol.inner {
+                self.code(&codes, usize::from(inner));
+            }
         }
     }
 
-    fn offset_bits(&mut self, offset: usize, aligned: bool) {
-        let formatted = offset.wrapping_add(2);
-        let slot = slot_of(formatted);
-        let extra = extra_bits(slot);
-        let value = u64::try_from(formatted.wrapping_sub(position_base(slot))).unwrap_or(0);
-        if aligned && extra >= ALIGNED_LENGTH {
-            self.out
-                .bits(value >> ALIGNED_LENGTH, extra.wrapping_sub(ALIGNED_LENGTH));
-            self.out.bits(value & 7, ALIGNED_LENGTH);
-        } else {
-            self.out.bits(value, extra);
+    fn tree_symbols(&mut self, previous: &[u32], wanted: &[u32]) -> Vec<TreeSymbol> {
+        let mut symbols = Vec::new();
+        let mut at = 0;
+        while at < wanted.len() {
+            let new = wanted.get(at).copied().unwrap_or(0);
+            let old = previous.get(at).copied().unwrap_or(0);
+            let alike = wanted
+                .get(at..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|length| **length == new)
+                .count();
+            let delta =
+                u16::try_from(old.wrapping_add(DELTA_MODULUS).wrapping_sub(new) % DELTA_MODULUS)
+                    .unwrap_or(0);
+            let (symbol, taken) = if new == 0 && alike >= *ZEROS_LONG_RUNS.start() {
+                let run = alike.min(*ZEROS_LONG_RUNS.end());
+                self.used.zero_runs_up_to_51 = self.used.zero_runs_up_to_51.wrapping_add(1);
+                (
+                    TreeSymbol {
+                        symbol: ZEROS_LONG,
+                        extra: Some((
+                            u64::try_from(run.wrapping_sub(*ZEROS_LONG_RUNS.start())).unwrap_or(0),
+                            ZEROS_LONG_BITS,
+                        )),
+                        inner: None,
+                    },
+                    run,
+                )
+            } else if new == 0 && alike >= *ZEROS_SHORT_RUNS.start() {
+                let run = alike.min(*ZEROS_SHORT_RUNS.end());
+                self.used.zero_runs_up_to_19 = self.used.zero_runs_up_to_19.wrapping_add(1);
+                (
+                    TreeSymbol {
+                        symbol: ZEROS_SHORT,
+                        extra: Some((
+                            u64::try_from(run.wrapping_sub(*ZEROS_SHORT_RUNS.start())).unwrap_or(0),
+                            ZEROS_SHORT_BITS,
+                        )),
+                        inner: None,
+                    },
+                    run,
+                )
+            } else if new != 0 && alike >= *SAME_RUNS.start() {
+                let run = alike.min(*SAME_RUNS.end());
+                self.used.runs_of_one_length = self.used.runs_of_one_length.wrapping_add(1);
+                (
+                    TreeSymbol {
+                        symbol: SAME_RUN,
+                        extra: Some((
+                            u64::try_from(run.wrapping_sub(*SAME_RUNS.start())).unwrap_or(0),
+                            SAME_RUN_BITS,
+                        )),
+                        inner: Some(delta),
+                    },
+                    run,
+                )
+            } else {
+                (
+                    TreeSymbol {
+                        symbol: delta,
+                        extra: None,
+                        inner: None,
+                    },
+                    1,
+                )
+            };
+            symbols.push(symbol);
+            at = at.wrapping_add(taken);
         }
+        symbols
     }
+}
+
+fn new_offset_bits(offset: usize, slot: usize) -> Option<(usize, u64, u32)> {
+    if slot < FIRST_NEW_OFFSET_SLOT {
+        return None;
+    }
+    let formatted = offset.wrapping_add(2);
+    let extra = extra_bits(slot);
+    let value = u64::try_from(formatted.wrapping_sub(position_base(slot))).unwrap_or(0);
+    Some((slot, value, extra))
 }
 
 fn slot_of(formatted: usize) -> usize {
@@ -267,8 +490,7 @@ fn slot_of(formatted: usize) -> usize {
         .unwrap_or(FIRST_NEW_OFFSET_SLOT)
 }
 
-fn match_symbols(length: usize, offset: usize) -> (u16, Option<u16>) {
-    let slot = slot_of(offset.wrapping_add(2));
+fn match_symbols(length: usize, slot: usize) -> (u16, Option<u16>) {
     let over = length.wrapping_sub(SHORTEST_MATCH);
     let header = over.min(LENGTH_HEADERS - 1);
     let symbol = LITERALS

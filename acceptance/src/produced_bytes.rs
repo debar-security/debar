@@ -199,6 +199,20 @@ pub fn seen_by_signatures_within(
     Ok(trace_of(&String::from_utf8_lossy(&output))?)
 }
 
+pub fn seen_by_signatures_with(
+    image: &Path,
+    input: &Path,
+    settings: &[&str],
+) -> Outcome<Vec<Value>> {
+    let output = run(Command::new(&release_binaries()?.debar)
+        .arg("matched-content")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input))?;
+    Ok(trace_of(&String::from_utf8_lossy(&output))?)
+}
+
 pub fn a_member_decoded_past_the_held_room(into: &Path) -> Outcome<PathBuf> {
     let mut seed = 0x2545_f491_u32;
     let mut decoded = Vec::with_capacity(DECODED_PAST_THE_HELD_ROOM_BYTES);

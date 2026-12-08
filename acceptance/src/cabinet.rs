@@ -71,12 +71,23 @@ impl File {
 pub struct Folder {
     pub compression: Compression,
     pub files: Vec<File>,
+    pub packed_block_lengths: Option<Vec<usize>>,
 }
 
 impl Folder {
     #[must_use]
     pub fn of(compression: Compression, files: Vec<File>) -> Self {
-        Self { compression, files }
+        Self {
+            compression,
+            files,
+            packed_block_lengths: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_packed_blocks_of(mut self, lengths: Vec<usize>) -> Self {
+        self.packed_block_lengths = Some(lengths);
+        self
     }
 }
 
@@ -113,7 +124,7 @@ pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Re
             .iter()
             .flat_map(|file| file.contents.iter().copied())
             .collect();
-        folder_data.push(data_blocks(folder.compression, &joined)?);
+        folder_data.push(data_blocks(folder, &joined)?);
     }
     let files_start = sum([HEADER_BYTES, product(FOLDER_BYTES, folders.len())?])?;
     let file_table_bytes = listed.iter().try_fold(0usize, |total, listed| {
@@ -213,8 +224,8 @@ fn too_large() -> io::Error {
     )
 }
 
-fn data_blocks(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8>>> {
-    let packed = match compression {
+fn data_blocks(folder: &Folder, joined: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+    let packed = match folder.compression {
         Compression::Stored | Compression::Declared(_) => {
             joined.chunks(BLOCK_BYTES).map(<[u8]>::to_vec).collect()
         }
@@ -228,11 +239,33 @@ fn data_blocks(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8
             .collect::<io::Result<Vec<_>>>()?,
         Compression::Lzx(settings) => lzx_frames(joined, settings),
     };
-    packed
-        .iter()
-        .zip(joined.chunks(BLOCK_BYTES))
-        .map(|(packed, block)| data_block(packed, block.len()))
-        .collect()
+    let Some(lengths) = &folder.packed_block_lengths else {
+        return packed
+            .iter()
+            .zip(joined.chunks(BLOCK_BYTES))
+            .map(|(packed, block)| data_block(packed, block.len()))
+            .collect();
+    };
+    let stream = packed.concat();
+    let mut blocks = Vec::new();
+    let mut taken = 0usize;
+    let mut decoded_left = joined.len();
+    for (index, length) in lengths.iter().enumerate() {
+        let end = sum([taken, *length])?.min(stream.len());
+        let last = index == lengths.len().saturating_sub(1);
+        let decoded = if last {
+            decoded_left
+        } else {
+            decoded_left.min(BLOCK_BYTES)
+        };
+        decoded_left = decoded_left.saturating_sub(decoded);
+        blocks.push(data_block(
+            stream.get(taken..end).unwrap_or_default(),
+            decoded,
+        )?);
+        taken = end;
+    }
+    Ok(blocks)
 }
 
 pub fn data_block(packed: &[u8], decoded_length: usize) -> io::Result<Vec<u8>> {

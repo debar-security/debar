@@ -19,6 +19,64 @@ pub(crate) fn code_lengths(symbols: &[u16], alphabet: usize, longest: u32) -> Ve
     }
 }
 
+pub(crate) fn sparse_code_lengths(
+    symbols: &[u16],
+    alphabet: usize,
+    longest: u32,
+    empty_allowed: bool,
+) -> Vec<u32> {
+    let mut frequencies = vec![0u64; alphabet];
+    for symbol in symbols {
+        if let Some(frequency) = frequencies.get_mut(usize::from(*symbol)) {
+            *frequency = frequency.wrapping_add(1);
+        }
+    }
+    let used = frequencies
+        .iter()
+        .filter(|frequency| **frequency > 0)
+        .count();
+    if used == 0 && empty_allowed {
+        return vec![0; alphabet];
+    }
+    for frequency in frequencies.iter_mut().take(2) {
+        if used < 2 && *frequency == 0 {
+            *frequency = 1;
+        }
+    }
+    loop {
+        let lengths = used_huffman_lengths(&frequencies);
+        if lengths.iter().all(|length| *length <= longest) {
+            return lengths;
+        }
+        for frequency in &mut frequencies {
+            if *frequency > 0 {
+                *frequency = (*frequency / 2).wrapping_add(1);
+            }
+        }
+    }
+}
+
+fn used_huffman_lengths(frequencies: &[u64]) -> Vec<u32> {
+    let used: Vec<usize> = (0..frequencies.len())
+        .filter(|symbol| {
+            frequencies
+                .get(*symbol)
+                .is_some_and(|frequency| *frequency > 0)
+        })
+        .collect();
+    let used_frequencies: Vec<u64> = used
+        .iter()
+        .map(|symbol| frequencies.get(*symbol).copied().unwrap_or(0))
+        .collect();
+    let mut lengths = vec![0u32; frequencies.len()];
+    for (symbol, length) in used.iter().zip(huffman_lengths(&used_frequencies)) {
+        if let Some(slot) = lengths.get_mut(*symbol) {
+            *slot = length;
+        }
+    }
+    lengths
+}
+
 fn huffman_lengths(frequencies: &[u64]) -> Vec<u32> {
     let mut parents: Vec<Option<usize>> = vec![None; frequencies.len()];
     let mut heap: BinaryHeap<Reverse<(u64, usize)>> = frequencies

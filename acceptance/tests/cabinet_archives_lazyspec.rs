@@ -489,6 +489,7 @@ fn a_cab_file_cut_short_by_damage_keeps_what_its_folder_gave() {
     an_mszip_folder_cut_short(&directory, &compiled, REQUIREMENT);
     an_lzx_folder_cut_short(&directory, &compiled, REQUIREMENT);
     an_lzx_frame_that_fails_to_decode(&directory, &compiled, REQUIREMENT);
+    an_lzx_folder_whose_last_block_is_read_late(&directory, &compiled, REQUIREMENT);
 }
 
 fn an_lzx_folder_cut_short(directory: &Path, compiled: &CompiledImage, requirement: &str) {
@@ -513,6 +514,59 @@ fn an_lzx_folder_cut_short(directory: &Path, compiled: &CompiledImage, requireme
         limits_of(&found[0]),
         names(&["damaged-structure"]),
         "{requirement}"
+    );
+}
+
+fn an_lzx_folder_whose_last_block_is_read_late(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    let contents = noise(23, BLOCK_BYTES + 8_000);
+    let folder = || {
+        Folder::of(
+            Compression::lzx(16, LzxBlocks::Uncompressed),
+            vec![File::new("a.bin", &contents)],
+        )
+    };
+    let packed_frames = [4 + 12 + BLOCK_BYTES, 4 + 12 + 8_000];
+    let read_sooner = cabinet(&[folder().with_packed_blocks_of(packed_frames.to_vec())]).unwrap();
+    let whole_requests_before_the_last_block = 9 * INPUT_REQUEST_BYTES;
+    let read_late = cabinet(&[folder().with_packed_blocks_of(vec![
+        whole_requests_before_the_last_block,
+        packed_frames.iter().sum::<usize>() - whole_requests_before_the_last_block,
+    ])])
+    .unwrap();
+
+    let sooner = objects(directory, &compiled.image, &read_sooner, &[]);
+    let late = objects(directory, &compiled.image, &read_late, &[]);
+
+    assert_eq!(
+        member_hashes(&sooner),
+        [sha256(&contents)],
+        "{requirement}: an LZX folder whose last block is read before its last frame begins"
+    );
+    assert_eq!(limits_of(&sooner[0]), names(&[]), "{requirement}");
+    assert_eq!(
+        member_hashes(&late),
+        [sha256(&contents[..BLOCK_BYTES])],
+        "{requirement}: an LZX folder whose last block is first read after its last frame began"
+    );
+    assert_eq!(
+        limits_of(&late[0]),
+        names(&["damaged-structure"]),
+        "{requirement}"
+    );
+    let input = directory.join("late-input");
+    write_file(&input, &read_late).unwrap();
+    let seen = seen_by_signatures(&compiled.image, &input, "1MiB").unwrap();
+    let [.., report, _ending] = seen.as_slice() else {
+        panic!("{requirement}: the scan printed no report");
+    };
+    assert_eq!(
+        (&report["verdict"], &report["limits"]),
+        (&json!("NotWhollyScanned"), &json!(["DamagedStructure"])),
+        "{requirement}: native mode"
     );
 }
 
@@ -911,11 +965,13 @@ fn calls_in_a_cab_files_lzx_folder_are_translated_back_to_relative_targets() {
         "Calls In A CAB File's LZX Folder Are Translated Back To Relative Targets";
     let (directory, compiled) = databases("cab-lzx-calls", "");
     let mut contents = text_of_length("calls among plain words", 40_000);
-    let calls: [(usize, i32); 6] = [
+    let calls: [(usize, i32); 8] = [
         (100, 0x1000),
         (200, 0x0020_0000),
         (300, -16),
         (303, 0x2000),
+        (400, -16),
+        (500, -1000),
         (BLOCK_BYTES - 8, 0x1000),
         (BLOCK_BYTES + 100, 0x1000),
     ];
@@ -952,7 +1008,22 @@ fn calls_in_a_cab_files_lzx_folder_are_translated_back_to_relative_targets() {
     assert_eq!(
         expected[304..308],
         contents[304..308],
-        "{REQUIREMENT}: the bytes after a translated E8 byte are not searched"
+        "{REQUIREMENT}: the four bytes after an E8 byte are not searched for another"
+    );
+    assert_eq!(
+        expected[101..105],
+        (0x1000 - 100i32).to_le_bytes(),
+        "{REQUIREMENT}: a target within the translation size becomes relative to the E8 byte"
+    );
+    assert_eq!(
+        expected[401..405],
+        (-16 + TRANSLATION_SIZE).to_le_bytes(),
+        "{REQUIREMENT}: a negative target no further below 0 than the E8 byte's position gains the translation size"
+    );
+    assert_eq!(
+        expected[501..505],
+        contents[501..505],
+        "{REQUIREMENT}: a negative target further below 0 than the E8 byte's position is left as it is"
     );
     assert_eq!(
         member_hashes(&found),

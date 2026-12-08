@@ -1,57 +1,57 @@
 use std::collections::HashMap;
-use std::ops::Range;
 
 const MATCH_SEARCH_DEPTH: usize = 32;
 const HASHED_BYTES: usize = 3;
 
-pub(crate) enum Token {
-    Literal(u8),
-    Match { length: usize, offset: usize },
-}
-
 type Chains = HashMap<[u8; HASHED_BYTES], Vec<usize>>;
 
-pub(crate) fn tokens(
-    contents: &[u8],
-    range: Range<usize>,
+pub(crate) struct Matcher<'c> {
+    contents: &'c [u8],
+    chains: Chains,
     farthest: usize,
-    shortest: usize,
-    longest: usize,
-) -> Vec<Token> {
-    let mut chains = Chains::new();
-    for at in range.start.saturating_sub(farthest)..range.start {
-        remember(contents, at, &mut chains);
+}
+
+impl<'c> Matcher<'c> {
+    pub(crate) fn new(contents: &'c [u8], start: usize, farthest: usize) -> Self {
+        let mut matcher = Self {
+            contents,
+            chains: Chains::new(),
+            farthest,
+        };
+        for at in start.saturating_sub(farthest)..start {
+            matcher.remember(at);
+        }
+        matcher
     }
-    let mut tokens = Vec::new();
-    let mut at = range.start;
-    while at < range.end {
-        let most = range.end.wrapping_sub(at).min(longest);
-        let (length, offset) = longest_match(contents, at, most, farthest, &chains);
-        if length >= shortest.max(HASHED_BYTES) {
-            for covered in at..at.wrapping_add(length) {
-                remember(contents, covered, &mut chains);
-            }
-            tokens.push(Token::Match { length, offset });
-            at = at.wrapping_add(length);
-        } else {
-            remember(contents, at, &mut chains);
-            tokens.push(Token::Literal(contents.get(at).copied().unwrap_or(0)));
-            at = at.wrapping_add(1);
+
+    pub(crate) fn remember(&mut self, at: usize) {
+        if let Some(key) = key(self.contents, at) {
+            self.chains.entry(key).or_default().push(at);
         }
     }
-    tokens
+
+    pub(crate) fn longest(&self, at: usize, most: usize) -> (usize, usize) {
+        longest_match(self.contents, at, most, self.farthest, &self.chains)
+    }
+
+    pub(crate) fn length_at(&self, at: usize, offset: usize, most: usize) -> usize {
+        if offset == 0 || offset > at || offset > self.farthest {
+            return 0;
+        }
+        let earlier = at.wrapping_sub(offset);
+        (0..most)
+            .take_while(|index| {
+                self.contents.get(earlier.wrapping_add(*index))
+                    == self.contents.get(at.wrapping_add(*index))
+            })
+            .count()
+    }
 }
 
 fn key(contents: &[u8], at: usize) -> Option<[u8; HASHED_BYTES]> {
     contents
         .get(at..at.wrapping_add(HASHED_BYTES))
         .and_then(|bytes| bytes.try_into().ok())
-}
-
-fn remember(contents: &[u8], at: usize, chains: &mut Chains) {
-    if let Some(key) = key(contents, at) {
-        chains.entry(key).or_default().push(at);
-    }
 }
 
 fn longest_match(

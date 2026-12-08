@@ -4,13 +4,11 @@ use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
+use crate::cabinet::decoder_input::{DecoderInput, InputHalt};
 use crate::cabinet::folder_bytes::{FRAME_BYTES, FolderFrames, Frame};
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode, Shape};
 
-const INPUT_READ_BYTES: usize = 4096;
-const BYTES_AFTER_THE_INPUT: [u8; 2] = [0, 0];
-const INPUT_HELD_BYTES: usize = INPUT_READ_BYTES + BYTES_AFTER_THE_INPUT.len();
 const SYMBOL_LOOKAHEAD_BITS: u32 = 16;
 const CODE_LENGTH_LOOKAHEAD_BITS: u32 = 7;
 const LITERAL_SYMBOLS: usize = 288;
@@ -65,11 +63,7 @@ struct Codes {
 }
 
 pub struct MszipFrames<'o> {
-    cabinet: Object<'o>,
-    blocks: DataBlocks,
-    input: Vec<u8>,
-    input_used: usize,
-    input_ended: bool,
+    input: DecoderInput<'o>,
     failed: bool,
     repaired: bool,
     bit_buffer: u64,
@@ -83,11 +77,15 @@ pub struct MszipFrames<'o> {
 
 impl FolderFrames for MszipFrames<'_> {
     fn read_up_to(&self) -> u64 {
-        self.blocks.read_up_to()
+        self.input.read_up_to()
     }
 
     fn repaired(&self) -> bool {
         self.repaired
+    }
+
+    fn history_outgrown(&self) -> bool {
+        false
     }
 
     fn decoded(&self, length: usize) -> &[u8] {
@@ -122,9 +120,9 @@ impl FolderFrames for MszipFrames<'_> {
             }
         };
         if let Frame::Decoded { length } = frame {
-            self.cabinet.charge_decoded(length)?;
+            self.input.cabinet().charge_decoded(length)?;
         } else {
-            self.cabinet.charge_decoded(FRAME_BYTES)?;
+            self.input.cabinet().charge_decoded(FRAME_BYTES)?;
         }
         Ok(frame)
     }
@@ -135,11 +133,7 @@ impl<'o> MszipFrames<'o> {
         Self {
             work: cabinet.work(),
             fixed: None,
-            cabinet,
-            blocks,
-            input: Vec::with_capacity(INPUT_HELD_BYTES),
-            input_used: 0,
-            input_ended: false,
+            input: DecoderInput::new(cabinet, blocks),
             failed: false,
             repaired: false,
             bit_buffer: 0,
@@ -393,35 +387,13 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn input_byte(&mut self) -> Step<u8> {
-        if self.input_used >= self.input.len() {
-            self.read_input()?;
-        }
-        let byte = self.input.get(self.input_used).copied().unwrap_or(0);
-        self.input_used = self.input_used.saturating_add(1);
-        Ok(byte)
-    }
-
-    fn read_input(&mut self) -> Step<()> {
-        self.input.clear();
-        self.input_used = 0;
-        if !self.blocks.read_into(
-            &self.cabinet,
-            u64::try_from(INPUT_READ_BYTES).unwrap_or(u64::MAX),
-            &mut self.input,
-        )? {
-            self.input.clear();
-            self.failed = true;
-            return Err(Halt::InputFailed);
-        }
-        if self.input.is_empty() {
-            if self.input_ended {
+        self.input.byte().map_err(|halt| match halt {
+            InputHalt::Input(error) => Halt::Input(error),
+            InputHalt::Failed => {
                 self.failed = true;
-                return Err(Halt::InputFailed);
+                Halt::InputFailed
             }
-            self.input_ended = true;
-            self.input.extend_from_slice(&BYTES_AFTER_THE_INPUT);
-        }
-        Ok(())
+        })
     }
 }
 

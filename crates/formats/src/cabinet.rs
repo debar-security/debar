@@ -4,7 +4,9 @@ mod decoder_input;
 mod files;
 mod folder_bytes;
 mod lzx;
+mod lzx_calls;
 mod lzx_codes;
+mod lzx_window;
 mod mszip;
 
 use debar_image::ObjectKind;

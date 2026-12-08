@@ -169,9 +169,23 @@ impl<'o> Walking<'o> {
             return Ok(Step::Ended);
         }
         let room = context.room_to_decode().unwrap_or(u64::MAX);
-        Ok(match self.extract(cabinet, file, room, context)? {
-            Extraction::NoFile | Extraction::Lost => {
+        let extraction = self.extract(cabinet, file, room, context)?;
+        let short_by = if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.decoder.history_outgrown())
+        {
+            Limit::LargestDecoderHistory
+        } else {
+            Limit::DamagedStructure
+        };
+        Ok(match extraction {
+            Extraction::NoFile => {
                 context.reached_silently(Limit::DamagedStructure);
+                Step::NothingToHandOn
+            }
+            Extraction::Lost => {
+                context.reached_silently(short_by);
                 Step::NothingToHandOn
             }
             Extraction::Empty => Step::NothingToHandOn,
@@ -181,7 +195,7 @@ impl<'o> Walking<'o> {
             }
             Extraction::Bytes { bytes, whole, cut } => {
                 if !whole {
-                    context.reached_silently(Limit::DamagedStructure);
+                    context.reached_silently(short_by);
                 }
                 if cut {
                     context.reached_silently(cut_by(context));
@@ -243,7 +257,12 @@ impl<'o> Walking<'o> {
             let Some(blocks) = DataBlocks::opened(cabinet, layout, read_before_up_to) else {
                 return Ok(Extraction::NoFile);
             };
-            let Some(decoder) = decoder_for(cabinet, folder.compression, blocks) else {
+            let Some(decoder) = decoder_for(
+                cabinet,
+                folder.compression,
+                blocks,
+                context.largest_decoder_history(),
+            ) else {
                 return Ok(Extraction::NoFile);
             };
             self.active = Some(Active {
@@ -291,14 +310,15 @@ fn decoder_for<'o>(
     cabinet: &Object<'o>,
     compression: Compression,
     blocks: DataBlocks,
+    largest_history: u64,
 ) -> Option<Decoder<'o>> {
     match compression {
         Compression::Stored => Some(Decoder::Stored(StoredFolder::new(blocks))),
         Compression::Mszip => Some(Decoder::Mszip(Box::new(DecodedFolder::new(
             MszipFrames::new(cabinet.clone(), blocks),
         )))),
-        Compression::Lzx { window_bits } => Some(Decoder::Lzx(Box::new(DecodedFolder::new(
-            LzxFrames::new(cabinet.clone(), blocks, window_bits),
+        Compression::Lzx(window) => Some(Decoder::Lzx(Box::new(DecodedFolder::new(
+            LzxFrames::new(cabinet.clone(), blocks, window, largest_history),
         )))),
         Compression::Quantum => Some(Decoder::NotYetDecoded),
         Compression::Unreadable => None,
@@ -312,6 +332,13 @@ impl Decoder<'_> {
             Self::Mszip(stream) => stream.at(),
             Self::Lzx(stream) => stream.at(),
             Self::NotYetDecoded => 0,
+        }
+    }
+
+    fn history_outgrown(&self) -> bool {
+        match self {
+            Self::Lzx(stream) => stream.history_outgrown(),
+            Self::Stored(_) | Self::Mszip(_) | Self::NotYetDecoded => false,
         }
     }
 
