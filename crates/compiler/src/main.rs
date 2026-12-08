@@ -156,6 +156,7 @@ fn refuse_unless_optional(asked: ConfinementAsked) -> Result<(), ExitCode> {
 fn not_enforced_name(right: NotEnforced) -> &'static str {
     match right {
         NotEnforced::TruncatingFilesOutsideTheFolders => "truncating files outside its folders",
+        NotEnforced::SignalsToOtherProcesses => "signals to other processes",
     }
 }
 
