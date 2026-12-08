@@ -44,7 +44,6 @@ pub struct CoderBytes<'o> {
     ended_short: bool,
     recovered_by_a_counted_replay: bool,
     filtered_to_the_end: bool,
-    setup_owed: Option<SetupWork>,
     lzma2_chunks: Lzma2Chunks,
 }
 
@@ -87,7 +86,14 @@ impl CoderSource {
 }
 
 impl<'o> CoderBytes<'o> {
-    pub fn new(archive: Object<'o>, source: CoderSource, reading: Reading) -> Self {
+    pub fn new(
+        archive: Object<'o>,
+        source: CoderSource,
+        reading: Reading,
+    ) -> Result<Self, InputError> {
+        if let Some(setup) = setup_of(&source) {
+            archive.work().charge_setup_within_the_budget(setup)?;
+        }
         let packed_start = source.packed.offset.min(archive.length());
         let packed_end = source
             .packed
@@ -103,8 +109,7 @@ impl<'o> CoderBytes<'o> {
             };
             FilterChain::decoding_in_order(StreamFilter::new(&config).into_iter().collect())
         });
-        Self {
-            setup_owed: setup_of(&source),
+        Ok(Self {
             lzma2_chunks: Lzma2Chunks::new(archive.work()),
             archive,
             source,
@@ -126,7 +131,7 @@ impl<'o> CoderBytes<'o> {
             ended_short: false,
             recovered_by_a_counted_replay: false,
             filtered_to_the_end: false,
-        }
+        })
     }
 
     pub const fn ending(&self) -> Ending {
@@ -144,9 +149,6 @@ impl<'o> CoderBytes<'o> {
     }
 
     fn next_decoded(&mut self, piece: &mut Vec<u8>) -> Result<(), InputError> {
-        if let Some(setup) = self.setup_owed.take() {
-            self.archive.work().charge_setup_within_the_budget(setup)?;
-        }
         let wanted = usize::try_from(self.length.saturating_sub(self.decoded))
             .unwrap_or(usize::MAX)
             .min(PIECE_BYTES);
@@ -412,7 +414,8 @@ fn setup_of(source: &CoderSource) -> Option<SetupWork> {
                     .unwrap_or(u64::MAX),
             })
         }
-        Some(MainCoder::Copy | MainCoder::Lzma2 | MainCoder::Ppmd { .. }) | None => None,
+        Some(MainCoder::Lzma2) => Some(SetupWork::Lzma2Decoder),
+        Some(MainCoder::Copy | MainCoder::Ppmd { .. }) | None => None,
     }
 }
 

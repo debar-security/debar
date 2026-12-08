@@ -20,6 +20,7 @@ const INSTRUCTIONS_FOR_A_BZIP2_BLOCK: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER: u64 = 4_000;
 const INSTRUCTIONS_FOR_AN_XZ_BLOCK: u64 = 6_200;
 const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
+const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
 const WORK_REFUSED: u64 = 1 << 63;
@@ -62,6 +63,7 @@ pub enum SetupWork {
     CompressedMember,
     XzBlock,
     Lzma2Chunk,
+    Lzma2Decoder,
     LzmaModel { literal_coders: u64 },
 }
 
@@ -80,6 +82,7 @@ impl SetupWork {
             Self::CompressedMember => parts_for_instructions(INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER),
             Self::XzBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_XZ_BLOCK),
             Self::Lzma2Chunk => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZMA2_CHUNK),
+            Self::Lzma2Decoder => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZMA2_DECODER),
             Self::LzmaModel { literal_coders } => parts_for_instructions(
                 literal_coders
                     .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
