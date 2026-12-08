@@ -1,5 +1,5 @@
 const LONGEST_NAME_PASSED: usize = 1_023;
-const LONGEST_NAME_FIELD: usize = 8_191;
+pub const LONGEST_NAME_FIELD: usize = 8_191;
 const LONGEST_WIDE_NAME: usize = 2_048;
 pub const LAST_ASCII: u32 = 0x7f;
 pub const MAPPED_NAME_MARK: u32 = 0xfffe;

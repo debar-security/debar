@@ -6,7 +6,7 @@ use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, EntryData, EntryKind,
     FileHeader, LARGEST_COMMENT_READ, MainHeader, Read, service_block_named,
 };
-use crate::rar::names::{Rar5Host, rar5_name};
+use crate::rar::names::{LONGEST_NAME_FIELD, Rar5Host, rar5_name};
 use crate::rar::present::bytes_present;
 
 const CRC_BYTES: usize = 4;
@@ -183,6 +183,13 @@ impl BlockExtent {
         })
     }
 
+    fn fields_length(self, extra_size: u64) -> usize {
+        self.size
+            .checked_sub(extra_size)
+            .and_then(|extra_at| usize::try_from(extra_at).ok())
+            .map_or(0, |extra_at| extra_at.saturating_sub(self.header_at))
+    }
+
     fn end(self) -> Option<u64> {
         self.start.checked_add(self.size)
     }
@@ -206,6 +213,7 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
     if extra_size >= extent.size {
         return None;
     }
+    fields.fields_end = Some(extent.fields_length(extra_size));
     let data_size = if flags & HAS_DATA == 0 {
         0
     } else {
@@ -313,7 +321,8 @@ fn file_fields<'h>(
     let compression = fields.number();
     let host = fields.number();
     let name_length = fields.number();
-    let stored_name = fields.bytes(name_length);
+    let longest_read = u64::try_from(LONGEST_NAME_FIELD).unwrap_or(u64::MAX);
+    let stored_name = fields.bytes(name_length.min(longest_read));
     let records = Records::of(extra_area(block, extent, extra_size, fields.at));
     fields.fields_missing |= records.fields_overrun;
     let host = if host == HOST_WINDOWS {
@@ -532,7 +541,8 @@ mod tests {
     #[test]
     fn a_record_whose_size_overruns_the_extra_area_ends_the_records_and_is_named() {
         let encryption = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
-        for malformed in [&[0, 9][..], &[9, 9][..]] {
+        let type_read_past_its_size = [1, 0x81, 0];
+        for malformed in [&[0, 9][..], &[9, 9][..], &type_read_past_its_size[..]] {
             let records = [malformed, &encryption[..]].concat();
             let extra_size = u8::try_from(records.len()).unwrap();
             let read = read(block(&file_header(extra_size, &records)));
@@ -553,6 +563,53 @@ mod tests {
         };
         assert!(parsed.fields_missing);
         assert!(encrypted(read));
+    }
+
+    fn long_block(header: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(header.len()).unwrap();
+        let mut sized = vec![
+            u8::try_from(length & 0x7f).unwrap() | 0x80,
+            u8::try_from(length >> 7).unwrap(),
+        ];
+        sized.extend_from_slice(header);
+        let mut block = crc32(&sized).to_le_bytes().to_vec();
+        block.extend(sized);
+        block
+    }
+
+    fn named_file_header(declared_name_length: u16, name: &[u8], extra: &[u8]) -> Vec<u8> {
+        let declared = [
+            u8::try_from(declared_name_length & 0x7f).unwrap() | 0x80,
+            u8::try_from(declared_name_length >> 7).unwrap(),
+        ];
+        let mut header = vec![2, 1, u8::try_from(extra.len()).unwrap(), 0, 0, 0, 0, 0];
+        header.extend_from_slice(&declared);
+        header.extend_from_slice(name);
+        header.extend_from_slice(extra);
+        header
+    }
+
+    #[test]
+    fn a_name_is_read_to_at_most_8191_bytes_and_the_records_after_it_still_count() {
+        let encryption = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let name = vec![b'n'; LONGEST_NAME_FIELD];
+        let read = read(long_block(&named_file_header(9_000, &name, &encryption)));
+        let Read::Block(parsed) = read.clone() else {
+            panic!("refused");
+        };
+        assert!(!parsed.fields_missing);
+        assert!(encrypted(read));
+    }
+
+    #[test]
+    fn a_name_running_into_the_extra_area_drops_the_records_and_is_named() {
+        let encryption = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let read = read(long_block(&named_file_header(4, b"a", &encryption)));
+        let Read::Block(parsed) = read.clone() else {
+            panic!("refused");
+        };
+        assert!(parsed.fields_missing);
+        assert!(!encrypted(read));
     }
 
     #[test]
