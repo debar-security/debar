@@ -53,11 +53,15 @@ pub enum AfterTheClose {
 }
 
 impl Groups {
+    pub fn has_depth_for_one_more_group(&self, deepest: u64) -> bool {
+        !self.inside_object_data() || self.open_inside_object_data < deepest
+    }
+
     pub fn open_a_group(&mut self, deepest: u64) -> Result<(), TooManyGroupsInsideObjectData> {
+        if !self.has_depth_for_one_more_group(deepest) {
+            return Err(TooManyGroupsInsideObjectData);
+        }
         if self.inside_object_data() {
-            if self.open_inside_object_data >= deepest {
-                return Err(TooManyGroupsInsideObjectData);
-            }
             self.open_inside_object_data = self.open_inside_object_data.saturating_add(1);
         }
         if matches!(self.current.object_data, ObjectData::NotRead) {

@@ -53,10 +53,12 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 
 ## RTF Objects Waiting In Outer Groups Share The Room Left To Scan
 
-- The bytes kept at once for every object not yet scanned stay within the room left to scan, plus 1 MiB.
+- The bytes kept at once for every object not yet scanned stay within the room left to scan, plus 1 MiB, and within `limits.file-size` plus 1 MiB; whichever of the two is smaller is the bound, and what it refuses names `scan-size` or `file-size` after it.
 - Each piece an object's bytes are kept in counts as 128 bytes more, so an object kept in many small pieces reaches the same bound.
-- The room an object's kept bytes take while it waits is not given to the objects scanned meanwhile, nor to anything inside them; one refused for want of it names `scan-size`.
-- An object whose bytes were not all kept names `scan-size` among the limits reached, with no limit alert, even when the packaged file it hands on lies within what was kept.
+- The records kept for groups opened inside object data while an object waits count against the same bound.
+- The room an object's kept bytes take while it waits is not given to the objects scanned meanwhile, nor to anything inside them; one refused for want of it names the bound.
+- A packaged file handed on holds no more of the kept bytes than its own while it is scanned.
+- An object whose bytes were not all kept names the bound among the limits reached, with no limit alert, even when the packaged file it hands on lies within what was kept.
 - A child not wholly kept is not scanned, and the scan also names any limit the child itself passes.
 
 ## RTF Object Data Nested Deeper Than Its Setting Ends The Reading

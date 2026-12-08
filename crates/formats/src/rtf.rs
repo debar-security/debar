@@ -94,6 +94,8 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        self.budget
+            .hold_what_a_handed_on_window_keeps_beyond_it(0, context);
         loop {
             if self.content_outside_object_data == ContentOutsideObjectData::ToReport {
                 self.content_outside_object_data = ContentOutsideObjectData::Reported;
@@ -110,8 +112,15 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
                 continue;
             };
             match self.outcome_of(finished, context)? {
-                ObjectOutcome::Child(bytes) => {
+                ObjectOutcome::Child {
+                    bytes,
+                    held_beyond_the_window,
+                } => {
                     self.groups.close_the_open_production();
+                    self.budget.hold_what_a_handed_on_window_keeps_beyond_it(
+                        held_beyond_the_window,
+                        context,
+                    );
                     return Ok(Some(ModuleOutput::Part(Part {
                         bytes,
                         role: PartRole::Child { kind: None },
@@ -119,8 +128,8 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
                 }
                 ObjectOutcome::NothingInIt => {}
                 ObjectOutcome::NoPackagedFile => context.reached_silently(Limit::DamagedStructure),
-                ObjectOutcome::PackagedFileBeyondWhatIsKept => {
-                    context.reached_silently(Limit::LargestScan);
+                ObjectOutcome::PackagedFileBeyondWhatIsKept { cut_by } => {
+                    context.reached_silently(cut_by);
                 }
                 ObjectOutcome::NotWhollyKept { length } => {
                     context.charge_noting_any_refusal(length);
@@ -201,16 +210,18 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
     }
 
     fn open_a_group(&mut self, context: &mut ModuleContext) -> Result<(), Limit> {
-        if self.groups.opening_a_group_keeps_a_record()
-            && !self.budget.has_room_for_group_records(
+        let deepest = context.deepest_rtf_object_data();
+        if !self.groups.has_depth_for_one_more_group(deepest) {
+            return Err(Limit::RtfObjectDataDepth);
+        }
+        if self.groups.opening_a_group_keeps_a_record() {
+            self.budget.room_for_group_records(
                 self.groups.bytes_of_records_kept_once_one_more_is_opened(),
                 context,
-            )
-        {
-            return Err(Limit::LargestScan);
+            )?;
         }
         self.groups
-            .open_a_group(context.deepest_rtf_object_data())
+            .open_a_group(deepest)
             .map_err(|_| Limit::RtfObjectDataDepth)?;
         self.budget
             .hold_group_records(self.groups.bytes_of_records_kept(), context);
@@ -327,8 +338,14 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 }
             }
         };
-        Ok(match native.child(start, length) {
-            ChildBytes::Kept(bytes) => ObjectOutcome::Child(PartBytes::Kept(bytes)),
+        Ok(match native.child(start, length, context)? {
+            ChildBytes::Kept {
+                bytes,
+                held_beyond_the_window,
+            } => ObjectOutcome::Child {
+                bytes: PartBytes::Kept(bytes),
+                held_beyond_the_window,
+            },
             ChildBytes::Empty => ObjectOutcome::NothingInIt,
             ChildBytes::NotKept { length } => ObjectOutcome::NotWhollyKept { length },
         })
@@ -359,17 +376,27 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 Ok((start, length))
             }
             PackagedFile::Absent => Err(ObjectOutcome::NoPackagedFile),
-            PackagedFile::BeyondWhatIsKept => Err(ObjectOutcome::PackagedFileBeyondWhatIsKept),
+            PackagedFile::BeyondWhatIsKept => match native.cut_by() {
+                Some(cut_by) => Err(ObjectOutcome::PackagedFileBeyondWhatIsKept { cut_by }),
+                None => Err(ObjectOutcome::NoPackagedFile),
+            },
         })
     }
 }
 
 enum ObjectOutcome<'o> {
-    Child(PartBytes<'o>),
+    Child {
+        bytes: PartBytes<'o>,
+        held_beyond_the_window: u64,
+    },
     NothingInIt,
     NoPackagedFile,
-    PackagedFileBeyondWhatIsKept,
-    NotWhollyKept { length: u64 },
+    PackagedFileBeyondWhatIsKept {
+        cut_by: Limit,
+    },
+    NotWhollyKept {
+        length: u64,
+    },
 }
 
 fn rtf_document_left_unopened(object: &Object<'_>) -> Result<Option<Unsupported>, InputError> {

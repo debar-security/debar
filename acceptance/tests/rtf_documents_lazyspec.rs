@@ -838,6 +838,7 @@ fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
         REQUIREMENT,
     );
     descendants_spend_the_room_a_waiting_object_is_left(&directory, &compiled.image, REQUIREMENT);
+    group_records_refused_within_the_file_size_name_it(&directory, &compiled.image, REQUIREMENT);
 
     let alone = embedding(&hex(&ole1_object(b"Word.Document.8\0", &inner)));
     let scan_size = (alone.len() + room_left_to_scan).to_string();
@@ -854,6 +855,43 @@ fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
             .collect::<Vec<_>>(),
         [sha256(&inner)],
         "{REQUIREMENT}"
+    );
+}
+
+fn group_records_refused_within_the_file_size_name_it(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let groups = 400_000;
+    let rtf = format!(
+        "{{\\rtf1{{\\object{{\\*\\objdata {}}}}}}}",
+        "{\\objdata ".repeat(groups)
+    );
+    let input = directory.join("group-records-input");
+    write_file(&input, rtf.as_bytes()).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg("--limits.scan-size=unbounded")
+        .arg(format!("--limits.file-size={}B", rtf.len()))
+        .arg(format!("--limits.rtf-object-data-depth={}", groups + 1))
+        .arg(&input)
+        .output()
+        .unwrap();
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let limits: Vec<&str> = record["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|finding| finding["limit"].as_str())
+        .collect();
+    assert_eq!(
+        (record["verdict"].as_str(), limits),
+        (Some("incomplete"), vec!["file-size"]),
+        "{requirement}: group records under an unbounded scan size"
     );
 }
 
