@@ -104,6 +104,14 @@ impl DirectoryDescriptor {
             .collect()
     }
 
+    pub(crate) fn first_names(&self, most: usize) -> io::Result<Vec<OsString>> {
+        let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
+        std::fs::read_dir(through_the_descriptor)?
+            .take(most)
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    }
+
     pub(crate) fn open_child_directory(&self, name: &OsStr) -> io::Result<Self> {
         let opened = self.open_at(name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW)?;
         Ok(Self {

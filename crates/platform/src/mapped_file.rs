@@ -19,6 +19,7 @@ const ANY_WRITE_PERMISSION: u32 = 0o222;
 const PERMISSION_BITS: u32 = 0o7777;
 const COPY_NAME_PREFIX: &str = "debar-image-copy-";
 const COPY_NAME_RANDOM_BYTES: usize = 16;
+const MOST_ENTRIES_EXAMINED_BY_A_SWEEP: usize = 4096;
 
 const MAPPED_IN_PLACE_FROM: [(FilesystemType, &str); 6] = [
     (FilesystemType(0xEF53), "ext2, ext3 or ext4"),
@@ -313,10 +314,13 @@ impl MappedFile {
         }
         // SAFETY: a Mappable is either a regular file opened read-only, whose mode gave no
         // one write permission when it was opened and whose owner is this process's user
-        // or root, on a filesystem whose type is on MAPPED_IN_PLACE_FROM; or an unnamed
-        // O_TMPFILE copy only this process holds, on such a filesystem or in an overlay's
-        // own upper layer. Only that owner or root, the operator Debar trusts, can make it
-        // writable and change or shorten it while it is mapped.
+        // or root, on a filesystem whose type is on MAPPED_IN_PLACE_FROM; or a copy only
+        // this process holds, on such a filesystem or in an overlay's own upper layer. The
+        // copy is made unnamed with O_TMPFILE, or, where the directory refuses that with
+        // EOPNOTSUPP, EISDIR or EINVAL, created exclusively with mode 0600 under a random
+        // name, unlinked, and used only once fstat counts zero links left. Only the file's
+        // owner or root, the operator Debar trusts, can make it writable and change or
+        // shorten it while it is mapped.
         let mapping = unsafe { Mmap::map(&mappable.file) }.map_err(|reason| MappingError::Map {
             path: path.to_path_buf(),
             reason,
@@ -526,8 +530,15 @@ fn names_to_sweep(listing: io::Result<Vec<OsString>>) -> io::Result<Vec<OsString
 }
 
 fn sweep_leftover_copies(directory: &DirectoryDescriptor) -> io::Result<()> {
+    sweep_leftover_copies_among_the_first(directory, MOST_ENTRIES_EXAMINED_BY_A_SWEEP)
+}
+
+fn sweep_leftover_copies_among_the_first(
+    directory: &DirectoryDescriptor,
+    most_entries: usize,
+) -> io::Result<()> {
     let this_user = EffectiveUser::of_this_process();
-    for name in names_to_sweep(directory.names())? {
+    for name in names_to_sweep(directory.first_names(most_entries))? {
         if !name.as_bytes().starts_with(COPY_NAME_PREFIX.as_bytes()) {
             continue;
         }
@@ -773,6 +784,37 @@ mod tests {
         assert_eq!(
             names_to_sweep(Err(failed)).unwrap_err().raw_os_error(),
             Some(libc::EIO)
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH or list a descriptor through /proc"
+    )]
+    fn a_sweep_examines_no_more_entries_than_its_bound() {
+        let copy_directory =
+            std::env::temp_dir().join(format!("debar-copy-sweep-bound-{}", std::process::id()));
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        for leftover in 0..10 {
+            std::fs::write(
+                copy_directory.join(format!("{COPY_NAME_PREFIX}{leftover}")),
+                b"",
+            )
+            .unwrap();
+        }
+
+        sweep_leftover_copies_among_the_first(
+            &DirectoryDescriptor::open(&copy_directory).unwrap(),
+            3,
+        )
+        .unwrap();
+        let left = std::fs::read_dir(&copy_directory).unwrap().count();
+        std::fs::remove_dir_all(&copy_directory).unwrap();
+
+        assert_eq!(
+            left, 7,
+            "three entries examined, the rest left for the next load"
         );
     }
 }

@@ -122,6 +122,7 @@ fn an_image_is_mapped_in_place_only_from_a_local_filesystem_and_otherwise_from_a
 
     let image = an_image(&contents, "copied");
     let copy_directory = scratch_directory(&std::env::temp_dir(), "copy-directory");
+    std::fs::set_permissions(&copy_directory, std::fs::Permissions::from_mode(0o1777)).unwrap();
     let copied = MappedFile::open_copied(&image, &rules(&copy_directory)).unwrap();
     assert!(
         matches!(copied.placement(), Placement::PrivateCopy { .. }),
@@ -132,6 +133,15 @@ fn an_image_is_mapped_in_place_only_from_a_local_filesystem_and_otherwise_from_a
         std::fs::read_dir(&copy_directory).unwrap().count(),
         0,
         "{requirement}: the copy leaves no name"
+    );
+    assert_eq!(
+        std::fs::metadata(&copy_directory)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777,
+        0o1777,
+        "{requirement}: a copy directory other users can write, as a sticky /var/tmp"
     );
 
     std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o600)).unwrap();
