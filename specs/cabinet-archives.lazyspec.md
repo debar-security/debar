@@ -63,10 +63,9 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 
 ## Calls In A CAB File's LZX Folder Are Translated Back To Relative Targets
 
-- In an LZX folder that declares a translation size, the four bytes after each E8 byte hold a signed call target.
-- The translation size is read as a signed 32-bit value, so a size of 2^31 or more is negative and turns no target.
-- A target from 0 up to the translation size becomes the target less the E8 byte's position in the folder.
-- A negative target no further below 0 than that position becomes the target plus the translation size.
+- In an LZX folder that declares a translation size, the translation size and the four bytes after each E8 byte, the call target, are read as signed 32-bit values.
+- A target from 0 and below the translation size becomes the target less the E8 byte's position in the folder.
+- A negative target no further below 0 than that position, and below the translation size, becomes the target plus the translation size.
 - Any other target is left as it is.
 - E8 bytes in the last 10 bytes of each 32 KiB frame are left as they are, and the four bytes after each E8 byte the search reaches are not searched for another, whether or not its target was turned.
 - Calls from the folder's 32,769th 32 KiB frame on, past its first GiB, are left as they are.

@@ -43,6 +43,7 @@ const UNTRANSLATED_FRAME_TAIL: usize = 10;
 const CALL_BYTES: usize = 5;
 const TRANSLATION_SIZE: i32 = 0x0010_0000;
 const NEGATIVE_TRANSLATION_SIZE: u32 = 0x8000_0000;
+const MINUS_ONE_TRANSLATION_SIZE: u32 = 0xffff_ffff;
 const UNKNOWN_COMPRESSION: u16 = 5;
 const MSZIP_MARK_BYTES: usize = 2;
 const STORED_DEFLATE_HEADER_BYTES: usize = 5;
@@ -1092,6 +1093,14 @@ fn calls_in_a_cab_files_lzx_folder_are_translated_back_to_relative_targets() {
             negative_size,
             vec![File::new("negative-size.bin", &contents)],
         ),
+        Folder::of(
+            Compression::Lzx(LzxSettings {
+                window_bits: 16,
+                blocks: LzxBlocks::Verbatim,
+                translation_size: Some(MINUS_ONE_TRANSLATION_SIZE),
+            }),
+            vec![File::new("minus-one-size.bin", &contents)],
+        ),
     ])
     .unwrap();
 
@@ -1127,19 +1136,43 @@ fn calls_in_a_cab_files_lzx_folder_are_translated_back_to_relative_targets() {
         contents[501..505],
         "{REQUIREMENT}: a negative target further below 0 than the E8 byte's position is left as it is"
     );
+    let minus_one = calls_under_negative_translation_sizes(&contents, REQUIREMENT);
+    assert_eq!(
+        member_hashes(&found),
+        [
+            sha256(&expected),
+            sha256(&contents),
+            sha256(&contents),
+            sha256(&minus_one)
+        ],
+        "{REQUIREMENT}"
+    );
+}
+
+fn calls_under_negative_translation_sizes(contents: &[u8], requirement: &str) -> Vec<u8> {
     assert_eq!(
         calls_translated(
-            &contents,
+            contents,
             i32::from_le_bytes(NEGATIVE_TRANSLATION_SIZE.to_le_bytes())
         ),
         contents,
-        "{REQUIREMENT}: a translation size of 2^31 or more is negative and turns no target, the call at 400 to -16 among them"
+        "{requirement}: with a translation size of 0x80000000, no target here is below the size, so the call at 400 to -16 is left as it is"
+    );
+    let minus_one = calls_translated(
+        contents,
+        i32::from_le_bytes(MINUS_ONE_TRANSLATION_SIZE.to_le_bytes()),
     );
     assert_eq!(
-        member_hashes(&found),
-        [sha256(&expected), sha256(&contents), sha256(&contents)],
-        "{REQUIREMENT}"
+        minus_one[401..405],
+        (-17i32).to_le_bytes(),
+        "{requirement}: with a translation size of -1, the call at 400 to -16 is below the size and gains it"
     );
+    assert_eq!(
+        minus_one[101..105],
+        contents[101..105],
+        "{requirement}: with a translation size of -1, a target from 0 is not below the size and is left as it is"
+    );
+    minus_one
 }
 
 fn calls_translated(contents: &[u8], size: i32) -> Vec<u8> {
