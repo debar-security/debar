@@ -7,9 +7,9 @@ use crate::rar::headers::{
     Read,
 };
 use crate::rar::names::{Rar5Host, rar5_name};
+use crate::rar::present::bytes_present;
 
 const CRC_BYTES: usize = 4;
-const FIRST_READ: usize = 7;
 const FIRST_READ_LENGTH: u64 = 7;
 const LONGEST_NUMBER_BYTES: usize = 10;
 
@@ -105,8 +105,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
     if left < FIRST_READ_LENGTH {
         return Ok(Read::Refused);
     }
-    let mut first = [0u8; FIRST_READ];
-    object.read_at(at, &mut first)?;
+    let first = bytes_present(object, at, FIRST_READ_LENGTH)?;
     let mut size_field = Numbers::of(first.get(CRC_BYTES..).unwrap_or_default());
     let Some(header_size) = size_field.terminated_number().filter(|size| *size != 0) else {
         return Ok(Read::Refused);
@@ -121,8 +120,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
     if block_size > left {
         return Ok(Read::Refused);
     }
-    let mut block = vec![0u8; usize::try_from(block_size).unwrap_or(0)];
-    object.read_at(at, &mut block)?;
+    let block = bytes_present(object, at, block_size)?;
     let header = block.get(prefix..).unwrap_or_default();
     let header_end = at.saturating_add(block_size);
     Ok(

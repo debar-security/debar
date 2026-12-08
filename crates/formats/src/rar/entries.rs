@@ -15,6 +15,7 @@ use crate::rar::headers::{
 };
 use crate::rar::marker::{Opening, opening};
 use crate::rar::names::{rar4_comment, rar5_comment};
+use crate::rar::present::bytes_present;
 use crate::rar::{rar4_headers, rar5_headers};
 
 const LONGEST_COMMENT_TEXT: u64 = 65_535;
@@ -242,14 +243,11 @@ impl Entries<'_> {
                 return Ok(());
             }
         }
-        let wanted = comment.data.length_stored().min(LONGEST_COMMENT_TEXT);
-        let present = self
-            .object
-            .length()
-            .saturating_sub(comment.data.at)
-            .min(wanted);
-        let mut stored = vec![0u8; usize::try_from(present).unwrap_or(0)];
-        self.object.read_at(comment.data.at, &mut stored)?;
+        let stored = bytes_present(
+            &self.object,
+            comment.data.at,
+            comment.data.length_stored().min(LONGEST_COMMENT_TEXT),
+        )?;
         let mut text = match format {
             Format::Rar4 => rar4_comment(&stored),
             Format::Rar5 => rar5_comment(&stored),

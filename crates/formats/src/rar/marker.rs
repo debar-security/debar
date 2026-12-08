@@ -1,11 +1,9 @@
-use debar_platform::input::ObjectBytes;
-
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::Format;
+use crate::rar::present::bytes_present;
 
 const MARKER_START: &[u8] = b"Rar!\x1a\x07";
-const MARKER_BYTES: usize = 7;
 const MARKER_LENGTH: u64 = 7;
 const RAR4_LAST_BYTE: u8 = 0;
 const RAR5_LAST_BYTE: u8 = 1;
@@ -34,21 +32,11 @@ enum Marker {
 }
 
 pub fn opening(object: &Object<'_>) -> Result<Opening, ModuleError> {
-    let mut start = [0u8; MARKER_BYTES];
-    let start_length = object.length().min(MARKER_LENGTH);
-    let held = start
-        .get_mut(..usize::try_from(start_length).unwrap_or(0))
-        .unwrap_or_default();
-    object.read_at(0, held)?;
-    if let Some(marker) = marker_at_the_start(held) {
+    let start = bytes_present(object, 0, MARKER_LENGTH)?;
+    if let Some(marker) = marker_at_the_start(&start) {
         return finished(object, marker, 0);
     }
-    let searched = object
-        .length()
-        .saturating_sub(SEARCH_STARTS_AT)
-        .min(SEARCH_BYTES);
-    let mut bytes = vec![0u8; usize::try_from(searched).unwrap_or(0)];
-    object.read_at(SEARCH_STARTS_AT, &mut bytes)?;
+    let bytes = bytes_present(object, SEARCH_STARTS_AT, SEARCH_BYTES)?;
     for at in 0..bytes.len() {
         let rest = bytes.get(at..).unwrap_or_default();
         let found_at = SEARCH_STARTS_AT.saturating_add(u64::try_from(at).unwrap_or(u64::MAX));
@@ -85,7 +73,9 @@ fn rar14_counts_at(searched: &[u8], found_at: u64) -> bool {
     if found_at == SEARCH_STARTS_AT {
         return true;
     }
-    let mark_in_the_search = RAR14_SELF_EXTRACTOR_MARK_AT.checked_sub(MARKER_BYTES);
+    let mark_in_the_search = usize::try_from(SEARCH_STARTS_AT)
+        .ok()
+        .and_then(|start| RAR14_SELF_EXTRACTOR_MARK_AT.checked_sub(start));
     mark_in_the_search
         .and_then(|at| searched.get(at..))
         .is_some_and(|rest| rest.starts_with(RAR14_SELF_EXTRACTOR_MARK))
@@ -99,11 +89,7 @@ fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Opening, Mod
         },
         Marker::Rar5 => {
             let eighth_at = at.saturating_add(MARKER_LENGTH);
-            let mut eighth = [0xffu8];
-            if eighth_at < object.length() {
-                object.read_at(eighth_at, &mut eighth)?;
-            }
-            if eighth == [RAR5_EIGHTH_BYTE] {
+            if bytes_present(object, eighth_at, 1)? == [RAR5_EIGHTH_BYTE] {
                 Opening::Archive {
                     format: Format::Rar5,
                     blocks_at: eighth_at.saturating_add(1),

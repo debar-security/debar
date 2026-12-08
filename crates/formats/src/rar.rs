@@ -2,6 +2,7 @@ mod entries;
 mod headers;
 mod marker;
 mod names;
+mod present;
 mod rar4_headers;
 mod rar5_headers;
 

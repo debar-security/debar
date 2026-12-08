@@ -603,4 +603,11 @@ fn a_rar_is_read_from_its_marker() {
             "{REQUIREMENT} {format:?}"
         );
     }
+    for shorter_than_a_marker in [&b"Rar!\x1a\x07"[..], b"Rar!\x1a\x07\x01"] {
+        let (directory, compiled) = databases("rar-marker-short", "");
+        let found = objects(&directory, &compiled.image, shorter_than_a_marker, &[]);
+
+        assert!(members(&found).is_empty(), "{REQUIREMENT}");
+        assert_eq!(found[0]["type"], "CL_TYPE_RAR", "{REQUIREMENT}");
+    }
 }

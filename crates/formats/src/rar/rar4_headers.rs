@@ -8,6 +8,7 @@ use crate::rar::headers::{
     OldStyleComment, Read,
 };
 use crate::rar::names::rar4_name;
+use crate::rar::present::bytes_present;
 
 const BASE_HEADER: u16 = 7;
 const MAIN_FIXED_HEADER: u64 = 13;
@@ -103,12 +104,9 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
 }
 
 fn zero_filled(object: &Object<'_>, at: u64, length: u16) -> Result<Header, ModuleError> {
-    let mut bytes = vec![0u8; usize::from(length)];
-    let present = object.length().saturating_sub(at).min(u64::from(length));
-    let present = usize::try_from(present).unwrap_or(0);
-    if let Some(held) = bytes.get_mut(..present) {
-        object.read_at(at, held)?;
-    }
+    let mut bytes = bytes_present(object, at, u64::from(length))?;
+    let present = bytes.len();
+    bytes.resize(usize::from(length), 0);
     Ok(Header { bytes, present })
 }
 
