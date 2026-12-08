@@ -10,6 +10,7 @@ mod update_error;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use debar_clamav_update_rules::{IMAGE_BYTES_PER_DATABASE_BYTE, TEST_OBJECT};
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
     FolderLock, free_bytes_for_this_user, on_the_same_filesystem,
@@ -18,7 +19,7 @@ use debar_platform::filesystem::{
 
 pub use compiler_child::CompileConfinement;
 pub use database_set::{DatabaseRecord, SignedTime};
-pub use update_error::{ChildWork, UpdateError};
+pub use update_error::UpdateError;
 
 use crate::database_set::{DatabaseSet, MinimumVersions, refuse_a_stale_set};
 use crate::generations::{BuildingGeneration, Generations};
@@ -94,10 +95,10 @@ fn update_through(
 ) -> Result<UpdateOutcome, UpdateError> {
     refuse_without_room(settings, staging::bytes_in(source)?)?;
     staging.receive(source, settings)?;
-    let verified = staging.verify(settings)?;
+    let taken = staging.verify()?;
     let own_databases = generations::OwnDatabases::read(settings)?;
     let minimum_versions = MinimumVersions::from_settings(&settings.minimum_versions);
-    let set = DatabaseSet::from_current_and_taken(current, verified.taken, &minimum_versions)?;
+    let set = DatabaseSet::from_current_and_taken(current, taken, &minimum_versions)?;
     let own_unchanged = match current {
         Some(current) => current.own_databases_match(&own_databases, settings.download_size)?,
         None => false,
@@ -113,7 +114,7 @@ fn update_through(
         Some(current) => current.image_bytes()?,
         None => set
             .every_database_bytes()
-            .saturating_mul(verified.image_bytes_per_database_byte),
+            .saturating_mul(IMAGE_BYTES_PER_DATABASE_BYTE),
     };
     refuse_without_room(
         settings,
@@ -125,7 +126,7 @@ fn update_through(
         &set,
         &own_databases,
         settings,
-        &verified.test_object,
+        TEST_OBJECT,
         check_image_as_a_scanner_would,
     )?;
     publication::publish(&finished, &settings.image_path)?;

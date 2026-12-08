@@ -190,16 +190,25 @@ dependencies = [
 name = "debar-clamav-signatures"
 version = "0.0.0"
 dependencies = [
+ "debar-clamav-update-rules",
+ "debar-image",
+ "flate2",
+ "md-5",
+ "regex-syntax",
+ "sha2",
+]
+
+[[package]]
+name = "debar-clamav-update-rules"
+version = "0.0.0"
+dependencies = [
  "base64ct",
  "cms",
  "const-oid",
- "debar-image",
  "der",
  "flate2",
  "md-5",
  "num-bigint",
- "num-traits",
- "regex-syntax",
  "sha2",
  "x509-cert",
 ]
@@ -301,6 +310,7 @@ dependencies = [
 name = "debar-updater"
 version = "0.0.0"
 dependencies = [
+ "debar-clamav-update-rules",
  "debar-platform",
 ]
 

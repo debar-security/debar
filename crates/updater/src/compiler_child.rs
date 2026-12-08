@@ -5,7 +5,7 @@ use debar_platform::filesystem::PlainFileName;
 use debar_platform::process::{HowItEnded, Program, run_to_end};
 
 use crate::UpdateSettings;
-use crate::update_error::{ChildWork, UpdateError};
+use crate::update_error::UpdateError;
 
 const COMPILER_PROGRAM: &str = "debar-compiler";
 const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
@@ -18,20 +18,6 @@ pub enum CompileConfinement {
     Confined,
     PartlyConfined { reported: String },
     Unconfined { reported: String },
-}
-
-pub(crate) fn verify_in_a_child(
-    folder: &Path,
-    into: &Path,
-    settings: &UpdateSettings,
-) -> Result<CompileConfinement, UpdateError> {
-    let arguments: Vec<OsString> = vec![
-        "--verify".into(),
-        folder.as_os_str().to_owned(),
-        "--verified-into".into(),
-        into.as_os_str().to_owned(),
-    ];
-    run_compiler(ChildWork::Verify, arguments, settings)
 }
 
 pub(crate) fn compile_in_a_child(
@@ -51,11 +37,10 @@ pub(crate) fn compile_in_a_child(
         "--account".into(),
         account.as_os_str().to_owned(),
     ]);
-    run_compiler(ChildWork::Compile, arguments, settings)
+    run_compiler(arguments, settings)
 }
 
 fn run_compiler(
-    work: ChildWork,
     mut arguments: Vec<OsString>,
     settings: &UpdateSettings,
 ) -> Result<CompileConfinement, UpdateError> {
@@ -77,11 +62,7 @@ fn run_compiler(
         HowItEnded::Exited(CONFINEMENT_REFUSED) if settings.confinement_required => {
             Err(UpdateError::Unconfined { error_output })
         }
-        how => Err(UpdateError::ChildFailed {
-            work,
-            how,
-            error_output,
-        }),
+        how => Err(UpdateError::ChildFailed { how, error_output }),
     }
 }
 

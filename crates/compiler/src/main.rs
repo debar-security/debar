@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
-use debar_compiler::{CONFINEMENT_LINE_PREFIX, compile_to_files, verify_whole_database_folder};
+use debar_compiler::{CONFINEMENT_LINE_PREFIX, compile_to_files};
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
     Confinement, MemoryLimit, MissingFilter, NotEnforced, confine_this_process,
@@ -14,54 +14,34 @@ use debar_platform::process::{
 
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
                      [--most-memory BYTES] [--confine [--confinement-required]]\n\
-       debar-compiler --verify DIRECTORY --verified-into FOLDER [--most-memory BYTES] [--confine [--confinement-required]]\n\
   Compiles every database in each DIRECTORY into the image FILE, and writes an account of every\n\
   database line (compiled, left out, or not yet compiled) to the account FILE as JSON.\n\
   --most-memory limits this process's memory to BYTES before it reads a byte. --confine limits\n\
   it, before it reads a byte, to reading the DIRECTORYs and writing the folders of FILE, with no\n\
   socket and no program started; where the system cannot, it compiles unconfined and says so,\n\
-  unless --confinement-required, when it ends without compiling.\n\
-  --verify verifies every whole signed database in DIRECTORY by its publisher's signature, before\n\
-  anything inside it is read, and writes what each signature covers (name, version, signed time),\n\
-  and the format's test object, into FOLDER; any other database file refuses the folder.";
+  unless --confinement-required, when it ends without compiling.";
 
 const USAGE_REFUSED: u8 = 2;
 const CONFINEMENT_REFUSED: u8 = 3;
 
 struct Request {
-    work: Work,
+    databases: Vec<PathBuf>,
+    image: PathBuf,
+    account: PathBuf,
     most_memory: Option<u64>,
     confinement: ConfinementAsked,
 }
 
-enum Work {
-    Compile {
-        databases: Vec<PathBuf>,
-        image: PathBuf,
-        account: PathBuf,
-    },
-    Verify {
-        folder: PathBuf,
-        into: PathBuf,
-    },
-}
-
-impl Work {
+impl Request {
     fn reading(&self) -> Vec<&Path> {
-        match self {
-            Self::Compile { databases, .. } => databases.iter().map(PathBuf::as_path).collect(),
-            Self::Verify { folder, .. } => vec![folder.as_path()],
-        }
+        self.databases.iter().map(PathBuf::as_path).collect()
     }
 
     fn writing(&self) -> Vec<&Path> {
-        match self {
-            Self::Compile { image, account, .. } => [image, account]
-                .into_iter()
-                .filter_map(|file| file.parent())
-                .collect(),
-            Self::Verify { into, .. } => vec![into.as_path()],
-        }
+        [&self.image, &self.account]
+            .into_iter()
+            .filter_map(|file| file.parent())
+            .collect()
     }
 }
 
@@ -80,20 +60,7 @@ fn main() -> ExitCode {
     if let Err(code) = bound_this_process(&request) {
         return code;
     }
-    match &request.work {
-        Work::Compile {
-            databases,
-            image,
-            account,
-        } => compile(databases, image, account),
-        Work::Verify { folder, into } => match verify_whole_database_folder(folder, into) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(refusal) => {
-                eprintln!("debar-compiler: {refusal}");
-                ExitCode::FAILURE
-            }
-        },
-    }
+    compile(&request.databases, &request.image, &request.account)
 }
 
 fn compile(databases: &[PathBuf], image: &Path, account: &Path) -> ExitCode {
@@ -137,8 +104,8 @@ fn bound_this_process(request: &Request) -> Result<(), ExitCode> {
     if request.confinement == ConfinementAsked::None {
         return Ok(());
     }
-    let reading = request.work.reading();
-    let writing = request.work.writing();
+    let reading = request.reading();
+    let writing = request.writing();
     match confine_this_process(&reading, &writing) {
         Ok(Confinement::Whole { .. }) => {
             eprintln!("{CONFINEMENT_LINE_PREFIX}confined");
@@ -195,8 +162,6 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
     let mut databases = Vec::new();
     let mut image = None;
     let mut account = None;
-    let mut verify = None;
-    let mut verified_into = None;
     let mut most_memory = None;
     let mut confinement = ConfinementAsked::None;
     let mut arguments = arguments.into_iter();
@@ -217,31 +182,19 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
             "--databases" => databases.push(PathBuf::from(value)),
             "--image" if image.is_none() => image = Some(PathBuf::from(value)),
             "--account" if account.is_none() => account = Some(PathBuf::from(value)),
-            "--verify" if verify.is_none() => verify = Some(PathBuf::from(value)),
-            "--verified-into" if verified_into.is_none() => {
-                verified_into = Some(PathBuf::from(value));
-            }
             "--most-memory" if most_memory.is_none() => {
                 most_memory = Some(value.to_str()?.parse().ok()?);
             }
             _ => return None,
         }
     }
-    let work = match (verify, verified_into) {
-        (Some(folder), Some(into))
-            if databases.is_empty() && image.is_none() && account.is_none() =>
-        {
-            Work::Verify { folder, into }
-        }
-        (None, None) if !databases.is_empty() => Work::Compile {
-            databases,
-            image: image?,
-            account: account?,
-        },
-        _ => return None,
-    };
+    if databases.is_empty() {
+        return None;
+    }
     Some(Request {
-        work,
+        databases,
+        image: image?,
+        account: account?,
         most_memory,
         confinement,
     })

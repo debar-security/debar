@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod account_report;
-mod whole_database_folder;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -13,7 +12,6 @@ use debar_platform::filesystem::{
 };
 
 pub use account_report::account_report;
-pub use whole_database_folder::{FolderRefused, verify_whole_database_folder};
 
 pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
 

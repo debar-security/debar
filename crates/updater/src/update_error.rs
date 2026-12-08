@@ -2,6 +2,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use debar_clamav_update_rules::VerificationError;
 use debar_platform::clock::ClockBeforeTheEpoch;
 use debar_platform::filesystem::{
     FilesystemError, FolderLockError, FolderRefusal, InvalidFileName, TimedReadError,
@@ -10,12 +11,6 @@ use debar_platform::process::{HowItEnded, ProcessError};
 use debar_platform::randomness::RandomnessUnavailable;
 
 use crate::database_set::FloorSource;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChildWork {
-    Verify,
-    Compile,
-}
 
 #[derive(Debug)]
 pub enum UpdateError {
@@ -29,6 +24,10 @@ pub enum UpdateError {
     Filesystem(FilesystemError),
     SourceRead(TimedReadError),
     FileNameNotText(PathBuf),
+    NotWholeAndSigned {
+        file: String,
+    },
+    NotVerified(VerificationError),
     BelowItsFloor {
         database: String,
         version: u32,
@@ -51,16 +50,11 @@ pub enum UpdateError {
     Process(ProcessError),
     CompilerName(InvalidFileName),
     ChildFailed {
-        work: ChildWork,
         how: HowItEnded,
         error_output: String,
     },
     Unconfined {
         error_output: String,
-    },
-    VerifiedListMalformed {
-        path: PathBuf,
-        line: usize,
     },
     ImageRefused {
         reason: String,
@@ -98,6 +92,11 @@ impl fmt::Display for UpdateError {
             Self::FileNameNotText(path) => {
                 write!(formatter, "{} has a name that is not UTF-8", path.display())
             }
+            Self::NotWholeAndSigned { file } => write!(
+                formatter,
+                "{file} is not a whole database its publisher signed, so the folder is refused"
+            ),
+            Self::NotVerified(error) => write!(formatter, "{error}"),
             Self::BelowItsFloor {
                 database,
                 version,
@@ -138,20 +137,13 @@ impl fmt::Display for UpdateError {
             Self::Randomness(error) => write!(formatter, "{error}"),
             Self::Process(error) => write!(formatter, "{error}"),
             Self::CompilerName(error) => write!(formatter, "{error}"),
-            Self::ChildFailed {
-                work,
-                how,
-                error_output,
-            } => write_child_failure(formatter, *work, how, error_output),
+            Self::ChildFailed { how, error_output } => {
+                write_child_failure(formatter, how, error_output)
+            }
             Self::Unconfined { error_output } => write!(
                 formatter,
                 "the compiler could not be confined and confinement.required is on: {}",
                 error_output.trim_end()
-            ),
-            Self::VerifiedListMalformed { path, line } => write!(
-                formatter,
-                "line {line} of {}, which the compiler wrote, is malformed",
-                path.display()
             ),
             Self::ImageRefused { reason } => write!(
                 formatter,
@@ -172,7 +164,6 @@ impl std::error::Error for UpdateError {}
 
 fn write_child_failure(
     formatter: &mut fmt::Formatter<'_>,
-    work: ChildWork,
     how: &HowItEnded,
     error_output: &str,
 ) -> fmt::Result {
@@ -183,9 +174,5 @@ fn write_child_failure(
         ),
         HowItEnded::OutOfTime => "ran past update.compile-time and was ended".to_owned(),
     };
-    let work = match work {
-        ChildWork::Verify => "the compiler, verifying the databases,",
-        ChildWork::Compile => "the compiler",
-    };
-    write!(formatter, "{work} {how}: {}", error_output.trim_end())
+    write!(formatter, "the compiler {how}: {}", error_output.trim_end())
 }

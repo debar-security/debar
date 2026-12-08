@@ -258,6 +258,7 @@ fn a_layer_using_a_signature_format_part_is_reported() {
 fn fuzz_members() -> Vec<WorkspaceMember> {
     [
         ("debar-clamav-signatures", "crates/clamav-signatures"),
+        ("debar-clamav-update-rules", "crates/clamav-update-rules"),
         ("debar-formats", "crates/formats"),
         ("debar-image", "crates/image"),
         ("debar-matching", "crates/matching"),
@@ -454,7 +455,8 @@ fn a_dependency_table_the_fuzz_manifest_schema_does_not_hold_is_refused_by_stand
 }
 
 #[test]
-fn the_interfaces_may_run_the_updater_but_never_link_the_compiler_or_a_signature_format_part() {
+fn the_updater_verifies_by_the_update_rules_and_the_interfaces_never_link_the_compiler_or_its_format_part()
+ {
     let workspace = workspace(vec![
         member(
             "debar-interfaces",
@@ -462,18 +464,21 @@ fn the_interfaces_may_run_the_updater_but_never_link_the_compiler_or_a_signature
                 ("debar-updater", DependencyKind::Normal),
                 ("debar-compiler", DependencyKind::Normal),
                 ("debar-clamav-signatures", DependencyKind::Normal),
+                ("debar-clamav-update-rules", DependencyKind::Normal),
             ],
         ),
         member(
             "debar-updater",
             &[
                 ("debar-platform", DependencyKind::Normal),
+                ("debar-clamav-update-rules", DependencyKind::Normal),
                 ("debar-compiler", DependencyKind::Normal),
                 ("debar-clamav-signatures", DependencyKind::Normal),
             ],
         ),
         member("debar-compiler", &[]),
         member("debar-clamav-signatures", &[]),
+        member("debar-clamav-update-rules", &[]),
         member("debar-platform", &[]),
     ]);
 
@@ -487,6 +492,10 @@ fn the_interfaces_may_run_the_updater_but_never_link_the_compiler_or_a_signature
             LayerFinding::ForbiddenDependency {
                 user: "debar-interfaces".to_owned(),
                 used: "debar-clamav-signatures".to_owned(),
+            },
+            LayerFinding::ForbiddenDependency {
+                user: "debar-interfaces".to_owned(),
+                used: "debar-clamav-update-rules".to_owned(),
             },
             LayerFinding::ForbiddenDependency {
                 user: "debar-updater".to_owned(),

@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
-use debar_clamav_signatures::{detached_signature_name, verify_whole_database};
+use debar_clamav_update_rules::{
+    HEADER_LENGTH, detached_signature_name, signed_index_line, verify_whole_database,
+};
 
 const SEPARATOR: &[u8] = b"\xff\xfe";
 
@@ -15,6 +17,7 @@ fn fuzzed(data: &[u8]) {
         });
     let _ = detached_signature_name("daily.cvd", database);
     let _ = verify_whole_database("daily.cvd", database, detached);
+    let _ = signed_index_line(database.get(HEADER_LENGTH..).unwrap_or(database));
 }
 
 #[allow(clippy::disallowed_types)]

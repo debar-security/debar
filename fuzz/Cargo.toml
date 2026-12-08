@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 cap = { version = "=0.1.2", default-features = false }
 debar-clamav-signatures = { path = "../crates/clamav-signatures" }
+debar-clamav-update-rules = { path = "../crates/clamav-update-rules" }
 debar-formats = { path = "../crates/formats" }
 debar-image = { path = "../crates/image" }
 debar-matching = { path = "../crates/matching" }
@@ -55,7 +56,7 @@ bench = false
 
 [[bin]]
 name = "whole_databases"
-path = "../crates/clamav-signatures/fuzz_targets/whole_databases.rs"
+path = "../crates/clamav-update-rules/fuzz_targets/whole_databases.rs"
 test = false
 doc = false
 bench = false

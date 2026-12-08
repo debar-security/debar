@@ -29,7 +29,7 @@ pub struct ToolBesideTheLayers {
 pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 3] = [
     ToolBesideTheLayers {
         name: "debar-updater",
-        may_use: &["debar-image", "debar-platform"],
+        may_use: &["debar-clamav-update-rules", "debar-image", "debar-platform"],
     },
     ToolBesideTheLayers {
         name: "debar-compiler",
@@ -39,6 +39,7 @@ pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 3] = [
         name: "debar-fuzz",
         may_use: &[
             "debar-clamav-signatures",
+            "debar-clamav-update-rules",
             "debar-formats",
             "debar-image",
             "debar-matching",
@@ -55,10 +56,16 @@ pub struct SignatureFormatPart {
     pub may_use: &'static [&'static str],
 }
 
-pub const SIGNATURE_FORMAT_PARTS: [SignatureFormatPart; 1] = [SignatureFormatPart {
-    name: "debar-clamav-signatures",
-    may_use: &["debar-image"],
-}];
+pub const SIGNATURE_FORMAT_PARTS: [SignatureFormatPart; 2] = [
+    SignatureFormatPart {
+        name: "debar-clamav-signatures",
+        may_use: &["debar-clamav-update-rules", "debar-image"],
+    },
+    SignatureFormatPart {
+        name: "debar-clamav-update-rules",
+        may_use: &[],
+    },
+];
 
 pub const OUTSIDE_THE_PRODUCT: [&str; 2] = ["xtask", "acceptance"];
 

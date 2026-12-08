@@ -326,10 +326,6 @@ const FILE_KINDS: [(&str, FileKind); 37] = [
 
 const LOADED_EARLY: [&str; 4] = ["daily.cld", "daily.cvd", "local.gdb", "daily.cfg"];
 
-pub(crate) fn is_a_database_name(name: &str) -> bool {
-    kind_of(name).is_some()
-}
-
 fn kind_of(name: &str) -> Option<FileKind> {
     let (_, extension) = name.rsplit_once('.')?;
     FILE_KINDS
@@ -1353,4 +1349,35 @@ fn member_kind(member: &Member) -> Option<FileKind> {
         return None;
     }
     kind_of(&member.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_clamav_update_rules::DATABASE_EXTENSIONS;
+
+    use super::{FILE_KINDS, kind_of};
+
+    #[test]
+    fn the_update_rules_name_every_database_extension_this_part_compiles() {
+        let mut compiled: Vec<&str> = FILE_KINDS.iter().map(|(extension, _)| *extension).collect();
+        let mut named: Vec<&str> = DATABASE_EXTENSIONS
+            .iter()
+            .copied()
+            .filter(|extension| kind_of(&format!("a.{extension}")).is_some())
+            .collect();
+        compiled.sort_unstable();
+        named.sort_unstable();
+        let not_compiled: Vec<&&str> = DATABASE_EXTENSIONS
+            .iter()
+            .filter(|extension| kind_of(&format!("a.{extension}")).is_none())
+            .collect();
+        assert!(not_compiled.is_empty(), "{not_compiled:?}");
+        named.retain(|extension| compiled.contains(extension));
+        assert_eq!(
+            compiled.len().saturating_add(1),
+            DATABASE_EXTENSIONS.len(),
+            "every compiled extension and zmd"
+        );
+        assert_eq!(compiled, named);
+    }
 }
