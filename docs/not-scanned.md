@@ -2,7 +2,7 @@
 
 Debar matches every signature against every object it can read: the file itself, and what it unpacks or decodes from it. Where it cannot unpack or decode a kind of content, a signature written against that content cannot match it. This page lists every such kind, what Debar does with it instead, and why.
 
-A file left partly unscanned is never meant to read as clean: native mode reports a file with nothing detected and content left unscanned as not wholly scanned, naming why (`PRODUCT.md`, "Everything not scanned is reported with its cause"). Where an entry below says that does not happen yet, that is a defect, filed as [#255](https://github.com/debar-security/debar/issues/255). Compatibility mode reports nothing found for such a file, as the scanner it stands in for does.
+A file left partly unscanned is never meant to read as clean: native mode reports a file with nothing detected and content left unscanned as not wholly scanned, naming why (`PRODUCT.md`, "Everything not scanned is reported with its cause"). Where an entry below says that does not happen yet, it is open work under the issue that entry names. Compatibility mode reports nothing found for such a file, as the scanner it stands in for does.
 
 A change that drops, defers or adds support for a format updates this page in the same pull request, as `docs/beyond-the-reference.md` requires for its cases.
 
@@ -139,7 +139,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## `data:` URIs in web pages
 
 - **What**: The content of a `data:` URI in a web page.
-- **What Debar does instead**: The page is matched as Debar's views of it (the page, without comments, without tags, and its normalised scripts); the URI's content is not decoded and matched as an object of its own. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The page is matched as Debar's views of it (the page, without comments, without tags, and its normalised scripts); the URI's content is not decoded and matched as an object of its own. Not yet reported as not wholly scanned: open work, [#323](https://github.com/debar-security/debar/issues/323).
 - **Why**: Not built yet. Roadmap piece 6 lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -153,7 +153,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## Mail bounces found by typing lines
 
 - **What**: A bounced message inside a mail's body that is found by typing the body's lines, not by the message's encoding line.
-- **What Debar does instead**: The body is matched as the part of the message it is; the bounced message is not found and scanned as an object of its own. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The body is matched as the part of the message it is; the bounced message is not found and scanned as an object of its own. Not yet reported as not wholly scanned: open work, [#324](https://github.com/debar-security/debar/issues/324).
 - **Why**: Not built yet. Roadmap piece 6 lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -167,7 +167,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## Windows executables packed by a packer Debar does not unpack
 
 - **What**: Windows executables packed by a packer other than UPX: MEW, Upack, FSG, Petite, PESpin, yC, WWPack32, ASPack and NsPack, and 64-bit executables packed by any packer, UPX included. 32-bit executables packed by UPX's NRV2B, NRV2D and NRV2E methods are unpacked and the unpacked image scanned (`specs/packed-executables.lazyspec.md`).
-- **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises none of these packers, so nothing says so. The reference scanner unpacks no 64-bit executable either. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises none of these packers, so nothing says so. The reference scanner unpacks no 64-bit executable either. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#314](https://github.com/debar-security/debar/issues/314).
 - **Why**: Not built yet. Roadmap piece 6 lists the unpackers; [#314](https://github.com/debar-security/debar/issues/314) builds them.
 - **Status**: Not yet. [#314](https://github.com/debar-security/debar/issues/314).
 
@@ -181,20 +181,20 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## Executables embedded in other files
 
 - **What**: A Windows executable embedded in another executable, a ZIP or an OLE2 file, at an offset where it would run as its own object.
-- **What Debar does instead**: The carrier is scanned and the embedded bytes are matched as part of it; the embedded executable is not scanned as an object of its own, so the signatures placed by an executable's layout and the section hashes cannot match it. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The carrier is scanned and the embedded bytes are matched as part of it; the embedded executable is not scanned as an object of its own, so the signatures placed by an executable's layout and the section hashes cannot match it. Not yet reported as not wholly scanned: open work, [#88](https://github.com/debar-security/debar/issues/88).
 - **Why**: Not built yet. [#88](https://github.com/debar-security/debar/issues/88) builds it.
 - **Status**: Not yet. [#88](https://github.com/debar-security/debar/issues/88).
 
 ## Image hashes
 
 - **What**: Decoding an image to compute the fuzzy hash that some signatures test.
-- **What Debar does instead**: The image is matched as its encoded bytes; signatures that test an image hash cannot match. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
+- **What Debar does instead**: The image is matched as its encoded bytes; signatures that test an image hash cannot match. Not yet reported as not wholly scanned: open work, [#325](https://github.com/debar-security/debar/issues/325).
 - **Why**: Not built yet. No piece or issue builds it.
 - **Status**: Not yet. No issue.
 
 ## Signature programs
 
 - **What**: Signature programs: the code a signature runs when its trigger matches, to report a detection or hand back new content.
-- **What Debar does instead**: The programs are compiled into the image and their triggers match, but nothing runs them, so a detection a program would make is missing. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255). The design records each program that could have run as content not built ([#194](https://github.com/debar-security/debar/pull/194)).
+- **What Debar does instead**: The programs are compiled into the image and their triggers match, but nothing runs them, so a detection a program would make is missing. Not yet reported as not wholly scanned: open work, [#187](https://github.com/debar-security/debar/issues/187). The design records each program that could have run as content not built ([#194](https://github.com/debar-security/debar/pull/194)).
 - **Why**: Not built yet. Roadmap piece 7.
 - **Status**: Not yet. Roadmap piece 7, [#187](https://github.com/debar-security/debar/issues/187).
