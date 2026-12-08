@@ -31,6 +31,7 @@ mod prefix_codes;
 mod pulled;
 mod seven_zip;
 mod tar;
+mod upx_packed_executables;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod xz;
@@ -63,6 +64,7 @@ pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use tar::{TAR_ARCHIVES, TarArchives};
+pub use upx_packed_executables::{UPX_PACKED_EXECUTABLES, UpxPackedExecutables};
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
@@ -88,4 +90,5 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &SCRIPT_TEXT,
     &WINDOWS_EXECUTABLE_SECTIONS,
     &WINDOWS_EXECUTABLE_SIGNATURES,
+    &UPX_PACKED_EXECUTABLES,
 ];

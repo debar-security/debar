@@ -1,0 +1,407 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+use acceptance::upx_packed::{
+    Decompressor, NrvStream, UnpackedSection, UpxPacked, nrv_compressed, unpacked_program,
+};
+use acceptance::{
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
+    run, scratch_directory, write_file,
+};
+
+const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
+const UNPACKED_MARKER: &[u8] = b"UNPACKEDUNPACKEDUNPACKEDUNPACKED";
+const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
+const WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage";
+const REPORTED_IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage.UNOFFICIAL";
+const REPORTED_WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage.UNOFFICIAL";
+const UPX_UNPACKING_OFF: &[u8] = b"PE:0xBFF5F\n";
+const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
+const ROOM_BESIDE_THE_PACKED_DATA: u32 = 0x3000;
+
+const REBUILT_IMAGE_SHA256: &str =
+    "6ca49ff108d6fee1f724263476bc5bd1b3aa0e33f3f2cd511061917a960016bf";
+const IMAGE_BEHIND_A_FIXED_HEADER_SHA256: &str =
+    "e8fa1d564e89b2015f67f22ea1f81dbcf6c8d677f80417a08819623d6dbccaca";
+const DECODED_DATA_SHA256: &str =
+    "1616ae5c4b4e3264085236a0746fe3c61bce2dd65f930f92f40333964e56ec99";
+
+fn databases(
+    test: &str,
+    whole_image: Option<(usize, &str)>,
+    switches: Option<&[u8]>,
+) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(
+        &databases.join("local.ndb"),
+        format!(
+            "{IN_THE_UNPACKED_IMAGE}:0:*:{}\n",
+            lowercase_hex(UNPACKED_MARKER)
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    if let Some((length, sha256)) = whole_image {
+        write_file(
+            &databases.join("local.hsb"),
+            format!("{sha256}:{length}:{WHOLE_UNPACKED_IMAGE}\n").as_bytes(),
+        )
+        .unwrap();
+    }
+    if let Some(switches) = switches {
+        write_file(&databases.join("daily.cfg"), switches).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn objects(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) -> Vec<Value> {
+    let input = directory.join("input");
+    write_file(&input, contents).unwrap();
+    let mut all = vec!["--every-match"];
+    all.extend_from_slice(options);
+    comparison_report_objects(image, &all, &input, directory).unwrap()
+}
+
+fn marked_text() -> Vec<u8> {
+    let mut text = b"text of the program ".repeat(8);
+    text.extend_from_slice(UNPACKED_MARKER);
+    text.extend(b"more text of the program ".repeat(40));
+    text
+}
+
+fn program_with_its_header(sections: &[(u32, u32, Vec<u8>)]) -> Vec<u8> {
+    let sections: Vec<UnpackedSection> = sections
+        .iter()
+        .map(|(address, size_in_memory, bytes)| UnpackedSection {
+            address: *address,
+            size_in_memory: *size_in_memory,
+            bytes: bytes.clone(),
+        })
+        .collect();
+    unpacked_program(&sections, 0x2000, 0x2200)
+}
+
+fn rebuilt_program() -> Vec<u8> {
+    program_with_its_header(&[
+        (0x1000, 0x800, marked_text()),
+        (0x2000, 0x600, b"data of the program, ".repeat(30)),
+    ])
+}
+
+fn program_listing_a_section_outside() -> Vec<u8> {
+    program_with_its_header(&[
+        (0x1000, 0x800, marked_text()),
+        (0x2000, 0x3000, b"data past the unpacked image ".repeat(10)),
+    ])
+}
+
+fn headerless_data() -> Vec<u8> {
+    let mut data = Vec::new();
+    for line in 0..120u32 {
+        data.extend_from_slice(format!("line {line} of data without a header; ").as_bytes());
+    }
+    data.extend_from_slice(UNPACKED_MARKER);
+    data
+}
+
+fn packed(stream: NrvStream, named: Decompressor, plain: &[u8]) -> UpxPacked {
+    UpxPacked {
+        packed: nrv_compressed(stream, plain),
+        decompressor: named,
+        room_in_memory: ROOM_BESIDE_THE_PACKED_DATA,
+        packed_room_in_memory: None,
+        wide: false,
+        bytes_after_the_entry_point: None,
+    }
+}
+
+fn rebuilt() -> UpxPacked {
+    packed(
+        NrvStream::TwoB,
+        Decompressor::Named(NrvStream::TwoB),
+        &rebuilt_program(),
+    )
+}
+
+fn behind_a_fixed_header() -> UpxPacked {
+    packed(
+        NrvStream::TwoD,
+        Decompressor::Named(NrvStream::TwoB),
+        &headerless_data(),
+    )
+}
+
+fn with_a_section_outside() -> UpxPacked {
+    packed(
+        NrvStream::TwoE,
+        Decompressor::Named(NrvStream::TwoE),
+        &program_listing_a_section_outside(),
+    )
+}
+
+fn unpacked_objects(objects: &[Value]) -> Vec<&Value> {
+    objects
+        .iter()
+        .filter(|object| object["depth"] == 1)
+        .collect()
+}
+
+fn the_unpacked_image(requirement: &str, objects: &[Value]) -> Value {
+    let unpacked = unpacked_objects(objects);
+    assert_eq!(unpacked.len(), 1, "{requirement}: {objects:?}");
+    unpacked[0].clone()
+}
+
+#[test]
+fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
+    const REQUIREMENT: &str =
+        "A UPX-Packed Windows Executable's Unpacked Image Is Scanned As One Object";
+    let (directory, compiled) = databases("upx-scanned-as-one-object", None, None);
+    for (case, executable, kind) in [
+        ("NRV2B, named", rebuilt(), "CL_TYPE_MSEXE"),
+        (
+            "NRV2D, NRV2B named",
+            behind_a_fixed_header(),
+            "CL_TYPE_MSEXE",
+        ),
+        (
+            "NRV2E, named",
+            with_a_section_outside(),
+            "CL_TYPE_TEXT_ASCII",
+        ),
+        (
+            "NRV2D, none named",
+            packed(NrvStream::TwoD, Decompressor::Unnamed, &rebuilt_program()),
+            "CL_TYPE_MSEXE",
+        ),
+        (
+            "NRV2E, NRV2D named",
+            packed(
+                NrvStream::TwoE,
+                Decompressor::Named(NrvStream::TwoD),
+                &headerless_data(),
+            ),
+            "CL_TYPE_MSEXE",
+        ),
+    ] {
+        let contents = executable.bytes();
+        assert!(
+            !contents
+                .windows(UNPACKED_MARKER.len())
+                .any(|window| window == UNPACKED_MARKER),
+            "{REQUIREMENT}: {case}: the marker is not in the packed file"
+        );
+        let found = objects(&directory, &compiled.image, &contents, &[]);
+        assert!(detections(&found[0]).is_empty(), "{REQUIREMENT}: {case}");
+        let unpacked = the_unpacked_image(REQUIREMENT, &found);
+        assert_eq!(unpacked["parent"], found[0]["id"], "{REQUIREMENT}: {case}");
+        assert_eq!(unpacked["type"], kind, "{REQUIREMENT}: {case}");
+        assert_eq!(
+            detections(&unpacked),
+            [REPORTED_IN_THE_UNPACKED_IMAGE],
+            "{REQUIREMENT}: {case}"
+        );
+        assert_eq!(
+            found[0]["verdict"], "strong_indicator",
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+#[test]
+fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_scans() {
+    const REQUIREMENT: &str =
+        "A UPX-Packed Windows Executable Unpacks To The Bytes The Reference Scanner Scans";
+    for (case, executable, length, sha256) in [
+        ("its own header", rebuilt(), 0x3000, REBUILT_IMAGE_SHA256),
+        (
+            "no header",
+            behind_a_fixed_header(),
+            0x2200,
+            IMAGE_BEHIND_A_FIXED_HEADER_SHA256,
+        ),
+        (
+            "a section outside",
+            with_a_section_outside(),
+            0x4000,
+            DECODED_DATA_SHA256,
+        ),
+    ] {
+        let (directory, compiled) = databases(
+            &format!("upx-unpacked-bytes-{}", case.replace(' ', "-")),
+            Some((length, sha256)),
+            None,
+        );
+        let found = objects(&directory, &compiled.image, &executable.bytes(), &[]);
+        let unpacked = the_unpacked_image(REQUIREMENT, &found);
+        assert_eq!(unpacked["size"], json!(length), "{REQUIREMENT}: {case}");
+        assert_eq!(unpacked["sha256"], json!(sha256), "{REQUIREMENT}: {case}");
+        let mut names = detections(&unpacked);
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                REPORTED_IN_THE_UNPACKED_IMAGE,
+                REPORTED_WHOLE_UNPACKED_IMAGE
+            ],
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+#[test]
+fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone() {
+    const REQUIREMENT: &str =
+        "A Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone";
+    let (directory, compiled) = databases("upx-not-unpacked", None, None);
+    let undecodable = UpxPacked {
+        packed: vec![0xff; 0x400],
+        ..rebuilt()
+    };
+    let wide = UpxPacked {
+        wide: true,
+        ..rebuilt()
+    };
+    let room_no_larger_than_the_packed_data = UpxPacked {
+        room_in_memory: 0x1000,
+        packed_room_in_memory: Some(0x200),
+        ..rebuilt()
+    };
+    let short_after_the_entry_point = UpxPacked {
+        bytes_after_the_entry_point: Some(167),
+        ..rebuilt()
+    };
+    let lzma_named = packed(
+        NrvStream::TwoB,
+        Decompressor::Lzma {
+            output_length: 0x1000,
+        },
+        &rebuilt_program(),
+    );
+    for (case, executable) in [
+        ("decodes as no stream", undecodable),
+        ("64-bit", wide),
+        (
+            "room no larger than the packed data",
+            room_no_larger_than_the_packed_data,
+        ),
+        (
+            "167 bytes after the entry point",
+            short_after_the_entry_point,
+        ),
+        ("LZMA named, a defect (#252)", lzma_named),
+    ] {
+        let found = objects(&directory, &compiled.image, &executable.bytes(), &[]);
+        assert_eq!(found.len(), 1, "{REQUIREMENT}: {case}: {found:?}");
+        assert_eq!(
+            found[0]["verdict"], "nothing_found",
+            "{REQUIREMENT}: {case}"
+        );
+        assert_eq!(found[0]["limits"], json!([]), "{REQUIREMENT}: {case}");
+    }
+    let enough_after_the_entry_point = UpxPacked {
+        bytes_after_the_entry_point: Some(168),
+        ..rebuilt()
+    };
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &enough_after_the_entry_point.bytes(),
+        &[],
+    );
+    assert_eq!(
+        unpacked_objects(&found).len(),
+        1,
+        "{REQUIREMENT}: 168 bytes after the entry point"
+    );
+
+    let (directory, compiled) = databases("upx-switched-off", None, Some(UPX_UNPACKING_OFF));
+    let found = objects(&directory, &compiled.image, &rebuilt().bytes(), &[]);
+    assert_eq!(found.len(), 1, "{REQUIREMENT}: switched off: {found:?}");
+    assert_eq!(found[0]["verdict"], "nothing_found", "{REQUIREMENT}");
+}
+
+fn matched_content_ending(image: &Path, input: &Path, settings: &[&str]) -> Value {
+    let output = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("matched-content")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input))
+    .unwrap();
+    let text = String::from_utf8(output).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    serde_json::from_str(lines[lines.len() - 2]).unwrap()
+}
+
+#[test]
+fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
+    const REQUIREMENT: &str = "An Unpacked Image Past A Limit Is Not Unpacked And Names The Limit";
+    let (directory, compiled) = databases("upx-past-a-limit", None, None);
+    let large_room = UpxPacked {
+        room_in_memory: 0x10_0000,
+        ..rebuilt()
+    };
+    let contents = large_room.bytes();
+    let file_size = (contents.len() + 1).to_string();
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &contents,
+        &["--max-file-size", &file_size],
+    );
+    assert_eq!(found.len(), 1, "{REQUIREMENT}: {found:?}");
+    assert_eq!(found[0]["limits"], json!(["file-size"]), "{REQUIREMENT}");
+    let scan_size = (contents.len() * 2).to_string();
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &contents,
+        &["--max-scan-size", &scan_size],
+    );
+    assert_eq!(found.len(), 1, "{REQUIREMENT}: {found:?}");
+    assert_eq!(found[0]["limits"], json!(["scan-size"]), "{REQUIREMENT}");
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &contents,
+        &["--max-file-size", &file_size, "--alert-exceeds-max"],
+    );
+    assert_eq!(detections(&found[0]), [MAX_FILE_SIZE], "{REQUIREMENT}");
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    assert_eq!(
+        unpacked_objects(&found).len(),
+        1,
+        "{REQUIREMENT}: within the limits"
+    );
+
+    let input = directory.join("input");
+    write_file(&input, &contents).unwrap();
+    let held_back = matched_content_ending(&compiled.image, &input, &["--memory.decoder=1MiB"]);
+    assert_eq!(
+        held_back["limits"],
+        json!(["LargestDecoderHistory"]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(held_back["verdict"], "NotWhollyScanned", "{REQUIREMENT}");
+    assert_eq!(held_back["reported"], json!([]), "{REQUIREMENT}");
+    let unpacked = matched_content_ending(&compiled.image, &input, &["--memory.decoder=2MiB"]);
+    assert_eq!(unpacked["limits"], json!([]), "{REQUIREMENT}");
+    assert_eq!(
+        unpacked["verdict"], "StrongIndicator",
+        "{REQUIREMENT}: {unpacked}"
+    );
+}

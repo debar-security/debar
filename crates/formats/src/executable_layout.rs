@@ -7,7 +7,8 @@ mod windows_executable;
 mod windows_executable_icons;
 
 pub(crate) use windows_executable::{
-    CertificateTableEntry, certificate_table_entry, hashed_sections,
+    CertificateTableEntry, PackingLayout, PackingSection, certificate_table_entry, hashed_sections,
+    narrow_packing_layout,
 };
 pub use windows_executable_icons::{ExecutableIcons, executable_icons};
 
