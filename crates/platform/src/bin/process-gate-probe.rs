@@ -56,6 +56,15 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
                 std::thread::sleep(Duration::from_secs(60));
             }
         }
+        ["start-a-session"] => {
+            let started = Command::new("/usr/bin/setsid")
+                .arg("/bin/true")
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map_err(setup("start setsid"))?;
+            attempt("start a session", started.success());
+            Ok(ExitCode::SUCCESS)
+        }
         ["leave-the-group"] => {
             match sleeper().process_group(0).spawn() {
                 Ok(descendant) => report(&format!("leave the group: done {}", descendant.id())),

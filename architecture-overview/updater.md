@@ -155,7 +155,7 @@ An overlay whose lower layers sit on a shared filesystem, such as a container im
 
 ## Child processes and resource limits
 
-The updater needs two things from the operating system that no scanner needs. Constitution §9 reaches both through the process gate: a child process, and the resource limits a process sets on itself. `clippy.toml` forbids starting a process outside the platform crate, and inside it only the process gate starts one.
+The updater needs two things from the operating system that no scanner needs. Constitution §9 reaches both through the process gate: a child process, and the resource limits a process sets on itself. `clippy.toml` forbids starting a process outside the platform crate. Inside it, only the process gate starts one for Debar; the one other program that starts processes is the probe the gate's own tests run as a child.
 
 - **A child process for the compiler.** The compiler is the one program that parses databases in full, and a database is hostile until its signature verifies and a parser bug is possible after. Running the compile in a process of its own gives four things a thread in the updater cannot:
   - **A failure stays in the child.** A crash, an abort or memory corrupted through a parser bug ends only the child; the updater reports a failed update and the current generation stays.

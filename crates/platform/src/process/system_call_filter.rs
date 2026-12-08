@@ -9,6 +9,9 @@ const INSTRUCTIONS_BEFORE_THE_CHECKS: usize = 4;
 const SYSTEM_CALL_NUMBER_OFFSET: u32 = 0;
 const ARCHITECTURE_OFFSET: u32 = 4;
 
+const SET_MODE_FILTER: libc::c_uint = 1;
+const FILTER_FLAG_SYNCHRONISE_THREADS: libc::c_ulong = 1;
+
 const KILL_THE_PROCESS: u32 = 0x8000_0000;
 const ALLOW: u32 = 0x7fff_0000;
 const REFUSE_AS_NOT_PERMITTED: u32 = 0x0005_0000 | 1;
@@ -86,26 +89,30 @@ impl SystemCallFilter {
         Some(Self { instructions })
     }
 
-    pub(super) fn install_on_this_process(&self) -> io::Result<()> {
+    pub(super) fn install_on_every_thread_of_this_process(&self) -> io::Result<()> {
         let program = libc::sock_fprog {
             len: u16::try_from(self.instructions.len())
                 .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
             filter: self.instructions.as_ptr().cast_mut(),
         };
         // SAFETY: the kernel copies `len` instructions from `filter`, which points into
-        // this filter's own vector of exactly that many and lives for the whole call; it
-        // writes nothing back.
+        // this filter's own vector of exactly that many and lives for the whole call, and
+        // writes nothing back; with TSYNC it installs the filter on every thread of this
+        // process or, returning a thread's number, on none.
         let installed = unsafe {
-            libc::prctl(
-                libc::PR_SET_SECCOMP,
-                libc::SECCOMP_MODE_FILTER,
+            libc::syscall(
+                libc::SYS_seccomp,
+                SET_MODE_FILTER,
+                FILTER_FLAG_SYNCHRONISE_THREADS,
                 &raw const program,
             )
         };
-        if installed == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
+        match installed {
+            0 => Ok(()),
+            refused_by_a_thread if refused_by_a_thread > 0 => {
+                Err(io::Error::from_raw_os_error(libc::EBUSY))
+            }
+            _ => Err(io::Error::last_os_error()),
         }
     }
 }

@@ -1,6 +1,8 @@
 use std::io;
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::stopwatch::Stopwatch;
 
 const WAIT_BETWEEN_REAPS: Duration = Duration::from_millis(5);
 pub(super) const TIME_TO_END_THE_GROUP: Duration = Duration::from_secs(5);
@@ -51,7 +53,7 @@ impl Drop for ChildGroup {
 }
 
 fn reap_every_member(group: libc::pid_t, within: Duration) -> io::Result<()> {
-    let started_at = Instant::now();
+    let started_at = Stopwatch::start();
     loop {
         let mut status: libc::c_int = 0;
         // SAFETY: waitpid writes one int into `status`, which lives for the whole call; a
@@ -112,7 +114,7 @@ pub(super) fn keep_every_descendant_in_the_group(command: &mut Command) -> io::R
     unsafe {
         command.pre_exec(move || {
             forbid_new_privileges()?;
-            filter.install_on_this_process()
+            filter.install_on_every_thread_of_this_process()
         })
     };
     Ok(())

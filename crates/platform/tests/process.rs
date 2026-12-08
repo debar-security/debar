@@ -5,6 +5,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+use debar_platform::process::confine_this_process;
 use debar_platform::process::{
     ChildEnd, HowItEnded, MOST_ERROR_OUTPUT_KEPT, ProcessError, Program, run_to_end,
 };
@@ -194,6 +196,36 @@ fn a_child_and_its_descendant_still_running_at_its_time_are_ended_and_reaped() {
         !Path::new("/proc").join(descendant).exists(),
         "the descendant {descendant} still exists after the child ran out of time"
     );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn no_member_of_a_child_s_group_can_start_a_session() {
+    let end = run_child(&["start-a-session"], ENOUGH_TIME);
+    assert_eq!(reported_lines(&end), ["start a session: refused"]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot read this process's threads")]
+fn a_process_running_more_than_one_thread_is_refused_confinement() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let other_thread = std::thread::spawn(move || {
+        let _ = held.recv();
+    });
+
+    let confined = confine_this_process(&[], &[]);
+
+    assert!(
+        matches!(
+            confined,
+            Err(ProcessError::ConfinementNeedsOneThread { threads }) if threads >= 2
+        ),
+        "{confined:?}"
+    );
+    drop(release);
+    other_thread.join().unwrap();
 }
 
 #[test]

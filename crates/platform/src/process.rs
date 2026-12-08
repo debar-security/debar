@@ -20,9 +20,10 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::filesystem::PlainFileName;
+use crate::stopwatch::Stopwatch;
 use crate::threads::{ThreadsError, start_thread};
 
 pub use confinement::{Confinement, MissingFilter, NotEnforced, confine_this_process};
@@ -116,6 +117,9 @@ pub enum ProcessError {
         step: &'static str,
         reason: io::Error,
     },
+    ConfinementNeedsOneThread {
+        threads: usize,
+    },
 }
 
 impl fmt::Display for ProcessError {
@@ -167,6 +171,10 @@ impl fmt::Display for ProcessError {
             Self::Confinement { step, reason } => {
                 write!(formatter, "cannot confine this process ({step}): {reason}")
             }
+            Self::ConfinementNeedsOneThread { threads } => write!(
+                formatter,
+                "cannot confine this process: it runs {threads} threads, and its confinement holds only for a process confined while it has one"
+            ),
         }
     }
 }
@@ -190,7 +198,7 @@ fn run_to_end_starting_the_reader_by(
     time_allowed: Duration,
     start_reader: impl FnOnce(ReaderWork) -> Result<ReaderHandle, ThreadsError>,
 ) -> Result<ChildEnd, ProcessError> {
-    let started_at = Instant::now();
+    let started_at = Stopwatch::start();
     let start_failed = |reason| ProcessError::Start {
         program: program.path.clone(),
         reason,
@@ -227,15 +235,15 @@ fn run_to_end_starting_the_reader_by(
         },
         None => None,
     };
-    let waited = wait_within(group.leader(), &program.path, started_at, time_allowed);
+    let waited = wait_within(group.leader(), &program.path, &started_at, time_allowed);
     let ended = group
         .end_and_reap_every_member(TIME_TO_END_THE_GROUP)
         .map_err(end_failed);
-    let how = waited?;
     ended?;
+    let how = waited?;
     let error_output = match error_output {
         Some(reader) => reader.finish_by(
-            started_at,
+            &started_at,
             time_allowed.saturating_add(GRACE_FOR_ERROR_OUTPUT),
             &program.path,
         )?,
@@ -272,7 +280,7 @@ impl ErrorOutput {
 
     fn finish_by(
         mut self,
-        started_at: Instant,
+        started_at: &Stopwatch,
         deadline: Duration,
         program: &Path,
     ) -> Result<Vec<u8>, ProcessError> {
@@ -321,7 +329,7 @@ fn read_until_closed_or_stopped(mut pipe: ReadablePipe, stop: &AtomicBool) -> io
 fn wait_within(
     child: &mut Child,
     program: &Path,
-    started_at: Instant,
+    started_at: &Stopwatch,
     time_allowed: Duration,
 ) -> Result<HowItEnded, ProcessError> {
     loop {

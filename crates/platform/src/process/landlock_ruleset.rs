@@ -125,7 +125,8 @@ impl LandlockRuleset {
 
     pub(super) fn restrict_this_process(self) -> io::Result<()> {
         // SAFETY: landlock_restrict_self reads no memory; it applies the ruleset the open
-        // descriptor names to this thread, and so to every process it starts.
+        // descriptor names to the calling thread only, and to every thread and process that
+        // thread starts afterwards.
         let restricted = unsafe {
             libc::syscall(
                 libc::SYS_landlock_restrict_self,
