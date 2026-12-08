@@ -41,7 +41,7 @@ What Debar writes to disk when a scan's produced bytes do not fit in memory, and
 
 - The spill directory is used only if it is owned by the user Debar runs as or by the administrator.
 - One that a group or other users may write is used only if its sticky bit is set, so that no other user can rename or remove what Debar makes in it.
-- Its path may pass through symbolic links; what is checked is the directory it reaches.
+- Its path is opened one component at a time, and a symbolic link or a parent step (`..`) anywhere in it is refused.
 - A refused spill directory fails the spill's setup, naming it and why.
 
 ## Setting Up The Spill Removes Spill Directories Left By Ended Processes, And Nothing Else

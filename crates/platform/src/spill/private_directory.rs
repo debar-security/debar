@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::SpillSetupError;
-use super::directory_descriptor::{ChildFile, DirectoryDescriptor};
+use super::directory_descriptor::{ChildFile, DirectoryDescriptor, NotOpenedWithoutLinks};
 use crate::effective_user::EffectiveUser;
 use crate::randomness::fill_with_random_bytes;
 
@@ -20,10 +20,12 @@ const DEEPEST_LEVEL_SWEPT: usize = 16;
 const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
 const STICKY: u32 = 0o1000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RearrangeableBy {
-    ItsOwner(u32),
-    AnyoneWhoMayWriteIt,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotTrustedBecause {
+    OwnedBy(u32),
+    WritableByOthersWithoutStickyBit,
+    ALinkInItsPath(PathBuf),
+    AParentStepInItsPath,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -184,24 +186,37 @@ fn open_the_spill_directory(
         path: spill_directory.to_path_buf(),
         reason,
     };
-    let spill = DirectoryDescriptor::open(spill_directory).map_err(failed)?;
+    let not_trusted = |because| SpillSetupError::SpillDirectoryNotTrusted {
+        spill_directory: spill_directory.to_path_buf(),
+        because,
+    };
+    let spill =
+        DirectoryDescriptor::open_without_links(spill_directory).map_err(
+            |refused| match refused {
+                NotOpenedWithoutLinks::ALinkInItsPath(link) => {
+                    not_trusted(NotTrustedBecause::ALinkInItsPath(link))
+                }
+                NotOpenedWithoutLinks::AParentStepInItsPath => {
+                    not_trusted(NotTrustedBecause::AParentStepInItsPath)
+                }
+                NotOpenedWithoutLinks::Failed(reason) => failed(reason),
+            },
+        )?;
     let found = spill.metadata().map_err(failed)?;
-    match who_else_could_rearrange(&found) {
+    match why_not_trusted(&found) {
         None => Ok(spill),
-        Some(because) => Err(SpillSetupError::SpillDirectoryNotTrusted {
-            spill_directory: spill_directory.to_path_buf(),
-            because,
-        }),
+        Some(because) => Err(not_trusted(because)),
     }
 }
 
-fn who_else_could_rearrange(spill_directory: &Metadata) -> Option<RearrangeableBy> {
+fn why_not_trusted(spill_directory: &Metadata) -> Option<NotTrustedBecause> {
     if !EffectiveUser::of_this_process().trusts_files_owned_by(spill_directory.uid()) {
-        return Some(RearrangeableBy::ItsOwner(spill_directory.uid()));
+        return Some(NotTrustedBecause::OwnedBy(spill_directory.uid()));
     }
     let others_may_write = spill_directory.mode() & WRITABLE_BY_GROUP_OR_OTHERS != 0;
     let only_owners_rename = spill_directory.mode() & STICKY != 0;
-    (others_may_write && !only_owners_rename).then_some(RearrangeableBy::AnyoneWhoMayWriteIt)
+    (others_may_write && !only_owners_rename)
+        .then_some(NotTrustedBecause::WritableByOthersWithoutStickyBit)
 }
 
 fn publish(
@@ -248,15 +263,16 @@ fn take_the_lock(
     spill: &DirectoryDescriptor,
     being_made_name: &OsStr,
 ) -> io::Result<Option<(DirectoryDescriptor, File)>> {
-    let directory = match spill.open_child_directory(being_made_name) {
-        Ok(directory) => directory,
-        Err(reason) if was_put_in_its_place(spill, being_made_name, &reason) => return Ok(None),
+    let place = match spill.open_child_place(being_made_name) {
+        Ok(place) => place,
+        Err(reason) if was_put_in_its_place(&reason) => return Ok(None),
         Err(reason) => return Err(reason),
     };
-    if !is_this_users_directory(&directory.metadata()?) {
+    if !is_this_users_directory(&place.metadata()?) {
         return Ok(None);
     }
-    directory.set_mode(ONLY_THIS_USER)?;
+    place.set_mode(ONLY_THIS_USER)?;
+    let directory = place.opened_for_reading()?;
     let mode = directory.metadata()?.mode() & PERMISSION_BITS;
     if mode != ONLY_THIS_USER {
         return Err(io::Error::other(format!(
@@ -287,14 +303,11 @@ fn take_the_lock(
     }
 }
 
-fn was_put_in_its_place(spill: &DirectoryDescriptor, name: &OsStr, opening: &io::Error) -> bool {
-    match opening.raw_os_error() {
-        Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR) => true,
-        Some(libc::EACCES) => !spill
-            .child_identity(name)
-            .is_ok_and(|found| is_this_users_directory(&found)),
-        _ => false,
-    }
+fn was_put_in_its_place(opening: &io::Error) -> bool {
+    matches!(
+        opening.raw_os_error(),
+        Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR)
+    )
 }
 
 fn is_this_users_directory(found: &Metadata) -> bool {
@@ -492,12 +505,12 @@ mod tests {
         std::fs::create_dir(&left).unwrap();
         std::fs::set_permissions(&left, Permissions::from_mode(ONLY_THIS_USER)).unwrap();
         std::fs::write(left.join(LOCK_FILE), b"").unwrap();
-        let opened = DirectoryDescriptor::open(&left).unwrap();
+        let opened = DirectoryDescriptor::open_without_links(&left).unwrap();
         (left, opened)
     }
 
     fn spill_of(left: &Path) -> (DirectoryDescriptor, OsString) {
-        let spill = DirectoryDescriptor::open(left.parent().unwrap()).unwrap();
+        let spill = DirectoryDescriptor::open_without_links(left.parent().unwrap()).unwrap();
         (spill, left.file_name().unwrap().to_os_string())
     }
 
@@ -621,7 +634,7 @@ mod tests {
         let (left, _) = a_left_directory(test);
         std::fs::remove_dir_all(&left).unwrap();
         let spill_directory = left.parent().unwrap().to_path_buf();
-        let spill = DirectoryDescriptor::open(&spill_directory).unwrap();
+        let spill = DirectoryDescriptor::open_without_links(&spill_directory).unwrap();
         (spill_directory, spill)
     }
 
@@ -718,6 +731,30 @@ mod tests {
         );
         assert!(holds_its_lock(&directory, &lock).unwrap());
         assert!(spill_directory.join(&name).join(LOCK_FILE).is_file());
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH, list a descriptor through /proc or tell the effective user"
+    )]
+    fn a_directory_made_with_no_permissions_by_the_umask_is_taken_private_and_locked() {
+        let (spill_directory, spill) = a_spill_directory("umask-took-everything");
+        let name = being_made_name();
+        spill.make_child_directory(&name, 0).unwrap();
+
+        let (directory, lock) = take_the_lock(&spill, &name).unwrap().unwrap();
+
+        assert_eq!(
+            directory.metadata().unwrap().mode() & PERMISSION_BITS,
+            ONLY_THIS_USER
+        );
+        assert!(holds_its_lock(&directory, &lock).unwrap());
+        assert_eq!(
+            std::fs::read_dir(&spill_directory).unwrap().count(),
+            1,
+            "nothing but the directory it made"
+        );
     }
 
     #[test]

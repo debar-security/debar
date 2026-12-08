@@ -18,7 +18,7 @@ use debar_platform::spill::{
     CHUNK_BYTES, ChunkPlace, OpeningError, PAGE_BYTES, PageInChunk, SLOT_BYTES, Slot, Spill,
     SpillFile, SpillReadError, SpilledContent,
 };
-use debar_platform::spill::{RearrangeableBy, SpillSetupError, SweepOutcome};
+use debar_platform::spill::{NotTrustedBecause, SpillSetupError, SweepOutcome};
 
 const MARKER: &[u8] = b"PLAIN-SPILLED-BYTES-";
 const ANOTHER_USER: u32 = 54_321;
@@ -419,50 +419,166 @@ fn the_private_spill_directory_is_made_under_a_random_name_for_this_user_alone_a
     });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PutInItsPlace {
+    ALink,
+    AFile,
+    AnotherUsersDirectory,
+}
+
+const EACH_THING_PUT: [PutInItsPlace; 3] = [
+    PutInItsPlace::ALink,
+    PutInItsPlace::AFile,
+    PutInItsPlace::AnotherUsersDirectory,
+];
+
+const PUT_IN_A_FILE: &[u8] = b"put in place of a directory being made";
+
+struct EndsSubstitutingWhenDropped<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for EndsSubstitutingWhenDropped<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+struct SubstitutionPlaces {
+    spill_directory: PathBuf,
+    elsewhere: PathBuf,
+    moved_away: PathBuf,
+}
+
 fn substitutions_at_its_being_made_name_draw_another(requirement: &str) {
-    const MOST_SUBSTITUTIONS: usize = 8;
-    let spill_directory = scratch_directory("private-being-made-substituted");
-    let elsewhere = scratch_directory("private-being-made-elsewhere");
-    let setting_up_done = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let substituting = scope.spawn(|| {
-            let mut put = Vec::new();
-            while put.len() < MOST_SUBSTITUTIONS
-                && !setting_up_done.load(std::sync::atomic::Ordering::Relaxed)
-            {
-                for entry in std::fs::read_dir(&spill_directory).unwrap() {
-                    let name = entry.unwrap().file_name();
-                    if !name.to_string_lossy().starts_with("debar-spill-making-") {
-                        continue;
-                    }
-                    let being_made = spill_directory.join(&name);
-                    let stashed = elsewhere.with_file_name(format!("stashed-{}", put.len()));
-                    if std::fs::rename(&being_made, &stashed).is_ok()
-                        && std::os::unix::fs::symlink(&elsewhere, &being_made).is_ok()
-                    {
-                        put.push(name);
-                    }
-                }
-            }
-            put
-        });
-        let spills: Vec<Spill> = (0..16).map(|_| set_up_in(&spill_directory, 1)).collect();
-        setting_up_done.store(true, std::sync::atomic::Ordering::Relaxed);
-        let put = substituting.join().unwrap();
-        for spill in &spills {
-            let private = spill.private_directory().unwrap();
+    const MOST_SET_UPS: usize = 4_000;
+    let on_tmpfs = |test: &str| {
+        let directory = Path::new("/dev/shm")
+            .join(format!("debar-spill-tests-{}", std::process::id()))
+            .join(test);
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    };
+    let places = SubstitutionPlaces {
+        spill_directory: on_tmpfs("private-being-made-substituted"),
+        elsewhere: on_tmpfs("private-being-made-elsewhere"),
+        moved_away: on_tmpfs("private-being-made-moved-away"),
+    };
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (put, set_ups) = std::thread::scope(|scope| {
+        let substituting = scope.spawn(|| substitute_while_set_up(&places, &done));
+        let ends_substituting = EndsSubstitutingWhenDropped(&done);
+        let mut set_ups = 0;
+        while set_ups < MOST_SET_UPS {
+            let spill = set_up_in(&places.spill_directory, 1);
+            let found = std::fs::symlink_metadata(spill.private_directory().unwrap()).unwrap();
             assert!(
-                std::fs::symlink_metadata(&private).unwrap().is_dir(),
-                "{requirement}: every set-up spill holds a directory it made"
+                found.is_dir() && found.uid() != ANOTHER_USER,
+                "{requirement}: a spill set up beside substitutions holds a directory it made"
             );
+            set_ups += 1;
+            if set_ups % 16 == 0 && every_thing_was_put(&places.spill_directory) {
+                break;
+            }
         }
-        assert_eq!(
-            std::fs::read_dir(&elsewhere).unwrap().count(),
-            0,
-            "{requirement}: nothing is made through a link put at its name ({} put)",
-            put.len()
-        );
+        drop(ends_substituting);
+        (substituting.join().unwrap(), set_ups)
     });
+    for thing in EACH_THING_PUT {
+        assert!(
+            put.iter().any(|(kind, _)| *kind == thing),
+            "{requirement}: {thing:?} was put at a name being made within {set_ups} set-ups: {put:?}"
+        );
+    }
+    everything_put_is_kept_as_it_was(requirement, &places, &put);
+}
+
+fn substitute_while_set_up(
+    places: &SubstitutionPlaces,
+    done: &std::sync::atomic::AtomicBool,
+) -> Vec<(PutInItsPlace, std::ffi::OsString)> {
+    let mut put = Vec::new();
+    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+        let Some(name) = std::fs::read_dir(&places.spill_directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .find(|name| {
+                name.to_string_lossy().starts_with("debar-spill-making-")
+                    && !put.iter().any(|(_, put_at)| put_at == name)
+            })
+        else {
+            continue;
+        };
+        let being_made = places.spill_directory.join(&name);
+        let made_by_debar = std::fs::symlink_metadata(&being_made)
+            .is_ok_and(|found| found.is_dir() && found.uid() != ANOTHER_USER);
+        if !made_by_debar || std::fs::rename(&being_made, places.moved_away.join(&name)).is_err() {
+            continue;
+        }
+        let next = EACH_THING_PUT[put.len() % EACH_THING_PUT.len()];
+        let made = match next {
+            PutInItsPlace::ALink => std::os::unix::fs::symlink(&places.elsewhere, &being_made),
+            PutInItsPlace::AFile => std::fs::write(&being_made, PUT_IN_A_FILE),
+            PutInItsPlace::AnotherUsersDirectory => std::fs::create_dir(&being_made)
+                .and_then(|()| std::os::unix::fs::chown(&being_made, Some(ANOTHER_USER), None)),
+        };
+        if made.is_ok() {
+            put.push((next, name));
+        }
+    }
+    put
+}
+
+fn everything_put_is_kept_as_it_was(
+    requirement: &str,
+    places: &SubstitutionPlaces,
+    put: &[(PutInItsPlace, std::ffi::OsString)],
+) {
+    assert_eq!(
+        std::fs::read_dir(&places.elsewhere).unwrap().count(),
+        0,
+        "{requirement}: nothing is made through a link put at its name"
+    );
+    let mut held = Vec::new();
+    for entry in std::fs::read_dir(&places.spill_directory).unwrap() {
+        let path = entry.unwrap().path();
+        let found = path.symlink_metadata().unwrap();
+        if found.is_symlink() {
+            held.push(PutInItsPlace::ALink);
+        } else if found.is_file() {
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                PUT_IN_A_FILE,
+                "{requirement}"
+            );
+            held.push(PutInItsPlace::AFile);
+        } else if found.uid() == ANOTHER_USER {
+            assert_eq!(
+                std::fs::read_dir(&path).unwrap().count(),
+                0,
+                "{requirement}"
+            );
+            held.push(PutInItsPlace::AnotherUsersDirectory);
+        }
+    }
+    for kind in EACH_THING_PUT {
+        assert_eq!(
+            held.iter().filter(|held| **held == kind).count(),
+            put.iter().filter(|(put_kind, _)| *put_kind == kind).count(),
+            "{requirement}: every {kind:?} put is kept"
+        );
+    }
+}
+
+fn every_thing_was_put(spill_directory: &Path) -> bool {
+    let found: Vec<std::fs::Metadata> = std::fs::read_dir(spill_directory)
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.path().symlink_metadata().ok())
+        .collect();
+    found.iter().any(std::fs::Metadata::is_symlink)
+        && found.iter().any(std::fs::Metadata::is_file)
+        && found
+            .iter()
+            .any(|entry| entry.is_dir() && entry.uid() == ANOTHER_USER)
 }
 
 fn a_directory_put_at_its_name_takes_no_spill_file(requirement: &str) {
@@ -711,7 +827,7 @@ fn a_spill_directory_another_user_could_rearrange_is_refused() {
     std::os::unix::fs::chown(&owned_by_another, Some(ANOTHER_USER), None).unwrap();
     assert_eq!(
         refused(&owned_by_another),
-        RearrangeableBy::ItsOwner(ANOTHER_USER),
+        NotTrustedBecause::OwnedBy(ANOTHER_USER),
         "{requirement}: owned by another user"
     );
 
@@ -721,7 +837,7 @@ fn a_spill_directory_another_user_could_rearrange_is_refused() {
             .unwrap();
         assert_eq!(
             refused(&spill_directory),
-            RearrangeableBy::AnyoneWhoMayWriteIt,
+            NotTrustedBecause::WritableByOthersWithoutStickyBit,
             "{requirement}: mode {writable:o} without its sticky bit"
         );
         std::fs::set_permissions(
@@ -732,36 +848,41 @@ fn a_spill_directory_another_user_could_rearrange_is_refused() {
         set_up_in(&spill_directory, 1);
     }
 
-    let reached = scratch_directory("trust-reached-through-a-link");
-    let link = reached.with_file_name("trust-link");
-    let _ = std::fs::remove_file(&link);
-    std::os::unix::fs::symlink(&reached, &link).unwrap();
-    let spill = set_up_in(&link, 1);
-    assert!(
-        spill.private_directory().unwrap().starts_with(&link),
-        "{requirement}: a path through a link to a trusted directory is used"
-    );
-    assert_eq!(
-        std::fs::read_dir(&reached).unwrap().count(),
-        1,
-        "{requirement}"
-    );
+    for target in [Path::new("/dev/shm"), Path::new("/")] {
+        let links = scratch_directory("trust-links");
+        let link = links.join("planted");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let through_the_last = Spill::in_directory(&link, NonZeroUsize::MIN);
+        let through_one_inside = Spill::in_directory(&link.join("tmp"), NonZeroUsize::MIN);
+        for (spill, named) in [(&through_the_last, &link), (&through_one_inside, &link)] {
+            match spill.set_up() {
+                Err(SpillSetupError::SpillDirectoryNotTrusted {
+                    because: NotTrustedBecause::ALinkInItsPath(found),
+                    ..
+                }) => assert_eq!(&found, named, "{requirement}"),
+                other => panic!("{requirement}: a link to {}: {other:?}", target.display()),
+            }
+        }
+        assert!(
+            std::fs::read_dir(target).unwrap().all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("debar-spill-")),
+            "{requirement}: nothing is made where a link points"
+        );
+    }
 
-    let shared = scratch_directory("trust-shared-reached-through-a-link");
-    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
-    let link_to_shared = shared.with_file_name("trust-link-to-shared");
-    let _ = std::fs::remove_file(&link_to_shared);
-    std::os::unix::fs::symlink(&shared, &link_to_shared).unwrap();
-    let spill = Spill::in_directory(&link_to_shared, NonZeroUsize::MIN);
+    let with_a_parent_step = scratch_directory("trust-parent-step").join("..");
     assert!(
         matches!(
-            spill.set_up(),
+            Spill::in_directory(&with_a_parent_step, NonZeroUsize::MIN).set_up(),
             Err(SpillSetupError::SpillDirectoryNotTrusted {
-                because: RearrangeableBy::AnyoneWhoMayWriteIt,
+                because: NotTrustedBecause::AParentStepInItsPath,
                 ..
             })
         ),
-        "{requirement}: the directory a link reaches is what is checked"
+        "{requirement}: a parent step"
     );
 }
 
