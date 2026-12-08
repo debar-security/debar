@@ -13,10 +13,10 @@ use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
 use crate::object::Object;
-use crate::rtf::embedded_objects::{FinishedObject, NativeKind, Progress};
+use crate::rtf::embedded_objects::{FinishedObject, NativeKind, ObjectClass, Progress};
 use crate::rtf::groups::{AfterTheClose, Groups, PausedObject};
 use crate::rtf::package::{PackagedFile, packaged_file};
-use crate::rtf::stored_native::{ChildBytes, ProductionBudget};
+use crate::rtf::stored_native::{ChildBytes, ProductionBudget, StoredNative};
 use crate::rtf::tokens::{Token, Tokeniser, WINDOW_BYTES};
 
 pub struct RtfDocuments;
@@ -160,7 +160,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 self.step = Step::FinishingPausedObjects;
                 return Ok(self.groups.finish_the_current_object());
             }
-            if let Some(finished) = self.follow(token)? {
+            if let Some(finished) = self.follow(token, context)? {
                 return Ok(Some(finished));
             }
         }
@@ -186,9 +186,17 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         self.source.length()
     }
 
-    fn follow(&mut self, token: Token) -> Result<Option<FinishedObject>, ModuleError> {
+    fn follow(
+        &mut self,
+        token: Token,
+        context: &mut ModuleContext,
+    ) -> Result<Option<FinishedObject>, ModuleError> {
         match token {
             Token::GroupOpened => Ok(None),
+            Token::WordDroppedByAnOverflowingParameter => {
+                context.reached_silently(Limit::DamagedStructure);
+                Ok(None)
+            }
             Token::GroupClosed => Ok(match self.groups.close_a_group() {
                 AfterTheClose::Finished(finished) => Some(finished),
                 AfterTheClose::NothingFinished => None,
@@ -254,33 +262,51 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         self.budget.released(native.stored(), context);
         let written = native.written();
         let (start, length) = match finished.kind {
+            NativeKind::Absent => return Ok(ObjectOutcome::NothingInIt),
             NativeKind::Compound => (0, written),
-            NativeKind::Packaged if written < u64::from(finished.declared) => {
-                (0, in_whole_blocks(written, context))
+            NativeKind::Packaged(class) => {
+                match class {
+                    ObjectClass::Package => {}
+                    ObjectClass::Other => context.reached_silently(Limit::NotBuilt),
+                }
+                match self.packaged_range(&native, finished.declared, context)? {
+                    Ok(range) => range,
+                    Err(outcome) => return Ok(outcome),
+                }
             }
-            NativeKind::Packaged => match packaged_file(&native.kept_bytes(), &self.source)? {
-                PackagedFile::At {
-                    start,
-                    declared_length,
-                } => {
-                    let there = written.saturating_sub(start);
-                    let length = if declared_length <= there {
-                        declared_length
-                    } else {
-                        in_whole_blocks(there, context)
-                    };
-                    (start, length)
-                }
-                PackagedFile::Absent => return Ok(ObjectOutcome::NoPackagedFile),
-                PackagedFile::BeyondWhatIsKept => {
-                    return Ok(ObjectOutcome::PackagedFileBeyondWhatIsKept);
-                }
-            },
         };
         Ok(match native.child(start, length) {
             ChildBytes::Kept(bytes) => ObjectOutcome::Child(PartBytes::Kept(bytes)),
             ChildBytes::Empty => ObjectOutcome::NothingInIt,
             ChildBytes::NotKept { length } => ObjectOutcome::NotWhollyKept { length },
+        })
+    }
+
+    fn packaged_range(
+        &self,
+        native: &StoredNative,
+        declared: u32,
+        context: &mut ModuleContext,
+    ) -> Result<Result<(u64, u64), ObjectOutcome<'o>>, ModuleError> {
+        let written = native.written();
+        if written < u64::from(declared) {
+            return Ok(Ok((0, in_whole_blocks(written, context))));
+        }
+        Ok(match packaged_file(&native.kept_bytes(), &self.source)? {
+            PackagedFile::At {
+                start,
+                declared_length,
+            } => {
+                let there = written.saturating_sub(start);
+                let length = if declared_length <= there {
+                    declared_length
+                } else {
+                    in_whole_blocks(there, context)
+                };
+                Ok((start, length))
+            }
+            PackagedFile::Absent => Err(ObjectOutcome::NoPackagedFile),
+            PackagedFile::BeyondWhatIsKept => Err(ObjectOutcome::PackagedFileBeyondWhatIsKept),
         })
     }
 }

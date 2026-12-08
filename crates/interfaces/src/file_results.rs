@@ -322,6 +322,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         }
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
+        | Limit::NotBuilt
         | Limit::DamagedStructure
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds

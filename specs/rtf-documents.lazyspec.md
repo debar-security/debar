@@ -14,6 +14,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - Each OLE1 object in the hex of an `\objdata` destination is an object one level below the document, typed from its bytes, in the order the objects end.
 - An object whose native data starts `D0 CF` is that native data; any other is read as a packaged file, and the object is the file it packages.
 - A packaged object holding no file yields nothing and reports damaged structure.
+- An object whose class is not `Package` and whose native data does not start `D0 CF` is read the same way, and names `not-built`, since its native data is not read as its own class.
 - A detection in an object is reported on it, and the container it is tested in is the RTF document.
 
 ## RTF Object Data Starts Only Where The Reference Starts It
@@ -21,6 +22,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - `\objdata` starts object data only when followed by exactly one space, and only after an `\object` control word ended by anything but a letter or white space, anywhere earlier in the document.
 - A `}` without its `{` forgets every `\object` before it.
 - Control words are matched whatever their case.
+- A control word whose parameter overflows is dropped, and reports damaged structure.
 
 ## RTF Object Data Is Read Through Whatever Interrupts Its Hex
 
@@ -42,6 +44,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - An object whose class name is longer than 64 bytes yields nothing, and neither does anything after it in the same `\objdata` destination.
 - The eight bytes after the class name are skipped only when the run of hex holding them, up to the next `{`, `}` or `\` or the next 8,192-byte boundary of the file, still has eight bytes to give; otherwise the rest of that run is dropped and eight bytes are skipped from the next.
 - Each such drop, and a native object whose first decoded byte `D0` ends its run, reports damaged structure.
+- An object declaring a native size of 0 yields nothing and names nothing.
 
 ## RTF Objects Waiting In Outer Groups Share The Room Left To Scan
 

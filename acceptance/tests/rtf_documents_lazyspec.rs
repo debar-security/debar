@@ -188,6 +188,25 @@ fn an_rtf_documents_embedded_objects_are_scanned_as_objects_of_their_own() {
     );
     assert_eq!(limits_of(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
 
+    let matching_nothing = text_holding(b"nothing", "a file in another class", 300);
+    let in_another_class = embedding(&hex(&ole1_object(
+        b"Equation.3\0",
+        &package("payload.txt", &matching_nothing),
+    )));
+    assert_eq!(
+        found_with_limits(&directory, &compiled.image, &in_another_class),
+        (
+            vec![sha256(&matching_nothing)],
+            vec!["not-built".to_owned()]
+        ),
+        "{REQUIREMENT}: native data of another class is read as a package, and named as not read as itself"
+    );
+    assert_eq!(
+        native_verdict(&directory, &compiled.image, &in_another_class),
+        (json!("NotWhollyScanned"), json!(["NotBuilt"])),
+        "{REQUIREMENT}"
+    );
+
     let mut shifted = b" ".to_vec();
     shifted.extend_from_slice(&embedding(&hex(&packaged(&payload))));
     let found = objects(&directory, &compiled.image, &shifted);
@@ -208,6 +227,14 @@ fn an_rtf_documents_embedded_objects_are_scanned_as_objects_of_their_own() {
         children(&found).is_empty(),
         "{REQUIREMENT}: an RTF typed without its signature at the start is not opened"
     );
+}
+
+fn native_verdict(directory: &Path, image: &Path, rtf: &[u8]) -> (Value, Value) {
+    let input = directory.join("native-input");
+    write_file(&input, rtf).unwrap();
+    let seen = seen_by_signatures(image, &input, "1MiB").unwrap();
+    let report = &seen[seen.len() - 2];
+    (report["verdict"].clone(), report["limits"].clone())
 }
 
 fn children_of<'v>(found: &'v [Value], parent: &Value) -> Vec<&'v Value> {
@@ -251,6 +278,33 @@ fn rtf_object_data_starts_only_where_the_reference_starts_it() {
     ] {
         assert!(found_in(without_a_start).is_empty(), "{REQUIREMENT}");
     }
+
+    let dropped_by_its_parameter = format!(
+        "{{\\rtf1{{\\object9999999999999999999{{\\*\\objdata {}}}}}}}",
+        hex(&packaged(&text_holding(
+            b"nothing",
+            "after a dropped word",
+            300
+        )))
+    );
+    assert_eq!(
+        found_with_limits(
+            &directory,
+            &compiled.image,
+            dropped_by_its_parameter.as_bytes()
+        ),
+        (vec![], vec!["damaged-structure".to_owned()]),
+        "{REQUIREMENT}: a word dropped by an overflowing parameter"
+    );
+    assert_eq!(
+        native_verdict(
+            &directory,
+            &compiled.image,
+            dropped_by_its_parameter.as_bytes()
+        ),
+        (json!("NotWhollyScanned"), json!(["DamagedStructure"])),
+        "{REQUIREMENT}: a word dropped by an overflowing parameter"
+    );
 }
 
 #[test]
@@ -370,7 +424,7 @@ fn an_rtf_object_cut_short_is_scanned_as_far_as_it_goes() {
 
     let matching_nothing = text_holding(b"nothing", "content no signature matches", 10_000);
     let cut_short_matching_nothing =
-        [ole1_header(b"Paint\0", 20_000), matching_nothing.clone()].concat();
+        [ole1_header(b"Package\0", 20_000), matching_nothing.clone()].concat();
     let run_past_matching_nothing = ole1_object(
         b"Package\0",
         &package_declaring("payload.txt", &matching_nothing, 50_000),
@@ -385,15 +439,9 @@ fn an_rtf_object_cut_short_is_scanned_as_far_as_it_goes() {
             embedding(&hex(&run_past_matching_nothing)),
         ),
     ] {
-        let input = directory.join("native-input");
-        write_file(&input, &rtf).unwrap();
-        let seen = seen_by_signatures(&compiled.image, &input, "1MiB").unwrap();
-        let [.., report, _ending] = seen.as_slice() else {
-            panic!("{REQUIREMENT}: the scan printed no report");
-        };
         assert_eq!(
-            (&report["verdict"], &report["limits"]),
-            (&json!("NotWhollyScanned"), &json!(["DamagedStructure"])),
+            native_verdict(&directory, &compiled.image, &rtf),
+            (json!("NotWhollyScanned"), json!(["DamagedStructure"])),
             "{REQUIREMENT}: {case} loses its tail past whole blocks, so it is not wholly scanned"
         );
     }
@@ -480,7 +528,22 @@ fn an_rtf_object_header_is_read_only_as_the_reference_reads_it() {
         hex(&text_holding(b"MEMBERBODY", "after a lone first byte", 298))
     );
     let (_, limits) = found_with_limits(&directory, &compiled.image, &embedding(&compound_start));
-    assert_eq!(limits, damaged, "{REQUIREMENT}");
+    assert_eq!(
+        limits,
+        ["damaged-structure", "not-built"],
+        "{REQUIREMENT}: a lone first byte leaves the native data read as a package"
+    );
+
+    let declaring_nothing = format!(
+        "{}{}",
+        hex(&ole1_object(b"Package\0", &[])),
+        hex(&packaged(&payload))
+    );
+    assert_eq!(
+        found_with_limits(&directory, &compiled.image, &embedding(&declaring_nothing)),
+        (vec![sha256(&payload)], vec![]),
+        "{REQUIREMENT}: an object declaring no native data yields nothing and names nothing"
+    );
 }
 
 #[test]

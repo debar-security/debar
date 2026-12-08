@@ -3,8 +3,10 @@ use crate::rtf::stored_native::{StoredNative, Writer};
 
 const MAGIC_BYTES: usize = 8;
 const LONGEST_CLASS_NAME: u32 = 64;
+const LONGEST_CLASS_NAME_BYTES: usize = 64;
 const TOPIC_AND_ITEM_LENGTH_BYTES: usize = 8;
 const COMPOUND_FILE_START: [u8; 2] = [0xd0, 0xcf];
+const PACKAGE_CLASS_NAME: &[u8] = b"Package";
 
 #[derive(Debug, Default)]
 pub struct EmbeddedObjects {
@@ -16,10 +18,10 @@ pub struct EmbeddedObjects {
 enum Header {
     Magic { read: usize },
     ClassNameLength(LengthField),
-    ClassName { length: u32, read: u32 },
+    ClassName(ClassNameBeingRead),
     ClassNameTooLong,
-    TopicAndItemLengths,
-    NativeSize(LengthField),
+    TopicAndItemLengths(ObjectClass),
+    NativeSize(ObjectClass, LengthField),
     Native(NativeBeingWritten),
 }
 
@@ -36,7 +38,21 @@ struct LengthField {
 }
 
 #[derive(Debug)]
+struct ClassNameBeingRead {
+    length: u32,
+    read: u32,
+    name: [u8; LONGEST_CLASS_NAME_BYTES],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectClass {
+    Package,
+    Other,
+}
+
+#[derive(Debug)]
 struct NativeBeingWritten {
+    class: ObjectClass,
     declared: u32,
     still_to_come: u32,
     kind: Option<NativeKind>,
@@ -45,8 +61,9 @@ struct NativeBeingWritten {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeKind {
+    Absent,
     Compound,
-    Packaged,
+    Packaged(ObjectClass),
 }
 
 #[derive(Debug)]
@@ -115,37 +132,43 @@ impl EmbeddedObjects {
                         writer.content_dropped();
                         Header::ClassNameTooLong
                     } else {
-                        Header::ClassName { length, read: 0 }
+                        Header::ClassName(ClassNameBeingRead {
+                            length,
+                            read: 0,
+                            name: [0; LONGEST_CLASS_NAME_BYTES],
+                        })
                     };
                 }
             }
-            Header::ClassName { length, read } => {
-                let wanted = usize::try_from(length.saturating_sub(*read)).unwrap_or(usize::MAX);
-                let now = left.len().min(wanted);
-                *read = read.saturating_add(u32::try_from(now).unwrap_or(u32::MAX));
-                *taken = taken.saturating_add(now);
-                if *read == *length {
-                    self.header = Header::TopicAndItemLengths;
+            Header::ClassName(class_name) => {
+                if let Some(class) = class_name.read_from(left, taken) {
+                    self.header = Header::TopicAndItemLengths(class);
                 }
             }
             Header::ClassNameTooLong => *taken = taken.saturating_add(left.len()),
-            Header::TopicAndItemLengths => {
+            Header::TopicAndItemLengths(class) => {
                 if left.len() >= TOPIC_AND_ITEM_LENGTH_BYTES {
                     *taken = taken.saturating_add(TOPIC_AND_ITEM_LENGTH_BYTES);
-                    self.header = Header::NativeSize(LengthField::default());
+                    self.header = Header::NativeSize(*class, LengthField::default());
                 } else {
                     writer.content_dropped();
                     *taken = taken.saturating_add(left.len());
                 }
             }
-            Header::NativeSize(field) => {
+            Header::NativeSize(class, field) => {
                 if let Some(declared) = field.read_from(left, taken) {
-                    self.header = Header::Native(NativeBeingWritten {
+                    let native = NativeBeingWritten {
+                        class: *class,
                         declared,
                         still_to_come: declared,
                         kind: None,
                         stored: StoredNative::default(),
-                    });
+                    };
+                    if declared == 0 {
+                        self.header = Header::default();
+                        return Ok(Some(native.finished()));
+                    }
+                    self.header = Header::Native(native);
                 }
             }
             Header::Native(native) => {
@@ -166,10 +189,10 @@ impl EmbeddedObjects {
             Header::Native(native) => Some(&mut native.stored),
             Header::Magic { .. }
             | Header::ClassNameLength(_)
-            | Header::ClassName { .. }
+            | Header::ClassName(_)
             | Header::ClassNameTooLong
-            | Header::TopicAndItemLengths
-            | Header::NativeSize(_) => None,
+            | Header::TopicAndItemLengths(_)
+            | Header::NativeSize(..) => None,
         }
     }
 
@@ -178,10 +201,10 @@ impl EmbeddedObjects {
             Header::Native(native) => Some(native.finished()),
             Header::Magic { .. }
             | Header::ClassNameLength(_)
-            | Header::ClassName { .. }
+            | Header::ClassName(_)
             | Header::ClassNameTooLong
-            | Header::TopicAndItemLengths
-            | Header::NativeSize(_) => None,
+            | Header::TopicAndItemLengths(_)
+            | Header::NativeSize(..) => None,
         }
     }
 }
@@ -199,6 +222,41 @@ impl LengthField {
     }
 }
 
+impl ClassNameBeingRead {
+    fn read_from(&mut self, left: &[u8], taken: &mut usize) -> Option<ObjectClass> {
+        let wanted = usize::try_from(self.length.saturating_sub(self.read)).unwrap_or(usize::MAX);
+        let now = left.get(..left.len().min(wanted)).unwrap_or_default();
+        let at = usize::try_from(self.read).unwrap_or(usize::MAX);
+        if let Some(into) = self
+            .name
+            .get_mut(at..)
+            .and_then(|rest| rest.get_mut(..now.len()))
+        {
+            into.copy_from_slice(now);
+        }
+        self.read = self
+            .read
+            .saturating_add(u32::try_from(now.len()).unwrap_or(u32::MAX));
+        *taken = taken.saturating_add(now.len());
+        (self.read == self.length).then(|| self.class())
+    }
+
+    fn class(&self) -> ObjectClass {
+        let read = usize::try_from(self.read).unwrap_or(usize::MAX);
+        let name = self.name.get(..read).unwrap_or_default();
+        let ending = name
+            .iter()
+            .rposition(|&byte| byte != 0)
+            .map_or(0, |last| last.saturating_add(1));
+        let without_its_ending = name.get(..ending).unwrap_or_default();
+        if without_its_ending == PACKAGE_CLASS_NAME {
+            ObjectClass::Package
+        } else {
+            ObjectClass::Other
+        }
+    }
+}
+
 impl NativeBeingWritten {
     fn write(
         &mut self,
@@ -213,7 +271,7 @@ impl NativeBeingWritten {
             self.kind = Some(if left.starts_with(&COMPOUND_FILE_START) {
                 NativeKind::Compound
             } else {
-                NativeKind::Packaged
+                NativeKind::Packaged(self.class)
             });
         }
         let wanted = usize::try_from(self.still_to_come).unwrap_or(usize::MAX);
@@ -229,7 +287,7 @@ impl NativeBeingWritten {
     fn finished(mut self) -> FinishedObject {
         self.stored.close_the_open_piece();
         FinishedObject {
-            kind: self.kind.unwrap_or(NativeKind::Compound),
+            kind: self.kind.unwrap_or(NativeKind::Absent),
             declared: self.declared,
             native: self.stored,
         }

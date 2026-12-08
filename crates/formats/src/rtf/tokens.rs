@@ -11,6 +11,7 @@ pub enum Token {
     GroupClosed,
     ObjectWord,
     ObjectDataWord,
+    WordDroppedByAnOverflowingParameter,
     Text { start: usize, end: usize },
 }
 
@@ -126,17 +127,16 @@ impl Tokeniser {
     fn in_a_parameter(&mut self, read: &mut usize, byte: u8) -> Option<Token> {
         if byte.is_ascii_digit() {
             let digit = i64::from(byte.saturating_sub(b'0'));
-            match self
+            let Some(parameter) = self
                 .parameter
                 .checked_mul(10)
                 .and_then(|tens| tens.checked_add(digit))
-            {
-                Some(parameter) => {
-                    self.parameter = parameter;
-                    *read = read.saturating_add(1);
-                }
-                None => self.reading = Reading::Between,
-            }
+            else {
+                self.reading = Reading::Between;
+                return Some(Token::WordDroppedByAnOverflowingParameter);
+            };
+            self.parameter = parameter;
+            *read = read.saturating_add(1);
             return None;
         }
         if byte.is_ascii_alphabetic() {

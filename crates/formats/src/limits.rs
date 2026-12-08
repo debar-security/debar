@@ -11,6 +11,7 @@ pub enum Limit {
     LargestDecoderHistory,
     LargestDecodedFolder,
     UndecodedCompression,
+    NotBuilt,
     DamagedStructure,
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
