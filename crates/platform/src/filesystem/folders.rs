@@ -276,28 +276,21 @@ fn read_file_or_pipe_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>,
     let not_a_file_or_pipe = || TimedReadError::NotAFileOrPipe {
         path: path.to_path_buf(),
     };
-    let seen = std::fs::symlink_metadata(path).map_err(unreadable)?;
-    let is_a_pipe = seen.file_type().is_fifo();
-    if !(seen.file_type().is_file() || is_a_pipe) {
-        return Err(not_a_file_or_pipe());
-    }
-    let opened = OpenOptions::new()
+    let located = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
         .open(path)
         .map_err(unreadable)?;
-    let held = opened.metadata().map_err(unreadable)?;
-    if (held.dev(), held.ino()) != (seen.dev(), seen.ino())
-        || held.file_type().is_fifo() != is_a_pipe
-    {
+    let located_as = located.metadata().map_err(unreadable)?;
+    if !(located_as.file_type().is_file() || located_as.file_type().is_fifo()) {
         return Err(not_a_file_or_pipe());
     }
-    let file = if is_a_pipe {
-        File::open(Path::new(OPEN_DESCRIPTORS).join(opened.as_raw_fd().to_string()))
-            .map_err(unreadable)?
-    } else {
-        opened
-    };
+    let file = File::open(Path::new(OPEN_DESCRIPTORS).join(located.as_raw_fd().to_string()))
+        .map_err(unreadable)?;
+    let opened_as = file.metadata().map_err(unreadable)?;
+    if (opened_as.dev(), opened_as.ino()) != (located_as.dev(), located_as.ino()) {
+        return Err(not_a_file_or_pipe());
+    }
     let mut contents = Vec::new();
     file.take(most_bytes.saturating_add(1))
         .read_to_end(&mut contents)

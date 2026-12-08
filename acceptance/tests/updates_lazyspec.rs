@@ -347,6 +347,27 @@ fn an_update_refuses_a_set_whose_newest_signature_is_older_than_update_max_age()
         text(&output.stderr).contains("update.max-age"),
         "{REQUIREMENT}: {output:?}"
     );
+
+    let no_pinned_database_is_fresher_than_daily =
+        Command::new(option_env!("CARGO").unwrap_or("cargo"))
+            .args([
+                "test",
+                "--locked",
+                "--package",
+                "debar-updater",
+                "--lib",
+                "--",
+                "--exact",
+                "database_set::tests::a_stale_daily_beside_a_fresh_database_is_refused",
+            ])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .unwrap();
+    assert!(
+        no_pinned_database_is_fresher_than_daily.status.success()
+            && text(&no_pinned_database_is_fresher_than_daily.stdout).contains("1 passed"),
+        "{REQUIREMENT}: a stale daily beside a fresh database: {no_pinned_database_is_fresher_than_daily:?}"
+    );
 }
 
 #[test]

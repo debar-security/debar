@@ -38,6 +38,7 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 
 - The age is counted from the newest time a publisher signed a database in the set.
 - `unbounded` takes a set of any age.
+- A database the format expects to move, such as `daily`, is itself refused when older than `update.max-age`.
 
 ## The Compile Runs In Its Own Process Within update.compile-memory And update.compile-time
 
