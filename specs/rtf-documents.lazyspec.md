@@ -57,7 +57,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - Each piece an object's bytes are kept in counts as 128 bytes more, so an object kept in many small pieces reaches the same bound.
 - The records kept for groups opened inside object data while an object waits count against the same bound.
 - The room an object's kept bytes take while it waits is not given to the objects scanned meanwhile, nor to anything inside them; one refused for want of it names the bound.
-- A packaged file handed on holds no more of the kept bytes than its own while it is scanned.
+- While a packaged file handed on is scanned, the rest of the kept bytes it was read from count against the bound for everything kept beneath it, but not against the room it is itself scanned in.
 - An object whose bytes were not all kept names the bound among the limits reached, with no limit alert, even when the packaged file it hands on lies within what was kept.
 - A child not wholly kept is not scanned, and the scan also names any limit the child itself passes.
 

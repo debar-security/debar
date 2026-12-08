@@ -1032,7 +1032,8 @@ fn package_with_a_long_label(label_bytes: usize, payload: &[u8]) -> Vec<u8> {
 fn the_bookkeeping_of_many_pieces_is_held_too(directory: &Path, image: &Path, requirement: &str) {
     const ROOM_LEFT_TO_SCAN: usize = 50_000;
     const ONE_ALLOWANCE: usize = 1 << 20;
-    let pieces = (ROOM_LEFT_TO_SCAN + ONE_ALLOWANCE) / BOOKKEEPING_PER_PIECE + 1;
+    let pieces =
+        (ROOM_LEFT_TO_SCAN + ONE_ALLOWANCE) / BOOKKEEPING_PER_PIECE + PIECES_PAST_THE_BOUND;
     let between_pieces = format!(
         "{{\\objdata {}}}",
         hex(&ole1_object(b"Tiny\0", &[0xd0, 0xcf, 0x41, 0x41, 0x41]))
@@ -1164,6 +1165,7 @@ fn descendants_spend_the_room_a_waiting_object_is_left(
 
 const BINARY_FILLER: u8 = 0x01;
 const BOOKKEEPING_PER_PIECE: usize = 128;
+const PIECES_PAST_THE_BOUND: usize = 100;
 
 fn a_packaged_file_past_what_was_kept_names_scan_size(
     directory: &Path,

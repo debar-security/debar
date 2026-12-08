@@ -34,6 +34,7 @@ pub struct ModuleContext<'s> {
     work: WorkMeter,
     refusals: Vec<Reached>,
     held_without_a_live_room: u64,
+    kept_beyond_without_a_live_room: u64,
     live_room: Option<&'s dyn ScanRoom>,
     produced_bytes_held: ProducedBytesHeld,
     store: Option<&'s dyn ByteStore>,
@@ -107,6 +108,7 @@ impl<'s> ModuleContext<'s> {
             work,
             refusals: Vec::new(),
             held_without_a_live_room: 0,
+            kept_beyond_without_a_live_room: 0,
             live_room: None,
             produced_bytes_held: produced_bytes_held.clone(),
             store: None,
@@ -325,6 +327,13 @@ impl<'s> ModuleContext<'s> {
         }
     }
 
+    pub fn keep_beyond_a_handed_on_part(&mut self, bytes: u64) {
+        match self.live_room {
+            Some(live) => live.keep_beyond_a_handed_on_part(bytes),
+            None => self.kept_beyond_without_a_live_room = bytes,
+        }
+    }
+
     #[must_use]
     pub fn room_to_hold(&self) -> Option<u64> {
         match self.live_room {
@@ -332,6 +341,7 @@ impl<'s> ModuleContext<'s> {
             None => self.room.scan_bytes_left.map(|left| {
                 left.saturating_add(LARGEST_WRITE_PAST_A_LIMIT)
                     .saturating_sub(self.held_without_a_live_room)
+                    .saturating_sub(self.kept_beyond_without_a_live_room)
             }),
         }
     }

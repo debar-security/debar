@@ -94,8 +94,7 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        self.budget
-            .hold_what_a_handed_on_window_keeps_beyond_it(0, context);
+        context.keep_beyond_a_handed_on_part(0);
         loop {
             if self.content_outside_object_data == ContentOutsideObjectData::ToReport {
                 self.content_outside_object_data = ContentOutsideObjectData::Reported;
@@ -114,13 +113,10 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
             match self.outcome_of(finished, context)? {
                 ObjectOutcome::Child {
                     bytes,
-                    held_beyond_the_window,
+                    kept_beyond_the_window,
                 } => {
                     self.groups.close_the_open_production();
-                    self.budget.hold_what_a_handed_on_window_keeps_beyond_it(
-                        held_beyond_the_window,
-                        context,
-                    );
+                    context.keep_beyond_a_handed_on_part(kept_beyond_the_window);
                     return Ok(Some(ModuleOutput::Part(Part {
                         bytes,
                         role: PartRole::Child { kind: None },
@@ -338,13 +334,13 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 }
             }
         };
-        Ok(match native.child(start, length, context)? {
+        Ok(match native.child(start, length) {
             ChildBytes::Kept {
                 bytes,
-                held_beyond_the_window,
+                kept_beyond_the_window,
             } => ObjectOutcome::Child {
                 bytes: PartBytes::Kept(bytes),
-                held_beyond_the_window,
+                kept_beyond_the_window,
             },
             ChildBytes::Empty => ObjectOutcome::NothingInIt,
             ChildBytes::NotKept { length } => ObjectOutcome::NotWhollyKept { length },
@@ -387,7 +383,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
 enum ObjectOutcome<'o> {
     Child {
         bytes: PartBytes<'o>,
-        held_beyond_the_window: u64,
+        kept_beyond_the_window: u64,
     },
     NothingInIt,
     NoPackagedFile,

@@ -18,6 +18,7 @@ struct Counts {
     files: Cell<u64>,
     scanned_bytes: Cell<u64>,
     held_for_objects_not_yet_handed_on: Cell<u64>,
+    kept_beyond_handed_on_parts: Cell<u64>,
 }
 
 pub(crate) struct RoomOfAModuleRun {
@@ -25,6 +26,7 @@ pub(crate) struct RoomOfAModuleRun {
     counts: Rc<Counts>,
     work: WorkMeter,
     held_by_this_run: Cell<u64>,
+    kept_beyond_by_this_run: Cell<u64>,
 }
 
 impl Ledger {
@@ -83,6 +85,7 @@ impl Ledger {
             counts: Rc::clone(&self.counts),
             work: self.work.clone(),
             held_by_this_run: Cell::new(0),
+            kept_beyond_by_this_run: Cell::new(0),
         }
     }
 }
@@ -98,6 +101,7 @@ impl ScanRoom for RoomOfAModuleRun {
                 .saturating_sub(self.counts.scanned_bytes.get())
                 .saturating_add(LARGEST_WRITE_PAST_A_LIMIT)
                 .saturating_sub(self.counts.held_for_objects_not_yet_handed_on.get())
+                .saturating_sub(self.counts.kept_beyond_handed_on_parts.get())
         })
     }
 
@@ -110,11 +114,22 @@ impl ScanRoom for RoomOfAModuleRun {
         );
         self.held_by_this_run.set(bytes);
     }
+
+    fn keep_beyond_a_handed_on_part(&self, bytes: u64) {
+        let kept = &self.counts.kept_beyond_handed_on_parts;
+        kept.set(
+            kept.get()
+                .saturating_sub(self.kept_beyond_by_this_run.get())
+                .saturating_add(bytes),
+        );
+        self.kept_beyond_by_this_run.set(bytes);
+    }
 }
 
 impl Drop for RoomOfAModuleRun {
     fn drop(&mut self) {
         self.hold(0);
+        self.keep_beyond_a_handed_on_part(0);
     }
 }
 

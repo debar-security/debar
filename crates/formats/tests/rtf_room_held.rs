@@ -99,6 +99,7 @@ struct WatchedRoom {
     largest_file: Option<u64>,
     room_to_hold: Option<u64>,
     held: Cell<u64>,
+    kept_beyond: Cell<u64>,
 }
 
 impl ScanRoom for WatchedRoom {
@@ -112,12 +113,18 @@ impl ScanRoom for WatchedRoom {
     }
 
     fn room_to_hold(&self) -> Option<u64> {
-        self.room_to_hold
-            .map(|room| room.saturating_sub(self.held.get()))
+        self.room_to_hold.map(|room| {
+            room.saturating_sub(self.held.get())
+                .saturating_sub(self.kept_beyond.get())
+        })
     }
 
     fn hold(&self, bytes: u64) {
         self.held.set(bytes);
+    }
+
+    fn keep_beyond_a_handed_on_part(&self, bytes: u64) {
+        self.kept_beyond.set(bytes);
     }
 }
 
@@ -228,11 +235,12 @@ fn unbounded_room() -> WatchedRoom {
         largest_file: None,
         room_to_hold: None,
         held: Cell::new(0),
+        kept_beyond: Cell::new(0),
     }
 }
 
 #[test]
-fn every_byte_a_packaged_files_window_keeps_is_charged_while_the_file_is_out()
+fn every_byte_kept_for_a_packaged_file_counts_against_the_room_to_keep_while_it_is_out()
 -> Result<(), ModuleError> {
     let payload = vec![0x41; 500];
     let native = package_with_a_long_label(60_000, &payload);
@@ -248,7 +256,7 @@ fn every_byte_a_packaged_files_window_keeps_is_charged_while_the_file_is_out()
         &room,
         DEFAULT_DEEPEST_RTF_OBJECT_DATA,
         &mut |length, store, room| {
-            let charged = length + room.held.get();
+            let charged = length + room.held.get() + room.kept_beyond.get();
             if store.live() > charged {
                 uncharged.push(store.live() - charged);
             }
@@ -258,6 +266,7 @@ fn every_byte_a_packaged_files_window_keeps_is_charged_while_the_file_is_out()
     assert_eq!(found.children, [500]);
     assert_eq!(uncharged, Vec::<u64>::new());
     assert_eq!(room.held.get(), 0);
+    assert_eq!(room.kept_beyond.get(), 0);
     Ok(())
 }
 
@@ -283,6 +292,7 @@ fn a_group_past_the_object_data_depth_names_the_depth_whatever_room_is_left()
             largest_file: None,
             room_to_hold: Some(room_to_hold),
             held: Cell::new(0),
+            kept_beyond: Cell::new(0),
         };
         let found = pulled(
             nested_four_deep_holding_a_child_then_a_fifth_group(),
@@ -326,6 +336,7 @@ fn group_records_refused_under_an_unbounded_scan_size_name_the_file_size() -> Re
         largest_file: Some(0),
         room_to_hold: None,
         held: Cell::new(0),
+        kept_beyond: Cell::new(0),
     };
 
     let found = pulled(rtf, &room, u64::MAX, &mut |_, _, _| {})?;
