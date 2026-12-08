@@ -18,7 +18,7 @@ mod settings;
 mod sightings;
 mod typing;
 
-pub use debar_formats::{Limit, StoreFault};
+pub use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, Limit, StoreFault};
 pub use debar_platform::spill::Shortage;
 pub use format_modules::FormatModules;
 pub use matched_content::{MatchedContent, ScanEnding, matched_content};

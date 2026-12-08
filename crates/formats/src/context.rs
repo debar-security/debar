@@ -22,6 +22,7 @@ pub struct ModuleContext<'s> {
     largest_page_without_tags: Option<u64>,
     largest_text_normalised: Option<u64>,
     largest_vba_module: Option<u64>,
+    deepest_rtf_object_data: u64,
     found_inside_another: bool,
     facts_wanted: bool,
     records_wanted: bool,
@@ -58,6 +59,7 @@ pub struct ContextOfTheObject {
     pub largest_page_without_tags: Option<u64>,
     pub largest_text_normalised: Option<u64>,
     pub largest_vba_module: Option<u64>,
+    pub deepest_rtf_object_data: u64,
     pub found_inside_another: bool,
     pub facts_wanted: bool,
     pub records_wanted: bool,
@@ -91,6 +93,7 @@ impl<'s> ModuleContext<'s> {
             largest_page_without_tags: object.largest_page_without_tags,
             largest_text_normalised: object.largest_text_normalised,
             largest_vba_module: object.largest_vba_module,
+            deepest_rtf_object_data: object.deepest_rtf_object_data,
             found_inside_another: object.found_inside_another,
             facts_wanted: object.facts_wanted,
             records_wanted: object.records_wanted,
@@ -145,6 +148,11 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn largest_vba_module(&self) -> Option<u64> {
         self.largest_vba_module
+    }
+
+    #[must_use]
+    pub const fn deepest_rtf_object_data(&self) -> u64 {
+        self.deepest_rtf_object_data
     }
 
     pub fn reached(&mut self, limit: Limit) {

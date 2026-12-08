@@ -4886,3 +4886,130 @@ fn image_largest_copied_bounds_the_image_copied_before_it_is_mapped() {
         );
     }
 }
+
+const IN_AN_RTF_OBJECT: &str = "Test.InAnRtfObject";
+const RTF_TEST_GROUP: SignatureGroup = SignatureGroup(0);
+
+fn rtf_image() -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 1024,
+        recognition_group: None,
+        text_bytes: ByteSet::of(0x20..=0x7e),
+        wide_text_retry: None,
+        most_found_at_offsets: 10,
+    });
+    builder.add_type_magic(MagicTable::Files, 0, b"{\\rt", ObjectKind::RichText);
+    builder.set_engine_features(&[EngineFeature::DocumentRtf]);
+    for kind in [ObjectKind::Text, ObjectKind::BinaryData, ObjectKind::RichText] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: format!("{kind:?}"),
+                groups: vec![RTF_TEST_GROUP],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: false,
+            },
+        );
+    }
+    add_body(&mut builder, RTF_TEST_GROUP, IN_AN_RTF_OBJECT, b"PACKAGEDBODY");
+    builder.finish().unwrap()
+}
+
+fn ole1_object_hex(class_name: &[u8], native: &[u8]) -> String {
+    let object = [
+        [0x01, 0x05, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00].as_slice(),
+        &u32::try_from(class_name.len()).unwrap().to_le_bytes(),
+        class_name,
+        &[0; 8],
+        &u32::try_from(native.len()).unwrap().to_le_bytes(),
+        native,
+    ]
+    .concat();
+    object.iter().fold(String::new(), |mut text, byte| {
+        write!(text, "{byte:02x}").unwrap();
+        text
+    })
+}
+
+fn rtf_with_object_data_groups_open(groups: usize) -> Vec<u8> {
+    let payload = b"a packaged file holding PACKAGEDBODY in its text";
+    let package = [
+        b"\x02\x00file.txt\x00C:\\file.txt\x00\x00\x00\x03\x00\x00\x00\x00\x00C:\\temp\\file.txt\x00"
+            .as_slice(),
+        &u32::try_from(payload.len()).unwrap().to_le_bytes(),
+        payload,
+    ]
+    .concat();
+    format!(
+        "{{\\rtf1{{\\object{{\\*\\objdata {}{}{}}}}}}}",
+        "{\\objdata ".repeat(groups),
+        ole1_object_hex(b"Package\0", &package),
+        "}".repeat(groups)
+    )
+    .into_bytes()
+}
+
+fn rtf_object_data_scanned(image: &Image<'_>, groups: usize, depth: &str) -> (Vec<String>, Vec<Limit>) {
+    let rtf = rtf_with_object_data_groups_open(groups);
+    let report = scan(
+        image,
+        &Held(&rtf),
+        &settings(&[("limits.rtf-object-data-depth", depth.to_owned())]),
+        &mut Unobserved,
+    );
+    let limits = report.limits.iter().map(|reached| reached.limit).collect();
+    let found = report
+        .reported
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    (found, limits)
+}
+
+#[test]
+fn limits_rtf_object_data_depth_bounds_the_groups_open_inside_rtf_object_data() {
+    const REQUIREMENT: &str =
+        "limits.rtf-object-data-depth Bounds The Groups Open Inside RTF Object Data";
+    let image = rtf_image();
+    let image = Image::open(&image).unwrap();
+
+    let (found, limits) = rtf_object_data_scanned(&image, 3, "3");
+    assert_eq!(found, [IN_AN_RTF_OBJECT], "{REQUIREMENT}");
+    assert!(limits.is_empty(), "{REQUIREMENT}: {limits:?}");
+
+    let (found, limits) = rtf_object_data_scanned(&image, 3, "2");
+    assert!(found.is_empty(), "{REQUIREMENT}: {found:?}");
+    assert_eq!(limits, [Limit::RtfObjectDataDepth], "{REQUIREMENT}");
+
+    let (found, limits) = rtf_object_data_scanned(&image, 1_000, "65536");
+    assert_eq!(found, [IN_AN_RTF_OBJECT], "{REQUIREMENT}");
+    assert!(limits.is_empty(), "{REQUIREMENT}: {limits:?}");
+
+    for refused in ["unbounded", "0"] {
+        let given = EffectiveSettings::from_given(&GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: vec![("limits.rtf-object-data-depth".to_owned(), refused.to_owned())],
+        });
+        assert!(given.is_err(), "{REQUIREMENT}: {refused}");
+    }
+    let defaults = EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: Vec::new(),
+    })
+    .unwrap()
+    .scan_settings();
+    assert_eq!(
+        defaults.limits.deepest_rtf_object_data, 65_536,
+        "{REQUIREMENT}"
+    );
+}

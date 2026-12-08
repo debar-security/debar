@@ -15,6 +15,7 @@ pub enum Limit {
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
     IconGroupEntries,
+    RtfObjectDataDepth,
     EmailLineFolds,
     EmailHeaderBytes,
     EmailHeaders,

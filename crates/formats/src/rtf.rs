@@ -25,6 +25,7 @@ pub static RTF_DOCUMENTS: RtfDocuments = RtfDocuments;
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::RichText];
 const COPIED_IN_BLOCKS_OF: u64 = 8192;
+pub const DEFAULT_DEEPEST_RTF_OBJECT_DATA: u64 = 65_536;
 
 impl FormatModule for RtfDocuments {
     fn kinds(&self) -> &[ObjectKind] {
@@ -126,8 +127,13 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
             else {
                 continue;
             };
-            if token == Token::GroupOpened && self.groups.open_a_group().is_err() {
-                context.reached_silently(Limit::DamagedStructure);
+            if token == Token::GroupOpened
+                && self
+                    .groups
+                    .open_a_group(context.deepest_rtf_object_data())
+                    .is_err()
+            {
+                context.reached_silently(Limit::RtfObjectDataDepth);
                 self.step = Step::FinishingPausedObjects;
                 return Ok(self.groups.finish_the_current_object());
             }
@@ -224,6 +230,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         let native = finished.native;
         self.budget.released(native.stored());
         let written = native.written();
+        let wholly_kept = native.stored() == written;
         let (start, length) = match finished.kind {
             NativeKind::Compound => (0, written),
             NativeKind::Packaged if written < u64::from(finished.declared) => {
@@ -246,16 +253,20 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 PackagedFile::BeyondWhatIsKept => (0, written),
             },
         };
-        Ok(match native.child(start, length) {
+        let child = match native.child(start, length) {
             ChildBytes::Kept(bytes) => Some(PartBytes::Kept(bytes)),
             ChildBytes::Empty => None,
             ChildBytes::NotKept { length } => {
-                if context.admit(length).is_ok() {
-                    context.reached(Limit::LargestScan);
+                if context.admit(length).is_err() {
+                    return Ok(None);
                 }
                 None
             }
-        })
+        };
+        if !wholly_kept {
+            context.reached_silently(Limit::LargestScan);
+        }
+        Ok(child)
     }
 }
 

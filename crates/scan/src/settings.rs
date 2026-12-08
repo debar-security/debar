@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use debar_formats::LARGEST_WRITE_PAST_A_LIMIT;
+use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, LARGEST_WRITE_PAST_A_LIMIT};
 use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
 
 use crate::process_spill::ProcessSpill;
@@ -92,6 +92,7 @@ pub struct Limits {
     pub largest_vba_module: Option<u64>,
     pub section_hash_bytes_per_object_byte: u64,
     pub most_icon_group_entries: u64,
+    pub deepest_rtf_object_data: u64,
     pub matching: MatchingBounds,
 }
 
@@ -114,6 +115,7 @@ impl Default for Limits {
             largest_vba_module: Some(DEFAULT_LARGEST_VBA_MODULE),
             section_hash_bytes_per_object_byte: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             most_icon_group_entries: DEFAULT_MOST_ICON_GROUP_ENTRIES,
+            deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             matching: MatchingBounds::default(),
         }
     }

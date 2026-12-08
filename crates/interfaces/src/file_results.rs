@@ -312,6 +312,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::LargestDecoderHistory => SettingId::Decoder,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::IconGroupEntries => SettingId::IconGroupEntries,
+        Limit::RtfObjectDataDepth => SettingId::RtfObjectDataDepth,
         Limit::LargestRegularExpressionObject => SettingId::RegularExpressionObjectSize,
         Limit::RegularExpressionSteps => SettingId::RegularExpressionSteps,
         Limit::RegularExpressionChoices => SettingId::RegularExpressionChoices,

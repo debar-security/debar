@@ -32,6 +32,13 @@ const OBJECT_DATA_END: &[u8] = b"}}}";
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 const AMPLIFIED_BYTES: usize = 2 * 1024 * 1024;
 const AMPLIFIED_DATA_BYTE: &[u8] = b"41";
+const COMPOUND_FILE_START: &[u8] = b"d0cf";
+const COMPOUND_FILE_START_BYTES: usize = 2;
+const AMPLIFIED_ROOM: u64 = 16 * 1024 * 1024;
+const AMPLIFIED_SCAN_TIME_MILLISECONDS: u64 = 20_000;
+const AMPLIFIED_MOST_FILES: u64 = 64;
+const AMPLIFIED_DEEPEST_LEVEL: u32 = 2;
+const ROOT_AND_ITS_EMBEDDED_OBJECT: u64 = 2;
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 
@@ -131,7 +138,8 @@ fn embedded(native: &[u8]) -> Vec<u8> {
 fn interrupting_every_byte(interruption: &[u8]) -> Vec<u8> {
     let step = interruption.len().saturating_add(AMPLIFIED_DATA_BYTE.len());
     let repeats = AMPLIFIED_BYTES.checked_div(step).unwrap_or(0);
-    let native_length = u32::try_from(repeats).unwrap_or(u32::MAX);
+    let native_length =
+        u32::try_from(repeats.saturating_add(COMPOUND_FILE_START_BYTES)).unwrap_or(u32::MAX);
     let header = [
         OLE1_MAGIC,
         &u32::try_from(PACKAGE_CLASS.len())
@@ -147,7 +155,7 @@ fn interrupting_every_byte(interruption: &[u8]) -> Vec<u8> {
         .flat_map(|byte| [byte.wrapping_shr(4), byte & 0x0f])
         .filter_map(|digit| HEX_DIGITS.get(usize::from(digit)).copied())
         .collect();
-    let mut rtf = [OBJECT_DATA_START, &header_hex].concat();
+    let mut rtf = [OBJECT_DATA_START, &header_hex, COMPOUND_FILE_START].concat();
     for _ in 0..repeats {
         rtf.extend_from_slice(AMPLIFIED_DATA_BYTE);
         rtf.extend_from_slice(interruption);
@@ -204,23 +212,44 @@ fn fuzzed(input: &[u8]) {
         return;
     };
     let [flags, file_steps, scan_steps, files] = *chosen;
-    let object = if flags & 0x40 == 0x40 {
-        interrupting_every_byte(object)
+    let amplified = flags & 0x40 == 0x40;
+    let interruption = object;
+    let object = if amplified {
+        interrupting_every_byte(interruption)
     } else if flags & 1 == 1 {
-        embedded(object)
+        embedded(interruption)
     } else {
-        opened_as_rtf(object)
+        opened_as_rtf(interruption)
     };
-    let most_files = u64::from(files % 64).saturating_add(1);
-    let limits = Limits {
-        longest_scan: Some(ScanTime::from_milliseconds(
-            u64::from(files).saturating_add(1),
-        )),
-        largest_file: Some(FILE_SIZE_STEP.saturating_mul(u64::from(file_steps) + 1)),
-        largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
-        most_files: Some(most_files),
-        deepest_level: deepest_level(u32::from(flags >> 3) % 8),
-        ..Limits::default()
+    let (most_files, limits) = if amplified {
+        (
+            AMPLIFIED_MOST_FILES,
+            Limits {
+                longest_scan: Some(ScanTime::from_milliseconds(
+                    AMPLIFIED_SCAN_TIME_MILLISECONDS,
+                )),
+                largest_file: Some(AMPLIFIED_ROOM),
+                largest_scan: Some(AMPLIFIED_ROOM),
+                most_files: Some(AMPLIFIED_MOST_FILES),
+                deepest_level: deepest_level(AMPLIFIED_DEEPEST_LEVEL),
+                ..Limits::default()
+            },
+        )
+    } else {
+        let most_files = u64::from(files % 64).saturating_add(1);
+        (
+            most_files,
+            Limits {
+                longest_scan: Some(ScanTime::from_milliseconds(
+                    u64::from(files).saturating_add(1),
+                )),
+                largest_file: Some(FILE_SIZE_STEP.saturating_mul(u64::from(file_steps) + 1)),
+                largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
+                most_files: Some(most_files),
+                deepest_level: deepest_level(u32::from(flags >> 3) % 8),
+                ..Limits::default()
+            },
+        )
     };
     let settings = ScanSettings {
         matching: if flags & 2 == 2 {
@@ -248,6 +277,13 @@ fn fuzzed(input: &[u8]) {
         &mut bounds,
     );
     drop(report);
+    if amplified && !interruption.iter().any(|byte| matches!(byte, b'{' | b'}' | b'\\')) {
+        assert!(
+            bounds.finished >= ROOT_AND_ITS_EMBEDDED_OBJECT,
+            "amplified object data reached the RTF parser yet only {} objects finished",
+            bounds.finished
+        );
+    }
     seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
         scan_with_modules(
             &image,

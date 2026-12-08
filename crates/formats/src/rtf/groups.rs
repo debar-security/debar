@@ -1,8 +1,6 @@
 use crate::rtf::embedded_objects::{EmbeddedObjects, FinishedObject};
 use crate::rtf::stored_native::StoredNative;
 
-pub const MOST_PAUSED_OBJECT_DATA: usize = 65_536;
-
 #[derive(Debug, Default)]
 pub struct Groups {
     object_word_seen: bool,
@@ -48,7 +46,7 @@ pub enum AfterTheClose {
 }
 
 impl Groups {
-    pub fn open_a_group(&mut self) -> Result<(), TooManyPausedObjectData> {
+    pub fn open_a_group(&mut self, deepest: u64) -> Result<(), TooManyPausedObjectData> {
         if matches!(self.current.object_data, ObjectData::NotRead) {
             self.current.groups_opened_without_object_data = self
                 .current
@@ -56,7 +54,7 @@ impl Groups {
                 .saturating_add(1);
             return Ok(());
         }
-        if self.paused.len() >= MOST_PAUSED_OBJECT_DATA {
+        if u64::try_from(self.paused.len()).unwrap_or(u64::MAX) >= deepest {
             return Err(TooManyPausedObjectData);
         }
         self.paused.push(std::mem::take(&mut self.current));

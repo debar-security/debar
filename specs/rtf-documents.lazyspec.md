@@ -44,9 +44,10 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 ## RTF Objects Waiting In Outer Groups Share The Room Left To Scan
 
 - The bytes kept at once for every object not yet scanned stay within the room left to scan, plus 1 MiB.
-- An object whose bytes were not all kept is not scanned, and the scan reports the limit it passes, or the scan-size limit when it passes none.
+- An object whose bytes were not all kept names `scan-size` among the limits reached, with no limit alert, even when the packaged file it hands on lies within what was kept.
+- A child not wholly kept is not scanned, and the scan names the limit the child passes, or `scan-size` when it passes none.
 
-## RTF Object Data Nested More Than 65,536 Groups Deep Ends The Reading
+## RTF Object Data Nested Deeper Than Its Setting Ends The Reading
 
-- A group opened inside object data while 65,536 such groups are already open ends the reading of the document.
-- The objects ended before it and the objects still open are scanned, and the scan reports damaged structure.
+- A group opened inside object data while `limits.rtf-object-data-depth` such groups, 65,536 by default, are already open ends the reading of the document.
+- The objects ended before it and the objects still open are scanned, and `rtf-object-data-depth` is named among the limits reached.
