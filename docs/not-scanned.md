@@ -129,13 +129,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. [#249](https://github.com/debar-security/debar/issues/249) builds it.
 - **Status**: Not yet. [#249](https://github.com/debar-security/debar/issues/249).
 
-## Compressed Flash files
-
-- **What**: Flash (SWF) files compressed with zlib or LZMA.
-- **What Debar does instead**: The file is matched as its compressed bytes; the content a signature written for the inflated file expects is not produced. With nothing detected, the file is reported nothing found: a defect, [#255](https://github.com/debar-security/debar/issues/255).
-- **Why**: Not built yet. [#236](https://github.com/debar-security/debar/issues/236) builds it.
-- **Status**: Not yet. [#236](https://github.com/debar-security/debar/issues/236).
-
 ## `data:` URIs in web pages
 
 - **What**: The content of a `data:` URI in a web page.

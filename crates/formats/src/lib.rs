@@ -11,15 +11,19 @@ mod context;
 mod cpio;
 mod decoded_child;
 mod decoding;
+mod deflate_decoder;
 mod executable_layout;
 mod facts;
 mod filter_chain;
+mod flash;
 mod gzip;
 mod held_bytes;
 mod html;
 mod limits;
 mod little_endian;
+mod lzma_decoder;
 mod lzma_history;
+mod lzma_range_coder;
 mod mach_o_universal;
 mod mail;
 mod module;
@@ -39,12 +43,16 @@ mod zip;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
+pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use executable_layout::{ExecutableIcons, executable_icons, executable_layout};
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
 pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
 pub use limits::{Limit, Reached, Room};
+pub use lzma_decoder::{
+    HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder, LzmaProperties, LzmaStop,
+};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ModuleOutput, Part,
@@ -55,6 +63,7 @@ pub use object::Object;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
+pub use flash::{FLASH_FILES, FlashFiles};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
@@ -82,6 +91,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,
+    &FLASH_FILES,
     &HTML_PAGES,
     &MAIL_MESSAGES,
     &PLAIN_TEXT,
