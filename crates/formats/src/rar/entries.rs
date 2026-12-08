@@ -138,6 +138,9 @@ impl Entries<'_> {
         } = match read {
             Read::Block(block) => block,
             Read::EndOfFile => {
+                if walk.main.is_none() {
+                    self.not_scanned(NotScanned::Damaged, context);
+                }
                 self.settle_the_comment(context)?;
                 self.finish();
                 return Ok(());

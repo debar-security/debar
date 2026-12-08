@@ -705,6 +705,19 @@ fn a_rar_ends_at_a_header_it_cannot_read() {
 
         a_header_whose_data_runs_past_the_end_names_the_damage(format, &directory, &compiled);
 
+        let marker_alone =
+            &rar_archive(format, &[])[..MARKER_LENGTH + usize::from(format == Format::Rar5)];
+        let found = objects(&directory, &compiled.image, marker_alone, &[]);
+        assert!(
+            members(&found).is_empty(),
+            "{REQUIREMENT} {format:?} marker alone"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure"],
+            "{REQUIREMENT} {format:?} marker alone"
+        );
+
         let mut failing = rar_archive(
             format,
             &[
