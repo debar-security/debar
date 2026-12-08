@@ -54,7 +54,7 @@ impl Inflater for ZlibInflater {
             Inflated::Progressed | Inflated::Stalled if consumed == 0 && produced == 0 => {
                 Inflation::WantsInput
             }
-            Inflated::WorkSpent => Inflation::WantsInput,
+            Inflated::WorkSpent => Inflation::WorkSpent,
             Inflated::Progressed | Inflated::Stalled => Inflation::Producing,
         };
         (consumed, inflation)

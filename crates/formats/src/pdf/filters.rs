@@ -52,7 +52,12 @@ impl Decoded for WindowSource<'_> {
 }
 
 pub trait Decoder {
-    fn decode(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize;
+    fn decode(
+        &mut self,
+        input: &[u8],
+        last: bool,
+        output: &mut Vec<u8>,
+    ) -> Result<usize, InputError>;
 
     fn kept_bytes(&self) -> u64;
 
@@ -419,7 +424,7 @@ impl Pull for FilterStage<'_> {
                     self.pending.unread(),
                     self.upstream_finished,
                     &mut decoded_in_this_step,
-                )
+                )?
                 .min(self.pending.len());
             self.kept_for_a_retry(consumed);
             self.pending.consume(consumed);
@@ -530,8 +535,13 @@ fn decoder(filter: Filter, limit: Option<u64>, work: &WorkMeter) -> Box<dyn Deco
 struct Settled(StageOutcome);
 
 impl Decoder for Settled {
-    fn decode(&mut self, input: &[u8], _last: bool, _output: &mut Vec<u8>) -> usize {
-        input.len()
+    fn decode(
+        &mut self,
+        input: &[u8],
+        _last: bool,
+        _output: &mut Vec<u8>,
+    ) -> Result<usize, InputError> {
+        Ok(input.len())
     }
 
     fn kept_bytes(&self) -> u64 {

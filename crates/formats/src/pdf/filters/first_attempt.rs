@@ -1,3 +1,5 @@
+use debar_platform::input::InputError;
+
 use crate::pdf::filters::{Capacity, Decoder, StageOutcome, step_full};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6,6 +8,7 @@ pub enum Inflation {
     Producing,
     Ended,
     Broken,
+    WorkSpent,
 }
 
 pub trait Inflater {
@@ -167,14 +170,19 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
         self.inflater.kept_bytes()
     }
 
-    fn decode(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
-        let consumed = self.decode_within(input, last, output);
+    fn decode(
+        &mut self,
+        input: &[u8],
+        last: bool,
+        output: &mut Vec<u8>,
+    ) -> Result<usize, InputError> {
+        let consumed = self.decode_within(input, last, output)?;
         if self.read_again_from.is_none() {
             self.consumed = self
                 .consumed
                 .saturating_add(u64::try_from(consumed).unwrap_or(u64::MAX));
         }
-        consumed
+        Ok(consumed)
     }
 
     fn finished(&self) -> Option<StageOutcome> {
@@ -204,16 +212,21 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
 }
 
 impl<I: Inflater> FirstAttempt<I> {
-    fn decode_within(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
+    fn decode_within(
+        &mut self,
+        input: &[u8],
+        last: bool,
+        output: &mut Vec<u8>,
+    ) -> Result<usize, InputError> {
         let mut at = 0usize;
         loop {
             if self.finished.is_some() {
-                return input.len();
+                return Ok(input.len());
             }
             match self.phase {
                 Phase::Start => {
                     if let Some(consumed) = self.start(input, last, output) {
-                        return consumed;
+                        return Ok(consumed);
                     }
                     if input.first() == Some(&b'\r') {
                         at = 1;
@@ -226,12 +239,12 @@ impl<I: Inflater> FirstAttempt<I> {
                         if last {
                             self.finished = Some(StageOutcome::Failed);
                         }
-                        return at;
+                        return Ok(at);
                     }
                 }
                 Phase::Decoding(attempt) => {
                     if step_full(output) {
-                        return at;
+                        return Ok(at);
                     }
                     let before = output.len();
                     let from = input.get(at..).unwrap_or_default();
@@ -250,22 +263,23 @@ impl<I: Inflater> FirstAttempt<I> {
                         .saturating_add(u64::try_from(appended).unwrap_or(u64::MAX));
                     if appended > 0 && !self.capacity.holds(self.produced) {
                         self.finished = Some(StageOutcome::Failed);
-                        return input.len();
+                        return Ok(input.len());
                     }
                     match inflation {
                         Inflation::Ended => self.ended(attempt, false),
                         Inflation::Broken => self.ended(attempt, true),
+                        Inflation::WorkSpent => return Err(InputError::WorkSpent),
                         Inflation::Producing => {}
                         Inflation::WantsInput => {
                             if last {
                                 self.finished = Some(StageOutcome::Decoded);
-                                return input.len();
+                                return Ok(input.len());
                             }
-                            return at;
+                            return Ok(at);
                         }
                     }
                     if self.read_again_from.is_some() {
-                        return at;
+                        return Ok(at);
                     }
                 }
             }
