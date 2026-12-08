@@ -43,6 +43,7 @@ pub enum Sight {
         reads: Vec<ContentRead>,
     },
     Hashed(ObjectDigests),
+    TrustTested(ObjectDigests),
     SectionHashed {
         start: u32,
         length: u32,

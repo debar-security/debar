@@ -239,6 +239,7 @@ fn noted(sighting: &Sighting) -> Noted {
         },
         Sight::Matched { .. }
         | Sight::Hashed(_)
+        | Sight::TrustTested(_)
         | Sight::SectionHashed { .. }
         | Sight::Fact(_)
         | Sight::Entry(_) => Noted::Other,
@@ -292,7 +293,7 @@ fn as_sighted(sighting: &Sighting) -> Sighted {
         a_script: sighting.kind == ObjectKind::Script,
         seen: match &sighting.sight {
             Sight::Matched { .. } => Seen::Matched,
-            Sight::Hashed(_) => Seen::Hashed,
+            Sight::Hashed(_) | Sight::TrustTested(_) => Seen::Hashed,
             Sight::SectionHashed { .. } => Seen::SectionHashed,
             Sight::Alert { .. } => Seen::Alert,
             Sight::Fact(Fact::Script(_)) => Seen::ScriptFact,
@@ -318,6 +319,7 @@ fn report_differs_only_by(
             Sight::Limit(limit) => lost_limits.push(*limit),
             Sight::Matched { .. }
             | Sight::Hashed(_)
+            | Sight::TrustTested(_)
             | Sight::SectionHashed { .. }
             | Sight::Entry(_)
             | Sight::Fact(_) => {}

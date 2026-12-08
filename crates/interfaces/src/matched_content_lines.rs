@@ -116,6 +116,14 @@ fn sight_fields(sight: &Sight) -> (&'static str, Value) {
                 json!({ "matched_as": format!("{matched_as:?}"), "length": length, "reads": reads }),
             )
         }
+        Sight::TrustTested(digests) => (
+            "trust-tested",
+            json!({
+                "md5": digests.md5.as_ref().map(|digest| lowercase_hex(digest)),
+                "sha1": digests.sha1.as_ref().map(|digest| lowercase_hex(digest)),
+                "sha256": digests.sha256.as_ref().map(|digest| lowercase_hex(digest)),
+            }),
+        ),
         Sight::Hashed(digests) => (
             "hashed",
             json!({

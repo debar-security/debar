@@ -6,6 +6,7 @@ use debar_platform::input::InputError;
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::report::{LayerId, Verdict};
+use crate::sightings::{Sight, Sighting};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arrival {
@@ -123,6 +124,36 @@ impl<'o> Layers<'o> {
         nearest
     }
 
+    pub(crate) fn sighting_from(&self, levels_up: usize, sight: Sight) -> Sighting {
+        let kept = self.nested.len().saturating_sub(levels_up);
+        let nested = self.nested.get(..kept).unwrap_or(&[]);
+        let here = nested.last().unwrap_or(&self.top_level);
+        let mut objects = nested
+            .iter()
+            .rev()
+            .chain(std::iter::once(&self.top_level))
+            .filter(|layer| layer.arrival != Arrival::View);
+        let nearest = objects.next().unwrap_or(&self.top_level);
+        let parent = objects.next().map(|layer| layer.id);
+        let ancestors = nested
+            .iter()
+            .rev()
+            .chain(std::iter::once(&self.top_level))
+            .filter(|layer| layer.arrival != Arrival::View)
+            .skip(1)
+            .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))
+            .collect();
+        Sighting {
+            object: nearest.id,
+            parent,
+            depth: here.depth,
+            ancestors,
+            within: nearest.kind.unwrap_or(ObjectKind::Untyped),
+            kind: here.kind.unwrap_or(ObjectKind::Untyped),
+            sight,
+        }
+    }
+
     pub(crate) fn nearest_object_and_its_parent(&self) -> (LayerId, Option<LayerId>) {
         let mut objects = self
             .nested
@@ -133,16 +164,6 @@ impl<'o> Layers<'o> {
             .chain(std::iter::once(self.top_level.id));
         let nearest = objects.next().unwrap_or(self.top_level.id);
         (nearest, objects.next())
-    }
-
-    pub(crate) fn nearest_object_kind(&self) -> ObjectKind {
-        self.nested
-            .iter()
-            .rev()
-            .find(|layer| layer.arrival != Arrival::View)
-            .unwrap_or(&self.top_level)
-            .kind
-            .unwrap_or(ObjectKind::Untyped)
     }
 
     pub(crate) fn ancestor_kinds(&self) -> Vec<ObjectKind> {
