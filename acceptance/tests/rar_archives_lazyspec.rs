@@ -296,6 +296,39 @@ fn each_rar_entry_is_tested_against_container_signatures_by_its_name_sizes_encry
     }
 }
 
+fn a_comment_refused_for_depth_ends_the_walk(comment: &[u8], file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
+    let (directory, compiled) = databases(
+        "rar-comment-depth",
+        "Test.Named:CL_TYPE_RAR:*:^file\\.txt$:*:*:*:*:*:\n",
+    );
+    for format in Format::ALL {
+        for (with_a_comment, tested) in [(false, true), (true, false)] {
+            let mut archive = Archive::new(format, &[Entry::file("file.txt", file)]);
+            if with_a_comment {
+                archive = archive.with_comment(comment);
+            }
+
+            let found = objects(
+                &directory,
+                &compiled.image,
+                &archive.bytes(),
+                &["--max-recursion", "1"],
+            );
+
+            assert_eq!(
+                distinct(&found[0]).contains(&"Test.Named.UNOFFICIAL".to_owned()),
+                tested,
+                "{REQUIREMENT} {format:?} comment {with_a_comment}"
+            );
+            assert!(
+                limits(&found[0]).contains(&"recursion".to_owned()),
+                "{REQUIREMENT} {format:?} comment {with_a_comment}"
+            );
+        }
+    }
+}
+
 fn a_comment_is_withheld_when_an_opening_header_is_broken(comment: &[u8]) {
     const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
     let text = b"a comment holding INNERBODYTEXT\0";
@@ -486,6 +519,7 @@ fn a_rars_comment_is_scanned_before_its_entries() {
 
     rar5_comment_text_is_converted_as_names_are(&file);
     a_comment_is_withheld_when_an_opening_header_is_broken(comment);
+    a_comment_refused_for_depth_ends_the_walk(comment, &file);
 
     let (directory, compiled) = databases("rar-comment-no-room", "");
     for format in Format::ALL {

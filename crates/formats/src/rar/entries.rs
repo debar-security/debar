@@ -70,6 +70,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
             && matches!(context.last_part(), Some(PartOutcome::Refused(_)))
         {
             self.finish();
+            self.pending.clear();
         }
         loop {
             if let Some(output) = self.pending.pop_front() {
