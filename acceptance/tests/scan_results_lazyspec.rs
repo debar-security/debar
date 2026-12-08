@@ -1741,5 +1741,25 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     repeating_marks_cost_a_small_multiple_of_the_file(REQUIREMENT, &compiled.image, &files)?;
     a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
+    a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
+    Ok(())
+}
+
+fn a_rar_self_extractor_read_in_part_is_never_clean(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let carrier = files.join("rar-self-extractor-in-an-executable");
+    write_file(&carrier, &executable_carrying(b"Rar!\x1a\x07\x00"))?;
+    let (_, records) = scanned(debar_scan(image)?.arg(&carrier))?;
+    let record = record_for(&records, &carrier)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert!(
+        findings(record)?
+            .iter()
+            .any(|(limit, _)| limit == "damaged-structure"),
+        "{requirement}: {record}"
+    );
     Ok(())
 }
