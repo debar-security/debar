@@ -62,7 +62,7 @@ deny = [
     { crate = "aes", reason = "the spill's block cipher, reached only through aes-gcm in the platform layer (Constitution §9)", wrappers = ["aes-gcm"] },
     { crate = "cc", reason = "runs the C compiler at build time; only libfuzzer-sys's build may use it, and it is never linked into a fuzz target", wrappers = ["libfuzzer-sys"] },
     { crate = "jobserver", reason = "talks to the build's job server; only cc may use it", wrappers = ["cc"] },
-    { crate = "cpufeatures", reason = "asks the kernel which processor features exist, through libc; only the hash crates that choose an instruction set by it may use it", wrappers = ["sha1", "sha2"] },
+    { crate = "cpufeatures", reason = "asks the kernel which processor features exist, through libc; only the hash crates and the spill's cipher crates that choose an instruction set by it may use it", wrappers = ["sha1", "sha2", "aes", "polyval"] },
     { crate = "debar-scan", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar-interfaces", "debar-fuzz"] },
     { crate = "debar-formats", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar-interfaces", "debar-scan", "debar-fuzz"] },
     { crate = "debar-matching", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar-interfaces", "debar-scan", "debar-formats", "debar-fuzz"] },
