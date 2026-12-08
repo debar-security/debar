@@ -7,9 +7,9 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Expr, ExprAssign, ExprCall, ExprMethodCall, File, Ident, ImplItem,
-    ImplItemConst, Item, ItemConst, ItemMod, ItemStatic, Lit, Macro, Meta, Pat, Stmt, Token,
-    TraitItem, TraitItemConst,
+    Attribute, Block, Expr, ExprAssign, ExprCall, ExprMethodCall, ExprStruct, FieldValue, File,
+    Ident, ImplItem, ImplItemConst, Item, ItemConst, ItemMod, ItemStatic, Lit, Macro, Member, Meta,
+    Pat, Stmt, Token, TraitItem, TraitItemConst,
 };
 
 use crate::bound_ledger::{Basis, RecordedBound, UNSETTLED_HELD_BY, UnsettledBound};
@@ -26,6 +26,9 @@ pub const BOUND_PREFIXES: [&str; 7] = [
     "MAXIMUM_",
 ];
 pub const SETTING_DEFAULT_PREFIX: &str = "DEFAULT_";
+pub const SETTINGS_TABLE: &str = "crates/interfaces/src/settings_table.rs";
+const SETTING_TYPE: &str = "Setting";
+const DEFAULT_FIELD: &str = "default";
 pub const BOUND_SUFFIXES: [&str; 1] = ["_WITHIN"];
 pub const STUDY_NOTES_ROOT: &str = "knowledge";
 const ADMISSION: &str = "admit";
@@ -51,9 +54,60 @@ pub fn is_checked_source(path: &str) -> bool {
 
 #[must_use]
 pub fn is_a_bound_name(name: &str) -> bool {
-    !name.starts_with(SETTING_DEFAULT_PREFIX)
-        && (BOUND_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
-            || BOUND_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)))
+    let named = name.strip_prefix(SETTING_DEFAULT_PREFIX).unwrap_or(name);
+    BOUND_PREFIXES
+        .iter()
+        .any(|prefix| named.starts_with(prefix))
+        || BOUND_SUFFIXES.iter().any(|suffix| named.ends_with(suffix))
+}
+
+#[must_use]
+pub fn settings_defaults(table: &syn::File) -> BTreeSet<String> {
+    let mut defaults = SettingsDefaults::default();
+    defaults.visit_file(table);
+    defaults.names
+}
+
+#[derive(Default)]
+struct SettingsDefaults {
+    names: BTreeSet<String>,
+    inside_a_setting: bool,
+}
+
+impl<'ast> Visit<'ast> for SettingsDefaults {
+    fn visit_expr_struct(&mut self, literal: &'ast ExprStruct) {
+        let is_a_setting = literal
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == SETTING_TYPE);
+        let outer = self.inside_a_setting;
+        self.inside_a_setting |= is_a_setting;
+        visit::visit_expr_struct(self, literal);
+        self.inside_a_setting = outer;
+    }
+
+    fn visit_field_value(&mut self, field: &'ast FieldValue) {
+        let is_a_default =
+            matches!(&field.member, Member::Named(member) if member == DEFAULT_FIELD);
+        if self.inside_a_setting && is_a_default {
+            let mut named = NamedIn::default();
+            named.visit_expr(&field.expr);
+            self.names.extend(named.names);
+        }
+        visit::visit_field_value(self, field);
+    }
+}
+
+#[derive(Default)]
+struct NamedIn {
+    names: BTreeSet<String>,
+}
+
+impl Visit<'_> for NamedIn {
+    fn visit_ident(&mut self, ident: &Ident) {
+        self.names.insert(ident.to_string());
+    }
 }
 
 #[must_use]
@@ -69,6 +123,7 @@ pub fn is_a_study_note(note: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub enum BoundFinding {
     Unrecorded { path: String, name: String },
+    UnregisteredDefault { path: String, name: String },
     Recorded { path: String, name: String },
     Stale { path: String, name: String },
     NoReason { path: String, name: String },
@@ -83,7 +138,11 @@ impl fmt::Display for BoundFinding {
         match self {
             Self::Unrecorded { path, name } => write!(
                 formatter,
-                "{path}: {name} is a bound Debar sets on its own work and has no recorded basis (Constitution §20). Make it a setting: a `{SETTING_DEFAULT_PREFIX}` constant in the settings table, with a scoped name, a description and a requirement. Or, only where one of these is true, add an entry for it to LEDGER in xtask/src/bound_ledger.rs: Basis::Format {{ fact }} when the file format's own specification fixes the value, so it is not a bound Debar chose; Basis::Observed {{ note }} when it reproduces what a signature observes (Constitution §2), with note the path of the study note that shows it, relative to the format's study folder, such as knowledge/scan-limits.md; or Basis::Security {{ risk }} when making it a setting would itself add a risk, with its requirement in specs/. UNSETTLED holds only the bounds that predate this check, held by #{UNSETTLED_HELD_BY}, and takes no new one"
+                "{path}: {name} is a bound Debar sets on its own work and has no recorded basis (Constitution §20). Make it a setting: a `{SETTING_DEFAULT_PREFIX}` constant that a setting in {SETTINGS_TABLE} has as its default, with a scoped name, a description and a requirement. Or, only where one of these is true, add an entry for it to LEDGER in xtask/src/bound_ledger.rs: Basis::Format {{ fact }} when the file format's own specification fixes the value, so it is not a bound Debar chose; Basis::Observed {{ note }} when it reproduces what a signature observes (Constitution §2), with note the path of the study note that shows it, relative to the format's study folder, such as knowledge/scan-limits.md; or Basis::Security {{ risk }} when making it a setting would itself add a risk, with its requirement in specs/. UNSETTLED holds only the bounds that predate this check, held by #{UNSETTLED_HELD_BY}, and takes no new one"
+            ),
+            Self::UnregisteredDefault { path, name } => write!(
+                formatter,
+                "{path}: {name} is named as a setting's default, but no setting in {SETTINGS_TABLE} has it as its default; register the setting there with its scoped name, description and requirement, or name it as the bound it is and record its basis (Constitution §20)"
             ),
             Self::Recorded { path, name } => write!(
                 formatter,
@@ -119,10 +178,21 @@ impl fmt::Display for BoundFinding {
 #[must_use]
 pub fn bound_findings(
     sources: &[TextFile],
+    settings_table: &TextFile,
     ledger: &[RecordedBound],
     unsettled: &[UnsettledBound],
 ) -> Vec<BoundFinding> {
     let mut findings = Vec::new();
+    let registered_defaults = match syn::parse_file(&settings_table.text) {
+        Ok(table) => settings_defaults(&table),
+        Err(error) => {
+            findings.push(BoundFinding::NotParsed {
+                path: settings_table.path.clone(),
+                reason: error.to_string(),
+            });
+            BTreeSet::new()
+        }
+    };
     let mut readings = Vec::new();
     for source in sources
         .iter()
@@ -146,7 +216,11 @@ pub fn bound_findings(
         .into_iter()
         .filter(|(path, _)| !test_modules.contains(path))
     {
-        for name in reading.bounds {
+        for name in reading
+            .bounds
+            .into_iter()
+            .filter(|name| !registered_defaults.contains(name))
+        {
             present.insert((path.to_owned(), name));
         }
         for line in reading.discarded_admissions {
@@ -267,12 +341,15 @@ fn ledger_findings(
         }
     }
     for (path, name) in present.difference(&recorded) {
-        if !held.contains(&(path.clone(), name.clone())) {
-            findings.push(BoundFinding::Unrecorded {
-                path: path.clone(),
-                name: name.clone(),
-            });
+        if held.contains(&(path.clone(), name.clone())) {
+            continue;
         }
+        let (path, name) = (path.clone(), name.clone());
+        findings.push(if name.starts_with(SETTING_DEFAULT_PREFIX) {
+            BoundFinding::UnregisteredDefault { path, name }
+        } else {
+            BoundFinding::Unrecorded { path, name }
+        });
     }
     findings
 }

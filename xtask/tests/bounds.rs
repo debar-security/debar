@@ -2,7 +2,7 @@
 #![allow(clippy::panic)]
 
 use xtask::bound_ledger::{Basis, RecordedBound, UNSETTLED, UnsettledBound};
-use xtask::bounds::{BoundFinding, bound_findings, is_a_study_note};
+use xtask::bounds::{BoundFinding, SETTINGS_TABLE, bound_findings, is_a_study_note};
 use xtask::requirements::TextFile;
 
 const FORMAT_PATH: &str = "crates/formats/src/archive.rs";
@@ -25,8 +25,14 @@ fn format_bound(path: &'static str, name: &'static str) -> RecordedBound {
     }
 }
 
+const SETTINGS_TABLE_TEXT: &str = "pub fn settings_table() -> [Setting; 2] {\n    [\n        Setting { setting: \"files\", kind: Kind::Count { default: Amount::Bounded(DEFAULT_MOST_FILES) } },\n        Setting { setting: \"time\", kind: Kind::Time { default: DEFAULT_HEADER_SEARCHED_WITHIN.milliseconds() } },\n    ]\n}\nconst NOT_A_SETTING: Other = Other { default: DEFAULT_MAX_FILES };\n";
+
+fn settings_table() -> TextFile {
+    source(SETTINGS_TABLE, SETTINGS_TABLE_TEXT)
+}
+
 fn checked(sources: &[TextFile], ledger: &[RecordedBound]) -> Vec<BoundFinding> {
-    bound_findings(sources, ledger, &[])
+    bound_findings(sources, &settings_table(), ledger, &[])
 }
 
 fn findings_of(text: &str) -> Vec<String> {
@@ -413,6 +419,7 @@ fn unsettled(name: &'static str) -> UnsettledBound {
 fn a_bound_held_as_unsettled_by_name_is_accepted() {
     let found = bound_findings(
         &[source(FORMAT_PATH, UNSETTLED_SOURCE)],
+        &settings_table(),
         &[format_bound(FORMAT_PATH, "MOST_A")],
         &[unsettled("MOST_B")],
     );
@@ -424,6 +431,7 @@ fn a_bound_held_as_unsettled_by_name_is_accepted() {
 fn settling_one_unsettled_bound_does_not_make_room_for_another() {
     let found = bound_findings(
         &[source(FORMAT_PATH, UNSETTLED_SOURCE)],
+        &settings_table(),
         &[format_bound(FORMAT_PATH, "MOST_A")],
         &[unsettled("MOST_A")],
     );
@@ -444,6 +452,7 @@ fn settling_one_unsettled_bound_does_not_make_room_for_another() {
 fn an_unsettled_bound_that_is_gone_or_listed_twice_is_refused() {
     let found = bound_findings(
         &[source(FORMAT_PATH, "const MOST_A: u32 = 1;\n")],
+        &settings_table(),
         &[],
         &[
             unsettled("MOST_A"),
@@ -618,12 +627,8 @@ fn everything_inside_a_test_module_is_left_alone_at_any_depth() {
 }
 
 #[test]
-fn a_setting_default_is_never_a_bound_whatever_its_name_ends_with() {
-    for name in [
-        "DEFAULT_HEADER_SEARCHED_WITHIN",
-        "DEFAULT_MOST_FILES",
-        "DEFAULT_MAX_FILES",
-    ] {
+fn a_setting_default_the_settings_table_uses_is_never_a_bound_whatever_its_name_ends_with() {
+    for name in ["DEFAULT_HEADER_SEARCHED_WITHIN", "DEFAULT_MOST_FILES"] {
         assert_eq!(
             checked(
                 &[source(FORMAT_PATH, &format!("const {name}: u64 = 7;\n"))],
@@ -642,5 +647,50 @@ fn a_setting_default_is_never_a_bound_whatever_its_name_ends_with() {
             &[]
         ),
         vec![unrecorded(FORMAT_PATH, "HEADER_SEARCHED_WITHIN")]
+    );
+}
+
+#[test]
+fn a_bound_named_as_a_default_that_no_setting_uses_is_refused() {
+    for name in [
+        "DEFAULT_MAX_FILES",
+        "DEFAULT_LONGEST_RUN",
+        "DEFAULT_TRAILER_SEARCHED_WITHIN",
+    ] {
+        let found = checked(
+            &[source(FORMAT_PATH, &format!("const {name}: u64 = 7;\n"))],
+            &[],
+        );
+
+        assert_eq!(
+            found,
+            vec![BoundFinding::UnregisteredDefault {
+                path: FORMAT_PATH.to_owned(),
+                name: name.to_owned(),
+            }],
+            "{name}"
+        );
+        assert!(
+            found
+                .first()
+                .map_or_default(ToString::to_string)
+                .contains(SETTINGS_TABLE),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_settings_table_that_is_not_rust_is_refused_rather_than_trusted() {
+    let found = bound_findings(
+        &[source(FORMAT_PATH, "const DEFAULT_MOST_FILES: u64 = 7;\n")],
+        &source(SETTINGS_TABLE, "fn ("),
+        &[],
+        &[],
+    );
+
+    assert!(
+        matches!(found.as_slice(), [BoundFinding::NotParsed { path, .. }, BoundFinding::UnregisteredDefault { .. }] if path == SETTINGS_TABLE),
+        "{found:?}"
     );
 }

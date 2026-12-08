@@ -7,7 +7,7 @@ use std::process::{Command, ExitCode};
 
 use xtask::borrowed_pieces::release_blockers;
 use xtask::bound_ledger::{LEDGER, UNSETTLED};
-use xtask::bounds::{bound_findings, is_checked_source};
+use xtask::bounds::{SETTINGS_TABLE, bound_findings, is_checked_source};
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_roots::{WorkspaceMember, fuzz_roots, pinned_channel};
@@ -525,7 +525,16 @@ fn check_bounds(root: &Path) -> Result<(), Failure> {
             })
         })
         .collect::<Result<Vec<_>, Failure>>()?;
-    report_findings(&bound_findings(&sources, &LEDGER, &UNSETTLED))
+    let settings_table = TextFile {
+        text: read_text(root, SETTINGS_TABLE)?,
+        path: SETTINGS_TABLE.to_owned(),
+    };
+    report_findings(&bound_findings(
+        &sources,
+        &settings_table,
+        &LEDGER,
+        &UNSETTLED,
+    ))
 }
 
 fn workspace_members(root: &Path) -> Result<Vec<WorkspaceMember>, Failure> {
