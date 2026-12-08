@@ -322,11 +322,14 @@ impl MappedFile {
                 placement,
             });
         }
-        // SAFETY: a Mappable is either a regular file no one may write, owned by this user
-        // or the administrator, on a filesystem where every writer passes the local
-        // kernel's permission checks, or an unnamed copy only this process holds, on such
-        // a filesystem. No one but the administrator or the file's owner, who are the
-        // operator Debar trusts, can change or shorten its bytes while they are mapped.
+        // SAFETY: a Mappable is either a regular file opened read-only, whose mode gave no
+        // one write permission when it was opened and whose owner is this process's user
+        // or root, on a filesystem whose type is on MAPPED_IN_PLACE_FROM; or an unnamed
+        // O_TMPFILE copy only this process holds, on such a filesystem. Only that owner or
+        // root, the operator Debar trusts, can make it writable and change or shorten it
+        // while it is mapped. Open case: overlay is on the list by its own type, and its
+        // lower layers can sit on a network filesystem whose other writers the local
+        // kernel never checks; #307 decides overlay.
         let mapping = unsafe { Mmap::map(&mappable.file) }.map_err(|reason| MappingError::Map {
             path: path.to_path_buf(),
             reason,
