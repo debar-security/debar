@@ -81,7 +81,7 @@ impl Spill {
                 let keys = match state.keys.as_ref().or(keys_not_yet_proved.as_ref()) {
                     Some(keys) => Arc::clone(keys),
                     None => {
-                        KeyPages::lock(self.scans_at_once).map_err(SpillSetupError::KeyPages)?
+                        KeyPages::up_to(self.scans_at_once).map_err(SpillSetupError::KeyPages)?
                     }
                 };
                 match probe(&directory, &keys) {
@@ -152,6 +152,8 @@ fn probe(
 pub enum Shortage {
     Disk,
     FileDescriptors,
+    LockedMemory,
+    SpillKeys,
 }
 
 fn shortage_behind(reason: &io::Error) -> Option<Shortage> {
@@ -216,6 +218,12 @@ impl SpillSetupError {
             | Self::SpillFile { reason, .. }
             | Self::NoRenamingWithoutReplacing { reason, .. } => shortage_behind(reason),
             Self::ProbeWrite(SpillWriteError::DiskFull { .. }) => Some(Shortage::Disk),
+            Self::KeyPages(KeyPagesError::Lock { reason })
+                if matches!(reason.raw_os_error(), Some(libc::EAGAIN | libc::ENOMEM)) =>
+            {
+                Some(Shortage::LockedMemory)
+            }
+            Self::KeyPages(KeyPagesError::EveryKeyTaken { .. }) => Some(Shortage::SpillKeys),
             Self::ProbeWrite(
                 SpillWriteError::Failed { .. }
                 | SpillWriteError::NotSealed(_)

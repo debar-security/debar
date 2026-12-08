@@ -66,7 +66,7 @@ fn change_offset(change: [u8; CHANGE_BYTES]) -> Option<(usize, u8)> {
 fn a_key_for_this_input() -> ScanKey {
     KEY_PAGES
         .get_or_init(|| {
-            KeyPages::lock(NonZeroUsize::MIN).expect("the fuzz target's spill key page is locked")
+            KeyPages::up_to(NonZeroUsize::MIN).expect("the fuzz target's spill key page is locked")
         })
         .key_for_a_scan()
         .expect("the one key taken for an input is given back before the next")

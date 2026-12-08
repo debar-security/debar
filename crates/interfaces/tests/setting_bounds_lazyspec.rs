@@ -40,8 +40,8 @@ use debar_platform::spill::{KeyPagesError, SpillSetupError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, ObjectBytes, ObjectObserver, ProcessSpill,
-    ScanFailure, ScanReport, ScanSettings, ScanTime, Sight, SpillOfTheProcess, StoreFault,
-    Unobserved, Verdict, matched_content, scan, scan_with_modules,
+    ScanFailure, ScanReport, ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess,
+    StoreFault, Unobserved, Verdict, matched_content, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -1071,6 +1071,13 @@ fn memory_produced_bytes_at_0b_lets_a_scans_observer_start_or_wait_for_another_s
         ),
         "{REQUIREMENT}: a scan past the spill's keys: {nested:?}"
     );
+    if let Completion::Incomplete(ScanFailure::Store(fault)) = &nested.completion {
+        assert_eq!(
+            fault.shortage(),
+            Some(Shortage::SpillKeys),
+            "{REQUIREMENT}: a shortage of spill keys the caller may retry"
+        );
+    }
     assert_eq!(
         complete(outer),
         [IN_A_MEMBER],

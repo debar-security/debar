@@ -19,7 +19,6 @@ const STACK_BYTES_WIPED_AFTER_MAKING_A_CIPHER: usize = 16 * 1024;
 
 #[derive(Debug)]
 pub enum KeyPagesError {
-    TooManyScans { scans_at_once: NonZeroUsize },
     Map { reason: io::Error },
     Lock { reason: io::Error },
     KeepOutOfCoreDumps { reason: io::Error },
@@ -31,10 +30,6 @@ pub enum KeyPagesError {
 impl fmt::Display for KeyPagesError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooManyScans { scans_at_once } => write!(
-                formatter,
-                "no memory can hold spill keys for {scans_at_once} scans at once"
-            ),
             Self::Map { reason } => {
                 write!(formatter, "cannot make the pages for spill keys: {reason}")
             }
@@ -65,34 +60,32 @@ impl std::error::Error for KeyPagesError {}
 
 pub struct KeyPages {
     scans_at_once: NonZeroUsize,
-    free: Mutex<Vec<MmapMut>>,
+    page_bytes: usize,
+    taken: Mutex<usize>,
 }
 
 impl KeyPages {
-    pub fn lock(scans_at_once: NonZeroUsize) -> Result<Arc<Self>, KeyPagesError> {
+    pub fn up_to(scans_at_once: NonZeroUsize) -> Result<Arc<Self>, KeyPagesError> {
         let page_bytes = size_of::<Aes256Gcm>()
             .checked_add(KEY_BYTES)
             .and_then(|bytes| bytes.checked_next_multiple_of(PAGE_BYTES))
             .ok_or(KeyPagesError::CipherDoesNotFit)?;
-        let mut free = Vec::new();
-        free.try_reserve_exact(scans_at_once.get())
-            .map_err(|_| KeyPagesError::TooManyScans { scans_at_once })?;
-        for _ in 0..scans_at_once.get() {
-            free.push(locked_page(page_bytes)?);
-        }
         Ok(Arc::new(Self {
             scans_at_once,
-            free: Mutex::new(free),
+            page_bytes,
+            taken: Mutex::new(0),
         }))
     }
 
     pub fn key_for_a_scan(self: &Arc<Self>) -> Result<ScanKey, KeyPagesError> {
-        let page = self
-            .free_pages()
-            .pop()
-            .ok_or(KeyPagesError::EveryKeyTaken {
-                scans_at_once: self.scans_at_once,
-            })?;
+        self.take_a_key()?;
+        let page = match locked_page(self.page_bytes) {
+            Ok(page) => page,
+            Err(error) => {
+                self.give_back_a_key();
+                return Err(error);
+            }
+        };
         let placed = HeldOnPage::place(page, cipher_from_a_key_drawn_here);
         wipe_the_stack_a_cipher_was_made_on();
         match placed {
@@ -108,22 +101,35 @@ impl KeyPages {
         }
     }
 
-    pub(super) fn give_back(&self, mut page: MmapMut) {
-        page.zeroize();
-        self.free_pages().push(page);
+    pub(super) fn give_back(&self, page: MmapMut) {
+        drop(wiped(page));
+        self.give_back_a_key();
     }
 
-    fn free_pages(&self) -> MutexGuard<'_, Vec<MmapMut>> {
-        self.free.lock().unwrap_or_else(PoisonError::into_inner)
+    fn take_a_key(&self) -> Result<(), KeyPagesError> {
+        let mut taken = self.taken();
+        if *taken >= self.scans_at_once.get() {
+            return Err(KeyPagesError::EveryKeyTaken {
+                scans_at_once: self.scans_at_once,
+            });
+        }
+        *taken = taken.saturating_add(1);
+        Ok(())
+    }
+
+    fn give_back_a_key(&self) {
+        let mut taken = self.taken();
+        *taken = taken.saturating_sub(1);
+    }
+
+    fn taken(&self) -> MutexGuard<'_, usize> {
+        self.taken.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl Drop for KeyPages {
-    fn drop(&mut self) {
-        for page in self.free_pages().iter_mut() {
-            page.zeroize();
-        }
-    }
+fn wiped(mut page: MmapMut) -> MmapMut {
+    page.zeroize();
+    page
 }
 
 fn locked_page(bytes: usize) -> Result<MmapMut, KeyPagesError> {
@@ -148,4 +154,24 @@ fn wipe_the_stack_a_cipher_was_made_on() {
     let mut stack = [0_u8; STACK_BYTES_WIPED_AFTER_MAKING_A_CIPHER];
     stack.zeroize();
     black_box(&stack);
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use memmap2::MmapMut;
+
+    use super::wiped;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot map memory")]
+    fn a_key_page_given_back_is_wiped_before_it_is_released() {
+        let mut page = MmapMut::map_anon(4096).unwrap();
+        page.fill(0xa5);
+
+        let page = wiped(page);
+
+        assert!(page.iter().all(|byte| *byte == 0));
+    }
 }

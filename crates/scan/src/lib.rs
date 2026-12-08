@@ -18,6 +18,7 @@ mod sightings;
 mod typing;
 
 pub use debar_formats::{Limit, StoreFault};
+pub use debar_platform::spill::Shortage;
 pub use format_modules::FormatModules;
 pub use matched_content::{MatchedContent, ScanEnding, matched_content};
 pub use object_bytes::ObjectBytes;

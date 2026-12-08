@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
-use debar_platform::spill::{Shortage, SpillWriteError};
+use debar_platform::spill::Shortage;
 use debar_platform::threads::{Continue, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
@@ -356,28 +356,23 @@ fn failed_in_the_store(
     detections: Vec<String>,
     not_scanned: Vec<NotScanned>,
 ) -> FileResult {
-    let kind = match fault {
-        StoreFault::SpillNotSetUp(error) => match error.shortage() {
-            Some(Shortage::Disk) => FileErrorKind::SpillDiskFull,
-            Some(Shortage::FileDescriptors) => FileErrorKind::SpillShort,
-            None => FileErrorKind::SpillWriteFailed,
-        },
-        StoreFault::SpillNotWritten(SpillWriteError::DiskFull { .. }) => {
-            FileErrorKind::SpillDiskFull
+    let kind = match (fault.shortage(), fault) {
+        (Some(Shortage::Disk), _) => FileErrorKind::SpillDiskFull,
+        (Some(Shortage::FileDescriptors | Shortage::LockedMemory | Shortage::SpillKeys), _) => {
+            FileErrorKind::SpillShort
         }
-        StoreFault::SpillNotWritten(_) => FileErrorKind::SpillWriteFailed,
-        StoreFault::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
-        StoreFault::BoundExceeded { .. } => FileErrorKind::StoreBoundExceeded,
-        StoreFault::ProducedWhileProducing => FileErrorKind::ScanFailed,
+        (None, StoreFault::SpillNotSetUp(_) | StoreFault::SpillNotWritten(_)) => {
+            FileErrorKind::SpillWriteFailed
+        }
+        (None, StoreFault::SpillUnreadable(_)) => FileErrorKind::SpillUnreadable,
+        (None, StoreFault::BoundExceeded { .. }) => FileErrorKind::StoreBoundExceeded,
+        (None, StoreFault::ProducedWhileProducing) => FileErrorKind::ScanFailed,
     };
     FileResult::Failed {
         path,
         kind,
         message: fault.to_string(),
-        retryable: matches!(
-            kind,
-            FileErrorKind::SpillDiskFull | FileErrorKind::SpillShort
-        ),
+        retryable: fault.shortage().is_some(),
         detections,
         not_scanned,
     }
@@ -638,7 +633,7 @@ pub fn image_digest(image: &Image<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use debar_platform::spill::SpillSetupError;
+    use debar_platform::spill::{SpillSetupError, SpillWriteError};
 
     use super::*;
 

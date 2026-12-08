@@ -2,7 +2,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use debar_platform::input::ObjectBytes;
-use debar_platform::spill::{SpillReadError, SpillSetupError, SpillWriteError};
+use debar_platform::spill::{Shortage, SpillReadError, SpillSetupError, SpillWriteError};
 
 use crate::limits::Limit;
 
@@ -56,6 +56,24 @@ impl fmt::Display for StoreError {
                 "the scan's byte store refused produced bytes at the limit {limit:?}"
             ),
             Self::Fault(fault) => write!(formatter, "{fault}"),
+        }
+    }
+}
+
+impl StoreFault {
+    #[must_use]
+    pub fn shortage(&self) -> Option<Shortage> {
+        match self {
+            Self::SpillNotSetUp(error) => error.shortage(),
+            Self::SpillNotWritten(SpillWriteError::DiskFull { .. }) => Some(Shortage::Disk),
+            Self::SpillNotWritten(
+                SpillWriteError::Failed { .. }
+                | SpillWriteError::NotSealed(_)
+                | SpillWriteError::SlotBeyondReach { .. },
+            )
+            | Self::SpillUnreadable(_)
+            | Self::BoundExceeded { .. }
+            | Self::ProducedWhileProducing => None,
         }
     }
 }

@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .checked_mul(MEBIBYTE)
         .and_then(|bytes| bytes.checked_div(CHUNK_BYTES))
         .ok_or("too many mebibytes")?;
-    let pages = KeyPages::lock(NonZeroUsize::MIN)?;
+    let pages = KeyPages::up_to(NonZeroUsize::MIN)?;
     let mut key = pages.key_for_a_scan()?;
     let chunk: Vec<u8> = (0..=u8::MAX).cycle().take(CHUNK_BYTES).collect();
     let mut sealed = SealedSlot::new();
