@@ -314,14 +314,39 @@ pub fn scan_object_within(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FoundAs {
+    OnItsOwn,
+    FollowingPart,
+}
+
 #[derive(Debug, Clone)]
 struct Candidate {
     group: usize,
     anchor: u64,
     program: ProgramId,
+    found_as: FoundAs,
     first_start: u64,
     last_start: u64,
     ready_at: u64,
+}
+
+impl Candidate {
+    fn verified_before_or_with(&self, later: &Self) -> bool {
+        self.verification_order() <= later.verification_order()
+    }
+
+    fn verification_order(&self) -> (u64, FoundAs, usize, u32) {
+        match self.found_as {
+            FoundAs::OnItsOwn => (self.anchor, FoundAs::OnItsOwn, 0, 0),
+            FoundAs::FollowingPart => (
+                self.anchor,
+                FoundAs::FollowingPart,
+                self.group,
+                self.program.0,
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -343,6 +368,13 @@ impl ArmedPart {
         })
     }
 
+    fn admitted_before(&self) -> Option<u64> {
+        self.last_start.map(|last| {
+            last.saturating_add(u64::from(self.displacement.farthest))
+                .saturating_add(1)
+        })
+    }
+
     fn admits_anchor_at(&self, position: u64) -> bool {
         position
             >= self
@@ -360,16 +392,40 @@ struct ArmedParts {
     by_program: BTreeMap<(usize, u32), usize>,
     by_anchor: BTreeMap<[u8; SHORT_ANCHOR_LENGTH], Vec<usize>>,
     filter: Option<Box<ArmedFilter>>,
+    admitted_before_expiry: BTreeMap<(usize, u32), u64>,
 }
 
 type ArmedFilter = [u64; ARMED_FILTER_WORDS];
 
 impl ArmedParts {
     fn clear(&mut self) {
-        self.parts.clear();
-        self.by_program.clear();
-        self.by_anchor.clear();
-        self.filter = None;
+        *self = Self::default();
+    }
+
+    fn expire_before(&mut self, probed_to: u64) {
+        let expired = |part: &ArmedPart| part.admitted_before().is_some_and(|end| end <= probed_to);
+        let stale = self.parts.iter().filter(|part| expired(part)).count();
+        if stale.saturating_mul(2) <= self.parts.len() {
+            return;
+        }
+        let (gone, kept): (Vec<ArmedPart>, Vec<ArmedPart>) =
+            self.parts.drain(..).partition(|part| expired(part));
+        let mut admitted_before_expiry = std::mem::take(&mut self.admitted_before_expiry);
+        for part in gone {
+            if let Some(end) = part.admitted_before() {
+                let admitted = admitted_before_expiry
+                    .entry((part.group, part.program.0))
+                    .or_default();
+                *admitted = (*admitted).max(end);
+            }
+        }
+        *self = Self {
+            admitted_before_expiry,
+            ..Self::default()
+        };
+        for part in kept {
+            self.arm(part);
+        }
     }
 
     fn may_hold(&self, window: u16) -> bool {
@@ -409,16 +465,16 @@ impl ArmedParts {
             .get(&key)
             .and_then(|index| self.parts.get_mut(*index))
         {
-            let admitted = existing.last_start.map(|last| {
-                last.saturating_add(u64::from(existing.displacement.farthest))
-                    .saturating_add(1)
-            });
+            let admitted = existing.admitted_before();
             existing.first_start = existing.first_start.min(part.first_start);
             existing.last_start = existing
                 .last_start
                 .zip(part.last_start)
                 .map(|(a, b)| a.max(b));
-            return Arming::AlreadyAdmittedBefore(admitted);
+            return match admitted {
+                Some(position) => Arming::SearchFrom(position),
+                None => Arming::AllAdmitted,
+            };
         }
         let index = self.parts.len();
         if let Some(anchor) = part.anchor.map(ascii_lowercase) {
@@ -435,7 +491,7 @@ impl ArmedParts {
         }
         self.by_program.insert(key, index);
         self.parts.push(part);
-        Arming::New
+        Arming::SearchFrom(self.admitted_before_expiry.get(&key).copied().unwrap_or(0))
     }
 }
 
@@ -449,8 +505,8 @@ fn case_variants(
 }
 
 enum Arming {
-    New,
-    AlreadyAdmittedBefore(Option<u64>),
+    SearchFrom(u64),
+    AllAdmitted,
 }
 
 struct GroupProbe<'g, 'm> {
@@ -500,11 +556,13 @@ fn probe_windows(
     probes: &[GroupProbe<'_, '_>],
     armed: Option<&ArmedParts>,
     hits: &mut Vec<(u64, usize, AnchoredProgram)>,
+    armed_hits: &mut Vec<(u64, usize, AnchoredProgram)>,
 ) {
-    let probe = PositionProbe {
+    let mut probe = PositionProbe {
         window,
         probes,
         armed,
+        armed_hits,
         probes_long: !probes.is_empty(),
         probes_short: probes.iter().any(|probe| probe.short.is_some()),
         probes_folded: probes.iter().any(|probe| probe.folded.is_some()),
@@ -530,10 +588,17 @@ fn probe_windows(
     }
 }
 
+#[derive(Default)]
+struct ProbedHits {
+    table: Vec<(u64, usize, AnchoredProgram)>,
+    armed: Vec<(u64, usize, AnchoredProgram)>,
+}
+
 struct PositionProbe<'p, 'w, 'm> {
     window: &'p ProbedWindow<'w, 'm>,
     probes: &'p [GroupProbe<'p, 'm>],
     armed: Option<&'p ArmedParts>,
+    armed_hits: &'p mut Vec<(u64, usize, AnchoredProgram)>,
     probes_long: bool,
     probes_short: bool,
     probes_folded: bool,
@@ -552,7 +617,7 @@ impl<'p, 'm> PositionProbe<'p, '_, 'm> {
     }
 
     fn long_position(
-        &self,
+        &mut self,
         offset: usize,
         bytes: &[u8],
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
@@ -579,7 +644,7 @@ impl<'p, 'm> PositionProbe<'p, '_, 'm> {
     }
 
     fn short_position(
-        &self,
+        &mut self,
         offset: usize,
         bytes: &[u8],
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
@@ -600,7 +665,7 @@ impl<'p, 'm> PositionProbe<'p, '_, 'm> {
                 short,
                 ascii_lowercase(short),
                 self.window.position(offset),
-                hits,
+                self.armed_hits,
             );
         }
     }
@@ -927,7 +992,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     positional: VecDeque<Candidate>,
     beyond_probed: VecDeque<Candidate>,
     queue: VecDeque<Candidate>,
-    hits: Vec<(u64, usize, AnchoredProgram)>,
+    hits: ProbedHits,
     armed: ArmedParts,
     second_pass_search: Option<SecondPassSearch>,
     second_pass: Option<SecondPassRoute>,
@@ -1071,7 +1136,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             positional: VecDeque::new(),
             beyond_probed: VecDeque::new(),
             queue: VecDeque::new(),
-            hits: Vec::new(),
+            hits: ProbedHits::default(),
             armed: ArmedParts::default(),
             second_pass_search: None,
             second_pass: None,
@@ -1530,6 +1595,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                         first_start,
                         last_start,
                         ready_at: ready_at(program, last_start),
+                        found_as: FoundAs::OnItsOwn,
                     });
                 }
             }
@@ -1582,64 +1648,83 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn probe(&mut self, pass_end: u64) -> Result<(), PatternScanError> {
-        let mut hits = std::mem::take(&mut self.hits);
+        let ProbedHits {
+            table: mut hits,
+            armed: mut armed_hits,
+        } = std::mem::take(&mut self.hits);
         hits.clear();
+        armed_hits.clear();
         self.search_armed_signatures(pass_end, &mut hits);
-        self.probe_positions(pass_end, &mut hits);
+        self.probe_positions(pass_end, &mut hits, &mut armed_hits);
         hits.sort_by_key(|(position, group, _)| (*position, *group));
         self.probed_to = pass_end;
-        for (position, group_index, hit) in hits.drain(..) {
+        for &(position, group_index, hit) in &hits {
             self.admit_positional_up_to(position);
-            let group = self
-                .groups
-                .get_mut(group_index)
-                .ok_or(GroupMalformed::UnknownProgram(hit.program))?;
-            let program = group.view.program_header(hit.program)?;
-            if predecessor_never_a_candidate(group, program, hit.program) {
-                continue;
+            if let Some(candidate) =
+                self.candidate_from_hit(position, group_index, hit, FoundAs::OnItsOwn)?
+            {
+                self.queue.push_back(candidate);
             }
-            let Some(last_start) = position.checked_sub(u64::from(hit.displacement.nearest)) else {
-                continue;
-            };
-            group.note_candidate(program, hit.program);
-            let first_start = position.saturating_sub(u64::from(hit.displacement.farthest));
-            self.queue.push_back(Candidate {
-                group: group_index,
-                anchor: position,
-                program: hit.program,
-                first_start,
-                last_start,
-                ready_at: ready_at(program, last_start),
-            });
         }
-        self.hits = hits;
+        if !armed_hits.is_empty() {
+            self.queue_following_parts(&mut armed_hits)?;
+        }
+        self.hits = ProbedHits {
+            table: hits,
+            armed: armed_hits,
+        };
         self.admit_positional_up_to(pass_end.saturating_sub(1));
         self.admit_probed_parts();
-        self.expire_armed();
+        self.armed.expire_before(self.probed_to);
         Ok(())
     }
 
-    fn expire_armed(&mut self) {
-        let probed_to = self.probed_to;
-        let expired = |part: &ArmedPart| {
-            part.last_start.is_some_and(|last| {
-                last.saturating_add(u64::from(part.displacement.farthest)) < probed_to
-            })
+    #[inline(never)]
+    fn queue_following_parts(
+        &mut self,
+        following_parts: &mut [(u64, usize, AnchoredProgram)],
+    ) -> Result<(), PatternScanError> {
+        following_parts.sort_by_key(|(position, group, part)| (*position, *group, part.program.0));
+        for &(position, group_index, part) in &*following_parts {
+            self.admit_positional_up_to(position);
+            if let Some(candidate) =
+                self.candidate_from_hit(position, group_index, part, FoundAs::FollowingPart)?
+            {
+                self.insert_in_order(candidate);
+            }
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn candidate_from_hit(
+        &mut self,
+        position: u64,
+        group_index: usize,
+        hit: AnchoredProgram,
+        found_as: FoundAs,
+    ) -> Result<Option<Candidate>, PatternScanError> {
+        let group = self
+            .groups
+            .get_mut(group_index)
+            .ok_or(GroupMalformed::UnknownProgram(hit.program))?;
+        let program = group.view.program_header(hit.program)?;
+        if predecessor_never_a_candidate(group, program, hit.program) {
+            return Ok(None);
+        }
+        let Some(last_start) = position.checked_sub(u64::from(hit.displacement.nearest)) else {
+            return Ok(None);
         };
-        let stale = self.armed.parts.iter().filter(|part| expired(part)).count();
-        if stale.saturating_mul(2) <= self.armed.parts.len() {
-            return;
-        }
-        let kept: Vec<ArmedPart> = self
-            .armed
-            .parts
-            .drain(..)
-            .filter(|part| !expired(part))
-            .collect();
-        self.armed.clear();
-        for part in kept {
-            self.armed.arm(part);
-        }
+        group.note_candidate(program, hit.program);
+        Ok(Some(Candidate {
+            group: group_index,
+            anchor: position,
+            program: hit.program,
+            first_start: position.saturating_sub(u64::from(hit.displacement.farthest)),
+            last_start,
+            ready_at: ready_at(program, last_start),
+            found_as,
+        }))
     }
 
     fn arm_next_part(
@@ -1684,9 +1769,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         let searched_from = if anchor.is_some() {
             match self.armed.arm(part.clone()) {
-                Arming::New => 0,
-                Arming::AlreadyAdmittedBefore(Some(position)) => position,
-                Arming::AlreadyAdmittedBefore(None) => return Ok(()),
+                Arming::SearchFrom(position) => position,
+                Arming::AllAdmitted => return Ok(()),
             }
         } else {
             0
@@ -1700,6 +1784,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 first_start,
                 last_start: last,
                 ready_at: ready_at(program.header, last),
+                found_as: FoundAs::FollowingPart,
             });
         } else {
             {
@@ -1719,6 +1804,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                         first_start: position.saturating_sub(u64::from(displacement.farthest)),
                         last_start: last,
                         ready_at: ready_at(program.header, last),
+                        found_as: FoundAs::FollowingPart,
                     });
                 }
             }
@@ -1785,12 +1871,17 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     fn insert_in_order(&mut self, candidate: Candidate) {
         let at = self
             .queue
-            .partition_point(|queued| queued.anchor <= candidate.anchor);
+            .partition_point(|queued| queued.verified_before_or_with(&candidate));
         self.queue.insert(at, candidate);
     }
 
     #[inline(never)]
-    fn probe_positions(&self, pass_end: u64, hits: &mut Vec<(u64, usize, AnchoredProgram)>) {
+    fn probe_positions(
+        &self,
+        pass_end: u64,
+        hits: &mut Vec<(u64, usize, AnchoredProgram)>,
+        armed_hits: &mut Vec<(u64, usize, AnchoredProgram)>,
+    ) {
         let Some(bytes) = self.unprobed_bytes(pass_end) else {
             return;
         };
@@ -1815,7 +1906,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         let armed = (!self.armed.by_anchor.is_empty()).then_some(&self.armed);
         if !probes.is_empty() || armed.is_some() {
-            probe_windows(&window, &probes, armed, hits);
+            probe_windows(&window, &probes, armed, hits, armed_hits);
         }
         probe_everywhere(&window, &probes, hits);
     }
