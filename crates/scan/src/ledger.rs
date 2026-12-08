@@ -8,6 +8,7 @@ pub(crate) struct Ledger {
     limits: Limits,
     files: u64,
     scanned_bytes: u64,
+    scan_room_held: u64,
     work: WorkMeter,
 }
 
@@ -17,6 +18,7 @@ impl Ledger {
             limits: *limits,
             files: 0,
             scanned_bytes: 0,
+            scan_room_held: 0,
             work: work_meter_for(limits.longest_scan),
         }
     }
@@ -39,6 +41,13 @@ impl Ledger {
         self.room().admit(needed)
     }
 
+    pub(crate) const fn scan_room_held_instead(&mut self, before: u64, now: u64) {
+        self.scan_room_held = self
+            .scan_room_held
+            .saturating_sub(before)
+            .saturating_add(now);
+    }
+
     pub(crate) const fn work(&mut self) -> &mut WorkMeter {
         &mut self.work
     }
@@ -59,10 +68,11 @@ impl Ledger {
         Room {
             scan_time_spent: self.scan_time_spent(),
             largest_file: self.limits.largest_file,
-            scan_bytes_left: self
-                .limits
-                .largest_scan
-                .map(|largest| largest.saturating_sub(self.scanned_bytes)),
+            scan_bytes_left: self.limits.largest_scan.map(|largest| {
+                largest
+                    .saturating_sub(self.scanned_bytes)
+                    .saturating_sub(self.scan_room_held)
+            }),
             files_left: self
                 .limits
                 .most_files

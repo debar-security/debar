@@ -31,6 +31,7 @@ pub struct ModuleContext<'s> {
     last_part: Option<PartOutcome>,
     work: WorkMeter,
     refusals: Vec<Reached>,
+    scan_room_held: Option<u64>,
     produced_bytes_held: ProducedBytesHeld,
     store: Option<&'s dyn ByteStore>,
 }
@@ -102,6 +103,7 @@ impl<'s> ModuleContext<'s> {
             last_part,
             work,
             refusals: Vec::new(),
+            scan_room_held: None,
             produced_bytes_held: produced_bytes_held.clone(),
             store: None,
         }
@@ -298,6 +300,15 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn last_part(&self) -> Option<PartOutcome> {
         self.last_part
+    }
+
+    pub const fn hold_scan_room(&mut self, bytes: u64) {
+        self.scan_room_held = Some(bytes);
+    }
+
+    #[must_use]
+    pub const fn scan_room_held(&self) -> Option<u64> {
+        self.scan_room_held
     }
 
     #[must_use]

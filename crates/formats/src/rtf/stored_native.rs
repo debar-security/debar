@@ -12,6 +12,7 @@ use crate::module::ModuleError;
 #[derive(Debug, Default)]
 pub struct ProductionBudget {
     stored_and_not_yet_given: u64,
+    held_as_the_call_began: u64,
 }
 
 pub struct Writer<'b, 'c> {
@@ -57,16 +58,31 @@ impl ProductionBudget {
     pub fn released(&mut self, stored: u64) {
         self.stored_and_not_yet_given = self.stored_and_not_yet_given.saturating_sub(stored);
     }
+
+    pub fn scan_room_held(&mut self) -> u64 {
+        self.held_as_the_call_began = self.stored_and_not_yet_given;
+        self.stored_and_not_yet_given
+    }
 }
 
 impl Writer<'_, '_> {
     fn room(&self) -> u64 {
-        self.context
-            .room_to_decode()
-            .map_or(u64::MAX, |room| {
-                room.saturating_add(LARGEST_WRITE_PAST_A_LIMIT)
-            })
-            .saturating_sub(self.budget.stored_and_not_yet_given)
+        let held = self.budget.stored_and_not_yet_given;
+        let held_since_the_call_began = held.saturating_sub(self.budget.held_as_the_call_began);
+        let within_the_scan = self.context.scan_bytes_left().map(|left| {
+            left.saturating_add(LARGEST_WRITE_PAST_A_LIMIT)
+                .saturating_sub(held_since_the_call_began)
+        });
+        let within_a_file = self.context.largest_file().map(|largest| {
+            largest
+                .saturating_add(LARGEST_WRITE_PAST_A_LIMIT)
+                .saturating_sub(held)
+        });
+        within_the_scan
+            .into_iter()
+            .chain(within_a_file)
+            .min()
+            .unwrap_or(u64::MAX)
     }
 
     pub fn content_dropped(&mut self) {

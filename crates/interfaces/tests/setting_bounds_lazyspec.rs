@@ -4949,6 +4949,10 @@ fn ole1_object_hex(class_name: &[u8], native: &[u8]) -> String {
 }
 
 fn rtf_with_object_data_groups_open(groups: usize) -> Vec<u8> {
+    rtf_with_object_data_after(&"{\\objdata ".repeat(groups), &"}".repeat(groups))
+}
+
+fn rtf_with_object_data_after(opened: &str, closed: &str) -> Vec<u8> {
     let payload = b"a packaged file holding PACKAGEDBODY in its text";
     let package = [
         b"\x02\x00file.txt\x00C:\\file.txt\x00\x00\x00\x03\x00\x00\x00\x00\x00C:\\temp\\file.txt\x00"
@@ -4958,10 +4962,8 @@ fn rtf_with_object_data_groups_open(groups: usize) -> Vec<u8> {
     ]
     .concat();
     format!(
-        "{{\\rtf1{{\\object{{\\*\\objdata {}{}{}}}}}}}",
-        "{\\objdata ".repeat(groups),
+        "{{\\rtf1{{\\object{{\\*\\objdata {opened}{}{closed}}}}}}}",
         ole1_object_hex(b"Package\0", &package),
-        "}".repeat(groups)
     )
     .into_bytes()
 }
@@ -4971,10 +4973,13 @@ fn rtf_object_data_scanned(
     groups: usize,
     depth: &str,
 ) -> (Vec<String>, Vec<Limit>) {
-    let rtf = rtf_with_object_data_groups_open(groups);
+    rtf_scanned(image, &rtf_with_object_data_groups_open(groups), depth)
+}
+
+fn rtf_scanned(image: &Image<'_>, rtf: &[u8], depth: &str) -> (Vec<String>, Vec<Limit>) {
     let report = scan(
         image,
-        &Held(&rtf),
+        &Held(rtf),
         &settings(&[("limits.rtf-object-data-depth", depth.to_owned())]),
         &mut Unobserved,
     );
@@ -5001,6 +5006,18 @@ fn limits_rtf_object_data_depth_bounds_the_groups_open_inside_rtf_object_data() 
     let (found, limits) = rtf_object_data_scanned(&image, 3, "2");
     assert!(found.is_empty(), "{REQUIREMENT}: {found:?}");
     assert_eq!(limits, [Limit::RtfObjectDataDepth], "{REQUIREMENT}");
+
+    let plain_group_inside = rtf_with_object_data_after("{{}}", "");
+    let (found, limits) = rtf_scanned(&image, &plain_group_inside, "2");
+    assert_eq!(found, [IN_AN_RTF_OBJECT], "{REQUIREMENT}");
+    assert!(limits.is_empty(), "{REQUIREMENT}: {limits:?}");
+    let (found, limits) = rtf_scanned(&image, &plain_group_inside, "1");
+    assert!(found.is_empty(), "{REQUIREMENT}: {found:?}");
+    assert_eq!(
+        limits,
+        [Limit::RtfObjectDataDepth],
+        "{REQUIREMENT}: a plain group inside object data counts"
+    );
 
     let (found, limits) = rtf_object_data_scanned(&image, 1_000, "65536");
     assert_eq!(found, [IN_AN_RTF_OBJECT], "{REQUIREMENT}");

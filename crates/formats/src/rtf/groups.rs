@@ -6,6 +6,7 @@ pub struct Groups {
     object_word_seen: bool,
     current: Group,
     paused: Vec<Group>,
+    open_inside_object_data: u64,
     open_production_at_depth: Option<usize>,
 }
 
@@ -23,7 +24,7 @@ enum ObjectData {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TooManyPausedObjectData;
+pub struct TooManyGroupsInsideObjectData;
 
 impl Group {
     fn stored_native(&mut self) -> Option<&mut StoredNative> {
@@ -46,7 +47,13 @@ pub enum AfterTheClose {
 }
 
 impl Groups {
-    pub fn open_a_group(&mut self, deepest: u64) -> Result<(), TooManyPausedObjectData> {
+    pub fn open_a_group(&mut self, deepest: u64) -> Result<(), TooManyGroupsInsideObjectData> {
+        if self.inside_object_data() {
+            if self.open_inside_object_data >= deepest {
+                return Err(TooManyGroupsInsideObjectData);
+            }
+            self.open_inside_object_data = self.open_inside_object_data.saturating_add(1);
+        }
         if matches!(self.current.object_data, ObjectData::NotRead) {
             self.current.groups_opened_without_object_data = self
                 .current
@@ -54,15 +61,15 @@ impl Groups {
                 .saturating_add(1);
             return Ok(());
         }
-        if u64::try_from(self.paused.len()).unwrap_or(u64::MAX) >= deepest {
-            return Err(TooManyPausedObjectData);
-        }
         self.paused.push(std::mem::take(&mut self.current));
         Ok(())
     }
 
     pub fn close_a_group(&mut self) -> AfterTheClose {
         let finished = self.finish_the_current_object();
+        if !self.paused.is_empty() {
+            self.open_inside_object_data = self.open_inside_object_data.saturating_sub(1);
+        }
         if self.current.groups_opened_without_object_data > 0 {
             self.current.groups_opened_without_object_data = self
                 .current
@@ -78,6 +85,10 @@ impl Groups {
             Some(finished) => AfterTheClose::Finished(finished),
             None => AfterTheClose::NothingFinished,
         }
+    }
+
+    fn inside_object_data(&self) -> bool {
+        !self.paused.is_empty() || matches!(self.current.object_data, ObjectData::Read(_))
     }
 
     pub fn object_word(&mut self) -> Option<FinishedObject> {

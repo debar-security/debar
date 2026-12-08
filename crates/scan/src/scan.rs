@@ -116,6 +116,7 @@ pub fn scan_with_modules(
         kept: &kept,
         uncounted_outputs: 0,
         uncounted_outputs_allowed: settings.limits.most_uncounted_module_outputs,
+        room_held_by_module_runs: Vec::new(),
         observer,
         blocking_rules: None,
     };
@@ -181,6 +182,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     kept: &'b KeptBytes,
     uncounted_outputs: u64,
     uncounted_outputs_allowed: u64,
+    room_held_by_module_runs: Vec<u64>,
     observer: &'b mut dyn ObjectObserver,
     blocking_rules: Option<BlockingRules>,
 }
@@ -377,6 +379,15 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn run_module(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
+        self.room_held_by_module_runs.push(0);
+        let flow = self.run_module_parts(module);
+        if let Some(held) = self.room_held_by_module_runs.pop() {
+            self.ledger.scan_room_held_instead(held, 0);
+        }
+        flow
+    }
+
+    fn run_module_parts(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
         let object = self.current().bytes.clone();
         self.uncounted_outputs_allowed = self
             .uncounted_outputs_allowed
@@ -522,6 +533,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {
+        if let Some(now) = context.scan_room_held()
+            && let Some(held) = self.room_held_by_module_runs.last_mut()
+        {
+            self.ledger.scan_room_held_instead(*held, now);
+            *held = now;
+        }
         if let Some(fault) = self.kept.take_fault() {
             return Err(ScanFailure::Store(fault));
         }

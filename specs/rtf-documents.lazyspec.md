@@ -44,6 +44,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 ## RTF Objects Waiting In Outer Groups Share The Room Left To Scan
 
 - The bytes kept at once for every object not yet scanned stay within the room left to scan, plus 1 MiB.
+- The room an object's kept bytes take while it waits is not given to the objects scanned meanwhile, nor to anything inside them; one refused for want of it names `scan-size`.
 - An object whose bytes were not all kept names `scan-size` among the limits reached, with no limit alert, even when the packaged file it hands on lies within what was kept.
 - A child not wholly kept is not scanned, and the scan also names any limit the child itself passes.
 

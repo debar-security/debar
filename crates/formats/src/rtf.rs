@@ -25,6 +25,7 @@ pub static RTF_DOCUMENTS: RtfDocuments = RtfDocuments;
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::RichText];
 const COPIED_IN_BLOCKS_OF: u64 = 8192;
+const RTF_SIGNATURE: &[u8; 4] = b"{\\rt";
 pub const DEFAULT_DEEPEST_RTF_OBJECT_DATA: u64 = 65_536;
 
 impl FormatModule for RtfDocuments {
@@ -45,7 +46,18 @@ impl FormatModule for RtfDocuments {
         object: Object<'o>,
         _context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Ok(Box::new(EmbeddedObjectsOfAnRtf::new(object)))
+        let mut start = [0u8; RTF_SIGNATURE.len()];
+        let signed = if object.length() >= start.length() {
+            object.read_at(0, &mut start)?;
+            start == *RTF_SIGNATURE
+        } else {
+            false
+        };
+        let mut objects = EmbeddedObjectsOfAnRtf::new(object);
+        if !signed {
+            objects.step = Step::Finished;
+        }
+        Ok(Box::new(objects))
     }
 }
 
@@ -71,6 +83,17 @@ enum Step {
 
 impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
     fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let output = self.next_output(context);
+        context.hold_scan_room(self.budget.scan_room_held());
+        output
+    }
+}
+
+impl<'o> EmbeddedObjectsOfAnRtf<'o> {
+    fn next_output(
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {

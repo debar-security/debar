@@ -32,11 +32,15 @@ const IN_RTF: &str =
 const BLOCK: usize = 8192;
 
 fn databases(test: &str) -> (PathBuf, CompiledImage) {
+    databases_typing_with(test, FILE_TYPES)
+}
+
+fn databases_typing_with(test: &str, file_types: &str) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
     for (name, contents) in [
-        ("types.ftm", FILE_TYPES),
+        ("types.ftm", file_types),
         ("local.ndb", BODIES),
         ("local.ldb", IN_RTF),
     ] {
@@ -179,6 +183,17 @@ fn an_rtf_documents_embedded_objects_are_scanned_as_objects_of_their_own() {
             .iter()
             .all(|object| object["sha256"] != sha256(&payload).as_str()),
         "{REQUIREMENT}"
+    );
+
+    let (directory, compiled) = databases_typing_with(
+        "rtf-typed-past-its-signature",
+        "0:1:7b5c7274:RTF after a space:CL_TYPE_ANY:CL_TYPE_RTF\n",
+    );
+    let found = objects(&directory, &compiled.image, &shifted);
+    assert_eq!(found[0]["type"], "CL_TYPE_RTF", "{REQUIREMENT}");
+    assert!(
+        children(&found).is_empty(),
+        "{REQUIREMENT}: an RTF typed without its signature at the start is not opened"
     );
 }
 
@@ -459,36 +474,8 @@ fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
     assert!(children(&found).is_empty(), "{REQUIREMENT}");
     assert_eq!(limits_of(&found[0]), ["scan-size"], "{REQUIREMENT}");
 
-    let payload = text_holding(b"MEMBERBODY", "a packaged file before much else", 300);
-    let mut native = package("payload.txt", &payload);
-    native.extend_from_slice(&text_holding(
-        b"nothing",
-        "after the packaged file",
-        1_200_000,
-    ));
-    let partly_kept = embedding(&hex(&ole1_object(b"Package\0", &native)));
-    let scan_size = (partly_kept.len() + room_left_to_scan).to_string();
-    let found = objects_with(
-        &directory,
-        &compiled.image,
-        &partly_kept,
-        &["--max-scan-size", &scan_size, "--alert-exceeds-max"],
-    );
-    assert_eq!(
-        children(&found)
-            .iter()
-            .map(|object| object["sha256"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        [sha256(&payload)],
-        "{REQUIREMENT}: a packaged file within what was kept"
-    );
-    assert_eq!(limits_of(&found[0]), ["scan-size"], "{REQUIREMENT}");
-    assert!(
-        detections(&found[0])
-            .iter()
-            .all(|name| !name.starts_with("Heuristics.Limits")),
-        "{REQUIREMENT}"
-    );
+    a_partly_kept_object_names_scan_size(&directory, &compiled.image, REQUIREMENT);
+    a_waiting_objects_room_is_not_given_to_others(&directory, &compiled.image, REQUIREMENT);
 
     let alone = embedding(&hex(&ole1_object(b"Word.Document.8\0", &inner)));
     let scan_size = (alone.len() + room_left_to_scan).to_string();
@@ -506,6 +493,83 @@ fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
         [sha256(&inner)],
         "{REQUIREMENT}"
     );
+}
+
+fn a_partly_kept_object_names_scan_size(directory: &Path, image: &Path, requirement: &str) {
+    let room_left_to_scan = 60_000;
+    let payload = text_holding(b"MEMBERBODY", "a packaged file before much else", 300);
+    let mut native = package("payload.txt", &payload);
+    native.extend_from_slice(&text_holding(
+        b"nothing",
+        "after the packaged file",
+        1_200_000,
+    ));
+    let partly_kept = embedding(&hex(&ole1_object(b"Package\0", &native)));
+    let scan_size = (partly_kept.len() + room_left_to_scan).to_string();
+    let found = objects_with(
+        directory,
+        image,
+        &partly_kept,
+        &["--max-scan-size", &scan_size, "--alert-exceeds-max"],
+    );
+    assert_eq!(
+        children(&found)
+            .iter()
+            .map(|object| object["sha256"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [sha256(&payload)],
+        "{requirement}: a packaged file within what was kept"
+    );
+    assert_eq!(limits_of(&found[0]), ["scan-size"], "{requirement}");
+    assert!(
+        detections(&found[0])
+            .iter()
+            .all(|name| !name.starts_with("Heuristics.Limits")),
+        "{requirement}"
+    );
+}
+
+fn a_waiting_objects_room_is_not_given_to_others(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let waiting = [
+        [0xd0, 0xcf].as_slice(),
+        &text_holding(b"nothing", "an object waiting outside", 61_000),
+    ]
+    .concat();
+    let waiting_hex = hex(&ole1_object(b"Word.Document.8\0", &waiting));
+    let (written_first, written_after) = waiting_hex.split_at(waiting_hex.len() - 2_000);
+    let inside = [
+        [0xd0, 0xcf].as_slice(),
+        &text_holding(
+            b"MEMBERBODY",
+            "an object scanned while another waits",
+            50_000,
+        ),
+    ]
+    .concat();
+    let holding_the_room = embedding(&format!(
+        "{written_first}{{\\objdata {}}}{written_after}",
+        hex(&ole1_object(b"Word.Document.8\0", &inside))
+    ));
+    let scan_size = (holding_the_room.len() + 100_000).to_string();
+    let found = objects_with(
+        directory,
+        image,
+        &holding_the_room,
+        &["--max-scan-size", &scan_size],
+    );
+    assert_eq!(
+        children(&found)
+            .iter()
+            .map(|object| object["sha256"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [sha256(&waiting)],
+        "{requirement}: the room a waiting object holds is not given to an object scanned meanwhile"
+    );
+    assert_eq!(limits_of(&found[0]), ["scan-size"], "{requirement}");
 }
 
 #[test]
