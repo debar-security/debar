@@ -28,10 +28,12 @@ const HIGHEST_REVIEWED_SYSTEM_CALL: u32 = 469;
 const SET_INODE_FLAGS: u32 = 0x4008_6602;
 const SET_INODE_FLAGS_OF_32_BITS: u32 = 0x4004_6602;
 const SET_EXTENDED_INODE_ATTRIBUTES: u32 = 0x401c_5820;
-const REFUSED_IOCTL_REQUESTS: [u32; 3] = [
+const SET_INODE_VERSION: u32 = 0x4008_7602;
+const REFUSED_IOCTL_REQUESTS: [u32; 4] = [
     SET_INODE_FLAGS,
     SET_INODE_FLAGS_OF_32_BITS,
     SET_EXTENDED_INODE_ATTRIBUTES,
+    SET_INODE_VERSION,
 ];
 
 #[cfg(target_arch = "x86_64")]
@@ -438,17 +440,18 @@ mod tests {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn this_machine_s_confinement_refuses_the_newer_metadata_calls_and_every_unreviewed_one() {
         let architecture = THIS_ARCHITECTURE.unwrap();
-        let refused = numbers(&REFUSED_SYSTEM_CALLS).unwrap();
         let ioctl = u32::try_from(libc::SYS_ioctl).unwrap();
-        let program = filtering(
-            architecture,
-            Rules {
-                refused: &refused,
-                unreviewed_above: Some(HIGHEST_REVIEWED_SYSTEM_CALL),
-                refused_requests: Some((ioctl, &REFUSED_IOCTL_REQUESTS)),
-            },
-        )
-        .unwrap();
+        let program: Vec<Instruction> = SystemCallFilter::for_this_machine()
+            .unwrap()
+            .instructions
+            .iter()
+            .map(|installed| Instruction {
+                code: installed.code,
+                jump_if_true: installed.jt,
+                jump_if_false: installed.jf,
+                operand: installed.k,
+            })
+            .collect();
         for newer in [452, 463, 466, 469] {
             assert_eq!(
                 verdict(&program, architecture.audit_code, newer, 0),
@@ -460,9 +463,16 @@ mod tests {
             verdict(&program, architecture.audit_code, 470, 0),
             REFUSE_AS_NOT_EXISTING
         );
+        for request in REFUSED_IOCTL_REQUESTS {
+            assert_eq!(
+                verdict(&program, architecture.audit_code, ioctl, request),
+                REFUSE_AS_NOT_PERMITTED,
+                "{request:#x}"
+            );
+        }
         assert_eq!(
-            verdict(&program, architecture.audit_code, ioctl, SET_INODE_FLAGS),
-            REFUSE_AS_NOT_PERMITTED
+            verdict(&program, architecture.audit_code, ioctl, 0x5401),
+            ALLOW
         );
     }
 

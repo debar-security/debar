@@ -356,15 +356,16 @@ mod tests {
     #[cfg_attr(miri, ignore = "Miri cannot start a process")]
     fn a_reader_that_cannot_start_ends_and_reaps_the_child_s_group_and_fails() {
         let folder =
-            std::env::temp_dir().join(format!("debar-reader-start-{}", std::process::id()));
+            std::env::temp_dir().join(format!("debar reader start {}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let started_file = folder.join("started");
-        let script = format!(
-            "sleep 600 & echo $$ $! > {0}.partial && mv {0}.partial {0}; wait",
-            started_file.display()
-        );
-        let arguments: Vec<OsString> = ["-c", script.as_str()].iter().map(OsString::from).collect();
+        let arguments: Vec<OsString> = vec![
+            "-c".into(),
+            "sleep 600 & echo $$ $! > \"$1.partial\" && mv \"$1.partial\" \"$1\"; wait".into(),
+            "sh".into(),
+            started_file.clone().into_os_string(),
+        ];
 
         let ended = run_to_end_starting_the_reader_by(
             &Program::at(Path::new("/bin/sh")).unwrap(),
