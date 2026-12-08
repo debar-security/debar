@@ -668,7 +668,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn executable_sections(&mut self, sections: &[ExecutableSection]) -> Result<Flow, ScanFailure> {
-        if !self.section_hashes_switched_on()? {
+        if !self.feature_switched_on(EngineFeature::ExecutableSectionHashes)? {
             return Ok(Flow::Continue);
         }
         let hashes = self.settings.hashes();
@@ -749,13 +749,24 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn module_runs(&mut self, module: &dyn FormatModule) -> Result<bool, ScanFailure> {
-        if !self.image_uses_the_output_of(module)? {
+        let Some(switch) = module.feature_switch() else {
+            return Ok(true);
+        };
+        if !self.feature_switched_on(switch.feature)? {
             return Ok(false);
         }
-        Ok(
-            module.engine_feature_needed() != Some(EngineFeature::ExecutableCertificates)
-                || !self.blocking_rules()?.is_empty(),
-        )
+        Ok(switch.feature != EngineFeature::ExecutableCertificates
+            || !self.blocking_rules()?.is_empty())
+    }
+
+    fn a_running_module_claims(&mut self, kind: ObjectKind) -> Result<bool, ScanFailure> {
+        let modules = self.modules;
+        for module in modules.claiming(kind) {
+            if self.module_runs(module)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn note_what_a_switched_off_module_leaves_unopened(
@@ -765,8 +776,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if self.settings.not_scanned == NotScannedRecords::Dropped {
             return Ok(());
         }
+        let Some(switch) = module.feature_switch() else {
+            return Ok(());
+        };
         let object = self.current().bytes.clone();
-        if let Some(unopened) = module.left_unopened_when_switched_off(&object)?
+        if let Some(unopened) = (switch.left_unopened_when_off)(&object)?
             && let Some(left) = left_unscanned_by(Fact::Unsupported(unopened))
         {
             self.record_left_unscanned(left);
@@ -774,21 +788,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn image_uses_the_output_of(&self, module: &dyn FormatModule) -> Result<bool, ScanFailure> {
-        let Some(needed) = module.engine_feature_needed() else {
-            return Ok(true);
-        };
+    fn feature_switched_on(&self, needed: EngineFeature) -> Result<bool, ScanFailure> {
         Ok(self
             .image
             .engine_features()?
             .is_some_and(|features| features.contains(needed)))
-    }
-
-    fn section_hashes_switched_on(&self) -> Result<bool, ScanFailure> {
-        Ok(self
-            .image
-            .engine_features()?
-            .is_some_and(|features| features.contains(EngineFeature::ExecutableSectionHashes)))
     }
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
@@ -833,7 +837,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn found_kind_left_unopened(
-        &self,
+        &mut self,
         found: &TypeFound,
     ) -> Result<Option<LeftUnscanned>, ScanFailure> {
         if self.settings.not_scanned == NotScannedRecords::Dropped {
@@ -842,7 +846,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let Some(unopened) = kind_left_unopened(found.kind) else {
             return Ok(None);
         };
-        if unopened.found_inside() != FoundInside::Recorded || self.modules.claim(found.kind) {
+        if unopened.found_inside() != FoundInside::Recorded
+            || self.a_running_module_claims(found.kind)?
+        {
             return Ok(None);
         }
         let Some(from) = self.current().bytes.onward_from(found.offset) else {
@@ -852,23 +858,23 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn would_act_past_the_count(
-        &self,
+        &mut self,
         action: OffsetAction,
         description: &KindView<'m>,
         kind: ObjectKind,
         passed_as: ObjectKind,
-    ) -> bool {
-        match action {
+    ) -> Result<bool, ScanFailure> {
+        Ok(match action {
             OffsetAction::Recorded => {
                 kind_left_unopened(kind)
                     .is_some_and(|unopened| unopened.found_inside() == FoundInside::Recorded)
-                    && !self.modules.claim(kind)
+                    && !self.a_running_module_claims(kind)?
             }
             OffsetAction::RetypesTheObject => {
                 description.acts_in(self.current().kind.unwrap_or(passed_as))
             }
             OffsetAction::Embedded(_) => description.acts_in(passed_as),
-        }
+        })
     }
 
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
@@ -966,7 +972,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             if cap.is_some_and(|cap| recorded >= cap) {
                 if found.offset > last_taken
                     && self.settings.not_scanned == NotScannedRecords::Kept
-                    && self.would_act_past_the_count(action, &description, found.kind, passed_as)
+                    && self.would_act_past_the_count(action, &description, found.kind, passed_as)?
                 {
                     self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
                 }

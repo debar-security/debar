@@ -454,6 +454,38 @@ pub fn native_scan_under_massif(
     })
 }
 
+pub struct NativeVerdict {
+    pub verdict: Value,
+    pub not_scanned: Vec<Value>,
+}
+
+pub fn native_verdict(image: &Path, input: &Path) -> Outcome<NativeVerdict> {
+    let output = Command::new(&release_binaries()?.debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(input)
+        .output()?;
+    let record: Value = serde_json::from_slice(&output.stdout)?;
+    let not_scanned = record
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|finding| {
+            finding
+                .get("kind")
+                .is_some_and(|kind| kind == "not-scanned")
+        })
+        .filter_map(|finding| finding.get("what").cloned())
+        .collect();
+    Ok(NativeVerdict {
+        verdict: record.get("verdict").cloned().unwrap_or_default(),
+        not_scanned,
+    })
+}
+
 pub struct ScanHoldingProducedBytes {
     pub peak_heap_bytes: u64,
     pub seen: Vec<Value>,

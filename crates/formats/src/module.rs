@@ -17,12 +17,25 @@ pub enum Stage {
     AfterOwnBytes,
 }
 
+#[derive(Clone, Copy)]
+pub struct FeatureSwitch {
+    pub feature: EngineFeature,
+    pub left_unopened_when_off: LeftUnopenedWhenOff,
+}
+
+pub type LeftUnopenedWhenOff = fn(&Object<'_>) -> Result<Option<Unsupported>, InputError>;
+
+#[expect(clippy::unnecessary_wraps)]
+pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+    Ok(None)
+}
+
 pub trait FormatModule: Sync {
     fn kinds(&self) -> &[ObjectKind];
 
     fn stage(&self) -> Stage;
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
         None
     }
 
@@ -31,14 +44,6 @@ pub trait FormatModule: Sync {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError>;
-
-    fn left_unopened_when_switched_off(
-        &self,
-        object: &Object<'_>,
-    ) -> Result<Option<Unsupported>, InputError> {
-        let _ = object;
-        Ok(None)
-    }
 
     fn header_check(
         &self,

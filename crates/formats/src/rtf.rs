@@ -11,7 +11,8 @@ use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
 use crate::limits::Limit;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    Stage,
 };
 use crate::object::Object;
 use crate::rtf::embedded_objects::{FinishedObject, NativeKind, ObjectClass, Progress};
@@ -38,15 +39,11 @@ impl FormatModule for RtfDocuments {
         Stage::BeforeOwnBytes
     }
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
-        Some(EngineFeature::DocumentRtf)
-    }
-
-    fn left_unopened_when_switched_off(
-        &self,
-        object: &Object<'_>,
-    ) -> Result<Option<Unsupported>, InputError> {
-        Ok(signed(object)?.then_some(Unsupported::RtfDocument))
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::DocumentRtf,
+            left_unopened_when_off: rtf_document_left_unopened,
+        })
     }
 
     fn open<'o>(
@@ -373,6 +370,10 @@ enum ObjectOutcome<'o> {
     NoPackagedFile,
     PackagedFileBeyondWhatIsKept,
     NotWhollyKept { length: u64 },
+}
+
+fn rtf_document_left_unopened(object: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+    Ok(signed(object)?.then_some(Unsupported::RtfDocument))
 }
 
 fn signed(object: &Object<'_>) -> Result<bool, InputError> {

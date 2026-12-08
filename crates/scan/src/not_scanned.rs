@@ -83,7 +83,6 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::BinaryData
         | ObjectKind::Unreadable
         | ObjectKind::Elf
-        | ObjectKind::RichText
         | ObjectKind::MachO
         | ObjectKind::Graphics
         | ObjectKind::Gif
@@ -165,6 +164,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::Uuencoded => Some(content("uuencoded-file")),
         ObjectKind::ScriptEncoded => Some(content("encoded-script")),
         ObjectKind::CryptFf => Some(content("cryptff-file")),
+        ObjectKind::RichText => Some(content("rtf-document")),
         ObjectKind::Flash => Some(KindLeftUnopened {
             only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
             ..content("compressed-flash-file")
@@ -231,6 +231,14 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         }),
         Fact::Unsupported(Unsupported::RtfDocument) => Some(LeftUnscanned {
             what: "rtf-document",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::CompressedFlashFile) => Some(LeftUnscanned {
+            what: "compressed-flash-file",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::MachOUniversalBinary) => Some(LeftUnscanned {
+            what: "mach-o-universal-binary",
             cause: NotScannedCause::NotBuilt,
         }),
         Fact::Unsupported(Unsupported::UpxPackedImage) => Some(LeftUnscanned {

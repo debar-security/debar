@@ -14,7 +14,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
     peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
 };
 use upx_packed::{
@@ -473,18 +473,11 @@ fn switched_off_unpacking_names_only_what_it_would_have_unpacked(requirement: &s
             ),
         ] {
             write_file(&input, &executable).unwrap();
-            let record = native_scan_record(&compiled.image, &input, &[]);
-            let not_scanned: Vec<Value> = record["findings"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|finding| finding["kind"] == "not-scanned")
-                .map(|finding| finding["what"].clone())
-                .collect();
+            let scanned = native_verdict(&compiled.image, &input).unwrap();
             assert_eq!(
-                (record["verdict"].clone(), not_scanned),
+                (scanned.verdict, scanned.not_scanned),
                 (json!(verdict), named),
-                "{requirement}: {case}: {record}"
+                "{requirement}: {case}"
             );
         }
     }

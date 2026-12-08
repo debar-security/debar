@@ -56,4 +56,6 @@ pub enum Unsupported {
     RtfContentOutsideObjectData,
     RtfDocument,
     UpxPackedImage,
+    CompressedFlashFile,
+    MachOUniversalBinary,
 }
