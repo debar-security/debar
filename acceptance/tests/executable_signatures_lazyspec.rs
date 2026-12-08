@@ -27,17 +27,19 @@ use acceptance::signed_executable::{
     executable_signed_by, name_contents, set_security_directory, signed_executable,
     signed_executable_whose_digest_matches, unsigned_executable, with_certificate_table,
 };
+use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
-    peak_heap_bytes_to_scan, peak_heap_bytes_to_scan_judged_at, release_binaries, run,
-    scratch_directory, write_file,
+    peak_heap_bytes_to_scan, peak_heap_bytes_to_scan_judged_at, pinned_databases, release_binaries,
+    run, scratch_directory, write_file,
 };
 
 const FILE_TYPES: &str = "\
 0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
 ";
 
 const UNRELATED_SIGNATURE: &str = "Test.Unrelated:0:*:6e6f742d696e2d616e792d66696c65\n";
@@ -95,15 +97,19 @@ fn databases(test: &str, rules: &[Rule<'_>]) -> (PathBuf, CompiledImage) {
 const VALIDITY_MOMENT_OPTION: &str = "--certificate-validity-time";
 const AT_THE_DATABASES_BUILD_TIME: &str = "databases";
 
+const RECORDED_BUILD_TIME: &str = "recorded-build-time";
+
+fn recorded_moment(directory: &Path) -> String {
+    std::fs::read_to_string(directory.join(RECORDED_BUILD_TIME))
+        .unwrap_or_else(|_| AT_THE_DATABASES_BUILD_TIME.to_owned())
+}
+
 fn reports(directory: &Path, image: &Path, options: &[&str], contents: &[u8]) -> Vec<Value> {
     if options.contains(&VALIDITY_MOMENT_OPTION) {
         return reports_at_the_moment_given(directory, image, options, contents);
     }
-    let pinned = [
-        &[VALIDITY_MOMENT_OPTION, AT_THE_DATABASES_BUILD_TIME][..],
-        options,
-    ]
-    .concat();
+    let moment = recorded_moment(directory);
+    let pinned = [&[VALIDITY_MOMENT_OPTION, moment.as_str()][..], options].concat();
     reports_at_the_moment_given(directory, image, &pinned, contents)
 }
 
@@ -664,7 +670,7 @@ fn a_certificate_the_reference_scanner_skips_is_never_blocked() {
             "Test.Block.UnknownBesideSha512"
         ]),
         "{REQUIREMENT}: a four-digit year 2051 reads as 2020, so a certificate from 2020 to 2051 ends as it starts and is skipped; \
-         keys other than RSA of 1,024 to 4,096 bits, version 2, MD2 and differing algorithms are skipped, an unknown algorithm counting as SHA-512 with RSA; the others are still tested"
+         keys other than RSA of 1,024 to 4,096 bits, version 2, MD2 and differing algorithms are skipped; the others are still tested"
     );
 }
 
@@ -814,7 +820,7 @@ fn heap_held_trusting_many_copies() -> u64 {
         write_file(&input, contents).unwrap();
         peak_heap_bytes_to_scan_judged_at(
             &compiled.image,
-            Some(AT_THE_DATABASES_BUILD_TIME),
+            Some(&recorded_moment(&directory)),
             &input,
             &directory,
         )
@@ -969,12 +975,11 @@ fn trust_databases(test: &str, rules: &str, built: Option<u64>) -> (PathBuf, Com
     write_file(&databases.join("local.ndb"), MARKER_SIGNATURE.as_bytes()).unwrap();
     write_file(&databases.join("local.crb"), rules.as_bytes()).unwrap();
     if let Some(built) = built {
-        let container = unsigned_container(
-            "daily",
-            &[("daily.ndb", UNRELATED_SIGNATURE.as_bytes())],
-            built,
-        );
-        write_file(&databases.join("daily.cud"), &container).unwrap();
+        write_file(
+            &directory.join(RECORDED_BUILD_TIME),
+            built.to_string().as_bytes(),
+        )
+        .unwrap();
     }
     let compiled = compile(&databases, &directory, "trust").unwrap();
     (directory, compiled)
@@ -1023,7 +1028,7 @@ fn trusted(directory: &Path, image: &Path, contents: &[u8]) -> bool {
 }
 
 fn native_scan(image: &Path, directory: &Path, settings: &[String], contents: &[u8]) -> Value {
-    let pinned = validity_time_setting(AT_THE_DATABASES_BUILD_TIME);
+    let pinned = validity_time_setting(&recorded_moment(directory));
     let mut settings = settings.to_vec();
     if !settings
         .iter()
@@ -1509,21 +1514,13 @@ fn rules_that_do_not_trust_the_signer(requirement: &str, chain: &Chain) {
     );
 }
 
-const SCAN_TIME_FOR_MATCHING_BUT_NOT_A_COSTLY_JUDGEMENT: &str = "1";
+const SCAN_TIME_FOR_MATCHING_BUT_NOT_A_COSTLY_JUDGEMENT: &str = "2";
+const NO_SCAN_TIME_LIMIT: &str = "0";
 const COSTLY_EXPONENT_BYTES: usize = 128;
-const COSTLY_ISSUERS: u8 = 10;
+const COSTLY_ISSUERS: u8 = 20;
+const HASH_DETECTION: &str = "Test.WholeFile.UNOFFICIAL";
 
-fn judged_only_within_its_share_of_the_scan_time(requirement: &str, chain: &Chain) {
-    let (directory, compiled) = root_trusted(
-        "executable-signatures-trust-share-of-the-scan-time",
-        chain,
-        Some(BUILT_WHILE_VALID),
-    );
-    let options = [
-        "--every-match",
-        "--max-scan-time",
-        SCAN_TIME_FOR_MATCHING_BUT_NOT_A_COSTLY_JUDGEMENT,
-    ];
+fn costly_to_judge_yet_valid(chain: &Chain) -> Vec<u8> {
     let costly_issuers: Vec<Certificate> = (0..COSTLY_ISSUERS)
         .map(|serial| {
             let mut issuer = chain.intermediate.clone();
@@ -1534,19 +1531,57 @@ fn judged_only_within_its_share_of_the_scan_time(requirement: &str, chain: &Chai
         .collect();
     let mut embedded: Vec<&Certificate> = vec![&chain.leaf];
     embedded.extend(costly_issuers.iter());
-    let costly = signed_with(&embedded, &by_the_leaf(chain));
-    let reported = &reports(&directory, &compiled.image, &options, &costly)[0];
-    assert_eq!(
-        detections(reported),
-        [MARKER],
-        "{requirement}: a judgement that cannot finish within its share leaves the executable scanned: {reported}"
-    );
-    let valid = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
-    let reported = &reports(&directory, &compiled.image, &options, &valid)[0];
-    assert_eq!(
-        reported["verdict"], "trusted",
-        "{requirement}: a judgement that finishes within its share still trusts: {reported}"
-    );
+    embedded.push(&chain.intermediate);
+    signed_with(&embedded, &by_the_leaf(chain))
+}
+
+fn judged_only_within_its_share_of_the_scan_time(requirement: &str, chain: &Chain) {
+    let executable = costly_to_judge_yet_valid(chain);
+    let archive = tar_archive(&[Entry::file("signed.exe", &executable)]);
+    for (input, case) in [(&executable, "an executable"), (&archive, "a TAR member")] {
+        let (directory, _) = root_trusted(
+            &format!("executable-signatures-trust-share-{}", input.len()),
+            chain,
+            Some(BUILT_WHILE_VALID),
+        );
+        let whole_file = format!(
+            "{}:{}:{}\n",
+            lowercase_hex(&md5::Md5::digest(&executable)),
+            executable.len(),
+            HASH_DETECTION.trim_end_matches(".UNOFFICIAL")
+        );
+        let databases = directory.join("databases");
+        write_file(&databases.join("local.hdb"), whole_file.as_bytes()).unwrap();
+        let compiled_with_the_hash = compile(&databases, &directory, "trust-share").unwrap();
+        let scanned = |limit: &str| {
+            reports(
+                &directory,
+                &compiled_with_the_hash.image,
+                &["--every-match", "--max-scan-time", limit],
+                input,
+            )
+        };
+        let the_executable = |reports: &[Value]| -> Vec<String> {
+            let mut found: Vec<String> = reports
+                .iter()
+                .filter(|report| report["size"] == executable.len())
+                .flat_map(detections)
+                .collect();
+            found.sort();
+            found
+        };
+        let unlimited = scanned(NO_SCAN_TIME_LIMIT);
+        assert!(
+            the_executable(&unlimited).is_empty(),
+            "{requirement}: {case} costly to judge is trusted when the judgement can finish: {unlimited:?}"
+        );
+        let tight = scanned(SCAN_TIME_FOR_MATCHING_BUT_NOT_A_COSTLY_JUDGEMENT);
+        assert_eq!(
+            the_executable(&tight),
+            sorted(&[HASH_DETECTION, MARKER]),
+            "{requirement}: {case} whose judgement cannot finish within its share is scanned, its hash looked up and matched: {tight:?}"
+        );
+    }
 }
 
 fn held_and_blocked(requirement: &str, chain: &Chain) {
@@ -1643,7 +1678,7 @@ fn judged_at_the_scan_time_by_default(chain: &Chain) {
         assert_eq!(
             native_scan(image, &directory, &[], &signed)["verdict"],
             at_the_build_time,
-            "{REQUIREMENT}: set to databases, the same signer judged in 2001"
+            "{REQUIREMENT}: set to the databases' recorded build time, the same signer judged in 2001"
         );
         for (moment, at_the_moment) in before_and_after_2010.into_iter().zip(at_the_fixed_moments) {
             let verdicts: Vec<Value> = (0..2)
@@ -1682,39 +1717,7 @@ fn an_executables_signer_must_be_valid_at_the_validity_moment() {
         &chain,
         Some(BUILT_AFTER_EXPIRY),
     );
-    assert!(
-        !trusted(&expired_directory, &built_after_expiry.image, &signed),
-        "{REQUIREMENT}: a signer expired at the databases' build time"
-    );
-    for (daily_built, main_built, test) in [
-        (
-            BUILT_WHILE_VALID,
-            BUILT_AFTER_EXPIRY,
-            "executable-signatures-moment-newest-last",
-        ),
-        (
-            BUILT_AFTER_EXPIRY,
-            BUILT_WHILE_VALID,
-            "executable-signatures-moment-newest-first",
-        ),
-    ] {
-        let (both_directory, _) = root_trusted(test, &chain, Some(daily_built));
-        let both_databases = both_directory.join("databases");
-        write_file(
-            &both_databases.join("main.cud"),
-            &unsigned_container(
-                "main",
-                &[("main.ndb", UNRELATED_SIGNATURE.as_bytes())],
-                main_built,
-            ),
-        )
-        .unwrap();
-        let built_twice = compile(&both_databases, &both_directory, "newest").unwrap();
-        assert!(
-            !trusted(&both_directory, &built_twice.image, &signed),
-            "{REQUIREMENT}: the newest of the databases' build times, not an older one, with daily built at {daily_built} and main at {main_built}"
-        );
-    }
+    judged_at_the_signed_databases_build_time(REQUIREMENT, &chain, &signed);
     let (loose_directory, loose) = root_trusted("executable-signatures-moment-none", &chain, None);
     assert!(
         !trusted(&loose_directory, &loose.image, &signed),
@@ -1755,6 +1758,108 @@ fn an_executables_signer_must_be_valid_at_the_validity_moment() {
 
     countersigned(REQUIREMENT, &chain);
     signing_times_read_within_their_field(REQUIREMENT, &chain);
+}
+
+const PINNED_BYTECODE_DATABASE: [&str; 2] = ["bytecode.cvd", "bytecode-339.cvd.sign"];
+const PINNED_DAILY_DATABASE: [&str; 2] = ["daily.cvd", "daily-28165.cvd.sign"];
+const ENDS_BETWEEN_THE_PINNED_BUILD_TIMES: (u8, &str) = (UTC_TIME, "260101000000Z");
+
+fn with_databases(
+    test: &str,
+    chain: &Chain,
+    pinned: &[[&str; 2]],
+    unsigned_built: Option<u64>,
+) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), MARKER_SIGNATURE.as_bytes()).unwrap();
+    write_file(
+        &databases.join("local.crb"),
+        trusting_line("Test.Trust.Root", &chain.root, "1;1;1").as_bytes(),
+    )
+    .unwrap();
+    let source = pinned_databases().unwrap();
+    for name in pinned.iter().flatten() {
+        std::fs::copy(source.join(name), databases.join(name)).unwrap();
+    }
+    if let Some(built) = unsigned_built {
+        let container = unsigned_container(
+            "unofficial",
+            &[("unofficial.ndb", UNRELATED_SIGNATURE.as_bytes())],
+            built,
+        );
+        write_file(&databases.join("unofficial.cud"), &container).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "signed-build-time").unwrap();
+    (directory, compiled)
+}
+
+fn trusted_at_the_databases_build_time(directory: &Path, image: &Path, contents: &[u8]) -> bool {
+    let reported = reports(
+        directory,
+        image,
+        &[
+            VALIDITY_MOMENT_OPTION,
+            AT_THE_DATABASES_BUILD_TIME,
+            "--every-match",
+        ],
+        contents,
+    );
+    reported[0]["verdict"] == "trusted"
+}
+
+fn judged_at_the_signed_databases_build_time(requirement: &str, chain: &Chain, signed: &[u8]) {
+    let ends_in_2026 = Certificate {
+        not_after: ENDS_BETWEEN_THE_PINNED_BUILD_TIMES,
+        ..chain.leaf.clone()
+    };
+    let signed_until_2026 = signed_with(
+        &[&ends_in_2026, &chain.intermediate],
+        &by_the_leaf_certificate(&ends_in_2026),
+    );
+    for (test, pinned, unsigned_built, contents, trusts, case) in [
+        (
+            "executable-signatures-moment-signed",
+            &[PINNED_BYTECODE_DATABASE][..],
+            None,
+            signed,
+            true,
+            "a signer valid at the signed database's build time",
+        ),
+        (
+            "executable-signatures-moment-signed-newest",
+            &[PINNED_BYTECODE_DATABASE, PINNED_DAILY_DATABASE][..],
+            None,
+            &signed_until_2026[..],
+            false,
+            "a signer expired at the newest signed database's build time, though valid at an older one's",
+        ),
+        (
+            "executable-signatures-moment-unsigned-only",
+            &[][..],
+            Some(BUILT_WHILE_VALID),
+            signed,
+            false,
+            "an unsigned database's build time, with no signed database, never counts",
+        ),
+        (
+            "executable-signatures-moment-unsigned-later",
+            &[PINNED_BYTECODE_DATABASE][..],
+            Some(BUILT_AFTER_EXPIRY),
+            signed,
+            true,
+            "a later build time in an unsigned database does not move the moment",
+        ),
+    ] {
+        let (directory, compiled) = with_databases(test, chain, pinned, unsigned_built);
+        assert_eq!(
+            trusted_at_the_databases_build_time(&directory, &compiled.image, contents),
+            trusts,
+            "{requirement}: {case}"
+        );
+    }
 }
 
 fn signing_times_read_within_their_field(requirement: &str, chain: &Chain) {
@@ -2422,6 +2527,9 @@ fn databases_beside(directory: &Path, name: &str, extra: &[(&str, String)]) -> (
     }
     for (file, line) in extra {
         write_file(&databases.join(file), line.as_bytes()).unwrap();
+    }
+    if let Ok(moment) = std::fs::read(directory.join(RECORDED_BUILD_TIME)) {
+        write_file(&compiled_directory.join(RECORDED_BUILD_TIME), &moment).unwrap();
     }
     let image = compile(&databases, &compiled_directory, name)
         .unwrap()

@@ -33,6 +33,7 @@ pub struct ModuleContext<'s> {
     refusals: Vec<Reached>,
     produced_bytes_held: ProducedBytesHeld,
     signature_trust: Option<SignatureTrust>,
+    work_kept_for_its_own_pass: u64,
     store: Option<&'s dyn ByteStore>,
 }
 
@@ -110,6 +111,7 @@ impl<'s> ModuleContext<'s> {
             refusals: Vec::new(),
             produced_bytes_held: produced_bytes_held.clone(),
             signature_trust: None,
+            work_kept_for_its_own_pass: 0,
             store: None,
         }
     }
@@ -131,6 +133,17 @@ impl<'s> ModuleContext<'s> {
     pub fn with_signature_trust(mut self, signature_trust: Option<SignatureTrust>) -> Self {
         self.signature_trust = signature_trust;
         self
+    }
+
+    #[must_use]
+    pub const fn keeping_work_for_its_own_pass(mut self, parts: u64) -> Self {
+        self.work_kept_for_its_own_pass = parts;
+        self
+    }
+
+    #[must_use]
+    pub const fn work_kept_for_its_own_pass(&self) -> u64 {
+        self.work_kept_for_its_own_pass
     }
 
     #[must_use]

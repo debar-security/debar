@@ -89,7 +89,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 - Without a countersignature that verifies, the signer's certificate must be valid at the validity moment, `matching.certificate-validity-time`.
 - By default the validity moment is the time of the scan.
-- Set to `databases`, it is the newest build time the loaded databases record; with none recorded, the signature does not trust the executable, which is scanned as any other.
+- Set to `databases`, it is the newest build time the loaded signed databases record; an unsigned database's build time never counts, and with none recorded, the signature does not trust the executable, which is scanned as any other.
 - Set to a fixed moment, the same file, databases and settings give the same verdict on every run.
 - A countersignature by a certificate trusted for time stamping, signed at a time within both the signer's validity and its own, trusts the executable at any moment; one that does not verify keeps the signature from trusting it.
 - A countersignature's signing time is read within its field; one written as GeneralizedTime counts only when it falls within the signer's validity both as written and with its year read as its first two digits twice.

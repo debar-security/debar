@@ -61,14 +61,6 @@ impl<'o> Object<'o> {
         self.work.clone()
     }
 
-    #[must_use]
-    pub fn charged_to(&self, work: WorkMeter) -> Self {
-        Self {
-            work,
-            ..self.clone()
-        }
-    }
-
     pub fn charge_decoded(&self, decoded: usize) -> Result<(), InputError> {
         self.work.charge_bytes_within_the_budget(
             ByteWork::Decoded,

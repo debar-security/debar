@@ -108,6 +108,19 @@ struct Tally {
     reserved_parts: Cell<u64>,
     charging: Cell<bool>,
     stopping: Cell<bool>,
+    share: Cell<Option<Share>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Share {
+    most_spent_parts: u64,
+    spent: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WithinAShare<T> {
+    Finished(T),
+    ShareSpent,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -149,6 +162,7 @@ impl WorkMeter {
             tally: Rc::new(Tally {
                 spent_parts: Cell::new(0),
                 reserved_parts: Cell::new(0),
+                share: Cell::new(None),
                 charging: Cell::new(true),
                 stopping: Cell::new(true),
             }),
@@ -158,24 +172,36 @@ impl WorkMeter {
     }
 
     #[must_use]
-    pub const fn units_to_read_and_match(bytes: u64) -> u64 {
+    pub const fn parts_to_read_match_and_digest(bytes: u64, digests: u64) -> u64 {
         bytes
             .saturating_mul(PARTS_FOR_A_BYTE_READ + PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ)
-            .div_ceil(PARTS_OF_A_UNIT)
+            .saturating_add(
+                bytes
+                    .saturating_mul(digests)
+                    .saturating_mul(PARTS_FOR_A_BYTE_DIGESTED),
+            )
     }
 
-    #[must_use]
-    pub fn share_keeping(&self, kept_units: u64) -> Self {
-        match self.left() {
-            Some(left) if self.tally.charging.get() && self.tally.stopping.get() => {
-                Self::allowing(left.saturating_sub(kept_units))
-            }
-            Some(_) | None => Self::unlimited(),
+    pub fn within_a_share<T>(&self, kept_parts: u64, work: impl FnOnce() -> T) -> WithinAShare<T> {
+        let Some(allowed) = self.allowed_parts else {
+            return WithinAShare::Finished(work());
+        };
+        if !self.tally.charging.get()
+            || !self.tally.stopping.get()
+            || self.tally.share.get().is_some()
+        {
+            return WithinAShare::Finished(work());
         }
-    }
-
-    pub fn charge_what_was_spent_by(&self, share: &Self) {
-        self.charge_parts(share.tally.spent_parts.get() & !WORK_REFUSED);
+        self.tally.share.set(Some(Share {
+            most_spent_parts: allowed.saturating_sub(kept_parts),
+            spent: false,
+        }));
+        let done = work();
+        let share = self.tally.share.take();
+        if share.is_some_and(|share| share.spent) {
+            return WithinAShare::ShareSpent;
+        }
+        WithinAShare::Finished(done)
     }
 
     pub fn charge(&self, units: u64) {
@@ -266,7 +292,20 @@ impl WorkMeter {
         if !self.tally.charging.get() {
             return Ok(());
         }
-        let spent = self.tally.spent_parts.get().saturating_add(parts);
+        let spent = self
+            .tally
+            .spent_parts
+            .get()
+            .saturating_add(bytes.saturating_mul(work.parts_for_a_byte()));
+        if let Some(share) = self.tally.share.get()
+            && spent & !WORK_REFUSED > share.most_spent_parts
+        {
+            self.tally.share.set(Some(Share {
+                spent: true,
+                ..share
+            }));
+            return Err(InputError::WorkSpent);
+        }
         if self.spent_past_the_allowance(spent) && self.tally.stopping.get() {
             return self.drawn_from_the_reservation_or_refused(spent);
         }

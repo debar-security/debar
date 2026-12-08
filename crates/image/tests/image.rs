@@ -180,8 +180,48 @@ fn the_databases_are_recorded_in_the_image() {
         Some(SecondsSinceTheEpoch(1_700_000_000))
     );
     assert_eq!(
-        image.newest_database_build_time().unwrap(),
+        image.newest_signed_database_build_time().unwrap(),
         Some(SecondsSinceTheEpoch(1_700_000_000))
+    );
+}
+
+fn image_of_databases(databases: &[(Provenance, i64)]) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    for (index, (provenance, built)) in databases.iter().enumerate() {
+        builder
+            .add_database(DatabaseRecord {
+                name: format!("database-{index}"),
+                version: 1,
+                declared_signature_count: 0,
+                functionality_level: 90,
+                provenance: *provenance,
+                built: Some(SecondsSinceTheEpoch(*built)),
+            })
+            .unwrap();
+    }
+    builder.finish().unwrap()
+}
+
+#[test]
+fn only_a_signed_database_build_time_gives_the_newest_build_time() {
+    let signed_and_a_later_unsigned = image_of_databases(&[
+        (Provenance::HeaderSignatureVerified, 1_700_000_000),
+        (Provenance::UnsignedContainer, 1_700_000_001),
+    ]);
+    assert_eq!(
+        Image::open(&signed_and_a_later_unsigned)
+            .unwrap()
+            .newest_signed_database_build_time()
+            .unwrap(),
+        Some(SecondsSinceTheEpoch(1_700_000_000))
+    );
+    let unsigned_alone = image_of_databases(&[(Provenance::UnsignedContainer, 1_700_000_000)]);
+    assert_eq!(
+        Image::open(&unsigned_alone)
+            .unwrap()
+            .newest_signed_database_build_time()
+            .unwrap(),
+        None
     );
 }
 

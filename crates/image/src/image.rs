@@ -284,10 +284,13 @@ impl<'m> Image<'m> {
             .collect()
     }
 
-    pub fn newest_database_build_time(&self) -> Result<Option<SecondsSinceTheEpoch>, ImageError> {
+    pub fn newest_signed_database_build_time(
+        &self,
+    ) -> Result<Option<SecondsSinceTheEpoch>, ImageError> {
         Ok(self
             .databases()?
             .into_iter()
+            .filter(|database| database.provenance.is_signed())
             .filter_map(|database| database.built)
             .max())
     }

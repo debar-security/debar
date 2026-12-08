@@ -178,7 +178,7 @@ impl Kind {
             Self::Threads => "threads, or auto for the cores this process may use",
             Self::Directory { .. } => "none, an absolute path",
             Self::Moment => {
-                "scan-time for the moment each scan runs, databases for the newest build time the loaded databases record, or a moment in RFC 3339, such as 2026-12-06T00:00:00Z, or seconds since 1970-01-01T00:00:00Z"
+                "scan-time for the moment each scan runs, databases for the newest build time the loaded signed databases record, or a moment in RFC 3339, such as 2026-12-06T00:00:00Z, or seconds since 1970-01-01T00:00:00Z"
             }
         }
     }

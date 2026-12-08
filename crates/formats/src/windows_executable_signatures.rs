@@ -1,8 +1,7 @@
 use std::cell::Cell;
 
 use debar_image::{EngineFeature, ObjectKind};
-use debar_matching::{ByteWork, WorkMeter};
-use debar_platform::input::{InputError, ObjectBytes as _};
+use debar_matching::{ByteWork, WithinAShare};
 
 use crate::authenticode::{
     CertificateList, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement, ListedCertificate,
@@ -133,15 +132,14 @@ impl<'o> EmbeddedCertificates<'o> {
         trust: SignatureTrust,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        let scan_work = self.object.work();
-        let share =
-            scan_work.share_keeping(WorkMeter::units_to_read_and_match(self.object.length()));
-        let object = self.object.charged_to(share.clone());
-        let judged = Self::judged(&object, list, trust, context);
-        scan_work.charge_what_was_spent_by(&share);
-        match judged {
-            Err(ModuleError::Input(InputError::WorkSpent)) if share.ran_out() => Ok(None),
-            outcome => outcome,
+        let kept = context.work_kept_for_its_own_pass();
+        match self
+            .object
+            .work()
+            .within_a_share(kept, || Self::judged(&self.object, list, trust, context))
+        {
+            WithinAShare::Finished(judged) => judged,
+            WithinAShare::ShareSpent => Ok(None),
         }
     }
 

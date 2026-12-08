@@ -11,9 +11,10 @@ use debar_image::{
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, Trust, TrustingRules, TypeFound, container_entry_detections,
-    executable_section_detections, executable_section_digest_need, whole_object_detections,
-    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
+    PatternRequest, PatternSettings, Trust, TrustingRules, TypeFound, WorkMeter,
+    container_entry_detections, executable_section_detections, executable_section_digest_need,
+    whole_object_detections, whole_object_digest_need, whole_object_trust,
+    whole_object_trust_digest_need,
 };
 
 use std::sync::Arc;
@@ -638,7 +639,22 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             &self.held_by_modules,
         )
         .with_signature_trust(self.signature_trust.loaded().cloned())
+        .keeping_work_for_its_own_pass(self.work_its_own_pass_needs()?)
         .keeping_produced_bytes_in(self.kept))
+    }
+
+    fn work_its_own_pass_needs(&self) -> Result<u64, ScanFailure> {
+        let length = self.current().bytes.length();
+        let digests = self
+            .current()
+            .digests
+            .missing_from(whole_object_digest_need(
+                self.image,
+                length,
+                self.settings.hashes(),
+            )?)
+            .digests();
+        Ok(WorkMeter::parts_to_read_match_and_digest(length, digests))
     }
 
     fn room_to_produce(&self) -> u64 {
@@ -913,7 +929,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             ValidityMoment::ScanTime => {
                 Some(SecondsSinceTheEpoch(clock::seconds_since_the_epoch_now()))
             }
-            ValidityMoment::DatabasesBuildTime => self.image.newest_database_build_time()?,
+            ValidityMoment::DatabasesBuildTime => self.image.newest_signed_database_build_time()?,
             ValidityMoment::Fixed(moment) => Some(moment),
         };
         Ok(Some(SignatureTrust {
