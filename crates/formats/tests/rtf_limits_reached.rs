@@ -32,6 +32,7 @@ fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
             largest_decoder_history: 0,
             found_inside_another: false,
             facts_wanted: false,
+            records_wanted: false,
             current_kind: ObjectKind::RichText,
             text_normalised_in_pieces_of: None,
         },

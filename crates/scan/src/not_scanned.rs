@@ -83,6 +83,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::BinaryData
         | ObjectKind::Unreadable
         | ObjectKind::Elf
+        | ObjectKind::RichText
         | ObjectKind::MachO
         | ObjectKind::Graphics
         | ObjectKind::Gif
@@ -160,7 +161,6 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::XmlHangul => Some(content("hwp-xml-document")),
         ObjectKind::HangulOle2 => Some(content("hwp-ole2-document")),
         ObjectKind::OneNote => Some(content("onenote-document")),
-        ObjectKind::RichText => Some(content("rtf-document")),
         ObjectKind::HtmlUtf16 => Some(content("utf-16-web-page")),
         ObjectKind::Uuencoded => Some(content("uuencoded-file")),
         ObjectKind::ScriptEncoded => Some(content("encoded-script")),
