@@ -255,6 +255,7 @@ pub struct UpxPacked {
     pub packed_address: Option<u32>,
     pub file_alignment: Option<u32>,
     pub packed_bytes_in_the_file: Option<u32>,
+    pub entry_point_address: Option<u32>,
 }
 
 const NEW_HEADER_AT: usize = 0x80;
@@ -303,7 +304,9 @@ impl UpxPacked {
                 .unwrap()
                 .next_multiple_of(SECTION_ALIGNMENT)
         });
-        let entry_point = packed_at + u32::try_from(entry_at_in_data).unwrap();
+        let entry_point = self
+            .entry_point_address
+            .unwrap_or(packed_at + u32::try_from(entry_at_in_data).unwrap());
         let mut file = self.headers(packed_room, packed_at, entry_point, raw_size);
         file.extend(data);
         if let Some(kept) = self.bytes_after_the_entry_point {

@@ -144,6 +144,7 @@ fn packed(stream: NrvStream, named: Decompressor, plain: &[u8]) -> UpxPacked {
         packed_address: None,
         file_alignment: None,
         packed_bytes_in_the_file: None,
+        entry_point_address: None,
     }
 }
 
@@ -677,6 +678,29 @@ fn refused_by_the_bound_whatever_the_entry_point_holds(
     image: &Path,
     input: &Path,
 ) {
+    let too_little_past_the_bound = UpxPacked {
+        room_in_memory: 0x10_0000,
+        ..too_little_packed_data()
+    };
+    write_file(input, &too_little_past_the_bound.bytes()).unwrap();
+    let too_little = matched_content_ending(image, input, &["--memory.decoder=1MiB"]);
+    assert_eq!(
+        too_little["limits"],
+        json!(["DamagedStructure"]),
+        "{requirement}: 16 bytes of packed data past the bound"
+    );
+    let entry_outside_the_file = UpxPacked {
+        room_in_memory: 0x10_0000,
+        entry_point_address: Some(0x1000),
+        ..rebuilt()
+    };
+    write_file(input, &entry_outside_the_file.bytes()).unwrap();
+    let entry_outside = matched_content_ending(image, input, &["--memory.decoder=1MiB"]);
+    assert_eq!(
+        (&entry_outside["limits"], &entry_outside["reported"]),
+        (&json!([]), &json!([])),
+        "{requirement}: entry point in no byte of the file, past the bound"
+    );
     let unnamed = UpxPacked {
         decompressor: Decompressor::Unnamed,
         room_in_memory: 0x10_0000,
