@@ -259,13 +259,28 @@ pub enum Decompressor {
 
 #[must_use]
 pub fn lzma_compressed(plain: &[u8], literal_context_bits: u32, position_bits: u32) -> Vec<u8> {
+    lzma_stream(plain, literal_context_bits, position_bits, false)
+}
+
+#[must_use]
+pub fn lzma_compressed_with_an_end_marker(plain: &[u8]) -> Vec<u8> {
+    lzma_stream(plain, 3, 2, true)
+}
+
+fn lzma_stream(
+    plain: &[u8],
+    literal_context_bits: u32,
+    position_bits: u32,
+    end_marker: bool,
+) -> Vec<u8> {
     use std::io::Write as _;
     let mut options = lzma_rust2::LzmaOptions::with_preset(6);
     options.dict_size = 1 << 16;
     options.lc = literal_context_bits;
     options.lp = 0;
     options.pb = position_bits;
-    let mut writer = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+    let mut writer =
+        lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, end_marker).unwrap();
     writer.write_all(plain).unwrap();
     let mut packed = UPX_LZMA_HEADER.to_vec();
     packed.extend(writer.finish().unwrap());

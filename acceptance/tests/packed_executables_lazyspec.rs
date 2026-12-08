@@ -18,8 +18,8 @@ use acceptance::{
     peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
 };
 use upx_packed::{
-    Decompressor, NrvStream, UnpackedSection, UpxPacked, lzma_compressed, nrv_compressed,
-    nrv2b_run_cut_short, unpacked_program,
+    Decompressor, NrvStream, UnpackedSection, UpxPacked, lzma_compressed,
+    lzma_compressed_with_an_end_marker, nrv_compressed, nrv2b_run_cut_short, unpacked_program,
 };
 
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
@@ -167,6 +167,38 @@ fn nrv_under_a_later_lzma_stub() -> UpxPacked {
         },
         &rebuilt_program(),
     )
+}
+
+fn lzma_cut_midway() -> UpxPacked {
+    let whole = lzma_fixed_properties();
+    let half = 2 + (whole.packed.len() - 2) / 2;
+    UpxPacked {
+        packed: whole.packed[..half].to_vec(),
+        ..lzma_fixed_properties()
+    }
+}
+
+fn lzma_ending_before_its_declared_length() -> UpxPacked {
+    UpxPacked {
+        packed: lzma_compressed_with_an_end_marker(&rebuilt_program()),
+        decompressor: Decompressor::Lzma {
+            output_length: LZMA_PLAIN_LENGTH + 0x100,
+        },
+        ..lzma_fixed_properties()
+    }
+}
+
+fn lzma_skewed_behind_a_decoy_header() -> UpxPacked {
+    UpxPacked {
+        skew: 0x15,
+        import_pointer: Some(IMPORTS_AT),
+        ..lzma_packed(
+            Decompressor::Lzma {
+                output_length: 0x2400,
+            },
+            &program_behind_a_decoy_header(),
+        )
+    }
 }
 
 fn later_lzma() -> UpxPacked {
@@ -441,6 +473,18 @@ fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_sc
             LZMA_REBUILT_OVER_THE_DATA_SHA256,
         ),
         (
+            "LZMA ending before its declared length",
+            lzma_ending_before_its_declared_length(),
+            0x4000,
+            LZMA_REBUILT_OVER_THE_DATA_SHA256,
+        ),
+        (
+            "LZMA loaded 21 bytes in, behind a decoy header",
+            lzma_skewed_behind_a_decoy_header(),
+            0x4000,
+            GAVE_UP_ON_THE_DECOY_SHA256,
+        ),
+        (
             "NRV2B under the later LZMA stub, which the reference scanner does not read",
             nrv_under_a_later_lzma_stub(),
             0x3000,
@@ -674,6 +718,28 @@ fn lzma_named_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         "NotWhollyScanned",
         "{requirement}: LZMA named over an NRV2B stream"
     );
+    let found = objects(
+        directory,
+        image,
+        &lzma_ending_before_its_declared_length().bytes(),
+        &[],
+    );
+    assert_eq!(
+        (unpacked_objects(&found).len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: LZMA ending before its declared length: {found:?}"
+    );
+    assert_eq!(
+        matched_content_ending(image, &input, &[])["limits"],
+        json!(["DamagedStructure"]),
+        "{requirement}: LZMA ending before its declared length, its image detected"
+    );
+    let found = objects(directory, image, &lzma_cut_midway().bytes(), &[]);
+    assert_eq!(
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: LZMA cut midway, the entry code after it: {found:?}"
+    );
     let lzma_properties_out_of_range = lzma_packed(
         Decompressor::LzmaReadingProperties {
             output_length: LZMA_PLAIN_LENGTH,
@@ -788,7 +854,7 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
     unpacking_holds_only_the_packed_data_and_its_working_image(REQUIREMENT);
 }
 
-const LZMA_PROBABILITY_BYTES_AT_LC3_LP0_PB2: u64 = 15_974;
+const LZMA_DECODING_BYTES_AT_LC3_LP0_PB2: u64 = 15_974 + 65_536;
 
 fn the_lzma_probability_tables_count_against_the_bound(
     requirement: &str,
@@ -801,7 +867,7 @@ fn the_lzma_probability_tables_count_against_the_bound(
         + 8192
         + u64::from(lzma.packed_data_length())
         + BYTES_READ_PAST_THE_PACKED_DATA;
-    let with_the_tables = unpacking + LZMA_PROBABILITY_BYTES_AT_LC3_LP0_PB2;
+    let with_the_tables = unpacking + LZMA_DECODING_BYTES_AT_LC3_LP0_PB2;
     let one_short = matched_content_ending(
         image,
         input,
@@ -845,7 +911,7 @@ fn the_copy_before_lzma_counts_against_the_bound(requirement: &str, image: &Path
         "{requirement}: no room to copy the rebuilt image before LZMA"
     );
     let rebuilt_image = 0x3000;
-    let room_for_the_copy_and_the_tables = rebuilt_image.max(LZMA_PROBABILITY_BYTES_AT_LC3_LP0_PB2);
+    let room_for_the_copy_and_the_tables = rebuilt_image.max(LZMA_DECODING_BYTES_AT_LC3_LP0_PB2);
     let room_for_the_copy = matched_content_ending(
         image,
         input,

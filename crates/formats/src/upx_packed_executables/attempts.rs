@@ -23,6 +23,7 @@ pub struct PackedExecutable<'p> {
 
 pub enum Outcome {
     Unpacked(UnpackedImage),
+    UnpackedFromDataCutShort(UnpackedImage),
     PastTheDecoderBound,
     NamedButNotDecoded,
     NothingNamedNorDecoded,
@@ -200,12 +201,13 @@ fn lzma_unpacked(
         .packed_and_what_follows
         .get(skew_at..)
         .unwrap_or_default();
-    match lzma_decoded(stub, stream, image, room_left_under_the_bound) {
-        LzmaDecoding::Decoded => {}
+    let cut_short = match lzma_decoded(stub, stream, image, room_left_under_the_bound) {
+        LzmaDecoding::Decoded => false,
+        LzmaDecoding::DecodedShort => true,
         LzmaDecoding::Failed => return Outcome::NamedButNotDecoded,
         LzmaDecoding::PastTheDecoderBound => return Outcome::PastTheDecoderBound,
         LzmaDecoding::WorkRanOut => return Outcome::WorkRanOut,
-    }
+    };
     let decoded = Decoded {
         packed: executable.packed.get(skew_at..).unwrap_or_default(),
         import_pointer_places: &LZMA_IMPORT_POINTER_PLACES,
@@ -214,12 +216,17 @@ fn lzma_unpacked(
         packed_address: executable.packed_address,
         end_of_the_data: stub.output_length,
     };
-    match rebuilt(&decoded, image, stub.output_length) {
-        Some(made) => Outcome::Unpacked(made.over_the_working_image(current_length)),
-        None if image.work_ran_out() => Outcome::WorkRanOut,
-        None => Outcome::Unpacked(UnpackedImage::InTheWorkingImage {
+    let unpacked = match rebuilt(&decoded, image, stub.output_length) {
+        Some(made) => made.over_the_working_image(current_length),
+        None if image.work_ran_out() => return Outcome::WorkRanOut,
+        None => UnpackedImage::InTheWorkingImage {
             length: current_length,
-        }),
+        },
+    };
+    if cut_short {
+        Outcome::UnpackedFromDataCutShort(unpacked)
+    } else {
+        Outcome::Unpacked(unpacked)
     }
 }
 
@@ -241,6 +248,12 @@ fn copied_over_the_working_image(
         return CopyOver::PastTheDecoderBound;
     }
     let mut copy = Vec::new();
+    let Ok(copy_length) = usize::try_from(earlier.length()) else {
+        return CopyOver::PastTheDecoderBound;
+    };
+    if copy.try_reserve_exact(copy_length).is_err() {
+        return CopyOver::PastTheDecoderBound;
+    }
     let written = earlier.write_from(image.bytes_mut(), &mut |bytes| {
         copy.extend_from_slice(bytes);
         Ok::<(), ()>(())

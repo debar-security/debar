@@ -209,6 +209,10 @@ fn unpacked_image(
     let image = image.settled()?;
     match outcome {
         Outcome::Unpacked(unpacked) => Ok(Some((image, unpacked))),
+        Outcome::UnpackedFromDataCutShort(unpacked) => {
+            context.reached_silently(Limit::DamagedStructure);
+            Ok(Some((image, unpacked)))
+        }
         Outcome::PastTheDecoderBound => {
             context.reached_silently(Limit::LargestDecoderHistory);
             Ok(None)

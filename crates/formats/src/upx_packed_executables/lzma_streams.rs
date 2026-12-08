@@ -31,7 +31,8 @@ const ADDRESS_SPACE: i64 = 1 << 32;
 const UPX_HEADER_BYTES: usize = 2;
 const LITERAL_CONTEXT_BITS_LIMIT: u32 = 9;
 const POSITION_BITS_LIMIT: u32 = 5;
-const DECODED_BETWEEN_CHARGES: usize = 64 * 1024;
+pub const DECODED_BETWEEN_CHARGES: usize = 64 * 1024;
+const RANGE_CODER_START_BYTES: usize = 5;
 
 pub struct LzmaStub {
     pub output_length: u32,
@@ -47,6 +48,7 @@ pub enum LzmaStubForm {
 
 pub enum LzmaDecoding {
     Decoded,
+    DecodedShort,
     Failed,
     PastTheDecoderBound,
     WorkRanOut,
@@ -117,17 +119,26 @@ pub fn lzma_decoded(
     let Some(properties) = properties_of(stub) else {
         return LzmaDecoding::Failed;
     };
-    if properties.probability_bytes() > room_left_under_the_bound {
+    let decoding_holds = properties
+        .probability_bytes()
+        .saturating_add(u64::try_from(DECODED_BETWEEN_CHARGES).unwrap_or(u64::MAX));
+    if decoding_holds > room_left_under_the_bound {
         return LzmaDecoding::PastTheDecoderBound;
     }
     let Ok(output_length) = usize::try_from(stub.output_length) else {
         return LzmaDecoding::Failed;
     };
     let input = stream.get(UPX_HEADER_BYTES..).unwrap_or_default();
+    if output_length == 0 {
+        return LzmaDecoding::Decoded;
+    }
+    if input.len() < RANGE_CODER_START_BYTES {
+        return LzmaDecoding::DecodedShort;
+    }
     image.lent(
         |bytes, charge| match LzmaDecoder::writing_into(properties, bytes, output_length) {
             Ok(mut decoder) => {
-                let decoding = decoded_through(&mut decoder, input, charge);
+                let decoding = decoded_through(&mut decoder, input, output_length, charge);
                 (decoder.into_buffer(), decoding)
             }
             Err(bytes) => (bytes, LzmaDecoding::PastTheDecoderBound),
@@ -159,10 +170,14 @@ fn properties_of(stub: &LzmaStub) -> Option<LzmaProperties> {
 fn decoded_through(
     decoder: &mut LzmaDecoder,
     input: &[u8],
+    output_length: usize,
     charge: &mut dyn FnMut(u64) -> Option<()>,
 ) -> LzmaDecoding {
     let mut consumed = 0usize;
-    let mut written = Vec::with_capacity(DECODED_BETWEEN_CHARGES);
+    let mut written = Vec::new();
+    if written.try_reserve_exact(DECODED_BETWEEN_CHARGES).is_err() {
+        return LzmaDecoding::PastTheDecoderBound;
+    }
     loop {
         written.clear();
         let step = decoder.decode(
@@ -177,7 +192,11 @@ fn decoded_through(
         match step.stop {
             LzmaStop::OutputFull if !written.is_empty() => {}
             LzmaStop::OutputFull | LzmaStop::InputShort | LzmaStop::EndMarker => {
-                return LzmaDecoding::Decoded;
+                return if decoder.produced() == u64::try_from(output_length).unwrap_or(u64::MAX) {
+                    LzmaDecoding::Decoded
+                } else {
+                    LzmaDecoding::DecodedShort
+                };
             }
             LzmaStop::Corrupt | LzmaStop::HistoryOutgrown => return LzmaDecoding::Failed,
         }
