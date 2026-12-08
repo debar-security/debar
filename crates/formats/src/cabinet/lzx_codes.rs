@@ -1,0 +1,112 @@
+pub const LONGEST_CODE_BITS: u32 = 16;
+const CODE_LENGTHS: usize = 17;
+const TABLE_BITS: u32 = 10;
+const TABLE_ENTRIES: usize = 1 << TABLE_BITS;
+const NO_ENTRY: u16 = u16::MAX;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Symbol {
+    pub value: u16,
+    pub bits: u32,
+}
+
+pub struct LzxCode {
+    table: Vec<(u16, u8)>,
+    first_code: [u32; CODE_LENGTHS],
+    counts: [u32; CODE_LENGTHS],
+    first_index: [u32; CODE_LENGTHS],
+    sorted: Vec<u16>,
+}
+
+impl LzxCode {
+    pub fn complete(lengths: &[u8]) -> Option<Self> {
+        let mut counts = [0u32; CODE_LENGTHS];
+        for length in lengths {
+            if let Some(slot) = counts.get_mut(usize::from(*length)) {
+                *slot = slot.saturating_add(1);
+            }
+        }
+        if let Some(no_code) = counts.first_mut() {
+            *no_code = 0;
+        }
+        let mut room = 1u64;
+        for count in counts.iter().skip(1) {
+            room = room.checked_mul(2)?.checked_sub(u64::from(*count))?;
+        }
+        if room != 0 {
+            return None;
+        }
+        let mut first_code = [0u32; CODE_LENGTHS];
+        let mut first_index = [0u32; CODE_LENGTHS];
+        let mut code = 0u32;
+        let mut index = 0u32;
+        for bits in 1..CODE_LENGTHS {
+            let count = counts.get(bits).copied().unwrap_or(0);
+            if let (Some(first), Some(at)) = (first_code.get_mut(bits), first_index.get_mut(bits)) {
+                *first = code;
+                *at = index;
+            }
+            code = code.saturating_add(count).saturating_mul(2);
+            index = index.saturating_add(count);
+        }
+        let mut sorted = Vec::with_capacity(lengths.len());
+        for bits in 1..=LONGEST_CODE_BITS {
+            for (value, length) in lengths.iter().enumerate() {
+                if u32::from(*length) == bits {
+                    sorted.push(u16::try_from(value).unwrap_or(NO_ENTRY));
+                }
+            }
+        }
+        let mut table = vec![(NO_ENTRY, 0u8); TABLE_ENTRIES];
+        let mut next = [0u32; CODE_LENGTHS];
+        next.copy_from_slice(&first_code);
+        for (value, length) in lengths.iter().enumerate() {
+            let bits = u32::from(*length);
+            if bits == 0 || bits > TABLE_BITS {
+                continue;
+            }
+            let slot = next.get_mut(usize::from(*length))?;
+            let code = *slot;
+            *slot = code.saturating_add(1);
+            let spread = TABLE_BITS.saturating_sub(bits);
+            let start = usize::try_from(code << spread).ok()?;
+            let end = start.saturating_add(1usize << spread);
+            for entry in table.get_mut(start..end)? {
+                *entry = (u16::try_from(value).ok()?, *length);
+            }
+        }
+        Some(Self {
+            table,
+            first_code,
+            counts,
+            first_index,
+            sorted,
+        })
+    }
+
+    pub fn symbol(&self, next_sixteen_bits: u32) -> Option<Symbol> {
+        let top = usize::try_from(next_sixteen_bits >> (LONGEST_CODE_BITS - TABLE_BITS)).ok()?;
+        let (value, bits) = self.table.get(top).copied()?;
+        if value != NO_ENTRY {
+            return Some(Symbol {
+                value,
+                bits: u32::from(bits),
+            });
+        }
+        for bits in TABLE_BITS.saturating_add(1)..=LONGEST_CODE_BITS {
+            let code = next_sixteen_bits
+                .checked_shr(LONGEST_CODE_BITS.saturating_sub(bits))
+                .unwrap_or(0);
+            let index = usize::try_from(bits).ok()?;
+            let first = self.first_code.get(index).copied()?;
+            let count = self.counts.get(index).copied()?;
+            let within = code.wrapping_sub(first);
+            if code >= first && within < count {
+                let at = self.first_index.get(index)?.saturating_add(within);
+                let value = *self.sorted.get(usize::try_from(at).ok()?)?;
+                return Some(Symbol { value, bits });
+            }
+        }
+        None
+    }
+}

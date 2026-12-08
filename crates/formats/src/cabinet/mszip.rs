@@ -4,10 +4,10 @@ use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
+use crate::cabinet::folder_bytes::{FRAME_BYTES, FolderFrames, Frame};
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode, Shape};
 
-pub const FRAME_BYTES: usize = 32 * 1024;
 const INPUT_READ_BYTES: usize = 4096;
 const BYTES_AFTER_THE_INPUT: [u8; 2] = [0, 0];
 const INPUT_HELD_BYTES: usize = INPUT_READ_BYTES + BYTES_AFTER_THE_INPUT.len();
@@ -45,13 +45,6 @@ const REPEAT_PREVIOUS: u16 = 16;
 const REPEAT_ZERO_SHORT: u16 = 17;
 const REPEAT_ZERO_LONG: u16 = 18;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Frame {
-    Decoded { length: usize },
-    LastBeforeTheInputFailed,
-    NoMore,
-}
-
 enum Halt {
     Input(InputError),
     InputFailed,
@@ -88,39 +81,20 @@ pub struct MszipFrames<'o> {
     work: WorkMeter,
 }
 
-impl<'o> MszipFrames<'o> {
-    pub fn new(cabinet: Object<'o>, blocks: DataBlocks) -> Self {
-        Self {
-            work: cabinet.work(),
-            fixed: None,
-            cabinet,
-            blocks,
-            input: Vec::with_capacity(INPUT_HELD_BYTES),
-            input_used: 0,
-            input_ended: false,
-            failed: false,
-            repaired: false,
-            bit_buffer: 0,
-            bits_left: 0,
-            window: vec![0u8; FRAME_BYTES],
-            window_position: 0,
-            flushed: 0,
-        }
-    }
-
-    pub const fn read_up_to(&self) -> u64 {
+impl FolderFrames for MszipFrames<'_> {
+    fn read_up_to(&self) -> u64 {
         self.blocks.read_up_to()
     }
 
-    pub const fn repaired(&self) -> bool {
+    fn repaired(&self) -> bool {
         self.repaired
     }
 
-    pub fn decoded(&self, length: usize) -> &[u8] {
+    fn decoded(&self, length: usize) -> &[u8] {
         self.window.get(..length).unwrap_or_default()
     }
 
-    pub fn next_frame(&mut self) -> Result<Frame, InputError> {
+    fn next_frame(&mut self) -> Result<Frame, InputError> {
         if self.failed {
             return Ok(Frame::NoMore);
         }
@@ -153,6 +127,27 @@ impl<'o> MszipFrames<'o> {
             self.cabinet.charge_decoded(FRAME_BYTES)?;
         }
         Ok(frame)
+    }
+}
+
+impl<'o> MszipFrames<'o> {
+    pub fn new(cabinet: Object<'o>, blocks: DataBlocks) -> Self {
+        Self {
+            work: cabinet.work(),
+            fixed: None,
+            cabinet,
+            blocks,
+            input: Vec::with_capacity(INPUT_HELD_BYTES),
+            input_used: 0,
+            input_ended: false,
+            failed: false,
+            repaired: false,
+            bit_buffer: 0,
+            bits_left: 0,
+            window: vec![0u8; FRAME_BYTES],
+            window_position: 0,
+            flushed: 0,
+        }
     }
 
     fn repair(&mut self) {

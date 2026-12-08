@@ -1,7 +1,10 @@
 mod catalogue;
 mod data_blocks;
+mod decoder_input;
 mod files;
 mod folder_bytes;
+mod lzx;
+mod lzx_codes;
 mod mszip;
 
 use debar_image::ObjectKind;

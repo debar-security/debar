@@ -2,7 +2,9 @@ use debar_platform::input::ObjectBytes;
 
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
-use crate::cabinet::folder_bytes::{MszipStream, StoredFolder, Wanted, cut_to};
+use crate::cabinet::folder_bytes::{DecodedFolder, FolderFrames, StoredFolder, Wanted, cut_to};
+use crate::cabinet::lzx::LzxFrames;
+use crate::cabinet::mszip::MszipFrames;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::limits::Limit;
 use crate::module::{
@@ -39,7 +41,8 @@ struct Active<'o> {
 
 enum Decoder<'o> {
     Stored(StoredFolder),
-    Mszip(Box<MszipStream<'o>>),
+    Mszip(Box<DecodedFolder<MszipFrames<'o>>>),
+    Lzx(Box<DecodedFolder<LzxFrames<'o>>>),
     NotYetDecoded,
 }
 
@@ -221,16 +224,16 @@ impl<'o> Walking<'o> {
             blocks: folder.blocks,
             reserve: self.catalogue.data_reserve,
         };
-        let starts_again = self.active.as_ref().is_none_or(|active| {
-            active.folder != file.folder || active.decoder.at().is_some_and(|at| at > offset)
-        });
+        let starts_again = self
+            .active
+            .as_ref()
+            .is_none_or(|active| active.folder != file.folder || active.decoder.at() > offset);
         if starts_again {
             if let Some(ended) = self.active.take()
                 && let Some(read_before_up_to) =
                     self.read_before_up_to.get_mut(usize::from(ended.folder))
-                && let Some(read_up_to) = ended.decoder.read_up_to()
             {
-                *read_before_up_to = (*read_before_up_to).max(read_up_to);
+                *read_before_up_to = (*read_before_up_to).max(ended.decoder.read_up_to());
             }
             let read_before_up_to = self
                 .read_before_up_to
@@ -259,9 +262,10 @@ impl<'o> Walking<'o> {
             return Ok(Extraction::NoFile);
         };
         let extraction = match &mut active.decoder {
-            Decoder::NotYetDecoded => Extraction::NotYetDecoded,
             Decoder::Stored(stored) => stored_file(cabinet, stored, offset, length, room, context)?,
-            Decoder::Mszip(stream) => mszip_file(stream, offset, length, room, context)?,
+            Decoder::Mszip(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
+            Decoder::Lzx(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
+            Decoder::NotYetDecoded => Extraction::NotYetDecoded,
         };
         Ok(match extraction {
             Extraction::Bytes { bytes, whole, cut } => Extraction::Bytes {
@@ -290,29 +294,33 @@ fn decoder_for<'o>(
 ) -> Option<Decoder<'o>> {
     match compression {
         Compression::Stored => Some(Decoder::Stored(StoredFolder::new(blocks))),
-        Compression::Mszip => Some(Decoder::Mszip(Box::new(MszipStream::new(
-            cabinet.clone(),
-            blocks,
+        Compression::Mszip => Some(Decoder::Mszip(Box::new(DecodedFolder::new(
+            MszipFrames::new(cabinet.clone(), blocks),
         )))),
-        Compression::Quantum | Compression::Lzx => Some(Decoder::NotYetDecoded),
+        Compression::Lzx { window_bits } => Some(Decoder::Lzx(Box::new(DecodedFolder::new(
+            LzxFrames::new(cabinet.clone(), blocks, window_bits),
+        )))),
+        Compression::Quantum => Some(Decoder::NotYetDecoded),
         Compression::Unreadable => None,
     }
 }
 
 impl Decoder<'_> {
-    fn at(&self) -> Option<u64> {
+    fn at(&self) -> u64 {
         match self {
-            Self::Stored(stored) => Some(stored.at()),
-            Self::Mszip(stream) => Some(stream.at()),
-            Self::NotYetDecoded => None,
+            Self::Stored(stored) => stored.at(),
+            Self::Mszip(stream) => stream.at(),
+            Self::Lzx(stream) => stream.at(),
+            Self::NotYetDecoded => 0,
         }
     }
 
-    fn read_up_to(&self) -> Option<u64> {
+    fn read_up_to(&self) -> u64 {
         match self {
-            Self::Stored(stored) => Some(stored.read_up_to()),
-            Self::Mszip(stream) => Some(stream.read_up_to()),
-            Self::NotYetDecoded => None,
+            Self::Stored(stored) => stored.read_up_to(),
+            Self::Mszip(stream) => stream.read_up_to(),
+            Self::Lzx(stream) => stream.read_up_to(),
+            Self::NotYetDecoded => 0,
         }
     }
 }
@@ -371,8 +379,8 @@ fn kept_pieces<'o>(
     Ok(PartBytes::Kept(production.finished()))
 }
 
-fn mszip_file<'o>(
-    stream: &mut MszipStream<'o>,
+fn decoded_file<'o>(
+    stream: &mut DecodedFolder<impl FolderFrames>,
     offset: u64,
     length: u64,
     room: u64,

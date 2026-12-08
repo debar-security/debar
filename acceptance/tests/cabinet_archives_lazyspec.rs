@@ -13,6 +13,7 @@ use acceptance::cabinet::{
     BLOCK_BYTES, Compression, DATA_HEADER_BYTES, FOLDER_INDEX_AT, File, Folder, cabinet,
     cabinet_listing,
 };
+use acceptance::lzx_compression::{LzxBlocks, LzxSettings};
 use acceptance::produced_bytes::seen_by_signatures;
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
@@ -34,8 +35,13 @@ const INNER: &str = "Test.Inner.UNOFFICIAL";
 const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
 const LIMIT_ALERT: &str = "Heuristics.Limits.Exceeded";
 const STORED_RUN: usize = 4096;
-const LZX_WINDOW_21: u16 = 0x1503;
+const LZX_WINDOW_22: u16 = 0x1603;
+const QUANTUM_WINDOW_9: u16 = 0x0902;
 const QUANTUM_WINDOW_16: u16 = 0x1002;
+const CALL_BYTE: u8 = 0xe8;
+const UNTRANSLATED_FRAME_TAIL: usize = 10;
+const CALL_BYTES: usize = 5;
+const TRANSLATION_SIZE: i32 = 0x0010_0000;
 const UNKNOWN_COMPRESSION: u16 = 5;
 const MSZIP_MARK_BYTES: usize = 2;
 const STORED_DEFLATE_HEADER_BYTES: usize = 5;
@@ -263,6 +269,51 @@ fn a_cabs_files_are_scanned_as_objects_of_their_own() {
         "{REQUIREMENT}"
     );
     assert_eq!(limits_of(&found[0]), names(&[]), "{REQUIREMENT}");
+
+    files_of_lzx_folders(&directory, &compiled, REQUIREMENT);
+}
+
+fn files_of_lzx_folders(directory: &Path, compiled: &CompiledImage, requirement: &str) {
+    let long = text_holding(b"MEMBERBODY", "a file over many frames", 3_000);
+    let short = text_holding(b"INNERBODYTEXT", "a short file", 30);
+    let odd = text_of_length("an odd length to end on", 33_333);
+    assert!(long.len() > 3 * BLOCK_BYTES);
+    let folders = [
+        Folder::of(
+            Compression::lzx(16, LzxBlocks::Verbatim),
+            vec![
+                File::new("verbatim.txt", &long),
+                File::new("short.txt", &short),
+            ],
+        ),
+        Folder::of(
+            Compression::lzx(21, LzxBlocks::Aligned),
+            vec![File::new("aligned.txt", &long)],
+        ),
+        Folder::of(
+            Compression::lzx(15, LzxBlocks::Uncompressed),
+            vec![
+                File::new("uncompressed.txt", &odd),
+                File::new("after.txt", &short),
+            ],
+        ),
+    ];
+    let built = cabinet_listing(&folders, &[(0, 1), (0, 0), (1, 0), (2, 0), (2, 1)]).unwrap();
+
+    let found = objects(directory, &compiled.image, &built.bytes, &[]);
+
+    assert_eq!(
+        member_hashes(&found),
+        [
+            sha256(&short),
+            sha256(&long),
+            sha256(&long),
+            sha256(&odd),
+            sha256(&short)
+        ],
+        "{requirement}: files compressed with LZX"
+    );
+    assert_eq!(limits_of(&found[0]), names(&[]), "{requirement}");
 }
 
 #[test]
@@ -436,6 +487,65 @@ fn a_cab_file_cut_short_by_damage_keeps_what_its_folder_gave() {
     a_stored_folder_cut_short(&directory, &compiled, REQUIREMENT);
     an_mszip_block_that_fails_to_decode(&directory, &compiled, REQUIREMENT);
     an_mszip_folder_cut_short(&directory, &compiled, REQUIREMENT);
+    an_lzx_folder_cut_short(&directory, &compiled, REQUIREMENT);
+    an_lzx_frame_that_fails_to_decode(&directory, &compiled, REQUIREMENT);
+}
+
+fn an_lzx_folder_cut_short(directory: &Path, compiled: &CompiledImage, requirement: &str) {
+    let first = noise(11, 70_000);
+    let second = text_holding(b"MEMBERBODY", "after the cut", 100);
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::lzx(16, LzxBlocks::Uncompressed),
+            vec![File::new("a.bin", &first), File::new("b.txt", &second)],
+        )],
+        &[(0, 0), (0, 1)],
+    )
+    .unwrap();
+    let cut_at = built.layout.blocks_at[0][2] + DATA_HEADER_BYTES + 100;
+    let found = objects(directory, &compiled.image, &built.bytes[..cut_at], &[]);
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&first[..BLOCK_BYTES])],
+        "{requirement}: an LZX folder cut in its third block keeps the frame whose input was read whole"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["damaged-structure"]),
+        "{requirement}"
+    );
+}
+
+fn an_lzx_frame_that_fails_to_decode(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    let first = text_holding(b"INNERBODYTEXT", "a file over two frames", 1_500);
+    let second = text_holding(b"MEMBERBODY", "a file after the failure", 40);
+    assert!(first.len() > 2 * BLOCK_BYTES);
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::lzx(17, LzxBlocks::Verbatim),
+            vec![File::new("a.txt", &first), File::new("b.txt", &second)],
+        )],
+        &[(0, 0), (0, 1)],
+    )
+    .unwrap();
+    let mut bad_frame = built.bytes.clone();
+    let block_type_byte = built.layout.blocks_at[0][1] + DATA_HEADER_BYTES + 1;
+    bad_frame[block_type_byte] &= 0x1f;
+    let found = objects(directory, &compiled.image, &bad_frame, &[]);
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&first[..BLOCK_BYTES])],
+        "{requirement}: an LZX frame that fails to decode, and a file after it"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["damaged-structure"]),
+        "{requirement}"
+    );
 }
 
 fn a_stored_folder_cut_short(directory: &Path, compiled: &CompiledImage, requirement: &str) {
@@ -796,11 +906,149 @@ Test.C:CL_TYPE_MSCAB:*:^c\\.txt$:*:*:*:2:*:
 }
 
 #[test]
-fn a_cab_file_compressed_with_lzx_or_quantum_is_tested_and_reported_as_not_wholly_scanned() {
+fn calls_in_a_cab_files_lzx_folder_are_translated_back_to_relative_targets() {
     const REQUIREMENT: &str =
-        "A CAB File Compressed With LZX Or Quantum Is Tested And Reported As Not Wholly Scanned";
+        "Calls In A CAB File's LZX Folder Are Translated Back To Relative Targets";
+    let (directory, compiled) = databases("cab-lzx-calls", "");
+    let mut contents = text_of_length("calls among plain words", 40_000);
+    let calls: [(usize, i32); 6] = [
+        (100, 0x1000),
+        (200, 0x0020_0000),
+        (300, -16),
+        (303, 0x2000),
+        (BLOCK_BYTES - 8, 0x1000),
+        (BLOCK_BYTES + 100, 0x1000),
+    ];
+    for (at, target) in calls {
+        contents[at] = CALL_BYTE;
+        contents[at + 1..at + CALL_BYTES].copy_from_slice(&target.to_le_bytes());
+    }
+    let translated = Compression::Lzx(LzxSettings {
+        window_bits: 16,
+        blocks: LzxBlocks::Verbatim,
+        translation_size: Some(u32::try_from(TRANSLATION_SIZE).unwrap()),
+    });
+    let archive = cabinet(&[
+        Folder::of(translated, vec![File::new("calls.bin", &contents)]),
+        Folder::of(
+            Compression::lzx(16, LzxBlocks::Verbatim),
+            vec![File::new("untranslated.bin", &contents)],
+        ),
+    ])
+    .unwrap();
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    let expected = calls_translated(&contents, TRANSLATION_SIZE);
+    assert_ne!(
+        expected, contents,
+        "{REQUIREMENT}: the case translates some calls"
+    );
+    assert_eq!(
+        expected[201..205],
+        contents[201..205],
+        "{REQUIREMENT}: a target beyond the translation size is left as it is"
+    );
+    assert_eq!(
+        expected[304..308],
+        contents[304..308],
+        "{REQUIREMENT}: the bytes after a translated E8 byte are not searched"
+    );
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&expected), sha256(&contents)],
+        "{REQUIREMENT}"
+    );
+}
+
+fn calls_translated(contents: &[u8], size: i32) -> Vec<u8> {
+    let mut translated = contents.to_vec();
+    for (frame_index, frame) in translated.chunks_mut(BLOCK_BYTES).enumerate() {
+        let frame_start = i32::try_from(frame_index * BLOCK_BYTES).unwrap();
+        if frame.len() <= UNTRANSLATED_FRAME_TAIL {
+            continue;
+        }
+        let searched = frame.len() - UNTRANSLATED_FRAME_TAIL;
+        let mut at = 0;
+        while at < searched {
+            if frame[at] != CALL_BYTE {
+                at += 1;
+                continue;
+            }
+            let position = frame_start + i32::try_from(at).unwrap();
+            let target = i32::from_le_bytes(frame[at + 1..at + CALL_BYTES].try_into().unwrap());
+            if target >= -position && target < size {
+                let relative = if target >= 0 {
+                    target - position
+                } else {
+                    target + size
+                };
+                frame[at + 1..at + CALL_BYTES].copy_from_slice(&relative.to_le_bytes());
+            }
+            at += CALL_BYTES;
+        }
+    }
+    translated
+}
+
+#[test]
+fn a_cab_file_compressed_with_quantum_is_tested_and_reported_as_not_wholly_scanned() {
+    const REQUIREMENT: &str =
+        "A CAB File Compressed With Quantum Is Tested And Reported As Not Wholly Scanned";
     let (directory, compiled) = databases(
-        "cab-lzx-quantum",
+        "cab-quantum",
+        "Test.Quantum:CL_TYPE_MSCAB:*:^q\\.bin$:0:3000:*:0:*:\n",
+    );
+    let body = text_of_length("plain content", 3000);
+    let stored = text_holding(b"INNERBODYTEXT", "a stored file beside it", 20);
+    let archive = cabinet(&[
+        Folder::of(
+            Compression::Declared(QUANTUM_WINDOW_16),
+            vec![File::new("q.bin", &body)],
+        ),
+        Folder::of(Compression::Stored, vec![File::new("s.txt", &stored)]),
+    ])
+    .unwrap();
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        container_detections(&found[0]),
+        ["Test.Quantum.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(member_hashes(&found), [sha256(&stored)], "{REQUIREMENT}");
+    assert_eq!(
+        limits_of(&found[0]),
+        names(&["undecoded-compression"]),
+        "{REQUIREMENT}"
+    );
+
+    let only_quantum = cabinet(&[Folder::of(
+        Compression::Declared(QUANTUM_WINDOW_16),
+        vec![File::new("q.bin", &body)],
+    )])
+    .unwrap();
+    let input = directory.join("native-input");
+    write_file(&input, &only_quantum).unwrap();
+    let (_, without_container_signatures) = databases("cab-quantum-native", "");
+    let seen = seen_by_signatures(&without_container_signatures.image, &input, "1MiB").unwrap();
+    let [.., report, _ending] = seen.as_slice() else {
+        panic!("{REQUIREMENT}: the scan printed no report");
+    };
+    assert_eq!(
+        (&report["verdict"], &report["limits"]),
+        (&json!("NotWhollyScanned"), &json!(["UndecodedCompression"])),
+        "{REQUIREMENT}: native mode"
+    );
+}
+
+#[test]
+fn a_cab_file_of_a_folder_whose_compression_cannot_be_decoded_is_tested_and_not_scanned() {
+    const REQUIREMENT: &str =
+        "A CAB File Of A Folder Whose Compression Cannot Be Decoded Is Tested And Not Scanned";
+    let (directory, compiled) = databases(
+        "cab-undecodable",
         "\
 Test.Lzx:CL_TYPE_MSCAB:*:^l\\.bin$:0:3000:*:0:*:
 Test.Quantum:CL_TYPE_MSCAB:*:^q\\.bin$:0:3000:*:1:*:
@@ -811,11 +1059,11 @@ Test.Unknown:CL_TYPE_MSCAB:*:^u\\.bin$:0:3000:*:3:*:
     let stored = text_holding(b"INNERBODYTEXT", "a stored file beside them", 20);
     let archive = cabinet(&[
         Folder::of(
-            Compression::Declared(LZX_WINDOW_21),
+            Compression::Declared(LZX_WINDOW_22),
             vec![File::new("l.bin", &body)],
         ),
         Folder::of(
-            Compression::Declared(QUANTUM_WINDOW_16),
+            Compression::Declared(QUANTUM_WINDOW_9),
             vec![File::new("q.bin", &body)],
         ),
         Folder::of(Compression::Stored, vec![File::new("s.txt", &stored)]),
@@ -840,25 +1088,7 @@ Test.Unknown:CL_TYPE_MSCAB:*:^u\\.bin$:0:3000:*:3:*:
     assert_eq!(member_hashes(&found), [sha256(&stored)], "{REQUIREMENT}");
     assert_eq!(
         limits_of(&found[0]),
-        names(&["damaged-structure", "undecoded-compression"]),
+        names(&["damaged-structure"]),
         "{REQUIREMENT}"
-    );
-
-    let only_lzx = cabinet(&[Folder::of(
-        Compression::Declared(LZX_WINDOW_21),
-        vec![File::new("l.bin", &body)],
-    )])
-    .unwrap();
-    let input = directory.join("native-input");
-    write_file(&input, &only_lzx).unwrap();
-    let (_, without_container_signatures) = databases("cab-lzx-native", "");
-    let seen = seen_by_signatures(&without_container_signatures.image, &input, "1MiB").unwrap();
-    let [.., report, _ending] = seen.as_slice() else {
-        panic!("{REQUIREMENT}: the scan printed no report");
-    };
-    assert_eq!(
-        (&report["verdict"], &report["limits"]),
-        (&json!("NotWhollyScanned"), &json!(["UndecodedCompression"])),
-        "{REQUIREMENT}: native mode"
     );
 }

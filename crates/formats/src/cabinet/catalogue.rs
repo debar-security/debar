@@ -67,7 +67,7 @@ pub enum Compression {
     Stored,
     Mszip,
     Quantum,
-    Lzx,
+    Lzx { window_bits: u8 },
     Unreadable,
 }
 
@@ -78,10 +78,16 @@ impl Compression {
             STORED => Self::Stored,
             MSZIP => Self::Mszip,
             QUANTUM if QUANTUM_WINDOWS.contains(&window) => Self::Quantum,
-            LZX if LZX_WINDOWS.contains(&window) => Self::Lzx,
+            LZX if LZX_WINDOWS.contains(&window) => Self::Lzx {
+                window_bits: window_bits(window),
+            },
             _ => Self::Unreadable,
         }
     }
+}
+
+fn window_bits(window: u16) -> u8 {
+    u8::try_from(window).unwrap_or(u8::MAX)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -3,6 +3,8 @@ use std::io::{self, Write as _};
 use flate2::Compression as Level;
 use flate2::write::DeflateEncoder;
 
+use crate::lzx_compression::{LzxBlocks, LzxSettings, lzx_frames};
+
 const SIGNATURE: &[u8] = b"MSCF";
 const HEADER_BYTES: usize = 36;
 const FOLDER_BYTES: usize = 8;
@@ -13,6 +15,8 @@ const VERSION_MINOR: u8 = 3;
 const VERSION_MAJOR: u8 = 1;
 const STORED: u16 = 0;
 const MSZIP: u16 = 1;
+const LZX: u16 = 3;
+const WINDOW_BITS_SHIFT: u32 = 8;
 const MSZIP_MARK: &[u8] = b"CK";
 pub const BLOCK_BYTES: usize = 32 * 1024;
 const ARCHIVE_ATTRIBUTE: u16 = 0x20;
@@ -21,7 +25,30 @@ const ARCHIVE_ATTRIBUTE: u16 = 0x20;
 pub enum Compression {
     Stored,
     Mszip,
+    Lzx(LzxSettings),
     Declared(u16),
+}
+
+impl Compression {
+    #[must_use]
+    pub const fn lzx(window_bits: u32, blocks: LzxBlocks) -> Self {
+        Self::Lzx(LzxSettings {
+            window_bits,
+            blocks,
+            translation_size: None,
+        })
+    }
+
+    fn code(self) -> u16 {
+        match self {
+            Self::Stored => STORED,
+            Self::Mszip => MSZIP,
+            Self::Lzx(settings) => {
+                LZX | u16::try_from(settings.window_bits).unwrap_or(0) << WINDOW_BITS_SHIFT
+            }
+            Self::Declared(code) => code,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -98,12 +125,7 @@ pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Re
     for (folder, blocks) in folders.iter().zip(&folder_data) {
         folder_table.extend_from_slice(&u32_of(data_start)?.to_le_bytes());
         folder_table.extend_from_slice(&u16_of(blocks.len())?.to_le_bytes());
-        let code = match folder.compression {
-            Compression::Stored => STORED,
-            Compression::Mszip => MSZIP,
-            Compression::Declared(code) => code,
-        };
-        folder_table.extend_from_slice(&code.to_le_bytes());
+        folder_table.extend_from_slice(&folder.compression.code().to_le_bytes());
         let mut starts = Vec::new();
         for block in blocks {
             starts.push(data_start);
@@ -192,24 +214,34 @@ fn too_large() -> io::Error {
 }
 
 fn data_blocks(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8>>> {
-    let mut blocks = Vec::new();
-    for block in joined.chunks(BLOCK_BYTES) {
-        let packed = match compression {
-            Compression::Stored | Compression::Declared(_) => block.to_vec(),
-            Compression::Mszip => {
+    let packed = match compression {
+        Compression::Stored | Compression::Declared(_) => {
+            joined.chunks(BLOCK_BYTES).map(<[u8]>::to_vec).collect()
+        }
+        Compression::Mszip => joined
+            .chunks(BLOCK_BYTES)
+            .map(|block| {
                 let mut encoder = DeflateEncoder::new(Vec::new(), Level::default());
                 encoder.write_all(block)?;
-                [MSZIP_MARK, encoder.finish()?.as_slice()].concat()
-            }
-        };
-        let mut data = Vec::with_capacity(packed.len().saturating_add(DATA_HEADER_BYTES));
-        data.extend_from_slice(&0u32.to_le_bytes());
-        data.extend_from_slice(&u16_of(packed.len())?.to_le_bytes());
-        data.extend_from_slice(&u16_of(block.len())?.to_le_bytes());
-        data.extend_from_slice(&packed);
-        blocks.push(data);
-    }
-    Ok(blocks)
+                Ok([MSZIP_MARK, encoder.finish()?.as_slice()].concat())
+            })
+            .collect::<io::Result<Vec<_>>>()?,
+        Compression::Lzx(settings) => lzx_frames(joined, settings),
+    };
+    packed
+        .iter()
+        .zip(joined.chunks(BLOCK_BYTES))
+        .map(|(packed, block)| data_block(packed, block.len()))
+        .collect()
+}
+
+pub fn data_block(packed: &[u8], decoded_length: usize) -> io::Result<Vec<u8>> {
+    let mut data = Vec::with_capacity(packed.len().saturating_add(DATA_HEADER_BYTES));
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&u16_of(packed.len())?.to_le_bytes());
+    data.extend_from_slice(&u16_of(decoded_length)?.to_le_bytes());
+    data.extend_from_slice(packed);
+    Ok(data)
 }
 
 fn beyond_its_field() -> io::Error {
