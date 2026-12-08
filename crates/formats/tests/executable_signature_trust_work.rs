@@ -324,8 +324,7 @@ fn the_work_charged_for_trust_grows_with_a_repeated_certificate() {
 fn a_signer_out_of_date_is_judged_without_digesting_the_file_or_verifying_a_key() {
     let executable = signed_executable();
     let file_digest_work = authenticode_digested_bytes(&executable) / BYTES_DIGESTED_FOR_A_UNIT;
-    let skipped_work = file_digest_work.min(LEAST_KEY_VERIFICATION_WORK);
-    let listing_again_for_trust = work_walking(executable.clone(), None, Some(JUDGED_AT));
+    let skipped_work = file_digest_work + LEAST_KEY_VERIFICATION_WORK;
     let in_date = judged_at(executable.clone(), Some(JUDGED_AT));
     assert!(in_date.trusted);
     assert!(
@@ -340,9 +339,10 @@ fn a_signer_out_of_date_is_judged_without_digesting_the_file_or_verifying_a_key(
         let out_of_date = judged_at(executable.clone(), moment);
         assert!(!out_of_date.trusted, "{case}");
         assert!(
-            out_of_date.work_after_listing - listing_again_for_trust < skipped_work,
-            "{case}: judging spends {} units beside listing the certificates again ({listing_again_for_trust}), less than one file digest ({file_digest_work}) or one key verification ({LEAST_KEY_VERIFICATION_WORK})",
-            out_of_date.work_after_listing - listing_again_for_trust
+            out_of_date.work_after_listing + skipped_work <= in_date.work_after_listing,
+            "{case}: judging spends {} units against {} for an in-date signer, which also digests the file ({file_digest_work}) and verifies at least one key ({LEAST_KEY_VERIFICATION_WORK})",
+            out_of_date.work_after_listing,
+            in_date.work_after_listing
         );
     }
 }

@@ -1803,7 +1803,10 @@ fn a_trusted_executable_spends_none_of_the_file_limit(requirement: &str, chain: 
         Entry::file("signed.exe", &signed),
         Entry::file("member", MEMBER),
     ]);
-    let at_the_file_limit = [format!("--limits.files={OBJECTS_BUT_FOR_THE_TABLE}")];
+    let at_the_file_limit = [
+        format!("--limits.files={OBJECTS_BUT_FOR_THE_TABLE}"),
+        "--matching.every-match=true".to_owned(),
+    ];
     for trust in ["true", "false"] {
         let mut settings = at_the_file_limit.to_vec();
         settings.push(format!("--matching.certificate-trust={trust}"));
