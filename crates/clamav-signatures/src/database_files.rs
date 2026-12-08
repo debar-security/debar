@@ -34,7 +34,8 @@ use crate::program_text::{
 };
 use crate::type_names::{
     GENERIC_GROUP, GROUPS_MATCHED_AGAINST_NORMALISED_TEXT, KINDS_FOUND_BEYOND_THE_REFERENCE,
-    TEXT_TARGET_GROUP, TYPE_RECOGNITION_GROUP, describe_object_kinds,
+    TEXT_TARGET_GROUP, TYPE_RECOGNITION_BEYOND_THE_REFERENCE_GROUP, TYPE_RECOGNITION_GROUP,
+    describe_object_kinds,
 };
 use crate::url_lines::{
     self, MalformedUrlLine, ReadUrlLine, UrlFile, shadowed_by_an_allowed_digest,
@@ -1312,11 +1313,11 @@ impl Loader<'_> {
                 after: None,
             };
             self.lengthen(
-                TYPE_RECOGNITION_GROUP,
+                TYPE_RECOGNITION_BEYOND_THE_REFERENCE_GROUP,
                 u32::try_from(found.mark.len()).unwrap_or(u32::MAX),
             );
             self.add_pattern(
-                TYPE_RECOGNITION_GROUP,
+                TYPE_RECOGNITION_BEYOND_THE_REFERENCE_GROUP,
                 Category::Malware,
                 Placement::Anywhere,
                 &pattern,

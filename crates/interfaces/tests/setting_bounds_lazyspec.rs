@@ -113,6 +113,7 @@ fn builder_typing(magic: &[u8], kind: ObjectKind) -> ImageBuilder {
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: None,
+        recognition_beyond_the_reference: None,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,
@@ -2003,6 +2004,7 @@ fn recognising_image_typing_as(
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: Some(RECOGNITION),
+        recognition_beyond_the_reference: None,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,

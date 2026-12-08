@@ -28,6 +28,7 @@ fn image() -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: Some(RECOGNITION),
+        recognition_beyond_the_reference: None,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,

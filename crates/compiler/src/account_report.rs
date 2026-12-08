@@ -10,13 +10,15 @@ use sha2::{Digest as _, Sha256};
 
 pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageError> {
     let opened = Image::open(image)?;
-    let recognition_group = opened
-        .object_kinds()?
-        .and_then(|kinds| kinds.typing_rules().recognition_group);
+    let typing = opened.object_kinds()?.map(|kinds| kinds.typing_rules());
+    let recognition = Recognition {
+        from_the_databases: typing.and_then(|typing| typing.recognition_group),
+        beyond_the_reference: typing.and_then(|typing| typing.recognition_beyond_the_reference),
+    };
     let sections: Vec<Value> = opened
         .sections()
         .iter()
-        .map(|section| section_report(&opened, section, recognition_group))
+        .map(|section| section_report(&opened, section, recognition))
         .collect::<Result<_, _>>()?;
     let databases: Vec<Value> = opened
         .databases()?
@@ -61,13 +63,21 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
     }))
 }
 
+#[derive(Clone, Copy)]
+struct Recognition {
+    from_the_databases: Option<SignatureGroup>,
+    beyond_the_reference: Option<SignatureGroup>,
+}
+
 fn section_report(
     opened: &Image<'_>,
     section: &SectionExtent,
-    recognition_group: Option<SignatureGroup>,
+    recognition: Recognition,
 ) -> Result<Value, ImageError> {
-    let recognises_types = section.kind == SectionKind::PatternGroup
-        && recognition_group.is_some_and(|group| group.0 == section.qualifier);
+    let is = |group: Option<SignatureGroup>| {
+        section.kind == SectionKind::PatternGroup
+            && group.is_some_and(|group| group.0 == section.qualifier)
+    };
     let window_overlap = if section.kind == SectionKind::PatternGroup {
         opened
             .pattern_group(SignatureGroup(section.qualifier))
@@ -107,8 +117,10 @@ fn section_report(
         "plug_in_subsignatures": plug_ins,
         "window_overlap": window_overlap,
         "logical": logical,
-        "kind": if recognises_types {
+        "kind": if is(recognition.from_the_databases) {
             "type recognition signatures"
+        } else if is(recognition.beyond_the_reference) {
+            "type recognition beyond the reference"
         } else {
             section_kind_name(section.kind)
         },

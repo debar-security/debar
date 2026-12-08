@@ -2348,11 +2348,14 @@ fn selected_groups<'m>(
             .and_then(|kinds| kinds.typing_rules().recognition_group)
             .ok_or(PatternScanError::NoTypeRecognition)
     };
+    let recognition_beyond_the_reference =
+        kinds.and_then(|kinds| kinds.typing_rules().recognition_beyond_the_reference);
     let mut wanted: Vec<SignatureGroup> = Vec::new();
     let layout = match selection {
         GroupSelection::TypeRecognitionOnly(_)
         | GroupSelection::TypeRecognitionAtEveryOffset(_) => {
             wanted.push(recognition_group()?);
+            wanted.extend(recognition_beyond_the_reference);
             LayoutNeed::NeverResolved
         }
         GroupSelection::ForKind(kind) | GroupSelection::ForKindRecognisingTypes(kind) => {
@@ -2365,6 +2368,7 @@ fn selected_groups<'m>(
             wanted.extend(description.groups());
             if matches!(selection, GroupSelection::ForKindRecognisingTypes(_)) {
                 wanted.push(recognition_group()?);
+                wanted.extend(recognition_beyond_the_reference);
             }
             if description.executable {
                 LayoutNeed::Executable
