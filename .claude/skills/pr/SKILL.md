@@ -60,7 +60,7 @@ Then classify each of those issues for the board, choosing from the options `cla
 
 ## 2. Check the work
 
-The lane's gate has passed (`work` skill). For every change, `./in-toolchain cargo xtask check` passes, once, before the push. Requirements touched are married (`/lazyspec-validate`), and anything learned about a reference scanner is written into `study/`. A change that adds or removes something Debar reports beyond the reference scanner (a detection it misses, or not wholly scanned where it reports nothing found) updates `docs/beyond-the-reference.md` in the same pull request. A red check on your own branch is work to do, not a footnote.
+The lane's gate has passed (`work` skill). Before the push, the change's own targeted tests pass, and `cargo clippy` and `cargo fmt --check` are clean on what it touched (AGENTS.md, "Handing work to an agent"); the full `./in-toolchain cargo xtask check` is not run locally, CI runs it on the pull request. Requirements touched are married (`/lazyspec-validate`), and anything learned about a reference scanner is written into `study/`. A change that adds or removes something Debar reports beyond the reference scanner (a detection it misses, or not wholly scanned where it reports nothing found) updates `docs/beyond-the-reference.md` in the same pull request. A red CI check on your own branch is work to do, not a footnote: the agent that pushed fixes it.
 
 ## 3. Write the title and body
 
@@ -72,7 +72,7 @@ The lane's gate has passed (`work` skill). For every change, `./in-toolchain car
 2. **What changes**: the behaviour before and after, from the user's or operator's side. A table for facts that compare, such as a measurement before and after.
 3. **Entry points**: the entry points of the security model (`PRODUCT.md`, "Security model") the change touches, and the requirements it upholds at each, by their names there.
 4. **What needs a decision**: anything a person must approve or answer: a design not yet agreed, a difference a signature can observe kept on purpose (Constitution §2), a budget loosened, a dependency added, a requirement changed. Each self-contained, with the recommendation.
-5. **Verified**: the checks run and their result (`cargo xtask check` passes; the harness count; the measurement with its command), and what was not verified, said plainly.
+5. **Verified**: the checks run locally and their result (the targeted tests, clippy and format on what changed; the harness count; the measurement with its command) (the full check is left to CI), and what was not verified, said plainly.
 
 Never in the body: the history of how the work went, a file-by-file list the diff already shows, a "Generated with" line or any other attribution to a tool or AI, credentials, or anything about a reference scanner's inner workings (Constitution §4: that belongs in `study/`).
 

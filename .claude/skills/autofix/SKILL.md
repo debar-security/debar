@@ -1,6 +1,6 @@
 ---
 name: autofix
-description: "Debar: take the next Open issue on the board (or a named one) and deliver it through the full lane (fix or build, the full check, an independent root-cause review, a pull request); a scheduled run (--unattended) hands back to a person on the issue what needs one. TRIGGER on /autofix, a request to pick up an issue from the board, or a scheduled run working the board."
+description: "Debar: take the next Open issue on the board (or a named one) and deliver it through the full lane (fix or build, targeted checks, an independent root-cause review, a pull request); a scheduled run (--unattended) hands back to a person on the issue what needs one. TRIGGER on /autofix, a request to pick up an issue from the board, or a scheduled run working the board."
 argument-hint: "[--unattended] [<issue number>]"
 ---
 
@@ -56,13 +56,13 @@ Decide the lane, as `/work` does: a defect in existing behaviour goes to `fix`; 
 
 ## 3. Deliver it
 
-Run the lane's skill (`fix` or `build`), in unattended mode when the run is, from its first phase, with the claim already made. It keeps every phase: the failing test, the named root cause, green, and `./in-toolchain cargo xtask check`.
+Run the lane's skill (`fix` or `build`), in unattended mode when the run is, from its first phase, with the claim already made. It keeps every phase: the failing test, the named root cause, green, and the targeted checks (the tests of what changed, `cargo clippy` and `cargo fmt --check` on what it touched).
 
 Run `./in-toolchain cargo xtask check-claim <issue>` before the first commit and before every push (unattended.md, **The claim stays yours**).
 
 ## 4. Independent review
 
-Once the check passes, dispatch one review subagent on the largest model. It gets the issue (body and comments), the diff against the default branch, and the repository's rules (AGENTS.md, CODING-GUIDELINES.md, CONSTITUTION.md); never the run's own reasoning or root-cause write-up, so its reading is not anchored on the implementer's. Ask it:
+Once the targeted checks pass, dispatch one review subagent on the largest model. It gets the issue (body and comments), the diff against the default branch, and the repository's rules (AGENTS.md, CODING-GUIDELINES.md, CONSTITUTION.md); never the run's own reasoning or root-cause write-up, so its reading is not anchored on the implementer's. Ask it:
 
 1. Where does the bad value or state first appear, and does the diff change it there? Or does the diff only change where it shows?
 2. Does the diff do any of unattended.md's **Never a band-aid** list?
@@ -74,7 +74,7 @@ Every finding is fixed in one round, then the same questions go to a fresh revie
 
 ## 5. Gate and open the pull request
 
-1. `./in-toolchain cargo xtask check`, waited on until it reports (unattended.md, **The turn is the run**). A failure is fixed at its cause (Step 3 again) or, when the environment is at fault, the issue is released (unattended.md).
+1. The targeted checks of Step 3, waited on until they report (unattended.md, **The turn is the run**). A failure is fixed at its cause (Step 3 again) or, when the environment is at fault, the issue is released (unattended.md). The full `cargo xtask check` is not run locally: CI runs it on the pull request.
 2. `./in-toolchain cargo xtask check-claim <issue>`.
 3. The `pr` skill: a draft pull request, a **Root cause** section after **What changes**, and every decision the run made alone under **What needs a decision**. Then `./in-toolchain cargo xtask ready-for-review`.
 
