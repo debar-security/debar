@@ -132,6 +132,35 @@ fn memory_held_for_kept_bytes_is_given_back_to_the_spill_when_asked_and_read_bac
     assert_eq!(read_whole(&*unit), bytes);
 }
 
+fn chunks_visited_giving_back_one_chunk_at_a_time(chunks: usize) -> u64 {
+    let (kept, _held) = kept_within(u64::MAX / 2, a_spill());
+    let mut production = kept.produce().unwrap();
+    production
+        .write(&counting(chunks * usize::try_from(CHUNK_LENGTH).unwrap()))
+        .unwrap();
+    let _unit = production.finished();
+    while kept.memory_it_can_give_back() > 0 {
+        kept.give_back_memory(1);
+    }
+    assert!(kept.take_fault().is_none());
+    kept.chunks_visited_giving_back()
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
+fn memory_given_back_one_chunk_at_a_time_visits_each_chunk_a_bounded_number_of_times() {
+    let visited = chunks_visited_giving_back_one_chunk_at_a_time(64);
+    let visited_for_twice_as_many = chunks_visited_giving_back_one_chunk_at_a_time(128);
+
+    assert!(
+        visited_for_twice_as_many < 3 * visited,
+        "{visited} chunks visited for 64 given back one at a time, {visited_for_twice_as_many} for 128"
+    );
+}
+
 #[test]
 fn a_unit_freed_below_a_live_one_is_reclaimed_when_the_one_above_it_is_freed() {
     let (kept, _held) = kept_within(16 * CHUNK_LENGTH, a_spill());

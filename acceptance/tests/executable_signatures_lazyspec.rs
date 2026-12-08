@@ -906,6 +906,7 @@ fn alike_with_trust_on_and_off(
             scanned["verdict"].clone(),
             detections,
             scanned["findings"].clone(),
+            scanned["error"].clone(),
         )
     };
     assert_eq!(
@@ -1052,6 +1053,10 @@ fn trusted(directory: &Path, image: &Path, contents: &[u8]) -> bool {
         true
     } else {
         assert_eq!(names, [MARKER], "an untrusted file is scanned as any other");
+        assert_eq!(
+            verdict, "strong_indicator",
+            "an untrusted file is scanned as any other"
+        );
         false
     }
 }
@@ -1821,6 +1826,10 @@ fn an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off(
     let held = native_scan(&compiled.image, &directory, &[], &document);
     assert!(
         native_detections(&held).is_empty(),
+        "{requirement}: an executable in a stream held whole is trusted: {held}"
+    );
+    assert_eq!(
+        held["verdict"], "clean",
         "{requirement}: an executable in a stream held whole is trusted: {held}"
     );
     let produced_again = native_scan(

@@ -95,8 +95,11 @@ impl KeptBytes {
                     settings: self.settings,
                     fault: None,
                     chunks_held: 0,
+                    lowest_chunk_that_may_be_held: 0,
                     #[cfg(test)]
                     spills_fail_on_a_full_disk: false,
+                    #[cfg(test)]
+                    chunks_visited_giving_back: 0,
                 }),
             })
         })
@@ -124,6 +127,13 @@ impl KeptBytes {
                 .filter(|chunk| matches!(chunk, Chunk::Spilled { .. }))
                 .count()
         })
+    }
+
+    #[cfg(test)]
+    fn chunks_visited_giving_back(&self) -> u64 {
+        self.stack
+            .get()
+            .map_or(0, |stack| stack.stack.borrow().chunks_visited_giving_back)
     }
 
     #[cfg(test)]
@@ -201,8 +211,11 @@ struct Stack {
     settings: KeptBytesSettings,
     fault: Option<StoreFault>,
     chunks_held: u64,
+    lowest_chunk_that_may_be_held: usize,
     #[cfg(test)]
     spills_fail_on_a_full_disk: bool,
+    #[cfg(test)]
+    chunks_visited_giving_back: u64,
 }
 
 struct Spilled {
@@ -298,6 +311,7 @@ impl Stack {
             if let Some(Chunk::InMemory { held, .. }) = self.chunks.get_mut(index) {
                 *held = Some(ChargedRoom::charged_to(&self.held, CHUNK_LENGTH));
                 self.chunks_held = self.chunks_held.saturating_add(1);
+                self.lowest_chunk_that_may_be_held = self.lowest_chunk_that_may_be_held.min(index);
             }
             return Ok(());
         }
@@ -343,22 +357,30 @@ impl Stack {
 
     fn give_back_memory(&mut self, bytes: u64) -> Result<(), StoreFault> {
         let mut given_back = 0u64;
-        for index in 0..self.chunks.len() {
-            if given_back >= bytes {
-                break;
+        let mut index = self.lowest_chunk_that_may_be_held;
+        while given_back < bytes && index < self.chunks.len() {
+            #[cfg(test)]
+            {
+                self.chunks_visited_giving_back = self.chunks_visited_giving_back.saturating_add(1);
             }
             if matches!(
                 self.chunks.get(index),
                 Some(Chunk::InMemory { held: Some(_), .. })
             ) {
-                match self.spill_chunk(index) {
+                let spilled = self.spill_chunk(index);
+                if spilled.is_err() {
+                    self.lowest_chunk_that_may_be_held = index;
+                }
+                match spilled {
                     Ok(()) => {}
                     Err(StoreError::Fault(fault)) => return Err(fault),
                     Err(StoreError::Refused(_)) => return Ok(()),
                 }
                 given_back = given_back.saturating_add(CHUNK_LENGTH);
             }
+            index = index.saturating_add(1);
         }
+        self.lowest_chunk_that_may_be_held = index;
         Ok(())
     }
 
