@@ -53,4 +53,5 @@ pub enum DocumentAction {
 pub enum Unsupported {
     CompressionMethod,
     HangulDocument,
+    RtfContentOutsideObjectData,
 }

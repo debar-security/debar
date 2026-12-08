@@ -4,6 +4,7 @@ const LONGEST_CONTROL_WORD: usize = 32;
 const OBJECT_WORD: &[u8] = b"object";
 const OBJECT_DATA_WORD: &[u8] = b"objdata";
 const OBJECT_DATA_DELIMITER: u8 = b' ';
+const DESTINATIONS_LEFT_UNEXTRACTED: [&[u8]; 4] = [b"pict", b"datastore", b"result", b"bin"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Token {
@@ -12,6 +13,7 @@ pub enum Token {
     ObjectWord,
     ObjectDataWord,
     ControlWordDropped,
+    DestinationLeftUnextracted,
     Text { start: usize, end: usize },
 }
 
@@ -157,7 +159,10 @@ impl Tokeniser {
         {
             return Some(Token::ObjectDataWord);
         }
-        None
+        DESTINATIONS_LEFT_UNEXTRACTED
+            .iter()
+            .any(|destination| word.eq_ignore_ascii_case(destination))
+            .then_some(Token::DestinationLeftUnextracted)
     }
 }
 

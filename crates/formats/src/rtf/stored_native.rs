@@ -9,6 +9,8 @@ use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::limits::Limit;
 use crate::module::ModuleError;
 
+const PIECE_BOOKKEEPING_BYTES: u64 = 128;
+
 #[derive(Debug, Default)]
 pub struct ProductionBudget {
     stored_and_not_yet_given: u64,
@@ -25,6 +27,7 @@ pub struct StoredNative {
     pieces: Pieces,
     open: Option<Box<dyn Production>>,
     stored: u64,
+    bookkeeping: u64,
     written: u64,
 }
 
@@ -101,7 +104,13 @@ impl StoredNative {
         if !kept_whole_so_far || bytes.is_empty() {
             return Ok(());
         }
-        let room = usize::try_from(writer.room()).unwrap_or(usize::MAX);
+        let opening_a_piece = self.open.is_none();
+        let bookkeeping = if opening_a_piece {
+            PIECE_BOOKKEEPING_BYTES
+        } else {
+            0
+        };
+        let room = usize::try_from(writer.room().saturating_sub(bookkeeping)).unwrap_or(usize::MAX);
         let kept = bytes.get(..room.min(bytes.len())).unwrap_or_default();
         if kept.len() < bytes.len() {
             writer.context.reached_silently(Limit::LargestScan);
@@ -109,11 +118,12 @@ impl StoredNative {
         if kept.is_empty() {
             return Ok(());
         }
-        if self.open.is_none() {
+        if opening_a_piece {
             if let Some(other) = writer.other_holder.take() {
                 other.close_the_open_piece();
             }
             self.open = Some(writer.context.produce()?);
+            self.bookkeeping = self.bookkeeping.saturating_add(bookkeeping);
         }
         if let Some(production) = &mut self.open {
             production.write(kept)?;
@@ -123,7 +133,8 @@ impl StoredNative {
         writer.budget.stored_and_not_yet_given = writer
             .budget
             .stored_and_not_yet_given
-            .saturating_add(kept_length);
+            .saturating_add(kept_length)
+            .saturating_add(bookkeeping);
         writer
             .context
             .hold_scan_room(writer.budget.stored_and_not_yet_given);
@@ -144,8 +155,8 @@ impl StoredNative {
         self.written
     }
 
-    pub const fn stored(&self) -> u64 {
-        self.stored
+    pub const fn held(&self) -> u64 {
+        self.stored.saturating_add(self.bookkeeping)
     }
 
     pub fn kept_bytes(&self) -> KeptNative<'_> {

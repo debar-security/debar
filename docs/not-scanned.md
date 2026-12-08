@@ -47,12 +47,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Pictures and other RTF destinations outside object data
 
-- **What**: The content of an RTF document's destinations other than `\objdata`: pictures in `\pict`, `\datastore`, `\objclass`, `\result`, `\bin` runs, fonts and fields. An OLE2 file or other content hidden in one of them is not extracted.
-- **What Debar does instead**: The destination's hex stays part of the RTF document, which is matched as its own bytes. Only the objects in `\objdata` are objects of their own (`specs/rtf-documents.lazyspec.md`, "An RTF Document's Embedded Objects Are Scanned As Objects Of Their Own"). No record is made, so a document with nothing detected is reported nothing found ([#339](https://github.com/debar-security/debar/issues/339)).
+- **What**: The content of an RTF document's destinations other than `\objdata` that hold data: pictures in `\pict`, `\datastore`, `\result` and `\bin` runs. An OLE2 file or other content hidden in one of them is not extracted.
+- **What Debar does instead**: The destination's hex stays part of the RTF document, which is matched as its own bytes. Only the objects in `\objdata` are objects of their own. A document holding such a destination names `rtf-content-outside-object-data`, so with nothing detected it is reported not wholly scanned; one holding only object data is not (`specs/rtf-documents.lazyspec.md`, "An RTF Document's Embedded Objects Are Scanned As Objects Of Their Own"; `specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). Fonts, fields and `\objclass` are the document's own text, matched as its bytes.
 - **Why**: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-12-08.
-
-# Not yet
 
 ## OLE1 native data of other classes in RTF
 

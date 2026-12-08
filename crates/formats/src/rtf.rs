@@ -8,6 +8,7 @@ use debar_image::{EngineFeature, ObjectKind};
 use debar_platform::input::ObjectBytes;
 
 use crate::context::ModuleContext;
+use crate::facts::{Fact, Unsupported};
 use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
@@ -72,6 +73,14 @@ struct EmbeddedObjectsOfAnRtf<'o> {
     taken_from_run: usize,
     budget: ProductionBudget,
     step: Step,
+    content_outside_object_data: ContentOutsideObjectData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContentOutsideObjectData {
+    NotSeen,
+    ToReport,
+    Reported,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +96,12 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
+            if self.content_outside_object_data == ContentOutsideObjectData::ToReport {
+                self.content_outside_object_data = ContentOutsideObjectData::Reported;
+                return Ok(Some(ModuleOutput::Fact(Fact::Unsupported(
+                    Unsupported::RtfContentOutsideObjectData,
+                ))));
+            }
             let finished = match self.step {
                 Step::Reading => self.read_on(context)?,
                 Step::FinishingPausedObjects => self.finish_a_paused_object(),
@@ -129,6 +144,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
             taken_from_run: 0,
             budget: ProductionBudget::default(),
             step: Step::Reading,
+            content_outside_object_data: ContentOutsideObjectData::NotSeen,
         }
     }
 
@@ -197,6 +213,13 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 context.reached_silently(Limit::DamagedStructure);
                 Ok(None)
             }
+            Token::DestinationLeftUnextracted => {
+                let wanted = context.records_wanted() || context.facts_wanted();
+                if wanted && self.content_outside_object_data == ContentOutsideObjectData::NotSeen {
+                    self.content_outside_object_data = ContentOutsideObjectData::ToReport;
+                }
+                Ok(None)
+            }
             Token::GroupClosed => Ok(match self.groups.close_a_group() {
                 AfterTheClose::Finished(finished) => Some(finished),
                 AfterTheClose::NothingFinished => None,
@@ -259,7 +282,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         context: &mut ModuleContext,
     ) -> Result<ObjectOutcome<'o>, ModuleError> {
         let native = finished.native;
-        self.budget.released(native.stored(), context);
+        self.budget.released(native.held(), context);
         let written = native.written();
         if written < u64::from(finished.declared) {
             context.reached_silently(Limit::DamagedStructure);

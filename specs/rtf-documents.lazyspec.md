@@ -16,6 +16,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - A packaged object holding no file yields nothing and reports damaged structure.
 - An object whose class is not `Package` and whose native data does not start `D0 CF` is read the same way, and names `not-built`, since its native data is not read as its own class.
 - A detection in an object is reported on it, and the container it is tested in is the RTF document.
+- A document holding a `\pict`, `\datastore`, `\result` or `\bin` destination, whose content is not extracted, names `rtf-content-outside-object-data`, so with nothing detected it is not wholly scanned; one holding only object data is not.
 
 ## RTF Object Data Starts Only Where The Reference Starts It
 
@@ -51,6 +52,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 ## RTF Objects Waiting In Outer Groups Share The Room Left To Scan
 
 - The bytes kept at once for every object not yet scanned stay within the room left to scan, plus 1 MiB.
+- Each piece an object's bytes are kept in counts as 128 bytes more, so an object kept in many small pieces reaches the same bound.
 - The room an object's kept bytes take while it waits is not given to the objects scanned meanwhile, nor to anything inside them; one refused for want of it names `scan-size`.
 - An object whose bytes were not all kept names `scan-size` among the limits reached, with no limit alert, even when the packaged file it hands on lies within what was kept.
 - A child not wholly kept is not scanned, and the scan also names any limit the child itself passes.

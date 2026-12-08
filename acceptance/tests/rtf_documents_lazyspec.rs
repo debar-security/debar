@@ -7,6 +7,7 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::produced_bytes::seen_by_signatures;
@@ -14,7 +15,7 @@ use acceptance::rtf_document::{
     embedding, hex, ole1_header, ole1_object, package, package_declaring,
 };
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
 use serde_json::{Value, json};
@@ -218,6 +219,7 @@ fn an_rtf_documents_embedded_objects_are_scanned_as_objects_of_their_own() {
     );
 
     bytes_past_the_declared_size_leave_the_kind_alone(&directory, &compiled.image, REQUIREMENT);
+    content_outside_object_data_is_named(&directory, &compiled.image, REQUIREMENT);
 
     let (directory, compiled) = databases_typing_with(
         "rtf-typed-past-its-signature",
@@ -228,6 +230,49 @@ fn an_rtf_documents_embedded_objects_are_scanned_as_objects_of_their_own() {
     assert!(
         children(&found).is_empty(),
         "{REQUIREMENT}: an RTF typed without its signature at the start is not opened"
+    );
+}
+
+fn native_result(directory: &Path, image: &Path, rtf: &[u8]) -> (Value, Vec<Value>) {
+    let input = directory.join("native-result-input");
+    write_file(&input, rtf).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let not_scanned = record["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["kind"] == "not-scanned" && finding.get("what").is_some())
+        .map(|finding| finding["what"].clone())
+        .collect();
+    (record["verdict"].clone(), not_scanned)
+}
+
+fn content_outside_object_data_is_named(directory: &Path, image: &Path, requirement: &str) {
+    let matching_nothing = text_holding(b"nothing", "a file in object data", 300);
+    let object_data = hex(&packaged(&matching_nothing));
+    for destination in ["\\pict\\pngblip", "\\*\\datastore", "\\result", "\\bin4"] {
+        let holding_it = embedding(&format!("{object_data}}}}}{{{destination} 41424344"));
+        assert_eq!(
+            native_result(directory, image, &holding_it),
+            (
+                json!("incomplete"),
+                vec![json!("rtf-content-outside-object-data")]
+            ),
+            "{requirement}: a document holding {destination}"
+        );
+    }
+    assert_eq!(
+        native_result(directory, image, &embedding(&object_data)),
+        (json!("clean"), vec![]),
+        "{requirement}: a document holding only object data"
     );
 }
 
@@ -707,6 +752,7 @@ fn rtf_objects_waiting_in_outer_groups_share_the_room_left_to_scan() {
     a_partly_kept_object_names_scan_size(&directory, &compiled.image, REQUIREMENT);
     a_packaged_file_past_what_was_kept_names_scan_size(&directory, &compiled.image, REQUIREMENT);
     a_waiting_objects_room_is_not_given_to_others(&directory, &compiled.image, REQUIREMENT);
+    the_bookkeeping_of_many_pieces_is_held_too(&directory, &compiled.image, REQUIREMENT);
     the_bytes_held_across_pulls_stop_at_the_room_plus_one_allowance(
         &directory,
         &compiled.image,
@@ -869,6 +915,38 @@ fn package_with_a_long_label(label_bytes: usize, payload: &[u8]) -> Vec<u8> {
     .concat()
 }
 
+fn the_bookkeeping_of_many_pieces_is_held_too(directory: &Path, image: &Path, requirement: &str) {
+    const ROOM_LEFT_TO_SCAN: usize = 50_000;
+    const ONE_ALLOWANCE: usize = 1 << 20;
+    let pieces = (ROOM_LEFT_TO_SCAN + ONE_ALLOWANCE) / BOOKKEEPING_PER_PIECE + 1;
+    let between_pieces = format!(
+        "{{\\objdata {}}}",
+        hex(&ole1_object(b"Tiny\0", &[0xd0, 0xcf, 0x41, 0x41, 0x41]))
+    );
+    let outer = [[0xd0, 0xcf].as_slice(), &vec![BINARY_FILLER; pieces]].concat();
+    let outer_hex = hex(&ole1_object(b"Word.Document.8\0", &outer));
+    let header_hex = 2 * (8 + 4 + b"Word.Document.8\0".len() + 8 + 4) + 4;
+    let (header, filler) = outer_hex.split_at(header_hex);
+    let mut interleaved = header.to_owned();
+    for byte in filler.as_bytes().chunks(2) {
+        interleaved.push_str(std::str::from_utf8(byte).unwrap());
+        interleaved.push_str(&between_pieces);
+    }
+    let rtf = embedding(&interleaved);
+    let scan_size = (rtf.len() + ROOM_LEFT_TO_SCAN).to_string();
+
+    let found = objects_with(directory, image, &rtf, &["--max-scan-size", &scan_size]);
+
+    assert!(
+        !sha256s(&found).contains(&sha256(&outer)),
+        "{requirement}: an object kept in many tiny pieces is held with each piece's bookkeeping"
+    );
+    assert!(
+        limits_of(&found[0]).contains(&"scan-size".to_owned()),
+        "{requirement}: an object kept in many tiny pieces is held with each piece's bookkeeping"
+    );
+}
+
 fn the_bytes_held_across_pulls_stop_at_the_room_plus_one_allowance(
     directory: &Path,
     image: &Path,
@@ -880,7 +958,9 @@ fn the_bytes_held_across_pulls_stop_at_the_room_plus_one_allowance(
     const REFUSED_BETWEEN_PULLS: [usize; 3] = [400_000, 800_000, 1_090_000];
     let tiny = [[0xd0, 0xcf].as_slice(), &[BINARY_FILLER; 14]].concat();
     let payload = text_holding(b"MEMBERBODY", "a packaged file at the bound", 300);
-    let most_held = ROOM_LEFT_TO_SCAN + ONE_ALLOWANCE - tiny.len();
+    let outer_pieces = 1 + SCANNED_BETWEEN_PULLS.len() + REFUSED_BETWEEN_PULLS.len();
+    let most_held =
+        ROOM_LEFT_TO_SCAN + ONE_ALLOWANCE - tiny.len() - outer_pieces * BOOKKEEPING_PER_PIECE;
     let ending_at = |native_length: usize| {
         let label = native_length - package_with_a_long_label(0, &payload).len();
         let object_hex = hex(&ole1_object(
@@ -969,6 +1049,7 @@ fn descendants_spend_the_room_a_waiting_object_is_left(
 }
 
 const BINARY_FILLER: u8 = 0x01;
+const BOOKKEEPING_PER_PIECE: usize = 128;
 
 fn a_packaged_file_past_what_was_kept_names_scan_size(
     directory: &Path,

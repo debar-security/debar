@@ -229,6 +229,10 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             what: "hwp-ole2-document",
             cause: NotScannedCause::NotBuilt,
         }),
+        Fact::Unsupported(Unsupported::RtfContentOutsideObjectData) => Some(LeftUnscanned {
+            what: "rtf-content-outside-object-data",
+            cause: NotScannedCause::NotBuilt,
+        }),
         Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(LeftUnscanned {
             what: "excel-4-macro-sheet",
             cause: NotScannedCause::NotBuilt,
