@@ -106,6 +106,7 @@ pub struct PatternOutcomes {
     pub logical: LogicalFindings,
     pub matched_groups: MatchedGroups,
     pub regular_expressions_skipped: bool,
+    pub waiting_candidates_given_up: bool,
     pub backtracking_bounds_reached: Vec<BacktrackingBound>,
     pub second_pass: Option<SecondPassRoute>,
 }
@@ -356,6 +357,12 @@ impl Candidate {
             self.ready_at.min(object_length).saturating_sub(self.anchor) > reach
         })
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitingFar {
+    WithinBound,
+    GivenUpPastTheBound,
 }
 
 enum QueuedRun {
@@ -1028,6 +1035,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     queue: VecDeque<Candidate>,
     arriving_far: Vec<Candidate>,
     far_reaching: FarReaching<SignatureKey, Candidate>,
+    waiting_far: WaitingFar,
     programs_waiting_far: Vec<IndexBits>,
     hits: ProbedHits,
     armed: ArmedParts,
@@ -1187,6 +1195,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             beyond_probed: VecDeque::new(),
             arriving_far: Vec::new(),
             far_reaching: FarReaching::default(),
+            waiting_far: WaitingFar::WithinBound,
             programs_waiting_far: Vec::new(),
             queue: VecDeque::new(),
             hits: ProbedHits::default(),
@@ -1466,6 +1475,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.far_reaching.clear();
         self.programs_waiting_far.clear();
         self.armed.clear();
+        self.waiting_far = WaitingFar::WithinBound;
         Ok(())
     }
 
@@ -1486,6 +1496,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 logical: LogicalFindings::default(),
                 matched_groups: MatchedGroups::default(),
                 regular_expressions_skipped: self.regular_expressions.skipped_for_size,
+                waiting_candidates_given_up: self.waiting_far == WaitingFar::GivenUpPastTheBound,
                 backtracking_bounds_reached: self.regular_expressions.bounds_reached,
                 second_pass: self.second_pass,
             });
@@ -1499,6 +1510,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             logical,
             matched_groups,
             regular_expressions_skipped: self.regular_expressions.skipped_for_size,
+            waiting_candidates_given_up: self.waiting_far == WaitingFar::GivenUpPastTheBound,
             backtracking_bounds_reached: self.regular_expressions.bounds_reached,
             second_pass: self.second_pass,
         })
@@ -1683,6 +1695,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 .min(probe_limit);
             self.probe(pass_end)?;
             self.verify_ready()?;
+            self.give_up_waiting_beyond_their_bound();
         }
         if complete {
             while let Some(candidate) = self.positional.pop_front() {
@@ -1690,8 +1703,21 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             }
         }
         self.verify_ready()?;
+        self.give_up_waiting_beyond_their_bound();
         self.release_unneeded();
         Ok(())
+    }
+
+    fn give_up_waiting_beyond_their_bound(&mut self) {
+        let Some(bound) = self.settings.bounds.waiting_candidate_bytes else {
+            return;
+        };
+        if self.far_reaching.is_empty() || self.far_reaching.held_bytes(self.probed_to) <= bound {
+            return;
+        }
+        self.far_reaching.clear();
+        self.programs_waiting_far.clear();
+        self.waiting_far = WaitingFar::GivenUpPastTheBound;
     }
 
     fn probe(&mut self, pass_end: u64) -> Result<(), PatternScanError> {

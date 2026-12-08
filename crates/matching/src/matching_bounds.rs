@@ -3,12 +3,15 @@ use crate::pattern_scan::DEFAULT_QUEUED_REACH;
 use crate::second_pass_search::DEFAULT_SECOND_PASS_PROGRAMS;
 use crate::whole_object::DEFAULT_WHOLE_OBJECT_BYTES;
 
+pub const DEFAULT_WAITING_CANDIDATE_BYTES: u64 = 8 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MatchingBounds {
     pub backtracking: BacktrackingBounds,
     pub whole_object_bytes: Option<u64>,
     pub second_pass_programs: Option<u64>,
     pub queued_reach: Option<u64>,
+    pub waiting_candidate_bytes: Option<u64>,
 }
 
 impl MatchingBounds {
@@ -17,6 +20,7 @@ impl MatchingBounds {
         whole_object_bytes: Some(DEFAULT_WHOLE_OBJECT_BYTES),
         second_pass_programs: Some(DEFAULT_SECOND_PASS_PROGRAMS),
         queued_reach: Some(DEFAULT_QUEUED_REACH),
+        waiting_candidate_bytes: Some(DEFAULT_WAITING_CANDIDATE_BYTES),
     };
 }
 

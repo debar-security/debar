@@ -297,6 +297,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::RegularExpressionChoices => "regular-expression-choices",
         Limit::RegularExpressionStack => "regular-expression-stack",
         Limit::RegularExpressionInstructionsPerStep => "regular-expression-instructions-per-step",
+        Limit::WaitingCandidateBytes => "waiting-candidate-bytes",
     }
 }
 

@@ -25,6 +25,7 @@ pub enum Limit {
     RegularExpressionChoices,
     RegularExpressionStack,
     RegularExpressionInstructionsPerStep,
+    WaitingCandidateBytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

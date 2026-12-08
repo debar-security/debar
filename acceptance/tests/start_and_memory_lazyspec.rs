@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use acceptance::{
     CompiledImage, compile, instructions_to_scan_one_small_file, lowercase_hex,
     median_seconds_to_scan_one_small_file, memory_once_ready, official_image,
-    peak_heap_bytes_to_scan, scan_holding_produced_bytes, scratch_directory, write_file,
+    peak_heap_bytes_to_scan, scan_holding_produced_bytes, scan_holding_produced_bytes_to_a_limit,
+    scratch_directory, write_file,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -172,6 +173,89 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
         held_while_waiting <= SCAN_MEMORY_BUDGET_BYTES,
         "{REQUIREMENT}: {held_while_waiting} bytes while a signature waits for the end"
     );
+
+    waiting_past_the_bound_is_named_within_the_budget(
+        &waiting,
+        nothing_scanned.peak_heap_bytes,
+        REQUIREMENT,
+    );
+}
+
+fn waiting_past_the_bound_is_named_within_the_budget(
+    waiting: &Path,
+    nothing_scanned_peak_heap_bytes: u64,
+    requirement: &str,
+) {
+    for (name, signature, file) in [
+        (
+            "a range from the start to the end",
+            format!(
+                "{WAITS_PAST_THE_BOUND}:0:0,{BEYOND_THE_BUDGET_BYTES}:{}\n",
+                lowercase_hex(DETECTED_AT_THE_END)
+            ),
+            file_ending_in(waiting, "range-to-the-end", PLAIN_BYTE, DETECTED_AT_THE_END),
+        ),
+        (
+            "a range found every 8 bytes",
+            format!(
+                "{WAITS_PAST_THE_BOUND}:0:0,{BEYOND_THE_BUDGET_BYTES}:{}\n",
+                lowercase_hex(FOUND_EVERY_EIGHT_BYTES)
+            ),
+            found_every_eight_bytes(waiting),
+        ),
+    ] {
+        let databases = waiting.join(name.replace(' ', "-"));
+        std::fs::create_dir_all(&databases).unwrap();
+        write_file(&databases.join("local.ndb"), signature.as_bytes()).unwrap();
+        let image = compile(&databases, &databases, "past-the-bound").unwrap();
+        let scanned =
+            scan_holding_produced_bytes_to_a_limit(&image.image, "16MiB", &file, &databases)
+                .unwrap();
+        let held = scanned
+            .peak_heap_bytes
+            .saturating_sub(nothing_scanned_peak_heap_bytes);
+        println!("peak heap bytes held for {name} across {BEYOND_THE_BUDGET_BYTES} bytes: {held}");
+        let report = scanned
+            .seen
+            .iter()
+            .find(|line| line.get("verdict").is_some())
+            .unwrap();
+        assert_eq!(
+            report["limits"],
+            serde_json::json!(["WaitingCandidateBytes"]),
+            "{requirement}: {name}: the bound on waiting candidates is not named: {report}"
+        );
+        assert!(
+            held <= SCAN_MEMORY_BUDGET_BYTES,
+            "{requirement}: {held} bytes for {name}"
+        );
+    }
+}
+
+const BEYOND_THE_BUDGET_BYTES: usize = 40 * MEBIBYTE;
+const WAITS_PAST_THE_BOUND: &str = "Waits.Past.The.Bound";
+const PLAIN_BYTE: u8 = b'z';
+const FOUND_EVERY_EIGHT_BYTES: &[u8] = b"PART";
+
+fn file_ending_in(directory: &Path, name: &str, filler: u8, ending: &[u8]) -> PathBuf {
+    let mut contents = vec![filler; BEYOND_THE_BUDGET_BYTES.saturating_sub(ending.len())];
+    contents.extend_from_slice(ending);
+    let path = directory.join(name);
+    write_file(&path, &contents).unwrap();
+    path
+}
+
+fn found_every_eight_bytes(directory: &Path) -> PathBuf {
+    let contents: Vec<u8> = FOUND_EVERY_EIGHT_BYTES
+        .iter()
+        .chain(b"zzzz")
+        .copied()
+        .cycle()
+        .take(BEYOND_THE_BUDGET_BYTES)
+        .collect();
+    let path = directory.join("found-every-eight-bytes");
+    write_file(&path, &contents).unwrap();
+    path
 }
 
 const WAITING_FILE_BYTES: usize = 4 * MEBIBYTE;

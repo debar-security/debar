@@ -10,7 +10,7 @@ use debar_scan::{
 
 use debar_matching::{
     DEFAULT_LIVE_CHOICES, DEFAULT_SECOND_PASS_PROGRAMS, DEFAULT_STACK_ENTRIES,
-    DEFAULT_STEPS_PER_START, DEFAULT_WHOLE_OBJECT_BYTES,
+    DEFAULT_STEPS_PER_START, DEFAULT_WAITING_CANDIDATE_BYTES, DEFAULT_WHOLE_OBJECT_BYTES,
 };
 
 use crate::setting_values::{Amount, Kind, OutputFormat};
@@ -114,6 +114,7 @@ pub enum SettingId {
     RegularExpressionInstructionsPerStep,
     WholeObjectBytes,
     SecondPassPrograms,
+    WaitingCandidateBytes,
     ProducedBytes,
     Decoder,
     EveryMatch,
@@ -206,7 +207,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 45] {
+pub fn settings_table() -> [Setting; 46] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -529,6 +530,21 @@ pub fn settings_table() -> [Setting; 45] {
             bound: Bound::Resource {
                 bounds: "the memory of the second pass's index",
                 sizing: "the index grows in proportion to the programs it holds, and the `logical_state_bound` example of `debar-matching` prints its largest size at the default; a lower value costs processor time on objects whose first pass arms many signatures",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WaitingCandidateBytes,
+            scope: Scope::Memory,
+            setting: "waiting-candidate-bytes",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_WAITING_CANDIDATE_BYTES),
+            },
+            does: "The most memory one object's pattern matching holds for signature candidates that wait for bytes far ahead, such as a subsignature placed by a range running to the end of the object or a part after an unbounded gap: the bytes held back from the earliest such candidate's first possible start, and the waiting candidates themselves, with those of the same signature held behind them. Past it every waiting candidate is given up and its bytes released, so a signature that needed one can go undetected; `waiting-candidate-bytes` is named among the limits reached and the scan is not complete. Candidates that wait no further than 4 KiB past their anchor, and those that find a type, never count against it.",
+            bound: Bound::Resource {
+                bounds: "the memory one scan holds for candidates waiting far ahead",
+                sizing: "peak memory per scan grows by up to this amount when a signature waits across a large object; a lower value gives up waiting signatures in smaller objects, and costs no processor time or disk. At `unbounded`, an object's bytes are held from a waiting candidate's first start for as long as it waits, as many as `limits.file-size` lets there be",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

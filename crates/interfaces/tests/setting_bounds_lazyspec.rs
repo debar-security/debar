@@ -4886,3 +4886,89 @@ fn image_largest_copied_bounds_the_image_copied_before_it_is_mapped() {
         );
     }
 }
+
+const WAITING_MAGIC: &[u8] = b"Waiting";
+const WAITS_FOR_THE_END: &str = "Test.WaitsForTheEnd";
+const FOUND_AT_THE_END: &[u8] = b"AxB";
+const WAITED_ACROSS_BYTES: u32 = 256 * 1024;
+
+fn waiting_image() -> Vec<u8> {
+    let mut builder = builder_typing(WAITING_MAGIC, ObjectKind::Text);
+    builder.describe_object_kind(
+        ObjectKind::Text,
+        KindDescription {
+            format_name: "Text".to_owned(),
+            groups: vec![RAW],
+            recognition: RecognitionRank::default(),
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: false,
+        },
+    );
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: RAW,
+            category: Category::Malware,
+            placement: Placement::FromStart {
+                distance: 0,
+                shift: WAITED_ACROSS_BYTES,
+            },
+            report_rank: 0,
+            pattern: &exact(FOUND_AT_THE_END),
+            outcome: PatternOutcome::Detection {
+                name: WAITS_FOR_THE_END,
+                indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+    builder.finish().unwrap()
+}
+
+fn found_at_the_end_after_waiting() -> Vec<u8> {
+    let mut object = WAITING_MAGIC.to_vec();
+    let waited = usize::try_from(WAITED_ACROSS_BYTES).unwrap();
+    object.resize(waited.saturating_sub(FOUND_AT_THE_END.len()), b'z');
+    object.extend_from_slice(FOUND_AT_THE_END);
+    object
+}
+
+#[test]
+fn memory_waiting_candidate_bytes_bounds_the_memory_held_for_candidates_waiting_far_ahead() {
+    const REQUIREMENT: &str =
+        "memory.waiting-candidate-bytes Bounds The Memory Held For Candidates Waiting Far Ahead";
+    let image = waiting_image();
+    let object = found_at_the_end_after_waiting();
+    let setting = "memory.waiting-candidate-bytes";
+    let (found, limits, completion) =
+        found_and_limits(&image, &object, &[(setting, "64KiB".to_owned())]);
+    assert_eq!(
+        (found, limits),
+        (Vec::<String>::new(), vec![Limit::WaitingCandidateBytes]),
+        "{REQUIREMENT}: a candidate waiting past the bound is given up and the bound named"
+    );
+    assert!(
+        matches!(completion, Completion::LimitReached),
+        "{REQUIREMENT}: the scan that reached the bound is not complete: {completion:?}"
+    );
+    for allowed in [None, Some("512KiB"), Some("unbounded")] {
+        let given: Vec<(&str, String)> = allowed
+            .map(|value| (setting, value.to_owned()))
+            .into_iter()
+            .collect();
+        let (found, limits, completion) = found_and_limits(&image, &object, &given);
+        assert_eq!(
+            (found, limits),
+            (vec![WAITS_FOR_THE_END.to_owned()], Vec::new()),
+            "{REQUIREMENT}: allowed more ({allowed:?}), the waiting signature is detected"
+        );
+        assert!(
+            matches!(completion, Completion::Complete),
+            "{REQUIREMENT}: allowed more ({allowed:?}), the scan is complete: {completion:?}"
+        );
+    }
+}

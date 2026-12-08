@@ -26,6 +26,8 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - A PDF stream whose second Flate filter retries from its second line, after 15 MiB that decode to nothing, is scanned within it too, and what follows the retry is detected.
 - So is a PDF stream whose second Flate filter retries from its third byte, after 16 MiB less 64 KiB that decode to nothing.
 - So is a file of 4 MiB in which a signature whose offset range runs from the file's start to its end waits to be verified, with another signature's anchor at every byte between, and the waiting signature is detected at the end.
+- So is a file of 40 MiB in which a signature whose offset range runs from the file's start to its end waits to be verified; `waiting-candidate-bytes` is named among the limits reached.
+- So is a file of 40 MiB in which a signature whose offset range runs from the file's start to its end is found every 8 bytes; `waiting-candidate-bytes` is named among the limits reached.
 
 ## A PDF's Object Streams Are Held Among The Produced Bytes
 

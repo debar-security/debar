@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use debar_image::{
     ByteSet, Category, ContextTest, Image, ImageBuilder, Indicator, KindDescription, MaskedByte,
     ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
+    Placement, RecognitionRank, ReportWindows, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_matching::{
     GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternScan, PatternSettings,
@@ -178,8 +178,15 @@ impl Model {
     }
 
     fn image_remembering(&self, memory: PartMemory) -> Vec<u8> {
+        self.image_reporting_in(memory, None)
+    }
+
+    fn image_reporting_in(&self, memory: PartMemory, windows: Option<ReportWindows>) -> Vec<u8> {
         let mut builder = ImageBuilder::new();
         builder.set_part_memory(GENERIC, memory);
+        if let Some(windows) = windows {
+            builder.set_report_windows(GENERIC, windows);
+        }
         for ((name, pattern), placement) in
             self.names.iter().zip(&self.patterns).zip(&self.placements)
         {
@@ -982,7 +989,14 @@ fn candidates_waiting_beside_the_queue_give_the_detections_of_verifying_in_ancho
     for _ in 0..1_500 {
         let count = 1 + random.below(6) as usize;
         let model = random_chained_model(&mut random, count);
-        let bytes = model.image();
+        let windows = (random.below(2) == 0).then(|| {
+            let length = 1 + random.below(24) as u32;
+            ReportWindows {
+                length,
+                overlap: random.below(u64::from(length)) as u32,
+            }
+        });
+        let bytes = model.image_reporting_in(PartMemory::EarliestEnd, windows);
         let image = Image::open(&bytes).unwrap();
         for _ in 0..3 {
             let object = random_object(&mut random);
@@ -1007,7 +1021,7 @@ fn candidates_waiting_beside_the_queue_give_the_detections_of_verifying_in_ancho
                         assert_eq!(
                             engine_detections_within(&image, &object, split, every_match, &waiting),
                             expected,
-                            "reach {reach}, chunks {split:?}, every_match {every_match}, object {object:02x?}"
+                            "reach {reach}, chunks {split:?}, every_match {every_match}, windows {windows:?}, object {object:02x?}"
                         );
                     }
                 }

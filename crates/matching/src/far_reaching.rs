@@ -7,6 +7,7 @@ pub(crate) struct FarReaching<K, T> {
     held_in_anchor_order: BTreeMap<K, VecDeque<Held<T>>>,
     anchors: Multiset,
     first_starts: Multiset,
+    entries: u64,
     arrivals: u64,
 }
 
@@ -63,12 +64,18 @@ impl<K, T> Default for FarReaching<K, T> {
             held_in_anchor_order: BTreeMap::new(),
             anchors: Multiset::default(),
             first_starts: Multiset::default(),
+            entries: 0,
             arrivals: 0,
         }
     }
 }
 
 impl<K: Ord + Copy, T> FarReaching<K, T> {
+    const BYTES_PER_ENTRY: usize = larger(size_of::<Waiting<K, T>>(), size_of::<Held<T>>())
+        .saturating_add(
+            BOOKKEEPING_ENTRIES_PER_CANDIDATE.saturating_mul(size_of::<(u64, usize)>()),
+        );
+
     pub(crate) fn wait(&mut self, place: Place, signature: K, candidate: T) {
         self.arrivals = self.arrivals.saturating_add(1);
         let count = self
@@ -177,12 +184,23 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
         self.first_starts.least()
     }
 
+    pub(crate) fn held_bytes(&self, probed_to: u64) -> u64 {
+        let held_back = self
+            .first_starts
+            .least()
+            .map_or(0, |first_start| probed_to.saturating_sub(first_start));
+        let per_entry = u64::try_from(Self::BYTES_PER_ENTRY).unwrap_or(u64::MAX);
+        held_back.saturating_add(self.entries.saturating_mul(per_entry))
+    }
+
     fn count_in(&mut self, anchor: u64, first_start: u64) {
+        self.entries = self.entries.saturating_add(1);
         self.anchors.insert(anchor);
         self.first_starts.insert(first_start);
     }
 
     fn count_out(&mut self, anchor: u64, first_start: u64) {
+        self.entries = self.entries.saturating_sub(1);
         self.anchors.remove(anchor);
         self.first_starts.remove(first_start);
     }
@@ -193,6 +211,12 @@ impl<K: Ord + Copy, T> FarReaching<K, T> {
         }
         *self = Self::default();
     }
+}
+
+const BOOKKEEPING_ENTRIES_PER_CANDIDATE: usize = 3;
+
+const fn larger(one: usize, other: usize) -> usize {
+    if one > other { one } else { other }
 }
 
 #[derive(Default)]
