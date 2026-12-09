@@ -5664,6 +5664,101 @@ fn memory_type_finds_bounds_the_type_finds_held_at_offsets_and_keeps_every_detec
     }
     a_listed_file_reaching_the_bound_is_trusted(REQUIREMENT);
     the_bound_reached_while_typing_is_named(REQUIREMENT);
+    the_recognised_type_is_the_same_whatever_the_bound_holds(REQUIREMENT);
+}
+
+const MARK_OF_BINARY_DATA: &[u8] = b"BINMARK!";
+const TYPED_AS_BINARY_DATA: &str = "Test.TypedAsBinaryData";
+
+fn recognised_last_by_a_kind_that_always_replaces_image() -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 32,
+        recognition_group: Some(TYPE_RECOGNITION),
+        text_bytes: ByteSet::of(0x20..=0x7e),
+        wide_text_retry: None,
+        most_found_at_offsets: 1,
+    });
+    builder.describe_object_kind(
+        ObjectKind::BinaryData,
+        KindDescription {
+            recognition: RecognitionRank {
+                priority: 600,
+                ..RecognitionRank::default()
+            },
+            ..matched_kind(ObjectKind::BinaryData)
+        },
+    );
+    builder.describe_object_kind(
+        ObjectKind::CabinetSelfExtracting,
+        KindDescription {
+            recognition: RecognitionRank {
+                priority: 567,
+                always_replaces: true,
+                ..RecognitionRank::default()
+            },
+            own_bytes: OwnBytes::NotMatched,
+            found_at_an_offset: Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: ObjectKind::MicrosoftCabinet,
+                    starts_before_the_match: 0,
+                    recorded_up_to_the_file_count: false,
+                },
+                hosts: Hosts::Any,
+            }),
+            ..matched_kind(ObjectKind::CabinetSelfExtracting)
+        },
+    );
+    for (mark, found) in [
+        (ACTED_ON_MARK, ObjectKind::CabinetSelfExtracting),
+        (MARK_OF_BINARY_DATA, ObjectKind::BinaryData),
+    ] {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: TYPE_RECOGNITION,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &exact(mark),
+                outcome: PatternOutcome::TypeFound(TypeFinding {
+                    found,
+                    required: None,
+                }),
+            })
+            .unwrap();
+    }
+    add_body(
+        &mut builder,
+        RAW,
+        TYPED_AS_BINARY_DATA,
+        b"TYPEDASBINARYDATA",
+    );
+    builder.finish().unwrap()
+}
+
+fn the_recognised_type_is_the_same_whatever_the_bound_holds(requirement: &str) {
+    let image = recognised_last_by_a_kind_that_always_replaces_image();
+    let mut object = Vec::new();
+    for mark in [ACTED_ON_MARK, MARK_OF_BINARY_DATA, ACTED_ON_MARK] {
+        object.extend_from_slice(b"\x00\x01");
+        object.extend_from_slice(mark);
+    }
+    object.extend_from_slice(b" TYPEDASBINARYDATA");
+    let setting = "memory.type-finds";
+
+    let (unbounded, _, _) = found_and_limits(&image, &object, &[(setting, "unbounded".to_owned())]);
+    let (bounded, limits, _) = found_and_limits(&image, &object, &[(setting, "0".to_owned())]);
+
+    assert_eq!(
+        unbounded,
+        Vec::<String>::new(),
+        "{requirement}: recognised as the kind found last that always replaces, the object is not matched as binary data"
+    );
+    assert_eq!(
+        (bounded, limits),
+        (unbounded, vec![Limit::HeldTypeFinds]),
+        "{requirement}: the type an object is recognised as is the same whatever this bound holds"
+    );
 }
 
 fn the_bound_reached_while_typing_is_named(requirement: &str) {
