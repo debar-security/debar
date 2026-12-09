@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use debar_image::{Image, ObjectKind, OffsetAction, SignatureGroup};
+use debar_image::{FoundBy, Image, ObjectKind, OffsetAction, SignatureGroup};
 
-use crate::pattern_scan::{PatternScanError, TypeFound};
+use crate::pattern_scan::{PatternScanError, PatternSettings, TypeFound};
 
 const FEWEST_HELD_BEFORE_SETTLING: usize = 256;
 
@@ -11,6 +11,7 @@ pub(crate) struct TypesFound {
     most_held: usize,
     held_bound_reached: bool,
     left_out: bool,
+    beyond_the_reference: HeldBeyondTheReference,
     kinds: Vec<FoundOfOneKind>,
     may_be_taken: BTreeMap<Place, ObjectKind>,
     past_the_count: BTreeMap<Place, ObjectKind>,
@@ -32,6 +33,23 @@ pub(crate) struct TypesFound {
 pub struct TypeFindsHeld {
     pub bound_reached: bool,
     pub left_out: bool,
+    pub extra_files_reached: bool,
+}
+
+struct HeldBeyondTheReference {
+    finds: BTreeMap<Place, ObjectKind>,
+    most: usize,
+    extra_files_reached: bool,
+}
+
+impl HeldBeyondTheReference {
+    fn hold(&mut self, place: Place, kind: ObjectKind) {
+        if self.finds.len() >= self.most {
+            self.extra_files_reached = true;
+            return;
+        }
+        self.finds.insert(place, kind);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +64,9 @@ struct FoundOfOneKind {
 }
 
 enum KindFinds {
+    BeyondTheReference {
+        taken_from: u64,
+    },
     NotActedOnAtAnOffset {
         first: Place,
         last: Place,
@@ -80,14 +101,21 @@ enum Holding {
 }
 
 impl TypesFound {
-    pub(crate) fn new(most_files: Option<u64>, most_held: Option<u64>) -> Self {
+    pub(crate) fn new(
+        most_files: Option<u64>,
+        most_extra_files: Option<u64>,
+        most_held: Option<u64>,
+    ) -> Self {
         Self {
             most_files,
-            most_held: most_held
-                .and_then(|most| usize::try_from(most).ok())
-                .unwrap_or(usize::MAX),
+            most_held: as_a_count(most_held),
             held_bound_reached: false,
             left_out: false,
+            beyond_the_reference: HeldBeyondTheReference {
+                finds: BTreeMap::new(),
+                most: as_a_count(most_extra_files),
+                extra_files_reached: false,
+            },
             kinds: Vec::new(),
             may_be_taken: BTreeMap::new(),
             past_the_count: BTreeMap::new(),
@@ -106,10 +134,19 @@ impl TypesFound {
         }
     }
 
+    pub(crate) fn for_settings(settings: &PatternSettings<'_>) -> Self {
+        Self::new(
+            settings.most_files,
+            settings.most_extra_files,
+            settings.bounds.held_type_finds,
+        )
+    }
+
     pub(crate) const fn ended(&self) -> TypeFindsHeld {
         TypeFindsHeld {
             bound_reached: self.held_bound_reached,
             left_out: self.left_out,
+            extra_files_reached: self.beyond_the_reference.extra_files_reached,
         }
     }
 
@@ -145,6 +182,12 @@ impl TypesFound {
             return Ok(());
         };
         let holding = match &mut found.finds {
+            KindFinds::BeyondTheReference { taken_from } => {
+                if offset >= *taken_from {
+                    self.beyond_the_reference.hold(place, kind);
+                }
+                return Ok(());
+            }
             KindFinds::NotActedOnAtAnOffset { first, last } => {
                 *first = (*first).min(place);
                 *last = (*last).max(place);
@@ -194,6 +237,7 @@ impl TypesFound {
         let mut kept: Vec<(Place, ObjectKind)> = std::mem::take(&mut self.may_be_taken)
             .into_iter()
             .chain(std::mem::take(&mut self.past_the_count))
+            .chain(std::mem::take(&mut self.beyond_the_reference.finds))
             .collect();
         for found in std::mem::take(&mut self.kinds) {
             if let KindFinds::NotActedOnAtAnOffset { first, last } = found.finds {
@@ -221,16 +265,19 @@ impl TypesFound {
         if let Some(index) = self.kinds.iter().position(|found| found.kind == kind) {
             return Ok(index);
         }
-        let finds = most_that_may_be_taken(image, kind, self.most_files)?.map_or(
-            KindFinds::NotActedOnAtAnOffset {
+        let finds = match taken_at_an_offset(image, kind, self.most_files)? {
+            TakenAtAnOffset::Never => KindFinds::NotActedOnAtAnOffset {
                 first: place,
                 last: place,
             },
-            |most_that_may_be_taken| KindFinds::ActedOnAtAnOffset {
+            TakenAtAnOffset::BeyondTheReference { taken_from } => {
+                KindFinds::BeyondTheReference { taken_from }
+            }
+            TakenAtAnOffset::UpTo(most_that_may_be_taken) => KindFinds::ActedOnAtAnOffset {
                 most_that_may_be_taken,
                 earliest: BTreeSet::new(),
             },
-        );
+        };
         self.kinds.push(FoundOfOneKind { kind, finds });
         Ok(self.kinds.len().saturating_sub(1))
     }
@@ -374,20 +421,34 @@ impl TypesFound {
     }
 }
 
-fn most_that_may_be_taken(
+enum TakenAtAnOffset {
+    Never,
+    BeyondTheReference { taken_from: u64 },
+    UpTo(usize),
+}
+
+fn taken_at_an_offset(
     image: &Image<'_>,
     kind: ObjectKind,
     most_files: Option<u64>,
-) -> Result<Option<usize>, PatternScanError> {
+) -> Result<TakenAtAnOffset, PatternScanError> {
     let Some(kinds) = image.object_kinds()? else {
-        return Ok(None);
+        return Ok(TakenAtAnOffset::Never);
     };
-    let offset_action = kinds
-        .describe(kind)
-        .map_err(PatternScanError::Kinds)?
-        .and_then(|description| description.offset_action);
-    let most_taken = match offset_action {
-        None => return Ok(None),
+    let Some(description) = kinds.describe(kind).map_err(PatternScanError::Kinds)? else {
+        return Ok(TakenAtAnOffset::Never);
+    };
+    let most_taken = match description.offset_action {
+        None => return Ok(TakenAtAnOffset::Never),
+        Some(action) if description.recognition.found_by == FoundBy::DebarAlone => {
+            let taken_from = match action {
+                OffsetAction::Embedded(embedded) => {
+                    u64::from(embedded.starts_before_the_match).saturating_add(1)
+                }
+                OffsetAction::Recorded | OffsetAction::RetypesTheObject => 0,
+            };
+            return Ok(TakenAtAnOffset::BeyondTheReference { taken_from });
+        }
         Some(OffsetAction::Embedded(embedded)) if embedded.recorded_up_to_the_file_count => {
             most_files
         }
@@ -395,12 +456,12 @@ fn most_that_may_be_taken(
             OffsetAction::Recorded | OffsetAction::RetypesTheObject | OffsetAction::Embedded(_),
         ) => Some(u64::from(kinds.typing_rules().most_found_at_offsets)),
     };
-    Ok(Some(
-        most_taken
-            .and_then(|most| usize::try_from(most).ok())
-            .unwrap_or(usize::MAX)
-            .max(1),
-    ))
+    Ok(TakenAtAnOffset::UpTo(as_a_count(most_taken).max(1)))
+}
+
+fn as_a_count(most: Option<u64>) -> usize {
+    most.and_then(|most| usize::try_from(most).ok())
+        .unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]
@@ -447,7 +508,7 @@ mod tests {
     ) -> (TypesFound, TypeFindsHeld) {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(Some(3), most_held);
+        let mut found = TypesFound::new(Some(3), None, most_held);
         for (kind, offset) in finds {
             found
                 .found(&image, RECOGNITION, *kind, *offset, || reach)
@@ -463,7 +524,8 @@ mod tests {
             ended,
             TypeFindsHeld {
                 bound_reached: false,
-                left_out: false
+                left_out: false,
+                extra_files_reached: false,
             }
         );
         kept
@@ -566,7 +628,7 @@ mod tests {
     fn steps_of(finds: &[(ObjectKind, u64)], most_held: u64, reach: u64) -> Vec<Step> {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(Some(3), Some(most_held));
+        let mut found = TypesFound::new(Some(3), None, Some(most_held));
         finds
             .iter()
             .map(|(kind, offset)| {
@@ -641,7 +703,7 @@ mod tests {
         for round in 0..200 {
             let most_held = next(9);
             let reach = 1 + next(64);
-            let mut found = TypesFound::new(Some(3), Some(most_held));
+            let mut found = TypesFound::new(Some(3), None, Some(most_held));
             for _ in 0..400 {
                 let kind = if next(2) == 0 {
                     TAKEN_AT_MOST_ONCE
@@ -669,7 +731,7 @@ mod tests {
     fn a_type_found_outside_the_recognition_group_is_not_held_and_named_left_out() {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(Some(3), None);
+        let mut found = TypesFound::new(Some(3), None, None);
 
         found
             .found(&image, SignatureGroup(0), TAKEN_AT_MOST_ONCE, 4, || REACH)
@@ -686,7 +748,7 @@ mod tests {
         const MOST_HELD: u64 = 4;
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(Some(MAY_BE_TAKEN), Some(MOST_HELD));
+        let mut found = TypesFound::new(Some(MAY_BE_TAKEN), None, Some(MOST_HELD));
         for offset in 0..MAY_BE_TAKEN {
             found
                 .found(
@@ -726,7 +788,7 @@ mod tests {
         const WORK_PER_FIND: u64 = 4;
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(Some(MAY_BE_TAKEN), Some(MOST_HELD));
+        let mut found = TypesFound::new(Some(MAY_BE_TAKEN), None, Some(MOST_HELD));
         for offset in (0..MAY_BE_TAKEN).rev() {
             found
                 .found(

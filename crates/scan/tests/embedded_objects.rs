@@ -9,7 +9,7 @@ use debar_image::{
     PatternSignature, Placement, RecognitionRank, SignatureGroup, Subsignature, TypeFinding,
     TypingRules,
 };
-use debar_matching::{DigestNeed, ObjectDigests};
+use debar_matching::{DigestNeed, MatchingBounds, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
     AlertClass, Completion, DeepestLevel, ExtraContentLimits, FinishedObject, Limit, Limits,
@@ -500,6 +500,61 @@ fn finds_beyond_the_reference_are_acted_on_up_to_the_extra_file_count_and_no_fur
     assert!(!extra_files_reached(&at_the_count));
     assert_eq!(past_the_count.children().len(), 2);
     assert!(extra_files_reached(&past_the_count));
+}
+
+#[test]
+fn finds_beyond_the_reference_take_no_room_from_the_type_finds_the_required_content_holds() {
+    const FINDS_BEYOND_THE_REFERENCE: usize = 6;
+    let mut parts = vec![BEYOND_THE_REFERENCE_MARK; FINDS_BEYOND_THE_REFERENCE];
+    parts.extend([ARCHIVE_MARK, EMBEDDED_BODY]);
+    let object = binary_with(&parts);
+    let required_length = u64::try_from(object.len()).unwrap() - offset_of(&object, ARCHIVE_MARK);
+    let defaults = every_match();
+    let settings = ScanSettings {
+        limits: Limits {
+            matching: MatchingBounds {
+                held_type_finds: Some(1),
+                ..defaults.limits.matching
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+
+    let scanned = scanned_with(&image(&[]), &object, &settings);
+
+    let required = scanned
+        .children()
+        .into_iter()
+        .find(|child| child.parent == Some(0) && child.length == required_length)
+        .unwrap();
+    assert_eq!(required.kind, Some(ObjectKind::Rar));
+    assert_eq!(scanned.names_on(required.id), ["Test.Embedded"]);
+    assert!(
+        scanned
+            .report
+            .limits
+            .iter()
+            .all(|event| event.limit != Limit::HeldTypeFinds),
+        "{:?}",
+        scanned.report.limits
+    );
+}
+
+#[test]
+fn every_one_of_hundreds_of_finds_beyond_the_reference_in_one_carrier_is_scanned() {
+    const FINDS_BEYOND_THE_REFERENCE: usize = 300;
+    let object = binary_with(&vec![BEYOND_THE_REFERENCE_MARK; FINDS_BEYOND_THE_REFERENCE]);
+
+    let scanned = scanned_with(&image(&[]), &object, &every_match());
+
+    let found_in_the_carrier = scanned
+        .children()
+        .into_iter()
+        .filter(|child| child.parent == Some(0))
+        .count();
+    assert_eq!(found_in_the_carrier, FINDS_BEYOND_THE_REFERENCE);
+    assert!(!extra_files_reached(&scanned), "{:?}", scanned.report.limits);
 }
 
 #[test]

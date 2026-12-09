@@ -197,6 +197,7 @@ fn request(selection: GroupSelection, every_match: bool, object: &[u8]) -> Patte
             every_match,
             largest_object_for_regular_expressions: None,
             most_files: None,
+            most_extra_files: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,

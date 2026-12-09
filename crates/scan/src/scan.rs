@@ -1943,6 +1943,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     .settings
                     .largest_object_for_regular_expressions,
                 most_files: self.settings.limits.most_files,
+                most_extra_files: Some(self.settings.limits.extra_content.most_files),
             },
             object_length: length,
             context,
@@ -2171,6 +2172,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         }
         if type_finds.left_out {
             self.limit_reached_silently(Limit::TypeFindsLeftOut);
+        }
+        if type_finds.extra_files_reached {
+            self.record_the_limit(Limit::ExtraFiles);
         }
     }
 
