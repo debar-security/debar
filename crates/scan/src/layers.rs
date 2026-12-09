@@ -120,6 +120,10 @@ impl<'o> Layers<'o> {
         self.nested.push(child);
     }
 
+    pub(crate) const fn layers_pushed(&self) -> u64 {
+        self.pushed
+    }
+
     pub(crate) fn pop(&mut self) -> Option<Layer<'o>> {
         let mut popped = self.nested.pop()?;
         if !popped.trusted {

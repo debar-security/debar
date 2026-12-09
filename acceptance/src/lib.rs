@@ -19,6 +19,7 @@ mod held_bytes_losses;
 pub mod largest_file;
 pub mod ole2_document;
 pub mod produced_bytes;
+pub mod root_trusted_executable;
 pub mod scan_speed;
 mod scan_time_stop;
 pub mod seven_zip_archive;

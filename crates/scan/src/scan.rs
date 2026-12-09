@@ -717,6 +717,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let alerts_before = self.current().evidence.alerts_recorded();
         let reported_before = self.reported.len();
         self.layers.push(Arrival::Part, bytes);
+        let layers_pushed_with_the_table = self.layers.layers_pushed();
         let flow = self.object_steps(kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -726,7 +727,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         }
         let examined_whole = table
             .is_some_and(|table| table.own_bytes_pass == OwnBytesPass::Finished && !table.trusted);
-        let clean = self.current().evidence.alerts_recorded() == alerts_before
+        let nothing_nested = self.layers.layers_pushed() == layers_pushed_with_the_table;
+        let clean = nothing_nested
+            && self.current().evidence.alerts_recorded() == alerts_before
             && self.reported.len() == reported_before;
         Ok(if examined_whole && clean {
             TableExamination::WholeAndClean

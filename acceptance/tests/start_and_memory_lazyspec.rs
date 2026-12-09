@@ -7,6 +7,7 @@ use acceptance::produced_bytes::{
     hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
     seen_by_signatures_within, shortest_scan_time_seen_whole,
 };
+use acceptance::root_trusted_executable::{MARKER, RootTrustedExecutable};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -377,6 +378,18 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
         failures.push(format!(
             "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound: {difference}",
             past_the_held_room.display()
+        ));
+    }
+
+    let signed = RootTrustedExecutable::written_into(&directory.join("root-trusted")).unwrap();
+    let trusted = signed.scanned_holding(UNBOUNDED).unwrap();
+    let scanned_instead = signed.scanned_holding(NONE_HELD).unwrap();
+    if trusted["verdict"] != "clean"
+        || scanned_instead["verdict"] != "detected"
+        || scanned_instead["detections"][0]["name"] != MARKER
+    {
+        failures.push(format!(
+            "a signed executable is not trusted holding {UNBOUNDED} and scanned as any other holding {NONE_HELD}: {trusted} and {scanned_instead}"
         ));
     }
 

@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use std::alloc::System;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
 
     use cap::Cap;
     use debar_formats::FormatModule;
@@ -44,6 +44,33 @@ mod tests {
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
+    struct MemoryBound {
+        _one_at_a_time: MutexGuard<'static, ()>,
+    }
+
+    impl MemoryBound {
+        fn taken() -> Result<Self, &'static str> {
+            let one_at_a_time = ONE_BOUND_AT_A_TIME
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            ALLOCATOR
+                .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
+                .map_err(|()| "the allocator takes the memory bound")?;
+            Ok(Self {
+                _one_at_a_time: one_at_a_time,
+            })
+        }
+    }
+
+    impl Drop for MemoryBound {
+        fn drop(&mut self) {
+            assert!(
+                ALLOCATOR.set_limit(usize::MAX).is_ok(),
+                "the allocator lifts the memory bound"
+            );
+        }
+    }
+
     fn steps_of(step: u64, steps: u8) -> Option<u64> {
         step.checked_mul(u64::from(steps).checked_add(1)?)
     }
@@ -76,12 +103,7 @@ mod tests {
             ..ScanSettings::default()
         };
 
-        let _bound = ONE_BOUND_AT_A_TIME
-            .lock()
-            .map_err(|_| "a test holding the memory bound panicked")?;
-        ALLOCATOR
-            .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
-            .map_err(|()| "the allocator takes the memory bound")?;
+        let _bound = MemoryBound::taken()?;
         seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
             scan_with_modules(
                 &image,
@@ -91,9 +113,6 @@ mod tests {
                 observer,
             )
         });
-        ALLOCATOR
-            .set_limit(usize::MAX)
-            .map_err(|()| "the allocator lifts the memory bound")?;
         Ok(())
     }
 
@@ -102,12 +121,7 @@ mod tests {
         add_body(&mut builder, "Test.Body", b"BODY")?;
         let image = builder.finish()?;
         let image = Image::open(&image)?;
-        let _bound = ONE_BOUND_AT_A_TIME
-            .lock()
-            .map_err(|_| "a test holding the memory bound panicked")?;
-        ALLOCATOR
-            .set_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES))
-            .map_err(|()| "the allocator takes the memory bound")?;
+        let _bound = MemoryBound::taken()?;
         seen_alike_however_many_produced_bytes_are_held(settings, |settings, observer| {
             scan_with_modules(
                 &image,
@@ -117,9 +131,6 @@ mod tests {
                 observer,
             )
         });
-        ALLOCATOR
-            .set_limit(usize::MAX)
-            .map_err(|()| "the allocator lifts the memory bound")?;
         Ok(())
     }
 
