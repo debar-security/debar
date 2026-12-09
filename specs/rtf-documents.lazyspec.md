@@ -26,7 +26,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - A following `\object` or `\objdata` word ends the object data of its group only once text has followed `\objdata `; before any text, object data stays on and the hex after the word is read.
 - Control words are matched whatever their case.
 - A control word whose parameter overflows is dropped, and reports damaged structure.
-- A control word is read up to its 32nd letter and then dropped, and the byte after the 32nd letter is read again as after any word: `\`, `{` and `}` keep their meaning, and any other byte starts text. When that byte is a letter, a digit or `-`, the drop reports damaged structure.
+- A control word is read up to its 32nd letter and then dropped, and the byte after the 32nd letter is read again as after any word: `\`, `{` and `}` keep their meaning, and any other byte starts text. When that byte is a letter, a digit or `-`, the drop reports damaged structure, wherever the word falls, inside the hex of an object included, so a document holding such a word is never wholly scanned.
 
 ## RTF Object Data Is Read Through Whatever Interrupts Its Hex
 

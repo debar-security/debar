@@ -477,6 +477,23 @@ fn rtf_object_data_starts_only_where_the_reference_starts_it() {
         (json!("NotWhollyScanned"), json!(["DamagedStructure"])),
         "{REQUIREMENT}: a control word of 33 letters"
     );
+    let package_hex = hex(&packaged(&matching_nothing));
+    let (front, back) = package_hex.split_at(package_hex.len() / 4 * 2);
+    let over_long_word_inside_the_hex = embedding(&format!("{front}\\{}1{back}", "x".repeat(33)));
+    let (_, limits) = found_with_limits(
+        &directory,
+        &compiled.image,
+        &over_long_word_inside_the_hex,
+    );
+    assert!(
+        limits.contains(&"damaged-structure".to_owned()),
+        "{REQUIREMENT}: a control word of 33 letters and a digit inside the hex: {limits:?}"
+    );
+    assert_eq!(
+        native_verdict(&directory, &compiled.image, &over_long_word_inside_the_hex).0,
+        json!("NotWhollyScanned"),
+        "{REQUIREMENT}: a control word of 33 letters and a digit inside the hex"
+    );
 
     for (after_the_32nd_letter, limits) in [
         (" ", vec![]),
