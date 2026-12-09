@@ -210,11 +210,11 @@ enum Stepped<T> {
     Ended(Flow),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AfterTheOutput {
+enum AfterTheOutput<'o> {
     Next,
     ListedWithNoneBlocked,
     ListedWithSomeBlocked,
+    OrdinaryWhileTrustIsCharged(ModuleOutput<'o>),
 }
 
 struct ModuleRun {
@@ -226,6 +226,19 @@ struct ModuleRun {
 }
 
 impl ModuleRun {
+    fn belongs_to_the_scans_ledger(&self, output: &ModuleOutput<'_>) -> bool {
+        let ordinary = match output {
+            ModuleOutput::EmbeddedCertificate(_)
+            | ModuleOutput::EveryEmbeddedCertificateRead
+            | ModuleOutput::ObjectTrusted { .. } => false,
+            ModuleOutput::Part(_)
+            | ModuleOutput::Entry(_)
+            | ModuleOutput::Fact(_)
+            | ModuleOutput::ExecutableSections(_) => true,
+        };
+        ordinary && !self.within_a_table_examination
+    }
+
     fn trust_may_output(&mut self, output: &ModuleOutput<'_>) -> bool {
         if let ModuleOutput::Part(Part {
             role: PartRole::Child { .. },
@@ -593,10 +606,19 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 .saturating_sub(self.uncounted_outputs)
                 .saturating_add(self.current().bytes.length()),
         };
+        let mut handed_back = None;
         loop {
             let counted = matches!(charged, Charged::ToTheScan);
+            let output = handed_back.take();
             let stepped = self.charged_step(&charged, judged_on.as_ref(), |scan| {
-                scan.module_output_handled(&mut *parts, &mut run, trust.as_ref(), &room, counted)
+                scan.module_output_handled(
+                    &mut *parts,
+                    output,
+                    &mut run,
+                    trust.as_ref(),
+                    &room,
+                    counted,
+                )
             })?;
             match stepped {
                 Stepped::Ended(flow) => return Ok(flow),
@@ -611,6 +633,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 }
                 Stepped::On(AfterTheOutput::ListedWithSomeBlocked) => {
                     trust = None;
+                }
+                Stepped::On(AfterTheOutput::OrdinaryWhileTrustIsCharged(output)) => {
+                    trust = None;
+                    charged = Charged::ToTheScan;
+                    handed_back = Some(output);
                 }
             }
         }
@@ -673,15 +700,26 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn module_output_handled(
         &mut self,
         parts: &mut dyn PartSource<'o>,
+        handed_back: Option<ModuleOutput<'o>>,
         run: &mut ModuleRun,
         trust: Option<&Rc<SignatureTrust>>,
         room: &RoomOfAModuleRun,
         counted: bool,
-    ) -> Result<Stepped<AfterTheOutput>, ScanFailure> {
-        let mut context = self.module_context(run.last_part, trust, room)?;
-        let output = match self.returned_before_its_refusals(parts.next(&mut context), context)? {
-            Stepped::On(output) => output,
-            Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
+    ) -> Result<Stepped<AfterTheOutput<'o>>, ScanFailure> {
+        let output = match handed_back {
+            Some(output) => Ok(Some(output)),
+            None => match self.next_module_output(parts, run, trust, room)? {
+                Stepped::On(output) => output,
+                Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
+            },
+        };
+        let output = match output {
+            Ok(Some(output)) if !counted && run.belongs_to_the_scans_ledger(&output) => {
+                return Ok(Stepped::On(AfterTheOutput::OrdinaryWhileTrustIsCharged(
+                    output,
+                )));
+            }
+            output => output,
         };
         if let Ok(Some(output)) = &output {
             if counted {
@@ -737,27 +775,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 Flow::Continue
             }
             Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead)) => {
-                if run.certificates == CertificatesListed::NotYet {
-                    run.certificates = if run.blocked.is_empty() {
-                        CertificatesListed::NoneBlocked
-                    } else {
-                        CertificatesListed::SomeBlocked
-                    };
-                }
-                let flow = self.certificates_blocked(std::mem::take(&mut run.blocked))?;
-                match (flow, run.certificates) {
-                    (Flow::Abort, _) => return Ok(Stepped::Ended(Flow::Abort)),
-                    (Flow::Continue, CertificatesListed::NoneBlocked) => {
-                        return Ok(Stepped::On(AfterTheOutput::ListedWithNoneBlocked));
-                    }
-                    (Flow::Continue, CertificatesListed::SomeBlocked) => {
-                        return Ok(Stepped::On(AfterTheOutput::ListedWithSomeBlocked));
-                    }
-                    (
-                        Flow::Continue,
-                        CertificatesListed::NotYet | CertificatesListed::NeverByThisModule,
-                    ) => Flow::Continue,
-                }
+                return self.every_embedded_certificate_read(run);
             }
             Ok(Some(ModuleOutput::ObjectTrusted { certificate_table })) => match run.certificates {
                 CertificatesListed::NoneBlocked if trust.is_some() => {
@@ -775,6 +793,44 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             Flow::Abort => Stepped::Ended(Flow::Abort),
             Flow::Continue => Stepped::On(AfterTheOutput::Next),
         })
+    }
+
+    fn every_embedded_certificate_read(
+        &mut self,
+        run: &mut ModuleRun,
+    ) -> Result<Stepped<AfterTheOutput<'o>>, ScanFailure> {
+        if run.certificates == CertificatesListed::NotYet {
+            run.certificates = if run.blocked.is_empty() {
+                CertificatesListed::NoneBlocked
+            } else {
+                CertificatesListed::SomeBlocked
+            };
+        }
+        let flow = self.certificates_blocked(std::mem::take(&mut run.blocked))?;
+        Ok(match (flow, run.certificates) {
+            (Flow::Abort, _) => Stepped::Ended(Flow::Abort),
+            (Flow::Continue, CertificatesListed::NoneBlocked) => {
+                Stepped::On(AfterTheOutput::ListedWithNoneBlocked)
+            }
+            (Flow::Continue, CertificatesListed::SomeBlocked) => {
+                Stepped::On(AfterTheOutput::ListedWithSomeBlocked)
+            }
+            (
+                Flow::Continue,
+                CertificatesListed::NotYet | CertificatesListed::NeverByThisModule,
+            ) => Stepped::On(AfterTheOutput::Next),
+        })
+    }
+
+    fn next_module_output(
+        &mut self,
+        parts: &mut dyn PartSource<'o>,
+        run: &ModuleRun,
+        trust: Option<&Rc<SignatureTrust>>,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Stepped<Result<Option<ModuleOutput<'o>>, ModuleError>>, ScanFailure> {
+        let mut context = self.module_context(run.last_part, trust, room)?;
+        self.returned_before_its_refusals(parts.next(&mut context), context)
     }
 
     fn trusted_if_its_certificate_table_is_clean(

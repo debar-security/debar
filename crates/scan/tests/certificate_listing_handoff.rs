@@ -34,6 +34,7 @@ enum Listing {
     LeavingTheScanBudget,
     SpendingTheScanBudget,
     BlockedThenContent,
+    NoneBlockedThenContent,
     DecliningTrustAsItEnds,
 }
 
@@ -44,12 +45,15 @@ static LEAVING_THE_SCAN_BUDGET: ListingCertificates =
 static SPENDING_THE_SCAN_BUDGET: ListingCertificates =
     ListingCertificates(Listing::SpendingTheScanBudget);
 static BLOCKED_THEN_CONTENT: ListingCertificates = ListingCertificates(Listing::BlockedThenContent);
+static NONE_BLOCKED_THEN_CONTENT: ListingCertificates =
+    ListingCertificates(Listing::NoneBlockedThenContent);
 static DECLINING_TRUST_AS_IT_ENDS: ListingCertificates =
     ListingCertificates(Listing::DecliningTrustAsItEnds);
 
 const ONLY_LEAVING_THE_SCAN_BUDGET: &[&dyn FormatModule] = &[&LEAVING_THE_SCAN_BUDGET];
 const ONLY_SPENDING_THE_SCAN_BUDGET: &[&dyn FormatModule] = &[&SPENDING_THE_SCAN_BUDGET];
 const ONLY_BLOCKED_THEN_CONTENT: &[&dyn FormatModule] = &[&BLOCKED_THEN_CONTENT];
+const ONLY_NONE_BLOCKED_THEN_CONTENT: &[&dyn FormatModule] = &[&NONE_BLOCKED_THEN_CONTENT];
 const ONLY_DECLINING_TRUST_AS_IT_ENDS: &[&dyn FormatModule] = &[&DECLINING_TRUST_AS_IT_ENDS];
 
 impl FormatModule for ListingCertificates {
@@ -99,13 +103,16 @@ impl<'o> PartSource<'o> for Outputs {
                     modulus: vec![BLOCKED_MODULUS_BYTE; 128],
                 }))
             }
-            (Listing::BlockedThenContent, 2) | (Listing::LeavingTheScanBudget, 1) => {
+            (Listing::BlockedThenContent, 2)
+            | (Listing::LeavingTheScanBudget | Listing::NoneBlockedThenContent, 1) => {
                 Some(ModuleOutput::EveryEmbeddedCertificateRead)
             }
-            (Listing::BlockedThenContent, 3) => Some(ModuleOutput::Part(Part {
-                bytes: PartBytes::Produced(DETECTED_BODY.to_vec()),
-                role: PartRole::Child { kind: None },
-            })),
+            (Listing::BlockedThenContent, 3) | (Listing::NoneBlockedThenContent, 2) => {
+                Some(ModuleOutput::Part(Part {
+                    bytes: PartBytes::Produced(DETECTED_BODY.to_vec()),
+                    role: PartRole::Child { kind: None },
+                }))
+            }
             (Listing::DecliningTrustAsItEnds, 1) => {
                 context.trust_declined_for(Limit::SignatureTrustMemory);
                 Some(ModuleOutput::EveryEmbeddedCertificateRead)
@@ -131,27 +138,36 @@ impl<'o> PartSource<'o> for Outputs {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum BlockingRule {
+    InTheImage,
+    NoneInTheImage,
+}
+
 fn scanned(
     modules: &'static [&'static dyn FormatModule],
     certificate_trust: CertificateTrust,
     matching: Matching,
 ) -> ScanReport {
+    scanned_with(
+        modules,
+        certificate_trust,
+        matching,
+        BlockingRule::InTheImage,
+    )
+}
+
+fn scanned_with(
+    modules: &'static [&'static dyn FormatModule],
+    certificate_trust: CertificateTrust,
+    matching: Matching,
+    blocking_rule: BlockingRule,
+) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
-    builder.add_certificate_rule(CertificateRule {
-        reported_name: BLOCKED_NAME.to_owned(),
-        indicator: Indicator::Strong,
-        trust: RuleTrust::Blocked,
-        subject: BLOCKED_KEY,
-        serial: BLOCKED_KEY,
-        compares_serial: false,
-        modulus: vec![BLOCKED_MODULUS_BYTE; 128],
-        exponent: 65537,
-        code_signing: true,
-        time_stamping: true,
-        certificate_signing: true,
-        not_before: 0,
-    });
+    if matches!(blocking_rule, BlockingRule::InTheImage) {
+        builder.add_certificate_rule(blocked_rule());
+    }
     let image = builder.finish().unwrap();
     let image = Image::open(&image).unwrap();
     let mut settings = ScanSettings {
@@ -167,6 +183,23 @@ fn scanned(
         FormatModules::new(modules),
         &mut Unobserved,
     )
+}
+
+fn blocked_rule() -> CertificateRule {
+    CertificateRule {
+        reported_name: BLOCKED_NAME.to_owned(),
+        indicator: Indicator::Strong,
+        trust: RuleTrust::Blocked,
+        subject: BLOCKED_KEY,
+        serial: BLOCKED_KEY,
+        compares_serial: false,
+        modulus: vec![BLOCKED_MODULUS_BYTE; 128],
+        exponent: 65537,
+        code_signing: true,
+        time_stamping: true,
+        certificate_signing: true,
+        not_before: 0,
+    }
 }
 
 fn reported_names(report: &ScanReport) -> Vec<&str> {
@@ -242,4 +275,33 @@ fn a_listing_that_declines_trust_as_it_ends_never_trusts_whatever_follows() {
 
     assert_ne!(report.verdict, Verdict::Trusted);
     assert!(matches!(report.completion, Completion::Complete));
+}
+
+#[test]
+fn what_a_listing_with_none_blocked_hands_on_after_it_is_scanned_whether_trust_is_on_or_off() {
+    let listing_runs = [
+        (BlockingRule::InTheImage, CertificateTrust::Never),
+        (BlockingRule::InTheImage, CertificateTrust::ByTrustingRules),
+        (
+            BlockingRule::NoneInTheImage,
+            CertificateTrust::ByTrustingRules,
+        ),
+    ];
+    for (blocking_rule, certificate_trust) in listing_runs {
+        for matching in [Matching::FirstMatch, Matching::EveryMatch] {
+            let report = scanned_with(
+                ONLY_NONE_BLOCKED_THEN_CONTENT,
+                certificate_trust,
+                matching,
+                blocking_rule,
+            );
+
+            assert_eq!(
+                reported_names(&report),
+                vec![DETECTION],
+                "{blocking_rule:?}, {certificate_trust:?}, {matching:?}"
+            );
+            assert_ne!(report.verdict, Verdict::Trusted);
+        }
+    }
 }
