@@ -41,9 +41,10 @@ use debar_platform::mapped_file::{CopyRefusal, MappedFile, MappingError};
 use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
-    Completion, FinishedObject, FormatModules, Limit, ObjectBytes, ObjectObserver, ProcessSpill,
-    ScanFailure, ScanReport, ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess,
-    StoreFault, Unobserved, Verdict, WhatWasNotScanned, matched_content, scan, scan_with_modules,
+    Completion, FinishedObject, FormatModules, Limit, NotScannedRecords, ObjectBytes,
+    ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime, Shortage, Sight,
+    SpillOfTheProcess, StoreFault, Unobserved, Verdict, WhatWasNotScanned, matched_content, scan,
+    scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -4562,6 +4563,10 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
         &alone,
         REQUIREMENT,
     );
+    a_signature_program_trigger_spends_nothing_on_icons_when_records_are_dropped(
+        &measured.icons[0],
+        REQUIREMENT,
+    );
     a_likeness_settled_before_the_limit_still_counts_after_it(REQUIREMENT);
     a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
         &measured.icons[0],
@@ -4772,6 +4777,42 @@ fn a_signature_program_trigger_has_its_icons_compared_like_a_detection(
         "{requirement}: {}",
         unlike.work_spent
     );
+}
+
+fn a_signature_program_trigger_spends_nothing_on_icons_when_records_are_dropped(
+    icon: &MeasuredIcon,
+    requirement: &str,
+) {
+    let image = icon_image_with(
+        icon_signature_of(icon),
+        b"G1",
+        LogicalOutcome::RunProgram(SignatureProgramId(0)),
+        None,
+        &[UNCONDITIONAL],
+    );
+    let image = Image::open(&image).unwrap();
+    let program = program_of_many_colours();
+    let scanned = |records: NotScannedRecords| {
+        let mut settings = settings(&[("limits.scan-time", "1ms".to_owned())]);
+        settings.not_scanned = records;
+        scan(&image, &Held(&program), &settings, &mut Unobserved)
+    };
+    let dropped = scanned(NotScannedRecords::Dropped);
+    let found: Vec<String> = dropped
+        .reported
+        .iter()
+        .map(|found| found.name.clone())
+        .collect();
+    assert_eq!(found, [UNCONDITIONAL], "{requirement}");
+    assert_eq!(dropped.limits, [], "{requirement}");
+    assert!(
+        dropped.work_spent < work_units_a_millisecond(),
+        "{requirement}: {}",
+        dropped.work_spent
+    );
+    let kept = scanned(NotScannedRecords::Kept);
+    let limits: Vec<Limit> = kept.limits.iter().map(|reached| reached.limit).collect();
+    assert_eq!(limits, [Limit::ScanTime], "{requirement}");
 }
 
 const PADDING_WHOSE_TRUST_DIGEST_RUNS_PAST_THE_LIMIT: usize = 32 * 1024 * 1024;

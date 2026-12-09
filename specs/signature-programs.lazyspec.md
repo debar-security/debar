@@ -13,4 +13,5 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A file with no detection on which a logical signature that triggers a signature program matches, and the program does not run, is `incomplete`, never `clean`.
 - Its result names the program in a `not-scanned` finding, with `what` `signature-program`, `program` the program's identifier and `cause` `not-built`; a text result names it as `signature-program` followed by the identifier.
 - A program whose trigger matches more than once in a file is named once.
+- A hook program is named the same way when its trigger matches on an object of its hook's kind.
 - A file on which no program's trigger matches leaves no such finding, and so does a matched logical signature of a hook program on an object that is not of its hook's kind.

@@ -20,6 +20,8 @@ const TRIGGERED_PROGRAM: &str = "3986187.cbc";
 const HOOK_PROGRAM: &str = "pdf-hook.cbc";
 const TRIGGER_MARK: &[u8] = b"PROGRAM-TRIGGER-MARK";
 const HOOK_MARK: &[u8] = b"HOOK-PROGRAM-MARK";
+const EVERY_OBJECT_HOOK_PROGRAM: &str = "before-classification-hook.cbc";
+const EVERY_OBJECT_HOOK_MARK: &[u8] = b"EVERY-OBJECT-HOOK-MARK";
 const UNRELATED_TEXT: &[u8] = b"text no signature looks for\n";
 
 fn rules() -> ProgramRules {
@@ -123,6 +125,17 @@ fn image() -> Vec<u8> {
         TRIGGER_MARK,
     );
     add_trigger(&mut builder, LogicalOutcome::HookTriggered(hook), HOOK_MARK);
+    let every_object_hook = builder
+        .add_signature_program(program(
+            EVERY_OBJECT_HOOK_PROGRAM,
+            ProgramKind::BeforeClassification,
+        ))
+        .unwrap();
+    add_trigger(
+        &mut builder,
+        LogicalOutcome::HookTriggered(every_object_hook),
+        EVERY_OBJECT_HOOK_MARK,
+    );
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
     builder.finish().unwrap()
 }
@@ -219,10 +232,29 @@ fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_na
         );
     }
 
+    let hook_finding = json!({
+        "kind": "not-scanned",
+        "what": "signature-program",
+        "program": EVERY_OBJECT_HOOK_PROGRAM,
+        "cause": "not-built",
+    });
+    let scanned = Scanned::of(&image, &file_holding(&[EVERY_OBJECT_HOOK_MARK]));
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NotWhollyScanned,
+        "{requirement}: a hook program's trigger matches on an object of its hook's kind"
+    );
+    assert_eq!(
+        line["findings"],
+        json!([hook_finding]),
+        "{requirement}: a hook program's trigger matches on an object of its hook's kind: {line}"
+    );
+
     for (case, marks) in [
         ("no trigger matches", vec![]),
         (
-            "a hook program's logical signature matches",
+            "a hook program's logical signature matches on an object not of its hook's kind",
             vec![HOOK_MARK],
         ),
     ] {

@@ -6,12 +6,12 @@ use debar_formats::{
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, ImageError, Indicator, KindView, LogicalOutcome,
-    ObjectKind, OffsetAction, OwnBytes, SectionKind, SignatureProgramId, TypingRules,
+    ObjectKind, OffsetAction, OwnBytes, ProgramKind, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, ProgramTrigger, ScanStop, Trust, TypeFound,
+    PatternRequest, PatternSettings, ProgramTrigger, ScanStop, SignatureOutcome, Trust, TypeFound,
     container_entry_detections, executable_section_detections, executable_section_digest_need,
     whole_object_detections, whole_object_digest_need, whole_object_trust,
     whole_object_trust_digest_need,
@@ -928,32 +928,42 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<(), ScanFailure> {
-        match trigger.outcome {
-            LogicalOutcome::RunProgram(program) => self.record_a_program_left_unrun(program),
-            LogicalOutcome::HookTriggered(_) | LogicalOutcome::Detection => Ok(()),
-        }
-    }
-
-    fn record_a_program_left_unrun(
-        &mut self,
-        program: SignatureProgramId,
-    ) -> Result<(), ScanFailure> {
         if self.settings.not_scanned == NotScannedRecords::Dropped {
             return Ok(());
         }
-        let identifier = self
+        let (identifier, reached_here) = match trigger.outcome {
+            LogicalOutcome::RunProgram(program) => (self.indexed_program(program)?.0, true),
+            LogicalOutcome::HookTriggered(program) => {
+                let (identifier, kind) = self.indexed_program(program)?;
+                (identifier, kind.hooks_into(self.current().kind))
+            }
+            LogicalOutcome::Detection => return Ok(()),
+        };
+        if reached_here {
+            self.record_a_program_left_unrun(identifier);
+        }
+        Ok(())
+    }
+
+    fn indexed_program(
+        &self,
+        program: SignatureProgramId,
+    ) -> Result<(&'m str, ProgramKind), ScanFailure> {
+        Ok(self
             .image
             .program_index()
             .and_then(|index| index.program(program))
-            .map(|indexed| indexed.identifier)
+            .map(|indexed| (indexed.identifier, indexed.kind))
             .ok_or(ImageError::CarriedSectionMalformed(
                 SectionKind::SignaturePrograms,
-            ))?;
+            ))?)
+    }
+
+    fn record_a_program_left_unrun(&mut self, identifier: &str) {
         self.record_not_scanned(
             WhatWasNotScanned::SignatureProgram(identifier.to_owned()),
             NotScannedCause::NotBuilt,
         );
-        Ok(())
     }
 
     fn record_not_scanned(&mut self, what: WhatWasNotScanned, cause: NotScannedCause) {
@@ -1232,6 +1242,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let mut icons = None;
         let mut a_rescan_was_refused = false;
         for event in events {
+            if self.compares_icons_only_for_a_dropped_record(&event) {
+                continue;
+            }
             let event = match self.with_its_icons_compared(event, &mut icons, bytes)? {
                 IconsSettled::Event(event) => event,
                 IconsSettled::NotAlike => continue,
@@ -1265,6 +1278,17 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             },
             matched_groups,
         })
+    }
+
+    fn compares_icons_only_for_a_dropped_record(&self, event: &LogicalEvent) -> bool {
+        self.settings.not_scanned == NotScannedRecords::Dropped
+            && matches!(
+                event,
+                LogicalEvent::IfIconsMatch {
+                    then: SignatureOutcome::ProgramTrigger(_),
+                    ..
+                }
+            )
     }
 
     fn with_its_icons_compared(
