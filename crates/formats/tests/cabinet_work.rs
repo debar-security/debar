@@ -8,8 +8,8 @@ use std::rc::Rc;
 use cap::Cap;
 use debar_formats::{
     ByteStore, CABINET_ARCHIVES, ContextOfTheObject, DecoderHistoryHeld, FormatModule, Limit,
-    ModuleContext, ModuleError, ModuleOutput, Object, ProducedBytesHeld, Production, Reached, Room,
-    StoreError,
+    ModuleContext, ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production,
+    Reached, Room, StoreError,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -814,6 +814,9 @@ fn mszip_stored_run_missing(missing: usize) -> Built {
 
 #[test]
 fn an_mszip_stored_run_missing_its_last_bytes_is_handed_on_and_named_as_damage() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (whole_parts, whole_reached) = walked(
         mszip_stored_run_missing(0)?,
         WorkMeter::unlimited(),
@@ -851,6 +854,9 @@ fn quantum_member_at(offset: u32, length: u32) -> Built {
 
 #[test]
 fn a_file_crossing_the_largest_file_end_is_named_as_damage_whatever_else_stops_it() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let last_byte = LARGEST_FILE_END
         .checked_sub(1)
         .ok_or("the largest file end has no last byte")?;
@@ -874,6 +880,134 @@ fn a_file_crossing_the_largest_file_end_is_named_as_damage_whatever_else_stops_i
         within.contains(&Reached::Silently(Limit::UndecodedCompression))
             && !within.contains(&Reached::Silently(Limit::DamagedStructure)),
         "a file ending at the largest file end reached {within:?}"
+    );
+    Ok(())
+}
+
+const LZX_WINDOW_OF_32_KIB: u16 = 0x0F03;
+const RAW_BYTES: usize = 1000;
+const RAW_BLOCKS: usize = 4;
+const UNCOMPRESSED_LZX_BLOCK: u32 = 3;
+const UNITS_OF_WORK_FOR_AN_LZX_BLOCK_AT_LEAST: u64 = 10;
+
+struct LzxBits {
+    words: Vec<u8>,
+    pending: u32,
+    count: u32,
+}
+
+impl LzxBits {
+    const fn new() -> Self {
+        Self {
+            words: Vec::new(),
+            pending: 0,
+            count: 0,
+        }
+    }
+
+    fn put(&mut self, value: u32, bits: u32) {
+        for bit in (0..bits).rev() {
+            let next = value.checked_shr(bit).unwrap_or(0) & 1;
+            self.pending = self.pending.checked_shl(1).unwrap_or(0) | next;
+            self.count = self.count.saturating_add(1);
+            if self.count == 16 {
+                self.flush();
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.count > 0 {
+            let filled = self
+                .pending
+                .checked_shl(16u32.saturating_sub(self.count))
+                .unwrap_or(0);
+            let word = u16::try_from(filled & 0xffff).unwrap_or(0);
+            self.words.extend_from_slice(&word.to_le_bytes());
+        }
+        self.pending = 0;
+        self.count = 0;
+    }
+}
+
+fn raw_lzx_blocks(contents: &[u8], blocks: usize) -> Built {
+    let each = contents.len().div_ceil(blocks);
+    let mut stream = Vec::new();
+    for (index, run) in contents.chunks(each).enumerate() {
+        let mut header = LzxBits::new();
+        if index == 0 {
+            header.put(0, 1);
+        }
+        header.put(UNCOMPRESSED_LZX_BLOCK, 3);
+        header.put(u32::try_from(run.len())?, 24);
+        header.flush();
+        stream.extend_from_slice(&header.words);
+        for _ in 0..3 {
+            stream.extend_from_slice(&1u32.to_le_bytes());
+        }
+        stream.extend_from_slice(run);
+        if !run.len().is_multiple_of(2) {
+            stream.push(0);
+        }
+    }
+    Ok(stream)
+}
+
+fn kept_parts_and_work(
+    cabinet: Vec<u8>,
+) -> Result<(Vec<Vec<u8>>, u64), Box<dyn std::error::Error>> {
+    let held = ProducedBytesHeld::default();
+    let work = WorkMeter::unlimited();
+    let mut files =
+        CABINET_ARCHIVES.open(Object::held(cabinet, work.clone()), &mut context(&held))?;
+    let mut parts = Vec::new();
+    while let Some(output) = files.next(&mut context(&held))? {
+        if let ModuleOutput::Part(part) = output {
+            let PartBytes::Kept(bytes) = part.bytes else {
+                return Err("a decoded file is kept".into());
+            };
+            let mut read = vec![0; usize::try_from(bytes.length())?];
+            bytes.read_at(0, &mut read)?;
+            parts.push(read);
+        }
+    }
+    Ok((parts, work.spent()))
+}
+
+#[test]
+fn every_lzx_block_is_charged_its_setup_so_raw_blocks_of_the_same_bytes_cost_more() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let contents: Vec<u8> = (0..RAW_BYTES)
+        .map(|at| u8::try_from(at.checked_rem(200).unwrap_or(0)).unwrap_or(0))
+        .collect();
+    let in_blocks = |blocks: usize| -> Built {
+        let stream = raw_lzx_blocks(&contents, blocks)?;
+        one_folder_cabinet(
+            LZX_WINDOW_OF_32_KIB,
+            &[Block {
+                payload: stream,
+                decoded_length: RAW_BYTES,
+            }],
+            &[Member {
+                offset: 0,
+                length: u32::try_from(RAW_BYTES)?,
+            }],
+        )
+    };
+
+    let (one_block, one_block_work) = kept_parts_and_work(in_blocks(1)?)?;
+    let (many_blocks, many_blocks_work) = kept_parts_and_work(in_blocks(RAW_BLOCKS)?)?;
+
+    assert_eq!(one_block, [contents.clone()], "one raw block decodes to its bytes");
+    assert_eq!(many_blocks, [contents], "four raw blocks decode to the same bytes");
+    let more_blocks = u64::try_from(RAW_BLOCKS.saturating_sub(1))?;
+    let at_least = UNITS_OF_WORK_FOR_AN_LZX_BLOCK_AT_LEAST.saturating_mul(more_blocks);
+    assert!(
+        many_blocks_work.saturating_sub(one_block_work) >= at_least,
+        "{RAW_BLOCKS} raw blocks cost {many_blocks_work} units and one {one_block_work}, \
+         less than {at_least} more"
     );
     Ok(())
 }

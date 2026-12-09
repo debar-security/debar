@@ -1,3 +1,4 @@
+use debar_matching::SetupWork;
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
@@ -291,6 +292,11 @@ impl<'o> LzxFrames<'o> {
         let low = self.bits(BLOCK_SIZE_LOW_BITS)?;
         let declared =
             usize::try_from((high << BLOCK_SIZE_LOW_BITS) | low).map_err(|_| Halt::Malformed)?;
+        self.input
+            .cabinet()
+            .work()
+            .charge_setup_within_the_budget(SetupWork::LzxBlock)
+            .map_err(Halt::Input)?;
         match kind {
             BlockKind::Verbatim | BlockKind::Aligned => self.read_codes(kind)?,
             BlockKind::Uncompressed => self.start_uncompressed()?,
