@@ -48,11 +48,23 @@ impl UnwantedCategories<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubsignatureFacts {
+    pub count: u32,
+    pub first_start: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramTrigger {
+    pub outcome: LogicalOutcome,
+    pub subsignatures: Vec<SubsignatureFacts>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogicalEvent {
     Detection(PatternDetection),
     Rescan(ObjectKind),
-    ProgramTrigger(LogicalOutcome),
+    ProgramTrigger(ProgramTrigger),
     IfIconsMatch {
         icon_groups: IconGroupNames<Vec<u8>>,
         then: PatternDetection,
@@ -62,7 +74,7 @@ pub enum LogicalEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SignatureOutcome {
     Detection(PatternDetection),
-    ProgramTrigger(LogicalOutcome),
+    ProgramTrigger(ProgramTrigger),
 }
 
 impl SignatureOutcome {
@@ -76,7 +88,7 @@ impl SignatureOutcome {
     fn into_event(self) -> LogicalEvent {
         match self {
             Self::Detection(detection) => LogicalEvent::Detection(detection),
-            Self::ProgramTrigger(outcome) => LogicalEvent::ProgramTrigger(outcome),
+            Self::ProgramTrigger(trigger) => LogicalEvent::ProgramTrigger(trigger),
         }
     }
 }
@@ -106,9 +118,9 @@ impl LogicalFindings {
         })
     }
 
-    pub fn program_triggers(&self) -> impl Iterator<Item = LogicalOutcome> {
+    pub fn program_triggers(&self) -> impl Iterator<Item = &ProgramTrigger> {
         self.events.iter().filter_map(|event| match event {
-            LogicalEvent::ProgramTrigger(outcome) => Some(*outcome),
+            LogicalEvent::ProgramTrigger(trigger) => Some(trigger),
             LogicalEvent::Detection(_)
             | LogicalEvent::Rescan(_)
             | LogicalEvent::IfIconsMatch { .. } => None,
@@ -137,7 +149,7 @@ impl StartsLeftToCount<'_> {
 pub(crate) enum CountedMatches {
     Once,
     EachStart(Vec<u64>),
-    Completion,
+    Completion { first_part_start: Option<u64> },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -153,6 +165,57 @@ impl SubsignatureCount {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ProgramCount {
+    counted: u32,
+    last_counted: Option<u64>,
+    first_start: Option<u64>,
+}
+
+impl ProgramCount {
+    fn add(&mut self, matches: &CountedMatches) {
+        match matches {
+            CountedMatches::Once
+            | CountedMatches::Completion {
+                first_part_start: None,
+            } => self.counted = self.counted.saturating_add(1),
+            CountedMatches::EachStart(starts) => {
+                for start in starts.iter().copied() {
+                    self.add_start(start, self.last_counted.is_none_or(|last| start > last));
+                }
+            }
+            CountedMatches::Completion {
+                first_part_start: Some(start),
+            } => {
+                let start = *start;
+                self.add_start(start, self.last_counted.is_none_or(|last| start >= last));
+            }
+        }
+    }
+
+    fn add_start(&mut self, start: u64, counted: bool) {
+        self.first_start.get_or_insert(start);
+        if counted {
+            self.counted = self.counted.saturating_add(1);
+            self.last_counted = Some(start);
+        }
+    }
+
+    const fn facts(&self) -> SubsignatureFacts {
+        SubsignatureFacts {
+            count: self.counted,
+            first_start: self.first_start,
+        }
+    }
+}
+
+fn runs_a_program(record: &LogicalSignatureRecord<'_>) -> bool {
+    match record.outcome {
+        LogicalOutcome::RunProgram(_) => true,
+        LogicalOutcome::Detection | LogicalOutcome::HookTriggered(_) => false,
+    }
+}
+
 pub(crate) struct Counted {
     pub saturated: bool,
 }
@@ -162,6 +225,7 @@ pub(crate) struct LogicalState<'m> {
     group: SignatureGroup,
     matched: Vec<u64>,
     counts: BTreeMap<u32, SubsignatureCount>,
+    program_counts: BTreeMap<u32, ProgramCount>,
     armed: Vec<u64>,
     armed_in_order: Vec<u32>,
     left_incomplete: Vec<u64>,
@@ -198,6 +262,7 @@ impl<'m> LogicalState<'m> {
             group,
             matched: Vec::new(),
             counts: BTreeMap::new(),
+            program_counts: BTreeMap::new(),
             armed: Vec::new(),
             armed_in_order: Vec::new(),
             left_incomplete: Vec::new(),
@@ -214,6 +279,14 @@ impl<'m> LogicalState<'m> {
 
     pub(crate) fn leave_incomplete(&mut self, id: LogicalSignatureId) {
         set_bit(&mut self.left_incomplete, id.0, self.view.signature_count());
+    }
+
+    pub(crate) fn runs_a_program(&self, id: LogicalSignatureId) -> Result<bool, PatternScanError> {
+        let record = self
+            .view
+            .signature(id)
+            .map_err(|reason| self.malformed(reason))?;
+        Ok(runs_a_program(&record))
     }
 
     pub(crate) fn is_armed(&self, id: LogicalSignatureId) -> bool {
@@ -255,6 +328,9 @@ impl<'m> LogicalState<'m> {
                             .saturating_mul(std::mem::size_of::<u64>()),
                     )
             }))
+            .saturating_add(self.program_counts.len().saturating_mul(
+                std::mem::size_of::<u32>().saturating_add(std::mem::size_of::<ProgramCount>()),
+            ))
     }
 
     pub(crate) fn starts_left_to_count(
@@ -270,6 +346,12 @@ impl<'m> LogicalState<'m> {
             .view
             .subsignature(&record, index)
             .map_err(|reason| self.malformed(reason))?;
+        if runs_a_program(&record) {
+            return Ok(Some(StartsLeftToCount {
+                left: usize::MAX,
+                recorded: &[],
+            }));
+        }
         if subsignature.ceiling <= 1 {
             return Ok(None);
         }
@@ -306,27 +388,13 @@ impl<'m> LogicalState<'m> {
             .checked_add(u32::from(index))
             .ok_or_else(|| self.malformed(LogicalGroupMalformed::Layout))?;
         set_bit(&mut self.matched, global, self.view.subsignature_count());
-        let saturated = if subsignature.ceiling > 1 {
-            let count = self.counts.entry(global).or_default();
-            match matches {
-                CountedMatches::Once | CountedMatches::Completion => {
-                    count.completions = count.completions.saturating_add(1);
-                }
-                CountedMatches::EachStart(starts) => {
-                    for start in starts {
-                        if count.matches() >= subsignature.ceiling {
-                            break;
-                        }
-                        if let Err(at) = count.starts.binary_search(start) {
-                            count.starts.insert(at, *start);
-                        }
-                    }
-                }
-            }
-            count.matches() >= subsignature.ceiling
-        } else {
-            true
-        };
+        let reaches_a_program = runs_a_program(&record);
+        if reaches_a_program {
+            self.program_counts.entry(global).or_default().add(matches);
+        }
+        let reached_the_ceiling =
+            self.count_up_to_the_ceiling(global, subsignature.ceiling, matches);
+        let saturated = reached_the_ceiling && !reaches_a_program;
         let newly_armed = pass == MatchingPass::Main
             && set_bit(&mut self.armed, id.0, self.view.signature_count());
         if newly_armed {
@@ -346,6 +414,34 @@ impl<'m> LogicalState<'m> {
             }
         }
         Ok(Counted { saturated })
+    }
+
+    fn count_up_to_the_ceiling(
+        &mut self,
+        global: u32,
+        ceiling: u32,
+        matches: &CountedMatches,
+    ) -> bool {
+        if ceiling <= 1 {
+            return true;
+        }
+        let count = self.counts.entry(global).or_default();
+        match matches {
+            CountedMatches::Once | CountedMatches::Completion { .. } => {
+                count.completions = count.completions.saturating_add(1);
+            }
+            CountedMatches::EachStart(starts) => {
+                for start in starts {
+                    if count.matches() >= ceiling {
+                        break;
+                    }
+                    if let Err(at) = count.starts.binary_search(start) {
+                        count.starts.insert(at, *start);
+                    }
+                }
+            }
+        }
+        count.matches() >= ceiling
     }
 
     pub(crate) fn current_matches(
@@ -407,6 +503,12 @@ impl<'m> LogicalState<'m> {
         };
         if !bit_is_set(&self.matched, global) {
             return 0;
+        }
+        if runs_a_program(record) {
+            return self
+                .program_counts
+                .get(&global)
+                .map_or(0, |count| u64::from(count.counted));
         }
         self.counts
             .get(&global)
@@ -505,7 +607,10 @@ impl<'m> LogicalState<'m> {
                     indicator: name.indicator,
                 })
             } else {
-                SignatureOutcome::ProgramTrigger(record.outcome)
+                SignatureOutcome::ProgramTrigger(ProgramTrigger {
+                    outcome: record.outcome,
+                    subsignatures: self.facts_of(&record),
+                })
             };
             if let Some(icon_groups) = conditions
                 .as_ref()
@@ -529,6 +634,21 @@ impl<'m> LogicalState<'m> {
             }
         }
         Ok(())
+    }
+
+    fn facts_of(&self, record: &LogicalSignatureRecord<'_>) -> Vec<SubsignatureFacts> {
+        if !runs_a_program(record) {
+            return Vec::new();
+        }
+        (0..record.subsignature_count)
+            .map(|index| {
+                record
+                    .first_subsignature
+                    .checked_add(index)
+                    .and_then(|global| self.program_counts.get(&global))
+                    .map_or_else(SubsignatureFacts::default, ProgramCount::facts)
+            })
+            .collect()
     }
 }
 

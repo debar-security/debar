@@ -5,6 +5,7 @@ use debar_image::{
     Shift, Width,
 };
 
+use crate::name_classes::reported_name_classes;
 use crate::parsed_program::{
     ProgramFunction as ParsedFunction, ProgramGlobal, ProgramInstruction, ProgramOperand,
     ProgramOperation, ProgramType,
@@ -104,6 +105,7 @@ pub fn program_rules() -> ProgramRules {
         ],
         most_active_frames: MOST_ACTIVE_FRAMES,
         largest_frame: LARGEST_FRAME,
+        name_classes: reported_name_classes(),
     }
 }
 

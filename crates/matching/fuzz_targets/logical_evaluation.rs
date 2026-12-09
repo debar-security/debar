@@ -5,11 +5,11 @@ use debar_image::{
     Category, ContentSubsignature, CountComparison, CountTest, Expression, Image, ImageBuilder,
     Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, Placement, RecognitionRank, SignatureGroup,
-    Subsignature,
+    SignatureProgramId, Subsignature,
 };
 use debar_matching::{
-    GroupSelection, ObjectContext, PatternRequest, PatternScan, PatternSettings, ScanEnd,
-    UnwantedCategories,
+    GroupSelection, LogicalFindings, ObjectContext, PatternRequest, PatternScan, PatternSettings,
+    ScanEnd, UnwantedCategories,
 };
 use debar_platform::input::ObjectBytes;
 
@@ -74,26 +74,68 @@ fn expression_from(choices: &mut Choices<'_>, depth: u32) -> Expression {
     }
 }
 
-fn subsignature(bytes: &[u8], folded: bool) -> ContentSubsignature {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Whole,
+    InParts,
+    InPartsOfVaryingLength,
+}
+
+fn shape_from(choices: &mut Choices<'_>) -> Shape {
+    match choices.next() % 4 {
+        0 => Shape::InParts,
+        1 => Shape::InPartsOfVaryingLength,
+        _ => Shape::Whole,
+    }
+}
+
+fn subsignature(bytes: &[u8], folded: bool, shape: Shape) -> ContentSubsignature {
+    let mut elements: Vec<PatternElement> = bytes
+        .iter()
+        .map(|byte| {
+            PatternElement::Byte(if folded && byte.is_ascii_alphabetic() {
+                MaskedByte {
+                    value: byte & !0x20,
+                    mask: !0x20,
+                }
+            } else {
+                MaskedByte::exactly(*byte)
+            })
+        })
+        .collect();
+    if shape != Shape::Whole && elements.len() > 2 {
+        elements.insert(
+            2,
+            PatternElement::PartBreak {
+                minimum: 0,
+                maximum: Some(3),
+            },
+        );
+        if shape == Shape::InPartsOfVaryingLength {
+            elements.insert(
+                1,
+                PatternElement::Gap {
+                    minimum: 0,
+                    maximum: Some(2),
+                },
+            );
+        }
+    }
     ContentSubsignature {
         placement: Placement::Anywhere,
         patterns: vec![Pattern {
             before: None,
-            elements: bytes
-                .iter()
-                .map(|byte| {
-                    PatternElement::Byte(if folded && byte.is_ascii_alphabetic() {
-                        MaskedByte {
-                            value: byte & !0x20,
-                            mask: !0x20,
-                        }
-                    } else {
-                        MaskedByte::exactly(*byte)
-                    })
-                })
-                .collect(),
+            elements,
             after: None,
         }],
+    }
+}
+
+fn outcome_from(choices: &mut Choices<'_>, index: u32) -> LogicalOutcome {
+    if choices.next().is_multiple_of(2) {
+        LogicalOutcome::Detection
+    } else {
+        LogicalOutcome::RunProgram(SignatureProgramId(index))
     }
 }
 
@@ -104,14 +146,19 @@ fn image_from(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
         .collect();
     let subsignatures: Vec<Subsignature> = SUBSIGNATURES
         .iter()
-        .map(|bytes| Subsignature::Content(subsignature(bytes, choices.next().is_multiple_of(2))))
+        .map(|bytes| {
+            let folded = choices.next().is_multiple_of(2);
+            let shape = shape_from(choices);
+            Subsignature::Content(subsignature(bytes, folded, shape))
+        })
         .collect();
     let conditions = LogicalConditions::default();
-    for name in &names {
+    for (index, name) in (0u32..).zip(&names) {
         let expression = expression_from(choices, 0);
+        let outcome = outcome_from(choices, index);
         builder
             .add_logical_signature(&LogicalSignature {
-                outcome: LogicalOutcome::Detection,
+                outcome,
                 group: GENERIC,
                 category: Category::Malware,
                 name,
@@ -142,7 +189,7 @@ fn image_from(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
 }
 
 #[expect(clippy::expect_used)]
-fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
+fn logical_findings(image: &Image<'_>, object: &[u8], chunk: usize) -> LogicalFindings {
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
@@ -173,11 +220,7 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
             }
         }
     };
-    outcomes
-        .logical
-        .detections()
-        .map(|detection| detection.name.clone())
-        .collect()
+    outcomes.logical
 }
 
 #[expect(clippy::expect_used)]
@@ -196,9 +239,17 @@ fn fuzzed(data: &[u8]) {
         return;
     };
     let image = opened_image(&bytes);
-    let whole = detections(&image, object, object.len());
+    let whole = logical_findings(&image, object, object.len());
+    for trigger in whole.program_triggers() {
+        assert!(trigger.subsignatures.iter().all(|facts| {
+            facts.first_start.is_some() == (facts.count > 0)
+                && facts
+                    .first_start
+                    .is_none_or(|start| start < ObjectBytes::length(object))
+        }));
+    }
     let chunk = usize::from(choices.next()).max(1);
-    assert_eq!(detections(&image, object, chunk), whole);
+    assert_eq!(logical_findings(&image, object, chunk), whole);
 }
 
 #[allow(clippy::disallowed_types)]
