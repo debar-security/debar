@@ -1,0 +1,309 @@
+use crate::module::ModuleError;
+use crate::object::Object;
+use crate::rar::rar5_bits::{PEEKED_BITS, PackedBits};
+use crate::rar::rar5_blocks::{BlockHeader, Tables, TablesRead, block_header, tables};
+use crate::rar::rar5_codes::Rar5Code;
+use crate::rar::rar5_filters::FilterKind;
+use crate::rar::rar5_window::Rar5Window;
+use crate::rar::rar5_writes::{EntryOutput, FilterQueue, QueuedKind};
+
+const LITERALS: u16 = 256;
+const FILTER_SYMBOL: u16 = 256;
+const REPEAT_LAST_SYMBOL: u16 = 257;
+const FIRST_OLD_DISTANCE_SYMBOL: u16 = 258;
+const FIRST_LENGTH_SYMBOL: u16 = 262;
+const OLD_DISTANCES: usize = 4;
+const SHORTEST_MATCH: u32 = 2;
+const DIRECT_LENGTH_SLOTS: u32 = 8;
+const DIRECT_DISTANCE_SLOTS: u32 = 4;
+const LOW_DISTANCE_BITS: u32 = 4;
+const LONGER_FROM_DISTANCES: [u32; 3] = [0x100, 0x2000, 0x4_0000];
+const FILTER_NUMBER_BYTES_BITS: u32 = 2;
+const FILTER_KIND_BITS: u32 = 3;
+const DELTA_CHANNELS_BITS: u32 = 5;
+const BYTE_BITS: u32 = 8;
+const DELTA: u32 = 0;
+const X86_CALLS: u32 = 1;
+const X86_CALLS_AND_JUMPS: u32 = 2;
+const ARM_CALLS: u32 = 3;
+pub const LARGEST_FILTER_BLOCK: u32 = 0x40_0000;
+const WRITTEN_AT_THE_LATEST_WITHIN: u64 = 4100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryEnd {
+    Whole,
+    DataEnded,
+    Damaged,
+}
+
+pub struct Rar5Decoder {
+    pub(super) window: Rar5Window,
+    pub(super) position: u64,
+    pub(super) written_up_to: u64,
+    pub(super) next_write_at: u64,
+    pub(super) filters: FilterQueue,
+    tables: Tables,
+    tables_read: bool,
+    old_distances: [u32; OLD_DISTANCES],
+    last_length: u32,
+}
+
+enum Step {
+    Going,
+    InputEnded,
+}
+
+impl Rar5Decoder {
+    pub fn new(window: Rar5Window, packed: &Object<'_>) -> Result<Self, ModuleError> {
+        Ok(Self {
+            next_write_at: 0,
+            window,
+            position: 0,
+            written_up_to: 0,
+            filters: FilterQueue::default(),
+            tables: Tables::empty(packed)?,
+            tables_read: false,
+            old_distances: [0; OLD_DISTANCES],
+            last_length: 0,
+        })
+    }
+
+    pub fn window(&self) -> &Rar5Window {
+        &self.window
+    }
+
+    pub fn replace_window(&mut self, window: Rar5Window) {
+        self.window = window;
+    }
+
+    pub fn entry(
+        &mut self,
+        packed: &Object<'_>,
+        solid: bool,
+        output: &mut EntryOutput<'_>,
+    ) -> Result<EntryEnd, ModuleError> {
+        self.start(solid, packed)?;
+        let mut bits = PackedBits::new(packed.clone());
+        let Some(mut header) = self.block(&mut bits, packed)? else {
+            return Ok(EntryEnd::Damaged);
+        };
+        if !self.tables_read {
+            return Ok(EntryEnd::Damaged);
+        }
+        let end = loop {
+            self.position &= self.window.mask();
+            if bits.consumed() >= header.end {
+                if header.last {
+                    break EntryEnd::Whole;
+                }
+                let Some(next) = self.block(&mut bits, packed)? else {
+                    return Ok(EntryEnd::Damaged);
+                };
+                header = next;
+                continue;
+            }
+            if bits.beyond_the_data() {
+                break EntryEnd::DataEnded;
+            }
+            if self.write_due() {
+                self.write(output)?;
+                if output.past_the_declared_size() {
+                    return Ok(EntryEnd::Whole);
+                }
+            }
+            if let Step::InputEnded = self.symbol(&mut bits, packed, output)? {
+                break EntryEnd::DataEnded;
+            }
+        };
+        self.write(output)?;
+        Ok(end)
+    }
+
+    fn start(&mut self, solid: bool, packed: &Object<'_>) -> Result<(), ModuleError> {
+        if !solid {
+            self.old_distances = [0; OLD_DISTANCES];
+            self.last_length = 0;
+            self.tables = Tables::empty(packed)?;
+            self.tables_read = false;
+            self.position = 0;
+            self.written_up_to = 0;
+            self.next_write_at = self.window.first_write_border();
+        }
+        self.filters.clear();
+        Ok(())
+    }
+
+    fn block(
+        &mut self,
+        bits: &mut PackedBits<'_>,
+        packed: &Object<'_>,
+    ) -> Result<Option<BlockHeader>, ModuleError> {
+        let Some(header) = block_header(bits)? else {
+            return Ok(None);
+        };
+        if !header.tables_present {
+            return Ok(Some(header));
+        }
+        match tables(bits, packed)? {
+            TablesRead::Read(read) => {
+                self.tables = *read;
+                self.tables_read = true;
+                Ok(Some(header))
+            }
+            TablesRead::ReadPastTheData => {
+                self.tables_read = true;
+                Ok(None)
+            }
+            TablesRead::Refused => Ok(None),
+        }
+    }
+
+    fn write_due(&self) -> bool {
+        let mask = self.window.mask();
+        self.next_write_at != self.position
+            && self.next_write_at.wrapping_sub(self.position) & mask <= WRITTEN_AT_THE_LATEST_WITHIN
+    }
+
+    fn symbol(
+        &mut self,
+        bits: &mut PackedBits<'_>,
+        packed: &Object<'_>,
+        output: &mut EntryOutput<'_>,
+    ) -> Result<Step, ModuleError> {
+        let symbol = decoded(bits, &self.tables.main)?;
+        if symbol < LITERALS {
+            packed.charge_decoded(1)?;
+            self.put(u8::try_from(symbol).unwrap_or(0));
+            return Ok(Step::Going);
+        }
+        let (length, distance) = match symbol {
+            FILTER_SYMBOL => return self.filter(bits, output),
+            REPEAT_LAST_SYMBOL => {
+                if self.last_length == 0 {
+                    return Ok(Step::Going);
+                }
+                let distance = self.old_distances.first().copied().unwrap_or(0);
+                (self.last_length, distance)
+            }
+            old if old < FIRST_LENGTH_SYMBOL => {
+                let index = usize::from(old.saturating_sub(FIRST_OLD_DISTANCE_SYMBOL));
+                let distance = self.old_distances.get(index).copied().unwrap_or(0);
+                if let Some(moved) = self.old_distances.get_mut(..=index) {
+                    moved.rotate_right(1);
+                }
+                let slot = decoded(bits, &self.tables.length)?;
+                let length = length_of(bits, slot)?;
+                self.last_length = length;
+                (length, distance)
+            }
+            slot => {
+                let mut length = length_of(bits, slot.saturating_sub(FIRST_LENGTH_SYMBOL))?;
+                let distance = distance_of(bits, &self.tables)?;
+                for longer_from in LONGER_FROM_DISTANCES {
+                    if distance > longer_from {
+                        length = length.saturating_add(1);
+                    }
+                }
+                self.old_distances.rotate_right(1);
+                if let Some(newest) = self.old_distances.first_mut() {
+                    *newest = distance;
+                }
+                self.last_length = length;
+                (length, distance)
+            }
+        };
+        packed.charge_decoded(usize::try_from(length).unwrap_or(usize::MAX))?;
+        let mask = self.window.mask();
+        for _ in 0..length {
+            let from = self.position.wrapping_sub(u64::from(distance)) & mask;
+            let byte = self.window.byte(from);
+            self.put(byte);
+        }
+        Ok(Step::Going)
+    }
+
+    fn put(&mut self, byte: u8) {
+        let mask = self.window.mask();
+        self.window.set(self.position & mask, byte);
+        self.position = self.position.wrapping_add(1) & mask;
+    }
+
+    fn filter(
+        &mut self,
+        bits: &mut PackedBits<'_>,
+        output: &mut EntryOutput<'_>,
+    ) -> Result<Step, ModuleError> {
+        if bits.beyond_the_data() {
+            return Ok(Step::InputEnded);
+        }
+        let start = filter_number(bits)?;
+        let mut length = filter_number(bits)?;
+        if length > LARGEST_FILTER_BLOCK {
+            length = 0;
+        }
+        let kind = match bits.bits(FILTER_KIND_BITS)? {
+            DELTA => QueuedKind::Known(FilterKind::Delta {
+                channels: usize::try_from(bits.bits(DELTA_CHANNELS_BITS)?)
+                    .unwrap_or(0)
+                    .saturating_add(1),
+            }),
+            X86_CALLS => QueuedKind::Known(FilterKind::X86Calls),
+            X86_CALLS_AND_JUMPS => QueuedKind::Known(FilterKind::X86CallsAndJumps),
+            ARM_CALLS => QueuedKind::Known(FilterKind::ArmCalls),
+            _ => QueuedKind::LeftOut,
+        };
+        self.add_filter(start, length, kind, output)?;
+        Ok(Step::Going)
+    }
+}
+
+fn decoded(bits: &mut PackedBits<'_>, code: &Rar5Code) -> Result<u16, ModuleError> {
+    let decoded = code.decoded(bits.peek(PEEKED_BITS)?);
+    bits.skip(decoded.bits);
+    Ok(decoded.symbol)
+}
+
+fn length_of(bits: &mut PackedBits<'_>, slot: u16) -> Result<u32, ModuleError> {
+    let slot = u32::from(slot);
+    if slot < DIRECT_LENGTH_SLOTS {
+        return Ok(SHORTEST_MATCH.wrapping_add(slot));
+    }
+    let extra_bits = (slot / 4).saturating_sub(1);
+    let base = (4 | (slot & 3)).checked_shl(extra_bits).unwrap_or(0);
+    let extra = bits.bits(extra_bits)?;
+    Ok(SHORTEST_MATCH.wrapping_add(base).wrapping_add(extra))
+}
+
+fn distance_of(bits: &mut PackedBits<'_>, tables: &Tables) -> Result<u32, ModuleError> {
+    let slot = u32::from(decoded(bits, &tables.distance)?);
+    if slot < DIRECT_DISTANCE_SLOTS {
+        return Ok(slot.wrapping_add(1));
+    }
+    let extra_bits = (slot / 2).saturating_sub(1);
+    let base = (2 | (slot & 1)).checked_shl(extra_bits).unwrap_or(0);
+    let extra = if extra_bits >= LOW_DISTANCE_BITS {
+        let high = u32::try_from(
+            bits.wide_bits(extra_bits.saturating_sub(LOW_DISTANCE_BITS))? & 0xffff_ffff,
+        )
+        .unwrap_or(0)
+        .checked_shl(LOW_DISTANCE_BITS)
+        .unwrap_or(0);
+        high.wrapping_add(u32::from(decoded(bits, &tables.low_distance)?))
+    } else {
+        bits.bits(extra_bits)?
+    };
+    Ok(base.wrapping_add(extra).wrapping_add(1))
+}
+
+fn filter_number(bits: &mut PackedBits<'_>) -> Result<u32, ModuleError> {
+    let bytes = bits.bits(FILTER_NUMBER_BYTES_BITS)?.saturating_add(1);
+    let mut value = 0u32;
+    for index in 0..bytes {
+        value = value.wrapping_add(
+            bits.bits(BYTE_BITS)?
+                .checked_shl(index.saturating_mul(BYTE_BITS))
+                .unwrap_or(0),
+        );
+    }
+    Ok(value)
+}

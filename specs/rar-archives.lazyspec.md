@@ -40,9 +40,21 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A comment whose data fails its checksum, or one in an archive whose headers up to and including its first file header fail theirs or are refused as broken, is not an object, and `damaged-structure` is named among the limits reached.
 - A RAR 5 header there that the end of the file cuts short, or any header whose fields run out, names the damage and leaves the comment an object; a RAR 1.5 to 4.x header cut within its first 7 bytes has a header size of 0, so it is broken.
 
+## A RAR 5 Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own
+
+- A file compressed by RAR 5's method, whatever its method number, is decoded and is an object one level below the archive, in the order of the archive's headers.
+- The delta, x86 call, x86 call-and-jump and ARM filters are undone; the block of any other filter type is left out of the object.
+- The object holds no more unfiltered bytes than the declared size; a filtered block crossing the declared size is kept whole.
+- A solid file is decoded from the state the last decoded file left; a file not decoded, such as one a size limit refuses, leaves that state unchanged.
+- A file whose packed data ends inside a block is scanned as far as it decodes, and `damaged-structure` is named.
+- A file whose next block header or tables cannot be read loses what it decoded since its last 4 MiB of output, so a smaller one is not an object, and `damaged-structure` is named.
+- A file whose window, at least 256 KiB and at most 1 GiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned.
+- A compressed archive comment is decoded and scanned as a stored one is.
+- An archive whose comment header carries the directory flag has no entry tested or scanned, and `damaged-structure` is named.
+
 ## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
 
-- A compressed file is tested against container signatures and not scanned; a compressed comment is not scanned.
+- A file compressed by RAR 1.5 to 4.x or by RAR 7's method is tested against container signatures and not scanned; such a compressed comment is not scanned.
 - `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
 - The files after it are scanned.
 - An archive holding such a file, with nothing detected, is `clean` when its hash is listed as a false positive.

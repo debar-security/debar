@@ -52,6 +52,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: No signature observes this data as an object (Constitution §2), but a stream can carry a payload, so it is named, never passed over silently. Scanning it would be content beyond the reference, which needs a person's decision.
 - **Status**: Not planned. The owner kept the reference scanner's behaviour and had it named on 2026-12-08.
 
+## RAR 5 files whose window does not fit memory.decoder
+
+- **What**: A RAR 5 compressed file whose window, its declared dictionary held to at least 256 KiB and at most 1 GiB, is larger than what remains of `memory.decoder` (64 MiB by default), and every solid file after it.
+- **What Debar does instead**: The file is tested against container signatures and not scanned, and the scan names the `memory.decoder` limit and is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR 5 Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own").
+- **Why**: A window is held whole, so that every back-reference reads what the reference scanner reads; one larger than the setting allows would exceed the memory a scan is promised. Raising `memory.decoder` decodes it.
+- **Status**: Not planned. A setting decides it.
+
 # Not yet
 
 ## OLE1 native data of other classes in RTF
@@ -63,9 +70,9 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Compressed RAR files
 
-- **What**: The files and comments of a RAR archive that are compressed, in every version: RAR 5 and RAR 7 (with their filters), RAR 2.9 to 4.x (LZ, PPMd and the standard filters), RAR 1.5 and 2.x (including the audio filters), and RAR 1.3 and 1.4 archives as a whole. Solid archives are compressed in the same way.
-- **What Debar does instead**: Every file header is still tested against container signatures, and stored files and the stored archive comment are scanned; any other comment, such as one stored after a file header, is service data, named and not scanned. A compressed file or comment is not scanned, and the scan names `undecoded-compression` among the limits reached and is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned"). An archive of a RAR format later than RAR 5 is not read, and names the same limit.
-- **Why**: Not built yet. Built in three steps, each its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)): the RAR 5 decoder, then the RAR 2.9 to 4.x decoder, then RAR 1.5, 2.x, 1.3 and 1.4.
+- **What**: The files and comments of a RAR archive compressed by RAR 2.9 to 4.x (LZ, PPMd and the standard filters), RAR 1.5 and 2.x (including the audio filters), RAR 1.3 and 1.4 archives as a whole, and files compressed by RAR 7's method. Solid archives are compressed in the same way. RAR 5's method is decoded, solid or not, with its filters.
+- **What Debar does instead**: Every file header is still tested against container signatures, and stored files, RAR 5 compressed files and the stored or RAR 5 compressed archive comment are scanned; any other comment, such as one stored after a file header, is service data, named and not scanned. A file or comment compressed by another method is not scanned, and the scan names `undecoded-compression` among the limits reached and is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned"). An archive of a RAR format later than RAR 5 is not read, and names the same limit. The scanner whose signatures Debar supports decodes no RAR 7 file either.
+- **Why**: Not built yet. Built in steps, each its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)) and the RAR 5 decoder ([#374](https://github.com/debar-security/debar/issues/374)): the RAR 2.9 to 4.x decoder, then RAR 1.5, 2.x, 1.3 and 1.4.
 - **Status**: Not yet. Planned next, in that order.
 
 ## RAR comments and files the reference scanner drops

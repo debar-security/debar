@@ -1,0 +1,169 @@
+use debar_platform::input::InputError;
+
+use crate::object::Object;
+use crate::rar::rar5_bits::{PEEKED_BITS, PackedBits};
+use crate::rar::rar5_codes::Rar5Code;
+
+const FLAG_BITS: u32 = 8;
+const LAST_BYTE_BITS_MASK: u32 = 0x07;
+const SIZE_BYTES_SHIFT: u32 = 3;
+const SIZE_BYTES_MASK: u32 = 0x03;
+const LAST_BLOCK: u32 = 0x40;
+const TABLES_PRESENT: u32 = 0x80;
+const MOST_SIZE_BYTES: u32 = 3;
+const HEADER_CHECK_SEED: u32 = 0x5a;
+const BYTE_BITS: u64 = 8;
+
+pub const MAIN_SYMBOLS: usize = 306;
+pub const DISTANCE_SYMBOLS: usize = 64;
+pub const LOW_DISTANCE_SYMBOLS: usize = 16;
+pub const LENGTH_SYMBOLS: usize = 44;
+const ALL_LENGTHS: usize = MAIN_SYMBOLS + DISTANCE_SYMBOLS + LOW_DISTANCE_SYMBOLS + LENGTH_SYMBOLS;
+const LENGTH_CODE_SYMBOLS: usize = 20;
+const LENGTH_CODE_LENGTH_BITS: u32 = 4;
+const ZEROS_ESCAPE: u32 = 15;
+const ZEROS_AFTER_THE_ESCAPE: usize = 2;
+const LITERAL_LENGTHS: u16 = 16;
+const SHORT_REPEAT: u16 = 16;
+const LONG_REPEAT: u16 = 17;
+const SHORT_ZEROS: u16 = 18;
+const SHORT_RUN_BITS: u32 = 3;
+const SHORT_RUN_BASE: usize = 3;
+const LONG_RUN_BITS: u32 = 7;
+const LONG_RUN_BASE: usize = 11;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockHeader {
+    pub end: u64,
+    pub last: bool,
+    pub tables_present: bool,
+}
+
+pub fn block_header(bits: &mut PackedBits<'_>) -> Result<Option<BlockHeader>, InputError> {
+    if bits.beyond_the_data() {
+        return Ok(None);
+    }
+    bits.skip_to_a_byte_boundary();
+    let flags = bits.bits(FLAG_BITS)?;
+    let stored_check = bits.bits(FLAG_BITS)?;
+    let size_bytes = ((flags >> SIZE_BYTES_SHIFT) & SIZE_BYTES_MASK).saturating_add(1);
+    if size_bytes > MOST_SIZE_BYTES {
+        return Ok(None);
+    }
+    let mut size = 0u64;
+    for index in 0..size_bytes {
+        let byte = bits.bits(FLAG_BITS)?;
+        size |= u64::from(byte) << index.saturating_mul(FLAG_BITS);
+    }
+    let check = u64::from(HEADER_CHECK_SEED ^ flags) ^ size ^ (size >> 8) ^ (size >> 16);
+    if check & 0xff != u64::from(stored_check) {
+        return Ok(None);
+    }
+    let bits_in_the_last_byte = u64::from((flags & LAST_BYTE_BITS_MASK).saturating_add(1));
+    let end = bits
+        .consumed()
+        .saturating_add(size.saturating_mul(BYTE_BITS))
+        .saturating_sub(BYTE_BITS)
+        .saturating_add(bits_in_the_last_byte);
+    Ok(Some(BlockHeader {
+        end,
+        last: flags & LAST_BLOCK != 0,
+        tables_present: flags & TABLES_PRESENT != 0,
+    }))
+}
+
+pub struct Tables {
+    pub main: Rar5Code,
+    pub distance: Rar5Code,
+    pub low_distance: Rar5Code,
+    pub length: Rar5Code,
+}
+
+impl Tables {
+    pub fn empty(packed: &Object<'_>) -> Result<Self, InputError> {
+        Self::of(&[0; ALL_LENGTHS], packed)
+    }
+
+    fn of(lengths: &[u8; ALL_LENGTHS], packed: &Object<'_>) -> Result<Self, InputError> {
+        let (main, rest) = lengths.split_at(MAIN_SYMBOLS);
+        let (distance, rest) = rest.split_at(DISTANCE_SYMBOLS);
+        let (low_distance, length) = rest.split_at(LOW_DISTANCE_SYMBOLS);
+        Ok(Self {
+            main: Rar5Code::of(main, packed)?,
+            distance: Rar5Code::of(distance, packed)?,
+            low_distance: Rar5Code::of(low_distance, packed)?,
+            length: Rar5Code::of(length, packed)?,
+        })
+    }
+}
+
+pub enum TablesRead {
+    Read(Box<Tables>),
+    ReadPastTheData,
+    Refused,
+}
+
+pub fn tables(bits: &mut PackedBits<'_>, packed: &Object<'_>) -> Result<TablesRead, InputError> {
+    if bits.beyond_the_data() {
+        return Ok(TablesRead::Refused);
+    }
+    let mut length_code_lengths = [0u8; LENGTH_CODE_SYMBOLS];
+    let mut at = 0usize;
+    while at < LENGTH_CODE_SYMBOLS {
+        let length = bits.bits(LENGTH_CODE_LENGTH_BITS)?;
+        if length == ZEROS_ESCAPE {
+            let zeros = usize::try_from(bits.bits(LENGTH_CODE_LENGTH_BITS)?).unwrap_or(0);
+            if zeros != 0 {
+                at = at
+                    .saturating_add(zeros.saturating_add(ZEROS_AFTER_THE_ESCAPE))
+                    .min(LENGTH_CODE_SYMBOLS);
+                continue;
+            }
+        }
+        if let Some(slot) = length_code_lengths.get_mut(at) {
+            *slot = u8::try_from(length).unwrap_or(0);
+        }
+        at = at.saturating_add(1);
+    }
+    let length_code = Rar5Code::of(&length_code_lengths, packed)?;
+    let mut lengths = [0u8; ALL_LENGTHS];
+    let mut at = 0usize;
+    while at < ALL_LENGTHS {
+        if bits.beyond_the_data() {
+            return Ok(TablesRead::Refused);
+        }
+        let symbol = length_code.decoded(bits.peek(PEEKED_BITS)?);
+        bits.skip(symbol.bits);
+        let (value, run) = match symbol.symbol {
+            literal if literal < LITERAL_LENGTHS => (u8::try_from(literal).unwrap_or(0), 1),
+            repeat @ (SHORT_REPEAT | LONG_REPEAT) => {
+                let Some(previous) = at.checked_sub(1).and_then(|before| lengths.get(before))
+                else {
+                    return Ok(TablesRead::Refused);
+                };
+                (*previous, run_of(bits, repeat == SHORT_REPEAT)?)
+            }
+            zeros => (0, run_of(bits, zeros == SHORT_ZEROS)?),
+        };
+        let end = at.saturating_add(run).min(ALL_LENGTHS);
+        if let Some(filled) = lengths.get_mut(at..end) {
+            filled.fill(value);
+        }
+        at = end;
+    }
+    if bits.beyond_the_data() {
+        return Ok(TablesRead::ReadPastTheData);
+    }
+    Ok(TablesRead::Read(Box::new(Tables::of(&lengths, packed)?)))
+}
+
+fn run_of(bits: &mut PackedBits<'_>, short: bool) -> Result<usize, InputError> {
+    let (count_bits, base) = if short {
+        (SHORT_RUN_BITS, SHORT_RUN_BASE)
+    } else {
+        (LONG_RUN_BITS, LONG_RUN_BASE)
+    };
+    Ok(usize::try_from(bits.bits(count_bits)?)
+        .unwrap_or(0)
+        .saturating_add(base))
+}

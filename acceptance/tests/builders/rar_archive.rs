@@ -43,6 +43,7 @@ const RAR5_VERSION_RECORD: u64 = 4;
 const RAR5_REDIRECTION_RECORD: u64 = 5;
 const RAR5_UNIX_SYMBOLIC_LINK: u64 = 1;
 const RAR5_BEST_METHOD: u64 = 5;
+const RAR5_SOLID: u64 = 0x40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -89,6 +90,10 @@ pub struct Entry {
     pub split: Split,
     pub size_unknown: bool,
     pub unicode_name: Option<Vec<u16>>,
+    pub packed: Option<Vec<u8>>,
+    pub solid: bool,
+    pub dictionary_shift: u64,
+    pub algorithm_version: u64,
 }
 
 impl Entry {
@@ -112,6 +117,10 @@ impl Entry {
             split: Split::Whole,
             size_unknown: false,
             unicode_name: None,
+            packed: None,
+            solid: false,
+            dictionary_shift: 0,
+            algorithm_version: 0,
         }
     }
 
@@ -159,6 +168,43 @@ impl Entry {
             compressed: true,
             ..self
         }
+    }
+
+    #[must_use]
+    pub fn packed_as(self, packed: Vec<u8>) -> Self {
+        Self {
+            compressed: true,
+            packed: Some(packed),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn solid(self) -> Self {
+        Self {
+            solid: true,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_a_dictionary_of(self, shift: u64) -> Self {
+        Self {
+            dictionary_shift: shift,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn of_algorithm_version(self, version: u64) -> Self {
+        Self {
+            algorithm_version: version,
+            ..self
+        }
+    }
+
+    fn stored(&self) -> &[u8] {
+        self.packed.as_deref().unwrap_or(&self.data)
     }
 
     #[must_use]
@@ -258,6 +304,25 @@ impl Archive {
     }
 
     #[must_use]
+    pub fn with_packed_comment(self, text: &[u8], packed: Vec<u8>) -> Self {
+        Self {
+            comment: Some(Comment::PackedInAServiceHeader {
+                text: text.to_vec(),
+                packed,
+            }),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_comment_flagged_as_a_directory(self, text: &[u8]) -> Self {
+        Self {
+            comment: Some(Comment::FlaggedAsADirectory(text.to_vec())),
+            ..self
+        }
+    }
+
+    #[must_use]
     pub fn with_old_style_comment(self, comment: &[u8]) -> Self {
         Self {
             comment: Some(Comment::InTheMainHeader(comment.to_vec())),
@@ -340,6 +405,9 @@ impl Archive {
                         head.extend(rar4_block(RAR4_MAIN, flags, &[0; 6]));
                         head.extend(rar4_service(b"CMT", comment));
                     }
+                    Some(
+                        Comment::PackedInAServiceHeader { .. } | Comment::FlaggedAsADirectory(_),
+                    ) => panic!("the builder writes these comments only in RAR 5"),
                     Some(Comment::InTheMainHeader(comment)) => {
                         head.extend(rar4_main_with_old_style_comment(flags, comment));
                     }
@@ -371,6 +439,19 @@ impl Archive {
                         Comment::InAServiceHeader(comment) | Comment::InTheMainHeader(comment),
                     ) => {
                         head.extend(rar5_service(b"CMT", comment));
+                    }
+                    Some(Comment::FlaggedAsADirectory(text)) => {
+                        let flagged = Entry {
+                            kind: EntryKind::Directory,
+                            ..Entry::named(b"CMT", text)
+                        };
+                        head.extend(rar5_record(RAR5_SERVICE, &flagged));
+                    }
+                    Some(Comment::PackedInAServiceHeader { text, packed }) => {
+                        head.extend(rar5_record(
+                            RAR5_SERVICE,
+                            &Entry::named(b"CMT", text).packed_as(packed.clone()),
+                        ));
                     }
                 }
                 head
@@ -405,6 +486,8 @@ impl Archive {
 pub enum Comment {
     InAServiceHeader(Vec<u8>),
     InTheMainHeader(Vec<u8>),
+    PackedInAServiceHeader { text: Vec<u8>, packed: Vec<u8> },
+    FlaggedAsADirectory(Vec<u8>),
 }
 
 const RAR4_HAS_OLD_STYLE_COMMENT: u16 = 0x0002;
@@ -631,8 +714,10 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
     } else {
         0
     };
-    let version = 0;
-    fields.extend(vint(version | (method << 7)));
+    let solid = if entry.solid { RAR5_SOLID } else { 0 };
+    fields.extend(vint(
+        entry.algorithm_version | solid | (method << 7) | (entry.dictionary_shift << 10),
+    ));
     fields.extend(vint(match entry.host {
         Host::Windows => RAR5_HOST_WINDOWS,
         Host::Unix => RAR5_HOST_UNIX,
@@ -665,9 +750,9 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
         Split::ContinuedFromBefore => RAR5_SPLIT_BEFORE,
         Split::ContinuedAfter => RAR5_SPLIT_AFTER,
     };
-    let packed = u64::try_from(entry.data.len()).unwrap();
+    let packed = u64::try_from(entry.stored().len()).unwrap();
     let mut record = rar5_block(kind, flags, &fields, &extra, Some(packed));
-    record.extend_from_slice(&entry.data);
+    record.extend_from_slice(entry.stored());
     record
 }
 

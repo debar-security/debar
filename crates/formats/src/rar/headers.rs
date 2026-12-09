@@ -137,6 +137,7 @@ pub struct CommentData {
     pub encrypted: bool,
     pub check: CommentCheck,
     pub refused_by_its_header: bool,
+    pub opens_no_window: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,8 +168,15 @@ pub enum Decoder {
     Rar15,
     Rar20,
     Rar29,
-    Rar50,
+    Rar50(Rar5Compression),
+    Rar70,
     NothingDecoded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rar5Compression {
+    pub dictionary: u64,
+    pub solid: bool,
 }
 
 fn not_negative(size: u64) -> u64 {

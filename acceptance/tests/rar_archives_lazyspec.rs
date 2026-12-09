@@ -2,21 +2,29 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::panic
 )]
 
+#[path = "builders/rar5_compression.rs"]
+mod rar5_compression;
 #[path = "builders/rar_archive.rs"]
+#[allow(clippy::struct_excessive_bools, clippy::enum_variant_names)]
 mod rar_archive;
 
 use std::path::{Path, PathBuf};
 
+use acceptance::produced_bytes::seen_by_signatures_with;
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
 use md5::Md5;
 use rar_archive::{Archive, Entry, Format, Host, block_of_an_unknown_kind, rar_archive};
-use serde_json::Value;
+use rar5_compression::{
+    Block, FilterKind, Token, compressed, compressed_blocks, literals, tokens_for,
+};
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "\
@@ -636,6 +644,283 @@ fn a_rars_comment_is_scanned_before_its_entries() {
     }
 }
 
+const RAR5_DECODED: &str =
+    "A RAR 5 Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own";
+
+fn rar5(entries: &[Entry]) -> Vec<u8> {
+    rar_archive(Format::Rar5, entries)
+}
+
+fn delta_of_one_channel(differences: &[u8]) -> Vec<u8> {
+    let mut previous = 0u8;
+    differences
+        .iter()
+        .map(|difference| {
+            previous = previous.wrapping_sub(*difference);
+            previous
+        })
+        .collect()
+}
+
+#[test]
+fn a_rar_5_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their_own() {
+    let first = text_holding(b"MEMBERBODY", "the first compressed file", 40);
+    let mut filtered_stored = b"lead".to_vec();
+    filtered_stored.extend([0xe8, 0x10, 0, 0, 0, 0x90, 0x90, 0x90]);
+    filtered_stored.extend_from_slice(b"gonetail");
+    let mut filtered_tokens = vec![
+        Token::Filter {
+            start: 4,
+            length: 8,
+            kind: FilterKind::E8,
+        },
+        Token::Filter {
+            start: 12,
+            length: 4,
+            kind: FilterKind::Unknown(5),
+        },
+    ];
+    filtered_tokens.extend(literals(&filtered_stored));
+    let mut filtered = b"lead".to_vec();
+    filtered.extend([0xe8, 0x0b, 0, 0, 0, 0x90, 0x90, 0x90]);
+    filtered.extend_from_slice(b"tail");
+    let longer = text_holding(b"nothing", "a file declaring fewer bytes", 10);
+    let crossing_stored = b"0123456789abcdef".to_vec();
+    let mut crossing_tokens = vec![Token::Filter {
+        start: 8,
+        length: 8,
+        kind: FilterKind::Delta { channels: 1 },
+    }];
+    crossing_tokens.extend(literals(&crossing_stored));
+    let mut crossing = crossing_stored[..8].to_vec();
+    crossing.extend(delta_of_one_channel(&crossing_stored[8..]));
+    let solid_copy = crossing_stored.clone();
+    let (directory, compiled) = databases(
+        "rar5-decoded",
+        "Test.Packed:CL_TYPE_RAR:*:^first\\.txt$:*:*:0:1:*:\n",
+    );
+    let archive = rar5(&[
+        Entry::file("first.txt", &first).packed_as(compressed(&first)),
+        Entry::file("filtered.bin", &filtered)
+            .packed_as(compressed_blocks(&[Block::of(filtered_tokens)]))
+            .declaring(20),
+        Entry::file("longer.txt", &longer)
+            .packed_as(compressed(&longer))
+            .declaring(30),
+        Entry::file("crossing.bin", &crossing)
+            .packed_as(compressed_blocks(&[Block::of(crossing_tokens)]))
+            .declaring(10),
+        Entry::file("solid.txt", &solid_copy)
+            .packed_as(compressed_blocks(&[Block::of(vec![Token::Match {
+                length: 16,
+                distance: 16,
+            }])
+            .reusing_the_tables()]))
+            .solid(),
+    ]);
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    let files = members(&found);
+    assert_eq!(
+        hashes(&files),
+        [
+            sha256(&first),
+            sha256(&filtered),
+            sha256(&longer[..30]),
+            sha256(&crossing),
+            sha256(&solid_copy),
+        ],
+        "{RAR5_DECODED}"
+    );
+    for file in &files {
+        assert_eq!(file["depth"], 1, "{RAR5_DECODED}");
+    }
+    assert_eq!(
+        distinct(files[0]),
+        ["Test.Member.UNOFFICIAL"],
+        "{RAR5_DECODED}"
+    );
+    assert!(
+        distinct(&found[0]).contains(&"Test.Packed.UNOFFICIAL".to_owned()),
+        "{RAR5_DECODED}"
+    );
+    assert!(
+        limits(&found[0]).is_empty(),
+        "{RAR5_DECODED} {:?}",
+        limits(&found[0])
+    );
+    a_solid_file_after_one_a_size_limit_refuses_is_decoded_from_the_state_before_it();
+    a_rar_5_file_cut_short_is_scanned_as_far_as_it_decodes();
+    a_rar_5_file_whose_next_block_header_fails_is_not_an_object();
+    a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_files_after_it();
+    a_compressed_rar_5_comment_is_scanned();
+    a_comment_flagged_as_a_directory_leaves_the_archive_unopened();
+}
+
+fn a_solid_file_after_one_a_size_limit_refuses_is_decoded_from_the_state_before_it() {
+    let first = b"0123456789".to_vec();
+    let refused = text_holding(b"nothing", "a file too large", 400);
+    let (directory, compiled) = databases("rar5-solid-after-refused", "");
+    let archive = rar5(&[
+        Entry::file("first.bin", &first)
+            .packed_as(compressed_blocks(&[Block::of(literals(&first))])),
+        Entry::file("refused.txt", &refused)
+            .packed_as(compressed(&refused))
+            .solid(),
+        Entry::file("after.bin", &first)
+            .packed_as(compressed_blocks(&[Block::of(vec![Token::Match {
+                length: 10,
+                distance: 10,
+            }])
+            .reusing_the_tables()]))
+            .solid(),
+    ]);
+
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &archive,
+        &["--max-file-size", "6000"],
+    );
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&first), sha256(&first)],
+        "{RAR5_DECODED}"
+    );
+}
+
+fn a_rar_5_file_cut_short_is_scanned_as_far_as_it_decodes() {
+    let mut contents = text_holding(b"MEMBERBODY", "a file cut short", 0);
+    contents
+        .extend((0..4000u32).map(|at| u8::try_from(at.wrapping_mul(2_654_435_761) >> 24).unwrap()));
+    let packed = compressed_blocks(&[Block::of(literals(&contents))]);
+    let (directory, compiled) = databases("rar5-cut-short", "");
+    let whole = rar5(&[Entry::file("cut.bin", &contents).packed_as(packed.clone())]);
+    let cut = whole.len() - packed.len() / 2;
+
+    let found = objects(&directory, &compiled.image, &whole[..cut], &[]);
+
+    let files = members(&found);
+    assert_eq!(files.len(), 1, "{RAR5_DECODED}");
+    assert_eq!(
+        distinct(files[0]),
+        ["Test.Member.UNOFFICIAL"],
+        "{RAR5_DECODED}"
+    );
+    assert!(
+        limits(&found[0]).contains(&"damaged-structure".to_owned()),
+        "{RAR5_DECODED}"
+    );
+}
+
+fn a_rar_5_file_whose_next_block_header_fails_is_not_an_object() {
+    let first = text_holding(b"MEMBERBODY", "the first block", 3);
+    let second = text_holding(b"nothing", "the second block", 3);
+    let first_block = Block::of(literals(&first)).not_last();
+    let mut packed = compressed_blocks(&[first_block.clone(), Block::of(literals(&second))]);
+    let second_header = compressed_blocks(&[first_block]).len();
+    packed[second_header + 1] ^= 0xff;
+    let after = text_holding(b"INNERBODYTEXT", "the stored file after it", 3);
+    let contents = [first, second].concat();
+    let (directory, compiled) = databases("rar5-bad-block-header", "");
+    let archive = rar5(&[
+        Entry::file("broken.txt", &contents).packed_as(packed),
+        Entry::file("after.txt", &after),
+    ]);
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(hashes(&members(&found)), [sha256(&after)], "{RAR5_DECODED}");
+    assert!(
+        limits(&found[0]).contains(&"damaged-structure".to_owned()),
+        "{RAR5_DECODED}"
+    );
+}
+
+fn a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_files_after_it() {
+    let first = text_holding(b"MEMBERBODY", "a file with a large window", 5);
+    let (directory, compiled) = databases("rar5-window-beyond-memory-decoder", "");
+    let archive = rar5(&[
+        Entry::file("large.txt", &first)
+            .packed_as(compressed(&first))
+            .with_a_dictionary_of(3),
+        Entry::file("solid.txt", &first)
+            .packed_as(compressed(&first))
+            .with_a_dictionary_of(3)
+            .solid(),
+    ]);
+
+    let input = directory.join("large-window.rar");
+    write_file(&input, &archive).unwrap();
+    let seen = |held: &str| {
+        let lines = seen_by_signatures_with(&compiled.image, &input, &[held]).unwrap();
+        let files = lines
+            .iter()
+            .filter(|line| line["sight"] == "matched" && line["depth"] == 1)
+            .count();
+        let [.., report, _ending] = lines.as_slice() else {
+            panic!("{RAR5_DECODED}: the scan printed no report");
+        };
+        (files, report["limits"].clone())
+    };
+
+    let (held_files, held_limits) = seen("--memory.decoder=2MiB");
+    let (refused_files, refused_limits) = seen("--memory.decoder=512KiB");
+
+    assert_eq!(held_files, 2, "{RAR5_DECODED}");
+    assert_eq!(held_limits, json!([]), "{RAR5_DECODED}");
+    assert_eq!(refused_files, 0, "{RAR5_DECODED}");
+    assert_eq!(
+        refused_limits,
+        json!(["LargestDecoderHistory"]),
+        "{RAR5_DECODED}"
+    );
+}
+
+fn a_compressed_rar_5_comment_is_scanned() {
+    let comment = text_holding(b"MEMBERBODY", "a compressed comment", 2);
+    let file = text_holding(b"INNERBODYTEXT", "the file", 2);
+    let (directory, compiled) = databases("rar5-compressed-comment", "");
+    let archive = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
+        .with_packed_comment(
+            &comment,
+            compressed_blocks(&[Block::of(tokens_for(&comment))]),
+        )
+        .bytes();
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    let mut comment_object = comment.clone();
+    comment_object.push(0);
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&comment_object), sha256(&file)],
+        "{RAR5_DECODED}"
+    );
+}
+
+fn a_comment_flagged_as_a_directory_leaves_the_archive_unopened() {
+    let file = text_holding(b"nothing", "the file", 2);
+    let (directory, compiled) = databases(
+        "rar5-comment-flagged-as-a-directory",
+        "Test.File:CL_TYPE_RAR:*:^file\\.txt$:*:*:*:*:*:\n",
+    );
+    let archive = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
+        .with_comment_flagged_as_a_directory(b"a stored comment flagged as a directory")
+        .bytes();
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert!(members(&found).is_empty(), "{RAR5_DECODED}");
+    assert!(distinct(&found[0]).is_empty(), "{RAR5_DECODED}");
+    assert!(
+        limits(&found[0]).contains(&"damaged-structure".to_owned()),
+        "{RAR5_DECODED}"
+    );
+}
+
 #[test]
 fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_scanned() {
     const REQUIREMENT: &str =
@@ -651,6 +936,7 @@ fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_sca
             &[
                 Entry::file("packed.bin", b"bytes that stand for compressed data")
                     .compressed()
+                    .of_algorithm_version(1)
                     .declaring(4_000),
                 Entry::file("after.txt", &after),
             ],
@@ -682,7 +968,11 @@ fn a_trusted_rar_holding_a_compressed_file_is_clean() {
     for format in Format::ALL {
         let archive = rar_archive(
             format,
-            &[Entry::file("packed.bin", b"bytes that stand for compressed data").compressed()],
+            &[
+                Entry::file("packed.bin", b"bytes that stand for compressed data")
+                    .compressed()
+                    .of_algorithm_version(1),
+            ],
         );
         let (directory, compiled) = databases("rar-untrusted-undecoded", "");
         let untrusted = debar_scan(&directory, &compiled.image, &archive, &[]);
