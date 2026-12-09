@@ -5460,6 +5460,10 @@ const BEFORE_THE_MARKS: &str = "Test.BeforeTheMarks";
 const AFTER_THE_MARKS: &str = "Test.AfterTheMarks";
 
 fn marks_acted_on_at_offsets_image() -> Vec<u8> {
+    marks_acted_on_at_offsets_builder().finish().unwrap()
+}
+
+fn marks_acted_on_at_offsets_builder() -> ImageBuilder {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 16,
@@ -5514,7 +5518,7 @@ fn marks_acted_on_at_offsets_image() -> Vec<u8> {
         .unwrap();
     add_body(&mut builder, RAW, BEFORE_THE_MARKS, b"BEFORETHEMARKS");
     add_body(&mut builder, RAW, AFTER_THE_MARKS, b"AFTERTHEMARKS");
-    builder.finish().unwrap()
+    builder
 }
 
 #[test]
@@ -5556,4 +5560,47 @@ fn memory_type_finds_bounds_the_type_finds_held_at_offsets_and_keeps_every_detec
             "{REQUIREMENT}: allowed more ({allowed:?}), no limit is named"
         );
     }
+    a_listed_file_reaching_the_bound_is_trusted(REQUIREMENT);
+}
+
+fn a_listed_file_reaching_the_bound_is_trusted(requirement: &str) {
+    use sha2::{Digest as _, Sha256};
+    let mut marks_only = BINARY_MAGIC.to_vec();
+    for _ in 0..12 {
+        marks_only.extend_from_slice(b"\x00\x01");
+        marks_only.extend_from_slice(ACTED_ON_MARK);
+    }
+    let bound = [("memory.type-finds", "0".to_owned())];
+    let verdict_and_limits = |image: &[u8]| {
+        let image = Image::open(image).unwrap();
+        let report = scan(
+            &image,
+            &Held(&marks_only),
+            &settings(&bound),
+            &mut Unobserved,
+        );
+        let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+        (report.verdict, limits)
+    };
+    assert_eq!(
+        verdict_and_limits(&marks_acted_on_at_offsets_image()),
+        (Verdict::NotWhollyScanned, vec![Limit::HeldTypeFinds]),
+        "{requirement}: an unlisted file reaching the bound is not clean"
+    );
+    let mut listed = marks_acted_on_at_offsets_builder();
+    listed
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectTrust,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(marks_only.len()).unwrap()),
+            digest: Digest::Sha256(Sha256::digest(&marks_only).into()),
+            name: "Test.ListedMarks",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    assert_eq!(
+        verdict_and_limits(&listed.finish().unwrap()).0,
+        Verdict::Trusted,
+        "{requirement}: a file listed as a false positive that reaches the bound is trusted"
+    );
 }

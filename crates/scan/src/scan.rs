@@ -1789,7 +1789,9 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::AlternateDataStream
         | Limit::ServiceData
         | Limit::Encrypted
-        | Limit::SpillSpace => true,
+        | Limit::SpillSpace
+        | Limit::HeldTypeFinds
+        | Limit::TypeFindsLeftOut => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan
@@ -1814,9 +1816,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
         | Limit::RegularExpressionInstructionsPerStep
-        | Limit::WaitingCandidates
-        | Limit::HeldTypeFinds
-        | Limit::TypeFindsLeftOut => false,
+        | Limit::WaitingCandidates => false,
     }
 }
 
