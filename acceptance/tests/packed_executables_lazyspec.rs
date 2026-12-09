@@ -13,6 +13,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
@@ -1305,4 +1306,43 @@ fn an_image_only_debar_unpacks_is_extra_content_and_one_the_reference_unpacks_is
         unpacked_found,
         "NRV2B, named: {scanned}"
     );
+}
+
+#[test]
+fn spending_the_added_scan_time_on_an_image_only_debar_unpacks_leaves_later_members_scanned() {
+    let directory = scratch_directory("upx-added-scan-time-spent").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let file_types = format!("{FILE_TYPES}0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n");
+    write_file(&databases.join("types.ftm"), file_types.as_bytes()).unwrap();
+    write_file(
+        &databases.join("local.ndb"),
+        format!(
+            "{IN_THE_UNPACKED_IMAGE}:0:*:{}\n",
+            lowercase_hex(UNPACKED_MARKER)
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    let archive = zip_archive(&[
+        Member::stored("packed.exe", &later_lzma().bytes()),
+        Member::deflated("later.txt", &marked_text()),
+    ]);
+
+    let scanned = scanned_natively(
+        &directory,
+        &compiled.image,
+        &archive,
+        &["--limits.added-scan-time=0ms"],
+    );
+
+    assert_eq!(
+        named(&scanned, "detections", "name"),
+        [REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()],
+        "{scanned}"
+    );
+    let limits = named(&scanned, "findings", "limit");
+    assert!(limits.contains(&"added-scan-time".to_owned()), "{scanned}");
+    assert!(!limits.contains(&"scan-time".to_owned()), "{scanned}");
 }

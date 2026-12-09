@@ -63,9 +63,7 @@ pub fn names_a_decompressor(entry_code: &[u8; ENTRY_CODE_BYTES]) -> bool {
 pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, '_>) -> Outcome {
     let named = named_stream(executable.entry_code);
     let mut unpacked = None;
-    let mut last_tried_by = FoundBy::TheReference;
     for (stream, skew, tried_by) in tries(executable, named) {
-        last_tried_by = tried_by;
         unpacked = attempted_by(executable, image, tried_by, |image| {
             decoded_from(executable, image, stream, skew)
         })
@@ -75,7 +73,7 @@ pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, 
         }
     }
     if image.work_ran_out() {
-        return work_ran_out_on(last_tried_by);
+        return work_ran_out_of(image);
     }
     let current_length = unpacked
         .as_ref()
@@ -92,9 +90,13 @@ pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, 
             | (LzmaStubForm::WrittenByLaterUpx, _) => FoundBy::DebarAlone,
         };
         let earlier = unpacked.as_ref().map(|(made, _)| made);
-        return attempted_by(executable, image, tried_by, |image| {
+        let outcome = attempted_by(executable, image, tried_by, |image| {
             lzma_unpacked(executable, image, &stub, earlier, current_length, tried_by)
         });
+        if image.work_beyond_the_reference_ran_out() {
+            return Outcome::WorkBeyondTheReferenceRanOut;
+        }
+        return outcome;
     }
     match unpacked {
         Some((made, found_by)) => Outcome::Unpacked(made, found_by),
@@ -115,10 +117,11 @@ fn attempted_by<T>(
     }
 }
 
-const fn work_ran_out_on(tried_by: FoundBy) -> Outcome {
-    match tried_by {
-        FoundBy::TheReference => Outcome::WorkRanOut,
-        FoundBy::DebarAlone => Outcome::WorkBeyondTheReferenceRanOut,
+const fn work_ran_out_of(image: &WorkingImage<'_, '_>) -> Outcome {
+    if image.work_beyond_the_reference_ran_out() {
+        Outcome::WorkBeyondTheReferenceRanOut
+    } else {
+        Outcome::WorkRanOut
     }
 }
 
@@ -234,7 +237,7 @@ fn lzma_unpacked(
         match copied_over_the_working_image(earlier, image, room_left_under_the_bound) {
             CopyOver::Copied => {}
             CopyOver::PastTheDecoderBound => return Outcome::PastTheDecoderBound,
-            CopyOver::NotCopied if image.work_ran_out() => return work_ran_out_on(tried_by),
+            CopyOver::NotCopied if image.work_ran_out() => return work_ran_out_of(image),
             CopyOver::NotCopied => return Outcome::NamedButNotDecoded,
         }
     }
@@ -256,7 +259,7 @@ fn lzma_unpacked(
         LzmaDecoding::DecodedShort => true,
         LzmaDecoding::Failed => return Outcome::NamedButNotDecoded,
         LzmaDecoding::PastTheDecoderBound => return Outcome::PastTheDecoderBound,
-        LzmaDecoding::WorkRanOut => return work_ran_out_on(tried_by),
+        LzmaDecoding::WorkRanOut => return work_ran_out_of(image),
     };
     let decoded = Decoded {
         packed: executable.packed.get(skew_at..).unwrap_or_default(),
@@ -268,7 +271,7 @@ fn lzma_unpacked(
     };
     let unpacked = match rebuilt(&decoded, image, stub.output_length) {
         Some(made) => made.over_the_working_image(current_length),
-        None if image.work_ran_out() => return work_ran_out_on(tried_by),
+        None if image.work_ran_out() => return work_ran_out_of(image),
         None => UnpackedImage::InTheWorkingImage {
             length: current_length,
         },

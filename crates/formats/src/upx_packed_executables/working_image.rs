@@ -11,6 +11,8 @@ pub struct WorkingImage<'w, 'o> {
     meter: &'w Object<'o>,
     uncharged: u64,
     stopped_by: Option<InputError>,
+    charging_beyond_the_reference: bool,
+    stopped_beyond_the_reference: bool,
 }
 
 impl<'w, 'o> WorkingImage<'w, 'o> {
@@ -20,6 +22,8 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
             meter,
             uncharged: 0,
             stopped_by: None,
+            charging_beyond_the_reference: false,
+            stopped_beyond_the_reference: false,
         }
     }
 
@@ -73,16 +77,22 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         }
         let required = self.meter.work();
         required.charging_instead_while(beyond, || {
+            self.charging_beyond_the_reference = true;
             let done = attempt(self);
             if self.stopped_by.is_none() {
                 let _ = self.charge_what_is_due();
             }
+            self.charging_beyond_the_reference = false;
             done
         })
     }
 
     pub fn work_ran_out(&self) -> bool {
         self.stopped_by.is_some()
+    }
+
+    pub const fn work_beyond_the_reference_ran_out(&self) -> bool {
+        self.stopped_beyond_the_reference
     }
 
     pub fn lent<T>(
@@ -105,6 +115,7 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
             Ok(()) => Some(()),
             Err(error) => {
                 self.stopped_by = Some(error);
+                self.stopped_beyond_the_reference = self.charging_beyond_the_reference;
                 None
             }
         }
