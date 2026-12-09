@@ -475,9 +475,6 @@ impl Entries<'_> {
                 for limit in decoded.limits {
                     context.reached_silently(limit);
                 }
-                if let Some(limit) = decoded.refused_by_the_store {
-                    context.reached(limit);
-                }
                 decoded
                     .bytes
                     .map_or(EntryOutcome::NothingToScan, EntryOutcome::Decoded)

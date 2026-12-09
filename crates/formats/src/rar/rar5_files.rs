@@ -23,7 +23,6 @@ pub struct ArchiveDecoder {
 pub struct Decoded {
     pub bytes: Option<Rc<dyn ObjectBytes>>,
     pub limits: Vec<Limit>,
-    pub refused_by_the_store: Option<Limit>,
 }
 
 struct Packed<'o> {
@@ -60,7 +59,6 @@ impl ArchiveDecoder {
                     return Ok(Decoded {
                         bytes: None,
                         limits,
-                        refused_by_the_store: None,
                     });
                 }
             };
@@ -84,6 +82,9 @@ impl ArchiveDecoder {
         };
         let whole = self.decoded_into(&packed, data, compression, &mut sink);
         let finished = production.finished();
+        if let Some(limit) = refused_by_the_store {
+            context.reached(limit);
+        }
         if !whole? {
             limits.push(Limit::DamagedStructure);
         }
@@ -91,11 +92,7 @@ impl ArchiveDecoder {
             limits.push(cut_by(context));
         }
         let bytes = (finished.length() > 0 && refused_by_the_store.is_none()).then_some(finished);
-        Ok(Decoded {
-            bytes,
-            limits,
-            refused_by_the_store,
-        })
+        Ok(Decoded { bytes, limits })
     }
 
     pub fn decoded_comment(

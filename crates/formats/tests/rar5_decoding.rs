@@ -1910,3 +1910,56 @@ fn a_file_the_store_refuses_is_not_an_object_and_the_files_after_it_are_walked()
         walked.reached
     );
 }
+
+fn refusals_walking_with_work_and_a_store(
+    archive: Vec<u8>,
+    work: &WorkMeter,
+    store: &dyn ByteStore,
+) -> (Vec<Limit>, Result<(), ModuleError>) {
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let in_the_store =
+        || context(&held, &history, DEFAULT_DECODER_HISTORY).keeping_produced_bytes_in(store);
+    let mut reached = Vec::new();
+    let mut opening = in_the_store();
+    let opened = RAR_ARCHIVES.open(Object::held(archive, work.clone()), &mut opening);
+    reached.extend(refusals(opening));
+    let mut entries = match opened {
+        Ok(entries) => entries,
+        Err(error) => return (reached, Err(error)),
+    };
+    loop {
+        let mut walking = in_the_store();
+        let output = entries.next(&mut walking);
+        reached.extend(refusals(walking));
+        match output {
+            Ok(Some(_)) => {}
+            Ok(None) => return (reached, Ok(())),
+            Err(error) => return (reached, Err(error)),
+        }
+    }
+}
+
+#[test]
+fn a_store_refusal_is_named_though_the_work_then_runs_out_within_the_same_file() {
+    let contents = noise(1024 * 1024, 411);
+    let archive = one_file(
+        Entry::file("refused.bin", &contents)
+            .packed_as(compressed_blocks(&[Block::of(literals(&contents))])),
+    );
+    let whole = WorkMeter::unlimited();
+    let (reached, walk) =
+        refusals_walking_with_work_and_a_store(archive.clone(), &whole, &RefusingPast(0));
+    assert!(walk.is_ok(), "{walk:?}");
+    assert!(reached.contains(&Limit::SpillSpace), "{reached:?}");
+    let (reached, walk) = refusals_walking_with_work_and_a_store(
+        archive,
+        &WorkMeter::allowing(whole.spent() * 9 / 10),
+        &RefusingPast(0),
+    );
+    assert!(
+        matches!(walk, Err(ModuleError::Input(InputError::WorkSpent))),
+        "{walk:?}"
+    );
+    assert!(reached.contains(&Limit::SpillSpace), "{reached:?}");
+}
