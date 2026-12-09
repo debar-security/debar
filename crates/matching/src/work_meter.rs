@@ -491,7 +491,9 @@ impl WorkMeter {
     #[must_use]
     #[inline]
     pub fn ran_out(&self) -> bool {
-        self.tally.spent_parts.get() >= self.tally.checked_past.get() && self.ran_out_at_a_check()
+        (self.tally.redirected.get()
+            || self.tally.spent_parts.get() >= self.tally.checked_past.get())
+            && self.ran_out_at_a_check()
     }
 
     #[cold]
@@ -691,6 +693,19 @@ mod tests {
         captured.charge(1);
         assert_eq!(captured.spent(), 1);
         assert_eq!(reader.spent(), 1);
+    }
+
+    #[test]
+    fn a_meter_charging_another_sees_that_meter_run_out_even_while_unstopped() {
+        let captured = WorkMeter::allowing(1_000);
+        let reader = WorkMeter::allowing(1);
+        captured.charging_instead_while(&reader, || {
+            let refused = captured.charge_bytes_within_the_budget(ByteWork::Decoded, 1_024);
+            assert!(matches!(refused, Err(InputError::WorkSpent)));
+            assert!(captured.ran_out());
+            captured.unstopped_while(|| assert!(captured.ran_out()));
+            assert!(captured.ran_out());
+        });
     }
 
     #[test]
