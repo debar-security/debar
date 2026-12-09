@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use memmap2::{Advice, Mmap};
 
-use crate::directory_descriptor::{DirectoryDescriptor, PrivateFileFault};
+use crate::directory_descriptor::{DirectoryDescriptor, NOT_WAITING_ON_A_PIPE, PrivateFileFault};
 use crate::effective_user::EffectiveUser;
 use crate::filesystem::{FileIdentity, FilesystemError, Operation};
 use crate::randomness::{RandomnessUnavailable, random_name};
@@ -452,7 +452,7 @@ impl UnchangeableFile {
         Self::checked(
             OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_NONBLOCK)
+                .custom_flags(NOT_WAITING_ON_A_PIPE)
                 .open(path),
             path,
         )

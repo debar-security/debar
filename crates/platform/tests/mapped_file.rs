@@ -70,7 +70,6 @@ fn a_mapped_file_shows_the_bytes_written_to_it() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "Miri cannot open with O_NONBLOCK")]
 fn an_empty_file_maps_to_no_bytes() {
     let path = scratch_directory("mapped_empty").join("image");
     write(&path, &[]);
@@ -83,7 +82,6 @@ fn an_empty_file_maps_to_no_bytes() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "Miri cannot open with O_NONBLOCK")]
 fn a_missing_file_cannot_be_mapped() {
     let path = scratch_directory("mapped_missing").join("absent");
 
@@ -115,7 +113,6 @@ fn advice_is_accepted_inside_the_file_and_refused_outside_it() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "Miri cannot open with O_NONBLOCK")]
 fn a_file_anyone_may_write_is_never_mapped() {
     let path = scratch_directory("mapped_writable").join("image");
     write(&path, b"bytes that could change beneath the mapping");
@@ -128,7 +125,6 @@ fn a_file_anyone_may_write_is_never_mapped() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "Miri cannot open with O_NONBLOCK")]
 fn a_file_only_its_owner_may_write_is_never_mapped() {
     let path = scratch_directory("mapped_owner_writable").join("image");
     write(&path, b"bytes its owner could change");
@@ -160,7 +156,6 @@ fn a_file_owned_by_another_user_is_never_mapped() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "Miri cannot open with O_NONBLOCK")]
 fn a_directory_is_never_mapped() {
     let directory = scratch_directory("mapped_directory");
 
