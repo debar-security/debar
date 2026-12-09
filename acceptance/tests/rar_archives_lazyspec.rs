@@ -816,7 +816,7 @@ fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
         ] {
             let (directory, compiled) = databases(
                 "rar-volume-skipped",
-                "Test.After:CL_TYPE_RAR:*:^(after\\.txt|later\\.bin|huge\\.bin)$:*:*:*:*:*:\n",
+                "Test.Split:CL_TYPE_RAR:*:^(folder|big\\.bin|secret\\.bin)$:*:*:*:1:*:\nTest.After:CL_TYPE_RAR:*:^(after\\.txt|later\\.bin|huge\\.bin)$:*:*:*:*:*:\n",
             );
             let volume = Archive::new(
                 format,
@@ -845,14 +845,25 @@ fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
             let reported = every_detection(&found);
             let alerts_of_its_own = skipped.declared_size.is_some();
             assert!(
-                !reported.contains(&"Test.After.UNOFFICIAL".to_owned())
+                reported.contains(&"Test.Split.UNOFFICIAL".to_owned())
+                    && !reported.contains(&"Test.After.UNOFFICIAL".to_owned())
                     && (alerts_of_its_own
                         || !reported.iter().any(|name| name.starts_with("Heuristics."))),
                 "{REQUIREMENT} {format:?} {skipped:?} {reported:?}"
             );
+            let named: &[&str] = if skipped.encrypted {
+                &["encrypted", "missing-volume"]
+            } else if skipped.declared_size.is_some() {
+                &["file-size", "missing-volume"]
+            } else {
+                &["missing-volume"]
+            };
+            let reached = limits(&found[0]);
             assert!(
-                limits(&found[0]).contains(&"missing-volume".to_owned()),
-                "{REQUIREMENT} {format:?}"
+                named
+                    .iter()
+                    .all(|limit| reached.contains(&(*limit).to_owned())),
+                "{REQUIREMENT} {format:?} {skipped:?} {reached:?}"
             );
 
             let native = debar_scan(
@@ -928,6 +939,48 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
 
     entries_past_a_split_entry_in_a_volume_are_extra_content();
     entries_past_a_split_file_in_a_volume_are_tested_and_scanned();
+    every_entry_continued_from_an_earlier_volume_but_a_link_names_a_missing_volume();
+}
+
+fn every_entry_continued_from_an_earlier_volume_but_a_link_names_a_missing_volume() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let (directory, compiled) = databases(
+        "rar-volume-continued",
+        "Test.Never:CL_TYPE_RAR:*:^never$:*:*:*:*:*:\n",
+    );
+    for format in Format::ALL {
+        for (continued, also_named) in [
+            (Entry::directory("folder").continued_from_before(), None),
+            (
+                Entry::file("secret.bin", b"encrypted bytes")
+                    .encrypted()
+                    .continued_from_before(),
+                Some("encrypted"),
+            ),
+            (
+                Entry::file("big.bin", b"declared larger than allowed")
+                    .declaring(1_000_000)
+                    .continued_from_before(),
+                Some("file-size"),
+            ),
+        ] {
+            let archive = rar_archive(format, std::slice::from_ref(&continued));
+
+            let found = objects(
+                &directory,
+                &compiled.image,
+                &archive,
+                &["--max-file-size", "100000"],
+            );
+
+            let reached = limits(&found[0]);
+            assert!(
+                reached.contains(&"missing-volume".to_owned())
+                    && also_named.is_none_or(|limit| reached.contains(&limit.to_owned())),
+                "{REQUIREMENT} {format:?} {continued:?} {reached:?}"
+            );
+        }
+    }
 }
 
 fn entries_past_a_split_file_in_a_volume_are_tested_and_scanned() {
@@ -955,7 +1008,7 @@ fn entries_past_a_split_file_in_a_volume_are_tested_and_scanned() {
         ] {
             let (directory, compiled) = databases(
                 "rar-volume-extracted",
-                "Test.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:*:*:*:\n",
+                "Test.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:*:2:*:\n",
             );
             let volume = Archive::new(format, &[split.clone(), Entry::file("after.txt", &after)])
                 .marked_as_a_volume()
@@ -968,8 +1021,9 @@ fn entries_past_a_split_file_in_a_volume_are_tested_and_scanned() {
                 [sha256(&after)],
                 "{REQUIREMENT} {format:?} {split:?}"
             );
-            assert!(
-                every_detection(&found).contains(&"Test.After.UNOFFICIAL".to_owned()),
+            assert_eq!(
+                distinct(&found[0]),
+                ["Test.After.UNOFFICIAL", "Test.Member.UNOFFICIAL"],
                 "{REQUIREMENT} {format:?} {split:?}"
             );
             assert_eq!(

@@ -398,6 +398,9 @@ impl<'o> Entries<'o> {
             self.not_scanned(NotScanned::EncryptedByAnUnknownVersion, context);
         }
         let outcome = self.outcome_of(file, context);
+        if names_a_missing_volume_beside(file, &outcome) {
+            self.not_scanned(NotScanned::MissingVolume, context);
+        }
         self.hand_on(outcome, context);
     }
 
@@ -591,6 +594,20 @@ enum EntryOutcome {
     NotScanned(NotScanned),
     SkippedWhereTheRequiredWalkEnds(Option<NotScanned>),
     WalkEnded,
+}
+
+fn names_a_missing_volume_beside(file: &FileHeader, outcome: &EntryOutcome) -> bool {
+    let split = file.split_before || file.split_after;
+    let not_a_link = match file.entry {
+        EntryKind::File | EntryKind::Directory => true,
+        EntryKind::Link => false,
+    };
+    let named_already = match outcome {
+        EntryOutcome::NotScanned(reason) => *reason == NotScanned::MissingVolume,
+        EntryOutcome::SkippedWhereTheRequiredWalkEnds(_) | EntryOutcome::WalkEnded => true,
+        EntryOutcome::Scanned(_) | EntryOutcome::CutShort(_) | EntryOutcome::NothingToScan => false,
+    };
+    split && not_a_link && !named_already
 }
 
 impl EntryOutcome {
