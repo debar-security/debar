@@ -25,7 +25,7 @@ pub use debar_matching::{ScanStop, StopReason};
 pub use debar_platform::spill::Shortage;
 pub use format_modules::FormatModules;
 pub use matched_content::{MatchedContent, ScanEnding, matched_content};
-pub use not_scanned::{ContentNotScanned, NotScannedCause};
+pub use not_scanned::{ContentNotScanned, NotScannedCause, WhatWasNotScanned};
 pub use object_bytes::ObjectBytes;
 pub use process_spill::{DEFAULT_SPILL_DIRECTORY, ProcessSpill};
 pub use report::{
