@@ -1,18 +1,19 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use memmap2::{Advice, Mmap};
 
-use crate::directory_descriptor::{DirectoryDescriptor, PrivateFileFault};
+use crate::directory_descriptor::{DirectoryDescriptor, NOT_WAITING_ON_A_PIPE, PrivateFileFault};
 use crate::effective_user::EffectiveUser;
+use crate::filesystem::{FileIdentity, FilesystemError, Operation};
 use crate::randomness::{RandomnessUnavailable, random_name};
 
 const ANY_WRITE_PERMISSION: u32 = 0o222;
@@ -110,6 +111,12 @@ impl fmt::Display for FilesystemType {
 pub struct MappedFile {
     contents: Contents,
     placement: Placement,
+    source: Source,
+}
+
+enum Source {
+    MappedInPlace(FileIdentity),
+    CopiedFrom(File),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +159,10 @@ pub enum MappingError {
         reason: io::Error,
     },
     Filesystem {
+        path: PathBuf,
+        reason: io::Error,
+    },
+    SourceUninspectable {
         path: PathBuf,
         reason: io::Error,
     },
@@ -269,6 +280,11 @@ impl fmt::Display for MappingError {
                 "cannot tell which filesystem holds {}: {reason}",
                 path.display()
             ),
+            Self::SourceUninspectable { path, reason } => write!(
+                formatter,
+                "cannot read the identity of the file {} was copied from: {reason}",
+                path.display()
+            ),
             Self::NotCopied {
                 path,
                 copy_directory,
@@ -292,11 +308,16 @@ impl std::error::Error for MappingError {}
 
 impl MappedFile {
     pub fn open(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
-        Self::map(&Mappable::in_place_or_copied(path, rules)?, path)
+        Self::map(Mappable::in_place_or_copied(path, rules)?, path)
+    }
+
+    pub fn open_in(place: &MappingPlace, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
+        let source = UnchangeableFile::open_in(place)?;
+        Self::map(Mappable::placed(source, &place.path, rules)?, &place.path)
     }
 
     pub fn open_copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
-        Self::map(&Mappable::copied(path, rules)?, path)
+        Self::map(Mappable::copied(path, rules)?, path)
     }
 
     #[must_use]
@@ -304,12 +325,26 @@ impl MappedFile {
         self.placement
     }
 
-    fn map(mappable: &Mappable, path: &Path) -> Result<Self, MappingError> {
+    pub fn source_identity(&self, path: &Path) -> Result<FileIdentity, MappingError> {
+        match &self.source {
+            Source::MappedInPlace(identity) => Ok(*identity),
+            Source::CopiedFrom(held_open) => held_open
+                .metadata()
+                .map(|metadata| FileIdentity::of(&metadata))
+                .map_err(|reason| MappingError::SourceUninspectable {
+                    path: path.to_path_buf(),
+                    reason,
+                }),
+        }
+    }
+
+    fn map(mappable: Mappable, path: &Path) -> Result<Self, MappingError> {
         let placement = mappable.placement;
         if mappable.length == 0 {
             return Ok(Self {
                 contents: Contents::Empty,
                 placement,
+                source: mappable.source,
             });
         }
         // SAFETY: a Mappable is either a regular file opened read-only, whose mode gave no
@@ -328,6 +363,7 @@ impl MappedFile {
         Ok(Self {
             contents: Contents::Mapped(mapping),
             placement,
+            source: mappable.source,
         })
     }
 
@@ -361,18 +397,80 @@ impl MappedFile {
     }
 }
 
-struct UnchangeableFile {
-    file: File,
-    length: u64,
+pub struct MappingPlace {
+    folder: DirectoryDescriptor,
+    name: OsString,
+    path: PathBuf,
 }
 
-impl UnchangeableFile {
-    fn open(path: &Path) -> Result<Self, MappingError> {
+impl MappingPlace {
+    pub fn hold(path: &Path) -> Result<Self, MappingError> {
         let failed = |reason| MappingError::Open {
             path: path.to_path_buf(),
             reason,
         };
-        let file = File::open(path).map_err(failed)?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| failed(io::Error::from(io::ErrorKind::InvalidInput)))?;
+        let folder = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        Ok(Self {
+            folder: DirectoryDescriptor::open(folder).map_err(failed)?,
+            name: name.to_os_string(),
+            path: path.to_path_buf(),
+        })
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn identity(&self) -> Result<Option<FileIdentity>, FilesystemError> {
+        match self.folder.identity_of_child_reached(&self.name) {
+            Ok(metadata) => Ok(Some(FileIdentity::of(&metadata))),
+            Err(reason) if reason.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(reason) => Err(FilesystemError {
+                operation: Operation::Inspect,
+                path: self.path.clone(),
+                reason,
+            }),
+        }
+    }
+}
+
+struct UnchangeableFile {
+    file: File,
+    length: u64,
+    identity: FileIdentity,
+}
+
+impl UnchangeableFile {
+    fn open(path: &Path) -> Result<Self, MappingError> {
+        Self::checked(
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(NOT_WAITING_ON_A_PIPE)
+                .open(path),
+            path,
+        )
+    }
+
+    fn open_in(place: &MappingPlace) -> Result<Self, MappingError> {
+        Self::checked(
+            place.folder.open_child_without_waiting(&place.name),
+            &place.path,
+        )
+    }
+
+    fn checked(opened: io::Result<File>, path: &Path) -> Result<Self, MappingError> {
+        let failed = |reason| MappingError::Open {
+            path: path.to_path_buf(),
+            reason,
+        };
+        let file = opened.map_err(failed)?;
         let metadata = file.metadata().map_err(failed)?;
         if !metadata.file_type().is_file() {
             return Err(MappingError::NotARegularFile {
@@ -395,6 +493,7 @@ impl UnchangeableFile {
         Ok(Self {
             file,
             length: metadata.len(),
+            identity: FileIdentity::of(&metadata),
         })
     }
 }
@@ -403,58 +502,73 @@ struct Mappable {
     file: File,
     length: u64,
     placement: Placement,
+    source: Source,
 }
 
 impl Mappable {
     fn in_place_or_copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
-        let source = UnchangeableFile::open(path)?;
+        Self::placed(UnchangeableFile::open(path)?, path, rules)
+    }
+
+    fn placed(
+        source: UnchangeableFile,
+        path: &Path,
+        rules: &MappingRules<'_>,
+    ) -> Result<Self, MappingError> {
         if source.length == 0 {
-            return Ok(Self {
-                file: source.file,
-                length: 0,
-                placement: Placement::InPlace,
-            });
+            return Ok(Self::in_place(source));
         }
         let filesystem = filesystem_holding(&source.file, path)?;
         if filesystem.is_mapped_in_place() {
-            Ok(Self {
-                file: source.file,
-                length: source.length,
-                placement: Placement::InPlace,
-            })
+            Ok(Self::in_place(source))
         } else {
-            Self::copy(&source, filesystem, path, rules, open_private_copy)
+            Self::copy(source, filesystem, path, rules, open_private_copy)
+        }
+    }
+
+    fn in_place(source: UnchangeableFile) -> Self {
+        Self {
+            file: source.file,
+            length: source.length,
+            placement: Placement::InPlace,
+            source: Source::MappedInPlace(source.identity),
         }
     }
 
     fn copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
         let source = UnchangeableFile::open(path)?;
         let filesystem = filesystem_holding(&source.file, path)?;
-        Self::copy(&source, filesystem, path, rules, open_private_copy)
+        Self::copy(source, filesystem, path, rules, open_private_copy)
     }
 
     fn copy(
-        source: &UnchangeableFile,
+        source: UnchangeableFile,
         copied_from: FilesystemType,
         path: &Path,
         rules: &MappingRules<'_>,
         open_copy: OpenCopy,
     ) -> Result<Self, MappingError> {
-        Self::copy_or_refuse(source, copied_from, rules, open_copy).map_err(|refusal| {
-            MappingError::NotCopied {
-                path: path.to_path_buf(),
-                copy_directory: rules.copy_directory.to_path_buf(),
-                refusal,
-            }
+        let (file, length) =
+            Self::copy_or_refuse(&source, rules, open_copy).map_err(|refusal| {
+                MappingError::NotCopied {
+                    path: path.to_path_buf(),
+                    copy_directory: rules.copy_directory.to_path_buf(),
+                    refusal,
+                }
+            })?;
+        Ok(Self {
+            file,
+            length,
+            placement: Placement::PrivateCopy { copied_from },
+            source: Source::CopiedFrom(source.file),
         })
     }
 
     fn copy_or_refuse(
         source: &UnchangeableFile,
-        copied_from: FilesystemType,
         rules: &MappingRules<'_>,
         open_copy: OpenCopy,
-    ) -> Result<Self, CopyRefusal> {
+    ) -> Result<(File, u64), CopyRefusal> {
         if source.length > rules.largest_copied {
             return Err(CopyRefusal::TooLarge {
                 length: source.length,
@@ -490,11 +604,7 @@ impl Mappable {
                 copied,
             });
         }
-        Ok(Self {
-            file: copy,
-            length: copied,
-            placement: Placement::PrivateCopy { copied_from },
-        })
+        Ok((copy, copied))
     }
 }
 
@@ -633,8 +743,8 @@ mod tests {
         for open_copy in both_ways {
             let source = UnchangeableFile::open(&image).unwrap();
             let copied =
-                Mappable::copy(&source, FilesystemType(0), &image, &rules, open_copy).unwrap();
-            let mapped = MappedFile::map(&copied, &image).unwrap();
+                Mappable::copy(source, FilesystemType(0), &image, &rules, open_copy).unwrap();
+            let mapped = MappedFile::map(copied, &image).unwrap();
             assert_eq!(mapped.bytes(), declaring_its_length(4096).as_slice());
         }
     }
@@ -727,16 +837,21 @@ mod tests {
 
         let source = UnchangeableFile::open(&image).unwrap();
         let copied = Mappable::copy(
-            &source,
+            source,
             FilesystemType(0),
             &image,
             &rules,
             open_unlinked_copy,
         )
         .unwrap();
-        let mapped = MappedFile::map(&copied, &image).unwrap();
+        let mapped = MappedFile::map(copied, &image).unwrap();
         let names_left = std::fs::read_dir(&copy_directory).unwrap().count();
         let bytes = mapped.bytes().to_vec();
+        let source_identity = crate::filesystem::identity_of(&image).unwrap();
+        assert_eq!(
+            Some(mapped.source_identity(&image).unwrap()),
+            source_identity
+        );
         drop(mapped);
         std::fs::remove_dir_all(&scratch).unwrap();
 
