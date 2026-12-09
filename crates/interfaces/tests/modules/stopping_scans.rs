@@ -135,8 +135,22 @@ impl<'i> Scanning<'i> {
     pub fn unstopped(&self, object: &[u8], given: &[(&str, &str)]) -> Scanned {
         let stop = ScanStop::new();
         let bytes = counting(object, stop.clone(), StopReason::ShuttingDown, NEVER);
-        let mut finishing = Finishing::watching(stop);
+        let mut finishing = Finishing::watching(stop, None);
         let report = scan(self.image, &bytes, &self.settings(given), &mut finishing);
+        Scanned::from(report, &bytes, &finishing)
+    }
+
+    pub fn stopped_as_an_object_finishes(
+        &self,
+        object: &[u8],
+        given: &[(&str, &str)],
+        at: (u32, StopReason),
+    ) -> Scanned {
+        let stop = ScanStop::new();
+        let bytes = counting(object, stop.clone(), StopReason::ShuttingDown, NEVER);
+        let mut finishing = Finishing::watching(stop.clone(), Some(at));
+        let settings = self.settings(given);
+        let report = scan_unless_stopped(self.image, &bytes, &settings, &stop, &mut finishing);
         Scanned::from(report, &bytes, &finishing)
     }
 
@@ -149,7 +163,7 @@ impl<'i> Scanning<'i> {
     ) -> Scanned {
         let (at_read, reason) = at;
         let bytes = counting(object, stop.clone(), reason, at_read);
-        let mut finishing = Finishing::watching(stop.clone());
+        let mut finishing = Finishing::watching(stop.clone(), None);
         let settings = self.settings(given);
         let report = scan_unless_stopped(self.image, &bytes, &settings, stop, &mut finishing);
         Scanned::from(report, &bytes, &finishing)
@@ -178,13 +192,19 @@ impl<'i> Scanning<'i> {
 
 struct Finishing {
     stop: ScanStop,
+    stopping_at: Option<(u32, StopReason)>,
+    finished: u32,
+    top_level_finished_as: Option<u32>,
     cacheable_once_asked_to_stop: u32,
 }
 
 impl Finishing {
-    fn watching(stop: ScanStop) -> Self {
+    fn watching(stop: ScanStop, stopping_at: Option<(u32, StopReason)>) -> Self {
         Self {
             stop,
+            stopping_at,
+            finished: 0,
+            top_level_finished_as: None,
             cacheable_once_asked_to_stop: 0,
         }
     }
@@ -194,6 +214,15 @@ impl ObjectObserver for Finishing {
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
         if object.cacheable && self.stop.requested().is_some() {
             self.cacheable_once_asked_to_stop += 1;
+        }
+        self.finished += 1;
+        if object.parent.is_none() {
+            self.top_level_finished_as = Some(self.finished);
+        }
+        if let Some((at_finish, reason)) = self.stopping_at
+            && at_finish == self.finished
+        {
+            self.stop.request(reason);
         }
     }
 }
@@ -226,6 +255,8 @@ pub struct Scanned {
     pub reads: u64,
     pub work_after_the_request: Option<u64>,
     pub cacheable_once_asked_to_stop: u32,
+    pub finished: u32,
+    pub top_level_finished_as: Option<u32>,
 }
 
 impl Scanned {
@@ -239,6 +270,8 @@ impl Scanned {
             reads: bytes.reads.get(),
             work_after_the_request,
             cacheable_once_asked_to_stop: finishing.cacheable_once_asked_to_stop,
+            finished: finishing.finished,
+            top_level_finished_as: finishing.top_level_finished_as,
         }
     }
 

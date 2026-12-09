@@ -25,6 +25,10 @@ impl Ledger {
         self.work.stopped_for()
     }
 
+    pub(crate) fn asked_to_stop(&self) -> bool {
+        self.work.asked_to_stop()
+    }
+
     pub(crate) fn admits_a_level_below(&self, depth: u32) -> Result<(), Limit> {
         if depth >= self.limits.deepest_level.level() {
             return Err(Limit::DeepestLevel);

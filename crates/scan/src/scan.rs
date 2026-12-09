@@ -1571,7 +1571,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn finish_layer(&mut self) {
-        if self.ledger.stopped_for().is_some() {
+        if self.ledger.asked_to_stop() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
         }
         let layer = self.layers.current();

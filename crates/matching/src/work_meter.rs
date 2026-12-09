@@ -182,8 +182,23 @@ impl WorkMeter {
 
     #[must_use]
     pub fn stopped_for(&self) -> Option<StopReason> {
+        self.tally.stopped_for.get()
+    }
+
+    #[must_use]
+    pub fn asked_to_stop(&self) -> bool {
+        self.tally
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.requested().is_some())
+    }
+
+    fn stop_seen_now(&self) -> Option<StopReason> {
         if let Some(reason) = self.tally.stopped_for.get() {
             return Some(reason);
+        }
+        if self.refused_before_any_stop() {
+            return None;
         }
         let reason = self.tally.stop.as_ref()?.checked_at_work(self.spent())?;
         self.tally.stopped_for.set(Some(reason));
@@ -225,7 +240,7 @@ impl WorkMeter {
 
     #[must_use]
     pub fn reserve(&self, most_units: u64) -> u64 {
-        if self.stopped_for().is_some() {
+        if self.stop_seen_now().is_some() {
             return 0;
         }
         let charging = self.tally.charging.get();
@@ -313,7 +328,7 @@ impl WorkMeter {
     #[cold]
     #[inline(never)]
     fn charged_at_a_check(&self, spent: u64) -> Result<(), InputError> {
-        if self.stopped_for().is_some() {
+        if self.stop_seen_now().is_some() {
             return Err(InputError::WorkSpent);
         }
         self.stop_checked_at(spent);
@@ -388,10 +403,17 @@ impl WorkMeter {
 
     #[must_use]
     pub fn ran_out(&self) -> bool {
-        self.stopped_for().is_some()
-            || (self.tally.charging.get()
-                && self.tally.stopping.get()
-                && self.spent_past_the_allowance(self.tally.spent_parts.get()))
+        self.stop_seen_now().is_some() || self.past_the_allowance_while_stopping()
+    }
+
+    fn past_the_allowance_while_stopping(&self) -> bool {
+        self.tally.charging.get()
+            && self.tally.stopping.get()
+            && self.spent_past_the_allowance(self.tally.spent_parts.get())
+    }
+
+    fn refused_before_any_stop(&self) -> bool {
+        self.tally.spent_parts.get() & WORK_REFUSED != 0 || self.past_the_allowance_while_stopping()
     }
 }
 

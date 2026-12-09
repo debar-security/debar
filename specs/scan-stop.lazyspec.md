@@ -15,7 +15,7 @@ What a scan does when something outside it, on another thread, asks it to stop: 
 - A stopped scan names neither the `scan-time` limit nor its alert, however little of `limits.scan-time` it spent.
 - No object it finishes once it is asked to stop is reported cacheable, so a result it cut short is never kept as an object's whole result.
 - When asked to stop twice, it names the reason it was asked for first.
-- A scan that finishes before it next checks for the stop gives the result it gives unstopped.
+- A stop asked for after the scan last checks for one, as once it has finished or once `limits.scan-time` has ended it, is ignored: the scan gives the result it gives unstopped, with one reason for how it ended.
 
 ## A Scan Asked To Stop Ends Within A Bounded Amount Of Work
 

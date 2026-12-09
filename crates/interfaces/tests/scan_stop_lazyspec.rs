@@ -95,6 +95,44 @@ fn a_scan_asked_to_stop_ends_with_a_result_naming_why_and_is_never_clean() {
         );
     }
 
+    let compressed = compressed_file();
+    for (name, late_file, given) in [
+        ("finished", &file, &[][..]),
+        ("finished compressed", &compressed, &[][..]),
+        ("cut by the scan time", &file, &CUT_BY_THE_SCAN_TIME[..]),
+        (
+            "compressed, cut by the scan time",
+            &compressed,
+            &CUT_BY_THE_SCAN_TIME[..],
+        ),
+    ] {
+        let unstopped = scanning.unstopped(late_file, given);
+        assert_eq!(
+            unstopped.names_the_scan_time(),
+            !given.is_empty(),
+            "{REQUIREMENT}: {name}: {}",
+            unstopped.summary()
+        );
+        let finished_as = unstopped.top_level_finished_as.unwrap();
+        for at_finish in 1..=unstopped.finished {
+            for reason in REASONS {
+                let late =
+                    scanning.stopped_as_an_object_finishes(late_file, given, (at_finish, reason));
+                let ignored = late.summary() == unstopped.summary();
+                assert!(
+                    ignored || (stopped_for(&late) == Some(reason) && !late.names_the_scan_time()),
+                    "{REQUIREMENT}: {name}, stopped as object {at_finish} finished: {}",
+                    late.summary()
+                );
+                assert!(
+                    ignored || at_finish != finished_as,
+                    "{REQUIREMENT}: {name}, stopped once the scan finished: {}",
+                    late.summary()
+                );
+            }
+        }
+    }
+
     let asked_twice = ScanStop::new();
     asked_twice.request(StopReason::ScanWallTime);
     asked_twice.request(StopReason::ShuttingDown);
