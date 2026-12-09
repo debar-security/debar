@@ -270,9 +270,13 @@ impl Child {
     }
 }
 
-const fn ends_the_scan(limit: Limit) -> bool {
+const fn ends_the_scan(content: Content, limit: Limit) -> bool {
     match limit {
-        Limit::ScanTime | Limit::AddedScanTime => true,
+        Limit::ScanTime => true,
+        Limit::AddedScanTime => match content {
+            Content::Extra => true,
+            Content::Required => false,
+        },
         Limit::LargestFile
         | Limit::LargestScan
         | Limit::MostFiles
@@ -452,7 +456,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         {
             let limit = self.as_reached(limit);
             self.record_the_limit_at(limit, place.parent());
-            return Ok(if ends_the_scan(limit) {
+            return Ok(if ends_the_scan(self.content, limit) {
                 Flow::Abort
             } else {
                 Flow::Continue
@@ -1974,7 +1978,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let limit = self.as_reached(limit);
         self.record_the_limit(limit);
         let flow = self.alert_the_limit(limit)?;
-        Ok(if ends_the_scan(limit) {
+        Ok(if ends_the_scan(self.content, limit) {
             Flow::Abort
         } else {
             flow

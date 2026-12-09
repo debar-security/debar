@@ -480,3 +480,43 @@ fn a_file_that_cannot_be_read_while_its_extra_content_is_scanned_fails_the_scan(
         "{report:?}"
     );
 }
+
+#[test]
+fn added_scan_time_a_module_reports_while_required_content_is_scanned_ends_nothing() {
+    let container = ContainerWriter::new()
+        .added_scan_time_spent()
+        .stored(LATER_BODY)
+        .end()
+        .finish();
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Later", LATER_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        ..ScanSettings::default()
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&container),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+
+    assert_eq!(
+        names_reported(&report),
+        ["Test.Later", "Test.Later"],
+        "the top-level object and the stored member: {report:?}"
+    );
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::AddedScanTime),
+        "{:?}",
+        report.limits
+    );
+}
