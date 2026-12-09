@@ -194,6 +194,7 @@ pub struct KindFoundBeyondTheReference {
     pub scanned_as: ObjectKind,
     pub gate: EngineFeature,
     pub mark: &'static [u8],
+    pub priority: u32,
 }
 
 pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 1] =
@@ -203,6 +204,7 @@ pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 1] =
         scanned_as: ObjectKind::Rar,
         gate: EngineFeature::ArchiveRar,
         mark: b"Rar!\x1a\x07\x01\x00",
+        priority: 1_000,
     }];
 
 const MASTER_BOOT_RECORD_NUMBER: u32 = 560;
@@ -427,6 +429,7 @@ fn beyond_the_reference(found: &KindFoundBeyondTheReference) -> KindDescription 
         format_name: found.format_name.to_owned(),
         groups: vec![GENERIC_GROUP],
         recognition: RecognitionRank {
+            priority: found.priority,
             left_for_the_full_scan: true,
             found_by: FoundBy::DebarAlone,
             ..RecognitionRank::default()
