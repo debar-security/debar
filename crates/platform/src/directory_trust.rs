@@ -28,7 +28,16 @@ pub(crate) enum DirectoryRefusal {
     Failed(io::Error),
 }
 
-pub(crate) fn open_trusted_directory(path: &Path) -> Result<DirectoryDescriptor, DirectoryRefusal> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrustedAlong {
+    TheDirectoryAlone,
+    EveryDirectoryOfItsPath,
+}
+
+pub(crate) fn open_trusted_directory(
+    path: &Path,
+    along: TrustedAlong,
+) -> Result<DirectoryDescriptor, DirectoryRefusal> {
     let from_the_root;
     let path = if path.is_absolute() {
         path
@@ -41,7 +50,10 @@ pub(crate) fn open_trusted_directory(path: &Path) -> Result<DirectoryDescriptor,
     let start = Path::new(ROOT);
     let mut reached = start.to_path_buf();
     let mut directory = DirectoryDescriptor::open(start).map_err(DirectoryRefusal::Failed)?;
-    trusted_as_reached(&directory, &reached)?;
+    let every_directory = along == TrustedAlong::EveryDirectoryOfItsPath;
+    if every_directory {
+        trusted_as_reached(&directory, &reached)?;
+    }
     for component in path.components() {
         match component {
             Component::RootDir | Component::Prefix(_) | Component::CurDir => {}
@@ -63,10 +75,13 @@ pub(crate) fn open_trusted_directory(path: &Path) -> Result<DirectoryDescriptor,
                     }
                     Err(reason) => return Err(DirectoryRefusal::Failed(reason)),
                 };
-                trusted_as_reached(&directory, &reached)?;
+                if every_directory {
+                    trusted_as_reached(&directory, &reached)?;
+                }
             }
         }
     }
+    trusted_as_reached(&directory, &reached)?;
     directory
         .opened_for_reading()
         .map_err(DirectoryRefusal::Failed)
@@ -115,7 +130,7 @@ fn why_not_trusted(directory: &Metadata) -> Option<NotTrustedBecause> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{DirectoryRefusal, NotTrustedBecause, open_trusted_directory};
+    use super::{DirectoryRefusal, NotTrustedBecause, TrustedAlong, open_trusted_directory};
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
@@ -131,15 +146,18 @@ mod tests {
         std::fs::create_dir_all(base.join("real/inner")).unwrap();
         std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
 
-        assert!(open_trusted_directory(&base.join("real/inner")).is_ok());
+        assert!(
+            open_trusted_directory(&base.join("real/inner"), TrustedAlong::TheDirectoryAlone)
+                .is_ok()
+        );
         for through_a_link in [base.join("link"), base.join("link/inner")] {
             assert!(matches!(
-                open_trusted_directory(&through_a_link),
+                open_trusted_directory(&through_a_link, TrustedAlong::TheDirectoryAlone),
                 Err(DirectoryRefusal::NotTrusted { because: NotTrustedBecause::ALinkInItsPath(link), .. }) if link == base.join("link")
             ));
         }
         assert!(matches!(
-            open_trusted_directory(&base.join("real/..")),
+            open_trusted_directory(&base.join("real/.."), TrustedAlong::TheDirectoryAlone),
             Err(DirectoryRefusal::NotTrusted {
                 because: NotTrustedBecause::AParentStepInItsPath,
                 ..
@@ -156,7 +174,7 @@ mod tests {
     #[ignore = "run only by a_path_through_an_ancestor_another_user_may_only_search_is_opened"]
     fn opens_the_path_it_is_handed_as_another_user() {
         let path = std::env::var_os(PATH_TO_OPEN).unwrap();
-        assert!(open_trusted_directory(Path::new(&path)).is_ok());
+        assert!(open_trusted_directory(Path::new(&path), TrustedAlong::TheDirectoryAlone).is_ok());
     }
 
     #[test]
@@ -201,22 +219,57 @@ mod tests {
         miri,
         ignore = "Miri cannot open with O_PATH or tell the effective user"
     )]
-    fn a_directory_whose_ancestor_others_may_rearrange_is_refused_naming_the_ancestor() {
+    fn an_ancestor_others_may_rearrange_is_refused_naming_it_only_when_every_directory_is_checked()
+    {
         let base =
             std::env::temp_dir().join(format!("debar-trust-ancestor-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let open_to_all = base.join("open-to-all");
         std::fs::create_dir_all(open_to_all.join("mine")).unwrap();
         std::fs::set_permissions(&open_to_all, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(
+            open_trusted_directory(&open_to_all.join("mine"), TrustedAlong::TheDirectoryAlone)
+                .is_ok()
+        );
         assert!(matches!(
-            open_trusted_directory(&open_to_all.join("mine")),
+            open_trusted_directory(&open_to_all.join("mine"), TrustedAlong::EveryDirectoryOfItsPath),
             Err(DirectoryRefusal::NotTrusted {
                 at,
                 because: NotTrustedBecause::WritableByOthersWithoutStickyBit,
             }) if at == open_to_all
         ));
         std::fs::set_permissions(&open_to_all, std::fs::Permissions::from_mode(0o1777)).unwrap();
-        assert!(open_trusted_directory(&open_to_all.join("mine")).is_ok());
+        assert!(
+            open_trusted_directory(
+                &open_to_all.join("mine"),
+                TrustedAlong::EveryDirectoryOfItsPath
+            )
+            .is_ok()
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot open with O_PATH or tell the effective user"
+    )]
+    fn an_ancestor_another_user_owns_is_refused_only_when_every_directory_is_checked() {
+        const ANOTHER_USER: u32 = 54_321;
+        let base = std::env::temp_dir().join(format!("debar-trust-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let theirs = base.join("theirs");
+        let mine = theirs.join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::os::unix::fs::chown(&theirs, Some(ANOTHER_USER), None).unwrap();
+        assert!(open_trusted_directory(&mine, TrustedAlong::TheDirectoryAlone).is_ok());
+        assert!(matches!(
+            open_trusted_directory(&mine, TrustedAlong::EveryDirectoryOfItsPath),
+            Err(DirectoryRefusal::NotTrusted {
+                at,
+                because: NotTrustedBecause::OwnedBy(ANOTHER_USER),
+            }) if at == theirs
+        ));
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

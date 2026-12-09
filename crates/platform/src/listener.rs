@@ -20,7 +20,9 @@ use std::os::unix::fs::MetadataExt as _;
 use crate::descriptor_passing::{self, OneByte};
 use crate::directory_descriptor::{ChildFile, DirectoryDescriptor};
 pub use crate::directory_trust::NotTrustedBecause;
-use crate::directory_trust::{DirectoryRefusal, open_trusted_directory, writable_by_no_one_else};
+use crate::directory_trust::{
+    DirectoryRefusal, TrustedAlong, open_trusted_directory, writable_by_no_one_else,
+};
 use crate::effective_user::EffectiveUser;
 use passed_in::{MalformedVariable, PassedDescriptors};
 use socket_setup::{Readiness, Waiting};
@@ -392,7 +394,9 @@ impl Listener {
             }
             DirectoryRefusal::Failed(error) => failed(ListenerStep::OpenDirectory)(error),
         };
-        let directory = open_trusted_directory(directory_path).map_err(refused)?;
+        let directory =
+            open_trusted_directory(directory_path, TrustedAlong::EveryDirectoryOfItsPath)
+                .map_err(refused)?;
         writable_by_no_one_else(&directory, directory_path).map_err(refused)?;
         let raw_address =
             SocketAddress::of_path(&directory.through_proc().join(name)).ok_or_else(unusable)?;
