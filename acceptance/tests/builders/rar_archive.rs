@@ -327,6 +327,7 @@ impl Archive {
 
     #[must_use]
     pub fn with_comment_flagged_as_a_directory_by_method(self, text: &[u8], method: u64) -> Self {
+        assert!(method <= RAR5_METHOD_MASK, "a method fits three bits");
         Self {
             comment: Some(Comment::FlaggedAsADirectory {
                 text: text.to_vec(),
@@ -681,6 +682,7 @@ fn rar4_record(kind: u8, entry: &Entry, extra_flags: u16) -> Vec<u8> {
 const RAR5_DICTIONARY_SHIFT: u64 = 10;
 const RAR5_DICTIONARY_MASK: u64 = 0x0f;
 const RAR5_VERSION_MASK: u64 = 0x3f;
+const RAR5_METHOD_MASK: u64 = 0x07;
 
 fn rar4_file(entry: &Entry) -> Vec<u8> {
     assert!(

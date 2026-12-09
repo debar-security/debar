@@ -1700,3 +1700,9 @@ fn the_rar_4_writer_keeps_a_compressed_placeholder() {
     .bytes();
     assert!(archive.windows(12).any(|window| window == b"stored as is"));
 }
+
+#[test]
+#[should_panic(expected = "a method fits three bits")]
+fn a_comment_method_that_does_not_fit_three_bits_is_refused_by_the_builder() {
+    let _ = Archive::new(Format::Rar5, &[]).with_comment_flagged_as_a_directory_by_method(b"x", 8);
+}

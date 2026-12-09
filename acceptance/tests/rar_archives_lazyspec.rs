@@ -782,6 +782,7 @@ fn a_rar_5_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their
     a_non_solid_rar_5_file_reads_the_window_bytes_the_files_before_it_left();
     a_release_forced_by_waiting_filters_does_not_stop_a_file_past_its_declared_size();
     a_rar_5_file_decoding_to_five_bytes_or_fewer_is_not_an_object();
+    bytes_a_rar_5_file_held_back_open_the_next_solid_file();
     a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_starts();
     a_compressed_rar_5_comment_is_scanned();
     a_comment_flagged_as_a_directory_leaves_the_archive_unopened();
@@ -1045,6 +1046,35 @@ fn a_rar_5_file_whose_stream_passes_its_declared_size_stops_at_a_release_and_nam
     assert_eq!(
         hashes(&members(&found)),
         [sha256(&contents[..100])],
+        "{RAR5_DECODED}"
+    );
+    assert_eq!(limits(&found[0]), ["damaged-structure"], "{RAR5_DECODED}");
+}
+
+fn bytes_a_rar_5_file_held_back_open_the_next_solid_file() {
+    let first = text_holding(b"MEMBERBODY", "a file whose last block is held back", 2);
+    let held_from = first.len() - 16;
+    let mut tokens = vec![Token::Filter {
+        start: u32::try_from(held_from).unwrap(),
+        length: 64,
+        kind: FilterKind::Delta { channels: 1 },
+    }];
+    tokens.extend(literals(&first));
+    let mut second = first[held_from..].to_vec();
+    second.extend_from_slice(b"its own bytes");
+    let (directory, compiled) = databases("rar5-held-back-into-the-next-solid-file", "");
+    let archive = rar5(&[
+        Entry::file("first.bin", &first).packed_as(compressed_blocks(&[Block::of(tokens)])),
+        Entry::file("second.bin", &second)
+            .packed_as(compressed_blocks(&[Block::of(literals(b"its own bytes"))]))
+            .solid(),
+    ]);
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&first[..held_from]), sha256(&second)],
         "{RAR5_DECODED}"
     );
     assert_eq!(limits(&found[0]), ["damaged-structure"], "{RAR5_DECODED}");
