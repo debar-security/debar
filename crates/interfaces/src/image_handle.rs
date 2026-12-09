@@ -155,11 +155,9 @@ impl Image {
         };
         if due {
             let shared = Arc::clone(&self.shared);
-            let checking = start_thread(move || {
-                let _ = shared.check();
-            });
+            let checking = start_thread(move || shared.background_check());
             if checking.is_err() {
-                let _ = self.shared.check();
+                self.shared.background_check();
             }
         }
         current
@@ -171,6 +169,11 @@ impl Shared {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn background_check(&self) {
+        let _ = self.check();
+        self.held().check_started = false;
+    }
+
     fn check(&self) -> ImageCheck {
         let checked = {
             let _one_at_a_time = self
@@ -180,7 +183,6 @@ impl Shared {
             self.take_a_newer_image()
         };
         let mut held = self.held();
-        held.check_started = false;
         held.since_the_last_check = Stopwatch::start();
         match &checked {
             ImageCheck::Refused(error) => held.refusal = Some(error.to_string()),

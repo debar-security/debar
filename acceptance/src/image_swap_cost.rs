@@ -41,17 +41,24 @@ fn instructions_until(image: &Path, served_from: &Path, ending: &str) -> Outcome
     let mut measured = Command::new("valgrind");
     measured
         .arg("--tool=callgrind")
+        .arg("--separate-threads=yes")
         .arg(format!("--callgrind-out-file={}", profile.display()));
     let swapping = swap(image, served_from, Some(ending))?;
     measured
         .arg(swapping.get_program())
         .args(swapping.get_args());
     run(&mut measured)?;
-    let text = fs::read_to_string(&profile)?;
+    let opening_thread = served_from.join("callgrind.out-01");
+    let text = fs::read_to_string(&opening_thread)?;
     text.lines()
         .find_map(|line| line.strip_prefix("summary:"))
         .and_then(|count| count.trim().parse().ok())
-        .ok_or_else(|| Failure(format!("{} holds no instruction total", profile.display())))
+        .ok_or_else(|| {
+            Failure(format!(
+                "{} holds no instruction total",
+                opening_thread.display()
+            ))
+        })
 }
 
 fn swap(image: &Path, served_from: &Path, ending: Option<&str>) -> Outcome<Command> {
