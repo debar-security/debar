@@ -822,15 +822,24 @@ fn heap_held_trusting_many_copies() -> u64 {
     let peak = |contents: &[u8], what: &str| {
         let input = directory.join(what);
         write_file(&input, contents).unwrap();
-        peak_heap_bytes_to_scan_judged_at(
+        let peak = peak_heap_bytes_to_scan_judged_at(
             &compiled.image,
             Some(&recorded_moment(&directory)),
             &input,
             &directory,
         )
-        .unwrap()
+        .unwrap();
+        let profiled = std::fs::read_to_string(directory.join("report.jsonl")).unwrap();
+        let top_level: Value = serde_json::from_str(profiled.lines().next().unwrap()).unwrap();
+        (peak, top_level["verdict"].clone())
     };
-    peak(&read, "trusted-read").saturating_sub(peak(&unread, "trusted-unread"))
+    let (read_peak, read_verdict) = peak(&read, "trusted-read");
+    assert_eq!(
+        read_verdict, "trusted",
+        "the profiled scan of the many copies grants trust"
+    );
+    let (unread_peak, _) = peak(&unread, "trusted-unread");
+    read_peak.saturating_sub(unread_peak)
 }
 
 fn trust_beyond_the_held_room(requirement: &str) {
@@ -3620,6 +3629,16 @@ fn a_trusted_executables_certificate_table_is_still_scanned() {
             names,
             sorted(&[MARKER, PAYLOAD_NAME]),
             "{REQUIREMENT}: {case} is detected and the executable scanned as any other"
+        );
+        let records = reports(&directory, &compiled.image, &["--every-match"], contents);
+        let payloads_beyond_the_executable: Vec<&Value> = records
+            .iter()
+            .skip(1)
+            .filter(|record| detections(record).iter().any(|name| name == PAYLOAD_NAME))
+            .collect();
+        assert!(
+            payloads_beyond_the_executable.is_empty(),
+            "{REQUIREMENT}: {case} is reported again by the certificate table's own scan: {payloads_beyond_the_executable:?}"
         );
     }
 

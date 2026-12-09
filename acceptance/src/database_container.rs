@@ -37,6 +37,10 @@ pub fn unsigned_container(stem: &str, members: &[(&str, &[u8])], build_seconds: 
 
 fn tar_member(name: &str, contents: &[u8]) -> Vec<u8> {
     assert!(
+        !name.contains('/'),
+        "the tar member name {name:?} names a directory; a database container holds its members flat"
+    );
+    assert!(
         name.len() <= TAR_NAME_FIELD_BYTES,
         "the tar member name {name:?} is longer than the {TAR_NAME_FIELD_BYTES} bytes its field holds"
     );
