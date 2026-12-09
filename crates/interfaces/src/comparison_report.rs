@@ -284,6 +284,10 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::LargestDecodedFolder => "decoded-folder-size",
         Limit::UndecodedCompression => "undecoded-compression",
         Limit::DamagedStructure => "damaged-structure",
+        Limit::MissingVolume => "missing-volume",
+        Limit::AlternateDataStream => "alternate-data-stream",
+        Limit::ServiceData => "service-data",
+        Limit::Encrypted => "encrypted",
         Limit::SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
         Limit::LargestHashedSection => "largest-hashed-section",
         Limit::IconGroupEntries => "icon-group-entries",
@@ -297,6 +301,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::RegularExpressionChoices => "regular-expression-choices",
         Limit::RegularExpressionStack => "regular-expression-stack",
         Limit::RegularExpressionInstructionsPerStep => "regular-expression-instructions-per-step",
+        Limit::WaitingCandidates => "waiting-candidates",
     }
 }
 

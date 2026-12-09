@@ -12,6 +12,10 @@ pub enum Limit {
     LargestDecodedFolder,
     UndecodedCompression,
     DamagedStructure,
+    MissingVolume,
+    AlternateDataStream,
+    ServiceData,
+    Encrypted,
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
     IconGroupEntries,
@@ -25,6 +29,7 @@ pub enum Limit {
     RegularExpressionChoices,
     RegularExpressionStack,
     RegularExpressionInstructionsPerStep,
+    WaitingCandidates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
