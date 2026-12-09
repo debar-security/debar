@@ -17,8 +17,8 @@ pub use effective_settings::{
     CommandSettings, EffectiveSetting, EffectiveSettings, GivenSettings, SettingsError, Source,
 };
 pub use file_results::{
-    FileErrorKind, FileResult, NotScanned, Outcome, Provenance, ScanEnd, image_digest, json_line,
-    scan_exit_code, scan_paths, terminal_safe, text_line,
+    FileErrorKind, FileResult, NotScanned, Outcome, Provenance, ScanEnd, file_result, image_digest,
+    json_line, scan_exit_code, scan_paths, terminal_safe, text_line,
 };
 pub use image_check::check_image_as_a_scanner_would;
 pub use matched_content_lines::{MatchedContentError, matched_content_lines};

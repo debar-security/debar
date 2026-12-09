@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use debar_formats::{LARGEST_WRITE_PAST_A_LIMIT, Limit, Room, ScanRoom};
-use debar_matching::WorkMeter;
+use debar_matching::{ScanStop, StopReason, WorkMeter};
 
 use crate::scan_time::work_meter_for;
 use crate::settings::Limits;
@@ -30,12 +30,20 @@ pub(crate) struct RoomOfAModuleRun {
 }
 
 impl Ledger {
-    pub(crate) fn new(limits: &Limits) -> Self {
+    pub(crate) fn new(limits: &Limits, stop: Option<&ScanStop>) -> Self {
         Self {
             limits: *limits,
             counts: Rc::new(Counts::default()),
-            work: work_meter_for(limits.longest_scan),
+            work: work_meter_for(limits.longest_scan, stop),
         }
+    }
+
+    pub(crate) fn stopped_for(&self) -> Option<StopReason> {
+        self.work.stopped_for()
+    }
+
+    pub(crate) fn asked_to_stop(&self) -> bool {
+        self.work.asked_to_stop()
     }
 
     pub(crate) fn admits_a_level_below(&self, depth: u32) -> Result<(), Limit> {
