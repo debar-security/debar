@@ -3,6 +3,7 @@
 mod comparison_report;
 mod effective_settings;
 mod file_results;
+mod image_check;
 mod matched_content_lines;
 mod scan_measurement;
 mod scan_permits;
@@ -36,7 +37,8 @@ pub mod commands {
         ComparisonReportError, ReadyImageError, ready_image, write_comparison_report,
     };
     pub use crate::effective_settings::CommandSettings;
-    pub use crate::file_results::{ScanEnd, scan_exit_code};
+    pub use crate::file_results::{ScanEnd, scan_exit_code, terminal_safe};
+    pub use crate::image_check::check_image_as_a_scanner_would;
     pub use crate::matched_content_lines::{MatchedContentError, matched_content_lines};
     pub use crate::scan_measurement::{ScanMeasurementError, measure_scan};
 }

@@ -715,6 +715,18 @@ fn detection_records(detections: &[String]) -> Value {
     )
 }
 
+#[must_use]
+pub fn terminal_safe(text: &str) -> String {
+    text.chars().fold(String::new(), |mut escaped, character| {
+        if needs_escaping(character) {
+            let _ = write!(escaped, "\\u{{{:x}}}", u32::from(character));
+        } else {
+            escaped.push(character);
+        }
+        escaped
+    })
+}
+
 fn needs_escaping(character: char) -> bool {
     character.is_control()
         || matches!(

@@ -1,5 +1,5 @@
 use std::fmt;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,6 +35,15 @@ impl ImageError {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    #[must_use]
+    pub fn image_does_not_exist(&self) -> bool {
+        matches!(
+            &self.failure,
+            ImageFailure::Unmappable(MappingError::Open { reason, .. })
+                if reason.kind() == ErrorKind::NotFound
+        )
     }
 }
 

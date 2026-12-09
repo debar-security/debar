@@ -1,0 +1,253 @@
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use debar_clamav_update_rules::{
+    SignatureForm, UpdateFile, detached_signature_name, update_file, verify_whole_database,
+};
+use debar_platform::filesystem::{
+    FilesystemError, TimedReadError, make_private_folder, names_in, names_in_within, read_file,
+    read_file_or_pipe_within, remove_folder_and_contents, size_of, write_new_read_only_file,
+};
+use debar_platform::randomness::fill_with_random_bytes;
+use debar_platform::stopwatch::Stopwatch;
+
+use crate::database_set::{DatabaseRecord, SignedTime};
+use crate::update_error::UpdateError;
+use crate::{UpdateSettings, refuse_without_room};
+
+pub(crate) const STAGING_PREFIX: &str = ".staging-";
+const RECEIVED_FOLDER: &str = "received";
+const RANDOM_NAME_BYTES: usize = 8;
+
+pub(crate) struct TakenDatabase {
+    pub(crate) record: DatabaseRecord,
+    pub(crate) files: Vec<PathBuf>,
+}
+
+pub(crate) struct Staging {
+    folder: PathBuf,
+}
+
+impl Staging {
+    pub(crate) fn start(generations_root: &Path) -> Result<Self, UpdateError> {
+        let folder = generations_root.join(random_name(STAGING_PREFIX)?);
+        make_private_folder(&folder).map_err(UpdateError::Filesystem)?;
+        make_private_folder(&folder.join(RECEIVED_FOLDER)).map_err(UpdateError::Filesystem)?;
+        Ok(Self { folder })
+    }
+
+    pub(crate) fn discard(self) -> Result<(), FilesystemError> {
+        remove_folder_and_contents(&self.folder)
+    }
+
+    pub(crate) fn receive(
+        &self,
+        source: &Path,
+        settings: &UpdateSettings,
+    ) -> Result<(), UpdateError> {
+        let received = self.folder.join(RECEIVED_FOLDER);
+        let mut intake = Intake::of_one_source(settings);
+        let names = intake.names_in(source)?;
+        let mut databases = Vec::new();
+        for name in &names {
+            match update_file(name) {
+                UpdateFile::WholeDatabase { .. } => databases.push(name),
+                UpdateFile::NotWholeAndSigned => {
+                    return Err(UpdateError::NotWholeAndSigned { file: name.clone() });
+                }
+                UpdateFile::DetachedSignature | UpdateFile::Patch | UpdateFile::NotADatabase => {}
+            }
+        }
+        for database in databases {
+            let contents = intake.read(&source.join(database))?;
+            let signature =
+                detached_signature_name(database, &contents).map_err(UpdateError::NotVerified)?;
+            keep(&received, database, &contents, settings)?;
+            if names.binary_search(&signature).is_ok() {
+                let detached = intake.read(&source.join(&signature))?;
+                keep(&received, &signature, &detached, settings)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify(&self) -> Result<Vec<TakenDatabase>, UpdateError> {
+        let received = self.folder.join(RECEIVED_FOLDER);
+        let names = text_names_in(&received)?;
+        let mut taken = Vec::new();
+        for file in &names {
+            match update_file(file) {
+                UpdateFile::WholeDatabase { .. } => {
+                    taken.push(verified_database(&received, file, &names)?);
+                }
+                UpdateFile::NotWholeAndSigned => {
+                    return Err(UpdateError::NotWholeAndSigned { file: file.clone() });
+                }
+                UpdateFile::DetachedSignature | UpdateFile::Patch | UpdateFile::NotADatabase => {}
+            }
+        }
+        Ok(taken)
+    }
+}
+
+fn verified_database(
+    received: &Path,
+    file: &str,
+    names: &[String],
+) -> Result<TakenDatabase, UpdateError> {
+    let database_path = received.join(file);
+    let contents = read_file(&database_path).map_err(UpdateError::Filesystem)?;
+    let signature_name =
+        detached_signature_name(file, &contents).map_err(UpdateError::NotVerified)?;
+    let detached = if names.binary_search(&signature_name).is_ok() {
+        Some(read_file(&received.join(&signature_name)).map_err(UpdateError::Filesystem)?)
+    } else {
+        None
+    };
+    let verified = verify_whole_database(file, &contents, detached.as_deref())
+        .map_err(UpdateError::NotVerified)?;
+    let mut files = vec![database_path];
+    if verified.form == SignatureForm::Detached {
+        files.push(received.join(&signature_name));
+    }
+    let mut bytes = 0u64;
+    for kept in &files {
+        bytes = bytes.saturating_add(size_of(kept).map_err(UpdateError::Filesystem)?);
+    }
+    Ok(TakenDatabase {
+        record: DatabaseRecord {
+            name: verified.name,
+            version: verified.version,
+            signed_time: verified
+                .signed_seconds
+                .map_or(SignedTime::Unknown, SignedTime::SecondsSinceTheEpoch),
+            bytes,
+            files: files
+                .iter()
+                .filter_map(|kept| kept.file_name()?.to_str().map(str::to_owned))
+                .collect(),
+        },
+        files,
+    })
+}
+
+pub(crate) fn text_names_in(folder: &Path) -> Result<Vec<String>, UpdateError> {
+    names_in(folder)
+        .map_err(UpdateError::Filesystem)?
+        .into_iter()
+        .map(|name| {
+            name.into_string()
+                .map_err(|name| UpdateError::FileNameNotText(folder.join(name)))
+        })
+        .collect()
+}
+
+pub(crate) fn names_that_are_text_in(folder: &Path) -> Result<Vec<String>, UpdateError> {
+    Ok(names_in(folder)
+        .map_err(UpdateError::Filesystem)?
+        .into_iter()
+        .filter_map(|name| name.into_string().ok())
+        .collect())
+}
+
+fn keep(
+    received: &Path,
+    name: &str,
+    contents: &[u8],
+    settings: &UpdateSettings,
+) -> Result<(), UpdateError> {
+    refuse_without_room(settings, u64::try_from(contents.len()).unwrap_or(u64::MAX))?;
+    write_new_read_only_file(&received.join(name), contents).map_err(UpdateError::Filesystem)
+}
+
+pub(crate) struct Intake<'a> {
+    settings: &'a UpdateSettings,
+    stopwatch: Stopwatch,
+    bytes_left: u64,
+}
+
+impl<'a> Intake<'a> {
+    pub(crate) fn of_one_source(settings: &'a UpdateSettings) -> Self {
+        Self {
+            settings,
+            stopwatch: Stopwatch::start(),
+            bytes_left: settings.download_size,
+        }
+    }
+
+    fn time_left(&self, path: &Path) -> Result<Duration, UpdateError> {
+        let left = self
+            .settings
+            .download_time
+            .saturating_sub(self.stopwatch.elapsed());
+        if left.is_zero() {
+            return Err(UpdateError::SourceRead(TimedReadError::OutOfTime {
+                path: path.to_path_buf(),
+                time: self.settings.download_time,
+            }));
+        }
+        Ok(left)
+    }
+
+    fn against_the_whole_deadline(&self, error: UpdateError) -> UpdateError {
+        match error {
+            UpdateError::SourceRead(TimedReadError::OutOfTime { path, .. }) => {
+                UpdateError::SourceRead(TimedReadError::OutOfTime {
+                    path,
+                    time: self.settings.download_time,
+                })
+            }
+            other => other,
+        }
+    }
+
+    pub(crate) fn names_in(&mut self, folder: &Path) -> Result<Vec<String>, UpdateError> {
+        let mut names = text_names_in_within(folder, self.bytes_left, self.time_left(folder)?)
+            .map_err(|error| self.against_the_whole_deadline(error))?;
+        names.sort_unstable();
+        let name_bytes = names
+            .iter()
+            .map(|name| {
+                u64::try_from(name.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1)
+            })
+            .fold(0, u64::saturating_add);
+        self.bytes_left = self.bytes_left.saturating_sub(name_bytes);
+        Ok(names)
+    }
+
+    pub(crate) fn read(&mut self, path: &Path) -> Result<Vec<u8>, UpdateError> {
+        let contents = read_file_or_pipe_within(path, self.bytes_left, self.time_left(path)?)
+            .map_err(|error| self.against_the_whole_deadline(UpdateError::SourceRead(error)))?;
+        self.bytes_left = self
+            .bytes_left
+            .saturating_sub(u64::try_from(contents.len()).unwrap_or(u64::MAX));
+        Ok(contents)
+    }
+}
+
+fn text_names_in_within(
+    folder: &Path,
+    most_name_bytes: u64,
+    time: Duration,
+) -> Result<Vec<String>, UpdateError> {
+    names_in_within(folder, most_name_bytes, time)
+        .map_err(UpdateError::SourceRead)?
+        .into_iter()
+        .map(|name| {
+            name.into_string()
+                .map_err(|name| UpdateError::FileNameNotText(folder.join(name)))
+        })
+        .collect()
+}
+
+pub(crate) fn random_name(prefix: &str) -> Result<String, UpdateError> {
+    let mut random = [0u8; RANDOM_NAME_BYTES];
+    fill_with_random_bytes(&mut random).map_err(UpdateError::Randomness)?;
+    Ok(random.iter().fold(prefix.to_owned(), |mut name, byte| {
+        let _ = write!(name, "{byte:02x}");
+        name
+    }))
+}
