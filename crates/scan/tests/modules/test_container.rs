@@ -220,6 +220,11 @@ impl<'o> Records<'o> {
                 }
                 ENTRY => self.entry()?,
                 TRUSTED_BY_ITS_SIGNATURE => self.trusted_by_its_signature(context)?,
+                KEPT_UNTIL_THE_END if self.lists_certificates => {
+                    self.byte()?;
+                    self.number()?;
+                    continue;
+                }
                 KEPT_UNTIL_THE_END => match self.kept_until_the_end(context)? {
                     Some(output) => output,
                     None => return Ok(None),

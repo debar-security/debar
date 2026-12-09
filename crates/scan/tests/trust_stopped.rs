@@ -5,20 +5,33 @@
 #[allow(dead_code)]
 mod test_container;
 
-use std::sync::LazyLock;
+use std::cell::RefCell;
 
 use debar_formats::{
     FeatureSwitch, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource,
     Stage, nothing_left_unopened,
 };
-use debar_image::{EngineFeature, Image, ObjectKind};
+use debar_image::{
+    CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust as RuleTrust,
+    EngineFeature, Image, Indicator, ObjectKind,
+};
 use debar_scan::{
     CertificateTrust, Completion, FormatModules, ScanFailure, ScanSettings, ScanStop, StopReason,
     Unobserved, scan_with_modules_unless_stopped,
 };
 use test_container::signed_test_container_image_builder;
 
-static STOP: LazyLock<ScanStop> = LazyLock::new(ScanStop::new);
+thread_local! {
+    static STOP_FOR_THIS_SCAN: RefCell<Option<ScanStop>> = const { RefCell::new(None) };
+}
+
+const BLOCKED_KEY: [u8; CERTIFICATE_KEY_IDENTIFIER_LENGTH] = [9; CERTIFICATE_KEY_IDENTIFIER_LENGTH];
+
+#[derive(Debug, Clone, Copy)]
+enum Rules {
+    TrustingOnly,
+    WithABlockingRule,
+}
 
 struct StoppedWhileTrustIsJudged;
 
@@ -62,7 +75,11 @@ impl<'o> PartSource<'o> for AskedToStopOnce {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         if !self.asked {
             self.asked = true;
-            STOP.request(StopReason::ShuttingDown);
+            STOP_FOR_THIS_SCAN.with(|stop| {
+                if let Some(stop) = stop.borrow().as_ref() {
+                    stop.request(StopReason::ShuttingDown);
+                }
+            });
             if let Some(trust) = context.signature_trust() {
                 assert_eq!(
                     trust.work.reserve(1),
@@ -75,33 +92,55 @@ impl<'o> PartSource<'o> for AskedToStopOnce {
     }
 }
 
-#[test]
-fn a_stop_seen_while_trust_is_judged_leaves_the_scan_stopped() {
-    let image = signed_test_container_image_builder()
-        .unwrap()
-        .finish()
-        .unwrap();
+fn stopped_while_trust_is_judged(rules: Rules) -> Completion {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    match rules {
+        Rules::TrustingOnly => {}
+        Rules::WithABlockingRule => builder.add_certificate_rule(CertificateRule {
+            reported_name: "Test.Block".to_owned(),
+            indicator: Indicator::Strong,
+            trust: RuleTrust::Blocked,
+            subject: BLOCKED_KEY,
+            serial: BLOCKED_KEY,
+            compares_serial: false,
+            modulus: vec![0xc7; 128],
+            exponent: 65537,
+            code_signing: true,
+            time_stamping: true,
+            certificate_signing: true,
+            not_before: 0,
+        }),
+    }
+    let image = builder.finish().unwrap();
     let image = Image::open(&image).unwrap();
     let settings = ScanSettings {
         certificate_trust: CertificateTrust::ByTrustingRules,
         ..ScanSettings::default()
     };
-
-    let report = scan_with_modules_unless_stopped(
+    let stop = ScanStop::new();
+    STOP_FOR_THIS_SCAN.with(|current| *current.borrow_mut() = Some(stop.clone()));
+    scan_with_modules_unless_stopped(
         &image,
         &b"a short text file judged for trust".as_slice(),
         &settings,
         FormatModules::new(ONLY_STOPPED_WHILE_TRUST_IS_JUDGED),
-        &STOP,
+        &stop,
         &mut Unobserved,
-    );
+    )
+    .completion
+}
 
-    assert!(
-        matches!(
-            report.completion,
-            Completion::Incomplete(ScanFailure::Stopped(StopReason::ShuttingDown))
-        ),
-        "a stop the trust meter saw stops the scan even when the work left never reaches another check: {:?}",
-        report.completion
-    );
+#[test]
+fn a_stop_seen_while_trust_is_judged_leaves_the_scan_stopped() {
+    for rules in [Rules::TrustingOnly, Rules::WithABlockingRule] {
+        let completion = stopped_while_trust_is_judged(rules);
+
+        assert!(
+            matches!(
+                completion,
+                Completion::Incomplete(ScanFailure::Stopped(StopReason::ShuttingDown))
+            ),
+            "{rules:?}: a stop the trust meter saw stops the scan even when the work left never reaches another check: {completion:?}"
+        );
+    }
 }

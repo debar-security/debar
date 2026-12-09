@@ -336,11 +336,11 @@ impl HeldCertificates {
 fn table_held_once(
     object: &Object<'_>,
     table: CertificateTable,
-    context: &ModuleContext,
+    context: &mut ModuleContext,
 ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
     let mut production = match context.produce_out_of_memory() {
         Ok(production) => production,
-        Err(StoreError::Fault(_)) => return Ok(None),
+        Err(StoreError::Fault(_)) => return Ok(trust_declined_for_its_memory(context)),
         Err(refused) => return Err(refused.into()),
     };
     let mut piece = [0u8; TABLE_COPIED_IN_PIECES_OF];
@@ -352,15 +352,20 @@ fn table_held_once(
         object.read_at(table.offset.saturating_add(copied), into)?;
         match production.write(into) {
             Ok(()) => {}
-            Err(StoreError::Fault(_)) => return Ok(None),
+            Err(StoreError::Fault(_)) => return Ok(trust_declined_for_its_memory(context)),
             Err(refused) => return Err(refused.into()),
         }
         copied = copied.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
     }
     if !production.kept_whole() {
-        return Ok(None);
+        return Ok(trust_declined_for_its_memory(context));
     }
     Ok(Some(production.finished()))
+}
+
+fn trust_declined_for_its_memory(context: &mut ModuleContext) -> Option<Rc<dyn ObjectBytes>> {
+    context.reached_silently(Limit::SignatureTrustMemory);
+    None
 }
 
 struct TableHeldOnce<'o> {

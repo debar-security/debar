@@ -236,6 +236,10 @@ impl<'o> Encoded<'o> {
         if end > self.object.length() {
             return Err(Unread::Structure);
         }
+        if self.read_from_held.is_some() {
+            self.work
+                .charge_bytes_within_the_budget(ByteWork::Read, length)?;
+        }
         let length = usize::try_from(length).map_err(|_| Unread::Structure)?;
         let mut bytes = vec![0u8; length];
         self.read(at, &mut bytes)?;
@@ -260,5 +264,71 @@ impl<'o> Encoded<'o> {
             at = at.saturating_add(u64::try_from(wanted).unwrap_or(u64::MAX));
         }
         Ok(digest.finalize().into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::{Cursor, Encoded, RoomToHold, Span};
+    use crate::held_bytes::{ChargedRoom, ProducedBytesHeld};
+
+    const OCTET_STRING: u8 = 0x04;
+    const LENGTH: usize = 120;
+
+    struct AnyRoom(ProducedBytesHeld);
+
+    impl RoomToHold for AnyRoom {
+        fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
+            Some(ChargedRoom::charged_to(&self.0, bytes))
+        }
+    }
+
+    fn octet_strings(count: usize) -> Vec<u8> {
+        let each = LENGTH.checked_div(count).unwrap().saturating_sub(2);
+        (0..count)
+            .flat_map(|_| {
+                let mut element = vec![OCTET_STRING, u8::try_from(each).unwrap()];
+                element.resize(each.saturating_add(2), 0);
+                element
+            })
+            .collect()
+    }
+
+    fn work_to_parse_again_once_held(bytes: &[u8]) -> u64 {
+        let work = WorkMeter::unlimited();
+        let room = AnyRoom(ProducedBytesHeld::default());
+        let encoded = Encoded::holding_within(&bytes, &work, &room);
+        let held = encoded
+            .held(Span {
+                at: 0,
+                length: u64::try_from(bytes.len()).unwrap(),
+            })
+            .unwrap();
+        let read_once = work.spent();
+        let reading = encoded.reading_only(&held);
+        let mut cursor = Cursor {
+            at: 0,
+            left: u64::try_from(bytes.len()).unwrap(),
+        };
+        while !cursor.is_empty() {
+            reading.next(&mut cursor).unwrap();
+        }
+        work.spent().saturating_sub(read_once)
+    }
+
+    #[test]
+    fn parsing_a_held_structure_again_is_charged_for_every_element_it_reads() {
+        let one = work_to_parse_again_once_held(&octet_strings(1));
+        let many = work_to_parse_again_once_held(&octet_strings(30));
+
+        assert!(one > 0, "a parse of held bytes is charged");
+        assert!(
+            many > one,
+            "thirty elements cost more than one of the same length: {many} against {one}"
+        );
     }
 }

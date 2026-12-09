@@ -31,6 +31,8 @@ const LISTING_CERTIFICATES: &[&dyn FormatModule] =
 const LISTING_NO_CERTIFICATES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
 const DETECTED_BODY: &[u8] = b"DETECTEDBEFORETHESIGNATURE";
 const DETECTION: &str = "Test.BeforeTheSignature";
+const LATER_BODY: &[u8] = b"DETECTEDINTHELATEREXECUTABLE";
+const LATER_DETECTION: &str = "Test.InTheLaterExecutable";
 const CLEAN_TABLE: &[u8] = b"\x00\x00\x00\x00a certificate table with nothing to detect";
 
 struct Held<'b>(&'b [u8]);
@@ -262,12 +264,17 @@ fn a_certificate_table_the_store_cannot_make_room_for_never_trusts() {
     let room = 2 * STORE_CHUNK_BYTES + MEMORY_THE_STORE_WORKS_IN;
     let table_past_the_free_room =
         vec![0u8; usize::try_from(room - STORE_CHUNK_BYTES / 2).unwrap()];
-    let file = ContainerWriter::new()
+    let signed = ContainerWriter::new()
         .stored(&detected_part())
-        .kept_until_the_end(b'k', 3 * STORE_CHUNK_BYTES + 4096)
         .trusted_by_its_signature(&table_past_the_free_room)
         .end()
         .finish();
+    let holding_retained_bytes = ContainerWriter::new()
+        .kept_until_the_end(b'k', 3 * STORE_CHUNK_BYTES + 4096)
+        .stored(&signed)
+        .end()
+        .finish();
+    let holding_nothing = ContainerWriter::new().stored(&signed).end().finish();
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
     let image = builder.finish().unwrap();
@@ -278,14 +285,23 @@ fn a_certificate_table_the_store_cannot_make_room_for_never_trusts() {
         ..ScanSettings::default()
     };
     settings.limits.most_produced_bytes_held = Some(room);
-
-    let report = scan_with_modules(
-        &image,
-        &Held(&file),
-        &settings,
-        FormatModules::new(LISTING_CERTIFICATES),
-        &mut Unobserved,
+    let scanned = |file: &[u8]| {
+        scan_with_modules(
+            &image,
+            &Held(file),
+            &settings,
+            FormatModules::new(LISTING_CERTIFICATES),
+            &mut Unobserved,
+        )
+    };
+    let with_room = scanned(&holding_nothing);
+    assert_eq!(
+        reported_names(&with_room),
+        vec![DETECTION],
+        "with room for its table, the inner executable is trusted and only the outer container's own bytes are reported"
     );
+
+    let report = scanned(&holding_retained_bytes);
 
     assert!(
         matches!(report.completion, Completion::Complete),
@@ -294,7 +310,11 @@ fn a_certificate_table_the_store_cannot_make_room_for_never_trusts() {
     );
     assert!(report.limits.is_empty(), "{:?}", report.limits);
     assert_eq!(report.verdict, Verdict::StrongIndicator);
-    assert_eq!(reported_names(&report), vec![DETECTION, DETECTION]);
+    assert_eq!(
+        reported_names(&report),
+        vec![DETECTION, DETECTION, DETECTION],
+        "the inner executable, left untrusted, is reported in full"
+    );
 }
 
 const COSTLY_TABLE_BYTES: usize = 400_000;
@@ -576,10 +596,9 @@ fn an_executable_whose_bytes_are_produced_again_is_never_judged_for_trust() {
 }
 
 fn scanned_with_a_short_trust_time(file: &[u8], cacheability: &mut Cacheability) -> ScanReport {
-    let image = signed_test_container_image_builder()
-        .unwrap()
-        .finish()
-        .unwrap();
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, LATER_DETECTION, LATER_BODY).unwrap();
+    let image = builder.finish().unwrap();
     let image = Image::open(&image).unwrap();
     let mut settings = ScanSettings {
         matching: Matching::EveryMatch,
@@ -597,7 +616,10 @@ fn scanned_with_a_short_trust_time(file: &[u8], cacheability: &mut Cacheability)
 
 #[test]
 fn an_executable_left_untrusted_because_the_trust_time_ran_out_is_never_cacheable() {
+    let mut later_part = b"\x00\x00\x00\x00binary part ".to_vec();
+    later_part.extend_from_slice(LATER_BODY);
     let signed = ContainerWriter::new()
+        .stored(&later_part)
         .trusted_by_its_signature(CLEAN_TABLE)
         .end()
         .finish();
@@ -607,6 +629,10 @@ fn an_executable_left_untrusted_because_the_trust_time_ran_out_is_never_cacheabl
         Verdict::Trusted,
         "trusted alone: {:?}",
         alone.limits
+    );
+    assert!(
+        !reported_names(&alone).contains(&LATER_DETECTION),
+        "trusted alone, its content is not reported"
     );
     let file = ContainerWriter::new()
         .stored(&signed_container_with_a_costly_table())
@@ -618,6 +644,11 @@ fn an_executable_left_untrusted_because_the_trust_time_ran_out_is_never_cacheabl
     let report = scanned_with_a_short_trust_time(&file, &mut cacheability);
 
     assert_ne!(report.verdict, Verdict::Trusted);
+    assert!(
+        reported_names(&report).contains(&LATER_DETECTION),
+        "the later executable, left untrusted once the trust time ran out, is scanned as untrusted: {:?}",
+        reported_names(&report)
+    );
     let signed_length = ObjectBytes::length(signed.as_slice());
     let later: Vec<bool> = cacheability
         .finished
@@ -1207,4 +1238,38 @@ fn a_failure_inside_trusts_work_declines_trust_and_the_executable_is_matched() {
     assert_eq!(trusting.verdict, not_trusting.verdict);
     assert_eq!(reported_names(&trusting), reported_names(&not_trusting));
     assert_eq!(limits_named(&trusting), limits_named(&not_trusting));
+}
+
+#[test]
+fn a_clean_table_within_the_scan_size_left_earns_trust_after_a_retained_child() {
+    let retained = STORE_CHUNK_BYTES;
+    let file = ContainerWriter::new()
+        .kept_until_the_end(b'k', retained)
+        .trusted_by_its_signature(CLEAN_TABLE)
+        .end()
+        .finish();
+    let image = signed_test_container_image_builder()
+        .unwrap()
+        .finish()
+        .unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut settings = ScanSettings::default();
+    settings.limits.largest_scan = Some(
+        ObjectBytes::length(file.as_slice()) + retained + ObjectBytes::length(CLEAN_TABLE) + 4096,
+    );
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&file),
+        &settings,
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut Unobserved,
+    );
+
+    assert_eq!(
+        report.verdict,
+        Verdict::Trusted,
+        "the certificate walk never admits the retained child a second time: {:?}",
+        report.limits
+    );
 }

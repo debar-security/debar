@@ -8,7 +8,7 @@ use debar_formats::{
     ByteStore, ChargedRoom, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleOutput, Object,
     ProducedBytesHeld, Production, Reached, Room, SignatureTrust, SignatureTrustMemory, StoreError,
-    WINDOWS_EXECUTABLE_SIGNATURES,
+    StoreFault, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -34,11 +34,18 @@ const TRUSTED_ROOT_MODULUS: [u8; 128] = [
     0x64, 0x23, 0xa3, 0xe8, 0x9a, 0xb0, 0xac, 0xc8, 0x6c, 0x91, 0x52, 0x85, 0x77, 0x53, 0x63, 0xff,
 ];
 
+#[derive(Clone, Copy)]
+enum TheCopy {
+    KeptWhole,
+    NotKeptWhole,
+    NeverBegun,
+}
+
 struct StoreHoldingEveryByte {
     held: RefCell<Vec<ChargedRoom>>,
     gives_back: bool,
     asked_to_give_back: Cell<u64>,
-    keeps_what_it_is_given: bool,
+    keeps: TheCopy,
     finished: Rc<Cell<u32>>,
 }
 
@@ -51,7 +58,7 @@ impl StoreHoldingEveryByte {
             )]),
             gives_back,
             asked_to_give_back: Cell::new(0),
-            keeps_what_it_is_given: true,
+            keeps: TheCopy::KeptWhole,
             finished: Rc::new(Cell::new(0)),
         }
     }
@@ -59,9 +66,18 @@ impl StoreHoldingEveryByte {
 
 impl ByteStore for StoreHoldingEveryByte {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        let kept_whole = match self.keeps {
+            TheCopy::KeptWhole => true,
+            TheCopy::NotKeptWhole => false,
+            TheCopy::NeverBegun => {
+                return Err(StoreError::Fault(StoreFault::BoundExceeded {
+                    kept_bound: 0,
+                }));
+            }
+        };
         Ok(Box::new(HeldTable {
             bytes: Vec::new(),
-            kept_whole: self.keeps_what_it_is_given,
+            kept_whole,
             finished: Rc::clone(&self.finished),
         }))
     }
@@ -142,13 +158,13 @@ const MEMORY_FOR_THE_JUDGEMENT: u64 = 1024 * 1024;
 const TOO_LITTLE_FOR_THE_JUDGEMENT: u64 = 64;
 
 fn judged_beside_a_full_store(most_trust_memory: u64) -> Judged {
-    judged_beside(most_trust_memory, true)
+    judged_beside(most_trust_memory, TheCopy::KeptWhole)
 }
 
-fn judged_beside(most_trust_memory: u64, keeps_what_it_is_given: bool) -> Judged {
+fn judged_beside(most_trust_memory: u64, keeps: TheCopy) -> Judged {
     let produced_bytes_held = ProducedBytesHeld::default();
     let mut store = StoreHoldingEveryByte::filling(&produced_bytes_held, false);
-    store.keeps_what_it_is_given = keeps_what_it_is_given;
+    store.keeps = keeps;
     let mut context = ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -237,23 +253,31 @@ fn a_judgement_past_its_memory_leaves_the_executable_untrusted_listed_and_names_
 }
 
 #[test]
-fn a_table_copy_the_store_could_not_keep_whole_is_never_finished_and_trusts_nothing() {
-    let judged = judged_beside(MEMORY_FOR_THE_JUDGEMENT, false);
-    assert!(
-        !judged.trusted,
-        "trust was granted on a copy not kept whole"
-    );
-    assert_eq!(judged.copies_finished, 0, "the failed copy was finished");
-    assert!(
-        judged.listed >= 2 && judged.every_one_read,
-        "every certificate is still listed for blocking: {}",
-        judged.listed
-    );
+fn a_table_copy_the_store_could_not_keep_whole_is_never_finished_trusts_nothing_and_names_the_trust_memory()
+ {
+    for keeps in [TheCopy::NotKeptWhole, TheCopy::NeverBegun] {
+        let judged = judged_beside(MEMORY_FOR_THE_JUDGEMENT, keeps);
+        assert!(
+            !judged.trusted,
+            "trust was granted on a copy not kept whole"
+        );
+        assert_eq!(judged.copies_finished, 0, "the failed copy was finished");
+        assert!(
+            judged.limit_named,
+            "the trust memory note names why trust was declined"
+        );
+        assert!(
+            judged.listed >= 2 && judged.every_one_read,
+            "every certificate is still listed for blocking: {}",
+            judged.listed
+        );
+    }
 }
 
 #[test]
 fn a_table_copy_kept_whole_is_finished_once() {
-    let judged = judged_beside(MEMORY_FOR_THE_JUDGEMENT, true);
+    let judged = judged_beside(MEMORY_FOR_THE_JUDGEMENT, TheCopy::KeptWhole);
     assert!(judged.trusted);
     assert_eq!(judged.copies_finished, 1);
+    assert!(!judged.limit_named);
 }
