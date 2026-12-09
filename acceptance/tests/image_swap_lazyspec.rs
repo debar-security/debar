@@ -217,6 +217,45 @@ fn a_running_scanner_compares_a_copied_image_by_the_file_it_was_copied_from() ->
 }
 
 #[test]
+fn a_running_scanner_watches_the_folder_its_image_path_named_when_first_opened() -> Checked<()> {
+    const REQUIREMENT: &str = "A Running Scanner Takes A Newly Published Image Without Restarting";
+    let images = images("image-swap-working-directory")?;
+    let chosen = images.directory.join("chosen");
+    let elsewhere = images.directory.join("elsewhere");
+    std::fs::create_dir(&chosen)?;
+    std::fs::create_dir(&elsewhere)?;
+    publish(&images.alpha, &chosen.join("served.image"))?;
+    publish(&images.gamma, &elsewhere.join("served.image"))?;
+    let started_in = std::env::current_dir()?;
+
+    std::env::set_current_dir(&chosen)?;
+    let opened = Image::open(Path::new("served.image"), &settings(&[NEVER_DUE])?);
+    std::env::set_current_dir(&elsewhere)?;
+    let watched = (|| -> Checked<(ImageCheck, ImageCheck, Vec<String>)> {
+        let image = opened?;
+        let scanner = Scanner::new(&image, settings(&[NEVER_DUE])?)?;
+        let before = image.check_now();
+        publish(&images.beta, &chosen.join("served.image"))?;
+        let after = image.check_now();
+        let (found, _) = scanned(&scanner)?;
+        Ok((before, after, found))
+    })();
+    std::env::set_current_dir(&started_in)?;
+    let (before, after, found) = watched?;
+
+    assert!(
+        matches!(before, ImageCheck::Unchanged),
+        "{REQUIREMENT}: the image in the new working directory is not a newer image: {before:?}"
+    );
+    assert!(
+        matches!(after, ImageCheck::Switched),
+        "{REQUIREMENT}: an image published in the folder first named is taken: {after:?}"
+    );
+    assert_eq!(found, [BETA], "{REQUIREMENT}");
+    Ok(())
+}
+
+#[test]
 fn every_result_names_the_one_image_its_scan_used() -> Checked<()> {
     const REQUIREMENT: &str = "Every Result Names The One Image Its Scan Used";
     const SCANS_AT_ONCE: usize = 4;

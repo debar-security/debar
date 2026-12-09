@@ -15,6 +15,7 @@ What a running scanner, the library and every program built on it, does when a n
 - A scan started after the switch uses the newer image.
 - An image copied before it is mapped is compared by the file it was copied from, so it is not copied again while that file is unchanged.
 - An image published after the name of the file the current one was copied from was removed is still noticed.
+- The image path names the folder it named when the image was first opened, whatever the working directory becomes.
 
 ## Every Result Names The One Image Its Scan Used
 

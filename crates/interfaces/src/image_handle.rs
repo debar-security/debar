@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use debar_platform::filesystem::{FilesystemError, identity_of};
-use debar_platform::mapped_file::{MappedFile, MappingError, MappingRules};
+use debar_platform::filesystem::FilesystemError;
+use debar_platform::mapped_file::{MappedFile, MappingError, MappingPlace, MappingRules};
 use debar_platform::stopwatch::Stopwatch;
 use debar_platform::threads::start_thread;
 
@@ -19,7 +19,7 @@ pub struct Image {
 }
 
 struct Shared {
-    path: PathBuf,
+    place: MappingPlace,
     copy_directory: PathBuf,
     largest_copied: u64,
     held: Mutex<Held>,
@@ -117,10 +117,14 @@ impl std::error::Error for ImageError {
 impl Image {
     pub fn open(path: &Path, settings: &EffectiveSettings) -> Result<Self, ImageError> {
         let command = settings.command_settings();
-        let first = held_image_at(path, &command.mapping_rules())?;
+        let place = MappingPlace::hold(path).map_err(|error| ImageError {
+            path: path.to_path_buf(),
+            failure: ImageFailure::Unmappable(error),
+        })?;
+        let first = held_image_in(&place, &command.mapping_rules())?;
         Ok(Self {
             shared: Arc::new(Shared {
-                path: path.to_path_buf(),
+                place,
                 copy_directory: command.image_copy_directory,
                 largest_copied: command.image_largest_copied,
                 held: Mutex::new(Held {
@@ -139,7 +143,7 @@ impl Image {
 
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.shared.path
+        self.shared.place.path()
     }
 
     #[must_use]
@@ -206,11 +210,11 @@ impl Shared {
                 held.image.previous.strong_count() > 0,
             )
         };
-        let published = match identity_of(&self.path) {
+        let published = match self.place.identity() {
             Ok(published) => published,
             Err(error) => {
                 return Checked::Refused(ImageError {
-                    path: self.path.clone(),
+                    path: self.place.path().to_path_buf(),
                     failure: ImageFailure::Uninspectable(error),
                 });
             }
@@ -226,7 +230,7 @@ impl Shared {
             largest_copied: self.largest_copied,
             declared_length: IMAGE_DECLARED_LENGTH,
         };
-        match held_image_at(&self.path, &rules) {
+        match held_image_in(&self.place, &rules) {
             Ok(newer) => Checked::Opened(newer),
             Err(error) => Checked::Refused(error),
         }
@@ -265,12 +269,13 @@ impl ImageState {
     }
 }
 
-fn held_image_at(path: &Path, rules: &MappingRules<'_>) -> Result<HeldImage, ImageError> {
+fn held_image_in(place: &MappingPlace, rules: &MappingRules<'_>) -> Result<HeldImage, ImageError> {
+    let path = place.path();
     let failed = |failure| ImageError {
         path: path.to_path_buf(),
         failure,
     };
-    let mapped =
-        MappedFile::open(path, rules).map_err(|error| failed(ImageFailure::Unmappable(error)))?;
+    let mapped = MappedFile::open_in(place, rules)
+        .map_err(|error| failed(ImageFailure::Unmappable(error)))?;
     HeldImage::opened_from(mapped, path).map_err(|error| failed(ImageFailure::Unusable(error)))
 }
