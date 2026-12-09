@@ -37,10 +37,6 @@ impl Rar5Window {
         self.size().min(LARGEST_WRITE)
     }
 
-    pub fn first_write_border(&self) -> u64 {
-        self.write_span() & self.mask
-    }
-
     pub fn byte(&self, at: u64) -> u8 {
         usize::try_from(at & self.mask)
             .ok()

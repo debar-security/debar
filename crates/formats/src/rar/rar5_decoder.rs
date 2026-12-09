@@ -4,7 +4,7 @@ use crate::rar::rar5_bits::{PEEKED_BITS, PackedBits};
 use crate::rar::rar5_blocks::{BlockHeader, Tables, TablesRead, block_header, tables};
 use crate::rar::rar5_codes::Rar5Code;
 use crate::rar::rar5_filters::FilterKind;
-use crate::rar::rar5_output::{Commits, EntryOutput, FilteredBlock};
+use crate::rar::rar5_output::{EntryOutput, FilteredBlock, Releases, StreamPoint};
 use crate::rar::rar5_window::Rar5Window;
 
 const LITERALS: u16 = 256;
@@ -41,7 +41,7 @@ pub struct Rar5Decoder {
     position: u64,
     decoded_in_the_stream: u64,
     written_in_the_stream: u64,
-    commits: Commits,
+    releases: Releases,
     tables: Tables,
     tables_read: bool,
     old_distances: [u32; OLD_DISTANCES],
@@ -60,7 +60,7 @@ impl Rar5Decoder {
             position: 0,
             decoded_in_the_stream: 0,
             written_in_the_stream: 0,
-            commits: Commits::new(),
+            releases: Releases::new(),
             tables: Tables::empty(packed)?,
             tables_read: false,
             old_distances: [0; OLD_DISTANCES],
@@ -121,8 +121,9 @@ impl Rar5Decoder {
             if bits.beyond_the_data() {
                 break EntryEnd::DataEnded;
             }
-            if self.commits.due(&self.window, self.position) {
-                self.commits.commit(&self.window, self.position, output)?;
+            if self.releases.due(&self.window, self.reached()) {
+                self.releases
+                    .release(&self.window, self.reached(), output)?;
                 if output.past_the_declared_size() {
                     return Ok(EntryEnd::Whole);
                 }
@@ -131,8 +132,16 @@ impl Rar5Decoder {
                 break EntryEnd::DataEnded;
             }
         };
-        self.commits.commit(&self.window, self.position, output)?;
+        self.releases
+            .release(&self.window, self.reached(), output)?;
         Ok(end)
+    }
+
+    const fn reached(&self) -> StreamPoint {
+        StreamPoint {
+            decoded: self.decoded_in_the_stream,
+            position: self.position,
+        }
     }
 
     fn ended(&mut self, end: EntryEnd, output: &EntryOutput<'_>) -> EntryEnd {
@@ -154,9 +163,9 @@ impl Rar5Decoder {
             self.position = 0;
             self.decoded_in_the_stream = 0;
             self.written_in_the_stream = 0;
-            self.commits.start_a_stream(&self.window);
+            self.releases.start_a_stream(&self.window);
         }
-        self.commits.start_an_entry();
+        self.releases.start_an_entry();
         Ok(())
     }
 
@@ -274,8 +283,9 @@ impl Rar5Decoder {
             ARM_CALLS => FilteredBlock::Transformed(FilterKind::ArmCalls),
             _ => FilteredBlock::LeftOut,
         };
-        self.commits
-            .queue(&self.window, self.position, (start, length), kind, output)?;
+        let reached = self.reached();
+        self.releases
+            .add_filter(&self.window, reached, (start, length), kind, output)?;
         Ok(Step::Going)
     }
 }

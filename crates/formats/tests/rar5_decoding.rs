@@ -370,6 +370,38 @@ fn a_filter_longer_than_the_window_holds_back_everything_after_its_start_and_is_
 }
 
 #[test]
+fn decoding_exactly_one_window_past_a_held_block_writes_none_of_it_and_is_named() {
+    let window = 0x4_0000;
+    let mut tokens = vec![
+        Token::Filter {
+            start: 0,
+            length: 0x5_0000,
+            kind: FilterKind::Delta { channels: 1 },
+        },
+        Token::Literal(b'x'),
+    ];
+    let whole_matches = (window - 1) / 0x100;
+    tokens.extend((0..whole_matches).map(|_| Token::Match {
+        length: 0x100,
+        distance: 1,
+    }));
+    tokens.push(Token::Match {
+        length: (window - 1) % 0x100,
+        distance: 1,
+    });
+    let declared = vec![b'x'; window];
+    let walked = walked(one_file(
+        Entry::file("lapped.bin", &declared).packed_as(compressed_blocks(&[Block::of(tokens)])),
+    ));
+    assert!(
+        walked.parts.iter().all(Vec::is_empty),
+        "{:?}",
+        walked.parts.len()
+    );
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
 fn a_whole_filtered_file_names_no_damage() {
     let stored = b"plain...".to_vec();
     let walked = filtered_file(
