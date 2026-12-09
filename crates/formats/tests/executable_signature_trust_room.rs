@@ -323,7 +323,7 @@ fn a_table_copy_past_the_stores_kept_bound_fails_with_the_store_fault() {
 
     assert!(!judged.trusted);
     assert_eq!(judged.copies_finished, 0);
-    assert!(judged.declined_for.is_empty(), "{:?}", judged.declined_for);
+    assert_eq!(judged.declined_for, Vec::<Limit>::new());
     assert!(
         matches!(
             judged.failed,
@@ -341,5 +341,5 @@ fn a_table_copy_kept_whole_is_finished_once() {
     let judged = judged_beside(MEMORY_FOR_THE_JUDGEMENT, TheCopy::KeptWhole);
     assert!(judged.trusted);
     assert_eq!(judged.copies_finished, 1);
-    assert!(judged.declined_for.is_empty());
+    assert_eq!(judged.declined_for, Vec::<Limit>::new());
 }

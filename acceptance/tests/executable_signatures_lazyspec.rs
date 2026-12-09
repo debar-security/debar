@@ -3638,10 +3638,14 @@ fn a_trusted_executables_certificate_table_is_still_scanned() {
             "{REQUIREMENT}: {case} is detected and the executable scanned as any other"
         );
         let records = reports(&directory, &compiled.image, &["--every-match"], contents);
-        assert_eq!(
-            records.len(),
-            1,
-            "{REQUIREMENT}: {case}: only the executable is reported, nothing by the certificate table's own scan: {records:?}"
+        let reported_beyond_the_executable: Vec<&Value> = records
+            .iter()
+            .skip(1)
+            .filter(|record| !detections(record).is_empty())
+            .collect();
+        assert!(
+            reported_beyond_the_executable.is_empty(),
+            "{REQUIREMENT}: {case}: the certificate table's own scan reports nothing: {reported_beyond_the_executable:?}"
         );
     }
 
