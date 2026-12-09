@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -154,6 +154,19 @@ impl<'i> Scanning<'i> {
         Scanned::from(report, &bytes, &finishing)
     }
 
+    pub fn unreadable_and_stopped_from(&self, object: &[u8], at: (u64, StopReason)) -> Scanned {
+        let (at_read, reason) = at;
+        let stop = ScanStop::new();
+        let bytes = StoppingAtRead {
+            unreadable_from: at_read,
+            ..counting(object, stop.clone(), reason, at_read)
+        };
+        let mut finishing = Finishing::watching(stop.clone(), None);
+        let settings = self.settings(&[]);
+        let report = scan_unless_stopped(self.image, &bytes, &settings, &stop, &mut finishing);
+        Scanned::from(report, &bytes, &finishing)
+    }
+
     pub fn stopped_at(
         &self,
         object: &[u8],
@@ -232,6 +245,7 @@ struct StoppingAtRead<'b> {
     stop: ScanStop,
     reason: StopReason,
     at_read: u64,
+    unreadable_from: u64,
     reads: Cell<u64>,
 }
 
@@ -245,6 +259,12 @@ impl ObjectBytes for StoppingAtRead<'_> {
         self.reads.set(read);
         if read == self.at_read {
             self.stop.request(self.reason);
+        }
+        if read >= self.unreadable_from {
+            return Err(InputError::Unreadable {
+                offset,
+                reason: io::Error::other("the device holding the file was removed"),
+            });
         }
         self.bytes.read_at(offset, into)
     }
@@ -322,6 +342,7 @@ fn counting(object: &[u8], stop: ScanStop, reason: StopReason, at_read: u64) -> 
         stop,
         reason,
         at_read,
+        unreadable_from: NEVER,
         reads: Cell::new(0),
     }
 }

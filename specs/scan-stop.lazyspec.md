@@ -14,6 +14,7 @@ What a scan does when something outside it, on another thread, asks it to stop: 
 - A scan asked to stop with `scan-wall-time` gets an error record of kind `scan-wall-time`, not retryable, with the `verdict` `detected` when it detected something before the stop and no `verdict` otherwise.
 - A stopped scan names neither the `scan-time` limit nor its alert, however little of `limits.scan-time` it spent.
 - No object it finishes once it is asked to stop is reported cacheable, so a result it cut short is never kept as an object's whole result.
+- A scan that a fault ends, such as a file that can no longer be read, names that fault and not a stop asked for as it fails.
 - When asked to stop twice, it names the reason it was asked for first.
 - A stop asked for after the scan last checks for one, as once it has finished or once `limits.scan-time` has ended it, is ignored: the scan gives the result it gives unstopped, with one reason for how it ended.
 

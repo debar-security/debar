@@ -10,6 +10,7 @@
 mod stopping_scans;
 
 use debar_image::Image;
+use debar_platform::input::InputError;
 use debar_scan::{Completion, ScanFailure, ScanStop, StopReason};
 use stopping_scans::{
     AT_THE_END, EARLY, NEVER, Scanned, Scanning, WORK_AFTER_A_STOP, clean_file, compressed_file,
@@ -130,6 +131,20 @@ fn a_scan_asked_to_stop_ends_with_a_result_naming_why_and_is_never_clean() {
                     late.summary()
                 );
             }
+        }
+    }
+
+    for at_read in 1..=whole.reads {
+        for reason in REASONS {
+            let faulted = scanning.unreadable_and_stopped_from(&file, (at_read, reason));
+            assert!(
+                matches!(
+                    faulted.report.completion,
+                    Completion::Incomplete(ScanFailure::Input(InputError::Unreadable { .. }))
+                ),
+                "{REQUIREMENT}: unreadable from read {at_read}, stopped then: {}",
+                faulted.summary()
+            );
         }
     }
 

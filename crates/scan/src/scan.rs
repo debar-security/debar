@@ -34,6 +34,7 @@ use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
+use crate::scan_end::completion_of;
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings};
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
@@ -159,12 +160,11 @@ fn scan_stopped_by(
         blocking_rules: None,
     };
     let ended = scan.scan_top_level();
-    let completion = match (scan.ledger.stopped_for(), ended) {
-        (Some(reason), _) => Completion::Incomplete(ScanFailure::Stopped(reason)),
-        (None, Ok(Flow::Continue | Flow::Abort)) if scan.limits.is_empty() => Completion::Complete,
-        (None, Ok(Flow::Continue | Flow::Abort)) => Completion::LimitReached,
-        (None, Err(failure)) => Completion::Incomplete(failure),
-    };
+    let completion = completion_of(
+        ended.map(|_| ()),
+        scan.ledger.stopped_for(),
+        !scan.limits.is_empty(),
+    );
     scan.report(completion)
 }
 
