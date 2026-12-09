@@ -103,7 +103,8 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   the verdict, reported names and limits, and how the scan ended. Each SETTING is written as\n\
   debar settings takes it: memory.produced-bytes, the most produced bytes the scan holds at\n\
   once, a size such as 0B or 16MiB, or unbounded (default 16MiB); memory.decoder, the most\n\
-  history one decoder keeps, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
+  history the CAB folders being decoded hold together at every depth, and that each xz block\n\
+  or 7z folder holds on its own, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
   scan may do, a duration such as 1ms or 2s (0ms allows no work; unbounded switches the limit\n\
   off; default 120000ms); limits.depth, a level such as 0; limits.reads-per-scanned-byte, a\n\
   count such as 4; image.copy-directory and image.largest-copied, as debar settings describes\n\

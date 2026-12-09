@@ -790,6 +790,7 @@ mod tests {
             None,
             WorkMeter::unlimited(),
             &ProducedBytesHeld::default(),
+            &crate::DecoderHistoryHeld::default(),
         )
     }
 

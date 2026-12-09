@@ -8,8 +8,9 @@
 )]
 
 use debar_formats::{
-    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule, ModuleContext, ModuleOutput,
-    Object, ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
+    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule,
+    ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SECTIONS,
+    executable_layout,
 };
 use debar_image::ObjectKind;
 use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
@@ -151,6 +152,7 @@ impl Pe {
             None,
             WorkMeter::unlimited(),
             &ProducedBytesHeld::default(),
+            &DecoderHistoryHeld::default(),
         );
         let mut sections = WINDOWS_EXECUTABLE_SECTIONS
             .open(
