@@ -17,6 +17,10 @@ pub const LAYERS_TOP_DOWN: [&str; 6] = [
     "debar-platform",
 ];
 
+pub const INTERFACES_LAYER: &str = "debar-interfaces";
+
+pub const TOOLS_THE_INTERFACES_RUN: [&str; 1] = ["debar-updater"];
+
 pub struct ToolBesideTheLayers {
     pub name: &'static str,
     pub may_use: &'static [&'static str],
@@ -25,7 +29,7 @@ pub struct ToolBesideTheLayers {
 pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 3] = [
     ToolBesideTheLayers {
         name: "debar-updater",
-        may_use: &["debar-compiler", "debar-image", "debar-platform"],
+        may_use: &["debar-clamav-update-rules", "debar-image", "debar-platform"],
     },
     ToolBesideTheLayers {
         name: "debar-compiler",
@@ -35,6 +39,7 @@ pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 3] = [
         name: "debar-fuzz",
         may_use: &[
             "debar-clamav-signatures",
+            "debar-clamav-update-rules",
             "debar-formats",
             "debar-image",
             "debar-matching",
@@ -51,10 +56,16 @@ pub struct SignatureFormatPart {
     pub may_use: &'static [&'static str],
 }
 
-pub const SIGNATURE_FORMAT_PARTS: [SignatureFormatPart; 1] = [SignatureFormatPart {
-    name: "debar-clamav-signatures",
-    may_use: &["debar-image"],
-}];
+pub const SIGNATURE_FORMAT_PARTS: [SignatureFormatPart; 2] = [
+    SignatureFormatPart {
+        name: "debar-clamav-signatures",
+        may_use: &["debar-clamav-update-rules", "debar-image"],
+    },
+    SignatureFormatPart {
+        name: "debar-clamav-update-rules",
+        may_use: &[],
+    },
+];
 
 pub const OUTSIDE_THE_PRODUCT: [&str; 2] = ["xtask", "acceptance"];
 
@@ -324,10 +335,15 @@ fn may_use(dependent: &str, dependency: &str) -> bool {
         return false;
     };
     match from {
-        Placement::Layer { depth_from_top } => matches!(
-            to,
-            Placement::Layer { depth_from_top: used_depth } if used_depth > depth_from_top
-        ),
+        Placement::Layer { depth_from_top } => {
+            let below = matches!(
+                to,
+                Placement::Layer { depth_from_top: used_depth } if used_depth > depth_from_top
+            );
+            let a_tool_the_interfaces_run =
+                dependent == INTERFACES_LAYER && TOOLS_THE_INTERFACES_RUN.contains(&dependency);
+            below || a_tool_the_interfaces_run
+        }
         Placement::Tool { may_use } | Placement::Part { may_use } => may_use.contains(&dependency),
         Placement::OutsideTheProduct => false,
     }
