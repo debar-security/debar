@@ -6,17 +6,48 @@ const NOT_UNDERSTOOD: u8 = 2;
 
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let outcome = match arguments
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["passed-in"] => linux::accept_on_each_passed_listener(),
+        ["passed-in-after-a-socket"] => linux::take_passed_after_making_a_socket(),
+        ["accept-out-of-descriptors"] => linux::accept_with_no_descriptor_left(),
+        _ => return ExitCode::from(NOT_UNDERSTOOD),
+    };
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            linux::report_which_passed_descriptors_are_open();
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> ExitCode {
+    ExitCode::from(NOT_UNDERSTOOD)
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::fs::File;
+    use std::net::TcpStream;
+    use std::num::NonZeroU32;
+    use std::path::Path;
     use std::time::Duration;
 
-    use debar_platform::listener::{Deadline, Listener};
+    use debar_platform::listener::{AcceptError, Deadline, Listener};
 
     const REPLY_TIME: Duration = Duration::from_secs(30);
+    const BACKLOG: NonZeroU32 = NonZeroU32::new(4).unwrap();
+    const PASSED_DESCRIPTORS_REPORTED: [i32; 2] = [3, 4];
 
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if arguments != ["passed-in"] {
-        return ExitCode::from(NOT_UNDERSTOOD);
-    }
-    let accepted_on_each = || -> Result<(), String> {
+    pub(super) fn accept_on_each_passed_listener() -> Result<(), String> {
         let listeners = Listener::passed_in().map_err(|error| error.to_string())?;
         eprintln!("taken {}", listeners.len());
         for (index, listener) in listeners.iter().enumerate() {
@@ -29,17 +60,41 @@ fn main() -> ExitCode {
         let again = Listener::passed_in().map_err(|error| error.to_string())?;
         eprintln!("taken again {}", again.len());
         Ok(())
-    };
-    match accepted_on_each() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
+    }
+
+    pub(super) fn take_passed_after_making_a_socket() -> Result<(), String> {
+        let _own = Listener::on_network(([127, 0, 0, 1], 0).into(), BACKLOG)
+            .map_err(|error| error.to_string())?;
+        let passed = Listener::passed_in().map_err(|error| error.to_string())?;
+        Err(format!("took {} passed listeners", passed.len()))
+    }
+
+    pub(super) fn accept_with_no_descriptor_left() -> Result<(), String> {
+        let listener = Listener::on_network(([127, 0, 0, 1], 0).into(), BACKLOG)
+            .map_err(|error| error.to_string())?;
+        let address = listener.network_address().ok_or("no address")?;
+        let _first = TcpStream::connect(address).map_err(|error| error.to_string())?;
+        let mut filling = Vec::new();
+        while let Ok(file) = File::open("/dev/null") {
+            filling.push(file);
+        }
+        match listener.accept() {
+            Err(AcceptError::OutOfResources(_)) => eprintln!("out of resources"),
+            Err(other) => return Err(format!("expected out of resources, got {other}")),
+            Ok(_) => return Err("accepted with no descriptor left".to_owned()),
+        }
+        drop(filling);
+        listener.accept().map_err(|error| error.to_string())?;
+        eprintln!("accepted once descriptors were free");
+        Ok(())
+    }
+
+    pub(super) fn report_which_passed_descriptors_are_open() {
+        for descriptor in PASSED_DESCRIPTORS_REPORTED {
+            let open = Path::new(&format!("/proc/self/fd/{descriptor}"))
+                .symlink_metadata()
+                .is_ok();
+            eprintln!("descriptor {descriptor} open: {open}");
         }
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn main() -> ExitCode {
-    ExitCode::from(NOT_UNDERSTOOD)
 }

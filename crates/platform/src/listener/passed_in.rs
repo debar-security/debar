@@ -1,15 +1,27 @@
 use std::ffi::OsStr;
 use std::io;
 use std::ops::Range;
-use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::os::fd::{FromRawFd as _, OwnedFd};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use super::ListenerError;
 
 pub(super) const LISTENING_PROCESS_VARIABLE: &str = "LISTEN_PID";
 pub(super) const PASSED_COUNT_VARIABLE: &str = "LISTEN_FDS";
 const FIRST_PASSED_DESCRIPTOR: libc::c_int = 3;
 const MOST_PASSED_DESCRIPTORS: libc::c_int = 1024;
 
-static PASSED_DESCRIPTORS_TAKEN: AtomicBool = AtomicBool::new(false);
+const NOTHING_YET: u8 = 0;
+const PASSED_TAKEN: u8 = 1;
+const SOCKET_MADE_FIRST: u8 = 2;
+
+static FIRST_SOCKET_EVENT: AtomicU8 = AtomicU8::new(NOTHING_YET);
+
+pub(crate) enum PassedDescriptors {
+    Taken(Result<Vec<OwnedFd>, ListenerError>),
+    AlreadyTaken,
+    ASocketWasMadeFirst,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MalformedVariable(pub(super) &'static str);
@@ -43,22 +55,54 @@ fn whole_number<T: std::str::FromStr>(text: &OsStr) -> Option<T> {
     text.parse().ok()
 }
 
-pub(super) fn first_time_taken() -> bool {
-    !PASSED_DESCRIPTORS_TAKEN.swap(true, Ordering::SeqCst)
+pub(crate) fn note_a_socket_made() {
+    let _ = FIRST_SOCKET_EVENT.compare_exchange(
+        NOTHING_YET,
+        SOCKET_MADE_FIRST,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    );
 }
 
-pub(super) fn take_passed(descriptor: libc::c_int) -> io::Result<OwnedFd> {
-    // SAFETY: the service manager passed this descriptor to this process, as LISTEN_PID
-    // names it, and first_time_taken lets the passed descriptors be taken only once, so no
-    // other owner holds it.
-    let owned = unsafe { OwnedFd::from_raw_fd(descriptor) };
-    // SAFETY: F_SETFD reads no memory; it sets the close-on-start flag of an open
-    // descriptor this process owns.
-    let outcome = unsafe { libc::fcntl(owned.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+pub(super) fn take_every_passed(numbers: Range<libc::c_int>) -> PassedDescriptors {
+    match FIRST_SOCKET_EVENT.compare_exchange(
+        NOTHING_YET,
+        PASSED_TAKEN,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    ) {
+        Ok(_) => {}
+        Err(PASSED_TAKEN) => return PassedDescriptors::AlreadyTaken,
+        Err(_) => return PassedDescriptors::ASocketWasMadeFirst,
+    }
+    let mut taken = Vec::new();
+    let mut first_unopen = None;
+    for descriptor in numbers {
+        match take_passed(descriptor) {
+            Ok(owned) => taken.push(owned),
+            Err(_) => {
+                first_unopen.get_or_insert(descriptor);
+            }
+        }
+    }
+    PassedDescriptors::Taken(match first_unopen {
+        None => Ok(taken),
+        Some(descriptor) => Err(ListenerError::PassedNotAListeningStreamSocket { descriptor }),
+    })
+}
+
+fn take_passed(descriptor: libc::c_int) -> io::Result<OwnedFd> {
+    // SAFETY: F_SETFD reads no memory; on a number that is not an open descriptor it only
+    // fails, which shows the number is not open before it is owned.
+    let outcome = unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) };
     if outcome < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(owned)
+    // SAFETY: the descriptor is open, the service manager passed it to this process, as
+    // LISTEN_PID names it, and FIRST_SOCKET_EVENT lets the passed descriptors be taken only
+    // once and only before the gate made a socket that could have been given its number,
+    // so no other owner holds it.
+    Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
 }
 
 #[cfg(test)]

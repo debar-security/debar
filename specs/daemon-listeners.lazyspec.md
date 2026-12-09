@@ -31,8 +31,9 @@ How a daemon listens and holds its connections: the sockets it makes or is passe
 
 - The listeners the service manager passed to this process are taken in the order it passed them, and accept connections as they were made.
 - Listeners passed to another process are not taken.
-- A passed descriptor that is not a listening stream socket is refused, naming its number.
+- A passed descriptor that is not a listening stream socket is refused, naming its number, and every passed descriptor is closed.
 - The passed listeners are taken once; asking again takes none.
+- Passed listeners asked for after Debar has made a socket of its own are refused.
 
 ## A Wait For A Client Ends At Its Deadline
 

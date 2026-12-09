@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use debar_platform::listener::{
     ClosedAfter, Connection, ConnectionError, Deadline, DescriptorError, DiscardBounds, Listener,
-    ListenerError, Peer, SocketMode,
+    ListenerError, Peer, ProcessNumberForLogsOnly, SocketMode,
 };
 use debar_platform::local_client::LocalClient;
 
@@ -210,12 +210,36 @@ fn a_listener_passed_in_by_the_service_manager_is_used_as_it_is() {
     assert!(for_another.status.success(), "{report}");
     assert!(report.contains("taken 0"), "{report}");
 
-    let not_listening = listener_gate_probe("exec 3</dev/null", "$$", "1")
+    let not_listening = listener_gate_probe("exec 3<&0 4</dev/null 0</dev/null", "$$", "2")
+        .stdin(Stdio::from(bound_listener(&directory.join("beside"))))
         .output()
         .unwrap();
     let report = String::from_utf8_lossy(&not_listening.stderr).into_owned();
     assert!(!not_listening.status.success(), "{report}");
-    assert!(report.contains("descriptor 3"), "{report}");
+    assert!(report.contains("passed descriptor 4"), "{report}");
+    assert!(
+        report.contains("descriptor 3 open: false"),
+        "{requirement}: {report}"
+    );
+    assert!(
+        report.contains("descriptor 4 open: false"),
+        "{requirement}: {report}"
+    );
+
+    let after_a_socket = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "exec 3<&0 0</dev/null; LISTEN_PID=$$ LISTEN_FDS=1 exec \"$0\" passed-in-after-a-socket",
+            env!("CARGO_BIN_EXE_listener-gate-probe"),
+        ])
+        .stdin(Stdio::from(bound_listener(&directory.join("after"))))
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&after_a_socket.stderr).into_owned();
+    assert!(
+        report.contains("only before Debar makes a socket of its own"),
+        "{requirement}: {report}"
+    );
 }
 
 #[test]
@@ -331,7 +355,10 @@ fn a_client_is_known_by_its_address_or_by_its_user_group_and_process() {
     match connection.peer() {
         Peer::Local(local) => {
             assert_eq!(local.user, owner.uid());
-            assert_eq!(local.process, std::process::id());
+            assert_eq!(
+                local.process.map(ProcessNumberForLogsOnly::as_logged),
+                Some(std::process::id())
+            );
             let groups = std::fs::read_to_string("/proc/self/status").unwrap();
             let effective_group = groups
                 .lines()

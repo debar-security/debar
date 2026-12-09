@@ -7,6 +7,7 @@ use super::socket_address::SocketAddress;
 static ON: libc::c_int = 1;
 
 pub(super) fn new_stream_socket(family: libc::c_int) -> io::Result<OwnedFd> {
+    super::note_a_socket_made();
     // SAFETY: socket reads no memory; it returns a new descriptor or -1.
     let made = unsafe { libc::socket(family, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     if made < 0 {

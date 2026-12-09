@@ -7,14 +7,16 @@ use std::fmt;
 use std::io::{self, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::num::NonZeroU32;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::descriptor_passing::{self, OneByte};
-use passed_in::MalformedVariable;
+use passed_in::{MalformedVariable, PassedDescriptors};
+
+pub(crate) use passed_in::note_a_socket_made;
 use socket_address::SocketAddress;
 
 const SHORTEST_WAIT: Duration = Duration::from_micros(1);
@@ -83,8 +85,49 @@ pub enum Peer {
 pub struct LocalPeer {
     pub user: u32,
     pub group: u32,
-    pub process: u32,
+    pub process: Option<ProcessNumberForLogsOnly>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessNumberForLogsOnly(NonZeroU32);
+
+impl ProcessNumberForLogsOnly {
+    #[must_use]
+    pub fn as_logged(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl fmt::Display for ProcessNumberForLogsOnly {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "process {}", self.0)
+    }
+}
+
+#[derive(Debug)]
+pub enum AcceptError {
+    ConnectionLost(io::Error),
+    OutOfResources(io::Error),
+    ListenerFailed(io::Error),
+}
+
+impl fmt::Display for AcceptError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ConnectionLost(error) => write!(
+                formatter,
+                "a connection was lost before it was accepted: {error}"
+            ),
+            Self::OutOfResources(error) => write!(
+                formatter,
+                "cannot accept a connection for want of descriptors or memory: {error}"
+            ),
+            Self::ListenerFailed(error) => write!(formatter, "the listener failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for AcceptError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListenerStep {
@@ -95,8 +138,6 @@ pub enum ListenerStep {
     Bind,
     SetMode,
     Listen,
-    Accept,
-    LearnPeer,
 }
 
 impl fmt::Display for ListenerStep {
@@ -109,8 +150,6 @@ impl fmt::Display for ListenerStep {
             Self::Bind => "bind the socket to its address",
             Self::SetMode => "set the socket's mode",
             Self::Listen => "listen on the socket",
-            Self::Accept => "accept a connection",
-            Self::LearnPeer => "learn who connected",
         })
     }
 }
@@ -135,6 +174,7 @@ pub enum ListenerError {
     PassedOfAnotherFamily {
         descriptor: i32,
     },
+    PassedAfterASocketWasMade,
     Failed {
         step: ListenerStep,
         error: io::Error,
@@ -170,6 +210,10 @@ impl fmt::Display for ListenerError {
             Self::PassedOfAnotherFamily { descriptor } => write!(
                 formatter,
                 "passed descriptor {descriptor} listens on neither a network nor a local socket"
+            ),
+            Self::PassedAfterASocketWasMade => write!(
+                formatter,
+                "passed listeners are taken only before Debar makes a socket of its own"
             ),
             Self::Failed { step, error } => write!(formatter, "cannot {step}: {error}"),
         }
@@ -291,9 +335,6 @@ impl Listener {
     }
 
     pub fn passed_in() -> Result<Vec<Self>, ListenerError> {
-        if !passed_in::first_time_taken() {
-            return Ok(Vec::new());
-        }
         let numbers = passed_in::passed_descriptor_numbers(
             std::env::var_os(passed_in::LISTENING_PROCESS_VARIABLE).as_deref(),
             std::env::var_os(passed_in::PASSED_COUNT_VARIABLE).as_deref(),
@@ -302,10 +343,21 @@ impl Listener {
         .map_err(
             |MalformedVariable(variable)| ListenerError::PassedVariableMalformed { variable },
         )?;
-        numbers.map(Self::passed).collect()
+        if numbers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let owned = match passed_in::take_every_passed(numbers) {
+            PassedDescriptors::Taken(owned) => owned?,
+            PassedDescriptors::AlreadyTaken => return Ok(Vec::new()),
+            PassedDescriptors::ASocketWasMadeFirst => {
+                return Err(ListenerError::PassedAfterASocketWasMade);
+            }
+        };
+        owned.into_iter().map(Self::passed).collect()
     }
 
-    fn passed(descriptor: libc::c_int) -> Result<Self, ListenerError> {
+    fn passed(socket: OwnedFd) -> Result<Self, ListenerError> {
+        let descriptor = socket.as_raw_fd();
         let option = |name| {
             socket_setup::whole_number_option(descriptor, libc::SOL_SOCKET, name)
                 .map_err(|_| ListenerError::PassedNotAListeningStreamSocket { descriptor })
@@ -313,9 +365,7 @@ impl Listener {
         if option(libc::SO_ACCEPTCONN)? == 0 || option(libc::SO_TYPE)? != libc::SOCK_STREAM {
             return Err(ListenerError::PassedNotAListeningStreamSocket { descriptor });
         }
-        let family = option(libc::SO_DOMAIN)?;
-        let socket = passed_in::take_passed(descriptor).map_err(failed(ListenerStep::Configure))?;
-        match family {
+        match option(libc::SO_DOMAIN)? {
             libc::AF_INET | libc::AF_INET6 => Self::network_from(socket),
             libc::AF_UNIX => Ok(Self(ListeningSocket::Local(UnixListener::from(socket)))),
             _ => Err(ListenerError::PassedOfAnotherFamily { descriptor }),
@@ -338,20 +388,21 @@ impl Listener {
         }
     }
 
-    pub fn accept(&self) -> Result<Connection, ListenerError> {
+    pub fn accept(&self) -> Result<Connection, AcceptError> {
         loop {
             let accepted = match &self.0 {
-                ListeningSocket::Network { listener, .. } => {
-                    listener.accept().map(|(stream, address)| Connection {
+                ListeningSocket::Network { listener, .. } => listener
+                    .accept()
+                    .map(|(stream, address)| Connection {
                         stream: ConnectedStream::Network(stream),
                         peer: Peer::Network(address),
                     })
-                }
+                    .map_err(accept_failure),
                 ListeningSocket::Local(listener) => listener
                     .accept()
-                    .map(|(stream, _)| stream)
-                    .and_then(|stream| {
-                        let peer = local_peer(&stream)?;
+                    .map_err(accept_failure)
+                    .and_then(|(stream, _)| {
+                        let peer = local_peer(&stream).map_err(AcceptFailure::Lost)?;
                         Ok(Connection {
                             stream: ConnectedStream::Local(stream),
                             peer: Peer::Local(peer),
@@ -360,18 +411,48 @@ impl Listener {
             };
             match accepted {
                 Ok(connection) => return Ok(connection),
-                Err(error) if accept_again_after(&error) => {}
-                Err(error) => return Err(failed(ListenerStep::Accept)(error)),
+                Err(AcceptFailure::Interrupted) => {}
+                Err(AcceptFailure::Lost(error)) => return Err(AcceptError::ConnectionLost(error)),
+                Err(AcceptFailure::OutOfResources(error)) => {
+                    return Err(AcceptError::OutOfResources(error));
+                }
+                Err(AcceptFailure::ListenerFailed(error)) => {
+                    return Err(AcceptError::ListenerFailed(error));
+                }
             }
         }
     }
 }
 
-fn accept_again_after(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
-    )
+#[derive(Debug)]
+enum AcceptFailure {
+    Interrupted,
+    Lost(io::Error),
+    OutOfResources(io::Error),
+    ListenerFailed(io::Error),
+}
+
+fn accept_failure(error: io::Error) -> AcceptFailure {
+    match error.raw_os_error() {
+        Some(libc::EINTR) => AcceptFailure::Interrupted,
+        Some(
+            libc::ECONNABORTED
+            | libc::EPROTO
+            | libc::EPERM
+            | libc::ENETDOWN
+            | libc::ENETUNREACH
+            | libc::ENONET
+            | libc::EHOSTDOWN
+            | libc::EHOSTUNREACH
+            | libc::ENOPROTOOPT
+            | libc::EOPNOTSUPP
+            | libc::ETIMEDOUT,
+        ) => AcceptFailure::Lost(error),
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM) => {
+            AcceptFailure::OutOfResources(error)
+        }
+        _ => AcceptFailure::ListenerFailed(error),
+    }
 }
 
 fn local_peer(stream: &UnixStream) -> io::Result<LocalPeer> {
@@ -381,7 +462,7 @@ fn local_peer(stream: &UnixStream) -> io::Result<LocalPeer> {
     Ok(LocalPeer {
         user: credentials.uid,
         group: credentials.gid,
-        process,
+        process: NonZeroU32::new(process).map(ProcessNumberForLogsOnly),
     })
 }
 
@@ -396,6 +477,7 @@ fn clear_a_left_socket(path: &Path) -> Result<(), ListenerError> {
             path: path.to_path_buf(),
         });
     }
+    note_a_socket_made();
     match UnixStream::connect(path) {
         Ok(_) => Err(ListenerError::SomethingListensAt {
             path: path.to_path_buf(),
@@ -595,5 +677,52 @@ fn connection_error(error: io::Error) -> ConnectionError {
         | io::ErrorKind::ConnectionAborted
         | io::ErrorKind::NotConnected => ConnectionError::ClientGone,
         _ => ConnectionError::Failed(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AcceptFailure, accept_failure};
+    use std::io;
+
+    fn classified(code: i32) -> AcceptFailure {
+        accept_failure(io::Error::from_raw_os_error(code))
+    }
+
+    #[test]
+    fn an_error_pending_on_one_connection_loses_only_that_connection() {
+        for code in [
+            libc::ECONNABORTED,
+            libc::EPROTO,
+            libc::ENETDOWN,
+            libc::EHOSTUNREACH,
+            libc::ENETUNREACH,
+        ] {
+            assert!(matches!(classified(code), AcceptFailure::Lost(_)), "{code}");
+        }
+    }
+
+    #[test]
+    fn running_out_of_descriptors_or_memory_is_a_shortage() {
+        for code in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM] {
+            assert!(
+                matches!(classified(code), AcceptFailure::OutOfResources(_)),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_interrupted_accept_is_tried_again_and_anything_else_ends_the_listener() {
+        assert!(matches!(
+            classified(libc::EINTR),
+            AcceptFailure::Interrupted
+        ));
+        for code in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK] {
+            assert!(
+                matches!(classified(code), AcceptFailure::ListenerFailed(_)),
+                "{code}"
+            );
+        }
     }
 }

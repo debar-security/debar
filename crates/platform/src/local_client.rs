@@ -4,11 +4,13 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use crate::descriptor_passing;
+use crate::listener::note_a_socket_made;
 
 pub struct LocalClient(UnixStream);
 
 impl LocalClient {
     pub fn connect(path: &Path) -> io::Result<Self> {
+        note_a_socket_made();
         UnixStream::connect(path).map(Self)
     }
 
