@@ -115,15 +115,25 @@ struct Walked {
 }
 
 fn walked_within(archive: Vec<u8>, largest_decoder_history: u64) -> Walked {
+    walked_keeping_in(archive, largest_decoder_history, &InMemory)
+}
+
+fn walked_keeping_in(
+    archive: Vec<u8>,
+    largest_decoder_history: u64,
+    store: &dyn ByteStore,
+) -> Walked {
     let held = ProducedBytesHeld::default();
     let history = DecoderHistoryHeld::default();
-    let mut opening = context(&held, &history, largest_decoder_history);
+    let mut opening =
+        context(&held, &history, largest_decoder_history).keeping_produced_bytes_in(store);
     let object = Object::held(archive, WorkMeter::unlimited());
     let mut entries = RAR_ARCHIVES.open(object.clone(), &mut opening).unwrap();
     let mut reached = refusals(opening);
     let mut parts = Vec::new();
     loop {
-        let mut walking = context(&held, &history, largest_decoder_history);
+        let mut walking =
+            context(&held, &history, largest_decoder_history).keeping_produced_bytes_in(store);
         let output = entries.next(&mut walking).unwrap();
         reached.extend(refusals(walking));
         match output {
@@ -349,17 +359,16 @@ fn a_filter_whose_block_the_file_never_completes_holds_its_bytes_back_and_is_nam
 }
 
 #[test]
-fn a_filter_whose_block_starts_where_the_file_ends_is_named_as_the_one_starting_a_byte_before() {
+fn a_filter_whose_block_starts_at_or_past_the_files_end_leaves_it_whole_and_names_nothing() {
     let stored = b"written in full.".to_vec();
-    for start in [15, 16] {
+    for start in [16, 17] {
         let walked = filtered_file(&stored, delta_filter(start, 8));
-        assert_eq!(
-            walked.parts,
-            [stored[..usize::try_from(start).unwrap()].to_vec()],
-            "{start}"
-        );
-        assert!(walked.reached.contains(&Limit::DamagedStructure), "{start}");
+        assert_eq!(walked.parts, std::slice::from_ref(&stored), "{start}");
+        assert!(walked.reached.is_empty(), "{start} {:?}", walked.reached);
     }
+    let held = filtered_file(&stored, delta_filter(15, 8));
+    assert_eq!(held.parts, [stored[..15].to_vec()]);
+    assert!(held.reached.contains(&Limit::DamagedStructure));
 }
 
 #[test]
@@ -1829,4 +1838,75 @@ fn a_smaller_window_declared_between_solid_files_does_not_shrink_the_window_held
     let held = walked_within(archive, 24 * 1024 * 1024);
     assert_eq!(held.parts.len(), 3);
     assert!(held.reached.is_empty(), "{:?}", held.reached);
+}
+
+struct RefusingPast(u64);
+
+struct RefusedPast {
+    kept: Vec<u8>,
+    most: u64,
+}
+
+impl ByteStore for RefusingPast {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(RefusedPast {
+            kept: Vec::new(),
+            most: self.0,
+        }))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+impl Production for RefusedPast {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        if u64::try_from(self.kept.len() + bytes.len()).unwrap() > self.most {
+            return Err(StoreError::Refused(Limit::SpillSpace));
+        }
+        self.kept.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.kept.as_slice().length()
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(Kept(self.kept))
+    }
+}
+
+#[test]
+fn a_file_the_store_refuses_is_not_an_object_and_the_files_after_it_are_walked() {
+    let refused = noise(600 * 1024, 397);
+    let solid_copy = refused[..1000].to_vec();
+    let after = text(4, "a stored file after the refused one");
+    let archive = Archive::new(
+        Format::Rar5,
+        &[
+            Entry::file("refused.bin", &refused)
+                .packed_as(compressed_blocks(&[Block::of(literals(&refused))]))
+                .with_a_dictionary_of(3),
+            Entry::file("solid.bin", &solid_copy)
+                .packed_as(compressed_blocks(&[Block::of(vec![Token::Match {
+                    length: 1000,
+                    distance: 600 * 1024,
+                }])]))
+                .with_a_dictionary_of(3)
+                .solid(),
+            Entry::file("after.txt", &after),
+        ],
+    )
+    .bytes();
+    let walked = walked_keeping_in(archive, DEFAULT_DECODER_HISTORY, &RefusingPast(512 * 1024));
+    assert_eq!(walked.parts, [solid_copy, after]);
+    assert!(
+        walked.reached.contains(&Limit::SpillSpace),
+        "{:?}",
+        walked.reached
+    );
 }

@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use debar_platform::input::ObjectBytes;
 
+use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact};
 use crate::limits::Limit;
@@ -94,7 +95,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
     }
 }
 
-impl<'o> Entries<'o> {
+impl Entries<'_> {
     fn finish(&mut self) {
         self.state = State::Finished;
         self.tested = None;
@@ -298,7 +299,7 @@ impl<'o> Entries<'o> {
             self.not_scanned(NotScanned::Encrypted, context);
             return Ok(());
         }
-        let stored = match comment.data.content {
+        let (text, regenerable) = match comment.data.content {
             Content::Stored => {
                 if broken_while_opening
                     || comment.refused_by_its_header
@@ -315,16 +316,19 @@ impl<'o> Entries<'o> {
                 let Some(stored) = self.object.window(comment.data.at, stored_length) else {
                     return Ok(());
                 };
-                stored
+                let conversion = conversion_of(format, &stored)?;
+                (
+                    comment_text(conversion, &stored)?,
+                    Some((stored, conversion)),
+                )
             }
             Content::Compressed(Decoder::Rar50(window)) => {
                 if broken_while_opening || comment.refused_by_its_header {
                     self.not_scanned(NotScanned::Damaged, context);
                     return Ok(());
                 }
-                match self.decoded_comment(comment, window, context)? {
-                    Ok(Some(decoded)) => decoded,
-                    Ok(None) => return Ok(()),
+                match self.decoded_comment_text(comment, window, context)? {
+                    Ok(text) => (text, None),
                     Err(limits) => {
                         for limit in limits {
                             context.reached_silently(limit);
@@ -338,15 +342,16 @@ impl<'o> Entries<'o> {
                 return Ok(());
             }
         };
-        let conversion = conversion_of(format, &stored)?;
-        let text = comment_text(conversion, &stored)?;
         let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
-        let bytes = if length <= context.room_to_produce_a_part() {
-            PartBytes::Produced(text)
-        } else {
-            PartBytes::Regenerable(Box::new(RegeneratedCommentText::new(
-                stored, conversion, length,
-            )))
+        let bytes = match regenerable {
+            _ if length <= context.room_to_produce_a_part() => PartBytes::Produced(text),
+            Some((stored, conversion)) => PartBytes::Regenerable(Box::new(
+                RegeneratedCommentText::new(stored, conversion, length),
+            )),
+            None => match kept_in_the_store(&text, context)? {
+                Some(kept) => PartBytes::Kept(kept),
+                None => return Ok(()),
+            },
         };
         self.pending.push_back(ModuleOutput::Part(Part {
             bytes,
@@ -355,22 +360,22 @@ impl<'o> Entries<'o> {
         Ok(())
     }
 
-    fn decoded_comment(
+    fn decoded_comment_text(
         &self,
         comment: &CommentData,
         window: Rar5Compression,
         context: &mut ModuleContext,
-    ) -> Result<Result<Option<Object<'o>>, Vec<Limit>>, ModuleError> {
+    ) -> Result<Result<Vec<u8>, Vec<Limit>>, ModuleError> {
         let alone = Rar5Compression {
             solid: false,
             ..window
         };
         let checked = !matches!(comment.check, CommentCheck::Unchecked);
-        let decoded = ArchiveDecoder::new().decoded(
+        let decoded = ArchiveDecoder::new().decoded_comment(
             &self.object,
             &comment.data,
             alone,
-            (Some(LARGEST_COMMENT_READ), checked),
+            checked,
             context,
         )?;
         if decoded.limits.contains(&Limit::LargestDecoderHistory) {
@@ -382,10 +387,14 @@ impl<'o> Entries<'o> {
             (CommentCheck::LowCrc16(expected), Some(crc)) => crc & 0xffff == u32::from(expected),
             (CommentCheck::Crc32(_) | CommentCheck::LowCrc16(_), None) => false,
         };
-        match (holds && decoded.limits.is_empty(), decoded.bytes) {
-            (true, Some(bytes)) => Ok(Ok(Some(Object::kept(bytes, self.object.work())))),
-            (true, None) => Ok(Ok(None)),
-            (false, Some(_) | None) => Ok(Err(vec![Limit::DamagedStructure])),
+        match decoded.text {
+            Some(text) if holds => {
+                for limit in decoded.limits {
+                    context.reached_silently(limit);
+                }
+                Ok(Ok(text))
+            }
+            Some(_) | None => Ok(Err(vec![Limit::DamagedStructure])),
         }
     }
 
@@ -460,11 +469,14 @@ impl<'o> Entries<'o> {
                     &self.object,
                     &file.data,
                     window,
-                    (context.room_to_decode(), false),
+                    context.room_to_decode(),
                     context,
                 )?;
                 for limit in decoded.limits {
                     context.reached_silently(limit);
+                }
+                if let Some(limit) = decoded.refused_by_the_store {
+                    context.reached(limit);
                 }
                 decoded
                     .bytes
@@ -589,4 +601,26 @@ const fn encrypted_fact<'o>() -> ModuleOutput<'o> {
         content: EncryptedContent::Archive,
         decryptable: false,
     })
+}
+
+fn kept_in_the_store(
+    text: &[u8],
+    context: &mut ModuleContext,
+) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+    let refused = |limit, context: &mut ModuleContext| {
+        context.reached(limit);
+        Ok(None)
+    };
+    let mut production = match context.produce() {
+        Ok(production) => production,
+        Err(StoreError::Refused(limit)) => return refused(limit, context),
+        Err(fault) => return Err(fault.into()),
+    };
+    let written = production.write(text);
+    let kept = production.finished();
+    match written {
+        Ok(()) => Ok(Some(kept)),
+        Err(StoreError::Refused(limit)) => refused(limit, context),
+        Err(fault) => Err(fault.into()),
+    }
 }

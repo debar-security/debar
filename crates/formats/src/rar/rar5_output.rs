@@ -153,13 +153,6 @@ impl Releases {
             .any(|filter| filter.leaves_bytes_out() && filter.aimed_at < decoded)
     }
 
-    pub fn filter_block_starting_at(&self, at: StreamPoint) -> bool {
-        let decoded = self.in_the_stage(at).decoded;
-        self.waiting
-            .iter()
-            .any(|filter| filter.length > 0 && filter.aimed_at == decoded)
-    }
-
     pub fn start_an_entry(&mut self) {
         self.drop_the_waiting_filters();
     }
