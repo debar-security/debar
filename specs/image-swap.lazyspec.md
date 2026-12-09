@@ -1,0 +1,33 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Switching to a newer image
+
+What a running scanner, the library and every program built on it, does when a newer image is published at the path it opened its image from.
+
+## A Running Scanner Takes A Newly Published Image Without Restarting
+
+- It checks the image path between scans, at most once each `image.check-interval`, 5 s by default, and at once when asked to check now.
+- A newer image is one whose file at the image path is not the file the current image was opened from.
+- A scan started after the switch uses the newer image.
+- An image copied before it is mapped is compared by the file it was copied from, so it is not copied again while that file is unchanged.
+- An image published after the name of the file the current one was copied from was removed is still noticed.
+
+## Every Result Names The One Image Its Scan Used
+
+- A scan started before a switch finishes on the image it started with.
+- While images are published and taken, each result names one image and holds the detections that image gives the file.
+
+## A Scanner Holds At Most Two Images
+
+- While a scan holds the older of two images, a newer one is not opened.
+- Once those scans end, the next check takes the newest image published.
+
+## A Newer Image That Will Not Open Leaves The Current One In Use
+
+- The refusal is reported, naming the image path.
+- Scans go on with the current image.
+- The next check tries again.

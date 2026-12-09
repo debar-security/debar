@@ -22,6 +22,7 @@ pub const DEFAULT_MAX_AGE_MILLISECONDS: u64 = 3 * 24 * 60 * 60 * 1000;
 pub const DEFAULT_COMPILE_MEMORY: u64 = 5 << 30;
 pub const LARGEST_COMPILE_MEMORY: u64 = 1 << 40;
 pub const DEFAULT_COMPILE_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
+pub const DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS: u64 = 5 * 1000;
 pub const DEFAULT_DOWNLOAD_SIZE: u64 = 512 << 20;
 pub const LARGEST_DOWNLOAD_SIZE: u64 = 64 << 30;
 pub const DEFAULT_DOWNLOAD_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
@@ -139,6 +140,7 @@ pub enum SettingId {
     ConfinementRequired,
     ImageCopyDirectory,
     ImageLargestCopied,
+    ImageCheckInterval,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,7 +209,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 46] {
+pub fn settings_table() -> [Setting; 47] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -882,6 +884,21 @@ pub fn settings_table() -> [Setting; 46] {
             bound: Bound::Ceiling {
                 bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
                 sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, and copying takes time in proportion to the image's size",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ImageCheckInterval,
+            scope: Scope::Image,
+            setting: "check-interval",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS),
+            },
+            does: "How often a running scanner looks, between scans, for a newer image at `image.path`: at most once in this time it reads the identity of the file there, and when that is not the file its image was opened from, it opens the newer image while scans go on and gives it to the scans that start after. A program built on Debar can also ask it to look at once. With `unbounded` it looks only when asked.",
+            bound: Bound::Ceiling {
+                bounds: "how long a running scanner goes on with an older image after a newer one is published",
+                sizing: "each look reads the identity of one file; taking a newer image holds two images until the scans on the older one end, and an image copied before it is mapped takes a second copy's room in `image.copy-directory` meanwhile",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

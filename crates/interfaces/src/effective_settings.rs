@@ -19,11 +19,12 @@ use crate::setting_values::{
 };
 use crate::settings_table::{
     Bound, DEFAULT_COMPILE_MEMORY, DEFAULT_COMPILE_TIME_MILLISECONDS, DEFAULT_DOWNLOAD_SIZE,
-    DEFAULT_DOWNLOAD_TIME_MILLISECONDS, DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_IMAGE_PATH,
-    DEFAULT_IMAGE_SIZE, DEFAULT_KEEP_PREVIOUS, DEFAULT_LARGEST_IMAGE_COPIED,
-    DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_SPILL_DIRECTORY, DEFAULT_UPDATE_DIRECTORY,
-    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY, LARGEST_DOWNLOAD_SIZE,
-    LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
+    DEFAULT_DOWNLOAD_TIME_MILLISECONDS, DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
+    DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_IMAGE_PATH, DEFAULT_IMAGE_SIZE, DEFAULT_KEEP_PREVIOUS,
+    DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_SPILL_DIRECTORY,
+    DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY,
+    LARGEST_DOWNLOAD_SIZE, LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId,
+    settings_table,
 };
 
 #[doc(hidden)]
@@ -35,6 +36,7 @@ pub struct CommandSettings {
     pub spill_directory: PathBuf,
     pub image_copy_directory: PathBuf,
     pub image_largest_copied: u64,
+    pub image_check_interval: Option<Duration>,
 }
 
 impl CommandSettings {
@@ -56,7 +58,7 @@ impl CommandSettings {
     }
 }
 
-const IMAGE_DECLARED_LENGTH: DeclaredLength = DeclaredLength {
+pub(crate) const IMAGE_DECLARED_LENGTH: DeclaredLength = DeclaredLength {
     prefix_bytes: DECLARED_LENGTH_PREFIX_BYTES,
     of: declared_image_length,
 };
@@ -75,13 +77,17 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
                 command.image_largest_copied = largest;
             }
         }
+        (SettingId::ImageCheckInterval, Value::Amount(amount)) => {
+            command.image_check_interval = amount.limit().map(Duration::from_millis);
+        }
         (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::ImageCopyDirectory
-            | SettingId::ImageLargestCopied,
+            | SettingId::ImageLargestCopied
+            | SettingId::ImageCheckInterval,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
@@ -214,7 +220,8 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::ImageCopyDirectory
-            | SettingId::ImageLargestCopied,
+            | SettingId::ImageLargestCopied
+            | SettingId::ImageCheckInterval,
             _,
         ) => {}
     }
@@ -609,6 +616,9 @@ impl EffectiveSettings {
             spill_directory: PathBuf::from(DEFAULT_SPILL_DIRECTORY),
             image_copy_directory: PathBuf::from(DEFAULT_IMAGE_COPY_DIRECTORY),
             image_largest_copied: DEFAULT_LARGEST_IMAGE_COPIED,
+            image_check_interval: Some(Duration::from_millis(
+                DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
+            )),
         };
         for entry in &self.settings {
             apply_to_command(entry.setting.id, entry.value.clone(), &mut command);
@@ -842,7 +852,8 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::KeepPrevious
             | SettingId::ConfinementRequired
             | SettingId::ImageCopyDirectory
-            | SettingId::ImageLargestCopied,
+            | SettingId::ImageLargestCopied
+            | SettingId::ImageCheckInterval,
             _,
         ) => {}
     }
