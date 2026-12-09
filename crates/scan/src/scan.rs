@@ -272,6 +272,21 @@ impl Child {
     }
 }
 
+enum QueueCopy<'o> {
+    Held { bytes: Object<'o>, length: u64 },
+    LeftOut(Limit),
+}
+
+fn extra_content_left_out_by(failure: ScanFailure) -> Result<Limit, ScanFailure> {
+    if failure.is_work_spent() {
+        Ok(Limit::AddedScanTime)
+    } else if failure.ends_only_the_object_it_came_from() {
+        Ok(Limit::ExtraContentFailed)
+    } else {
+        Err(failure)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Content {
     Required,
@@ -538,13 +553,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 self.scan_found_child(child)
             }
             (Content::Required, FoundBy::DebarAlone) => {
-                self.left_waiting(child);
+                self.left_waiting(child)?;
                 Ok(Child::Queued)
             }
         }
     }
 
-    fn left_waiting(&mut self, child: FoundChild<'o>) {
+    fn left_waiting(&mut self, child: FoundChild<'o>) -> Result<(), ScanFailure> {
         let FoundChild {
             arrival,
             kind,
@@ -552,12 +567,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             held,
         } = child;
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
-            return;
+            return Ok(());
         }
         let parent = self.current().id;
         if let Some(limit) = self.no_place_in_the_queue() {
             self.left_out_of_the_queue(limit, parent);
-            return;
+            return Ok(());
         }
         let settings = self.settings;
         let extra_work = self.extra_work;
@@ -567,26 +582,21 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             .shared_work();
         match self.trusted_above_without_charge_to_required_content(&work) {
             Ok(false) => {}
-            Ok(true) => return,
+            Ok(true) => return Ok(()),
             Err(failure) => {
-                let limit = if failure.is_work_spent() {
-                    Limit::AddedScanTime
-                } else {
-                    Limit::ExtraContentFailed
-                };
-                self.left_out_of_the_queue(limit, parent);
-                return;
+                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
+                return Ok(());
             }
         }
         let bytes = bytes.read_again_and_metered_by(work.clone());
         let (bytes, bytes_held) = if bytes.lies_in_the_scanned_input() {
             (bytes, 0)
         } else {
-            match self.held_while_it_waits(&bytes, &work) {
-                Ok(held) => held,
-                Err(limit) => {
+            match self.held_while_it_waits(&bytes, &work)? {
+                QueueCopy::Held { bytes, length } => (bytes, length),
+                QueueCopy::LeftOut(limit) => {
                     self.left_out_of_the_queue(limit, parent);
-                    return;
+                    return Ok(());
                 }
             }
         };
@@ -601,6 +611,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             place: Rc::new(self.layers.place_of_a_child()),
         });
         self.observer.extra_content_waiting(self.waiting.len());
+        Ok(())
     }
 
     fn no_place_in_the_queue(&self) -> Option<Limit> {
@@ -624,7 +635,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         &self,
         bytes: &Object<'o>,
         work: &WorkMeter,
-    ) -> Result<(Object<'o>, u64), Limit> {
+    ) -> Result<QueueCopy<'o>, ScanFailure> {
         let length = bytes.length();
         let room = self
             .settings
@@ -632,14 +643,16 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             .extra_content
             .most_bytes_held
             .saturating_sub(self.extra_bytes_waiting);
-        if length > room {
-            return Err(Limit::ExtraSize);
-        }
-        let mut held = vec![0u8; usize::try_from(length).map_err(|_| Limit::ExtraSize)?];
+        let Some(size) = usize::try_from(length).ok().filter(|_| length <= room) else {
+            return Ok(QueueCopy::LeftOut(Limit::ExtraSize));
+        };
+        let mut held = vec![0u8; size];
         match bytes.read_at(0, &mut held) {
-            Ok(()) => Ok((Object::held(held, work.clone()), length)),
-            Err(InputError::WorkSpent) => Err(Limit::AddedScanTime),
-            Err(_) => Err(Limit::ExtraContentFailed),
+            Ok(()) => Ok(QueueCopy::Held {
+                bytes: Object::held(held, work.clone()),
+                length,
+            }),
+            Err(error) => extra_content_left_out_by(error.into()).map(QueueCopy::LeftOut),
         }
     }
 
@@ -960,7 +973,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 kind,
                 bytes,
                 held: None,
-            });
+            })?;
             return Ok(Child::Queued);
         }
         let (bytes, produced) = self.part_bytes(part.bytes)?;
@@ -2281,4 +2294,36 @@ enum IconsSettled {
     Event(LogicalEvent),
     NotAlike,
     Aborted,
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_formats::Limit;
+    use debar_platform::input::InputError;
+
+    use super::extra_content_left_out_by;
+    use crate::report::ScanFailure;
+
+    #[test]
+    fn a_failure_copying_extra_content_leaves_it_out_only_when_it_is_the_object_s_own() {
+        assert!(matches!(
+            extra_content_left_out_by(ScanFailure::Input(InputError::WorkSpent)),
+            Ok(Limit::AddedScanTime)
+        ));
+        assert!(matches!(
+            extra_content_left_out_by(ScanFailure::Input(InputError::BeyondTheEnd {
+                offset: 8,
+                wanted: 4,
+                length: 10,
+            })),
+            Ok(Limit::ExtraContentFailed)
+        ));
+        assert!(matches!(
+            extra_content_left_out_by(ScanFailure::Input(InputError::Unreadable {
+                offset: 0,
+                reason: std::io::Error::other("unreadable"),
+            })),
+            Err(ScanFailure::Input(InputError::Unreadable { .. }))
+        ));
+    }
 }
