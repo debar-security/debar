@@ -1320,6 +1320,24 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
         ["encrypted"],
         "{REQUIREMENT} unknown version"
     );
+
+    let archive = rar_archive(
+        Format::Rar5,
+        &[Entry::file("secret.txt", &secret)
+            .packed_as(compressed(&secret))
+            .encrypted_by_an_unknown_version()],
+    );
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&secret)],
+        "{REQUIREMENT} unknown version, compressed"
+    );
+    assert_eq!(
+        limits(&found[0]),
+        ["encrypted"],
+        "{REQUIREMENT} unknown version, compressed"
+    );
 }
 
 #[test]
