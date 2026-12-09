@@ -71,7 +71,7 @@ pub(crate) fn remove_partial_links_left(generations: &Generations) -> Result<(),
         };
         let record = root.join(&name);
         if let Some(link) = read_the_partial_link(&record)? {
-            remove_the_link_if_it_is_to(generations.image_of(generation).as_deref(), &link)?;
+            settle_the_partial_link(generations.image_of(generation).as_deref(), &link)?;
         }
         remove_file(&record).map_err(UpdateError::Filesystem)?;
         removed_any = true;
@@ -108,20 +108,32 @@ fn read_the_partial_link(record: &Path) -> Result<Option<PathBuf>, UpdateError> 
     }
 }
 
-fn remove_the_link_if_it_is_to(image: Option<&Path>, link: &Path) -> Result<(), UpdateError> {
+fn settle_the_partial_link(image: Option<&Path>, link: &Path) -> Result<(), UpdateError> {
     let named_as_a_partial_link = link
         .file_name()
         .and_then(OsStr::to_str)
         .is_some_and(|name| is_a_random_name(name, PARTIAL_LINK_PREFIX));
-    let Some(image) = image.filter(|_| named_as_a_partial_link) else {
+    let Some(folder) = link.parent().filter(|_| named_as_a_partial_link) else {
         return Ok(());
     };
-    let linked = identity_of(link).map_err(UpdateError::Filesystem)?;
-    let generation_image = identity_of(image).map_err(UpdateError::Filesystem)?;
-    if linked.is_some() && linked == generation_image {
-        remove_file(link).map_err(UpdateError::Filesystem)?;
-        if let Some(folder) = link.parent() {
-            sync_folder(folder).map_err(UpdateError::Filesystem)?;
+    match identity_of(link).map_err(UpdateError::Filesystem)? {
+        None => {
+            if identity_of(folder)
+                .map_err(UpdateError::Filesystem)?
+                .is_some()
+            {
+                sync_folder(folder).map_err(UpdateError::Filesystem)?;
+            }
+        }
+        Some(linked) => {
+            let generation_image = match image {
+                Some(image) => identity_of(image).map_err(UpdateError::Filesystem)?,
+                None => None,
+            };
+            if generation_image == Some(linked) {
+                remove_file(link).map_err(UpdateError::Filesystem)?;
+                sync_folder(folder).map_err(UpdateError::Filesystem)?;
+            }
         }
     }
     Ok(())

@@ -149,15 +149,18 @@ impl Outputs {
     }
 
     #[must_use]
-    pub fn unfinished_image(&self) -> &Path {
-        self.image.unfinished()
+    pub fn unfinished_files(&self) -> String {
+        unfinished_list(&[
+            self.image.unfinished().to_path_buf(),
+            self.account.unfinished().to_path_buf(),
+        ])
+    }
+
+    pub fn abandon(self) -> Result<(), FilesystemError> {
+        self.image.abandon().and(self.account.abandon())
     }
 
     #[must_use]
-    pub fn unfinished_account(&self) -> &Path {
-        self.account.unfinished()
-    }
-
     pub fn end_unfinished(self, when: WhenUnfinished, error: CompileError) -> CompileError {
         ending_unfinished(vec![self.image, self.account], when, error)
     }

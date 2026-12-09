@@ -79,23 +79,39 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(code) = confine_unless_asked_not_to(&request) {
-        eprintln!(
-            "debar-compiler: its unfinished outputs are left for whoever ran it to remove: {}, {}",
-            outputs.unfinished_image().display(),
-            outputs.unfinished_account().display()
-        );
-        return code;
+    match confine_unless_asked_not_to(&request) {
+        Ok(when_unfinished) => compile(&request, outputs, when_unfinished),
+        Err(Refused {
+            code,
+            when_unfinished,
+        }) => {
+            end_without_compiling(outputs, when_unfinished);
+            code
+        }
     }
-    compile(&request, outputs)
 }
 
-fn compile(request: &Request, outputs: Outputs) -> ExitCode {
+struct Refused {
+    code: ExitCode,
+    when_unfinished: WhenUnfinished,
+}
+
+fn end_without_compiling(outputs: Outputs, when_unfinished: WhenUnfinished) {
+    match when_unfinished {
+        WhenUnfinished::RemoveThem => {
+            if let Err(removal) = outputs.abandon() {
+                eprintln!("debar-compiler: its unfinished outputs could not be removed: {removal}");
+            }
+        }
+        WhenUnfinished::LeaveThem => eprintln!(
+            "debar-compiler: its unfinished outputs are left for whoever ran it to remove: {}",
+            outputs.unfinished_files()
+        ),
+    }
+}
+
+fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished) -> ExitCode {
     let (image, account) = (&request.image, &request.account);
-    let when_unfinished = match request.confinement {
-        ConfinementAsked::None => WhenUnfinished::RemoveThem,
-        ConfinementAsked::WhereAvailable | ConfinementAsked::Required => WhenUnfinished::LeaveThem,
-    };
     match compile_to_files(
         &request.reading(),
         outputs,
@@ -156,37 +172,51 @@ fn limit_this_process(request: &Request) -> Result<(), ExitCode> {
     Ok(())
 }
 
-fn confine_unless_asked_not_to(request: &Request) -> Result<(), ExitCode> {
+fn confine_unless_asked_not_to(request: &Request) -> Result<WhenUnfinished, Refused> {
     if request.confinement == ConfinementAsked::None {
-        return Ok(());
+        return Ok(WhenUnfinished::RemoveThem);
     }
     let reading = request.reading();
     let writing = request.writing();
     match confine_this_process(&reading, &writing) {
         Ok(Confinement::Whole { .. }) => {
             eprintln!("{CONFINEMENT_LINE_PREFIX}confined");
-            Ok(())
+            Ok(WhenUnfinished::LeaveThem)
         }
         Ok(Confinement::Unconfined { missing }) => {
+            let when_unfinished = if missing.contains(&MissingFilter::SystemCallFilter) {
+                WhenUnfinished::RemoveThem
+            } else {
+                WhenUnfinished::LeaveThem
+            };
             let missing: Vec<&str> = missing.iter().map(|filter| missing_name(*filter)).collect();
             eprintln!(
                 "{CONFINEMENT_LINE_PREFIX}unconfined, missing {}",
                 missing.join(" and ")
             );
-            refuse_unless_optional(request.confinement)
+            refuse_unless_optional(request.confinement, when_unfinished)
         }
         Err(error) => {
             eprintln!("debar-compiler: {error}");
-            Err(ExitCode::FAILURE)
+            Err(Refused {
+                code: ExitCode::FAILURE,
+                when_unfinished: WhenUnfinished::RemoveThem,
+            })
         }
     }
 }
 
-fn refuse_unless_optional(asked: ConfinementAsked) -> Result<(), ExitCode> {
+fn refuse_unless_optional(
+    asked: ConfinementAsked,
+    when_unfinished: WhenUnfinished,
+) -> Result<WhenUnfinished, Refused> {
     if asked == ConfinementAsked::Required {
-        Err(ExitCode::from(CONFINEMENT_REFUSED))
+        Err(Refused {
+            code: ExitCode::from(CONFINEMENT_REFUSED),
+            when_unfinished,
+        })
     } else {
-        Ok(())
+        Ok(when_unfinished)
     }
 }
 

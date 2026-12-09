@@ -1022,18 +1022,22 @@ fn a_compiled_image_is_written_so_that_no_one_may_change_it_in_place() {
         "{REQUIREMENT}: ends, not killed: {refused:?}"
     );
     let message = String::from_utf8_lossy(&refused.stderr).into_owned();
-    assert!(
-        message.contains("left for whoever ran it to remove"),
-        "{REQUIREMENT}: {message}"
-    );
     let unfinished: Vec<String> = std::fs::read_dir(&in_the_way)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.contains(".partial"))
         .collect();
-    assert_eq!(unfinished.len(), 2, "{REQUIREMENT}: {unfinished:?}");
-    for name in unfinished {
-        assert!(message.contains(&name), "{REQUIREMENT}: {name} named in {message}");
+    if message.contains("unconfined, missing") && message.contains("a system call filter") {
+        assert_eq!(unfinished, Vec::<String>::new(), "{REQUIREMENT}: {message}");
+    } else {
+        assert!(
+            message.contains("left for whoever ran it to remove"),
+            "{REQUIREMENT}: {message}"
+        );
+        assert_eq!(unfinished.len(), 2, "{REQUIREMENT}: {unfinished:?}");
+        for name in unfinished {
+            assert!(message.contains(&name), "{REQUIREMENT}: {name} named in {message}");
+        }
     }
 }
 
