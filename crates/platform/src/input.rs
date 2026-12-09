@@ -493,9 +493,14 @@ mod tests {
     use std::cell::Cell;
     use std::io::{self, Read};
 
-    use super::{InputError, LARGEST_STREAM_HELD, MOST_INTERRUPTED_READS_IN_A_ROW, ScannedFile};
+    use super::{InputError, MOST_INTERRUPTED_READS_IN_A_ROW, STREAM_READ_CHUNK, held_stream};
 
-    const HOLD: u64 = LARGEST_STREAM_HELD;
+    const HOLD: u64 = 2 * 64 * 1024 + 1000;
+
+    #[test]
+    fn the_hold_these_tests_use_spans_several_read_chunks() {
+        assert!(HOLD > 2 * u64::try_from(STREAM_READ_CHUNK).unwrap());
+    }
 
     struct Endless<'counted> {
         bytes_read: &'counted Cell<u64>,
@@ -544,14 +549,15 @@ mod tests {
     #[test]
     fn a_stream_that_never_ends_is_read_no_further_past_the_hold_than_its_read_allowance() {
         let bytes_read = Cell::new(0);
-        let allowance = 1024 * 1024;
+        let allowance = 4096;
 
-        let held = ScannedFile::from_stream(
+        let held = held_stream(
             &mut Endless {
                 bytes_read: &bytes_read,
             },
-            allowance,
+            HOLD,
             Some(u64::MAX),
+            allowance,
         );
 
         assert!(
@@ -568,7 +574,7 @@ mod tests {
     fn a_stream_counted_to_the_largest_count_with_the_largest_allowance_reports_its_length() {
         let mut stream = io::repeat(b'.').take(HOLD + 5);
 
-        let held = ScannedFile::from_stream(&mut stream, u64::MAX, Some(u64::MAX));
+        let held = held_stream(&mut stream, HOLD, Some(u64::MAX), u64::MAX);
 
         assert!(
             matches!(held, Err(InputError::StreamTooLarge { length_read, .. }) if length_read == HOLD + 5)
@@ -582,7 +588,7 @@ mod tests {
             ..failing_after(HOLD + 100, io::ErrorKind::UnexpectedEof)
         };
 
-        let held = ScannedFile::from_stream(&mut stream, u64::MAX, Some(HOLD + 51));
+        let held = held_stream(&mut stream, HOLD, Some(HOLD + 51), u64::MAX);
 
         assert!(
             matches!(held, Err(InputError::StreamTooLarge { length_read, .. }) if length_read == HOLD + 51)
@@ -593,7 +599,7 @@ mod tests {
     fn a_read_failing_past_the_hold_is_unreadable_where_it_failed_never_an_end() {
         let mut stream = failing_after(HOLD + 101, io::ErrorKind::ConnectionReset);
 
-        let held = ScannedFile::from_stream(&mut stream, u64::MAX, Some(u64::MAX));
+        let held = held_stream(&mut stream, HOLD, Some(u64::MAX), u64::MAX);
 
         assert!(matches!(held, Err(InputError::Unreadable { offset, .. }) if offset == HOLD + 101));
     }
@@ -602,7 +608,7 @@ mod tests {
     fn a_stream_interrupted_without_end_is_unreadable_after_a_bounded_number_of_tries() {
         let mut stream = failing_after(0, io::ErrorKind::Interrupted);
 
-        let held = ScannedFile::from_stream(&mut stream, u64::MAX, Some(u64::MAX));
+        let held = held_stream(&mut stream, HOLD, Some(u64::MAX), u64::MAX);
 
         assert!(matches!(
             held,
@@ -615,7 +621,7 @@ mod tests {
     fn a_stream_that_would_block_is_unreadable_at_once() {
         let mut stream = failing_after(10, io::ErrorKind::WouldBlock);
 
-        let held = ScannedFile::from_stream(&mut stream, u64::MAX, Some(u64::MAX));
+        let held = held_stream(&mut stream, HOLD, Some(u64::MAX), u64::MAX);
 
         assert!(matches!(
             held,
@@ -633,7 +639,7 @@ mod tests {
             }
         }
 
-        let held = ScannedFile::from_stream(&mut Overstating, u64::MAX, Some(u64::MAX));
+        let held = held_stream(&mut Overstating, HOLD, Some(u64::MAX), u64::MAX);
 
         assert!(matches!(
             held,
@@ -650,7 +656,7 @@ mod tests {
             }
         }
 
-        let held = ScannedFile::from_stream(&mut OneMore, u64::MAX, Some(1));
+        let held = held_stream(&mut OneMore, HOLD, Some(1), u64::MAX);
 
         assert!(matches!(
             held,
@@ -663,8 +669,8 @@ mod tests {
         let mut within_the_hold = failing_after(10, io::ErrorKind::ConnectionReset);
         let mut past_the_hold = failing_after(HOLD + 10, io::ErrorKind::ConnectionReset);
 
-        let held_within = ScannedFile::from_stream(&mut within_the_hold, u64::MAX, Some(5));
-        let held_past = ScannedFile::from_stream(&mut past_the_hold, u64::MAX, Some(HOLD + 5));
+        let held_within = held_stream(&mut within_the_hold, HOLD, Some(5), u64::MAX);
+        let held_past = held_stream(&mut past_the_hold, HOLD, Some(HOLD + 5), u64::MAX);
 
         assert!(
             matches!(
@@ -685,12 +691,13 @@ mod tests {
     fn a_stream_with_no_file_size_is_read_no_further_than_its_hold() {
         let bytes_read = Cell::new(0);
 
-        let held = ScannedFile::from_stream(
+        let held = held_stream(
             &mut Endless {
                 bytes_read: &bytes_read,
             },
-            u64::MAX,
+            HOLD,
             None,
+            u64::MAX,
         );
 
         assert!(
