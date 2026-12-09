@@ -10,8 +10,9 @@ use debar_scan::{
 };
 
 use debar_matching::{
-    DEFAULT_LIVE_CHOICES, DEFAULT_SECOND_PASS_PROGRAMS, DEFAULT_STACK_ENTRIES,
-    DEFAULT_STEPS_PER_START, DEFAULT_WAITING_CANDIDATES, DEFAULT_WHOLE_OBJECT_BYTES,
+    DEFAULT_HELD_TYPE_FINDS, DEFAULT_LIVE_CHOICES, DEFAULT_SECOND_PASS_PROGRAMS,
+    DEFAULT_STACK_ENTRIES, DEFAULT_STEPS_PER_START, DEFAULT_WAITING_CANDIDATES,
+    DEFAULT_WHOLE_OBJECT_BYTES,
 };
 
 use crate::setting_values::{Amount, Kind, Level, OutputFormat};
@@ -120,6 +121,7 @@ pub enum SettingId {
     WholeObjectBytes,
     SecondPassPrograms,
     WaitingCandidates,
+    HeldTypeFinds,
     ProducedBytes,
     Decoder,
     EveryMatch,
@@ -228,7 +230,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 48] {
+pub fn settings_table() -> [Setting; 50] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -583,6 +585,22 @@ pub fn settings_table() -> [Setting; 48] {
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for candidates waiting far ahead",
                 sizing: "each waiting or held candidate takes up to about 200 bytes, so peak memory per scan grows by up to about 6 MiB at the default; a lower value gives up waiting signatures sooner, and costs no processor time or disk. Reading a waiting candidate's bytes again costs processor time in proportion to the bytes it needs. At `unbounded`, as many candidates wait as a file's signatures produce",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::HeldTypeFinds,
+            scope: Scope::Memory,
+            setting: "type-finds",
+            kind: Kind::Count {
+                unit: "finds",
+                default: Amount::Bounded(DEFAULT_HELD_TYPE_FINDS),
+            },
+            does: "The most finds of types acted on at an offset, such as a self-extracting archive's mark, that one object's pattern matching holds at once beyond the earliest ones of each kind the scan may take. Finds further back than the longest of the image's type signatures are settled first, keeping only what the scan can act on. Past this count further finds are not held, so a mark beyond the count of found objects acted on can go unnamed; `type-finds` is named among the limits reached and the scan is not complete. Detections already found are kept.",
+            bound: Bound::Ceiling {
+                bounds: "the memory one scan holds for types found at offsets",
+                sizing: "each held find takes 24 bytes, so peak memory per scan grows by up to about 6 MiB at the default; a lower value names the limit sooner on files holding many marks, and costs no processor time or disk. At `unbounded`, the finds held are bounded only by the settling of finds already behind the longest type signature",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

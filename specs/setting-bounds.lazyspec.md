@@ -128,6 +128,13 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - The second pass over an object holds at most this many of the programs the first pass armed.
 - A logical signature whose subsignature is matched in the second pass is detected at `0`, `1`, the default and `unbounded`.
 
+## memory.type-finds Bounds The Type Finds Held At Offsets And Keeps Every Detection
+
+- One object's matching holds at most this many finds of types acted on at an offset beyond the earliest of each kind the scan may take; past it, further finds are not held, `type-finds` is named among the limits reached and the scan is not complete.
+- A detection found in that object, before or after the bound is reached, is still reported.
+- Allowed more, the same file names no limit and the scan is complete.
+- It takes a whole number, or `unbounded`.
+
 ## memory.waiting-candidates Bounds The Candidates Kept Waiting For Bytes Far Ahead
 
 - When more candidates than it wait for bytes far ahead, counting the later candidates of the same signatures held behind them, every one of them is given up and not detected through; `waiting-candidates` is named among the limits reached and the scan is not complete.

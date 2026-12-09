@@ -6,6 +6,9 @@ const FEWEST_HELD_BEFORE_SETTLING: usize = 256;
 
 pub(crate) struct TypesFound {
     most_files: Option<u64>,
+    most_held: usize,
+    held_bound_reached: bool,
+    left_out: bool,
     kinds: Vec<FoundOfOneKind>,
     acted_on: Vec<HeldFind>,
     reorder_reach: Option<u64>,
@@ -14,6 +17,12 @@ pub(crate) struct TypesFound {
     settled_below: u64,
     settle_when_more_than: usize,
     arrivals: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TypeFindsHeld {
+    pub bound_reached: bool,
+    pub left_out: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,9 +79,14 @@ const ALONE_PAST_THE_COUNT: Role = Role::PastTheCount {
 };
 
 impl TypesFound {
-    pub(crate) const fn new(most_files: Option<u64>) -> Self {
+    pub(crate) fn new(most_files: Option<u64>, most_held: Option<u64>) -> Self {
         Self {
             most_files,
+            most_held: most_held
+                .and_then(|most| usize::try_from(most).ok())
+                .unwrap_or(usize::MAX),
+            held_bound_reached: false,
+            left_out: false,
             kinds: Vec::new(),
             acted_on: Vec::new(),
             reorder_reach: None,
@@ -84,12 +98,11 @@ impl TypesFound {
         }
     }
 
-    pub(crate) fn settle_when_due(&mut self, reorder_reach: impl FnOnce() -> u64) {
-        if self.acted_on.len() <= self.settle_when_more_than {
-            return;
+    pub(crate) const fn ended(&self) -> TypeFindsHeld {
+        TypeFindsHeld {
+            bound_reached: self.held_bound_reached,
+            left_out: self.left_out,
         }
-        let reach = *self.reorder_reach.get_or_insert_with(reorder_reach);
-        self.settle(reach);
     }
 
     pub(crate) fn found(
@@ -98,6 +111,7 @@ impl TypesFound {
         group: SignatureGroup,
         kind: ObjectKind,
         offset: u64,
+        reorder_reach: impl FnOnce() -> u64,
     ) -> Result<(), PatternScanError> {
         let recognition = match self.recognition_group {
             RecognitionGroup::Read(recognition) => recognition,
@@ -110,7 +124,8 @@ impl TypesFound {
             }
         };
         if recognition != Some(group) {
-            return Err(PatternScanError::TypeFoundOutsideRecognition(group));
+            self.left_out = true;
+            return Ok(());
         }
         let place = Place {
             offset,
@@ -148,12 +163,25 @@ impl TypesFound {
         self.furthest_offset = self.furthest_offset.max(offset);
         match holding {
             Holding::MayBeTaken { pushing } => {
-                self.hold_one_that_may_be_taken(place, kind)?;
+                self.hold_one_that_may_be_taken(place, kind);
                 if let Some(pushed) = pushing {
                     self.pushed_past_the_count(pushed);
                 }
+                if self.acted_on.len() > self.settle_when_more_than {
+                    self.settle_with(reorder_reach);
+                }
             }
-            Holding::PastTheCount => self.hold(place, kind, ALONE_PAST_THE_COUNT),
+            Holding::PastTheCount => {
+                let held = self.acted_on.len();
+                if held > self.settle_when_more_than || held >= self.most_held {
+                    self.settle_with(reorder_reach);
+                }
+                if self.acted_on.len() >= self.most_held {
+                    self.held_bound_reached = true;
+                } else {
+                    self.hold(place, kind, ALONE_PAST_THE_COUNT);
+                }
+            }
         }
         Ok(())
     }
@@ -203,11 +231,7 @@ impl TypesFound {
         Ok(self.kinds.len().saturating_sub(1))
     }
 
-    fn hold_one_that_may_be_taken(
-        &mut self,
-        place: Place,
-        kind: ObjectKind,
-    ) -> Result<(), PatternScanError> {
+    fn hold_one_that_may_be_taken(&mut self, place: Place, kind: ObjectKind) {
         let at = self.acted_on.partition_point(|held| held.place < place);
         let splits_a_settled_stretch = place.offset < self.settled_below
             && self
@@ -217,14 +241,13 @@ impl TypesFound {
                 .iter()
                 .take_while(|held| held.role != Role::MayBeTaken)
                 .any(|held| held.role == FURTHEST_OF_SEVERAL);
-        if splits_a_settled_stretch {
-            return Err(PatternScanError::TypeFoundBehindItsReorderReach {
-                offset: place.offset,
-                settled_below: self.settled_below,
-            });
-        }
+        self.left_out |= splits_a_settled_stretch;
         self.hold(place, kind, Role::MayBeTaken);
-        Ok(())
+    }
+
+    fn settle_with(&mut self, reorder_reach: impl FnOnce() -> u64) {
+        let reach = *self.reorder_reach.get_or_insert_with(reorder_reach);
+        self.settle(reach);
     }
 
     fn hold(&mut self, place: Place, kind: ObjectKind, role: Role) {
@@ -322,27 +345,44 @@ mod tests {
         ObjectKind, OwnBytes, RecognitionRank, SignatureGroup, TypingRules,
     };
 
-    use super::TypesFound;
-    use crate::pattern_scan::PatternScanError;
+    use super::{TypeFindsHeld, TypesFound};
 
     const TAKEN_AT_MOST_ONCE: ObjectKind = ObjectKind::RarSelfExtracting;
     const COUNTED_AGAINST_THE_FILES: ObjectKind = ObjectKind::ZipSelfExtracting;
     const REACH: u64 = 10;
     const RECOGNITION: SignatureGroup = SignatureGroup(15);
 
-    fn kept_after(finds: &[(ObjectKind, u64)]) -> Result<Vec<(ObjectKind, u64)>, PatternScanError> {
+    fn found_after(
+        finds: &[(ObjectKind, u64)],
+        most_held: Option<u64>,
+    ) -> (Vec<(ObjectKind, u64)>, TypeFindsHeld) {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(Some(3));
+        let mut found = TypesFound::new(Some(3), most_held);
         for (kind, offset) in finds {
-            found.found(&image, RECOGNITION, *kind, *offset)?;
-            found.settle_when_due(|| REACH);
+            found
+                .found(&image, RECOGNITION, *kind, *offset, || REACH)
+                .unwrap();
         }
-        Ok(found
+        let ended = found.ended();
+        let kept = found
             .in_offset_order()
             .iter()
             .map(|found| (found.kind, found.offset))
-            .collect())
+            .collect();
+        (kept, ended)
+    }
+
+    fn kept_after(finds: &[(ObjectKind, u64)]) -> Vec<(ObjectKind, u64)> {
+        let (kept, ended) = found_after(finds, None);
+        assert_eq!(
+            ended,
+            TypeFindsHeld {
+                bound_reached: false,
+                left_out: false
+            }
+        );
+        kept
     }
 
     #[test]
@@ -352,8 +392,7 @@ mod tests {
             (TAKEN_AT_MOST_ONCE, 12),
             (TAKEN_AT_MOST_ONCE, 18),
             (COUNTED_AGAINST_THE_FILES, 8),
-        ])
-        .unwrap();
+        ]);
 
         assert_eq!(
             kept,
@@ -371,7 +410,7 @@ mod tests {
         let mut finds = vec![(TAKEN_AT_MOST_ONCE, 0)];
         finds.extend((1..=300).map(|offset| (TAKEN_AT_MOST_ONCE, offset)));
 
-        let kept = kept_after(&finds).unwrap();
+        let kept = kept_after(&finds);
 
         assert!(kept.len() < 64, "{} kept", kept.len());
         assert_eq!(kept.first(), Some(&(TAKEN_AT_MOST_ONCE, 0)));
@@ -380,15 +419,41 @@ mod tests {
     }
 
     #[test]
-    fn a_find_that_may_be_taken_behind_a_settled_stretch_fails_loud() {
+    fn a_find_that_may_be_taken_behind_a_settled_stretch_is_kept_and_named_left_out() {
         let mut finds = vec![(TAKEN_AT_MOST_ONCE, 0)];
         finds.extend((1..=300).map(|offset| (TAKEN_AT_MOST_ONCE, offset)));
         finds.push((COUNTED_AGAINST_THE_FILES, 50));
 
-        assert!(matches!(
-            kept_after(&finds),
-            Err(PatternScanError::TypeFoundBehindItsReorderReach { offset: 50, .. })
-        ));
+        let (kept, ended) = found_after(&finds, None);
+
+        assert!(kept.contains(&(COUNTED_AGAINST_THE_FILES, 50)));
+        assert!(ended.left_out);
+    }
+
+    #[test]
+    fn finds_past_the_count_beyond_the_held_bound_are_not_held_and_name_it() {
+        let finds: Vec<(ObjectKind, u64)> =
+            (0..9).map(|offset| (TAKEN_AT_MOST_ONCE, offset)).collect();
+
+        let (kept, ended) = found_after(&finds, Some(4));
+
+        assert_eq!(kept.len(), 4);
+        assert!(ended.bound_reached);
+        assert!(!ended.left_out);
+    }
+
+    #[test]
+    fn a_type_found_outside_the_recognition_group_is_not_held_and_named_left_out() {
+        let image_bytes = image_taking_one_of_each_typed_kind();
+        let image = Image::open(&image_bytes).unwrap();
+        let mut found = TypesFound::new(Some(3), None);
+
+        found
+            .found(&image, SignatureGroup(0), TAKEN_AT_MOST_ONCE, 4, || REACH)
+            .unwrap();
+
+        assert!(found.ended().left_out);
+        assert_eq!(found.in_offset_order(), []);
     }
 
     fn image_taking_one_of_each_typed_kind() -> Vec<u8> {

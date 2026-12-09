@@ -1147,6 +1147,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if matched.outcomes.waiting_candidates_given_up {
             self.limit_reached_silently(Limit::WaitingCandidates);
         }
+        if matched.outcomes.type_finds.bound_reached {
+            self.limit_reached_silently(Limit::HeldTypeFinds);
+        }
+        if matched.outcomes.type_finds.left_out {
+            self.limit_reached_silently(Limit::TypeFindsLeftOut);
+        }
         for bound in &matched.outcomes.backtracking_bounds_reached {
             self.limit_reached_silently(limit_of_the_bound(*bound));
         }
@@ -1517,7 +1523,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::RegularExpressionChoices
             | Limit::RegularExpressionStack
             | Limit::RegularExpressionInstructionsPerStep
-            | Limit::WaitingCandidates => flow,
+            | Limit::WaitingCandidates
+            | Limit::HeldTypeFinds
+            | Limit::TypeFindsLeftOut => flow,
         })
     }
 
@@ -1766,7 +1774,9 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
         | Limit::RegularExpressionInstructionsPerStep
-        | Limit::WaitingCandidates => None,
+        | Limit::WaitingCandidates
+        | Limit::HeldTypeFinds
+        | Limit::TypeFindsLeftOut => None,
     }
 }
 
@@ -1804,7 +1814,9 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
         | Limit::RegularExpressionInstructionsPerStep
-        | Limit::WaitingCandidates => false,
+        | Limit::WaitingCandidates
+        | Limit::HeldTypeFinds
+        | Limit::TypeFindsLeftOut => false,
     }
 }
 
