@@ -11,7 +11,7 @@ use std::thread;
 use acceptance::{Failure, Outcome};
 use debar::{EffectiveSettings, GivenSettings, Image, ImageCheck, Scanner};
 
-const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] SERVED NEWER CORPUS_FILE...\n  The two endings, under callgrind, count the open's instructions by their difference.\n  Opens the image at SERVED and scans the corpus, then, while a scan holds that image, publishes NEWER at SERVED,\n  opens it in open_the_newer_image (count its instructions with callgrind's --toggle-collect) and scans the corpus\n  on it. Prints the private bytes held with one image and with both.";
+const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] SERVED NEWER CORPUS_FILE...\n  The two endings, under callgrind, count the open's instructions by their difference.\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it in open_the_newer_image (count its instructions with callgrind's --toggle-collect) and scans the corpus\n  on it. Prints the private bytes held with one image and with both.";
 
 fn main() -> ExitCode {
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -50,12 +50,9 @@ fn switch_while_a_scan_holds_the_older(
 ) -> Outcome<()> {
     let (image, scanner) = opened(served)?;
     let contents = corpus_contents(corpus)?;
-    scan_everything(&scanner, &contents)?;
-    scan_everything(&scanner, &contents)?;
-    let one_image = private_bytes()?;
     let per_scan = scanner.per_scan_settings(&[])?;
     let per_scan = &per_scan;
-    let two_images = thread::scope(|scope| -> Outcome<u64> {
+    let (one_image, two_images) = thread::scope(|scope| -> Outcome<(u64, u64)> {
         let (started, has_started) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let holding = scope.spawn(move || {
@@ -71,6 +68,9 @@ fn switch_while_a_scan_holds_the_older(
         has_started
             .recv()
             .map_err(|_| Failure("the holding scan never started".to_owned()))?;
+        scan_everything(&scanner, &contents)?;
+        scan_everything(&scanner, &contents)?;
+        let one_image = private_bytes()?;
         publish(newer, served)?;
         if ending == Ending::BeforeTheOpen {
             std::process::exit(0);
@@ -91,7 +91,7 @@ fn switch_while_a_scan_holds_the_older(
         holding
             .join()
             .map_err(|_| Failure("the holding scan panicked".to_owned()))?;
-        Ok(two_images)
+        Ok((one_image, two_images))
     })?;
     println!("private bytes with one image: {one_image}");
     println!("private bytes with two images: {two_images}");

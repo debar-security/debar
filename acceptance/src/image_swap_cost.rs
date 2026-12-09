@@ -14,10 +14,15 @@ pub struct SwapCost {
 }
 
 impl SwapCost {
-    #[must_use]
-    pub fn private_bytes_the_second_image_adds(&self) -> u64 {
+    pub fn private_bytes_the_second_image_adds(&self) -> Outcome<u64> {
         self.private_bytes_with_two_images
-            .saturating_sub(self.private_bytes_with_one_image)
+            .checked_sub(self.private_bytes_with_one_image)
+            .ok_or_else(|| {
+                Failure(format!(
+                    "fewer private bytes with two images ({}) than with one ({}): the readings are not comparable",
+                    self.private_bytes_with_two_images, self.private_bytes_with_one_image
+                ))
+            })
     }
 }
 

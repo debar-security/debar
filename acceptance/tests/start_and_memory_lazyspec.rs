@@ -106,7 +106,7 @@ fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory
     const REQUIREMENT: &str =
         "Holding A Newer Image Beside The Older Adds At Most 256 KiB Of Private Memory";
     let official = official_image().unwrap();
-    let measured: Vec<(PathBuf, u64)> = served_from_each_placement("hold-a-newer-image")
+    let measured: Vec<_> = served_from_each_placement("hold-a-newer-image")
         .into_iter()
         .map(|served_from| {
             let cost = swap_cost(&official.image, &served_from).unwrap();
@@ -120,6 +120,7 @@ fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory
         })
         .collect();
     for (served_from, added) in measured {
+        let added = added.unwrap();
         assert!(
             added <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
             "{REQUIREMENT}: {added} private bytes added from {}",
