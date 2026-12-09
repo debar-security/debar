@@ -5,9 +5,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use debar_formats::{
-    ByteStore, ChargedRoom, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule,
-    Limit, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Production, Reached, Room,
-    SignatureTrust, SignatureTrustMemory, StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
+    ByteStore, ChargedRoom, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+    DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleOutput, Object,
+    ProducedBytesHeld, Production, Reached, Room, SignatureTrust, SignatureTrustMemory, StoreError,
+    WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -152,6 +153,7 @@ fn judged_beside_a_full_store(most_trust_memory: u64) -> Judged {
         None,
         WorkMeter::unlimited(),
         &produced_bytes_held,
+        &DecoderHistoryHeld::default(),
     )
     .keeping_produced_bytes_in(&store)
     .with_signature_trust(Some(SignatureTrust {

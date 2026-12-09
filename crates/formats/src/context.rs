@@ -7,6 +7,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
+use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld};
 use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
 use crate::limits::{Limit, Reached, Room};
 use crate::scan_room::ScanRoom;
@@ -39,6 +40,7 @@ pub struct ModuleContext<'s> {
     live_room: Option<&'s dyn ScanRoom>,
     produced_bytes_held: ProducedBytesHeld,
     signature_trust: Option<Rc<SignatureTrust>>,
+    decoder_history_held: DecoderHistoryHeld,
     store: Option<&'s dyn ByteStore>,
 }
 
@@ -97,6 +99,7 @@ impl<'s> ModuleContext<'s> {
         last_part: Option<PartOutcome>,
         work: WorkMeter,
         produced_bytes_held: &ProducedBytesHeld,
+        decoder_history_held: &DecoderHistoryHeld,
     ) -> Self {
         Self {
             room: object.room,
@@ -123,6 +126,7 @@ impl<'s> ModuleContext<'s> {
             live_room: None,
             produced_bytes_held: produced_bytes_held.clone(),
             signature_trust: None,
+            decoder_history_held: decoder_history_held.clone(),
             store: None,
         }
     }
@@ -315,6 +319,20 @@ impl<'s> ModuleContext<'s> {
     pub(crate) fn charge(&self, bytes: u64) -> Option<ChargedRoom> {
         self.room_made_for(bytes)
             .then(|| ChargedRoom::charged_to(&self.produced_bytes_held, bytes))
+    }
+
+    pub(crate) fn history(&self, length: usize) -> Result<DecoderHistory, Limit> {
+        DecoderHistory::within(
+            &self.decoder_history_held,
+            self.largest_decoder_history,
+            length,
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn decoder_history_left(&self) -> u64 {
+        self.largest_decoder_history
+            .saturating_sub(self.decoder_history_held.bytes())
     }
 
     pub fn hold(&self, bytes: Vec<u8>) -> Result<HeldBytes, Vec<u8>> {

@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use debar_formats::{
-    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule, Limit, ModuleContext,
-    ModuleError, Object, ProducedBytesHeld, RTF_DOCUMENTS, Reached, Room,
+    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule, Limit,
+    ModuleContext, ModuleError, Object, ProducedBytesHeld, RTF_DOCUMENTS, Reached, Room,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -39,6 +39,7 @@ fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
         None,
         WorkMeter::unlimited(),
         held,
+        &DecoderHistoryHeld::default(),
     )
 }
 

@@ -9,9 +9,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use debar_formats::{
-    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule, ModuleContext,
-    ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production, Room, SignatureTrust,
-    SignatureTrustMemory, StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
+    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
+    FormatModule, ModuleContext, ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production,
+    Room, SignatureTrust, SignatureTrustMemory, StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -122,6 +122,7 @@ fn context() -> ModuleContext<'static> {
         None,
         WorkMeter::unlimited(),
         &ProducedBytesHeld::default(),
+        &DecoderHistoryHeld::default(),
     )
     .keeping_produced_bytes_in(&InMemory)
     .with_signature_trust(Some(SignatureTrust {

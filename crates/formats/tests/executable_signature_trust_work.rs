@@ -9,9 +9,10 @@
 use std::rc::Rc;
 
 use debar_formats::{
-    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule,
-    HELD_CERTIFICATE_BYTES, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Production,
-    Room, SignatureTrust, SignatureTrustMemory, StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
+    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
+    FormatModule, HELD_CERTIFICATE_BYTES, ModuleContext, ModuleOutput, Object, ProducedBytesHeld,
+    Production, Room, SignatureTrust, SignatureTrustMemory, StoreError,
+    WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -128,6 +129,7 @@ fn context(
         None,
         WorkMeter::unlimited(),
         &ProducedBytesHeld::default(),
+        &DecoderHistoryHeld::default(),
     )
     .keeping_produced_bytes_in(&InMemory)
     .with_signature_trust(rules.map(|rules| SignatureTrust {

@@ -17,13 +17,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 # Not planned
 
-## CAB folders compressed with Quantum
-
-- **What**: The files of a cabinet folder compressed with the Quantum method.
-- **What Debar does instead**: The cabinet's other files are scanned. Each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression` (`specs/cabinet-archives.lazyspec.md`, "A CAB File Compressed With LZX Or Quantum Is Tested And Reported As Not Wholly Scanned").
-- **Why**: No signature in the supported databases needs it, it is practically extinct in real cabinets, and a decoder with its fuzzing is not worth its cost.
-- **Status**: Not planned. Decided 2026-12-08.
-
 ## Signature-program hook points inside a PDF
 
 - **What**: The points in the reading of a PDF at which a signature program attached to PDFs would run.
@@ -77,8 +70,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## RAR comments and files the reference scanner drops
 
-- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment; the entries after one that continues into a next volume, a directory included, in an archive marked as a volume; an archive whose marker starts in the last 16 bytes of the first 2 MiB and lies wholly within them; and a file header before the archive's main header.
-- **What Debar does instead**: They are not scanned, as the reference scanner does not scan them, and the scan names `damaged-structure` (the comments, the archives and the file headers before the main header) or `missing-volume` (the entries after a split one) among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries", "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position", "A RAR Split Across Volumes Is Read As The One Volume Scanned" and "A RAR Is Read From Its Marker").
+- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment; the entries after a directory, an encrypted file or a file a size limit refuses that continues into a next volume, in an archive marked as a volume; an archive whose marker starts in the last 16 bytes of the first 2 MiB and lies wholly within them; and a file header before the archive's main header.
+- **What Debar does instead**: They are not scanned, as the reference scanner does not scan them, and the scan names `damaged-structure` (the comments, the archives and the file headers before the main header) or `missing-volume` (the entries after such a split one) among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries", "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position", "A RAR Split Across Volumes Is Read As The One Volume Scanned" and "A RAR Is Read From Its Marker").
 - **Why**: Content the reference scanner does not scan must be scanned after everything it does scan, under limits of its own, so that it never takes room a detection the reference makes needs (Constitution §1). That ordering arrives with the RAR 5 self-extractors below.
 - **Status**: Not yet. Planned with the RAR 5 self-extractors, [#294](https://github.com/debar-security/debar/issues/294).
 
@@ -96,12 +89,12 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A defect: content Debar does not scan passes silently. [#326](https://github.com/debar-security/debar/issues/326) tracks finding the archive and naming it.
 - **Status**: Not yet. [#326](https://github.com/debar-security/debar/issues/326).
 
-## CAB folders compressed with LZX
+## CAB folders compressed with Quantum
 
-- **What**: The files of a cabinet folder compressed with the LZX method.
-- **What Debar does instead**: As for Quantum above: each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression`.
-- **Why**: Not built yet. [#250](https://github.com/debar-security/debar/issues/250) builds it.
-- **Status**: Not yet. [#250](https://github.com/debar-security/debar/issues/250).
+- **What**: The files of a cabinet folder compressed with the Quantum method.
+- **What Debar does instead**: The cabinet's other files are scanned. Each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression` (`specs/cabinet-archives.lazyspec.md`, "A CAB File Compressed With Quantum Is Tested And Reported As Not Wholly Scanned").
+- **Why**: Not built yet. Roadmap piece 6 lists it, after LZX.
+- **Status**: Not yet. Roadmap piece 6.
 
 ## Other archive and compressed-file formats
 

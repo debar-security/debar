@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 98] = [
+pub const LEDGER: [RecordedBound; 101] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -681,6 +681,27 @@ pub const LEDGER: [RecordedBound; 98] = [
         name: "LARGEST_HEADER",
         basis: Basis::Observed {
             note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cabinet/lzx.rs",
+        name: "LONGEST_LENGTH_HEADER",
+        basis: Basis::Format {
+            fact: "an LZX main-tree symbol carries a length header of 0 to 7, and 7 means a length-tree symbol follows",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cabinet/lzx.rs",
+        name: "LARGEST_EXTRA_BITS",
+        basis: Basis::Format {
+            fact: "an LZX position slot carries at most 17 extra bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cabinet/lzx_codes.rs",
+        name: "LONGEST_CODE_BITS",
+        basis: Basis::Format {
+            fact: "LZX code lengths run from 0 to 16 bits",
         },
     },
     RecordedBound {
