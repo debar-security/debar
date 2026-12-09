@@ -307,6 +307,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
     ) -> Result<Child, ScanFailure> {
+        if self.nested_in_a_certificate_table() {
+            return Ok(Child::Aborted);
+        }
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Child::Scanned);
         }
@@ -316,7 +319,18 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         self.scanned_once_admitted(arrival, given_kind, bytes)
     }
 
+    fn nested_in_a_certificate_table(&mut self) -> bool {
+        if !self.ledger.charges_signature_trust() {
+            return false;
+        }
+        self.end_signature_trusts_work();
+        true
+    }
+
     fn rescanned(&mut self, kind: ObjectKind, bytes: Object<'o>) -> Result<Child, ScanFailure> {
+        if self.nested_in_a_certificate_table() {
+            return Ok(Child::Aborted);
+        }
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Child::Scanned);
         }
@@ -717,7 +731,6 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let alerts_before = self.current().evidence.alerts_recorded();
         let reported_before = self.reported.len();
         self.layers.push(Arrival::Part, bytes);
-        let layers_pushed_with_the_table = self.layers.layers_pushed();
         let flow = self.object_steps(kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -727,9 +740,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         }
         let examined_whole = table
             .is_some_and(|table| table.own_bytes_pass == OwnBytesPass::Finished && !table.trusted);
-        let nothing_nested = self.layers.layers_pushed() == layers_pushed_with_the_table;
-        let clean = nothing_nested
-            && self.current().evidence.alerts_recorded() == alerts_before
+        let clean = self.current().evidence.alerts_recorded() == alerts_before
             && self.reported.len() == reported_before;
         Ok(if examined_whole && clean {
             TableExamination::WholeAndClean

@@ -207,6 +207,14 @@ fn tables_whose_walk_is_cut_short() -> Vec<(Vec<u8>, &'static str)> {
                 .finish(),
             "a clean object nested in the table",
         ),
+        (
+            ContainerWriter::new()
+                .stored(&[0u8; 5])
+                .end()
+                .raw(&[0u8; 64])
+                .finish(),
+            "an object nested in the table too small to scan",
+        ),
     ]
 }
 

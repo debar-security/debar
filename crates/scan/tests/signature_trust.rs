@@ -1018,7 +1018,7 @@ fn an_accepted_certificate_table_leaves_the_output_allowance_as_with_trust_off()
 }
 
 #[test]
-fn a_member_of_a_certificate_table_cut_short_by_a_detection_is_never_cacheable() {
+fn a_certificate_table_holding_a_member_leaves_nothing_cacheable() {
     let table = ContainerWriter::new()
         .stored(&detected_part())
         .end()
@@ -1042,17 +1042,13 @@ fn a_member_of_a_certificate_table_cut_short_by_a_detection_is_never_cacheable()
     );
 
     assert_ne!(report.verdict, Verdict::Trusted);
-    let member_length = ObjectBytes::length(detected_part().as_slice());
-    let members: Vec<bool> = cacheability
-        .finished
-        .iter()
-        .filter(|(_, _, length)| *length == member_length)
-        .map(|(_, cacheable, _)| *cacheable)
-        .collect();
-    assert_eq!(
-        members,
-        vec![false],
-        "a member whose scan a detection ended while trust was judged is not cacheable: {:?}",
+    assert!(
+        !cacheability.finished.is_empty()
+            && cacheability
+                .finished
+                .iter()
+                .all(|(_, cacheable, _)| !cacheable),
+        "a table whose walk reaches a member ends trust's work, and nothing it reached is cacheable: {:?}",
         cacheability.finished
     );
 }
