@@ -5,6 +5,18 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod folders;
+mod free_space;
+
+pub use folders::{
+    FileIdentity, FolderLock, FolderLockError, FolderRefusal, TimedReadError, folders_in,
+    hard_link, identity_of, make_folder_read_only, make_private_folder, names_in, names_in_within,
+    on_the_same_filesystem, read_file_or_pipe_within, real_path_of,
+    refuse_unless_only_this_user_may_write, remove_file, remove_folder_and_contents, rename,
+    size_of, sync_folder, write_new_read_only_file,
+};
+pub use free_space::free_bytes_for_this_user;
+
 #[derive(Debug)]
 pub struct FilesystemError {
     pub operation: Operation,
@@ -19,6 +31,12 @@ pub enum Operation {
     Write,
     Sync,
     Rename,
+    Lock,
+    Inspect,
+    MakeFolder,
+    Link,
+    SetPermissions,
+    Remove,
 }
 
 impl fmt::Display for FilesystemError {
@@ -29,6 +47,12 @@ impl fmt::Display for FilesystemError {
             Operation::Write => "write",
             Operation::Sync => "flush to disk",
             Operation::Rename => "move into place",
+            Operation::Lock => "lock",
+            Operation::Inspect => "inspect",
+            Operation::MakeFolder => "make the folder",
+            Operation::Link => "link",
+            Operation::SetPermissions => "set the permissions of",
+            Operation::Remove => "remove",
         };
         write!(
             formatter,
@@ -147,47 +171,94 @@ const READABLE_AND_WRITABLE_BY_ALL_BEFORE_THE_UMASK: u32 = 0o666;
 const READABLE_BY_ALL_AND_WRITABLE_BY_NONE: u32 = 0o444;
 
 pub fn write_file_atomically(path: &Path, contents: &[u8]) -> Result<(), FilesystemError> {
-    write_then_move_into_place(
-        path,
-        contents,
-        READABLE_AND_WRITABLE_BY_ALL_BEFORE_THE_UMASK,
-    )
+    PreparedFile::to_write(path)?.publish(contents)
 }
 
 pub fn publish_read_only_file(path: &Path, contents: &[u8]) -> Result<(), FilesystemError> {
-    write_then_move_into_place(path, contents, READABLE_BY_ALL_AND_WRITABLE_BY_NONE)
+    PreparedFile::read_only(path)?.publish(contents)
 }
 
-fn write_then_move_into_place(
-    path: &Path,
-    contents: &[u8],
-    permissions: u32,
-) -> Result<(), FilesystemError> {
-    let partial = partial_path(path);
-    match std::fs::remove_file(&partial) {
-        Err(reason) if reason.kind() != io::ErrorKind::NotFound => {
-            return Err(failed(Operation::Write, &partial)(reason));
-        }
-        _ => {}
+pub fn make_file_read_only_by_all(path: &Path) -> Result<u64, FilesystemError> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(failed(Operation::Inspect, path))?;
+    let metadata = file.metadata().map_err(failed(Operation::Inspect, path))?;
+    if !metadata.is_file() {
+        return Err(failed(Operation::Inspect, path)(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "it is not a regular file",
+        )));
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(permissions)
-        .open(&partial)
-        .map_err(failed(Operation::Write, &partial))?;
-    file.write_all(contents)
-        .map_err(failed(Operation::Write, &partial))?;
-    file.sync_all().map_err(failed(Operation::Sync, &partial))?;
-    drop(file);
-    std::fs::rename(&partial, path).map_err(failed(Operation::Rename, path))?;
-    let directory = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    File::open(directory)
-        .and_then(|directory| directory.sync_all())
-        .map_err(failed(Operation::Sync, directory))
+    file.set_permissions(std::fs::Permissions::from_mode(
+        READABLE_BY_ALL_AND_WRITABLE_BY_NONE,
+    ))
+    .map_err(failed(Operation::SetPermissions, path))?;
+    Ok(metadata.len())
+}
+
+pub struct PreparedFile {
+    file: File,
+    partial: PathBuf,
+    path: PathBuf,
+}
+
+impl PreparedFile {
+    pub fn to_write(path: &Path) -> Result<Self, FilesystemError> {
+        Self::made(path, READABLE_AND_WRITABLE_BY_ALL_BEFORE_THE_UMASK)
+    }
+
+    pub fn read_only(path: &Path) -> Result<Self, FilesystemError> {
+        Self::made(path, READABLE_BY_ALL_AND_WRITABLE_BY_NONE)
+    }
+
+    fn made(path: &Path, permissions: u32) -> Result<Self, FilesystemError> {
+        let partial = partial_path(path);
+        match std::fs::remove_file(&partial) {
+            Err(reason) if reason.kind() != io::ErrorKind::NotFound => {
+                return Err(failed(Operation::Write, &partial)(reason));
+            }
+            _ => {}
+        }
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(permissions)
+            .open(&partial)
+            .map_err(failed(Operation::Write, &partial))?;
+        Ok(Self {
+            file,
+            partial,
+            path: path.to_path_buf(),
+        })
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn publish(mut self, contents: &[u8]) -> Result<(), FilesystemError> {
+        self.file
+            .write_all(contents)
+            .map_err(failed(Operation::Write, &self.partial))?;
+        self.file
+            .sync_all()
+            .map_err(failed(Operation::Sync, &self.partial))?;
+        std::fs::rename(&self.partial, &self.path)
+            .map_err(failed(Operation::Rename, &self.path))?;
+        let directory = self
+            .path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        File::open(directory)
+            .and_then(|directory| directory.sync_all())
+            .map_err(failed(Operation::Sync, directory))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
