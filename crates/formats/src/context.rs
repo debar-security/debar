@@ -49,7 +49,7 @@ impl fmt::Debug for ModuleContext<'_> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SignatureTrust {
     pub rules: Rc<TrustingRules>,
     pub moment: Option<SecondsSinceTheEpoch>,

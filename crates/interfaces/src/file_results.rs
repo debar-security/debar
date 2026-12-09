@@ -9,7 +9,7 @@ use debar_platform::threads::{Continue, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, NotScannedCause, ProcessSpill, ScanFailure, ScanReport,
-    ScanSettings, SpillOfTheProcess, StoreFault, Unobserved, Verdict, scan,
+    ScanSettings, SpillOfTheProcess, StopReason, StoreFault, Unobserved, Verdict, scan,
 };
 use serde_json::{Map, Value, json};
 
@@ -59,6 +59,8 @@ pub enum FileErrorKind {
     SpillWriteFailed,
     SpillUnreadable,
     StoreBoundExceeded,
+    ShuttingDown,
+    ScanWallTime,
     ScanFailed,
 }
 
@@ -76,6 +78,8 @@ impl FileErrorKind {
             Self::SpillWriteFailed => "spill-write-failed",
             Self::SpillUnreadable => "spill-unreadable",
             Self::StoreBoundExceeded => "store-bound-exceeded",
+            Self::ShuttingDown => StopReason::ShuttingDown.name(),
+            Self::ScanWallTime => StopReason::ScanWallTime.name(),
             Self::ScanFailed => "scan-failed",
         }
     }
@@ -177,7 +181,7 @@ pub fn scan_paths(
                 let path = opened.path().to_path_buf();
                 match ScannedFile::from_walk(opened, settings.read_allowance()) {
                     Ok(file) if over_the_file_size(&file, &settings) => refused_for_its_size(path),
-                    Ok(file) => result_of(path, scan(image, &file, &settings, &mut Unobserved)),
+                    Ok(file) => file_result(path, scan(image, &file, &settings, &mut Unobserved)),
                     Err(error) => failed_by_input(path, &error, Vec::new(), Vec::new()),
                 }
             }
@@ -209,7 +213,8 @@ fn refused_for_its_size(path: PathBuf) -> FileResult {
     }
 }
 
-fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
+#[must_use]
+pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
     let detections: Vec<String> = report
         .reported
         .into_iter()
@@ -253,6 +258,7 @@ fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
                     ScanFailure::Store(fault) => {
                         failed_in_the_store(path, &fault, detections, not_scanned)
                     }
+                    ScanFailure::Stopped(reason) => stopped(path, reason, detections, not_scanned),
                     failure => FileResult::Failed {
                         path,
                         kind: FileErrorKind::ScanFailed,
@@ -295,7 +301,28 @@ fn bound_that_ended(failure: &ScanFailure) -> Option<(&'static str, SettingId)> 
         | ScanFailure::ContainerEntries(_)
         | ScanFailure::PartOutsideItsObject { .. }
         | ScanFailure::ProducedBeyondRoom { .. }
-        | ScanFailure::Store(_) => None,
+        | ScanFailure::Store(_)
+        | ScanFailure::Stopped(_) => None,
+    }
+}
+
+fn stopped(
+    path: PathBuf,
+    reason: StopReason,
+    detections: Vec<String>,
+    not_scanned: Vec<NotScanned>,
+) -> FileResult {
+    let (kind, retryable) = match reason {
+        StopReason::ShuttingDown => (FileErrorKind::ShuttingDown, true),
+        StopReason::ScanWallTime => (FileErrorKind::ScanWallTime, false),
+    };
+    FileResult::Failed {
+        path,
+        kind,
+        message: ScanFailure::Stopped(reason).to_string(),
+        retryable,
+        detections,
+        not_scanned,
     }
 }
 

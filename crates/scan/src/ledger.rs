@@ -1,7 +1,7 @@
 use debar_formats::{Limit, Room};
-use debar_matching::WorkMeter;
+use debar_matching::{ScanStop, StopReason, WorkMeter};
 
-use crate::scan_time::work_meter_for;
+use crate::scan_time::{ScanTime, work_meter_for};
 use crate::settings::Limits;
 
 #[derive(Clone)]
@@ -10,6 +10,7 @@ pub(crate) struct Ledger {
     files: u64,
     scanned_bytes: u64,
     work: WorkMeter,
+    stop: Option<ScanStop>,
     charged: ChargedWork,
 }
 
@@ -20,14 +21,27 @@ enum ChargedWork {
 }
 
 impl Ledger {
-    pub(crate) fn new(limits: &Limits) -> Self {
+    pub(crate) fn new(limits: &Limits, stop: Option<&ScanStop>) -> Self {
         Self {
             limits: *limits,
             files: 0,
             scanned_bytes: 0,
-            work: work_meter_for(limits.longest_scan),
+            work: work_meter_for(limits.longest_scan, stop),
+            stop: stop.cloned(),
             charged: ChargedWork::TheScans,
         }
+    }
+
+    pub(crate) fn meter_stopped_with_the_scan(&self, longest: Option<ScanTime>) -> WorkMeter {
+        work_meter_for(longest, self.stop.as_ref())
+    }
+
+    pub(crate) fn stopped_for(&self) -> Option<StopReason> {
+        self.work.stopped_for()
+    }
+
+    pub(crate) fn asked_to_stop(&self) -> bool {
+        self.work.asked_to_stop()
     }
 
     pub(crate) fn admits_a_level_below(&self, depth: u32) -> Result<(), Limit> {
