@@ -78,7 +78,7 @@ fn random_image(random: &mut Random) -> Vec<u8> {
     for number in 0..=random.below(10) {
         let group = GROUPS[random.below(3) as usize];
         let name = format!("Test.Pattern-{number}");
-        let outcome = if group == RECOGNITION || random.chance(5) {
+        let outcome = if group == RECOGNITION {
             PatternOutcome::TypeFound(TypeFinding {
                 found: ObjectKind::Rar,
                 required: None,

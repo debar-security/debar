@@ -1,4 +1,4 @@
-use debar_image::{Image, ObjectKind, OffsetAction};
+use debar_image::{Image, ObjectKind, OffsetAction, SignatureGroup};
 
 use crate::pattern_scan::{PatternScanError, TypeFound};
 
@@ -8,7 +8,8 @@ pub(crate) struct TypesFound {
     most_files: Option<u64>,
     kinds: Vec<FoundOfOneKind>,
     acted_on: Vec<HeldFind>,
-    reorder_reach: Option<ReorderReach>,
+    reorder_reach: Option<u64>,
+    recognition_group: RecognitionGroup,
     furthest_offset: u64,
     settled_below: u64,
     settle_when_more_than: usize,
@@ -16,9 +17,9 @@ pub(crate) struct TypesFound {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReorderReach {
-    Bounded(u64),
-    Unbounded,
+enum RecognitionGroup {
+    NotYetRead,
+    Read(Option<SignatureGroup>),
 }
 
 struct FoundOfOneKind {
@@ -75,6 +76,7 @@ impl TypesFound {
             kinds: Vec::new(),
             acted_on: Vec::new(),
             reorder_reach: None,
+            recognition_group: RecognitionGroup::NotYetRead,
             furthest_offset: 0,
             settled_below: 0,
             settle_when_more_than: FEWEST_HELD_BEFORE_SETTLING,
@@ -82,29 +84,34 @@ impl TypesFound {
         }
     }
 
-    pub(crate) fn settle_when_due(
-        &mut self,
-        reorder_reach: impl FnOnce() -> Result<ReorderReach, PatternScanError>,
-    ) -> Result<(), PatternScanError> {
+    pub(crate) fn settle_when_due(&mut self, reorder_reach: impl FnOnce() -> u64) {
         if self.acted_on.len() <= self.settle_when_more_than {
-            return Ok(());
+            return;
         }
-        if self.reorder_reach.is_none() {
-            self.reorder_reach = Some(reorder_reach()?);
-        }
-        let Some(reach) = self.reorder_reach else {
-            return Ok(());
-        };
+        let reach = *self.reorder_reach.get_or_insert_with(reorder_reach);
         self.settle(reach);
-        Ok(())
     }
 
     pub(crate) fn found(
         &mut self,
         image: &Image<'_>,
+        group: SignatureGroup,
         kind: ObjectKind,
         offset: u64,
     ) -> Result<(), PatternScanError> {
+        let recognition = match self.recognition_group {
+            RecognitionGroup::Read(recognition) => recognition,
+            RecognitionGroup::NotYetRead => {
+                let recognition = image
+                    .object_kinds()?
+                    .and_then(|kinds| kinds.typing_rules().recognition_group);
+                self.recognition_group = RecognitionGroup::Read(recognition);
+                recognition
+            }
+        };
+        if recognition != Some(group) {
+            return Err(PatternScanError::TypeFoundOutsideRecognition(group));
+        }
         let place = Place {
             offset,
             order: self.arrivals,
@@ -235,10 +242,7 @@ impl TypesFound {
         }
     }
 
-    fn settle(&mut self, reach: ReorderReach) {
-        let ReorderReach::Bounded(reach) = reach else {
-            return;
-        };
+    fn settle(&mut self, reach: u64) {
         let settled_below = self.furthest_offset.saturating_sub(reach);
         let mut kept = vec![true; self.acted_on.len()];
         let mut furthest_in_stretch: Vec<(ObjectKind, usize)> = Vec::new();
@@ -318,20 +322,21 @@ mod tests {
         ObjectKind, OwnBytes, RecognitionRank, SignatureGroup, TypingRules,
     };
 
-    use super::{ReorderReach, TypesFound};
+    use super::TypesFound;
     use crate::pattern_scan::PatternScanError;
 
     const TAKEN_AT_MOST_ONCE: ObjectKind = ObjectKind::RarSelfExtracting;
     const COUNTED_AGAINST_THE_FILES: ObjectKind = ObjectKind::ZipSelfExtracting;
     const REACH: u64 = 10;
+    const RECOGNITION: SignatureGroup = SignatureGroup(15);
 
     fn kept_after(finds: &[(ObjectKind, u64)]) -> Result<Vec<(ObjectKind, u64)>, PatternScanError> {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
         let mut found = TypesFound::new(Some(3));
         for (kind, offset) in finds {
-            found.found(&image, *kind, *offset)?;
-            found.settle_when_due(|| Ok(ReorderReach::Bounded(REACH)))?;
+            found.found(&image, RECOGNITION, *kind, *offset)?;
+            found.settle_when_due(|| REACH);
         }
         Ok(found
             .in_offset_order()
@@ -390,7 +395,7 @@ mod tests {
         let mut builder = ImageBuilder::new();
         builder.set_typing(TypingRules {
             prefix_length: 16,
-            recognition_group: None,
+            recognition_group: Some(RECOGNITION),
             text_bytes: ByteSet::of(0x20..=0x7e),
             wide_text_retry: None,
             most_found_at_offsets: 1,

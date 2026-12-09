@@ -97,6 +97,9 @@ pub enum BuildError {
         second: ObjectKind,
         priority: u32,
     },
+    TypeFoundOutsideRecognition {
+        group: SignatureGroup,
+    },
 }
 
 impl fmt::Display for BuildError {
@@ -175,6 +178,11 @@ impl fmt::Display for BuildError {
             }
             Self::Names => write!(formatter, "cannot build the names section"),
             Self::TooManySections => write!(formatter, "more sections than an image can number"),
+            Self::TypeFoundOutsideRecognition { group } => write!(
+                formatter,
+                "group {} holds a type signature but is not the type recognition group",
+                group.0
+            ),
             Self::RecognitionPriorityShared {
                 first,
                 second,
@@ -755,6 +763,7 @@ impl ImageBuilder {
             normalised_text_groups,
         } = self;
         kinds_found_have_distinct_priorities(&kinds, &groups)?;
+        types_found_only_in_recognition(typing.and_then(|rules| rules.recognition_group), &groups)?;
         let (sorted_names, name_ids) = distinct_sorted_names(&name_text, &name_spans)?;
         let categories_section = categories_section(&unwanted_categories, &sorted_names)?;
         let hash_sections = hash_sections(partitions, &withdrawn_hashes, &name_ids)?;
@@ -1496,6 +1505,22 @@ fn kinds_found_have_distinct_priorities(
                 second: kind,
                 priority,
             });
+        }
+    }
+    Ok(())
+}
+
+fn types_found_only_in_recognition(
+    recognition: Option<SignatureGroup>,
+    groups: &BTreeMap<SignatureGroup, PendingGroup>,
+) -> Result<(), BuildError> {
+    for (group, pending) in groups {
+        let finds_a_type = pending
+            .patterns
+            .iter()
+            .any(|pattern| matches!(pattern.outcome, PendingOutcome::TypeFound(_)));
+        if finds_a_type && recognition != Some(*group) {
+            return Err(BuildError::TypeFoundOutsideRecognition { group: *group });
         }
     }
     Ok(())

@@ -19,11 +19,14 @@ use crate::layout::{
 };
 use crate::logical_group::{LogicalGroup, LogicalGroupMalformed};
 use crate::model::UnwantedCategory;
-use crate::model::{DatabaseRecord, Provenance, SignatureGroup, SignatureName};
+use crate::model::{DatabaseRecord, Placement, Provenance, SignatureGroup, SignatureName};
 use crate::names::{NameId, NamesMalformed, NamesView};
 use crate::object_kind::ObjectKind;
 use crate::object_kinds::{KindsMalformed, ObjectKinds};
-use crate::pattern_group::{GroupMalformed, PatternGroup, PatternSignatureId, RecordedOutcome};
+use crate::pattern_group::{
+    GroupMalformed, PatternGroup, PatternSignatureId, PatternSignatureRecord, ProgramId,
+    RecordedOutcome,
+};
 use crate::plug_in_subsignatures::{PlugInSubsignatures, PlugInsMalformed};
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
 use crate::signature_programs::{ProgramIndex, SignaturePrograms};
@@ -200,6 +203,13 @@ pub struct Image<'m> {
     sections: Vec<SectionExtent>,
     automata: ValidatedAutomata<'m>,
     programs: Option<ProgramIndex<'m>>,
+    type_reaches: Vec<TypeReach>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TypeReach {
+    required: Option<ObjectKind>,
+    lag: u64,
 }
 
 pub const DECLARED_LENGTH_PREFIX_BYTES: usize = size_of::<Header>();
@@ -254,28 +264,40 @@ impl<'m> Image<'m> {
             sections,
             automata: ValidatedAutomata::default(),
             programs: None,
+            type_reaches: Vec::new(),
         };
         image.programs = image.indexed_programs()?;
-        image.recognised_kinds_have_distinct_priorities()?;
+        image.type_reaches = image.checked_type_recognition()?;
         Ok(image)
     }
 
-    fn recognised_kinds_have_distinct_priorities(&self) -> Result<(), ImageError> {
+    #[must_use]
+    pub fn type_reorder_reach(&self, matched_as: ObjectKind) -> u64 {
+        self.type_reaches
+            .iter()
+            .filter(|reach| reach.required.is_none_or(|required| required == matched_as))
+            .map(|reach| reach.lag)
+            .max()
+            .unwrap_or(0)
+            .saturating_mul(2)
+    }
+
+    fn checked_type_recognition(&self) -> Result<Vec<TypeReach>, ImageError> {
         let Some(kinds) = self.object_kinds()? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let Some(group) = kinds.typing_rules().recognition_group else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let Some(view) = self.pattern_group(group)? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
+        let malformed = |reason| ImageError::PatternGroupMalformed { group, reason };
         let mut found_with_priority: BTreeMap<u32, ObjectKind> = BTreeMap::new();
+        let mut reaches: Vec<TypeReach> = Vec::new();
         for index in 0..view.all_signature_count() {
             let id = PatternSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
-            let record = view
-                .signature(id)
-                .map_err(|reason| ImageError::PatternGroupMalformed { group, reason })?;
+            let record = view.signature(id).map_err(malformed)?;
             let RecordedOutcome::TypeFound(finding) = record.outcome else {
                 continue;
             };
@@ -296,8 +318,24 @@ impl<'m> Image<'m> {
                 }
                 Some(_) | None => {}
             }
+            if description.offset_action.is_none() {
+                continue;
+            }
+            let Some(lag) = arrival_lag(&view, &record).map_err(malformed)? else {
+                continue;
+            };
+            match reaches
+                .iter_mut()
+                .find(|reach| reach.required == finding.required)
+            {
+                Some(reach) => reach.lag = reach.lag.max(lag),
+                None => reaches.push(TypeReach {
+                    required: finding.required,
+                    lag,
+                }),
+            }
         }
-        Ok(())
+        Ok(reaches)
     }
 
     fn indexed_programs(&self) -> Result<Option<ProgramIndex<'m>>, ImageError> {
@@ -577,4 +615,32 @@ fn section_extents(
         });
     }
     Ok(extents)
+}
+
+fn arrival_lag(
+    view: &PatternGroup<'_>,
+    record: &PatternSignatureRecord,
+) -> Result<Option<u64>, GroupMalformed> {
+    let window = match record.placement {
+        Placement::Anywhere => 0,
+        Placement::FromStart { shift, .. } => u64::from(shift),
+        Placement::BeforeEnd { distance, shift } => {
+            u64::from(distance).saturating_add(u64::from(shift))
+        }
+        Placement::InExecutable { .. } => return Ok(None),
+    };
+    let mut span = window;
+    for segment in 0..record.segment_count {
+        let program = ProgramId(record.first_program.0.saturating_add(segment));
+        let header = view.program_header(program)?;
+        span = span.saturating_add(u64::from(header.longest.get()));
+        if segment.saturating_add(1) < record.segment_count {
+            if header.successor_gap_unbounded() {
+                return Ok(None);
+            }
+            let successor = view.program_header(ProgramId(program.0.saturating_add(1)))?;
+            span = span.saturating_add(u64::from(successor.gap_most.get()));
+        }
+    }
+    Ok(Some(span))
 }

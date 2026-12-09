@@ -31,7 +31,7 @@ use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
-use crate::types_found::{ReorderReach, TypesFound};
+use crate::types_found::TypesFound;
 use crate::verification::{PositionSet, RetainedBytes, anchor_rules_out, earliest_end};
 use crate::whole_object::{ChargedObjectBytes, WholeObject};
 use crate::work_meter::{ByteWork, WorkMeter};
@@ -166,6 +166,7 @@ pub enum PatternScanError {
     SecondPassNotRun,
     WholeObjectNotGiven,
     TypeFoundBehindItsReorderReach { offset: u64, settled_below: u64 },
+    TypeFoundOutsideRecognition(SignatureGroup),
     Input(InputError),
 }
 
@@ -197,6 +198,11 @@ impl fmt::Display for PatternScanError {
             Self::WholeObjectNotGiven => write!(
                 formatter,
                 "the whole object must be given before its regular expressions and byte comparisons are matched"
+            ),
+            Self::TypeFoundOutsideRecognition(group) => write!(
+                formatter,
+                "group {} found a type but is not the type recognition group",
+                group.0
             ),
             Self::TypeFoundBehindItsReorderReach {
                 offset,
@@ -2770,11 +2776,19 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                     .required
                     .is_none_or(|required| required == self.kind)
                 {
+                    let group = self
+                        .groups
+                        .get(candidate.group)
+                        .map_or(SignatureGroup(u32::MAX), |group| group.id);
+                    self.types_found.found(
+                        self.image,
+                        group,
+                        finding.found,
+                        candidate.first_start,
+                    )?;
+                    let (image, matched_as) = (self.image, self.kind);
                     self.types_found
-                        .found(self.image, finding.found, candidate.first_start)?;
-                    let (image, groups) = (self.image, &self.groups);
-                    self.types_found
-                        .settle_when_due(|| reorder_reach_of_types_acted_on(image, groups))?;
+                        .settle_when_due(|| image.type_reorder_reach(matched_as));
                     self.weigh_type_found(candidate.group, signature, finding.found)?;
                 }
             }
@@ -3213,62 +3227,4 @@ fn ready_at(program: &ProgramHeader, last_start: u64) -> u64 {
     last_start
         .saturating_add(u64::from(program.longest.get()))
         .saturating_add(u64::from(program.after_reach.get()))
-}
-
-fn reorder_reach_of_types_acted_on(
-    image: &Image<'_>,
-    groups: &[SelectedGroup<'_>],
-) -> Result<ReorderReach, PatternScanError> {
-    let Some(kinds) = image.object_kinds()? else {
-        return Ok(ReorderReach::Bounded(0));
-    };
-    let mut longest_span = 0u64;
-    for group in groups {
-        let view = &group.view;
-        for index in 0..view.all_signature_count() {
-            let id = PatternSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
-            let record = view.signature(id)?;
-            let RecordedOutcome::TypeFound(finding) = record.outcome else {
-                continue;
-            };
-            let acted_on = kinds
-                .describe(finding.found)
-                .map_err(PatternScanError::Kinds)?
-                .is_some_and(|description| description.offset_action.is_some());
-            if !acted_on {
-                continue;
-            }
-            match span_of(view, &record)? {
-                Some(span) => longest_span = longest_span.max(span),
-                None => return Ok(ReorderReach::Unbounded),
-            }
-        }
-    }
-    Ok(ReorderReach::Bounded(longest_span.saturating_mul(2)))
-}
-
-fn span_of(
-    view: &PatternGroup<'_>,
-    record: &PatternSignatureRecord,
-) -> Result<Option<u64>, PatternScanError> {
-    let mut span = 0u64;
-    for segment in 0..record.segment_count {
-        let program =
-            view.program_header(ProgramId(record.first_program.0.saturating_add(segment)))?;
-        span = span.saturating_add(u64::from(program.longest.get()));
-        if segment.saturating_add(1) < record.segment_count {
-            if program.successor_gap_unbounded() {
-                return Ok(None);
-            }
-            let successor = view.program_header(ProgramId(
-                record
-                    .first_program
-                    .0
-                    .saturating_add(segment)
-                    .saturating_add(1),
-            ))?;
-            span = span.saturating_add(u64::from(successor.gap_most.get()));
-        }
-    }
-    Ok(Some(span))
 }
