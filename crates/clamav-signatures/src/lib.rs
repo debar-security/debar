@@ -19,6 +19,7 @@ mod ignore_list;
 mod line_text;
 mod logical_expression;
 mod logical_lines;
+mod name_classes;
 mod numbers;
 mod parsed_program;
 mod posix_expression_syntax;
