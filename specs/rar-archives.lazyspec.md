@@ -57,7 +57,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A file whose last block ends before its packed data, whose block's tables or symbols run past the block's declared end, or which declares a filter block longer than 4 MiB is decoded as its stream reads, and `damaged-structure` is named.
 - A file whose window, at least 256 KiB and at most 1 GiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
 - A compressed archive comment is decoded and scanned as a stored one is.
-- An archive whose comment header carries the directory flag and data, algorithm version 0 and a method of 5 or below, and whose headers before it are whole, has no entry tested or scanned, and `damaged-structure` is named; with a method above 5 the comment is refused, `damaged-structure` is named, and the entries after it are scanned.
+- An archive whose comment header carries the directory flag, data or a continuation into a later volume, algorithm version 0 and a method of 5 or below, and whose headers before it are whole, has no entry tested or scanned, and `damaged-structure` is named; with a method above 5 the comment is refused, `damaged-structure` is named, and the entries after it are scanned.
 
 ## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
 

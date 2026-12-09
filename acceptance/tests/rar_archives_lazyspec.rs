@@ -1110,6 +1110,31 @@ fn a_release_forced_by_waiting_filters_does_not_stop_a_file_past_its_declared_si
         "{RAR5_DECODED} {:?}",
         limits(&found[0])
     );
+
+    let mut before_the_damage = literals(&first[..30]);
+    before_the_damage.extend((0..=8192).map(|_| Token::Filter {
+        start: 0,
+        length: 0,
+        kind: FilterKind::Delta { channels: 1 },
+    }));
+    let first_block = Block::of(before_the_damage).not_last();
+    let mut packed = compressed_blocks(&[first_block.clone(), Block::of(literals(&first[30..]))]);
+    let second_header = compressed_blocks(&[first_block]).len();
+    packed[second_header + 1] ^= 0xff;
+    let damaged = rar5(&[Entry::file("first.bin", &first).packed_as(packed)]);
+
+    let found = objects(&directory, &compiled.image, &damaged, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&first[..30])],
+        "{RAR5_DECODED} forced release kept before a bad block header"
+    );
+    assert_eq!(
+        limits(&found[0]),
+        ["damaged-structure"],
+        "{RAR5_DECODED} forced release kept before a bad block header"
+    );
 }
 
 fn a_non_solid_rar_5_file_reads_the_window_bytes_the_files_before_it_left() {
@@ -1225,6 +1250,28 @@ fn a_compressed_rar_5_comment_is_scanned() {
         [sha256(&comment_object), sha256(&file)],
         "{RAR5_DECODED}"
     );
+
+    let mut other_text = comment.clone();
+    other_text[0] ^= 0x20;
+    let mismatched = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
+        .with_packed_comment(
+            &other_text,
+            compressed_blocks(&[Block::of(tokens_for(&comment))]),
+        )
+        .bytes();
+
+    let found = objects(&directory, &compiled.image, &mismatched, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&file)],
+        "{RAR5_DECODED} bad checksum"
+    );
+    assert_eq!(
+        limits(&found[0]),
+        ["damaged-structure"],
+        "{RAR5_DECODED} bad checksum"
+    );
 }
 
 fn a_comment_flagged_as_a_directory_leaves_the_archive_unopened() {
@@ -1249,7 +1296,10 @@ fn a_comment_flagged_as_a_directory_leaves_the_archive_unopened() {
 
 fn a_comment_flagged_as_a_directory_stops_the_archive_only_for_a_method_it_would_decode() {
     let file = text_holding(b"INNERBODYTEXT", "the file", 2);
-    let (directory, compiled) = databases("rar5-comment-flagged-as-a-directory-by-method", "");
+    let (directory, compiled) = databases(
+        "rar5-comment-flagged-as-a-directory-by-method",
+        "Test.File:CL_TYPE_RAR:*:^file\\.txt$:*:*:*:*:*:\n",
+    );
     for (method, scanned) in [(5, vec![]), (6, vec![sha256(&file)])] {
         let archive = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
             .with_comment_flagged_as_a_directory_by_method(
@@ -1270,7 +1320,28 @@ fn a_comment_flagged_as_a_directory_stops_the_archive_only_for_a_method_it_would
             ["damaged-structure"],
             "{RAR5_DECODED} method {method}"
         );
+        assert_eq!(
+            distinct(&found[0]).contains(&"Test.File.UNOFFICIAL".to_owned()),
+            method > 5,
+            "{RAR5_DECODED} method {method}"
+        );
     }
+    let continued = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
+        .with_empty_comment_flagged_as_a_directory_continued_after()
+        .bytes();
+
+    let found = objects(&directory, &compiled.image, &continued, &[]);
+
+    assert!(members(&found).is_empty(), "{RAR5_DECODED} continued");
+    assert!(
+        !distinct(&found[0]).contains(&"Test.File.UNOFFICIAL".to_owned()),
+        "{RAR5_DECODED} continued"
+    );
+    assert_eq!(
+        limits(&found[0]),
+        ["damaged-structure"],
+        "{RAR5_DECODED} continued"
+    );
 }
 
 fn a_comment_flagged_as_a_directory_opens_the_archive_when_it_opens_no_window() {

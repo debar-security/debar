@@ -185,16 +185,26 @@ impl Entry {
 
     #[must_use]
     pub fn with_a_dictionary_of(self, shift: u64) -> Self {
+        assert!(
+            shift <= RAR5_DICTIONARY_MASK,
+            "a dictionary shift fits four bits"
+        );
         Self {
-            compression_information: self.compression_information | (shift << 10),
+            compression_information: (self.compression_information
+                & !(RAR5_DICTIONARY_MASK << RAR5_DICTIONARY_SHIFT))
+                | (shift << RAR5_DICTIONARY_SHIFT),
             ..self
         }
     }
 
     #[must_use]
     pub fn of_algorithm_version(self, version: u64) -> Self {
+        assert!(
+            version <= RAR5_VERSION_MASK,
+            "an algorithm version fits six bits"
+        );
         Self {
-            compression_information: self.compression_information | version,
+            compression_information: (self.compression_information & !RAR5_VERSION_MASK) | version,
             ..self
         }
     }
@@ -321,6 +331,19 @@ impl Archive {
             comment: Some(Comment::FlaggedAsADirectory {
                 text: text.to_vec(),
                 method,
+                continued_after: false,
+            }),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_empty_comment_flagged_as_a_directory_continued_after(self) -> Self {
+        Self {
+            comment: Some(Comment::FlaggedAsADirectory {
+                text: Vec::new(),
+                method: 0,
+                continued_after: true,
             }),
             ..self
         }
@@ -445,11 +468,20 @@ impl Archive {
                     ) => {
                         head.extend(rar5_service(b"CMT", comment));
                     }
-                    Some(Comment::FlaggedAsADirectory { text, method }) => {
+                    Some(Comment::FlaggedAsADirectory {
+                        text,
+                        method,
+                        continued_after,
+                    }) => {
+                        let named = Entry::named(b"CMT", text);
                         let flagged = Entry {
                             kind: EntryKind::Directory,
                             compression_information: method << 7,
-                            ..Entry::named(b"CMT", text)
+                            ..if *continued_after {
+                                named.continued_after()
+                            } else {
+                                named
+                            }
                         };
                         head.extend(rar5_record(RAR5_SERVICE, &flagged));
                     }
@@ -492,8 +524,15 @@ impl Archive {
 pub enum Comment {
     InAServiceHeader(Vec<u8>),
     InTheMainHeader(Vec<u8>),
-    PackedInAServiceHeader { text: Vec<u8>, packed: Vec<u8> },
-    FlaggedAsADirectory { text: Vec<u8>, method: u64 },
+    PackedInAServiceHeader {
+        text: Vec<u8>,
+        packed: Vec<u8>,
+    },
+    FlaggedAsADirectory {
+        text: Vec<u8>,
+        method: u64,
+        continued_after: bool,
+    },
 }
 
 const RAR4_HAS_OLD_STYLE_COMMENT: u16 = 0x0002;
@@ -639,7 +678,15 @@ fn rar4_record(kind: u8, entry: &Entry, extra_flags: u16) -> Vec<u8> {
     record
 }
 
+const RAR5_DICTIONARY_SHIFT: u64 = 10;
+const RAR5_DICTIONARY_MASK: u64 = 0x0f;
+const RAR5_VERSION_MASK: u64 = 0x3f;
+
 fn rar4_file(entry: &Entry) -> Vec<u8> {
+    assert!(
+        entry.packed.is_none(),
+        "packed data is RAR 5 compressed data; the RAR 4 writer stores entries only"
+    );
     let kind = if entry.kind == EntryKind::Service {
         RAR4_SERVICE
     } else {

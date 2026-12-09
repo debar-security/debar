@@ -304,5 +304,10 @@ mod tests {
             filtered(FilterKind::ArmCalls, &[0, 0, 0, ARM_BRANCH_WITH_LINK], 4),
             [0xff, 0xff, 0xff, ARM_BRANCH_WITH_LINK]
         );
+        let too_short_for_an_instruction = [0x10, 0, ARM_BRANCH_WITH_LINK];
+        assert_eq!(
+            filtered(FilterKind::ArmCalls, &too_short_for_an_instruction, 4),
+            too_short_for_an_instruction
+        );
     }
 }

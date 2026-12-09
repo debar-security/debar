@@ -1642,3 +1642,61 @@ fn a_file_with_an_encryption_record_of_version_0_is_encrypted_and_not_scanned() 
         walked.reached
     );
 }
+
+fn work_spent_on(stored: &[u8], filter: Option<Token>) -> u64 {
+    let mut tokens: Vec<Token> = filter.into_iter().collect();
+    tokens.extend(literals(stored));
+    let work = WorkMeter::unlimited();
+    walked_with_work(
+        one_file(
+            Entry::file("block.bin", stored).packed_as(compressed_blocks(&[Block::of(tokens)])),
+        ),
+        &work,
+    )
+    .unwrap();
+    work.spent()
+}
+
+#[test]
+fn a_filtered_block_is_charged_for_its_transform_as_well_as_its_decoding() {
+    let stored = noise(4096, 4096);
+    let plain = work_spent_on(&stored, None);
+    let filtered = work_spent_on(&stored, Some(delta_filter(0, 4096)));
+    let the_transform = WorkMeter::unlimited();
+    the_transform.charge_bytes(debar_matching::ByteWork::Decoded, 4096);
+    assert!(
+        filtered - plain >= the_transform.spent(),
+        "{plain} then {filtered}"
+    );
+}
+
+#[test]
+fn the_last_dictionary_and_version_set_on_an_entry_win() {
+    let entry = Entry::file("x", b"x")
+        .solid()
+        .with_a_dictionary_of(1)
+        .with_a_dictionary_of(2)
+        .of_algorithm_version(1)
+        .of_algorithm_version(0);
+    assert_eq!(entry.compression_information, (2 << 10) | 0x40);
+}
+
+#[test]
+#[should_panic(expected = "the RAR 4 writer stores entries only")]
+fn the_rar_4_writer_refuses_rar_5_packed_data() {
+    let _ = Archive::new(
+        Format::Rar4,
+        &[Entry::file("x", b"x").packed_as(compressed(b"x"))],
+    )
+    .bytes();
+}
+
+#[test]
+fn the_rar_4_writer_keeps_a_compressed_placeholder() {
+    let archive = Archive::new(
+        Format::Rar4,
+        &[Entry::file("x", b"stored as is").compressed()],
+    )
+    .bytes();
+    assert!(archive.windows(12).any(|window| window == b"stored as is"));
+}

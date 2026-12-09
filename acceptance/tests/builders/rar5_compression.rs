@@ -131,6 +131,8 @@ pub fn compressed(contents: &[u8]) -> Vec<u8> {
     compressed_blocks(&[Block::of(tokens_for(contents))])
 }
 
+const LARGEST_BLOCK_BODY: usize = 0xff_ffff;
+
 #[must_use]
 pub fn compressed_blocks(blocks: &[Block]) -> Vec<u8> {
     let mut stream = Vec::new();
@@ -156,6 +158,11 @@ fn block_bytes(block: &Block, lengths: &Lengths, old: &mut [u64; 4]) -> Vec<u8> 
         write_token(&mut bits, &codes, *token, old);
     }
     let (body, last_byte_bits) = bits.finished();
+    assert!(
+        body.len() <= LARGEST_BLOCK_BODY,
+        "a block body of {} bytes does not fit three size bytes",
+        body.len()
+    );
     let size = u32::try_from(body.len()).unwrap();
     let size_bytes: Vec<u8> = if size < 0x100 {
         vec![u8::try_from(size).unwrap()]

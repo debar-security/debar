@@ -352,6 +352,8 @@ impl<'s> EntryOutput<'s> {
         match block {
             FilteredBlock::Transformed(_) if !self.declared.filtered_blocks_written() => {}
             FilteredBlock::Transformed(kind) => {
+                self.work
+                    .charge_bytes_within_the_budget(ByteWork::Decoded, length)?;
                 let first = at.position_of(start);
                 let source =
                     |offset_in_the_block: u64| window.byte(first.wrapping_add(offset_in_the_block));
