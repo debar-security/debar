@@ -1254,16 +1254,23 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
     let without_sections: Vec<&dyn FormatModule> = BUILT_IN_MODULES
         .iter()
         .copied()
-        .filter(|module| !module.kinds().contains(&ObjectKind::WindowsExecutable))
+        .filter(|module| {
+            module.feature_switch().map(|switch| switch.feature)
+                != Some(EngineFeature::ExecutableSectionHashes)
+        })
         .collect();
-    let bytes_read = |compiled: &[u8], modules: FormatModules<'_>| -> Outcome<u64> {
+    assert_eq!(without_sections.len() + 1, BUILT_IN_MODULES.len());
+    let bytes_read = |compiled: &[u8],
+                      modules: FormatModules<'_>,
+                      not_scanned: NotScannedRecords|
+     -> Outcome<u64> {
         let image = Image::open(compiled)?;
         let counting = CountingReads {
             bytes: &object,
             read: Cell::new(0),
         };
         let settings = ScanSettings {
-            not_scanned: NotScannedRecords::Dropped,
+            not_scanned,
             ..ScanSettings::default()
         };
         let report = scan_with_modules(&image, &counting, &settings, modules, &mut Unobserved);
@@ -1275,16 +1282,23 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
         Ok(counting.read.get())
     };
 
-    let off = bytes_read(&switched_off, FormatModules::built_in())?;
-    assert_eq!(
-        off,
-        bytes_read(&switched_off, FormatModules::new(&without_sections))?
-    );
-    let on = bytes_read(&switched_on, FormatModules::built_in())?;
-    assert!(
-        on > off,
-        "{on} bytes read with section hashes on, {off} off"
-    );
+    for not_scanned in [NotScannedRecords::Kept, NotScannedRecords::Dropped] {
+        let off = bytes_read(&switched_off, FormatModules::built_in(), not_scanned)?;
+        assert_eq!(
+            off,
+            bytes_read(
+                &switched_off,
+                FormatModules::new(&without_sections),
+                not_scanned
+            )?,
+            "{not_scanned:?}"
+        );
+        let on = bytes_read(&switched_on, FormatModules::built_in(), not_scanned)?;
+        assert!(
+            on > off,
+            "{not_scanned:?}: {on} bytes read with section hashes on, {off} off"
+        );
+    }
     Ok(())
 }
 
