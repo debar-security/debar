@@ -2,12 +2,14 @@
 
 use std::io::Write as _;
 use std::os::unix::process::CommandExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use debar_platform::process::{
-    confine_this_process, limit_each_file_this_process_writes, limit_this_process_memory,
+    ScannerReach, confine_this_process, confine_this_scanner, confinement_in_force,
+    hide_the_confinement_filters_from_this_process, limit_each_file_this_process_writes,
+    limit_this_process_memory,
 };
 
 const NOT_UNDERSTOOD: u8 = 2;
@@ -133,6 +135,28 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
         ["confined", reading, writing, outside] => {
             confined(Path::new(reading), Path::new(writing), Path::new(outside))
         }
+        _ => confinement_probe(words),
+    }
+}
+
+fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
+    match words {
+        ["confined-scanner", image, copies, spill, named, outside] => confined_scanner(
+            Path::new(image),
+            Path::new(copies),
+            Path::new(spill),
+            Path::new(named),
+            Path::new(outside),
+        ),
+        ["without-confinement-filters", program, arguments @ ..] => {
+            hide_the_confinement_filters_from_this_process()
+                .map_err(setup("hide the confinement filters"))?;
+            let failed = Command::new(program).args(arguments).exec();
+            Err(ProbeError::Setup {
+                step: "start the program",
+                cause: failed.to_string(),
+            })
+        }
         _ => Err(ProbeError::NotUnderstood),
     }
 }
@@ -177,6 +201,99 @@ fn confined(reading: &Path, writing: &Path, outside: &Path) -> Result<ExitCode, 
         Command::new(SHELL).arg("-c").arg("true").status(),
     )?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn confined_scanner(
+    image: &Path,
+    copies: &Path,
+    spill: &Path,
+    named: &Path,
+    outside: &Path,
+) -> Result<ExitCode, ProbeError> {
+    helper(SHELL, "start a program")?;
+    let named = [named.to_path_buf()];
+    let confinement = confine_this_scanner(&ScannerReach {
+        image_directory: image,
+        image_copy_directory: copies,
+        spill_directory: spill,
+        named: &named,
+    })
+    .map_err(setup("confine this scanner"))?;
+    report(&format!("confinement {confinement:?}"));
+    report(&format!("in force {:?}", confinement_in_force()));
+    let [named] = named;
+    attempt("read the path named", std::fs::read(&named))?;
+    attempt("read the image", std::fs::read(image.join("image")))?;
+    attempt("write the image", written_into(&image.join("image")))?;
+    attempt(
+        "make a file in the image's directory",
+        std::fs::File::create_new(image.join("another")),
+    )?;
+    attempt(
+        "make a file in the copy directory",
+        std::fs::File::create_new(copies.join("copy")),
+    )?;
+    attempt(
+        "make a directory in the spill directory",
+        std::fs::create_dir(spill.join("private")),
+    )?;
+    attempt(
+        "make a file in the spill directory",
+        std::fs::File::create_new(spill.join("private").join("spilled")),
+    )?;
+    attempt(
+        "remove a directory in the spill directory",
+        std::fs::remove_file(spill.join("private").join("spilled"))
+            .and_then(|()| std::fs::remove_dir(spill.join("private"))),
+    )?;
+    attempt("read outside", std::fs::read(outside))?;
+    attempt("write outside", written_into(outside))?;
+    attempt(
+        "make a file beside the path named",
+        std::fs::File::create_new(beside(&named)),
+    )?;
+    let from_a_thread = outside.to_path_buf();
+    let thread = std::thread::Builder::new()
+        .spawn(move || std::fs::read(from_a_thread))
+        .map(|started| {
+            started.join().unwrap_or_else(|_| {
+                Err(std::io::Error::other("the thread ended without its result"))
+            })
+        });
+    if let Some(read) = attempt("start a thread", thread)? {
+        attempt("read outside from a thread", read)?;
+    }
+    attempt(
+        "start a program",
+        Command::new(SHELL).arg("-c").arg("true").status(),
+    )?;
+    attempt(
+        "open a TCP socket",
+        std::net::TcpListener::bind("127.0.0.1:0"),
+    )?;
+    attempt(
+        "open a UDP socket",
+        std::net::UdpSocket::bind("127.0.0.1:0"),
+    )?;
+    attempt(
+        "connect to a TCP socket",
+        std::net::TcpStream::connect("127.0.0.1:9"),
+    )?;
+    attempt(
+        "open a Unix socket",
+        std::os::unix::net::UnixDatagram::unbound(),
+    )?;
+    attempt(
+        "open a pair of Unix sockets",
+        std::os::unix::net::UnixStream::pair(),
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn beside(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".beside");
+    PathBuf::from(name)
 }
 
 fn written_into(path: &Path) -> std::io::Result<()> {

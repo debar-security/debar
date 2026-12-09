@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::process::confinement_in_force;
 use debar_platform::threads::{Continue, ThreadsError};
 use debar_scan::{ProcessSpill, ScanSettings, SpillOfTheProcess};
 
@@ -138,6 +139,7 @@ impl PerScanSettings<'_> {
         Provenance {
             image: image.to_owned(),
             settings: self.settings_digest.clone(),
+            confinement: confinement_in_force(),
         }
     }
 

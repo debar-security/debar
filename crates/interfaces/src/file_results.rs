@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::process::ConfinementInForce;
 use debar_platform::spill::Shortage;
 use debar_platform::threads::{Continue, ThreadCount, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
@@ -579,6 +580,14 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
 pub struct Provenance {
     pub image: String,
     pub settings: String,
+    pub confinement: ConfinementInForce,
+}
+
+const fn confinement_word(confinement: ConfinementInForce) -> &'static str {
+    match confinement {
+        ConfinementInForce::Confined => "confined",
+        ConfinementInForce::Unconfined => "unconfined",
+    }
 }
 
 #[must_use]
@@ -635,6 +644,10 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
     }
     record.insert("image".to_owned(), json!(provenance.image));
     record.insert("settings".to_owned(), json!(provenance.settings));
+    record.insert(
+        "confinement".to_owned(),
+        json!(confinement_word(provenance.confinement)),
+    );
     Value::Object(record)
         .to_string()
         .chars()
@@ -694,9 +707,10 @@ pub fn text_line(result: &FileResult, provenance: &Provenance) -> String {
     }
     let _ = write!(
         line,
-        " [image {}, settings {}]",
+        " [image {}, settings {}, {}]",
         escaped_for_text(&provenance.image),
-        escaped_for_text(&provenance.settings)
+        escaped_for_text(&provenance.settings),
+        confinement_word(provenance.confinement)
     );
     line
 }
@@ -868,6 +882,7 @@ mod tests {
         Provenance {
             image: String::new(),
             settings: String::new(),
+            confinement: ConfinementInForce::Confined,
         }
     }
 
@@ -931,7 +946,7 @@ mod tests {
         assert_eq!(parsed["findings"][0]["setting"], "limits.file-size");
         assert_eq!(
             text_line(&result, &provenance()),
-            "\"p\": detected Found (error: failed) (not scanned: limits.file-size) [image , settings ]"
+            "\"p\": detected Found (error: failed) (not scanned: limits.file-size) [image , settings , confined]"
         );
     }
 
@@ -989,7 +1004,7 @@ mod tests {
         assert_eq!(parsed["detections"][0]["name"], "Found");
         assert_eq!(
             text_line(&result, &provenance()),
-            "\"p\": error: full (partial: Found) [image , settings ]"
+            "\"p\": error: full (partial: Found) [image , settings , confined]"
         );
         assert_eq!(
             scan_exit_code(result.outcome(), ScanEnd::Finished),

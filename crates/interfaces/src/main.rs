@@ -16,6 +16,7 @@ use debar::{
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
+use debar_platform::process::{Confinement, MissingFilter, ScannerReach, confine_this_scanner};
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
@@ -43,7 +44,10 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   given as debar settings takes them. A link or an entry that is not a file met inside a\n\
   directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
   could not be scanned; otherwise 2 when any is incomplete; otherwise 0. Exits 4 when the\n\
-  options, the settings or the image are refused, and 5 when the results cannot be written.";
+  options, the settings or the image are refused, or when this system cannot confine the scan\n\
+  while confinement.required is on, and 5 when the results cannot be written. Once its image is\n\
+  mapped, the scan starts no program, opens no socket and reaches no file but those under the\n\
+  image's directory, image.copy-directory, spill.directory and the paths named.";
 
 const UPDATE_USAGE: &str = "usage: debar update --from FOLDER [--replace-unaccounted-image] [--settings-file FILE]\n\
                     [--SCOPE.SETTING=VALUE]...\n\
@@ -426,6 +430,10 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             }
         }
     };
+    if let Err(refused) = confine_the_scan(&scanner, &paths) {
+        eprintln!("debar: {}", terminal_safe(&refused));
+        return ExitCode::from(SETTINGS_REFUSED);
+    }
     let walk_ended = per_scan.scan_paths(paths, written, |result, _| fold(result));
     let end = match (walk_ended, unwritable) {
         (_, Some(error)) => {
@@ -439,6 +447,51 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         (Ok(()), None) => ScanEnd::Finished,
     };
     ExitCode::from(scan_exit_code(worst.get(), end))
+}
+
+fn confine_the_scan(scanner: &Scanner, paths: &[PathBuf]) -> Result<(), String> {
+    let process = scanner.settings().command_settings();
+    let image_directory = directory_holding(scanner.image().path());
+    let reach = ScannerReach {
+        image_directory: &image_directory,
+        image_copy_directory: &process.image_copy_directory,
+        spill_directory: &process.spill_directory,
+        named: paths,
+    };
+    match confine_this_scanner(&reach) {
+        Ok(Confinement::Whole { .. }) => Ok(()),
+        Ok(Confinement::Unconfined { missing }) if process.confinement_required => Err(format!(
+            "refusing to scan unconfined: this system lacks {}; set confinement.required to false to scan unconfined",
+            missing_filters(&missing)
+        )),
+        Ok(Confinement::Unconfined { missing }) => {
+            eprintln!(
+                "debar: scanning unconfined, as confinement.required is off: this system lacks {}",
+                missing_filters(&missing)
+            );
+            Ok(())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn directory_holding(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => PathBuf::from("."),
+        Some(parent) => parent.to_path_buf(),
+        None => path.to_path_buf(),
+    }
+}
+
+fn missing_filters(missing: &[MissingFilter]) -> String {
+    let names: Vec<&str> = missing
+        .iter()
+        .map(|filter| match filter {
+            MissingFilter::FilesystemRules => "filesystem rules (Landlock)",
+            MissingFilter::SystemCallFilter => "a system call filter (seccomp)",
+        })
+        .collect();
+    names.join(" and ")
 }
 
 enum UpdateRequest {

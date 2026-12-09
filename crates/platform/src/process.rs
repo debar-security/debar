@@ -28,7 +28,10 @@ use crate::filesystem::PlainFileName;
 use crate::stopwatch::Stopwatch;
 use crate::threads::{ThreadsError, start_thread};
 
-pub use confinement::{Confinement, MissingFilter, confine_this_process};
+pub use confinement::{
+    Confinement, ConfinementInForce, MissingFilter, ScannerReach, confine_this_process,
+    confine_this_scanner, confinement_in_force, hide_the_confinement_filters_from_this_process,
+};
 
 pub use file_size_limit::{FileSizeLimit, limit_each_file_this_process_writes};
 pub use memory_limit::{MemoryLimit, limit_this_process_memory};

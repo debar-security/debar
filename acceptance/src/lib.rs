@@ -62,6 +62,7 @@ pub struct Binaries {
     pub compiler: PathBuf,
     pub debar: PathBuf,
     pub swap_cost: PathBuf,
+    pub process_gate_probe: PathBuf,
 }
 
 pub fn release_binaries() -> Outcome<&'static Binaries> {
@@ -79,6 +80,8 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
                     "debar-compiler",
                     "--bin",
                     "swap-cost",
+                    "--bin",
+                    "process-gate-probe",
                 ])
                 .current_dir(workspace_root())
                 .status()
@@ -93,6 +96,7 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
                 compiler: release.join("debar-compiler"),
                 debar: release.join("debar"),
                 swap_cost: release.join("swap-cost"),
+                process_gate_probe: release.join("process-gate-probe"),
             })
         })
         .as_ref()

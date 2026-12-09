@@ -1,4 +1,4 @@
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -10,7 +10,9 @@ const RULE_PATH_BENEATH: libc::c_int = 1;
 const WRITE_FILE: u64 = 1 << 1;
 const READ_FILE: u64 = 1 << 2;
 const READ_DIR: u64 = 1 << 3;
+const REMOVE_DIR: u64 = 1 << 4;
 const REMOVE_FILE: u64 = 1 << 5;
+const MAKE_DIR: u64 = 1 << 7;
 const MAKE_REG: u64 = 1 << 8;
 const EVERY_FILESYSTEM_ACCESS_OF_THE_FIRST_VERSION: u64 = (1 << 13) - 1;
 const REFER: u64 = 1 << 13;
@@ -29,6 +31,7 @@ const FIRST_VERSION_WITH_SCOPES: i64 = 6;
 
 const READING: u64 = READ_FILE | READ_DIR;
 const WRITING: u64 = READ_FILE | READ_DIR | WRITE_FILE | MAKE_REG | REMOVE_FILE | TRUNCATE;
+const MAKING_AND_REMOVING: u64 = WRITING | MAKE_DIR | REMOVE_DIR;
 
 #[repr(C)]
 struct RulesetAttributes {
@@ -92,11 +95,32 @@ impl LandlockRuleset {
         self.allow_beneath(folder, WRITING)
     }
 
+    pub(super) fn allow_making_and_removing_beneath(&mut self, folder: &Path) -> io::Result<()> {
+        self.allow_beneath(folder, MAKING_AND_REMOVING)
+    }
+
+    pub(super) fn allow_reading_what_is_at(&mut self, path: &Path) -> io::Result<()> {
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
+            .open(path)?;
+        let access = if opened.metadata()?.is_dir() {
+            READING
+        } else {
+            READ_FILE
+        };
+        self.allow_on(&opened, access)
+    }
+
     fn allow_beneath(&mut self, folder: &Path, access: u64) -> io::Result<()> {
         let parent = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
             .open(folder)?;
+        self.allow_on(&parent, access)
+    }
+
+    fn allow_on(&mut self, parent: &File, access: u64) -> io::Result<()> {
         let rule = PathBeneathAttributes {
             allowed_access: access & self.handled_filesystem_access,
             parent_fd: parent.as_raw_fd(),

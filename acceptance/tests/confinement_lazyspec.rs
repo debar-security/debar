@@ -1,0 +1,259 @@
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use acceptance::xz_files::{Check, xz_file};
+use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::{
+    CompiledImage, Outcome, compile, release_binaries, scratch_directory, write_file,
+};
+use serde_json::Value;
+
+const DATABASE: &str = "Test.Body:0:*:42434445\n";
+const TYPES: &str =
+    "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ\n";
+const DETECTION: &str = "Test.Body.UNOFFICIAL";
+const DETECTED: &[u8] = b"a file holding BCDE among other bytes";
+const DECODED_PAST_TWO_MEBIBYTES: usize = 2 * 1024 * 1024 + 1;
+const REFUSED_TO_START: i32 = 4;
+const SOMETHING_DETECTED: i32 = 1;
+
+fn image(test: &str) -> Outcome<(PathBuf, CompiledImage)> {
+    let directory = scratch_directory(test)?;
+    let databases = directory.join("databases");
+    fs::create_dir(&databases)?;
+    write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
+    write_file(&databases.join("types.ftm"), TYPES.as_bytes())?;
+    let files = directory.join("files");
+    fs::create_dir(&files)?;
+    let compiled = compile(&databases, &directory, "confinement")?;
+    Ok((files, compiled))
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn results(output: &Output) -> Outcome<Vec<Value>> {
+    text(&output.stdout)
+        .lines()
+        .map(|line| Ok(serde_json::from_str(line)?))
+        .collect()
+}
+
+fn debar_scan(image: &Path, settings: &[&str], paths: &[&Path]) -> Outcome<Command> {
+    let mut command = Command::new(&release_binaries()?.debar);
+    command
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg("--")
+        .args(paths);
+    Ok(command)
+}
+
+fn without_confinement_filters(scan: &Command) -> Outcome<Command> {
+    let mut command = Command::new(&release_binaries()?.process_gate_probe);
+    command
+        .env_clear()
+        .arg("without-confinement-filters")
+        .arg(scan.get_program())
+        .args(scan.get_args());
+    Ok(command)
+}
+
+#[test]
+fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_those_it_was_given()
+-> Outcome<()> {
+    const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
+    let directory = scratch_directory("confinement-forbidden")?;
+    let image = directory.join("image-directory");
+    let copies = directory.join("copies");
+    let spill = directory.join("spill");
+    for folder in [&image, &copies, &spill] {
+        fs::create_dir(folder)?;
+    }
+    write_file(&image.join("image"), b"an image")?;
+    let named = directory.join("named");
+    write_file(&named, DETECTED)?;
+    let outside = directory.join("outside");
+    write_file(&outside, b"not given to the scan")?;
+
+    let output = Command::new(&release_binaries()?.process_gate_probe)
+        .env_clear()
+        .arg("confined-scanner")
+        .args([&image, &copies, &spill, &named, &outside])
+        .output()?;
+
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    let reported = text(&output.stderr);
+    let lines: Vec<&str> = reported.lines().collect();
+    let Some((confinement, attempts)) = lines.split_first() else {
+        return Err(format!("{REQUIREMENT}: nothing reported: {output:?}").into());
+    };
+    assert!(
+        confinement.starts_with("confinement Whole"),
+        "{REQUIREMENT}: {reported}"
+    );
+    assert_eq!(
+        attempts,
+        [
+            "in force Confined",
+            "read the path named: done",
+            "read the image: done",
+            "write the image: refused",
+            "make a file in the image's directory: refused",
+            "make a file in the copy directory: done",
+            "make a directory in the spill directory: done",
+            "make a file in the spill directory: done",
+            "remove a directory in the spill directory: done",
+            "read outside: refused",
+            "write outside: refused",
+            "make a file beside the path named: refused",
+            "start a thread: done",
+            "read outside from a thread: refused",
+            "start a program: refused",
+            "open a TCP socket: refused",
+            "open a UDP socket: refused",
+            "connect to a TCP socket: refused",
+            "open a Unix socket: refused",
+            "open a pair of Unix sockets: refused",
+        ],
+        "{REQUIREMENT}: {reported}"
+    );
+    assert_eq!(
+        fs::read(&outside)?,
+        b"not given to the scan",
+        "{REQUIREMENT}"
+    );
+    Ok(())
+}
+
+#[test]
+fn debar_scan_runs_confined_where_the_system_can_confine_it() -> Outcome<()> {
+    const REQUIREMENT: &str = "debar scan Runs Confined Where The System Can Confine It";
+    let (files, compiled) = image("confinement-confined")?;
+    let mut contents: Vec<u8> = (0..DECODED_PAST_TWO_MEBIBYTES)
+        .map(|at| b'a'.saturating_add(u8::try_from(at % 23).unwrap_or(0)))
+        .collect();
+    contents.extend_from_slice(DETECTED);
+    let archive = zip_archive(&[Member::stored("member", &contents)]);
+    let packed = files.join("packed.xz");
+    write_file(&packed, &xz_file(&archive, Check::Crc32))?;
+    let plain = files.join("plain");
+    write_file(&plain, DETECTED)?;
+    let spill = files.join("spill");
+    fs::create_dir(&spill)?;
+    let scanned_spilling_into = |spill: &Path| -> Outcome<Output> {
+        let spill_setting = format!("--spill.directory={}", spill.display());
+        Ok(debar_scan(
+            &compiled.image,
+            &["--memory.produced-bytes=0B", &spill_setting],
+            &[&packed, &plain],
+        )?
+        .output()?)
+    };
+
+    let output = scanned_spilling_into(&spill)?;
+
+    assert_eq!(
+        output.status.code(),
+        Some(SOMETHING_DETECTED),
+        "{REQUIREMENT}: {output:?}"
+    );
+    let records = results(&output)?;
+    assert_eq!(records.len(), 2, "{REQUIREMENT}: {output:?}");
+    for record in &records {
+        assert_eq!(record["confinement"], "confined", "{REQUIREMENT}: {record}");
+        assert_eq!(
+            record["detections"][0]["name"], DETECTION,
+            "{REQUIREMENT}: {record}"
+        );
+        assert_eq!(record["verdict"], "detected", "{REQUIREMENT}: {record}");
+    }
+
+    let without_a_spill = scanned_spilling_into(&files.join("no-spill-here"))?;
+    let packed_without_a_spill = results(&without_a_spill)?
+        .into_iter()
+        .find(|record| record["path"].as_str() == packed.to_str())
+        .ok_or_else(|| format!("{REQUIREMENT}: {without_a_spill:?}"))?;
+    assert_ne!(
+        packed_without_a_spill["verdict"], "detected",
+        "{REQUIREMENT}: the file needs the spill: {packed_without_a_spill}"
+    );
+    Ok(())
+}
+
+#[test]
+fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confinement_required_is_off()
+-> Outcome<()> {
+    const REQUIREMENT: &str = "debar scan Refuses To Start Where The System Cannot Confine It, Unless confinement.required Is Off";
+    let settings = Command::new(&release_binaries()?.debar)
+        .env_clear()
+        .arg("settings")
+        .output()?;
+    let listed = text(&settings.stdout);
+    let required = listed
+        .lines()
+        .find(|line| line.starts_with("confinement.required = "))
+        .ok_or_else(|| format!("{REQUIREMENT}: {listed}"))?;
+    assert!(
+        required.starts_with("confinement.required = true") && required.contains("default"),
+        "{REQUIREMENT}: {required}"
+    );
+
+    let (files, compiled) = image("confinement-missing-filters")?;
+    let detected = files.join("detected");
+    write_file(&detected, DETECTED)?;
+
+    let refused =
+        without_confinement_filters(&debar_scan(&compiled.image, &[], &[&detected])?)?.output()?;
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED_TO_START),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert!(refused.stdout.is_empty(), "{REQUIREMENT}: {refused:?}");
+    let refusal = text(&refused.stderr);
+    for named in [
+        "confinement.required",
+        "filesystem rules",
+        "a system call filter",
+    ] {
+        assert!(refusal.contains(named), "{REQUIREMENT}: {refusal}");
+    }
+
+    let unconfined = without_confinement_filters(&debar_scan(
+        &compiled.image,
+        &["--confinement.required=false"],
+        &[&detected],
+    )?)?
+    .output()?;
+    assert_eq!(
+        unconfined.status.code(),
+        Some(SOMETHING_DETECTED),
+        "{REQUIREMENT}: {unconfined:?}"
+    );
+    let logged = text(&unconfined.stderr);
+    assert!(
+        logged.contains("unconfined") && logged.contains("a system call filter"),
+        "{REQUIREMENT}: {logged}"
+    );
+    let records = results(&unconfined)?;
+    assert_eq!(records.len(), 1, "{REQUIREMENT}: {unconfined:?}");
+    for record in &records {
+        assert_eq!(
+            record["confinement"], "unconfined",
+            "{REQUIREMENT}: {record}"
+        );
+        assert_eq!(
+            record["detections"][0]["name"], DETECTION,
+            "{REQUIREMENT}: {record}"
+        );
+    }
+    Ok(())
+}
