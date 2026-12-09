@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use debar_matching::WorkMeter;
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 
 use crate::process_spill::ProcessSpill;
@@ -42,6 +43,7 @@ fn kept_within(most_held: u64, spill: Arc<ProcessSpill>) -> (KeptBytes, Produced
             refused_past: None,
         },
         &held,
+        WorkMeter::unlimited(),
     );
     (kept, held)
 }
@@ -134,6 +136,42 @@ fn memory_held_for_kept_bytes_is_given_back_to_the_spill_when_asked_and_read_bac
 }
 
 #[test]
+fn each_page_read_back_from_the_spill_is_charged_once_while_it_stays_open() {
+    let held = ProducedBytesHeld::default();
+    let work = WorkMeter::allowing(u64::MAX);
+    let kept = KeptBytes::new(
+        a_spill(),
+        KeptBytesSettings {
+            most_held: Some(0),
+            kept_bound: None,
+            refused_past: None,
+        },
+        &held,
+        work.clone(),
+    );
+    let bytes = counting(8 * 128 * 1024);
+    let mut production = kept.produce().unwrap();
+    production.write(&bytes).unwrap();
+    let unit = production.finished();
+    assert!(kept.chunks_spilled() > 0);
+    let pages_of_the_first_chunk: u64 = 32;
+    let mut page = [0u8; 4096];
+
+    let before = work.spent();
+    for index in 0..pages_of_the_first_chunk {
+        unit.read_at(index * 4096, &mut page).unwrap();
+    }
+    let first_reads = work.spent() - before;
+    for index in 0..pages_of_the_first_chunk {
+        unit.read_at(index * 4096, &mut page).unwrap();
+    }
+    let reads_while_open = work.spent() - before - first_reads;
+
+    assert_eq!(first_reads, pages_of_the_first_chunk * 136);
+    assert_eq!(reads_while_open, 0);
+}
+
+#[test]
 fn a_unit_freed_below_a_live_one_is_reclaimed_when_the_one_above_it_is_freed() {
     let (kept, _held) = kept_within(16 * CHUNK_LENGTH, a_spill());
     let mut production = kept.produce().unwrap();
@@ -186,6 +224,7 @@ fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
             refused_past: None,
         },
         &held,
+        WorkMeter::unlimited(),
     );
 
     let mut production = kept.produce().unwrap();
@@ -211,6 +250,7 @@ fn bytes_past_what_the_spill_space_keeps_are_refused_and_free_their_room_when_dr
             refused_past: Some(3 * CHUNK_LENGTH),
         },
         &held,
+        WorkMeter::unlimited(),
     );
 
     let mut below = kept.produce().unwrap();
@@ -245,6 +285,7 @@ fn bytes_that_could_not_be_kept_fail_nothing_when_their_production_is_dropped_un
             refused_past: None,
         },
         &held,
+        WorkMeter::unlimited(),
     );
 
     let mut production = kept.produce().unwrap();

@@ -137,6 +137,7 @@ fn scan_stopped_by(
         Arc::clone(settings.spill.0),
         settings.kept_bytes_settings(),
         &held_by_modules,
+        ledger.shared_work(),
     );
     let mut scan = Scan {
         image,

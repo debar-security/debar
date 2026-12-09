@@ -19,6 +19,12 @@ struct OpenPage {
 }
 
 impl OpenPages {
+    pub fn holds(&self, seal: Seal, page: PageInChunk) -> bool {
+        self.most_recent_first
+            .iter()
+            .any(|open| open.seal == seal && open.page == page)
+    }
+
     pub fn page(
         &mut self,
         seal: Seal,

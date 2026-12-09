@@ -8,6 +8,7 @@ use std::sync::Arc;
 use debar_formats::{
     ByteStore, ChargedRoom, Limit, ProducedBytesHeld, Production, StoreError, StoreFault,
 };
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{
     CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PageInChunk, SLOT_BYTES, Seal, Slot, SpillFile,
@@ -44,6 +45,7 @@ pub struct KeptBytes {
     spill: Arc<ProcessSpill>,
     settings: KeptBytesSettings,
     held: ProducedBytesHeld,
+    work: WorkMeter,
 }
 
 struct SharedStack {
@@ -57,12 +59,14 @@ impl KeptBytes {
         spill: Arc<ProcessSpill>,
         settings: KeptBytesSettings,
         held: &ProducedBytesHeld,
+        work: WorkMeter,
     ) -> Self {
         Self {
             stack: OnceCell::new(),
             spill,
             settings,
             held: held.clone(),
+            work,
         }
     }
 
@@ -93,6 +97,7 @@ impl KeptBytes {
                     units: Vec::new(),
                     producing: false,
                     held: self.held.clone(),
+                    work: self.work.clone(),
                     settings: self.settings,
                     fault: None,
                     chunks_held: 0,
@@ -199,6 +204,7 @@ struct Stack {
     units: Vec<UnitPlace>,
     producing: bool,
     held: ProducedBytesHeld,
+    work: WorkMeter,
     settings: KeptBytesSettings,
     fault: Option<StoreFault>,
     chunks_held: u64,
@@ -502,6 +508,9 @@ impl Stack {
         else {
             return Ok(0);
         };
+        if !open_pages.holds(seal, page) {
+            self.work.charge_a_spilled_page_read_within_the_budget()?;
+        }
         let opened = open_pages.page(seal, page, |bytes| {
             file.open_page(slot, place_of(index), seal, page, bytes)
         });

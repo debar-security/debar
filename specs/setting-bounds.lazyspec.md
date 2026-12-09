@@ -63,9 +63,15 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.produced-bytes Leaves An Xz File, A 7z Member And A CAB File Decoded Once
 
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
-- At `0B` each is decoded once: the scan reads no more of the file, and spends no more of its time limit decoding it, than at the default.
+- At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its time limit than at the default but for the pages it reads back from the spill.
 - An xz block that refers back beyond `memory.decoder` is decoded again from the block's start up to that point, at any value.
 - Content inside it that is produced again, such as a PDF stream through its filters, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
+
+## Each Page Read Back From The Spill Counts Its Measured Cost Against The Scan Time Limit
+
+- Each page of produced content read back from the spill, unless it is already open, counts 136 units against the scan time limit, on top of the read's own share.
+- A scan that spills nothing is charged as if there were no spill.
+- 136 units take at least as long as reading a page back took on the x86_64 and arm64 machines measured, so a scan made wholly of reads from the spill there reaches its time limit within twice the limit in wall-clock time.
 
 ## memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills
 

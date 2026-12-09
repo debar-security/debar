@@ -426,6 +426,17 @@ fn vba_project_text_alone(left_out: &LeftOut) -> Result<(), String> {
     }
 }
 
+pub fn seen_alike_or_stopped_sooner_on_the_scan_time(
+    unbounded: &[Value],
+    none_held: &[Value],
+) -> Result<(), String> {
+    match first_difference(unbounded, none_held) {
+        None => Ok(()),
+        Some(difference) => stopped_on_the_scan_time(unbounded, none_held)
+            .map_err(|otherwise| format!("{difference}, and {otherwise}")),
+    }
+}
+
 fn stopped_on_the_scan_time(unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
     let (held, none) = (scanned(unbounded)?, scanned(none_held)?);
     if none.ending["ending"] != "limit-reached" {

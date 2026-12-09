@@ -31,6 +31,8 @@ const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
 const PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ: u64 = PARTS_OF_A_UNIT - PARTS_FOR_A_BYTE_READ;
+const UNITS_FOR_A_SPILLED_PAGE_READ: u64 = 136;
+const PARTS_FOR_A_SPILLED_PAGE_READ: u64 = UNITS_FOR_A_SPILLED_PAGE_READ * PARTS_OF_A_UNIT;
 const TOUCH_MODEL_PAGE_BYTES: u64 = widened(PAGE_BYTES);
 const PARTS_FOR_A_PAGE_MISSED: u64 = PARTS_OF_A_UNIT / 2;
 const BYTES_MISSED_FOR_A_UNIT: u64 = 2048;
@@ -341,6 +343,10 @@ impl WorkMeter {
         bytes: u64,
     ) -> Result<(), InputError> {
         self.charge_parts_within_the_budget(work.parts_for_one_charge_of(bytes))
+    }
+
+    pub fn charge_a_spilled_page_read_within_the_budget(&self) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(PARTS_FOR_A_SPILLED_PAGE_READ)
     }
 
     pub fn charge_setup(&self, setup: SetupWork) {
