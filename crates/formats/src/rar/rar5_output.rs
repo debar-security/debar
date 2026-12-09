@@ -50,6 +50,10 @@ impl<'s> EntryOutput<'s> {
         self.written > self.declared
     }
 
+    pub const fn written(&self) -> u64 {
+        self.written
+    }
+
     pub const fn filtered_bytes_lost(&self) -> bool {
         self.filtered_bytes_lost
     }
@@ -105,10 +109,6 @@ impl Commits {
         self.waiting.clear();
     }
 
-    pub const fn holds_back_bytes(&self, decoded_to: u64) -> bool {
-        self.committed_to != decoded_to
-    }
-
     pub fn due(&self, window: &Rar5Window, decoded_to: u64) -> bool {
         let ahead = forward(window, decoded_to, self.due_at);
         ahead != 0 && ahead <= WRITTEN_AT_THE_LATEST_WITHIN
@@ -126,7 +126,6 @@ impl Commits {
             self.commit(window, decoded_to, entry)?;
             if self.waiting.len() >= MOST_FILTERS_WAITING {
                 self.waiting.clear();
-                entry.filtered_bytes_lost = true;
             }
         }
         let lands_on_uncommitted_bytes = self.committed_to != decoded_to

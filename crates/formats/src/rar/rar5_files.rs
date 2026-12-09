@@ -128,7 +128,7 @@ impl ArchiveDecoder {
             };
             let larger = Rar5Window::of(history);
             match self.decoder.as_mut() {
-                Some(decoder) => decoder.grow_the_window(larger),
+                Some(decoder) => decoder.grow_the_window(larger, packed)?,
                 None => self.decoder = Some(Rar5Decoder::new(larger, packed)?),
             }
         }

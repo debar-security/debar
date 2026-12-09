@@ -385,6 +385,84 @@ fn a_whole_filtered_file_names_no_damage() {
 }
 
 #[test]
+fn filters_dropped_when_too_many_wait_lose_no_bytes_and_name_nothing() {
+    let stored = noise(200, 9);
+    let mut tokens: Vec<Token> = (0..8192)
+        .map(|_| Token::Filter {
+            start: 100,
+            length: 4,
+            kind: FilterKind::Delta { channels: 1 },
+        })
+        .collect();
+    tokens.push(Token::Filter {
+        start: 50,
+        length: 4,
+        kind: FilterKind::Delta { channels: 1 },
+    });
+    tokens.extend(literals(&stored));
+    let mut expected = stored.clone();
+    let mut previous = 0u8;
+    for at in 50..54 {
+        previous = previous.wrapping_sub(stored[at]);
+        expected[at] = previous;
+    }
+    let walked = walked(one_file(
+        Entry::file("many.bin", &expected).packed_as(compressed_blocks(&[Block::of(tokens)])),
+    ));
+    assert_eq!(walked.parts, [expected]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+fn windows_grown_again_and_again(cycles: usize) -> Vec<u8> {
+    let mut entries = Vec::new();
+    for _ in 0..cycles {
+        entries.push(Entry::file("restart", b"x").packed_as(compressed(b"x")));
+        for shift in 1..=9 {
+            entries.push(
+                Entry::file("grown", b"x")
+                    .packed_as(compressed(b"x"))
+                    .with_a_dictionary_of(shift)
+                    .solid(),
+            );
+        }
+    }
+    Archive::new(Format::Rar5, &entries).bytes()
+}
+
+fn walk_ran_out_of_work(archive: Vec<u8>, work: &WorkMeter) -> bool {
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY);
+    let object = Object::held(archive, work.clone());
+    let Ok(mut entries) = RAR_ARCHIVES.open(object, &mut opening) else {
+        return true;
+    };
+    loop {
+        let mut walking = context(&held, &history, DEFAULT_DECODER_HISTORY);
+        match entries.next(&mut walking) {
+            Ok(Some(_)) => {}
+            Ok(None) => return false,
+            Err(_) => return true,
+        }
+    }
+}
+
+#[test]
+fn growing_a_window_again_and_again_is_charged_as_work_until_the_scan_runs_out() {
+    let one_cycle = WorkMeter::unlimited();
+    one_cycle.charge_bytes(debar_matching::ByteWork::Decoded, 32 * 1024 * 1024);
+    let allowed = one_cycle.spent() * 4;
+    assert!(!walk_ran_out_of_work(
+        windows_grown_again_and_again(1),
+        &WorkMeter::allowing(allowed)
+    ));
+    assert!(walk_ran_out_of_work(
+        windows_grown_again_and_again(20),
+        &WorkMeter::allowing(allowed)
+    ));
+}
+
+#[test]
 fn a_solid_file_matches_bytes_of_the_file_before_it() {
     let first = text(40, "shared between files");
     let second = first.clone();

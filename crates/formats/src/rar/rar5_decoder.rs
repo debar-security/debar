@@ -39,6 +39,8 @@ pub enum EntryEnd {
 pub struct Rar5Decoder {
     window: Rar5Window,
     position: u64,
+    decoded_in_the_stream: u64,
+    written_in_the_stream: u64,
     commits: Commits,
     tables: Tables,
     tables_read: bool,
@@ -56,6 +58,8 @@ impl Rar5Decoder {
         Ok(Self {
             window,
             position: 0,
+            decoded_in_the_stream: 0,
+            written_in_the_stream: 0,
             commits: Commits::new(),
             tables: Tables::empty(packed)?,
             tables_read: false,
@@ -68,11 +72,27 @@ impl Rar5Decoder {
         &self.window
     }
 
-    pub fn grow_the_window(&mut self, larger: Rar5Window) {
+    pub fn grow_the_window(
+        &mut self,
+        larger: Rar5Window,
+        packed: &Object<'_>,
+    ) -> Result<(), ModuleError> {
+        packed.charge_decoded(usize::try_from(self.window.size()).unwrap_or(usize::MAX))?;
         self.window = self.window.grown_into(larger, self.position);
+        Ok(())
     }
 
     pub fn entry(
+        &mut self,
+        packed: &Object<'_>,
+        solid: bool,
+        output: &mut EntryOutput<'_>,
+    ) -> Result<EntryEnd, ModuleError> {
+        let end = self.decoded_entry(packed, solid, output)?;
+        Ok(self.ended(end, output))
+    }
+
+    fn decoded_entry(
         &mut self,
         packed: &Object<'_>,
         solid: bool,
@@ -104,7 +124,7 @@ impl Rar5Decoder {
             if self.commits.due(&self.window, self.position) {
                 self.commits.commit(&self.window, self.position, output)?;
                 if output.past_the_declared_size() {
-                    return Ok(self.ended(EntryEnd::Whole, output));
+                    return Ok(EntryEnd::Whole);
                 }
             }
             if let Step::InputEnded = self.symbol(&mut bits, packed, output)? {
@@ -112,12 +132,13 @@ impl Rar5Decoder {
             }
         };
         self.commits.commit(&self.window, self.position, output)?;
-        Ok(self.ended(end, output))
+        Ok(end)
     }
 
-    fn ended(&self, end: EntryEnd, output: &EntryOutput<'_>) -> EntryEnd {
+    fn ended(&mut self, end: EntryEnd, output: &EntryOutput<'_>) -> EntryEnd {
+        self.written_in_the_stream = self.written_in_the_stream.saturating_add(output.written());
         let filtered_bytes_lost =
-            output.filtered_bytes_lost() || self.commits.holds_back_bytes(self.position);
+            output.filtered_bytes_lost() || self.written_in_the_stream < self.decoded_in_the_stream;
         match end {
             EntryEnd::Whole if filtered_bytes_lost => EntryEnd::FilteredBytesLost,
             end => end,
@@ -131,6 +152,8 @@ impl Rar5Decoder {
             self.tables = Tables::empty(packed)?;
             self.tables_read = false;
             self.position = 0;
+            self.decoded_in_the_stream = 0;
+            self.written_in_the_stream = 0;
             self.commits.start_a_stream(&self.window);
         }
         self.commits.start_an_entry();
@@ -224,6 +247,7 @@ impl Rar5Decoder {
         let mask = self.window.mask();
         self.window.set(self.position & mask, byte);
         self.position = self.position.wrapping_add(1) & mask;
+        self.decoded_in_the_stream = self.decoded_in_the_stream.saturating_add(1);
     }
 
     fn filter(

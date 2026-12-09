@@ -324,7 +324,8 @@ impl<'o> Entries<'o> {
                     return Ok(());
                 }
                 match self.decoded_comment(comment, window, context)? {
-                    Ok(decoded) => decoded,
+                    Ok(Some(decoded)) => decoded,
+                    Ok(None) => return Ok(()),
                     Err(limits) => {
                         for limit in limits {
                             context.reached_silently(limit);
@@ -360,7 +361,7 @@ impl<'o> Entries<'o> {
         comment: &CommentData,
         window: Rar5Compression,
         context: &mut ModuleContext,
-    ) -> Result<Result<Object<'o>, Vec<Limit>>, ModuleError> {
+    ) -> Result<Result<Option<Object<'o>>, Vec<Limit>>, ModuleError> {
         let alone = Rar5Compression {
             solid: false,
             ..window
@@ -382,11 +383,10 @@ impl<'o> Entries<'o> {
             (CommentCheck::LowCrc16(expected), Some(crc)) => crc & 0xffff == u32::from(expected),
             (CommentCheck::Crc32(_) | CommentCheck::LowCrc16(_), None) => false,
         };
-        match decoded.bytes {
-            Some(bytes) if holds && decoded.limits.is_empty() => {
-                Ok(Ok(Object::kept(bytes, self.object.work())))
-            }
-            _ => Ok(Err(vec![Limit::DamagedStructure])),
+        match (holds && decoded.limits.is_empty(), decoded.bytes) {
+            (true, Some(bytes)) => Ok(Ok(Some(Object::kept(bytes, self.object.work())))),
+            (true, None) => Ok(Ok(None)),
+            (false, Some(_) | None) => Ok(Err(vec![Limit::DamagedStructure])),
         }
     }
 

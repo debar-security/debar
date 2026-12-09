@@ -21,7 +21,9 @@ const MEMORY_BOUND_BYTES: usize = 48 * 1024 * 1024;
 const LARGEST_DECODER_HISTORY: u64 = 4 * 1024 * 1024;
 const LARGEST_FILE: u64 = 8 * 1024 * 1024;
 const WORK_BUDGET: u64 = 64 * 1024 * 1024;
-const SETTINGS_BYTES: usize = 4;
+const SETTINGS_BYTES: usize = 8;
+const MOST_ENTRIES: u8 = 8;
+const SHAPES: usize = 6;
 const DECLARED_STEP: u64 = 1024;
 const RAR5_MARKER: &[u8] = b"Rar!\x1a\x07\x01\x00";
 const MAIN: u8 = 1;
@@ -111,23 +113,30 @@ fn file(packed: &[u8], declared: u64, compression: u64) -> Vec<u8> {
 }
 
 fn archive_from(settings: [u8; SETTINGS_BYTES], packed: &[u8]) -> Vec<u8> {
-    let [shape, split, first_declared, second_declared] = settings;
-    let at = usize::from(split)
-        .saturating_mul(packed.len())
-        .checked_div(255)
+    let [count, shapes @ .., declared_seed] = settings;
+    let entries = count
+        .checked_rem(MOST_ENTRIES)
         .unwrap_or(0)
-        .min(packed.len());
-    let (first, second) = packed.split_at(at);
-    let dictionary = u64::from(shape & 0x0f) << DICTIONARY_SHIFT;
-    let solid = if shape & 0x10 == 0 { 0 } else { SOLID };
-    let declared = [
-        u64::from(first_declared).saturating_mul(DECLARED_STEP),
-        u64::from(second_declared).saturating_mul(DECLARED_STEP),
-    ];
+        .saturating_add(1);
+    let piece = packed.len().checked_div(usize::from(entries)).unwrap_or(0);
     let mut archive = RAR5_MARKER.to_vec();
     archive.extend(framed(&[MAIN, 0, 0]));
-    archive.extend(file(first, declared[0], BEST_METHOD | dictionary));
-    archive.extend(file(second, declared[1], BEST_METHOD | dictionary | solid));
+    for (index, piece_of) in (0..entries).zip(packed.chunks(piece.max(1))) {
+        let shape = shapes
+            .get(usize::from(index) % SHAPES)
+            .copied()
+            .unwrap_or(0);
+        let growing = if shape & 0x20 == 0 { 0 } else { index };
+        let shift = u64::from((shape & 0x07).saturating_add(growing).min(0x0f));
+        let solid = if shape & 0x10 == 0 { 0 } else { SOLID };
+        let declared = u64::from(declared_seed.wrapping_add(index.wrapping_mul(37)))
+            .saturating_mul(DECLARED_STEP);
+        archive.extend(file(
+            piece_of,
+            declared,
+            BEST_METHOD | (shift << DICTIONARY_SHIFT) | solid,
+        ));
+    }
     archive
 }
 
