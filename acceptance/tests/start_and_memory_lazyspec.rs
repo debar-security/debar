@@ -632,6 +632,8 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
     if trusted["verdict"] != "clean"
         || scanned_instead["verdict"] != "detected"
         || scanned_instead["detections"][0]["name"] != MARKER
+        || trusted.get("error").is_some()
+        || scanned_instead.get("error").is_some()
     {
         failures.push(format!(
             "a signed executable is not trusted holding {UNBOUNDED} and scanned as any other holding {NONE_HELD}: {trusted} and {scanned_instead}"
