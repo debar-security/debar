@@ -211,15 +211,11 @@ fn found_in_chunk(
         .ok_or_else(malformed)?;
     let Run {
         object,
-        object_in_memory,
         memory,
         search_chunk,
         ..
     } = run;
     let needle = memory.held_bytes_in(needle).ok_or_else(malformed)?;
-    if let Some(chunk) = object_in_memory.and_then(|whole| whole.get(start..end)) {
-        return Ok(first_found(chunk, needle));
-    }
     search_chunk.clear();
     search_chunk.resize(end.saturating_sub(start), 0);
     object.read_at(at, search_chunk)?;

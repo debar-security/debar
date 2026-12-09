@@ -1626,6 +1626,9 @@ impl FunctionCode<'_> {
 
     #[must_use]
     pub fn arguments(&self, range: ArgumentRange) -> Option<&[Argument]> {
+        if range.count == 0 {
+            return Some(&[]);
+        }
         let first = usize::try_from(range.first).ok()?;
         let end = first.checked_add(usize::try_from(range.count).ok()?)?;
         self.arguments.get(first..end)

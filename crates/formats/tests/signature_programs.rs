@@ -78,6 +78,10 @@ impl Program {
     }
 
     fn run_over_object(&self, object: &dyn ObjectBytes, work: u64) -> RunEnd {
+        self.outcome_over(object, work).unwrap()
+    }
+
+    fn outcome_over(&self, object: &dyn ObjectBytes, work: u64) -> Result<RunEnd, InputError> {
         let section = build_program_section(
             &rules(),
             &[SignatureProgram {
@@ -124,8 +128,7 @@ impl Program {
                 state_bytes: 1 << 20,
             },
         )
-        .unwrap()
-        .end
+        .map(|run| run.end)
     }
 }
 
@@ -173,9 +176,13 @@ fn find_from(position: i32, object: &[u8], needle: &[u8]) -> u32 {
 }
 
 fn find_within(position: i32, object: &[u8], needle: &[u8], work: u64) -> RunEnd {
+    finding(position, needle).run_over(object, work)
+}
+
+fn finding(position: i32, needle: &[u8]) -> Program {
     let mut globals = vec![0u8; usize::try_from(NEEDLE_AT).unwrap()];
     globals.extend_from_slice(needle);
-    let program = Program {
+    Program {
         globals: starting_with(globals),
         frame_bytes: 0,
         constants: vec![
@@ -208,8 +215,7 @@ fn find_within(position: i32, object: &[u8], needle: &[u8], work: u64) -> RunEnd
             argument(Program::constant(2), Width::Double),
             argument(Program::constant(3), Width::Word),
         ],
-    };
-    program.run_over(object, work)
+    }
 }
 
 fn least_work_to_finish(run: impl Fn(u64) -> RunEnd) -> u64 {
@@ -1479,5 +1485,105 @@ fn a_misaligned_value_slot_faults_where_the_instruction_reaches_it() {
             if_clear: 1,
         }),
         RunEnd::Fault(ProgramFault::OutsideRegion)
+    );
+}
+
+struct MeteredObject<'b> {
+    bytes: &'b [u8],
+    held_in_memory: bool,
+    reads_charged: Cell<u32>,
+    reads_allowed: u32,
+}
+
+impl<'b> MeteredObject<'b> {
+    fn over(bytes: &'b [u8], held_in_memory: bool, reads_allowed: u32) -> Self {
+        Self {
+            bytes,
+            held_in_memory,
+            reads_charged: Cell::new(0),
+            reads_allowed,
+        }
+    }
+}
+
+impl ObjectBytes for MeteredObject<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        if self.reads_charged.get() >= self.reads_allowed {
+            return Err(InputError::WorkSpent);
+        }
+        self.reads_charged
+            .set(self.reads_charged.get().wrapping_add(1));
+        self.bytes.read_at(offset, into)
+    }
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        self.held_in_memory.then_some(self.bytes)
+    }
+}
+
+#[test]
+fn a_search_charges_every_chunk_it_reads_whether_or_not_the_object_is_held_in_memory() {
+    let object = object_with(5_000, b"-", 6_000);
+    let search = finding(0, b"-");
+    for held_in_memory in [false, true] {
+        let spent = MeteredObject::over(&object, held_in_memory, 0);
+        assert!(matches!(
+            search.outcome_over(&spent, SEARCH_ALLOWANCE),
+            Err(InputError::WorkSpent)
+        ));
+        let one_chunk = MeteredObject::over(&object, held_in_memory, 1);
+        assert!(matches!(
+            search.outcome_over(&one_chunk, SEARCH_ALLOWANCE),
+            Err(InputError::WorkSpent)
+        ));
+        let enough = MeteredObject::over(&object, held_in_memory, 2);
+        assert_eq!(
+            returning(search.outcome_over(&enough, SEARCH_ALLOWANCE).unwrap()),
+            5_000
+        );
+        assert_eq!(enough.reads_charged.get(), 2);
+    }
+}
+
+#[test]
+fn a_call_passing_no_arguments_enters_its_callee_wherever_its_argument_range_starts() {
+    let past_the_table = ArgumentRange {
+        first: u32::MAX,
+        count: 0,
+    };
+    let calling_with_none = ProgramFunction {
+        frame_bytes: 8,
+        constants_at: 8,
+        constants: Vec::new(),
+        instructions: vec![
+            I::Call {
+                function: 1,
+                destination: 0,
+                arguments: past_the_table,
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: Vec::new(),
+    };
+    let returning_nine = ProgramFunction {
+        frame_bytes: 8,
+        constants_at: 0,
+        constants: vec![9],
+        instructions: vec![I::Return {
+            width: Width::Word,
+            value: Operand::Frame(0),
+        }],
+        arguments: Vec::new(),
+    };
+    assert_eq!(
+        returning(run_functions(vec![calling_with_none, returning_nine], Vec::new(), 100).end),
+        9
     );
 }
