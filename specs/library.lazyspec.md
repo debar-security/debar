@@ -17,10 +17,12 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 
 - A file handed in opened gets the verdict, detections and findings its path gets.
 - Its result names it by the name its caller gave.
+- Its image and settings digests are those `debar scan` writes for the same image and settings.
 
 ## A Stream Gets The Result Its Bytes Get As A File, Held Whole Up To 16 MiB
 
 - A stream of at most 16 MiB gets the verdict, detections and findings its bytes get as a file, named by the name its caller gave.
+- Its image and settings digests are those `debar scan` writes for the same image and settings.
 - A stream longer than `limits.file-size` gets the result a file of that length gets.
 - A longer stream within `limits.file-size` gets an error record of kind `stream-too-large`, not retryable, with no verdict.
 - Past its 16 MiB, a stream is read no further than the scan's read allowance: one that spends it before passing `limits.file-size` is `incomplete`, naming `limits.reads-per-scanned-byte`, however long it runs.
@@ -51,6 +53,7 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 
 - Through `debar::directory`, a program opens a directory, lists each entry with its kind and file identity, and opens an entry relative to that directory.
 - An entry that is a link is listed as a link, and opening it as a file or as a directory is refused.
+- An entry that is not a regular file when it is opened, whatever it was listed as, is refused without being opened for reading.
 - A file opened through the gate gets the result its path gets when handed in opened.
 
 ## Every debar Command Is Built On The Library Alone

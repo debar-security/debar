@@ -1,7 +1,9 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{Metadata, ReadDir};
+use std::fmt;
+use std::fs::{File, Metadata, OpenOptions, ReadDir};
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use crate::directory_descriptor::DirectoryDescriptor;
@@ -24,6 +26,45 @@ pub enum EntryKind {
     Directory,
     Link,
     Other,
+}
+
+#[derive(Debug)]
+pub enum OpenFileError {
+    Unopenable(io::Error),
+    NotARegularFile { kind: EntryKind },
+}
+
+impl fmt::Display for OpenFileError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unopenable(reason) => write!(formatter, "cannot open it: {reason}"),
+            Self::NotARegularFile { kind } => write!(
+                formatter,
+                "it is not a regular file but {}, so it is not opened for reading",
+                kind.described()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OpenFileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unopenable(reason) => Some(reason),
+            Self::NotARegularFile { .. } => None,
+        }
+    }
+}
+
+impl EntryKind {
+    const fn described(self) -> &'static str {
+        match self {
+            Self::File => "a regular file",
+            Self::Directory => "a directory",
+            Self::Link => "a link",
+            Self::Other => "a device, a pipe or a socket",
+        }
+    }
 }
 
 pub struct Entries<'directory> {
@@ -56,10 +97,20 @@ impl Directory {
         Ok(Self { descriptor })
     }
 
-    pub fn open_file(&self, name: &OsStr) -> io::Result<OwnedFd> {
-        self.descriptor
-            .open_child_file_for_reading(name)
+    pub fn open_file(&self, name: &OsStr) -> Result<OwnedFd, OpenFileError> {
+        let place = self
+            .descriptor
+            .open_child_node(name)
+            .map_err(OpenFileError::Unopenable)?;
+        let metadata = place.metadata().map_err(OpenFileError::Unopenable)?;
+        if !metadata.is_file() {
+            return Err(OpenFileError::NotARegularFile {
+                kind: kind_of(&metadata),
+            });
+        }
+        reopened_for_reading(&place)
             .map(OwnedFd::from)
+            .map_err(OpenFileError::Unopenable)
     }
 
     fn entry_named(&self, name: OsString) -> io::Result<Entry> {
@@ -82,6 +133,13 @@ impl Iterator for Entries<'_> {
         };
         Some(self.directory.entry_named(name))
     }
+}
+
+fn reopened_for_reading(place: &File) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(format!("/proc/self/fd/{}", place.as_raw_fd()))
 }
 
 fn kind_of(metadata: &Metadata) -> EntryKind {

@@ -21,6 +21,9 @@ use xtask::lint_tables::{
 };
 use xtask::reference_mentions::mentions;
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
+use xtask::semantic_version::{
+    LibraryVersion, ReleaseCheck, Revisions, release_check, semantic_version_baseline,
+};
 use xtask::setting_defaults::SETTINGS_TABLE;
 use xtask::task_outcome::{TaskError, TaskReport};
 use xtask::unsafe_code::{
@@ -757,7 +760,15 @@ fn read_file(path: &Path) -> Result<String, Failure> {
 }
 
 fn check_semantic_version(root: &Path) -> Result<(), Failure> {
-    let baseline = semantic_version_baseline(root)?;
+    let optional = |revision: &str| git_revision(root, revision).ok();
+    let baseline = semantic_version_baseline(Revisions {
+        head: git_revision(root, "HEAD")?,
+        main: optional(MAIN_BRANCH),
+        merge_base: command_output(root, "git", &["merge-base", "HEAD", MAIN_BRANCH])
+            .ok()
+            .map(|merge_base| merge_base.trim().to_owned()),
+        first_parent: optional("HEAD^1"),
+    })?;
     let version_then = library_version(&command_output(
         root,
         "git",
@@ -775,36 +786,21 @@ fn check_semantic_version(root: &Path) -> Result<(), Failure> {
         "--baseline-rev",
         &baseline,
     ];
-    if version_now == version_then {
-        arguments.extend(["--release-type", "patch"]);
+    match release_check(version_then, version_now)? {
+        ReleaseCheck::AsAPatch => arguments.extend(["--release-type", "patch"]),
+        ReleaseCheck::AsTheVersionChangeSays => {}
     }
     run_command(root, "cargo", &arguments)
 }
 
-fn library_version(manifest: &str) -> Result<String, Failure> {
+fn library_version(manifest: &str) -> Result<LibraryVersion, Failure> {
     let manifest: toml::Table = manifest.parse()?;
-    manifest
+    let written = manifest
         .get("package")
         .and_then(|package| package.get("version"))
         .and_then(toml::Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| Failure(format!("{THE_LIBRARY_MANIFEST} names no package version")))
-}
-
-fn semantic_version_baseline(root: &Path) -> Result<String, Failure> {
-    let head = git_revision(root, "HEAD")?;
-    let branched_from_main = command_output(root, "git", &["merge-base", "HEAD", MAIN_BRANCH])
-        .ok()
-        .map(|merge_base| merge_base.trim().to_owned())
-        .filter(|merge_base| *merge_base != head);
-    match branched_from_main {
-        Some(merge_base) => Ok(merge_base),
-        None => git_revision(root, "HEAD^1").map_err(|_| {
-            Failure(format!(
-                "the semantic-version check compares {THE_LIBRARY} with the commit before this change, and neither {MAIN_BRANCH} nor HEAD's first parent is in this checkout; fetch them"
-            ))
-        }),
-    }
+        .ok_or_else(|| Failure(format!("{THE_LIBRARY_MANIFEST} names no package version")))?;
+    Ok(LibraryVersion::parse(written)?)
 }
 
 fn git_revision(root: &Path, revision: &str) -> Result<String, Failure> {

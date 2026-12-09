@@ -16,7 +16,7 @@ use acceptance::{
     CompiledImage, Outcome, compile, release_binaries, scratch_directory, workspace_root,
     write_file,
 };
-use debar::directory::{Directory, EntryKind, FileIdentity};
+use debar::directory::{Directory, EntryKind, FileIdentity, OpenFileError};
 use debar::{
     Amount, Bound, Continue, EffectiveSettings, FileResult, GivenSettings, Image, Kind, PerRequest,
     PerScanRefusal, PerScanSettings, Provenance, Scanner, Setting, Value, WrittenValue, json_line,
@@ -190,10 +190,31 @@ fn an_opened_file_gets_the_result_its_path_gets() -> Checked<()> {
     let by_opened_file =
         record(&per_scan.scan_opened_file(opened(&detected)?, PathBuf::from("handed in")))?;
     assert_eq!(by_opened_file["path"], "handed in", "{REQUIREMENT}");
+    assert_digests_debar_scan_writes(&compiled.image, &detected, &by_opened_file, REQUIREMENT)?;
     assert_eq!(
         without_path(by_path),
         without_path(by_opened_file),
         "{REQUIREMENT}"
+    );
+    Ok(())
+}
+
+fn assert_digests_debar_scan_writes(
+    image: &Path,
+    file: &Path,
+    record: &Json,
+    requirement: &str,
+) -> Checked<()> {
+    let written = debar_scan_records(image, &[file])?;
+    let [written] = written.as_slice() else {
+        return Err(
+            format!("{requirement}: one debar scan record expected, got {written:?}").into(),
+        );
+    };
+    assert_eq!(record["image"], written["image"], "{requirement}: {record}");
+    assert_eq!(
+        record["settings"], written["settings"],
+        "{requirement}: {record}"
     );
     Ok(())
 }
@@ -217,6 +238,7 @@ fn a_stream_gets_the_result_its_bytes_get_as_a_file_held_whole_up_to_16_mib() ->
         "{REQUIREMENT}: {as_a_file}"
     );
     assert_eq!(by_stream["path"], "streamed", "{REQUIREMENT}");
+    assert_digests_debar_scan_writes(&compiled.image, &detected, &by_stream, REQUIREMENT)?;
     assert_eq!(
         without_path(as_a_file),
         without_path(by_stream),
@@ -789,7 +811,56 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
     )?;
     assert_eq!(through_the_gate["verdict"], "detected", "{REQUIREMENT}");
     assert_eq!(through_the_gate, handed_in, "{REQUIREMENT}");
+    refuses_what_stands_in_for_a_listed_file(REQUIREMENT)?;
     Ok(())
+}
+
+fn refuses_what_stands_in_for_a_listed_file(requirement: &str) -> Checked<()> {
+    let swapped = std::env::temp_dir().join(format!("debar-gate-swap-{}", std::process::id()));
+    if swapped.exists() {
+        std::fs::remove_dir_all(&swapped)?;
+    }
+    std::fs::create_dir(&swapped)?;
+    for name in ["becomes-a-pipe", "becomes-a-device"] {
+        write_file(&swapped.join(name), DETECTED)?;
+    }
+    let directory = Directory::open(&swapped)?;
+    let listed = directory
+        .entries()?
+        .map(|entry| entry.map(|entry| entry.kind))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(listed, vec![EntryKind::File; 2], "{requirement}");
+
+    std::fs::remove_file(swapped.join("becomes-a-pipe"))?;
+    run(Command::new("mkfifo").arg(swapped.join("becomes-a-pipe")))?;
+    std::fs::remove_file(swapped.join("becomes-a-device"))?;
+    run(Command::new("mknod")
+        .arg(swapped.join("becomes-a-device"))
+        .args(["c", "1", "3"]))?;
+
+    for name in ["becomes-a-pipe", "becomes-a-device"] {
+        let refused = directory.open_file(OsStr::new(name));
+        assert!(
+            matches!(
+                refused,
+                Err(OpenFileError::NotARegularFile {
+                    kind: EntryKind::Other
+                })
+            ),
+            "{requirement}: {name} was opened for reading: {refused:?}"
+        );
+    }
+    std::fs::remove_dir_all(&swapped)?;
+    Ok(())
+}
+
+fn run(command: &mut Command) -> Checked<()> {
+    let status = command.status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{command:?} failed: {status}").into())
+    }
 }
 
 #[test]

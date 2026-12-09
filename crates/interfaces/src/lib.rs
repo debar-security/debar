@@ -21,7 +21,7 @@ pub mod command_line {
 }
 
 pub mod directory {
-    pub use debar_platform::directory::{Directory, Entries, Entry, EntryKind};
+    pub use debar_platform::directory::{Directory, Entries, Entry, EntryKind, OpenFileError};
     pub use debar_platform::filesystem::FileIdentity;
 }
 
