@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-#[cfg(not(target_os = "linux"))]
 use super::ProcessError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,12 +24,31 @@ pub enum ConfinementInForce {
 #[derive(Debug, Clone, Copy)]
 pub struct ScannerReach<'paths> {
     pub image_directory: &'paths Path,
-    pub image_copy_directory: &'paths Path,
-    pub spill_directory: &'paths Path,
+    pub private_spill_directory: Option<&'paths Path>,
     pub named: &'paths [PathBuf],
 }
 
 static IN_FORCE: OnceLock<ConfinementInForce> = OnceLock::new();
+
+const DESCRIPTOR_FOLDERS: [&str; 2] = ["/dev/fd/", "/proc/self/fd/"];
+
+pub fn close_the_inherited_descriptors(named: &[PathBuf]) -> Result<(), ProcessError> {
+    let kept: Vec<libc::c_uint> = named
+        .iter()
+        .filter_map(|path| {
+            let path = path.to_str()?;
+            DESCRIPTOR_FOLDERS
+                .iter()
+                .find_map(|folder| path.strip_prefix(folder)?.parse().ok())
+        })
+        .collect();
+    super::inherited_descriptors::close_every_inherited_descriptor_but(&kept).map_err(|reason| {
+        ProcessError::Confinement {
+            step: "close the descriptors this process inherited",
+            reason,
+        }
+    })
+}
 
 #[must_use]
 pub fn confinement_in_force() -> ConfinementInForce {
@@ -91,12 +109,11 @@ mod on_linux {
             |ruleset| {
                 unless_absent(ruleset.allow_reading_beneath(reach.image_directory))
                     .map_err(failed("allow reading the image's directory"))?;
-                unless_absent(
-                    ruleset.allow_making_and_removing_beneath(reach.image_copy_directory),
-                )
-                .map_err(failed("allow copying an image into image.copy-directory"))?;
-                unless_absent(ruleset.allow_making_and_removing_beneath(reach.spill_directory))
-                    .map_err(failed("allow spilling into spill.directory"))?;
+                if let Some(private) = reach.private_spill_directory {
+                    ruleset
+                        .allow_spilling_beneath(private)
+                        .map_err(failed("allow spilling into the private spill directory"))?;
+                }
                 for path in reach.named {
                     unless_absent(ruleset.allow_reading_what_is_at(path))
                         .map_err(failed("allow reading a path named"))?;

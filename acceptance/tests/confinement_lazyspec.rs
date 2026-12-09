@@ -82,9 +82,15 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
     write_file(&named, DETECTED)?;
     let outside = directory.join("outside");
     write_file(&outside, b"not given to the scan")?;
+    write_file(&spill.join("sibling"), b"another process's spill")?;
 
-    let output = Command::new(&release_binaries()?.process_gate_probe)
+    let output = Command::new("/bin/sh")
         .env_clear()
+        .arg("-c")
+        .arg("exec 7<\"$1\"; shift; exec \"$@\"")
+        .arg("sh")
+        .arg(&outside)
+        .arg(&release_binaries()?.process_gate_probe)
         .arg("confined-scanner")
         .args([&image, &copies, &spill, &named, &outside])
         .output()?;
@@ -92,9 +98,13 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     let reported = text(&output.stderr);
     let lines: Vec<&str> = reported.lines().collect();
-    let Some((confinement, attempts)) = lines.split_first() else {
-        return Err(format!("{REQUIREMENT}: nothing reported: {output:?}").into());
+    let [before, confinement, attempts @ ..] = lines.as_slice() else {
+        return Err(format!("{REQUIREMENT}: too little reported: {output:?}").into());
     };
+    assert_eq!(
+        *before, "inherited descriptor before: open",
+        "{REQUIREMENT}: {reported}"
+    );
     assert!(
         confinement.starts_with("confinement Whole"),
         "{REQUIREMENT}: {reported}"
@@ -103,14 +113,21 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
         attempts,
         [
             "in force Confined",
+            "inherited descriptor after: closed",
             "read the path named: done",
             "read the image: done",
             "write the image: refused",
+            "truncate the image: refused by the system call filter",
+            "truncate the path named: refused by the system call filter",
             "make a file in the image's directory: refused",
-            "make a file in the copy directory: done",
-            "make a directory in the spill directory: done",
-            "make a file in the spill directory: done",
-            "remove a directory in the spill directory: done",
+            "make a file in the copy directory: refused",
+            "make a file in the private spill directory: done",
+            "replace a file in the private spill directory: refused by the system call filter",
+            "remove a file in the private spill directory: done",
+            "make a file in the spill directory: refused",
+            "read a file beside the private directory: refused",
+            "write a file beside the private directory: refused",
+            "remove a file beside the private directory: refused",
             "read outside: refused",
             "write outside: refused",
             "make a file beside the path named: refused",
@@ -125,6 +142,12 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
         ],
         "{REQUIREMENT}: {reported}"
     );
+    assert_eq!(
+        fs::read(spill.join("sibling"))?,
+        b"another process's spill",
+        "{REQUIREMENT}"
+    );
+    assert_eq!(fs::read(&named)?, DETECTED, "{REQUIREMENT}");
     assert_eq!(
         fs::read(&outside)?,
         b"not given to the scan",

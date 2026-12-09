@@ -42,6 +42,14 @@ pub struct Spill {
 struct State {
     keys: Option<Arc<KeyPages>>,
     set_up: Option<SetUp>,
+    made_ahead: Option<SetUp>,
+    only_made_ahead: Option<NotMadeAhead>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotMadeAhead {
+    shortage: Option<Shortage>,
+    reason: String,
 }
 
 struct SetUp {
@@ -63,6 +71,38 @@ impl Spill {
         self.file_for_a_scan().map(drop)
     }
 
+    pub fn make_the_private_directory(&self) -> Result<PathBuf, SpillSetupError> {
+        let mut state = self.state();
+        if let Some(set_up) = state.set_up.as_ref().or(state.made_ahead.as_ref()) {
+            return Ok(set_up.directory.path().to_path_buf());
+        }
+        let made = PrivateDirectory::make_in(&self.made_in).and_then(|directory| {
+            let swept = directory.sweep_the_others()?;
+            Ok(SetUp { directory, swept })
+        });
+        match made {
+            Ok(made) => {
+                let path = made.directory.path().to_path_buf();
+                state.made_ahead = Some(made);
+                state.only_made_ahead = Some(NotMadeAhead {
+                    shortage: None,
+                    reason: format!(
+                        "the private spill directory {} is gone, and this process makes no other once confined",
+                        path.display()
+                    ),
+                });
+                Ok(path)
+            }
+            Err(error) => {
+                state.only_made_ahead = Some(NotMadeAhead {
+                    shortage: error.shortage(),
+                    reason: error.to_string(),
+                });
+                Err(error)
+            }
+        }
+    }
+
     pub fn file_for_a_scan(&self) -> Result<SpillFile, SpillSetupError> {
         self.file_for_a_scan_probed_by(&mut probe)
     }
@@ -75,13 +115,24 @@ impl Spill {
         let mut keys_not_yet_proved = None;
         for _ in 0..MOST_SET_UPS {
             if state.set_up.is_none() {
-                let directory = PrivateDirectory::make_in(&self.made_in)?;
-                let swept = directory.sweep_the_others()?;
+                let SetUp { directory, swept } = if let Some(made_ahead) = state.made_ahead.take() {
+                    made_ahead
+                } else if let Some(not_made) = &state.only_made_ahead {
+                    return Err(SpillSetupError::NotMadeAhead(not_made.clone()));
+                } else {
+                    let directory = PrivateDirectory::make_in(&self.made_in)?;
+                    let swept = directory.sweep_the_others()?;
+                    SetUp { directory, swept }
+                };
                 let keys = match state.keys.as_ref().or(keys_not_yet_proved.as_ref()) {
                     Some(keys) => Arc::clone(keys),
-                    None => {
-                        KeyPages::up_to(self.scans_at_once).map_err(SpillSetupError::KeyPages)?
-                    }
+                    None => match KeyPages::up_to(self.scans_at_once) {
+                        Ok(keys) => keys,
+                        Err(short) => {
+                            state.made_ahead = Some(SetUp { directory, swept });
+                            return Err(SpillSetupError::KeyPages(short));
+                        }
+                    },
                 };
                 match probe(&directory, &keys) {
                     Ok(()) => {
@@ -94,7 +145,10 @@ impl Spill {
                         }
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        state.made_ahead = Some(SetUp { directory, swept });
+                        return Err(error);
+                    }
                 }
             }
             let (Some(set_up), Some(keys)) = (&state.set_up, &state.keys) else {
@@ -113,17 +167,21 @@ impl Spill {
 
     #[must_use]
     pub fn private_directory(&self) -> Option<PathBuf> {
-        self.state()
+        let state = self.state();
+        state
             .set_up
             .as_ref()
+            .or(state.made_ahead.as_ref())
             .map(|set_up| set_up.directory.path().to_path_buf())
     }
 
     #[must_use]
     pub fn sweep(&self) -> Option<SweepOutcome> {
-        self.state()
+        let state = self.state();
+        state
             .set_up
             .as_ref()
+            .or(state.made_ahead.as_ref())
             .map(|set_up| set_up.swept.clone())
     }
 
@@ -205,6 +263,7 @@ pub enum SpillSetupError {
         spill_directory: PathBuf,
         because: NotTrustedBecause,
     },
+    NotMadeAhead(NotMadeAhead),
 }
 
 impl SpillSetupError {
@@ -227,6 +286,7 @@ impl SpillSetupError {
                 Some(Shortage::LockedMemory)
             }
             Self::KeyPages(KeyPagesError::EveryKeyTaken { .. }) => Some(Shortage::SpillKeys),
+            Self::NotMadeAhead(not_made) => not_made.shortage,
             Self::ProbeWrite(
                 SpillWriteError::Failed { .. }
                 | SpillWriteError::NotSealed(_)
@@ -246,6 +306,7 @@ impl SpillSetupError {
 impl fmt::Display for SpillSetupError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotMadeAhead(not_made) => formatter.write_str(&not_made.reason),
             Self::MakeDirectory { path, reason } => write!(
                 formatter,
                 "cannot make the private spill directory {}: {reason}",

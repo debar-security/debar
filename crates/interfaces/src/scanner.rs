@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::process::confinement_in_force;
+use debar_platform::spill::SpillSetupError;
 use debar_platform::threads::{Continue, ThreadsError};
 use debar_scan::{ProcessSpill, ScanSettings, SpillOfTheProcess};
 
@@ -64,6 +65,11 @@ impl Scanner {
             settings_digest: effective.digest_of_what_changes_results(),
             effective,
         })
+    }
+
+    #[doc(hidden)]
+    pub fn make_the_private_spill_directory(&self) -> Result<PathBuf, SpillSetupError> {
+        self.spill.make_the_private_directory()
     }
 
     fn image_for_a_scan(&self) -> Arc<HeldImage> {

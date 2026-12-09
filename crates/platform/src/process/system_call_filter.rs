@@ -24,7 +24,9 @@ const REFUSE_AS_NOT_EXISTING: u32 = 0x0005_0000 | 0x26;
 const HIGHEST_KNOWN_SYSTEM_CALL: u32 = 469;
 const OPENING_TO_CREATE_OR_TRUNCATE: u32 = 0o100 | 0o1000 | 0o2000_0000;
 const STARTING_A_THREAD: u32 = 0x0001_0000;
-const ONLY_THIS_USER: u32 = 0o700;
+const TRUNCATING: u32 = 0o1000;
+const CREATING: u32 = 0o100;
+const CREATING_ONLY_ANEW: u32 = 0o200;
 
 #[cfg(target_arch = "x86_64")]
 const THIS_ARCHITECTURE: Option<Architecture> = Some(Architecture {
@@ -59,7 +61,6 @@ enum Need {
     Time,
     Identity,
     Locking,
-    Copying,
     MakingAndRemoving,
 }
 
@@ -70,7 +71,7 @@ enum Only {
     OnThisProcess,
     WithinThisProcess,
     StartingAThread,
-    ForThisUserAlone,
+    WithoutTruncatingOrReplacing,
 }
 
 const NEEDED_TO_COMPILE_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 20] = [
@@ -105,7 +106,7 @@ const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 1] =
 #[cfg(not(target_arch = "x86_64"))]
 const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 0] = [];
 
-const NEEDED_TO_SCAN: [(libc::c_long, Need, Only); 59] = [
+const NEEDED_TO_SCAN: [(libc::c_long, Need, Only); 54] = [
     (libc::SYS_brk, Need::Memory, Only::Always),
     (libc::SYS_mmap, Need::Memory, Only::Always),
     (libc::SYS_munmap, Need::Memory, Only::Always),
@@ -121,7 +122,11 @@ const NEEDED_TO_SCAN: [(libc::c_long, Need, Only); 59] = [
     (libc::SYS_write, Need::Writing, Only::Always),
     (libc::SYS_pwrite64, Need::Writing, Only::Always),
     (libc::SYS_writev, Need::Writing, Only::Always),
-    (libc::SYS_openat, Need::Opening, Only::Always),
+    (
+        libc::SYS_openat,
+        Need::Opening,
+        Only::WithoutTruncatingOrReplacing,
+    ),
     (libc::SYS_fcntl, Need::Opening, Only::Always),
     (libc::SYS_close, Need::Closing, Only::Always),
     (libc::SYS_statx, Need::Inspecting, Only::Always),
@@ -132,17 +137,8 @@ const NEEDED_TO_SCAN: [(libc::c_long, Need, Only); 59] = [
     (libc::SYS_getdents64, Need::Listing, Only::Always),
     (libc::SYS_fsync, Need::Syncing, Only::Always),
     (libc::SYS_fdatasync, Need::Syncing, Only::Always),
-    (libc::SYS_mkdirat, Need::MakingAndRemoving, Only::Always),
     (libc::SYS_unlinkat, Need::MakingAndRemoving, Only::Always),
-    (libc::SYS_renameat2, Need::Replacing, Only::Always),
     (libc::SYS_flock, Need::Locking, Only::Always),
-    (
-        libc::SYS_fchmod,
-        Need::MakingAndRemoving,
-        Only::ForThisUserAlone,
-    ),
-    (libc::SYS_copy_file_range, Need::Copying, Only::Always),
-    (libc::SYS_sendfile, Need::Copying, Only::Always),
     (libc::SYS_clone, Need::Threads, Only::StartingAThread),
     (libc::SYS_set_robust_list, Need::Threads, Only::Always),
     (libc::SYS_rseq, Need::Threads, Only::Always),
@@ -296,7 +292,7 @@ enum Target {
     CheckingTheProcess,
     CheckingTheProcessAlone,
     CheckingTheThread,
-    CheckingTheMode,
+    CheckingTheCreation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -305,7 +301,7 @@ struct Checks {
     the_process: Option<usize>,
     the_process_alone: Option<usize>,
     the_thread: Option<usize>,
-    the_mode: Option<usize>,
+    the_creation: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,7 +352,7 @@ impl Program {
                 Target::CheckingTheProcess => checks.the_process?,
                 Target::CheckingTheProcessAlone => checks.the_process_alone?,
                 Target::CheckingTheThread => checks.the_thread?,
-                Target::CheckingTheMode => checks.the_mode?,
+                Target::CheckingTheCreation => checks.the_creation?,
             };
             let distance = u8::try_from(to.checked_sub(at.checked_add(1)?)?).ok()?;
             let instruction = self.instructions.get_mut(at)?;
@@ -408,7 +404,7 @@ fn allowing_only(
             Only::OnThisProcess => Target::CheckingTheProcess,
             Only::WithinThisProcess => Target::CheckingTheProcessAlone,
             Only::StartingAThread => Target::CheckingTheThread,
-            Only::ForThisUserAlone => Target::CheckingTheMode,
+            Only::WithoutTruncatingOrReplacing => Target::CheckingTheCreation,
         };
         program.jump_to(JUMP_IF_EQUAL, *number, target, Branch::IfTrue);
     }
@@ -441,16 +437,23 @@ fn allowing_only(
         Branch::IfTrue,
     );
     program.push(give(REFUSE_AS_NOT_PERMITTED));
-    let the_mode_at = program.here();
-    program.push(load(SECOND_ARGUMENT_LOW_WORD_OFFSET));
-    program.jump_to(JUMP_IF_EQUAL, ONLY_THIS_USER, Target::Allow, Branch::IfTrue);
+    let the_creation_at = program.here();
+    program.push(load(THIRD_ARGUMENT_LOW_WORD_OFFSET));
+    program.jump_to(JUMP_IF_ANY_BIT, TRUNCATING, Target::Refuse, Branch::IfTrue);
+    program.jump_to(JUMP_IF_ANY_BIT, CREATING, Target::Allow, Branch::IfFalse);
+    program.jump_to(
+        JUMP_IF_ANY_BIT,
+        CREATING_ONLY_ANEW,
+        Target::Allow,
+        Branch::IfTrue,
+    );
     program.push(give(REFUSE_AS_NOT_PERMITTED));
     program.ending_with_the_verdicts(Checks {
         opening: Some(opening_at),
         the_process: Some(the_process_at),
         the_process_alone: Some(the_process_alone_at),
         the_thread: Some(the_thread_at),
-        the_mode: Some(the_mode_at),
+        the_creation: Some(the_creation_at),
     })
 }
 
@@ -807,9 +810,17 @@ mod tests {
             (number(libc::SYS_ioctl), [0, 0x4008_6602, 0]),
             (number(libc::SYS_fchmodat), [0, 0, 0]),
             (number(libc::SYS_fchownat), [0, 0, 0]),
-            (number(libc::SYS_fchmod), [0, 0o755, 0]),
-            (number(libc::SYS_fchmod), [0, 0o4700, 0]),
+            (number(libc::SYS_fchmod), [0, 0o700, 0]),
+            (number(libc::SYS_openat), [0, 0, 0o1_000]),
+            (number(libc::SYS_openat), [0, 0, 0o1_102]),
+            (number(libc::SYS_openat), [0, 0, 0o1_302]),
+            (number(libc::SYS_openat), [0, 0, 0o102]),
+            (number(libc::SYS_openat), [0, 0, 0o2_000_101]),
             (number(libc::SYS_truncate), [0, 0, 0]),
+            (number(libc::SYS_ftruncate), [0, 0, 0]),
+            (number(libc::SYS_fallocate), [0, 0, 0]),
+            (number(libc::SYS_mkdirat), [0, 0, 0]),
+            (number(libc::SYS_renameat2), [0, 0, 0]),
             (number(libc::SYS_linkat), [0, 0, 0]),
             (number(libc::SYS_symlinkat), [0, 0, 0]),
             (number(libc::SYS_mount), [0, 0, 0]),
@@ -837,7 +848,9 @@ mod tests {
                 [STARTING_A_THREAD_AS_THE_C_LIBRARY_DOES, 0, 0],
             ),
             (number(libc::SYS_tgkill), [this_process, another_process, 6]),
-            (number(libc::SYS_fchmod), [3, 0o700, 0]),
+            (number(libc::SYS_openat), [0, 0, 0o2_000_302]),
+            (number(libc::SYS_openat), [0, 0, 0o20_200_002]),
+            (number(libc::SYS_openat), [0, 0, 0o2_000_000]),
         ];
         for (call, arguments) in allowed {
             assert_eq!(

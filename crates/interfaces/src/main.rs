@@ -16,7 +16,9 @@ use debar::{
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
-use debar_platform::process::{Confinement, MissingFilter, ScannerReach, confine_this_scanner};
+use debar_platform::process::{
+    Confinement, MissingFilter, ScannerReach, close_the_inherited_descriptors, confine_this_scanner,
+};
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
@@ -47,7 +49,8 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   options, the settings or the image are refused, or when this system cannot confine the scan\n\
   while confinement.required is on, and 5 when the results cannot be written. Once its image is\n\
   mapped, the scan starts no program, opens no socket and reaches no file but those under the\n\
-  image's directory, image.copy-directory, spill.directory and the paths named.";
+  image's directory and the paths named, read only, and its own private directory in\n\
+  spill.directory; descriptors it inherited beyond the standard streams are closed at start.";
 
 const UPDATE_USAGE: &str = "usage: debar update --from FOLDER [--replace-unaccounted-image] [--settings-file FILE]\n\
                     [--SCOPE.SETTING=VALUE]...\n\
@@ -348,11 +351,13 @@ fn scan_request_from(mut options: &[OsString]) -> Result<ScanRequest, String> {
 
 const IMAGE_OPTION: &str = "--image";
 
-fn scan_command(options: &[OsString]) -> ExitCode {
-    let (image_path, given, paths) = match scan_request_from(options) {
+type ScanAsked = (Option<PathBuf>, GivenSettings, Vec<PathBuf>);
+
+fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<ScanAsked, ExitCode> {
+    let asked = match scan_request_from(options) {
         Ok(ScanRequest::Help) => {
             println!("{SCAN_USAGE}");
-            return ExitCode::SUCCESS;
+            return Err(ExitCode::SUCCESS);
         }
         Ok(ScanRequest::Scan {
             image,
@@ -361,8 +366,20 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         }) => (image, given, paths),
         Err(refusal) => {
             eprintln!("debar: {refusal}\n{SCAN_USAGE}");
-            return ExitCode::from(SETTINGS_REFUSED);
+            return Err(ExitCode::from(SETTINGS_REFUSED));
         }
+    };
+    if let Err(error) = close_the_inherited_descriptors(&asked.2) {
+        eprintln!("debar: {error}");
+        return Err(ExitCode::from(SETTINGS_REFUSED));
+    }
+    Ok(asked)
+}
+
+fn scan_command(options: &[OsString]) -> ExitCode {
+    let (image_path, given, paths) = match scan_asked_with_only_the_standard_streams(options) {
+        Ok(asked) => asked,
+        Err(ended) => return ended,
     };
     let effective = match EffectiveSettings::from_given(&given) {
         Ok(effective) => effective,
@@ -452,10 +469,19 @@ fn scan_command(options: &[OsString]) -> ExitCode {
 fn confine_the_scan(scanner: &Scanner, paths: &[PathBuf]) -> Result<(), String> {
     let process = scanner.settings().command_settings();
     let image_directory = directory_holding(scanner.image().path());
+    let private_spill_directory = match scanner.make_the_private_spill_directory() {
+        Ok(private) => Some(private),
+        Err(error) => {
+            eprintln!(
+                "debar: {}; a file whose scan needs the spill is not scanned whole",
+                terminal_safe(&error.to_string())
+            );
+            None
+        }
+    };
     let reach = ScannerReach {
         image_directory: &image_directory,
-        image_copy_directory: &process.image_copy_directory,
-        spill_directory: &process.spill_directory,
+        private_spill_directory: private_spill_directory.as_deref(),
         named: paths,
     };
     match confine_this_scanner(&reach) {

@@ -10,9 +10,7 @@ const RULE_PATH_BENEATH: libc::c_int = 1;
 const WRITE_FILE: u64 = 1 << 1;
 const READ_FILE: u64 = 1 << 2;
 const READ_DIR: u64 = 1 << 3;
-const REMOVE_DIR: u64 = 1 << 4;
 const REMOVE_FILE: u64 = 1 << 5;
-const MAKE_DIR: u64 = 1 << 7;
 const MAKE_REG: u64 = 1 << 8;
 const EVERY_FILESYSTEM_ACCESS_OF_THE_FIRST_VERSION: u64 = (1 << 13) - 1;
 const REFER: u64 = 1 << 13;
@@ -31,7 +29,7 @@ const FIRST_VERSION_WITH_SCOPES: i64 = 6;
 
 const READING: u64 = READ_FILE | READ_DIR;
 const WRITING: u64 = READ_FILE | READ_DIR | WRITE_FILE | MAKE_REG | REMOVE_FILE | TRUNCATE;
-const MAKING_AND_REMOVING: u64 = WRITING | MAKE_DIR | REMOVE_DIR;
+const SPILLING: u64 = READ_FILE | READ_DIR | WRITE_FILE | MAKE_REG | REMOVE_FILE;
 
 #[repr(C)]
 struct RulesetAttributes {
@@ -95,8 +93,8 @@ impl LandlockRuleset {
         self.allow_beneath(folder, WRITING)
     }
 
-    pub(super) fn allow_making_and_removing_beneath(&mut self, folder: &Path) -> io::Result<()> {
-        self.allow_beneath(folder, MAKING_AND_REMOVING)
+    pub(super) fn allow_spilling_beneath(&mut self, folder: &Path) -> io::Result<()> {
+        self.allow_beneath(folder, SPILLING)
     }
 
     pub(super) fn allow_reading_what_is_at(&mut self, path: &Path) -> io::Result<()> {

@@ -12,11 +12,13 @@ What `debar scan` can still do once it has mapped its image, and what it does wh
 
 - Starting a program is refused.
 - Opening a TCP, UDP or Unix socket, or connecting one, is refused.
-- Reading or writing a file outside the image's directory, `image.copy-directory`, `spill.directory` and the paths named is refused.
-- The image's directory and the paths named are read and never written.
-- In `image.copy-directory` and `spill.directory`, files and directories are made and removed.
+- A descriptor inherited beyond the standard streams is closed before the scan starts.
+- The image's directory and the paths named are read, and never written, truncated or replaced.
+- Files are made and removed only in the scan's own private directory in `spill.directory`.
+- Any other file in `spill.directory`, and anything in `image.copy-directory`, is neither read, written nor removed.
+- Reading or writing any other file is refused.
 - A thread the scan starts is confined the same way.
-- This holds on Linux on amd64 and arm64.
+- This holds on Linux on amd64 and arm64, with every version of the filesystem rules the kernel offers.
 
 ## debar scan Runs Confined Where The System Can Confine It
 

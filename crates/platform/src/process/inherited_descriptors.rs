@@ -35,6 +35,44 @@ fn mark_every_other_descriptor_close_on_start() -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
+pub(super) fn close_every_inherited_descriptor_but(kept: &[libc::c_uint]) -> io::Result<()> {
+    let mut kept: Vec<libc::c_uint> = kept
+        .iter()
+        .copied()
+        .filter(|descriptor| *descriptor >= FIRST_PAST_THE_STANDARD_STREAMS)
+        .collect();
+    kept.sort_unstable();
+    kept.dedup();
+    let mut first = FIRST_PAST_THE_STANDARD_STREAMS;
+    for descriptor in kept {
+        if let Some(last) = descriptor.checked_sub(1)
+            && last >= first
+        {
+            close_range(first, last)?;
+        }
+        first = descriptor.saturating_add(1);
+    }
+    close_range(first, libc::c_uint::MAX)
+}
+
+#[cfg(target_os = "linux")]
+fn close_range(first: libc::c_uint, last: libc::c_uint) -> io::Result<()> {
+    // SAFETY: close_range reads and writes no memory; it closes this process's own
+    // descriptors from first to last, which the one caller runs before this process has
+    // opened any descriptor past the standard streams, so no value here owns one of them.
+    let closed = unsafe { libc::syscall(libc::SYS_close_range, first, last, 0u32) };
+    if closed == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn close_range(_first: libc::c_uint, _last: libc::c_uint) -> io::Result<()> {
+    Ok(())
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     #![allow(clippy::unwrap_used)]
