@@ -4,7 +4,19 @@ const LONGEST_CONTROL_WORD: usize = 32;
 const OBJECT_WORD: &[u8] = b"object";
 const OBJECT_DATA_WORD: &[u8] = b"objdata";
 const OBJECT_DATA_DELIMITER: u8 = b' ';
-const DESTINATIONS_LEFT_UNEXTRACTED: [&[u8]; 4] = [b"pict", b"datastore", b"result", b"bin"];
+const DESTINATIONS_LEFT_UNEXTRACTED: [&[u8]; 11] = [
+    b"pict",
+    b"bin",
+    b"datastore",
+    b"result",
+    b"datafield",
+    b"fontemb",
+    b"fontfile",
+    b"themedata",
+    b"colorschememapping",
+    b"objalias",
+    b"objsect",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Token {
@@ -154,10 +166,12 @@ impl Tokeniser {
         if word.eq_ignore_ascii_case(OBJECT_WORD) && end == WordEnd::Other {
             return Some(Token::ObjectWord);
         }
-        if word.eq_ignore_ascii_case(OBJECT_DATA_WORD)
-            && end == WordEnd::WhiteSpace(OBJECT_DATA_DELIMITER)
-        {
-            return Some(Token::ObjectDataWord);
+        if word.eq_ignore_ascii_case(OBJECT_DATA_WORD) {
+            return Some(if end == WordEnd::WhiteSpace(OBJECT_DATA_DELIMITER) {
+                Token::ObjectDataWord
+            } else {
+                Token::DestinationLeftUnextracted
+            });
         }
         DESTINATIONS_LEFT_UNEXTRACTED
             .iter()

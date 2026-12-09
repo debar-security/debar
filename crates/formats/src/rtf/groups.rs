@@ -143,6 +143,10 @@ impl Groups {
         finished
     }
 
+    pub const fn object_data_words_start_object_data(&self) -> bool {
+        self.object_word_seen
+    }
+
     pub fn object_data_word(&mut self) -> Option<FinishedObject> {
         let finished = self.object_data_ended_by_a_word();
         if self.object_word_seen && matches!(self.current.object_data, ObjectData::NotRead) {

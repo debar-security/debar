@@ -285,10 +285,35 @@ fn a_document_not_opened_is_named(object_data: &str, requirement: &str) {
     );
 }
 
+const DESTINATIONS_LEFT_UNEXTRACTED: [&str; 11] = [
+    "\\pict\\pngblip",
+    "\\bin4",
+    "\\*\\datastore",
+    "\\result",
+    "\\*\\datafield",
+    "\\*\\fontemb",
+    "\\*\\fontfile",
+    "\\*\\themedata",
+    "\\*\\colorschememapping",
+    "\\*\\objalias",
+    "\\*\\objsect",
+];
+
 fn content_outside_object_data_is_named(directory: &Path, image: &Path, requirement: &str) {
     let matching_nothing = text_holding(b"nothing", "a file in object data", 300);
     let object_data = hex(&packaged(&matching_nothing));
-    for destination in ["\\pict\\pngblip", "\\*\\datastore", "\\result", "\\bin4"] {
+    let holding_a_form_field = embedding(&format!(
+        "{object_data}}}}}{{\\field{{\\*\\fldinst {{\\*\\datafield 0000000000000000}}}}"
+    ));
+    assert_eq!(
+        native_result(directory, image, &holding_a_form_field),
+        (
+            json!("incomplete"),
+            vec![json!("rtf-content-outside-object-data")]
+        ),
+        "{requirement}: a document holding a form field's data in \\datafield"
+    );
+    for destination in DESTINATIONS_LEFT_UNEXTRACTED {
         let holding_it = embedding(&format!("{object_data}}}}}{{{destination} 41424344"));
         assert_eq!(
             native_result(directory, image, &holding_it),
@@ -304,6 +329,20 @@ fn content_outside_object_data_is_named(directory: &Path, image: &Path, requirem
         (json!("clean"), vec![]),
         "{requirement}: a document holding only object data"
     );
+    for object_data_not_started in [
+        "{\\rtf1{\\*\\objdata 41424344}}",
+        "{\\rtf1{\\object{\\*\\objdata\n41424344}}}",
+        "{\\rtf1{\\object{\\*\\objdata0 41424344}}}",
+    ] {
+        assert_eq!(
+            native_result(directory, image, object_data_not_started.as_bytes()),
+            (
+                json!("incomplete"),
+                vec![json!("rtf-content-outside-object-data")]
+            ),
+            "{requirement}: {object_data_not_started:?}, whose hex is not read as object data"
+        );
+    }
     let (first_half, second_half) = object_data.split_at(object_data.len() / 2);
     assert_eq!(
         native_result(

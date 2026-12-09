@@ -236,13 +236,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 Ok(None)
             }
             Token::DestinationLeftUnextracted => {
-                let wanted = context.records_wanted() || context.facts_wanted();
-                if wanted
-                    && !self.groups.inside_object_data()
-                    && self.content_outside_object_data == ContentOutsideObjectData::NotSeen
-                {
-                    self.content_outside_object_data = ContentOutsideObjectData::ToReport;
-                }
+                self.note_content_outside_object_data(context);
                 Ok(None)
             }
             Token::GroupClosed => {
@@ -255,7 +249,12 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 })
             }
             Token::ObjectWord => Ok(self.groups.object_word()),
-            Token::ObjectDataWord => Ok(self.groups.object_data_word()),
+            Token::ObjectDataWord => {
+                if !self.groups.object_data_words_start_object_data() {
+                    self.note_content_outside_object_data(context);
+                }
+                Ok(self.groups.object_data_word())
+            }
             Token::Text { start, end } => {
                 let Some(objects) = self.groups.object_data_being_read() else {
                     return Ok(None);
@@ -266,6 +265,16 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
                 self.source.charge_decoded(self.decoded_run.len())?;
                 Ok(None)
             }
+        }
+    }
+
+    fn note_content_outside_object_data(&mut self, context: &ModuleContext) {
+        let wanted = context.records_wanted() || context.facts_wanted();
+        if wanted
+            && !self.groups.inside_object_data()
+            && self.content_outside_object_data == ContentOutsideObjectData::NotSeen
+        {
+            self.content_outside_object_data = ContentOutsideObjectData::ToReport;
         }
     }
 

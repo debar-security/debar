@@ -17,7 +17,7 @@ What a scan finds inside an RTF document, as a user of the supported signature f
 - An object whose class is not `Package` and whose native data does not start `D0 CF` is read the same way, and names `not-built`, since its native data is not read as its own class.
 - A detection in an object is reported on it, and the container it is tested in is the RTF document.
 - When the signature databases switch RTF reading off, the document is not opened and names `rtf-document`, so with nothing detected it is not wholly scanned.
-- A document holding a `\pict`, `\datastore`, `\result` or `\bin` destination outside object data, whose content is not extracted, names `rtf-content-outside-object-data`, so with nothing detected it is not wholly scanned; one holding only object data is not, even when such a word interrupts it.
+- A document holding, outside object data, a destination whose content can carry a file and is not extracted, `\pict`, `\bin`, `\datastore`, `\result`, `\datafield`, `\fontemb`, `\fontfile`, `\themedata`, `\colorschememapping`, `\objalias` or `\objsect`, or an `\objdata` word that does not start object data, names `rtf-content-outside-object-data`, so with nothing detected it is not wholly scanned; one holding only object data is not, even when such a word interrupts it.
 
 ## RTF Object Data Starts Only Where The Reference Starts It
 
