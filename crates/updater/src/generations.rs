@@ -10,7 +10,8 @@ use debar_platform::filesystem::{
 
 use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
 use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
-use crate::staging::{Intake, STAGING_PREFIX, names_that_are_text_in, random_name, text_names_in};
+use crate::random_names::random_name;
+use crate::staging::{Intake, STAGING_PREFIX, names_that_are_text_in, text_names_in};
 use crate::update_error::UpdateError;
 use crate::{ImageCheck, UpdateSettings};
 

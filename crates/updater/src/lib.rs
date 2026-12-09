@@ -3,11 +3,14 @@
 mod compiler_child;
 mod database_set;
 mod generations;
+mod image_path_binding;
 mod image_path_refusal;
 mod publication;
+mod random_names;
 mod staging;
 mod update_error;
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,9 +18,8 @@ use std::time::Duration;
 use debar_clamav_update_rules::TEST_OBJECT;
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
-    BoundedReadError, FilesystemError, FolderLock, free_bytes_for_this_user, identity_of,
-    on_the_same_filesystem, publish_read_only_file, read_file_of_at_most, real_path_of,
-    refuse_unless_only_this_user_may_write,
+    FilesystemError, FolderLock, free_bytes_for_this_user, identity_of, on_the_same_filesystem,
+    real_path_of, refuse_unless_only_this_user_may_write,
 };
 
 pub use compiler_child::{CompileConfinement, CompileFailure};
@@ -27,11 +29,11 @@ pub use update_error::UpdateError;
 
 use crate::database_set::{DatabaseSet, MinimumVersions, refuse_a_stale_set};
 use crate::generations::{BuildingGeneration, Generations};
+use crate::image_path_binding::ImagePathBinding;
+use crate::publication::{IMAGE_LOCK_NAME, PUBLISHERS_OWN_PREFIX, PublicationRefused};
 use crate::staging::Staging;
 
 const LOCK_FILE_NAME: &str = "lock";
-const IMAGE_PATH_RECORD: &str = "image-path";
-const LONGEST_RECORDED_IMAGE_PATH: u64 = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateSettings {
@@ -120,23 +122,21 @@ pub fn update_from_folder(
     unaccounted: UnaccountedImage,
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
+    refuse_an_image_named_like_the_publishers_own_files(settings)?;
     let image_folder = refuse_unsafe_folders(settings)?;
     refuse_an_image_folder_inside_the_update_directory(settings, &image_folder)?;
     let _locks = take_both_locks(settings, &image_folder)?;
     refuse_an_image_folder_inside_the_update_directory(settings, &image_folder)?;
-    let served_image_path = served_image_path(settings, &image_folder)?;
-    let mut image_path_record =
-        refuse_a_store_serving_another_image_path(settings, &served_image_path)?;
     let generations = Generations::in_directory(&settings.directory)?;
     generations.sweep_unfinished()?;
-    publication::sweep_partial_links(&settings.image_path, &generations.image_identities()?)?;
+    let generation_images = generations.image_identities()?;
+    let mut binding =
+        ImagePathBinding::for_this_update(settings, &image_folder, &generation_images)?;
+    publication::sweep_partial_links(&settings.image_path, &generation_images)?;
     let current = generations.current(&settings.image_path)?;
     if let Some(current) = &current {
         generations.record_as_published(current.name())?;
-        if image_path_record == ImagePathRecord::NotYetRecorded {
-            record_the_image_path(settings, &served_image_path).map_err(UpdateError::Filesystem)?;
-            image_path_record = ImagePathRecord::Recorded;
-        }
+        binding.record().map_err(UpdateError::Filesystem)?;
     }
     refuse_an_image_no_generation_accounts_for(settings, current.as_ref(), unaccounted)?;
     let staging = Staging::start(generations.root())?;
@@ -146,11 +146,9 @@ pub fn update_from_folder(
         &generations,
         current.as_ref(),
         &staging,
+        &mut binding,
         check_image_as_a_scanner_would,
-    )
-    .map(|outcome| {
-        record_the_served_image_path(outcome, settings, &served_image_path, image_path_record)
-    });
+    );
     match (outcome, staging.discard()) {
         (outcome, Ok(())) => outcome,
         (Err(error), Err(removal)) => Err(UpdateError::Discarded {
@@ -188,6 +186,7 @@ fn update_through(
     generations: &Generations,
     current: Option<&generations::Generation>,
     staging: &Staging,
+    binding: &mut ImagePathBinding,
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
     staging.receive(source, settings)?;
@@ -216,10 +215,29 @@ fn update_through(
         TEST_OBJECT,
         check_image_as_a_scanner_would,
     )?;
+    if let Err(error) = binding.record_as_pending() {
+        return Err(finished.discard(UpdateError::Filesystem(error)));
+    }
     let mut warnings = match publication::publish(&finished, &settings.image_path) {
         Ok(warnings) => warnings,
-        Err(error) => return Err(finished.discard(error)),
+        Err(PublicationRefused::LinkRemoved(error)) => return Err(finished.discard(error)),
+        Err(PublicationRefused::LinkLeft {
+            error,
+            link,
+            removal,
+        }) => {
+            return Err(UpdateError::PartialLinkLeft {
+                error,
+                link,
+                removal,
+            });
+        }
     };
+    if let Err(error) = binding.complete_the_pending_record() {
+        warnings.push(AfterPublishing::ImagePathNotRecorded(Box::new(
+            UpdateError::Filesystem(error),
+        )));
+    }
     if let Err(error) = generations.record_as_published(finished.name()) {
         warnings.push(AfterPublishing::NotRecordedAsPublished(Box::new(error)));
     }
@@ -252,23 +270,18 @@ fn update_through(
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ImagePathRecord {
-    Recorded,
-    NotYetRecorded,
-}
-
-fn served_image_path(
+fn refuse_an_image_named_like_the_publishers_own_files(
     settings: &UpdateSettings,
-    image_folder: &Path,
-) -> Result<PathBuf, UpdateError> {
-    let file_name = settings
-        .image_path
-        .file_name()
-        .ok_or_else(|| UpdateError::ImagePathHasNoFolder(settings.image_path.clone()))?;
-    Ok(real_path_of(image_folder)
-        .map_err(UpdateError::Filesystem)?
-        .join(file_name))
+) -> Result<(), UpdateError> {
+    let name = settings.image_path.file_name().map(OsStr::as_encoded_bytes);
+    if name.is_some_and(|name| name.starts_with(PUBLISHERS_OWN_PREFIX.as_bytes())) {
+        return Err(UpdateError::ImagePathRefused(
+            ImagePathRefusal::NamedLikeThePublishersOwnFiles {
+                image_path: settings.image_path.clone(),
+            },
+        ));
+    }
+    Ok(())
 }
 
 fn refuse_an_image_folder_inside_the_update_directory(
@@ -288,79 +301,6 @@ fn refuse_an_image_folder_inside_the_update_directory(
         }
     }
     Ok(())
-}
-
-fn record_the_image_path(settings: &UpdateSettings, served: &Path) -> Result<(), FilesystemError> {
-    use std::os::unix::ffi::OsStrExt as _;
-
-    publish_read_only_file(
-        &settings.directory.join(IMAGE_PATH_RECORD),
-        served.as_os_str().as_bytes(),
-    )
-}
-
-fn refuse_a_store_serving_another_image_path(
-    settings: &UpdateSettings,
-    served: &Path,
-) -> Result<ImagePathRecord, UpdateError> {
-    use std::os::unix::ffi::OsStrExt as _;
-
-    let record = settings.directory.join(IMAGE_PATH_RECORD);
-    match read_file_of_at_most(&record, LONGEST_RECORDED_IMAGE_PATH) {
-        Ok(recorded) if recorded == served.as_os_str().as_bytes() => Ok(ImagePathRecord::Recorded),
-        Ok(recorded) => Err(UpdateError::ImagePathRefused(
-            ImagePathRefusal::ServedByAnotherImagePath {
-                directory: settings.directory.clone(),
-                recorded: PathBuf::from(std::ffi::OsStr::from_bytes(&recorded)),
-                given: served.to_path_buf(),
-            },
-        )),
-        Err(BoundedReadError::Unreadable(error))
-            if error.reason.kind() == std::io::ErrorKind::NotFound =>
-        {
-            Ok(ImagePathRecord::NotYetRecorded)
-        }
-        Err(BoundedReadError::Unreadable(error)) => Err(UpdateError::Filesystem(error)),
-        Err(BoundedReadError::LargerThan { path, .. }) => {
-            Err(UpdateError::GenerationRecordMalformed { path })
-        }
-    }
-}
-
-fn record_the_served_image_path(
-    outcome: UpdateOutcome,
-    settings: &UpdateSettings,
-    served: &Path,
-    record: ImagePathRecord,
-) -> UpdateOutcome {
-    let (publication, mut warnings) = match (outcome, record) {
-        (outcome @ UpdateOutcome::NothingNew { .. }, _) | (outcome, ImagePathRecord::Recorded) => {
-            return outcome;
-        }
-        (UpdateOutcome::Published(publication), ImagePathRecord::NotYetRecorded) => {
-            (publication, Vec::new())
-        }
-        (
-            UpdateOutcome::PublishedWithWarnings {
-                publication,
-                warnings,
-            },
-            ImagePathRecord::NotYetRecorded,
-        ) => (publication, warnings),
-    };
-    if let Err(error) = record_the_image_path(settings, served) {
-        warnings.push(AfterPublishing::ImagePathNotRecorded(Box::new(
-            UpdateError::Filesystem(error),
-        )));
-    }
-    if warnings.is_empty() {
-        UpdateOutcome::Published(publication)
-    } else {
-        UpdateOutcome::PublishedWithWarnings {
-            publication,
-            warnings,
-        }
-    }
 }
 
 fn refuse_an_image_no_generation_accounts_for(
@@ -414,19 +354,10 @@ fn take_both_locks(
     settings: &UpdateSettings,
     image_folder: &Path,
 ) -> Result<[FolderLock; 2], UpdateError> {
-    let image_lock_name = settings
-        .image_path
-        .file_name()
-        .map(|name| {
-            let mut name = name.to_os_string();
-            name.push(".lock");
-            name
-        })
-        .ok_or_else(|| UpdateError::ImagePathHasNoFolder(settings.image_path.clone()))?;
     let directory_lock =
         FolderLock::take(&settings.directory.join(LOCK_FILE_NAME)).map_err(UpdateError::Lock)?;
     let image_lock =
-        FolderLock::take(&image_folder.join(image_lock_name)).map_err(UpdateError::Lock)?;
+        FolderLock::take(&image_folder.join(IMAGE_LOCK_NAME)).map_err(UpdateError::Lock)?;
     Ok([directory_lock, image_lock])
 }
 

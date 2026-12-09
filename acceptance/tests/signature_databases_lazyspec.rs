@@ -961,6 +961,23 @@ fn a_compiled_image_is_written_so_that_no_one_may_change_it_in_place() {
         .filter(|name| name.contains(".partial"))
         .collect();
     assert_eq!(left_beside, Vec::<String>::new(), "{REQUIREMENT}");
+
+    let refused_directory = scratch_directory("refused-compile").unwrap();
+    let refused = std::process::Command::new(&release_binaries().unwrap().compiler)
+        .arg("--databases")
+        .arg(refused_directory.join("absent"))
+        .arg("--image")
+        .arg(refused_directory.join("image"))
+        .arg("--account")
+        .arg(refused_directory.join("account.json"))
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{REQUIREMENT}: {refused:?}");
+    let left_by_the_refusal: Vec<String> = std::fs::read_dir(&refused_directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left_by_the_refusal, Vec::<String>::new(), "{REQUIREMENT}");
 }
 
 #[test]

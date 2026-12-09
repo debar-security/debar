@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
-use debar_compiler::{CONFINEMENT_LINE_PREFIX, CompileError, Outputs, compile_to_files};
+use debar_compiler::{CONFINEMENT_LINE_PREFIX, Outputs, compile_to_files};
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
     Confinement, FileSizeLimit, MemoryLimit, MissingFilter, confine_this_process,
@@ -80,6 +80,9 @@ fn main() -> ExitCode {
         }
     };
     if let Err(code) = confine_unless_asked_not_to(&request) {
+        if let Err(removal) = outputs.abandon() {
+            eprintln!("debar-compiler: its unfinished outputs could not be removed: {removal}");
+        }
         return code;
     }
     compile(&request, outputs)
@@ -103,7 +106,7 @@ fn compile(request: &Request, outputs: Outputs) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Err(error @ CompileError::LargerThanAllowed { .. }) => {
+        Err(error) if error.is_larger_than_allowed() => {
             eprintln!("debar-compiler: {error}");
             ExitCode::from(LARGER_THAN_ALLOWED)
         }

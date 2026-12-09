@@ -241,6 +241,10 @@ impl PreparedFile {
         &self.path
     }
 
+    pub fn abandon(self) -> Result<(), FilesystemError> {
+        std::fs::remove_file(&self.partial).map_err(failed(Operation::Remove, &self.partial))
+    }
+
     pub fn publish(mut self, contents: &[u8]) -> Result<(), FilesystemError> {
         self.file
             .write_all(contents)

@@ -20,6 +20,9 @@ pub enum ImagePathRefusal {
         image_path: PathBuf,
         directory: PathBuf,
     },
+    NamedLikeThePublishersOwnFiles {
+        image_path: PathBuf,
+    },
 }
 
 impl fmt::Display for ImagePathRefusal {
@@ -62,6 +65,12 @@ impl fmt::Display for ImagePathRefusal {
                 "image.path {} lies inside update.directory {}, where it could take the place of what the updater keeps there; put it outside",
                 image_path.display(),
                 directory.display()
+            ),
+            Self::NamedLikeThePublishersOwnFiles { image_path } => write!(
+                formatter,
+                "image.path {} is named like the files the updater keeps beside the image, whose names start {}; give the image another name",
+                image_path.display(),
+                crate::publication::PUBLISHERS_OWN_PREFIX
             ),
         }
     }

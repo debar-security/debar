@@ -26,6 +26,10 @@ pub enum CompileError {
         bytes: u64,
         most_bytes: u64,
     },
+    OutputsNotRemoved {
+        error: Box<CompileError>,
+        removal: FilesystemError,
+    },
 }
 
 impl fmt::Display for CompileError {
@@ -52,11 +56,31 @@ impl fmt::Display for CompileError {
                 "{} would take {bytes} bytes, more than the {most_bytes} bytes this compile may write to one file",
                 path.display()
             ),
+            Self::OutputsNotRemoved { error, removal } => write!(
+                formatter,
+                "{error}; and its unfinished outputs could not be removed: {removal}"
+            ),
         }
     }
 }
 
 impl std::error::Error for CompileError {}
+
+impl CompileError {
+    #[must_use]
+    pub fn is_larger_than_allowed(&self) -> bool {
+        match self {
+            Self::LargerThanAllowed { .. } => true,
+            Self::OutputsNotRemoved { error, .. } => error.is_larger_than_allowed(),
+            Self::Filesystem(_)
+            | Self::FileNameNotText(_)
+            | Self::SameNameTwice(_)
+            | Self::Database(_)
+            | Self::Build(_)
+            | Self::BuiltImageUnreadable(_) => false,
+        }
+    }
+}
 
 pub struct Compilation {
     pub image: Vec<u8>,
@@ -100,10 +124,17 @@ pub struct Outputs {
 
 impl Outputs {
     pub fn prepare(image: &Path, account: &Path) -> Result<Self, CompileError> {
-        Ok(Self {
-            image: PreparedFile::read_only(image).map_err(CompileError::Filesystem)?,
-            account: PreparedFile::to_write(account).map_err(CompileError::Filesystem)?,
-        })
+        let image = PreparedFile::read_only(image).map_err(CompileError::Filesystem)?;
+        match PreparedFile::to_write(account) {
+            Ok(account) => Ok(Self { image, account }),
+            Err(error) => Err(abandoning(image.abandon(), CompileError::Filesystem(error))),
+        }
+    }
+
+    pub fn abandon(self) -> Result<(), FilesystemError> {
+        let image = self.image.abandon();
+        let account = self.account.abandon();
+        image.and(account)
     }
 }
 
@@ -112,23 +143,44 @@ pub fn compile_to_files(
     outputs: Outputs,
     most_file_bytes: Option<u64>,
 ) -> Result<Compilation, CompileError> {
+    let (compilation, report) = match compiled_within(databases, &outputs, most_file_bytes) {
+        Ok(compiled) => compiled,
+        Err(error) => return Err(abandoning(outputs.abandon(), error)),
+    };
+    let Outputs { image, account } = outputs;
+    if let Err(error) = image.publish(&compilation.image) {
+        return Err(abandoning(account.abandon(), CompileError::Filesystem(error)));
+    }
+    account
+        .publish(report.as_bytes())
+        .map_err(CompileError::Filesystem)?;
+    Ok(compilation)
+}
+
+fn compiled_within(
+    databases: &[&Path],
+    outputs: &Outputs,
+    most_file_bytes: Option<u64>,
+) -> Result<(Compilation, String), CompileError> {
     let compilation = compile_directories(databases)?;
     let report = account_report(&compilation.account, &compilation.image)
-        .map_err(CompileError::BuiltImageUnreadable)?;
-    let report = report.to_string();
+        .map_err(CompileError::BuiltImageUnreadable)?
+        .to_string();
     if let Some(most_bytes) = most_file_bytes {
         refuse_past(outputs.image.path(), &compilation.image, most_bytes)?;
         refuse_past(outputs.account.path(), report.as_bytes(), most_bytes)?;
     }
-    outputs
-        .image
-        .publish(&compilation.image)
-        .map_err(CompileError::Filesystem)?;
-    outputs
-        .account
-        .publish(report.as_bytes())
-        .map_err(CompileError::Filesystem)?;
-    Ok(compilation)
+    Ok((compilation, report))
+}
+
+fn abandoning(abandoned: Result<(), FilesystemError>, error: CompileError) -> CompileError {
+    match abandoned {
+        Ok(()) => error,
+        Err(removal) => CompileError::OutputsNotRemoved {
+            error: Box::new(error),
+            removal,
+        },
+    }
 }
 
 fn refuse_past(path: &Path, contents: &[u8], most_bytes: u64) -> Result<(), CompileError> {
