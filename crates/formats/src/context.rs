@@ -314,7 +314,11 @@ impl<'s> ModuleContext<'s> {
     }
 
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
-        let admitted = self.room().admit(needed);
+        self.admit_a_declared_size(Some(needed))
+    }
+
+    pub fn admit_a_declared_size(&mut self, declared: Option<u64>) -> Result<(), Limit> {
+        let admitted = self.room().admit_a_declared_size(declared);
         if let Err(limit) = admitted {
             self.record(Reached::Alerting(limit));
         }

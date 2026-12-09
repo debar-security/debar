@@ -1,8 +1,10 @@
 use debar_image::FoundBy;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
 use crate::facts::{EncryptedContent, Fact};
 use crate::limits::Limit;
@@ -12,11 +14,12 @@ use crate::module::{
 use crate::object::Object;
 use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_of};
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, Content, Encryption, EntryKind, FileHeader,
-    Format, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, Refusal, ServiceData,
+    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, EntryKind, FileHeader, Format,
+    LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Rar5Compression, Read, Refusal, ServiceData,
 };
 use crate::rar::marker::{Opening, Search, archive_opening, search};
 use crate::rar::present::crc32_of_present;
+use crate::rar::rar5_files::ArchiveDecoder;
 use crate::rar::{rar4_headers, rar5_headers};
 
 pub struct Entries<'o> {
@@ -25,6 +28,7 @@ pub struct Entries<'o> {
     pending: VecDeque<ModuleOutput<'o>>,
     tested: Option<FileHeader>,
     awaiting_a_part: bool,
+    rar5: ArchiveDecoder,
 }
 
 enum State {
@@ -59,6 +63,7 @@ impl<'o> Entries<'o> {
             pending: VecDeque::new(),
             tested: None,
             awaiting_a_part: false,
+            rar5: ArchiveDecoder::new(),
         }
     }
 }
@@ -80,7 +85,8 @@ impl<'o> PartSource<'o> for Entries<'o> {
                 return Ok(Some(output));
             }
             if let Some(file) = self.tested.take() {
-                self.after_the_test(&file, context);
+                let read = self.after_the_test(&file, context);
+                self.ended_if_the_walk_beyond_the_reference_fails(read, context)?;
                 continue;
             }
             match self.state {
@@ -304,36 +310,65 @@ impl<'o> Entries<'o> {
         broken_while_opening: bool,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
+        if comment.opens_no_window && !broken_while_opening {
+            self.not_scanned(NotScanned::Damaged, context);
+            self.finish();
+            return Ok(());
+        }
         if comment.encrypted {
             self.not_scanned(NotScanned::Encrypted, context);
             return Ok(());
         }
-        match comment.data.content {
-            Content::Stored => {}
+        let (stored, found_by) = match comment.data.content {
+            Content::Stored => {
+                let found_by = if broken_while_opening
+                    || comment.refused_by_its_header
+                    || !self.check_holds(comment)?
+                {
+                    self.not_scanned(NotScanned::Damaged, context);
+                    if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
+                        return Ok(());
+                    }
+                    FoundBy::DebarAlone
+                } else {
+                    self.found_by()
+                };
+                let stored_length = self
+                    .object
+                    .length()
+                    .saturating_sub(comment.data.at)
+                    .min(comment.data.length_stored().min(LARGEST_COMMENT_READ));
+                let Some(stored) = self.object.window(comment.data.at, stored_length) else {
+                    return Ok(());
+                };
+                (stored, found_by)
+            }
+            Content::Compressed(Decoder::Rar50(window)) => {
+                if broken_while_opening || comment.refused_by_its_header {
+                    self.not_scanned(NotScanned::Damaged, context);
+                    return Ok(());
+                }
+                let found_by = self.found_by();
+                let decoded = self.decoded_comment(comment, window, found_by, context);
+                let Some(decoded) = contained_beyond_the_reference(found_by, decoded, context)?
+                else {
+                    return Ok(());
+                };
+                match decoded {
+                    Ok(Some(decoded)) => (decoded, found_by),
+                    Ok(None) => return Ok(()),
+                    Err(limits) => {
+                        for limit in limits {
+                            context.reached_silently(limit);
+                        }
+                        return Ok(());
+                    }
+                }
+            }
             Content::Compressed(_) | Content::Refused => {
                 self.not_scanned(NotScanned::UndecodedCompression, context);
                 return Ok(());
             }
-        }
-        let found_by = if broken_while_opening
-            || comment.refused_by_its_header
-            || !self.check_holds(comment)?
-        {
-            self.not_scanned(NotScanned::Damaged, context);
-            if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
-                return Ok(());
-            }
-            FoundBy::DebarAlone
-        } else {
-            self.found_by()
-        };
-        let stored_length = self
-            .object
-            .length()
-            .saturating_sub(comment.data.at)
-            .min(comment.data.length_stored().min(LARGEST_COMMENT_READ));
-        let Some(stored) = self.object.window(comment.data.at, stored_length) else {
-            return Ok(());
         };
         let text = match found_by {
             FoundBy::TheReference => Self::text_of_a_required_comment(format, stored, context),
@@ -387,6 +422,42 @@ impl<'o> Entries<'o> {
         )))
     }
 
+    fn decoded_comment(
+        &mut self,
+        comment: &CommentData,
+        window: Rar5Compression,
+        found_by: FoundBy,
+        context: &mut ModuleContext,
+    ) -> Result<Result<Option<Object<'o>>, Vec<Limit>>, ModuleError> {
+        let alone = Rar5Compression {
+            solid: false,
+            ..window
+        };
+        let checked = !matches!(comment.check, CommentCheck::Unchecked);
+        let decoded = ArchiveDecoder::new().decoded(
+            &self.object,
+            &comment.data,
+            alone,
+            (Some(LARGEST_COMMENT_READ), checked),
+            found_by,
+            context,
+        )?;
+        if decoded.limits.contains(&Limit::LargestDecoderHistory) {
+            return Ok(Err(vec![Limit::LargestDecoderHistory]));
+        }
+        let holds = match (comment.check, decoded.crc) {
+            (CommentCheck::Unchecked, _) => true,
+            (CommentCheck::Crc32(expected), Some(crc)) => crc == expected,
+            (CommentCheck::LowCrc16(expected), Some(crc)) => crc & 0xffff == u32::from(expected),
+            (CommentCheck::Crc32(_) | CommentCheck::LowCrc16(_), None) => false,
+        };
+        match (holds && decoded.limits.is_empty(), decoded.bytes) {
+            (true, Some(bytes)) => Ok(Ok(Some(Object::kept(bytes, self.object.work())))),
+            (true, None) => Ok(Ok(None)),
+            (false, Some(_) | None) => Ok(Err(vec![Limit::DamagedStructure])),
+        }
+    }
+
     fn check_holds(&self, comment: &CommentData) -> Result<bool, ModuleError> {
         let length = comment.data.length_stored().min(LARGEST_COMMENT_READ);
         let crc = || crc32_of_present(&self.object, comment.data.at, length);
@@ -397,23 +468,29 @@ impl<'o> Entries<'o> {
         })
     }
 
-    fn after_the_test(&mut self, file: &FileHeader, context: &mut ModuleContext) {
-        if file.encryption == Encryption::ByAnUnknownVersion {
-            self.not_scanned(NotScanned::EncryptedByAnUnknownVersion, context);
-        }
-        let outcome = self.outcome_of(file, context);
+    fn after_the_test(
+        &mut self,
+        file: &FileHeader,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let outcome = self.outcome_of(file, context)?;
         if names_a_missing_volume_beside(file, &outcome) {
             self.not_scanned(NotScanned::MissingVolume, context);
         }
         self.hand_on(outcome, context);
+        Ok(())
     }
 
-    fn outcome_of(&self, file: &FileHeader, context: &mut ModuleContext) -> EntryOutcome {
+    fn outcome_of(
+        &mut self,
+        file: &FileHeader,
+        context: &mut ModuleContext,
+    ) -> Result<EntryOutcome, ModuleError> {
         if self.found_by() == FoundBy::DebarAlone {
-            return self.outcome_beyond_the_reference(file);
+            return self.outcome_beyond_the_reference(file, context);
         }
         if context.admit(0).is_err() {
-            return EntryOutcome::WalkEnded;
+            return Ok(EntryOutcome::WalkEnded);
         }
         let in_a_volume = match &self.state {
             State::Walking(walk) => walk.main.is_some_and(|main| main.volume),
@@ -427,45 +504,85 @@ impl<'o> Entries<'o> {
             }
         };
         if file.entry == EntryKind::Directory {
-            return walk_ends_or(EntryOutcome::NothingToScan);
+            return Ok(walk_ends_or(EntryOutcome::NothingToScan));
         }
-        if context.admit(file.data.size_passed()).is_err() {
-            return walk_ends_or(EntryOutcome::NotScanned(NotScanned::RefusedByALimit));
+        if context
+            .admit_a_declared_size(file.data.declared_size)
+            .is_err()
+        {
+            return Ok(walk_ends_or(EntryOutcome::NotScanned(
+                NotScanned::RefusedByALimit,
+            )));
         }
         if file.encrypted() {
-            return walk_ends_or(EntryOutcome::NotScanned(NotScanned::Encrypted));
+            return Ok(walk_ends_or(EntryOutcome::NotScanned(
+                NotScanned::Encrypted,
+            )));
         }
         if file.entry == EntryKind::Link {
-            return EntryOutcome::NothingToScan;
+            return Ok(EntryOutcome::NothingToScan);
         }
         if file.split_before || file.split_after {
-            return EntryOutcome::NotScanned(NotScanned::MissingVolume);
+            return Ok(EntryOutcome::NotScanned(NotScanned::MissingVolume));
         }
-        match file.data.content {
+        Ok(match file.data.content {
             Content::Stored => self.stored(file),
+            Content::Compressed(Decoder::Rar50(window)) => {
+                self.decoded_file(file, window, context.room_to_decode(), context)?
+            }
             Content::Compressed(_) | Content::Refused => {
                 EntryOutcome::NotScanned(NotScanned::UndecodedCompression)
             }
-        }
+        })
     }
 
-    fn outcome_beyond_the_reference(&self, file: &FileHeader) -> EntryOutcome {
+    fn outcome_beyond_the_reference(
+        &mut self,
+        file: &FileHeader,
+        context: &mut ModuleContext,
+    ) -> Result<EntryOutcome, ModuleError> {
         match file.entry {
             EntryKind::File => {}
-            EntryKind::Directory | EntryKind::Link => return EntryOutcome::NothingToScan,
+            EntryKind::Directory | EntryKind::Link => return Ok(EntryOutcome::NothingToScan),
         }
         if file.encrypted() {
-            return EntryOutcome::NotScanned(NotScanned::Encrypted);
+            return Ok(EntryOutcome::NotScanned(NotScanned::Encrypted));
         }
         if file.split_before || file.split_after {
-            return EntryOutcome::NotScanned(NotScanned::MissingVolume);
+            return Ok(EntryOutcome::NotScanned(NotScanned::MissingVolume));
         }
-        match file.data.content {
+        Ok(match file.data.content {
             Content::Stored => self.stored(file),
+            Content::Compressed(Decoder::Rar50(window)) => {
+                self.decoded_file(file, window, context.largest_file(), context)?
+            }
             Content::Compressed(_) | Content::Refused => {
                 EntryOutcome::NotScanned(NotScanned::UndecodedCompression)
             }
+        })
+    }
+
+    fn decoded_file(
+        &mut self,
+        file: &FileHeader,
+        window: Rar5Compression,
+        most_kept: Option<u64>,
+        context: &mut ModuleContext,
+    ) -> Result<EntryOutcome, ModuleError> {
+        let decoded = self.rar5.decoded(
+            &self.object,
+            &file.data,
+            window,
+            (most_kept, false),
+            self.found_by(),
+            context,
+        )?;
+        for limit in decoded.limits {
+            context.reached_silently(limit);
         }
+        Ok(decoded
+            .bytes
+            .map_or(EntryOutcome::NothingToScan, EntryOutcome::Decoded))
     }
 
     fn stored(&self, file: &FileHeader) -> EntryOutcome {
@@ -493,6 +610,13 @@ impl<'o> Entries<'o> {
                 self.not_scanned(NotScanned::Damaged, context);
                 self.part(bytes);
             }
+            EntryOutcome::Decoded(bytes) => self.pending.push_back(ModuleOutput::Part(Part {
+                bytes: PartBytes::Kept(bytes),
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: self.found_by(),
+                },
+            })),
             EntryOutcome::NothingToScan => {}
             EntryOutcome::NotScanned(reason) => self.not_scanned(reason, context),
             EntryOutcome::SkippedWhereTheRequiredWalkEnds(reason) => {
@@ -520,9 +644,6 @@ impl<'o> Entries<'o> {
                 if self.found_by() == FoundBy::TheReference {
                     self.pending.push_back(encrypted_fact());
                 }
-            }
-            NotScanned::EncryptedByAnUnknownVersion => {
-                context.reached_silently(self.encrypted_limit());
             }
             NotScanned::MissingVolume => context.reached_silently(Limit::MissingVolume),
             NotScanned::UndecodedCompression | NotScanned::LaterFormat => {
@@ -593,9 +714,9 @@ struct Stored {
 }
 
 #[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryOutcome {
     Scanned(Stored),
+    Decoded(Rc<dyn ObjectBytes>),
     CutShort(Stored),
     NothingToScan,
     NotScanned(NotScanned),
@@ -613,6 +734,7 @@ fn names_a_missing_volume_beside(file: &FileHeader, outcome: &EntryOutcome) -> b
         EntryOutcome::NotScanned(reason) => *reason != NotScanned::MissingVolume,
         EntryOutcome::WalkEnded => false,
         EntryOutcome::Scanned(_)
+        | EntryOutcome::Decoded(_)
         | EntryOutcome::CutShort(_)
         | EntryOutcome::NothingToScan
         | EntryOutcome::SkippedWhereTheRequiredWalkEnds(_) => true,
@@ -625,7 +747,11 @@ impl EntryOutcome {
         match self {
             Self::NotScanned(reason) => Some(*reason),
             Self::SkippedWhereTheRequiredWalkEnds(reason) => *reason,
-            Self::Scanned(_) | Self::CutShort(_) | Self::NothingToScan | Self::WalkEnded => None,
+            Self::Scanned(_)
+            | Self::Decoded(_)
+            | Self::CutShort(_)
+            | Self::NothingToScan
+            | Self::WalkEnded => None,
         }
     }
 }
@@ -634,7 +760,6 @@ impl EntryOutcome {
 enum NotScanned {
     RefusedByALimit,
     Encrypted,
-    EncryptedByAnUnknownVersion,
     MissingVolume,
     UndecodedCompression,
     Damaged,
@@ -660,6 +785,10 @@ fn contained_beyond_the_reference<T>(
             if found_by == FoundBy::DebarAlone && !context.scan_stopped() =>
         {
             context.reached_silently(Limit::AddedScanTime);
+            Ok(None)
+        }
+        Err(ModuleError::Store(StoreError::Refused(limit))) if found_by == FoundBy::DebarAlone => {
+            context.reached_silently(limit);
             Ok(None)
         }
         Err(ModuleError::Input(failure))
@@ -688,6 +817,7 @@ mod tests {
     use crate::module::ModuleError;
     use crate::object::Object;
     use crate::rar::headers::Format;
+    use crate::rar::rar5_files::ArchiveDecoder;
 
     fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
         ModuleContext::new(
@@ -736,6 +866,7 @@ mod tests {
             pending: VecDeque::new(),
             tested: None,
             awaiting_a_part: false,
+            rar5: ArchiveDecoder::new(),
         }
     }
 
