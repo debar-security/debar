@@ -2,10 +2,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use debar_image::{
-    Category, DatabaseRecord, Digest, DigestAlgorithm, HashPurpose, HashSignature, HashedSize,
-    Image, ImageBuilder, ImageError, Indicator, KindDescription, MaskedByte, ObjectKind, OwnBytes,
-    PartitionKey, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, Provenance,
-    RecognitionRank, SecondsSinceTheEpoch, SignatureGroup,
+    BuildError, ByteSet, Category, DatabaseRecord, Digest, DigestAlgorithm, HashPurpose,
+    HashSignature, HashedSize, Image, ImageBuilder, ImageError, Indicator, KindDescription,
+    MaskedByte, ObjectKind, OwnBytes, PartitionKey, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, Provenance, RecognitionRank, SecondsSinceTheEpoch, SignatureGroup,
+    TypeFinding, TypingRules,
 };
 
 fn md5(seed: u32) -> Digest {
@@ -411,4 +412,84 @@ fn the_groups_a_kind_is_matched_again_with_beyond_its_own_have_a_selection_filte
     let image = Image::open(&bytes).unwrap();
 
     assert!(image.selection_filter(&[OTHER_DATA]).unwrap().is_some());
+}
+
+fn finding_two_kinds_with_priorities(priorities: [u32; 2]) -> Result<Vec<u8>, BuildError> {
+    let recognition = SignatureGroup(0);
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 16,
+        recognition_group: Some(recognition),
+        text_bytes: ByteSet::of(0x20..=0x7e),
+        wide_text_retry: None,
+        most_found_at_offsets: 10,
+    });
+    for (kind, priority) in [ObjectKind::Html, ObjectKind::Mail]
+        .into_iter()
+        .zip(priorities)
+    {
+        builder.add_pattern_signature(&PatternSignature {
+            group: recognition,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &Pattern {
+                before: None,
+                elements: vec![PatternElement::Byte(MaskedByte::exactly(b'M'))],
+                after: None,
+            },
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found: kind,
+                required: None,
+            }),
+        })?;
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                recognition: RecognitionRank {
+                    priority,
+                    ..RecognitionRank::default()
+                },
+                ..kind_matched_with(vec![SignatureGroup(0)], None)
+            },
+        );
+    }
+    builder.finish()
+}
+
+#[test]
+fn two_kinds_found_by_type_signatures_never_share_a_recognition_priority() {
+    let found_with_priority =
+        |priorities| finding_two_kinds_with_priorities(priorities).map(|_| ());
+
+    assert_eq!(found_with_priority([561, 562]), Ok(()));
+    assert_eq!(
+        found_with_priority([10, 10]),
+        Err(BuildError::RecognitionPriorityShared {
+            first: ObjectKind::Html,
+            second: ObjectKind::Mail,
+            priority: 10,
+        })
+    );
+}
+
+#[test]
+fn an_image_whose_found_kinds_share_a_recognition_priority_is_refused_at_opening() {
+    const FIRST: u32 = 0x5a5a_1234;
+    const SECOND: u32 = 0x5a5a_1235;
+    let mut bytes = finding_two_kinds_with_priorities([FIRST, SECOND]).unwrap();
+    let second = SECOND.to_le_bytes();
+    let at = bytes
+        .windows(second.len())
+        .position(|window| window == second)
+        .unwrap();
+    bytes[at..at + second.len()].copy_from_slice(&FIRST.to_le_bytes());
+
+    assert!(matches!(
+        Image::open(&bytes),
+        Err(ImageError::RecognitionPriorityShared {
+            priority: FIRST,
+            ..
+        })
+    ));
 }

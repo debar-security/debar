@@ -128,6 +128,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::WholeObjectBytes
             | SettingId::SecondPassPrograms
             | SettingId::WaitingCandidates
+            | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
             | SettingId::SignatureTrust
             | SettingId::Decoder
@@ -221,6 +222,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::WholeObjectBytes
             | SettingId::SecondPassPrograms
             | SettingId::WaitingCandidates
+            | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
             | SettingId::SignatureTrust
             | SettingId::Decoder
@@ -801,6 +803,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::WaitingCandidates, Value::Amount(amount)) => {
             limits.matching.waiting_candidates = amount.limit();
         }
+        (SettingId::HeldTypeFinds, Value::Amount(amount)) => {
+            limits.matching.held_type_finds = amount.limit();
+        }
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
@@ -864,6 +869,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::WholeObjectBytes
             | SettingId::SecondPassPrograms
             | SettingId::WaitingCandidates
+            | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
             | SettingId::SignatureTrust
             | SettingId::Decoder

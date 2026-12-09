@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 102] = [
+pub const LEDGER: [RecordedBound; 109] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -688,6 +688,55 @@ pub const LEDGER: [RecordedBound; 102] = [
         name: "LARGEST_HEADER",
         basis: Basis::Observed {
             note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_blocks.rs",
+        name: "MOST_SIZE_BYTES",
+        basis: Basis::Format {
+            fact: "a RAR 5 compressed block states its size in one to three bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_codes.rs",
+        name: "LONGEST_CODE_BITS",
+        basis: Basis::Format {
+            fact: "RAR 5 code lengths are four-bit values, so at most 15 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_decoder.rs",
+        name: "LARGEST_FILTER_BLOCK",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar5-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_output.rs",
+        name: "WRITTEN_AT_THE_LATEST_WITHIN",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar5-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_window.rs",
+        name: "LARGEST_WINDOW",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar5-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_window.rs",
+        name: "LARGEST_WRITE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar5-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_output.rs",
+        name: "MOST_FILTERS_WAITING",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar5-decoder.md",
         },
     },
     RecordedBound {
