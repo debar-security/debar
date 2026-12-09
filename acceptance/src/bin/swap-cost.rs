@@ -11,21 +11,39 @@ use std::thread;
 use acceptance::{Failure, Outcome};
 use debar::{EffectiveSettings, GivenSettings, Image, ImageCheck, Scanner};
 
-const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] SERVED NEWER CORPUS_FILE...\n  The two endings, under callgrind, count the open's instructions by their difference.\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it in open_the_newer_image (count its instructions with callgrind's --toggle-collect) and scans the corpus\n  on it. Prints the private bytes held with one image and with both.";
+const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--touch-reserved BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings and the private pages committed in them, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, or a thread, from the newer image's scans on; --touch-reserved reserves BYTES\n  of heap before the first reading and writes to them before the second.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Measured,
+    BeforeTheOpen,
+    AfterTheOpen,
+}
+
+#[derive(Clone, Copy)]
+struct Run {
+    ending: Ending,
+    retained_heap_bytes: usize,
+    retains_a_thread: bool,
+    touched_reserved_bytes: usize,
+}
+
+struct Held {
+    private_writable_bytes: u64,
+    committed_private_bytes: u64,
+    heap_region: bool,
+    arena_reservations: usize,
+    threads: usize,
+}
 
 fn main() -> ExitCode {
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let (ending, arguments) = match arguments.split_first() {
-        Some((first, rest)) if first == "--end-before-the-open" => (Ending::BeforeTheOpen, rest),
-        Some((first, rest)) if first == "--end-after-the-open" => (Ending::AfterTheOpen, rest),
-        _ => (Ending::Measured, arguments.as_slice()),
-    };
-    let outcome = match arguments {
+    let outcome = run_from(&arguments).and_then(|(run, rest)| match rest {
         [served, newer, corpus @ ..] if !corpus.is_empty() => {
-            switch_while_a_scan_holds_the_older(ending, served, newer, corpus)
+            switch_while_a_scan_holds_the_older(run, served, newer, corpus)
         }
         _ => Err(Failure(USAGE.to_owned())),
-    };
+    });
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure(reason)) => {
@@ -35,15 +53,49 @@ fn main() -> ExitCode {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ending {
-    Measured,
-    BeforeTheOpen,
-    AfterTheOpen,
+fn run_from(mut arguments: &[PathBuf]) -> Outcome<(Run, &[PathBuf])> {
+    let mut run = Run {
+        ending: Ending::Measured,
+        retained_heap_bytes: 0,
+        retains_a_thread: false,
+        touched_reserved_bytes: 0,
+    };
+    loop {
+        match arguments {
+            [flag, rest @ ..] if flag == Path::new("--end-before-the-open") => {
+                run.ending = Ending::BeforeTheOpen;
+                arguments = rest;
+            }
+            [flag, rest @ ..] if flag == Path::new("--end-after-the-open") => {
+                run.ending = Ending::AfterTheOpen;
+                arguments = rest;
+            }
+            [flag, rest @ ..] if flag == Path::new("--retain-a-thread") => {
+                run.retains_a_thread = true;
+                arguments = rest;
+            }
+            [flag, bytes, rest @ ..] if flag == Path::new("--touch-reserved") => {
+                run.touched_reserved_bytes = byte_count(bytes)?;
+                arguments = rest;
+            }
+            [flag, bytes, rest @ ..] if flag == Path::new("--retain-heap") => {
+                run.retained_heap_bytes = byte_count(bytes)?;
+                arguments = rest;
+            }
+            _ => return Ok((run, arguments)),
+        }
+    }
+}
+
+fn byte_count(bytes: &Path) -> Outcome<usize> {
+    bytes
+        .to_str()
+        .and_then(|bytes| bytes.parse().ok())
+        .ok_or_else(|| Failure(USAGE.to_owned()))
 }
 
 fn switch_while_a_scan_holds_the_older(
-    ending: Ending,
+    run: Run,
     served: &Path,
     newer: &Path,
     corpus: &[PathBuf],
@@ -52,7 +104,7 @@ fn switch_while_a_scan_holds_the_older(
     let contents = corpus_contents(corpus)?;
     let per_scan = scanner.per_scan_settings(&[])?;
     let per_scan = &per_scan;
-    let (one_image, two_images) = thread::scope(|scope| -> Outcome<(u64, u64)> {
+    let (one_image, two_images) = thread::scope(|scope| -> Outcome<(Held, Held)> {
         let (started, has_started) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let holding = scope.spawn(move || {
@@ -70,21 +122,35 @@ fn switch_while_a_scan_holds_the_older(
             .map_err(|_| Failure("the holding scan never started".to_owned()))?;
         scan_everything(&scanner, &contents)?;
         scan_everything(&scanner, &contents)?;
-        let one_image = private_bytes()?;
+        let mut reserved: Vec<u8> = Vec::with_capacity(run.touched_reserved_bytes);
+        let one_image = held()?;
         publish(newer, served)?;
-        if ending == Ending::BeforeTheOpen {
+        if run.ending == Ending::BeforeTheOpen {
             std::process::exit(0);
         }
         match open_the_newer_image(&image) {
             ImageCheck::Switched => {}
             other => return Err(Failure(format!("the newer image was not taken: {other:?}"))),
         }
-        if ending == Ending::AfterTheOpen {
+        if run.ending == Ending::AfterTheOpen {
             std::process::exit(0);
         }
+        reserved.resize(run.touched_reserved_bytes, 1);
+        std::hint::black_box(&reserved);
+        let retained_heap = std::hint::black_box(vec![1_u8; run.retained_heap_bytes]);
+        let (stop_the_retained_thread, stopped) = mpsc::channel::<()>();
+        let retained_thread = run
+            .retains_a_thread
+            .then(|| scope.spawn(move || stopped.recv()));
         scan_everything(&scanner, &contents)?;
         scan_everything(&scanner, &contents)?;
-        let two_images = private_bytes()?;
+        let two_images = held()?;
+        drop(retained_heap);
+        drop(reserved);
+        drop(stop_the_retained_thread);
+        if let Some(retained_thread) = retained_thread {
+            let _ = retained_thread.join();
+        }
         release
             .send(())
             .map_err(|_| Failure("the holding scan ended early".to_owned()))?;
@@ -93,9 +159,125 @@ fn switch_while_a_scan_holds_the_older(
             .map_err(|_| Failure("the holding scan panicked".to_owned()))?;
         Ok((one_image, two_images))
     })?;
-    println!("private bytes with one image: {one_image}");
-    println!("private bytes with two images: {two_images}");
+    println!("{}", printed("one image", &one_image));
+    println!("{}", printed("two images", &two_images));
     Ok(())
+}
+
+fn printed(images: &str, held: &Held) -> String {
+    format!(
+        "held with {images}: private-writable-bytes {} committed-private-bytes {} heap-region {} arena-reservations {} threads {}",
+        held.private_writable_bytes,
+        held.committed_private_bytes,
+        u8::from(held.heap_region),
+        held.arena_reservations,
+        held.threads
+    )
+}
+
+const ARENA_RESERVATION_BYTES: u64 = 64 * 1024 * 1024;
+
+struct Region<'maps> {
+    start: u64,
+    end: u64,
+    permissions: &'maps str,
+    name: Option<&'maps str>,
+}
+
+fn held() -> Outcome<Held> {
+    let maps = fs::read_to_string("/proc/self/maps")?;
+    let regions = maps.lines().map(region).collect::<Outcome<Vec<_>>>()?;
+    let private_writable_bytes = regions
+        .iter()
+        .filter(|region| is_private_writable(region.permissions))
+        .map(|region| region.end.saturating_sub(region.start))
+        .sum();
+    Ok(Held {
+        private_writable_bytes,
+        committed_private_bytes: committed_private_bytes()?,
+        heap_region: regions.iter().any(|region| region.name == Some("[heap]")),
+        arena_reservations: arena_reservations(&regions),
+        threads: fs::read_dir("/proc/self/task")?.count(),
+    })
+}
+
+fn is_private_writable(permissions: &str) -> bool {
+    permissions.get(1..2) == Some("w") && permissions.get(3..4) == Some("p")
+}
+
+fn committed_private_bytes() -> Outcome<u64> {
+    let smaps = fs::read_to_string("/proc/self/smaps")?;
+    let mut committed = 0_u64;
+    let mut counted = false;
+    let mut private_dirty = 0_u64;
+    let mut anonymous = 0_u64;
+    for line in smaps.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(first) = fields.next() else { continue };
+        if first.ends_with(':') {
+            let mut kibibytes = || -> Outcome<u64> {
+                fields
+                    .next()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .map(|value| value.saturating_mul(1024))
+                    .ok_or_else(|| {
+                        Failure(format!("an unreadable line in /proc/self/smaps: {line}"))
+                    })
+            };
+            match first {
+                "Private_Dirty:" => private_dirty = kibibytes()?,
+                "Anonymous:" => anonymous = kibibytes()?,
+                _ => {}
+            }
+            continue;
+        }
+        if counted {
+            committed = committed.saturating_add(private_dirty.max(anonymous));
+        }
+        counted = region(line).is_ok_and(|region| is_private_writable(region.permissions));
+        private_dirty = 0;
+        anonymous = 0;
+    }
+    if counted {
+        committed = committed.saturating_add(private_dirty.max(anonymous));
+    }
+    Ok(committed)
+}
+
+fn region(line: &str) -> Outcome<Region<'_>> {
+    let mut fields = line.split_whitespace();
+    let unreadable = || Failure(format!("an unreadable line in /proc/self/maps: {line}"));
+    let (start, end) = fields
+        .next()
+        .and_then(|range| range.split_once('-'))
+        .ok_or_else(unreadable)?;
+    let permissions = fields.next().ok_or_else(unreadable)?;
+    Ok(Region {
+        start: u64::from_str_radix(start, 16).map_err(|_| unreadable())?,
+        end: u64::from_str_radix(end, 16).map_err(|_| unreadable())?,
+        permissions,
+        name: fields.nth(3),
+    })
+}
+
+fn arena_reservations(regions: &[Region<'_>]) -> usize {
+    let mut reservations: usize = 0;
+    let mut run: Option<(u64, u64)> = None;
+    for region in regions.iter().filter(|region| region.name.is_none()) {
+        run = match run {
+            Some((start, end)) if end == region.start => Some((start, region.end)),
+            _ => {
+                reservations = reservations
+                    .saturating_add(usize::from(run.is_some_and(is_an_arena_reservation)));
+                Some((region.start, region.end))
+            }
+        };
+    }
+    reservations.saturating_add(usize::from(run.is_some_and(is_an_arena_reservation)))
+}
+
+fn is_an_arena_reservation((start, end): (u64, u64)) -> bool {
+    end.saturating_sub(start) >= ARENA_RESERVATION_BYTES
 }
 
 #[inline(never)]
@@ -156,38 +338,4 @@ fn publish(image: &Path, at: &Path) -> Outcome<()> {
     fs::set_permissions(&next, fs::Permissions::from_mode(0o444))?;
     fs::rename(&next, at)?;
     Ok(())
-}
-
-fn private_bytes() -> Outcome<u64> {
-    let smaps = fs::read_to_string("/proc/self/smaps")?;
-    let mut private = 0_u64;
-    let mut anonymous = 0_u64;
-    let mut private_dirty = 0_u64;
-    let mut an_image_mapping = false;
-    for line in smaps.lines() {
-        let mut fields = line.split_whitespace();
-        let Some(first) = fields.next() else { continue };
-        if first.contains('-') && !first.ends_with(':') {
-            if !an_image_mapping {
-                private = private.saturating_add(anonymous.max(private_dirty));
-            }
-            an_image_mapping = fields.next() == Some("r--s");
-            anonymous = 0;
-            private_dirty = 0;
-            continue;
-        }
-        let kibibytes: u64 = fields
-            .next()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0);
-        match first {
-            "Anonymous:" => anonymous = kibibytes.saturating_mul(1024),
-            "Private_Dirty:" => private_dirty = kibibytes.saturating_mul(1024),
-            _ => {}
-        }
-    }
-    if !an_image_mapping {
-        private = private.saturating_add(anonymous.max(private_dirty));
-    }
-    Ok(private)
 }

@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use acceptance::image_swap_cost::{served_from_the_temporary_directory, swap_cost};
+use acceptance::image_swap_cost::{memory_held, served_from_the_temporary_directory, swap_cost};
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
     CompiledImage, compile, instructions_to_scan_one_small_file, lowercase_hex,
@@ -110,24 +110,104 @@ fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory
     let measured: Vec<_> = served_from_each_placement("hold-a-newer-image")
         .into_iter()
         .map(|served_from| {
-            let cost = swap_cost(&official.image, &served_from).unwrap();
+            let memory = memory_held(&official.image, &served_from, &[]).unwrap();
             println!(
-                "private bytes served from {}: {} with one image, {} with two",
+                "held served from {}: {:?} with one image, {:?} with two",
                 served_from.display(),
-                cost.private_bytes_with_one_image,
-                cost.private_bytes_with_two_images
+                memory.with_one_image,
+                memory.with_two_images
             );
-            (served_from, cost.private_bytes_the_second_image_adds())
+            (served_from, memory)
         })
         .collect();
-    for (served_from, added) in measured {
-        let added = added.unwrap();
+    for (served_from, memory) in measured {
+        let mapped = memory.mapped_bytes_the_second_image_adds().unwrap();
+        let committed = memory.committed_bytes_the_second_image_adds().unwrap();
         assert!(
-            added <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
-            "{REQUIREMENT}: {added} private bytes added from {}",
+            mapped <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+            "{REQUIREMENT}: {mapped} private writable bytes mapped beside the newer image from {}",
             served_from.display()
         );
+        assert!(
+            committed <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+            "{REQUIREMENT}: {committed} private bytes committed beside the newer image from {}",
+            served_from.display()
+        );
+        memory
+            .adds_no_thread()
+            .map_err(|failure| format!("{REQUIREMENT}: {failure:?}"))
+            .unwrap();
     }
+}
+
+#[test]
+fn heap_held_beside_the_newer_image_is_counted_against_the_budget() {
+    const RETAINED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("hold-retained-heap").unwrap();
+    let retaining = memory_held(
+        &official.image,
+        &served_from,
+        &["--retain-heap", &RETAINED.to_string()],
+    )
+    .unwrap();
+    println!("held with retained heap: {retaining:?}");
+
+    assert!(
+        retaining.mapped_bytes_the_second_image_adds().unwrap() >= RETAINED,
+        "the retained heap is counted as mapped"
+    );
+    assert!(
+        retaining.committed_bytes_the_second_image_adds().unwrap() >= RETAINED,
+        "the retained heap, written, is counted as committed"
+    );
+}
+
+#[test]
+fn a_thread_started_beside_the_newer_image_is_caught() {
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("hold-a-retained-thread").unwrap();
+    let retaining = memory_held(&official.image, &served_from, &["--retain-a-thread"]).unwrap();
+    println!("held with a retained thread: {retaining:?}");
+
+    assert!(
+        retaining.adds_no_thread().is_err(),
+        "a thread started beside the newer image is caught"
+    );
+    assert!(
+        retaining.mapped_bytes_the_second_image_adds().unwrap()
+            > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "the retained thread's stack is counted beyond the budget"
+    );
+}
+
+#[test]
+fn pages_written_in_heap_reserved_before_the_first_reading_are_caught() {
+    const TOUCHED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("touch-reserved-heap").unwrap();
+    let touching = memory_held(
+        &official.image,
+        &served_from,
+        &["--touch-reserved", &TOUCHED.to_string()],
+    )
+    .unwrap();
+    println!("held with reserved heap written: {touching:?}");
+
+    assert!(
+        touching.mapped_bytes_the_second_image_adds().unwrap()
+            <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "writing to heap reserved before the first reading maps nothing new"
+    );
+    assert!(
+        touching.committed_bytes_the_second_image_adds().unwrap() >= TOUCHED,
+        "the pages written are counted as committed"
+    );
+    assert!(
+        touching.committed_bytes_the_second_image_adds().unwrap()
+            > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "pages committed beyond the budget are caught"
+    );
 }
 
 fn served_from_each_placement(name: &str) -> [PathBuf; 2] {
