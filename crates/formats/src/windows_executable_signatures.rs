@@ -212,6 +212,10 @@ impl<'o> EmbeddedCertificates<'o> {
             Err(ModuleError::Input(InputError::WorkSpent)) | Ok(_) if trust_work.ran_out() => {
                 Ok(None)
             }
+            Err(ModuleError::Input(InputError::SpillUnreadable(_))) => {
+                context.trust_declined_for(Limit::SpillSpace);
+                Ok(None)
+            }
             judged => judged,
         }
     }

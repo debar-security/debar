@@ -25,6 +25,8 @@ enum Listing {
     FaultedWithAnAlertingRefusalWhenListed,
     DecliningTrustForTheSpillSpace,
     AdmittingOnceTrustsWorkIsSpent,
+    RefusedThenDecliningTrust,
+    DecliningTrustThenRefused,
 }
 
 thread_local! {
@@ -46,6 +48,12 @@ const ONLY_DECLINING_TRUST: &[&dyn FormatModule] = &[&DECLINING_TRUST];
 static ADMITTING_ONCE_SPENT: ListingCertificates =
     ListingCertificates(Listing::AdmittingOnceTrustsWorkIsSpent);
 const ONLY_ADMITTING_ONCE_SPENT: &[&dyn FormatModule] = &[&ADMITTING_ONCE_SPENT];
+static REFUSED_THEN_DECLINING: ListingCertificates =
+    ListingCertificates(Listing::RefusedThenDecliningTrust);
+static DECLINING_THEN_REFUSED: ListingCertificates =
+    ListingCertificates(Listing::DecliningTrustThenRefused);
+const ONLY_REFUSED_THEN_DECLINING: &[&dyn FormatModule] = &[&REFUSED_THEN_DECLINING];
+const ONLY_DECLINING_THEN_REFUSED: &[&dyn FormatModule] = &[&DECLINING_THEN_REFUSED];
 
 fn a_store_defect() -> ModuleError {
     ModuleError::Store(StoreError::Fault(StoreFault::ProducedWhileProducing))
@@ -95,6 +103,16 @@ impl<'o> PartSource<'o> for Outputs {
             }
             Listing::DecliningTrustForTheSpillSpace => {
                 context.trust_declined_for(Limit::SpillSpace);
+                Ok(None)
+            }
+            Listing::RefusedThenDecliningTrust => {
+                context.reached(Limit::LargestScan);
+                context.trust_declined_for(Limit::SignatureTrustMemory);
+                Ok(None)
+            }
+            Listing::DecliningTrustThenRefused => {
+                context.trust_declined_for(Limit::SignatureTrustMemory);
+                context.reached(Limit::LargestScan);
                 Ok(None)
             }
             Listing::AdmittingOnceTrustsWorkIsSpent => {
@@ -195,4 +213,25 @@ fn a_module_on_trusts_meter_is_admitted_nothing_once_that_meter_is_spent() {
         report.completion
     );
     assert_ne!(report.verdict, Verdict::Trusted);
+}
+
+#[test]
+fn trust_declined_beside_an_alerting_refusal_is_named_whichever_comes_first() {
+    for modules in [ONLY_REFUSED_THEN_DECLINING, ONLY_DECLINING_THEN_REFUSED] {
+        let report = scanned(modules, false);
+
+        assert!(
+            report.limits.iter().any(|event| {
+                event.limit == Limit::SignatureTrustMemory && event.declined_trust_only
+            }),
+            "{:?}",
+            report.limits
+        );
+        assert!(
+            matches!(report.completion, Completion::Complete),
+            "{:?}",
+            report.completion
+        );
+        assert_ne!(report.verdict, Verdict::Trusted);
+    }
 }

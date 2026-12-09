@@ -13,7 +13,7 @@ use debar_formats::{
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
-use debar_platform::spill::SpillSetupError;
+use debar_platform::spill::{SpillReadError, SpillSetupError};
 
 const SIGNED_WITH_TRUST: &[u8] =
     include_bytes!("../../../fuzz/seeds/executable_signatures/trusted_through_a_rule");
@@ -42,6 +42,7 @@ enum TheCopy {
     NeverBegunForTheSpill,
     RefusedByTheSpillSpace,
     NotKeptPastTheKeptBound,
+    UnreadableOnceKept,
 }
 
 fn spill_not_set_up() -> StoreFault {
@@ -92,7 +93,8 @@ impl ByteStore for StoreHoldingEveryByte {
                 }
                 TheCopy::KeptWhole
                 | TheCopy::NeverBegunForTheSpill
-                | TheCopy::RefusedByTheSpillSpace => None,
+                | TheCopy::RefusedByTheSpillSpace
+                | TheCopy::UnreadableOnceKept => None,
             },
             finished: Rc::clone(&self.finished),
         }))
@@ -147,6 +149,11 @@ impl ObjectBytes for HeldTable {
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        if matches!(self.keeps, TheCopy::UnreadableOnceKept) {
+            return Err(InputError::SpillUnreadable(SpillReadError::Unreadable {
+                reason: std::io::Error::from(std::io::ErrorKind::UnexpectedEof),
+            }));
+        }
         self.bytes.as_slice().read_at(offset, into)
     }
 }
@@ -304,15 +311,17 @@ fn a_table_copy_the_spill_could_not_keep_trusts_nothing_and_names_the_spill_spac
         TheCopy::NotKeptForTheSpill,
         TheCopy::NeverBegunForTheSpill,
         TheCopy::RefusedByTheSpillSpace,
+        TheCopy::UnreadableOnceKept,
     ] {
         let judged = judged_beside(MEMORY_FOR_THE_JUDGEMENT, keeps);
         assert!(
             !judged.trusted,
             "{keeps:?}: trust was granted on a copy not kept"
         );
+        let finished_once_kept = u32::from(matches!(keeps, TheCopy::UnreadableOnceKept));
         assert_eq!(
-            judged.copies_finished, 0,
-            "{keeps:?}: the failed copy was finished"
+            judged.copies_finished, finished_once_kept,
+            "{keeps:?}: only a copy kept whole is finished"
         );
         assert_eq!(
             judged.declined_for,

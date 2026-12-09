@@ -1024,3 +1024,17 @@ fn every_lzx_block_is_charged_its_setup_so_raw_blocks_of_the_same_bytes_cost_mor
     );
     Ok(())
 }
+
+#[test]
+fn a_context_given_a_spent_scan_time_admits_nothing() {
+    let held = ProducedBytesHeld::default();
+    let mut context = context_within(
+        &held,
+        Room {
+            scan_time_spent: true,
+            ..UNBOUNDED
+        },
+    );
+
+    assert_eq!(context.admit(1024), Err(Limit::ScanTime));
+}

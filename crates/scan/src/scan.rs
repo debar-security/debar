@@ -1034,17 +1034,19 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if let Some(fault) = self.kept.take_fault() {
             return Err(ScanFailure::Store(fault));
         }
+        let mut flow = Flow::Continue;
         for reached in context.into_refusals() {
-            let flow = match reached {
-                Reached::Alerting(limit) => self.limit_reached(limit)?,
-                Reached::Silently(limit) => self.limit_reached_silently(limit),
-                Reached::DecliningTrust(limit) => self.trust_declined_for(limit),
+            flow = match (flow, reached) {
+                (_, Reached::DecliningTrust(limit)) => {
+                    self.trust_declined_for(limit);
+                    flow
+                }
+                (Flow::Abort, Reached::Alerting(_) | Reached::Silently(_)) => Flow::Abort,
+                (Flow::Continue, Reached::Alerting(limit)) => self.limit_reached(limit)?,
+                (Flow::Continue, Reached::Silently(limit)) => self.limit_reached_silently(limit),
             };
-            if flow == Flow::Abort {
-                return Ok(Flow::Abort);
-            }
         }
-        Ok(Flow::Continue)
+        Ok(flow)
     }
 
     fn stopped_if_the_work_was_spent(
