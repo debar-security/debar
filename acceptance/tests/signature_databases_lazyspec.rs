@@ -1036,7 +1036,10 @@ fn a_compiled_image_is_written_so_that_no_one_may_change_it_in_place() {
         );
         assert_eq!(unfinished.len(), 2, "{REQUIREMENT}: {unfinished:?}");
         for name in unfinished {
-            assert!(message.contains(&name), "{REQUIREMENT}: {name} named in {message}");
+            assert!(
+                message.contains(&name),
+                "{REQUIREMENT}: {name} named in {message}"
+            );
         }
     }
 }

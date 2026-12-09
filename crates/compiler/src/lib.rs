@@ -185,7 +185,11 @@ pub fn compile_to_files(
         ));
     }
     if let Err(error) = image.sync_its_folder() {
-        return Err(ending_unfinished(vec![account], when, CompileError::Filesystem(error)));
+        return Err(ending_unfinished(
+            vec![account],
+            when,
+            CompileError::Filesystem(error),
+        ));
     }
     publish_or_end_unfinished(account, report.as_bytes(), when)?;
     Ok(compilation)
@@ -213,7 +217,11 @@ fn publish_or_end_unfinished(
     when: WhenUnfinished,
 ) -> Result<(), CompileError> {
     if let Err(error) = file.move_into_place(contents) {
-        return Err(ending_unfinished(vec![file], when, CompileError::Filesystem(error)));
+        return Err(ending_unfinished(
+            vec![file],
+            when,
+            CompileError::Filesystem(error),
+        ));
     }
     file.sync_its_folder().map_err(CompileError::Filesystem)
 }

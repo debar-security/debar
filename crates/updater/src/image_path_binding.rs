@@ -100,7 +100,8 @@ impl ImagePathBinding {
         };
         let published = identity_of(&pending).map_err(UpdateError::Filesystem)?;
         if published.is_some_and(|published| generation_images.contains(&published)) {
-            self.promote_the_pending_record().map_err(UpdateError::Filesystem)?;
+            self.promote_the_pending_record()
+                .map_err(UpdateError::Filesystem)?;
             Ok(Some(pending))
         } else {
             remove_file(&self.directory.join(PENDING_RECORD)).map_err(UpdateError::Filesystem)?;

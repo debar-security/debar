@@ -4,8 +4,8 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{
-    BoundedReadError, FilesystemError, hard_link, identity_of, read_file_of_at_most,
-    real_path_of, remove_file, rename, sync_folder, write_new_read_only_file,
+    BoundedReadError, FilesystemError, hard_link, identity_of, read_file_of_at_most, real_path_of,
+    remove_file, rename, sync_folder, write_new_read_only_file,
 };
 
 use crate::AfterPublishing;

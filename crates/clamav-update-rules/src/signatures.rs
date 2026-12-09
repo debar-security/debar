@@ -68,7 +68,9 @@ pub enum DetachedSignatureInvalid {
     DigestDiffers,
     SignatureDoesNotVerify,
     ChainDoesNotReachTheTrustedRoot,
-    MoreCertificatesThan { most: usize },
+    MoreCertificatesThan {
+        most: usize,
+    },
     KeyBeyondTheLimits {
         largest_modulus_bits: u64,
         largest_exponent_bits: u64,

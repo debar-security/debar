@@ -316,7 +316,10 @@ fn algorithm(arcs: &[u8]) -> Vec<u8> {
 }
 
 fn attribute(arcs: &[u8], value: &[u8]) -> Vec<u8> {
-    tagged(0x30, &[object_identifier(arcs), tagged(0x31, value)].concat())
+    tagged(
+        0x30,
+        &[object_identifier(arcs), tagged(0x31, value)].concat(),
+    )
 }
 
 fn positive_integer(magnitude: &[u8]) -> Vec<u8> {
@@ -398,7 +401,10 @@ fn debar_update_publishes_a_folder_s_signed_databases_as_one_generation_at_image
     assert!(longest_image_path.is_file(), "{REQUIREMENT}");
 
     let refusing = Deployment::new("publisher-names", &[]);
-    let in_its_names = refusing.root.join("published").join(".debar-publishing-image");
+    let in_its_names = refusing
+        .root
+        .join("published")
+        .join(".debar-publishing-image");
     let named_in_its_names = format!("--image.path={}", in_its_names.display());
     let refused = refusing.update(&[&named_in_its_names]);
     assert_eq!(
@@ -521,7 +527,10 @@ fn a_signing_key_beyond_8192_bits_or_an_exponent_outside_3_to_32_bits_is_refused
     for (modulus, exponent) in [
         (oversized.as_slice(), [0x01u8, 0x00, 0x01].as_slice()),
         (largest.as_slice(), [0x01u8].as_slice()),
-        (largest.as_slice(), [0x01u8, 0x00, 0x00, 0x00, 0x01].as_slice()),
+        (
+            largest.as_slice(),
+            [0x01u8, 0x00, 0x00, 0x00, 0x01].as_slice(),
+        ),
     ] {
         fs::write(
             deployment.source.join("main-63.cvd.sign"),
@@ -1020,20 +1029,7 @@ fn an_update_keeps_the_current_generation_and_the_newest_update_keep_previous_be
 fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s_image() {
     const REQUIREMENT: &str =
         "An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image";
-    let deployment = Deployment::new("ended-at-any-moment", &EVERY_PINNED_FILE);
-    let own = deployment.root.join("own");
-    fs::create_dir(&own).unwrap();
-    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
-    let own_setting = format!("--update.own-databases={}", own.display());
-    let whole = |deployment: &Deployment| match deployment.published() {
-        None => true,
-        Some(_) => deployment
-            .generation_of_the_published_image()
-            .is_some_and(|generation| {
-                generation.join("databases").join("main.cvd").is_file()
-                    && generation.join("databases.list").is_file()
-            }),
-    };
+    let (deployment, own, own_setting) = deployment_with_own_databases("ended-at-any-moment");
     for (round, delay) in [10u64, 200, 1_000, 4_000, 15_000, 45_000]
         .into_iter()
         .enumerate()
@@ -1043,17 +1039,11 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
             format!("{round:032x}:1:Debar.Round.{round}\n"),
         )
         .unwrap();
-        let mut child = deployment.command(&[&own_setting]).spawn().unwrap();
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(delay) {
-            if child.try_wait().unwrap().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let _ = child.kill();
-        child.wait().unwrap();
-        assert!(whole(&deployment), "{REQUIREMENT}: after {delay} ms");
+        end_an_update_after(&deployment, &own_setting, delay);
+        assert!(
+            names_one_whole_generation(&deployment),
+            "{REQUIREMENT}: after {delay} ms"
+        );
     }
     let finished = deployment.update(&[&own_setting]);
     assert_eq!(
@@ -1061,7 +1051,31 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
         Some(0),
         "{REQUIREMENT}: {finished:?}"
     );
-    assert!(whole(&deployment), "{REQUIREMENT}");
+    assert!(names_one_whole_generation(&deployment), "{REQUIREMENT}");
+
+    for (round, delay) in [200u64, 1_000, 4_000, 15_000].into_iter().enumerate() {
+        fs::write(
+            own.join("own.hdb"),
+            format!("{round:032x}:2:Debar.Replacing.{round}\n"),
+        )
+        .unwrap();
+        let baseline = deployment.generation_of_the_published_image().unwrap();
+        end_an_update_after(&deployment, &own_setting, delay);
+        let left = deployment.generation_of_the_published_image();
+        assert!(
+            left.is_some_and(|left| left >= baseline) && names_one_whole_generation(&deployment),
+            "{REQUIREMENT}: replacing a published generation, after {delay} ms"
+        );
+    }
+}
+
+#[test]
+fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
+    const REQUIREMENT: &str =
+        "An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image";
+    let (deployment, own, own_setting) = deployment_with_own_databases("ended-at-a-milestone");
+    let first = deployment.update(&[&own_setting]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
 
     let binaries = release_binaries().unwrap();
     let programs = deployment.root.join("programs");
@@ -1085,7 +1099,10 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
         .unwrap();
         fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
         let baseline = deployment.published();
-        let mut child = deployment.command_of(&debar, &[&own_setting]).spawn().unwrap();
+        let mut child = deployment
+            .command_of(&debar, &[&own_setting])
+            .spawn()
+            .unwrap();
         let reached = milestones.join(milestone);
         while !reached.exists() {
             assert!(
@@ -1102,32 +1119,45 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
             baseline,
             "{REQUIREMENT}: killed at {milestone}"
         );
-        assert!(whole(&deployment), "{REQUIREMENT}: killed at {milestone}");
-    }
-
-    for (round, delay) in [200u64, 1_000, 4_000, 15_000].into_iter().enumerate() {
-        fs::write(
-            own.join("own.hdb"),
-            format!("{round:032x}:2:Debar.Replacing.{round}\n"),
-        )
-        .unwrap();
-        let baseline = deployment.generation_of_the_published_image().unwrap();
-        let mut child = deployment.command(&[&own_setting]).spawn().unwrap();
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(delay) {
-            if child.try_wait().unwrap().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let _ = child.kill();
-        child.wait().unwrap();
-        let left = deployment.generation_of_the_published_image();
         assert!(
-            left.is_some_and(|left| left >= baseline) && whole(&deployment),
-            "{REQUIREMENT}: replacing a published generation, after {delay} ms"
+            names_one_whole_generation(&deployment),
+            "{REQUIREMENT}: killed at {milestone}"
         );
     }
+}
+
+fn deployment_with_own_databases(test: &str) -> (Deployment, PathBuf, String) {
+    let deployment = Deployment::new(test, &EVERY_PINNED_FILE);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    (deployment, own, own_setting)
+}
+
+fn names_one_whole_generation(deployment: &Deployment) -> bool {
+    match deployment.published() {
+        None => true,
+        Some(_) => deployment
+            .generation_of_the_published_image()
+            .is_some_and(|generation| {
+                generation.join("databases").join("main.cvd").is_file()
+                    && generation.join("databases.list").is_file()
+            }),
+    }
+}
+
+fn end_an_update_after(deployment: &Deployment, own_setting: &str, delay: u64) {
+    let mut child = deployment.command(&[own_setting]).spawn().unwrap();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(delay) {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = child.kill();
+    child.wait().unwrap();
 }
 
 #[test]
@@ -1431,7 +1461,10 @@ fn a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until
     assert!(kept.is_dir(), "{REQUIREMENT}");
     assert_eq!(update(false), current, "{REQUIREMENT}: nothing new");
     assert!(!link.exists(), "{REQUIREMENT}: nothing new, the link goes");
-    assert!(!kept.exists(), "{REQUIREMENT}: nothing new, then the generation");
+    assert!(
+        !kept.exists(),
+        "{REQUIREMENT}: nothing new, then the generation"
+    );
 
     let kept = update(true);
     update(true);
@@ -1439,7 +1472,10 @@ fn a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until
     let published = update(true);
     assert_ne!(published, kept, "{REQUIREMENT}");
     assert!(!link.exists(), "{REQUIREMENT}: publishing, the link goes");
-    assert!(!kept.exists(), "{REQUIREMENT}: publishing, then the generation");
+    assert!(
+        !kept.exists(),
+        "{REQUIREMENT}: publishing, then the generation"
+    );
     assert_eq!(
         fs::read(&not_recorded).unwrap(),
         b"not this store's link",
@@ -1458,7 +1494,10 @@ fn a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until
     let failed = deployment.update(&[&own_setting]);
     assert_ne!(failed.status.code(), Some(0), "{REQUIREMENT}: {failed:?}");
     assert_eq!(deployment.published(), before, "{REQUIREMENT}");
-    assert!(link.exists(), "{REQUIREMENT}: the link stays while it cannot be removed");
+    assert!(
+        link.exists(),
+        "{REQUIREMENT}: the link stays while it cannot be removed"
+    );
     assert!(kept.is_dir(), "{REQUIREMENT}: so does its generation");
     fs::remove_file(&through).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &through).unwrap();
