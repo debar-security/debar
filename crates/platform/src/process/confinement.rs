@@ -8,6 +8,7 @@ pub enum MissingFilter {
     FilesystemRules,
     SystemCallFilter,
     InheritedDescriptorClosing,
+    ReadingApartFromSpillAndCopies,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub enum ConfinementInForce {
 #[derive(Debug, Clone, Copy)]
 pub struct ScannerReach<'paths> {
     pub image_directory: &'paths Path,
+    pub spill_directory: &'paths Path,
+    pub image_copy_directory: &'paths Path,
     pub private_spill_directory: Option<&'paths Path>,
     pub named: &'paths [PathBuf],
     pub inherited: &'paths InheritedDescriptors,
@@ -60,7 +63,7 @@ fn descriptors_named(named: &[PathBuf]) -> Result<Vec<libc::c_uint>, ProcessErro
         }) else {
             continue;
         };
-        match inherited_closing::readable_regular_file_or_pipe(descriptor) {
+        match inherited_closing::readable_regular_file(descriptor) {
             Some(true) => kept.push(descriptor),
             Some(false) => {
                 return Err(ProcessError::NamedDescriptorRefused { path: path.clone() });
@@ -81,7 +84,6 @@ fn left_open(step: &str, reason: &std::io::Error) -> InheritedDescriptors {
 mod inherited_closing {
     use std::ffi::OsString;
     use std::io;
-    use std::os::unix::fs::FileTypeExt as _;
     use std::os::unix::process::CommandExt as _;
     use std::path::PathBuf;
     use std::process::Command;
@@ -155,7 +157,7 @@ mod inherited_closing {
         format!("descriptors {} are", listed.join(", "))
     }
 
-    pub(super) fn readable_regular_file_or_pipe(descriptor: libc::c_uint) -> Option<bool> {
+    pub(super) fn readable_regular_file(descriptor: libc::c_uint) -> Option<bool> {
         let named = PathBuf::from(THIS_PROCESS_DESCRIPTORS).join(descriptor.to_string());
         std::fs::symlink_metadata(&named).ok()?;
         let Ok(found) = std::fs::metadata(&named) else {
@@ -164,7 +166,7 @@ mod inherited_closing {
         let kind = found.file_type();
         let read_only =
             flags_of(descriptor).is_ok_and(|flags| flags & OPEN_FOR == OPEN_FOR_READING_ONLY);
-        Some(read_only && (kind.is_file() || kind.is_fifo()))
+        Some(read_only && kind.is_file())
     }
 
     fn open_descriptors() -> io::Result<Vec<libc::c_uint>> {
@@ -219,8 +221,55 @@ mod inherited_closing {
         format!("descriptors {} are", listed.join(", "))
     }
 
-    pub(super) fn readable_regular_file_or_pipe(_descriptor: libc::c_uint) -> Option<bool> {
+    pub(super) fn readable_regular_file(_descriptor: libc::c_uint) -> Option<bool> {
         None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadingHolds {
+    pub read: PathBuf,
+    pub held: PathBuf,
+}
+
+#[must_use]
+pub fn reading_that_holds_the_spill_or_copies(reach: &ScannerReach<'_>) -> Vec<ReadingHolds> {
+    let read: Vec<PathBuf> = std::iter::once(reach.image_directory)
+        .chain(reach.named.iter().map(PathBuf::as_path))
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .filter(|path| path.is_dir())
+        .collect();
+    let written: Vec<PathBuf> = [reach.spill_directory, reach.image_copy_directory]
+        .into_iter()
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .collect();
+    let mut holding = Vec::new();
+    for held in &written {
+        for read in &read {
+            let found = ReadingHolds {
+                read: read.clone(),
+                held: held.clone(),
+            };
+            if held.starts_with(read) && !holding.contains(&found) {
+                holding.push(found);
+            }
+        }
+    }
+    holding
+}
+
+fn with_the_layout(confinement: Confinement, reading_holds_them: bool) -> Confinement {
+    if !reading_holds_them {
+        return confinement;
+    }
+    match confinement {
+        Confinement::Whole { .. } => Confinement::Unconfined {
+            missing: vec![MissingFilter::ReadingApartFromSpillAndCopies],
+        },
+        Confinement::Unconfined { mut missing } => {
+            missing.push(MissingFilter::ReadingApartFromSpillAndCopies);
+            Confinement::Unconfined { missing }
+        }
     }
 }
 
@@ -265,7 +314,10 @@ mod on_linux {
     use super::super::landlock_ruleset::LandlockRuleset;
     use super::super::no_new_privileges::forbid_new_privileges;
     use super::super::system_call_filter::SystemCallFilter;
-    use super::{Confinement, MissingFilter, ScannerReach, recorded, with_the_descriptors};
+    use super::{
+        Confinement, MissingFilter, ScannerReach, reading_that_holds_the_spill_or_copies, recorded,
+        with_the_descriptors, with_the_layout,
+    };
 
     const THIS_PROCESS_THREADS: &str = "/proc/self/task";
 
@@ -294,6 +346,7 @@ mod on_linux {
 
     pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
         let _ = crate::threads::cores_available();
+        let reading_holds_them = !reading_that_holds_the_spill_or_copies(reach).is_empty();
         confine(
             |ruleset| {
                 unless_absent(ruleset.allow_reading_beneath(reach.image_directory))
@@ -304,14 +357,20 @@ mod on_linux {
                         .map_err(failed("allow spilling into the private spill directory"))?;
                 }
                 for path in reach.named {
-                    unless_absent(ruleset.allow_reading_what_is_at(path))
+                    ruleset
+                        .allow_reading_what_is_at(path)
                         .map_err(failed("allow reading a path named"))?;
                 }
                 Ok(())
             },
             SystemCallFilter::confining_a_scan(std::process::id()),
         )
-        .map(|confinement| recorded(with_the_descriptors(confinement, reach.inherited)))
+        .map(|confinement| {
+            recorded(with_the_layout(
+                with_the_descriptors(confinement, reach.inherited),
+                reading_holds_them,
+            ))
+        })
     }
 
     pub fn hide_the_confinement_filters_from_this_process() -> Result<(), ProcessError> {
@@ -378,7 +437,10 @@ mod on_linux {
             Some(filter) => match filter.install_on_every_thread_of_this_process() {
                 Ok(()) => {}
                 Err(reason)
-                    if matches!(reason.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) =>
+                    if matches!(
+                        reason.raw_os_error(),
+                        Some(libc::EINVAL | libc::ENOSYS | libc::EPERM | libc::EACCES)
+                    ) =>
                 {
                     missing.push(MissingFilter::SystemCallFilter);
                 }
@@ -416,9 +478,9 @@ pub fn confine_this_process(
 
 #[cfg(not(target_os = "linux"))]
 pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
-    Ok(recorded(with_the_descriptors(
-        nothing_to_confine_with(),
-        reach.inherited,
+    Ok(recorded(with_the_layout(
+        with_the_descriptors(nothing_to_confine_with(), reach.inherited),
+        !reading_that_holds_the_spill_or_copies(reach).is_empty(),
     )))
 }
 

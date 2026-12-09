@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -85,6 +86,7 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
         fs::create_dir(folder)?;
     }
     write_file(&image.join("image"), b"an image")?;
+    fs::set_permissions(image.join("image"), fs::Permissions::from_mode(0o444))?;
     let named = directory.join("named");
     write_file(&named, DETECTED)?;
     let outside = directory.join("outside");
@@ -132,6 +134,7 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
             "truncate the path named: refused by the system call filter",
             "make a file in the image's directory: refused",
             "make a file in the copy directory: refused",
+            "copy the image: refused while confined",
             "make a file in the private spill directory: done",
             "replace a file in the private spill directory: refused by the system call filter",
             "remove a file in the private spill directory: done",
@@ -165,6 +168,48 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
         b"not given to the scan",
         "{REQUIREMENT}"
     );
+    Ok(())
+}
+
+fn reading_that_holds_the_spill_is_not_confined(
+    image: &Path,
+    files: &Path,
+    detected: &Path,
+) -> Outcome<()> {
+    const REQUIREMENT: &str = "debar scan Refuses To Start Where The System Cannot Confine It, Unless confinement.required Is Off";
+    let spill = files.join("spill-under-the-image");
+    fs::create_dir(&spill)?;
+    let spill_setting = format!("--spill.directory={}", spill.display());
+    let refused = debar_scan(image, &[&spill_setting], &[detected])?.output()?;
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED_TO_START),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    let refusal = text(&refused.stderr);
+    assert!(
+        refusal.contains("is read by the scan and holds")
+            && refusal.contains("confinement.required"),
+        "{REQUIREMENT}: {refusal}"
+    );
+    let unconfined = debar_scan(
+        image,
+        &[&spill_setting, "--confinement.required=false"],
+        &[detected],
+    )?
+    .output()?;
+    assert_eq!(
+        unconfined.status.code(),
+        Some(SOMETHING_DETECTED),
+        "{REQUIREMENT}: {unconfined:?}"
+    );
+    for record in results(&unconfined)? {
+        assert_eq!(
+            record.get("confinement").and_then(Value::as_str),
+            Some("unconfined"),
+            "{REQUIREMENT}: {record}"
+        );
+    }
     Ok(())
 }
 
@@ -216,7 +261,9 @@ fn named_descriptors_are_scanned_only_when_read_only_files_or_pipes() -> Outcome
         &detected,
         Stdio::from(OwnedFd::from(socket)),
     )?;
-    for refused in [writable, a_socket] {
+    let a_pipe =
+        scanned_through_descriptor_seven(&compiled.image, "<&0", &detected, Stdio::piped())?;
+    for refused in [writable, a_socket, a_pipe] {
         assert_eq!(
             refused.status.code(),
             Some(REFUSED_TO_START),
@@ -245,8 +292,7 @@ fn debar_scan_runs_confined_where_the_system_can_confine_it() -> Outcome<()> {
     write_file(&packed, &xz_file(&archive, Check::Crc32))?;
     let plain = files.join("plain");
     write_file(&plain, DETECTED)?;
-    let spill = files.join("spill");
-    fs::create_dir(&spill)?;
+    let spill = scratch_directory("confinement-confined-spill")?;
     let scanned_spilling_into = |spill: &Path| -> Outcome<Output> {
         let spill_setting = format!("--spill.directory={}", spill.display());
         Ok(debar_scan(
@@ -352,6 +398,7 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
     }
     let records = results(&unconfined)?;
     assert_eq!(records.len(), 1, "{REQUIREMENT}: {unconfined:?}");
+    reading_that_holds_the_spill_is_not_confined(&compiled.image, &files, &detected)?;
     for record in &records {
         assert_eq!(
             record["confinement"], "unconfined",

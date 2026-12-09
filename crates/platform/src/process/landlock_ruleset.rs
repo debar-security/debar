@@ -98,11 +98,17 @@ impl LandlockRuleset {
     }
 
     pub(super) fn allow_reading_what_is_at(&mut self, path: &Path) -> io::Result<()> {
-        let opened = OpenOptions::new()
+        let Ok(opened) = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
-            .open(path)?;
-        let kind = opened.metadata()?.file_type();
+            .open(path)
+        else {
+            return Ok(());
+        };
+        let Ok(found) = opened.metadata() else {
+            return Ok(());
+        };
+        let kind = found.file_type();
         if kind.is_dir() {
             self.allow_on(&opened, READING)
         } else if kind.is_file() {

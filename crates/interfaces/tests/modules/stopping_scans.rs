@@ -334,6 +334,7 @@ impl Scanned {
             image: String::new(),
             settings: String::new(),
             confinement: ConfinementInForce::Unconfined,
+            newer_image_refused: None,
         };
         serde_json::from_str(&json_line(&result, &provenance)).unwrap()
     }

@@ -581,6 +581,7 @@ pub struct Provenance {
     pub image: String,
     pub settings: String,
     pub confinement: ConfinementInForce,
+    pub newer_image_refused: Option<String>,
 }
 
 const fn confinement_word(confinement: ConfinementInForce) -> &'static str {
@@ -648,6 +649,9 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
         "confinement".to_owned(),
         json!(confinement_word(provenance.confinement)),
     );
+    if let Some(refused) = &provenance.newer_image_refused {
+        record.insert("newer_image_refused".to_owned(), json!(refused));
+    }
     Value::Object(record)
         .to_string()
         .chars()
@@ -712,6 +716,13 @@ pub fn text_line(result: &FileResult, provenance: &Provenance) -> String {
         escaped_for_text(&provenance.settings),
         confinement_word(provenance.confinement)
     );
+    if let Some(refused) = &provenance.newer_image_refused {
+        let _ = write!(
+            line,
+            " [newer image refused: {}]",
+            escaped_for_text(refused)
+        );
+    }
     line
 }
 
@@ -883,7 +894,30 @@ mod tests {
             image: String::new(),
             settings: String::new(),
             confinement: ConfinementInForce::Confined,
+            newer_image_refused: None,
         }
+    }
+
+    #[test]
+    fn a_result_names_a_newer_image_refused_beside_the_image_in_use() {
+        let result = FileResult::Skipped {
+            path: PathBuf::from("p"),
+            reason: SkipReason::Link,
+        };
+        let refused = Provenance {
+            image: "in-use".to_owned(),
+            newer_image_refused: Some(HOSTILE.to_owned()),
+            ..provenance()
+        };
+        let parsed: Value = serde_json::from_str(&json_line(&result, &refused)).unwrap();
+        assert_eq!(parsed["image"], "in-use");
+        assert_eq!(parsed["newer_image_refused"], HOSTILE);
+        let text = text_line(&result, &refused);
+        assert!(text.contains("[image in-use, "), "{text}");
+        assert!(text.contains("[newer image refused: "), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+        let unrefused: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
+        assert!(unrefused.get("newer_image_refused").is_none());
     }
 
     #[test]

@@ -146,6 +146,7 @@ impl PerScanSettings<'_> {
             image: image.to_owned(),
             settings: self.settings_digest.clone(),
             confinement: confinement_in_force(),
+            newer_image_refused: self.scanner.image.refusal(),
         }
     }
 

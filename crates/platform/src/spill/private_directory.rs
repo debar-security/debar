@@ -234,8 +234,8 @@ fn take_the_lock(
     if !is_this_users_directory(&place.metadata()?) {
         return Ok(None);
     }
+    place.set_mode(ONLY_THIS_USER)?;
     let directory = place.opened_for_reading()?;
-    directory.set_mode(ONLY_THIS_USER)?;
     let mode = directory.metadata()?.mode() & PERMISSION_BITS;
     if mode != ONLY_THIS_USER {
         return Err(io::Error::other(format!(

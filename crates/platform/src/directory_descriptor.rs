@@ -48,7 +48,8 @@ impl DirectoryDescriptor {
     }
 
     pub(crate) fn set_mode(&self, mode: libc::mode_t) -> io::Result<()> {
-        self.opened.set_permissions(Permissions::from_mode(mode))
+        let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
+        std::fs::set_permissions(through_the_descriptor, Permissions::from_mode(mode))
     }
 
     pub(crate) fn open_child_place(&self, name: &OsStr) -> io::Result<Self> {

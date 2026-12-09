@@ -30,8 +30,9 @@ use crate::threads::{ThreadsError, start_thread};
 
 pub use confinement::{
     Confinement, ConfinementInForce, InheritedDescriptors, MissingFilter, OnlyTheStandardStreams,
-    ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,
-    confinement_in_force, hide_the_confinement_filters_from_this_process,
+    ReadingHolds, ScannerReach, close_the_inherited_descriptors, confine_this_process,
+    confine_this_scanner, confinement_in_force, hide_the_confinement_filters_from_this_process,
+    reading_that_holds_the_spill_or_copies,
 };
 
 pub use file_size_limit::{FileSizeLimit, limit_each_file_this_process_writes};
@@ -190,7 +191,7 @@ impl fmt::Display for ProcessError {
             }
             Self::NamedDescriptorRefused { path } => write!(
                 formatter,
-                "{} names an inherited descriptor that is not a regular file or a pipe opened only for reading",
+                "{} names an inherited descriptor that is not a regular file opened only for reading",
                 path.display()
             ),
             Self::ConfinementNeedsOneThread { threads } => write!(

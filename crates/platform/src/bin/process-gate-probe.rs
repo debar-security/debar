@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
+use debar_platform::mapped_file::{
+    CopyRefusal, DeclaredLength, MappedFile, MappingError, MappingRules,
+};
 use debar_platform::process::{
     ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,
     confinement_in_force, hide_the_confinement_filters_from_this_process,
@@ -235,6 +238,8 @@ fn confined_scanner(
         .map_err(setup("make the private spill directory"))?;
     let confinement = confine_this_scanner(&ScannerReach {
         image_directory: image,
+        spill_directory: spill,
+        image_copy_directory: copies,
         private_spill_directory: Some(&private),
         named: &named,
         inherited: &inherited,
@@ -261,6 +266,10 @@ fn confined_scanner(
         "make a file in the copy directory",
         std::fs::File::create_new(copies.join("copy")),
     )?;
+    report(&format!(
+        "copy the image: {}",
+        copied_while_confined(&the_image, copies)
+    ));
     let spilled = private.join("spilled");
     attempt(
         "make a file in the private spill directory",
@@ -341,6 +350,25 @@ fn attempt_threads_programs_and_sockets(outside: &Path) -> Result<ExitCode, Prob
 
 const INHERITED_DESCRIPTOR: &str = "/proc/self/fd/7";
 const SIBLING: &str = "sibling";
+
+fn copied_while_confined(image: &Path, copies: &Path) -> String {
+    let rules = MappingRules {
+        copy_directory: copies,
+        largest_copied: u64::MAX,
+        declared_length: DeclaredLength {
+            prefix_bytes: 0,
+            of: |_| None,
+        },
+    };
+    match MappedFile::open_copied(image, &rules) {
+        Ok(_) => "done".to_owned(),
+        Err(MappingError::NotCopied {
+            refusal: CopyRefusal::WhileConfined,
+            ..
+        }) => "refused while confined".to_owned(),
+        Err(other) => format!("failed: {other}"),
+    }
+}
 
 fn open_or_closed(descriptor: &Path) -> &'static str {
     if std::fs::symlink_metadata(descriptor).is_ok() {

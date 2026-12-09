@@ -18,7 +18,7 @@ use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::process::{
     Confinement, InheritedDescriptors, MissingFilter, ScannerReach,
-    close_the_inherited_descriptors, confine_this_scanner,
+    close_the_inherited_descriptors, confine_this_scanner, reading_that_holds_the_spill_or_copies,
 };
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
@@ -378,7 +378,12 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
         }
     };
     let (image, given, paths) = asked;
-    match close_the_inherited_descriptors(&paths) {
+    let kept: Vec<PathBuf> = paths
+        .iter()
+        .chain(given.settings_file.as_ref())
+        .cloned()
+        .collect();
+    match close_the_inherited_descriptors(&kept) {
         Ok(inherited) => Ok((image, given, paths, inherited)),
         Err(error) => {
             eprintln!("debar: {}", terminal_safe(&error.to_string()));
@@ -497,6 +502,8 @@ fn confine_the_scan(
     };
     let reach = ScannerReach {
         image_directory: &image_directory,
+        spill_directory: &process.spill_directory,
+        image_copy_directory: &process.image_copy_directory,
         private_spill_directory: private_spill_directory.as_deref(),
         named: paths,
         inherited,
@@ -504,20 +511,34 @@ fn confine_the_scan(
     if let InheritedDescriptors::LeftOpen { reason } = inherited {
         eprintln!("debar: {}", terminal_safe(reason));
     }
+    for holding in reading_that_holds_the_spill_or_copies(&reach) {
+        eprintln!(
+            "debar: {} is read by the scan and holds {}, where scans spill or images are copied; choose a spill.directory and an image.copy-directory outside every directory scanned and the image's directory",
+            terminal_safe(&holding.read.display().to_string()),
+            terminal_safe(&holding.held.display().to_string())
+        );
+    }
     match confine_this_scanner(&reach) {
         Ok(Confinement::Whole { .. }) => Ok(()),
         Ok(Confinement::Unconfined { missing }) if process.confinement_required => Err(format!(
-            "refusing to scan unconfined: this system lacks {}; set confinement.required to false to scan unconfined",
+            "refusing to scan unconfined: its confinement lacks {}; set confinement.required to false to scan unconfined",
             missing_filters(&missing)
         )),
         Ok(Confinement::Unconfined { missing }) => {
             eprintln!(
-                "debar: scanning unconfined, as confinement.required is off: this system lacks {}",
+                "debar: scanning unconfined, as confinement.required is off: its confinement lacks {}",
                 missing_filters(&missing)
             );
             Ok(())
         }
-        Err(error) => Err(error.to_string()),
+        Err(error) if process.confinement_required => Err(error.to_string()),
+        Err(error) => {
+            eprintln!(
+                "debar: scanning unconfined, as confinement.required is off: {}",
+                terminal_safe(&error.to_string())
+            );
+            Ok(())
+        }
     }
 }
 
@@ -537,6 +558,9 @@ fn missing_filters(missing: &[MissingFilter]) -> String {
             MissingFilter::SystemCallFilter => "a system call filter (seccomp)",
             MissingFilter::InheritedDescriptorClosing => {
                 "a way to close the descriptors it inherited"
+            }
+            MissingFilter::ReadingApartFromSpillAndCopies => {
+                "a spill directory and an image copy directory outside every directory it reads"
             }
         })
         .collect();
