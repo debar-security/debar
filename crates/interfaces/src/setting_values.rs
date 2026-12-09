@@ -35,6 +35,9 @@ pub enum Kind {
     OutputFormat { default: OutputFormat },
     Threads,
     Directory { default: &'static str },
+    File { default: &'static str },
+    OptionalDirectory,
+    Versions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +48,9 @@ pub enum Value {
     Switch(bool),
     OutputFormat(OutputFormat),
     Threads(Threads),
-    Directory(PathBuf),
+    Path(PathBuf),
+    Absent,
+    Versions(Vec<(String, u32)>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +84,8 @@ pub enum Threads {
 pub const AUTO: &str = "auto";
 
 pub const UNBOUNDED: &str = "unbounded";
+
+pub const NONE: &str = "none";
 
 const SIZE_UNITS: [(&str, u64); 5] = [
     ("TiB", 1 << 40),
@@ -136,7 +143,11 @@ impl Kind {
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
             Self::Threads => Value::Threads(Threads::Auto),
-            Self::Directory { default } => Value::Directory(PathBuf::from(default)),
+            Self::Directory { default } | Self::File { default } => {
+                Value::Path(PathBuf::from(default))
+            }
+            Self::OptionalDirectory => Value::Absent,
+            Self::Versions => Value::Versions(Vec::new()),
         }
     }
 
@@ -153,7 +164,9 @@ impl Kind {
             Self::Switch { .. } => "switch",
             Self::OutputFormat { .. } => "choice",
             Self::Threads => "thread count",
-            Self::Directory { .. } => "directory",
+            Self::Directory { .. } | Self::OptionalDirectory => "directory",
+            Self::File { .. } => "file",
+            Self::Versions => "versions",
         }
     }
 
@@ -174,7 +187,9 @@ impl Kind {
             Self::Switch { .. } => "none, true or false",
             Self::OutputFormat { .. } => "none, one of the choices",
             Self::Threads => "threads, or auto for the cores this process may use",
-            Self::Directory { .. } => "none, an absolute path",
+            Self::Directory { .. } | Self::File { .. } => "none, an absolute path",
+            Self::OptionalDirectory => "none, an absolute path or none",
+            Self::Versions => "none, database:version pairs separated by commas, or none",
         }
     }
 
@@ -250,31 +265,21 @@ impl Kind {
                 .find(|format| format.name() == text)
                 .map(Value::OutputFormat)
                 .ok_or_else(not_of_its_kind),
-            Self::Directory { .. } => {
-                if text.starts_with('/') && !text.contains('\0') {
-                    Ok(Value::Directory(PathBuf::from(text)))
-                } else {
-                    Err(not_of_its_kind())
+            Self::Directory { .. } | Self::File { .. } => absolute_path(text)
+                .map(Value::Path)
+                .ok_or_else(not_of_its_kind),
+            Self::OptionalDirectory => {
+                if text == NONE {
+                    return Ok(Value::Absent);
                 }
+                absolute_path(text)
+                    .map(Value::Path)
+                    .ok_or_else(not_of_its_kind)
             }
-            Self::Threads => {
-                if text == AUTO {
-                    return Ok(Value::Threads(Threads::Auto));
-                }
-                match number_with_units(text, &NO_UNIT) {
-                    Number::Read(count) => {
-                        let count = usize::try_from(count)
-                            .ok()
-                            .filter(|count| *count <= MOST_SCANS_AT_ONCE)
-                            .ok_or_else(|| too_large(MOST_SCANS_AT_ONCE.to_string()))?;
-                        ThreadCount::new(count)
-                            .map(|count| Value::Threads(Threads::Count(count)))
-                            .ok_or_else(not_of_its_kind)
-                    }
-                    Number::TooLarge => Err(too_large(MOST_SCANS_AT_ONCE.to_string())),
-                    Number::Unreadable => Err(not_of_its_kind()),
-                }
-            }
+            Self::Versions => versions(text)
+                .map(Value::Versions)
+                .ok_or_else(not_of_its_kind),
+            Self::Threads => scans_at_once(text, &self.expected()),
         }
     }
 
@@ -290,7 +295,10 @@ impl Kind {
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
             | Self::Threads
-            | Self::Directory { .. } => &NO_UNIT,
+            | Self::Directory { .. }
+            | Self::File { .. }
+            | Self::OptionalDirectory
+            | Self::Versions => &NO_UNIT,
         }
     }
 
@@ -322,7 +330,13 @@ impl Kind {
             Self::Threads => {
                 format!("a whole number from 1 to {MOST_SCANS_AT_ONCE}, or {AUTO}")
             }
-            Self::Directory { .. } => "an absolute path, starting with /".to_owned(),
+            Self::Directory { .. } | Self::File { .. } => {
+                "an absolute path, starting with /".to_owned()
+            }
+            Self::OptionalDirectory => format!("an absolute path, starting with /, or {NONE}"),
+            Self::Versions => format!(
+                "database:version pairs separated by commas, such as daily:28200,main:63, or {NONE}"
+            ),
         }
     }
 
@@ -336,7 +350,19 @@ impl Kind {
             Value::OutputFormat(format) => return WrittenValue::Text(format.name().to_owned()),
             Value::Threads(Threads::Auto) => return WrittenValue::Text(AUTO.to_owned()),
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
-            Value::Directory(path) => return WrittenValue::Text(path.display().to_string()),
+            Value::Path(path) => return WrittenValue::Text(path.display().to_string()),
+            Value::Absent => return WrittenValue::Text(NONE.to_owned()),
+            Value::Versions(versions) => {
+                return WrittenValue::Text(if versions.is_empty() {
+                    NONE.to_owned()
+                } else {
+                    versions
+                        .iter()
+                        .map(|(name, version)| format!("{name}:{version}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                });
+            }
         };
         match self {
             Self::Size { .. }
@@ -353,7 +379,10 @@ impl Kind {
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
             | Self::Threads
-            | Self::Directory { .. } => WrittenValue::Number(amount),
+            | Self::Directory { .. }
+            | Self::File { .. }
+            | Self::OptionalDirectory
+            | Self::Versions => WrittenValue::Number(amount),
         }
     }
 }
@@ -431,6 +460,60 @@ fn with_largest_whole_unit(amount: u64, units: &[(&str, u64)]) -> String {
         .find(|(_, scale)| amount.checked_rem(*scale) == Some(0) && (amount != 0 || *scale == 1))
         .and_then(|(name, scale)| Some(format!("{}{name}", amount.checked_div(*scale)?)))
         .unwrap_or_else(|| amount.to_string())
+}
+
+fn absolute_path(text: &str) -> Option<PathBuf> {
+    (text.starts_with('/') && !text.contains('\0')).then(|| PathBuf::from(text))
+}
+
+fn versions(text: &str) -> Option<Vec<(String, u32)>> {
+    if text == NONE {
+        return Some(Vec::new());
+    }
+    text.split(',')
+        .map(|pair| {
+            let (name, version) = pair.split_once(':')?;
+            let name_is_plain = !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+            let version_is_digits =
+                !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit());
+            (name_is_plain && version_is_digits)
+                .then(|| {
+                    version
+                        .parse()
+                        .ok()
+                        .map(|version| (name.to_owned(), version))
+                })
+                .flatten()
+        })
+        .collect()
+}
+
+fn scans_at_once(text: &str, expected: &str) -> Result<Value, ValueNotTaken> {
+    let not_of_its_kind = || ValueNotTaken::NotOfItsKind {
+        expected: expected.to_owned(),
+    };
+    let too_large = || ValueNotTaken::TooLarge {
+        largest: MOST_SCANS_AT_ONCE.to_string(),
+    };
+    if text == AUTO {
+        return Ok(Value::Threads(Threads::Auto));
+    }
+    match number_with_units(text, &NO_UNIT) {
+        Number::Read(count) => {
+            let count = usize::try_from(count)
+                .ok()
+                .filter(|count| *count <= MOST_SCANS_AT_ONCE)
+                .ok_or_else(too_large)?;
+            ThreadCount::new(count)
+                .map(|count| Value::Threads(Threads::Count(count)))
+                .ok_or_else(not_of_its_kind)
+        }
+        Number::TooLarge => Err(too_large()),
+        Number::Unreadable => Err(not_of_its_kind()),
+    }
 }
 
 #[cfg(test)]

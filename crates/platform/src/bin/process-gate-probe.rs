@@ -145,15 +145,23 @@ fn sleeper() -> Command {
 
 fn confined(reading: &Path, writing: &Path, outside: &Path) -> Result<ExitCode, ProbeError> {
     helper(SHELL, "start a program")?;
+    std::fs::File::create_new(writing.join("made")).map_err(setup("make a file to write"))?;
     let confinement =
         confine_this_process(&[reading], &[writing]).map_err(setup("confine this process"))?;
     report(&format!("confinement {confinement:?}"));
     attempt("read inside", std::fs::read(reading.join("given")))?;
-    attempt("write inside", made(&writing.join("made")))?;
+    attempt(
+        "write a file made before",
+        written_into(&writing.join("made")),
+    )?;
+    attempt(
+        "make a file inside",
+        std::fs::File::create_new(writing.join("another")),
+    )?;
     attempt("read outside", std::fs::read(outside))?;
     attempt(
         "write where only reading is allowed",
-        made(&reading.join("made")),
+        written_into(&reading.join("given")),
     )?;
     attempt(
         "change a file's permissions",
@@ -171,8 +179,11 @@ fn confined(reading: &Path, writing: &Path, outside: &Path) -> Result<ExitCode, 
     Ok(ExitCode::SUCCESS)
 }
 
-fn made(path: &Path) -> std::io::Result<()> {
-    std::fs::File::create_new(path)?.write_all(b"made")
+fn written_into(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .write_all(b"written")
 }
 
 fn helper(program: &str, step: &'static str) -> Result<(), ProbeError> {

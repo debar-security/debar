@@ -12,12 +12,24 @@ use debar_scan::{
 
 use debar_matching::{
     DEFAULT_LIVE_CHOICES, DEFAULT_SECOND_PASS_PROGRAMS, DEFAULT_STACK_ENTRIES,
-    DEFAULT_STEPS_PER_START, DEFAULT_WHOLE_OBJECT_BYTES,
+    DEFAULT_STEPS_PER_START, DEFAULT_WAITING_CANDIDATES, DEFAULT_WHOLE_OBJECT_BYTES,
 };
 
 use crate::setting_values::{Amount, Kind, OutputFormat};
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = debar_scan::DEFAULT_SPILL_DIRECTORY;
+pub const DEFAULT_IMAGE_PATH: &str = "/var/lib/debar/image";
+pub const DEFAULT_UPDATE_DIRECTORY: &str = "/var/lib/debar/updates";
+pub const DEFAULT_MAX_AGE_MILLISECONDS: u64 = 3 * 24 * 60 * 60 * 1000;
+pub const DEFAULT_COMPILE_MEMORY: u64 = 5 << 30;
+pub const LARGEST_COMPILE_MEMORY: u64 = 1 << 40;
+pub const DEFAULT_COMPILE_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
+pub const DEFAULT_DOWNLOAD_SIZE: u64 = 512 << 20;
+pub const LARGEST_DOWNLOAD_SIZE: u64 = 64 << 30;
+pub const DEFAULT_DOWNLOAD_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
+pub const DEFAULT_IMAGE_SIZE: u64 = 2 << 30;
+pub const DEFAULT_KEEP_PREVIOUS: u64 = 1;
+pub const LARGEST_IMAGE_SIZE: u64 = 1 << 40;
 pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = debar_platform::mapped_file::DEFAULT_COPY_DIRECTORY;
 pub const DEFAULT_LARGEST_IMAGE_COPIED: u64 = debar_platform::mapped_file::DEFAULT_LARGEST_COPIED;
 const LARGEST_IMAGE_COPIED_TAKEN: u64 = 1024 * 1024 * 1024 * 1024;
@@ -32,6 +44,8 @@ pub enum Scope {
     Spill,
     Threads,
     Walk,
+    Update,
+    Confinement,
 }
 
 impl Scope {
@@ -46,6 +60,8 @@ impl Scope {
             Self::Spill => "spill",
             Self::Threads => "threads",
             Self::Walk => "walk",
+            Self::Update => "update",
+            Self::Confinement => "confinement",
         }
     }
 
@@ -53,7 +69,12 @@ impl Scope {
     pub const fn changes_results(self) -> bool {
         match self {
             Self::Limits | Self::Memory | Self::Matching | Self::Walk => true,
-            Self::Image | Self::Output | Self::Spill | Self::Threads => false,
+            Self::Output
+            | Self::Spill
+            | Self::Threads
+            | Self::Image
+            | Self::Update
+            | Self::Confinement => false,
         }
     }
 
@@ -61,7 +82,13 @@ impl Scope {
     pub const fn reaches_the_scan_core(self) -> bool {
         match self {
             Self::Limits | Self::Memory | Self::Matching => true,
-            Self::Image | Self::Output | Self::Spill | Self::Threads | Self::Walk => false,
+            Self::Output
+            | Self::Spill
+            | Self::Threads
+            | Self::Walk
+            | Self::Image
+            | Self::Update
+            | Self::Confinement => false,
         }
     }
 }
@@ -89,6 +116,7 @@ pub enum SettingId {
     RegularExpressionInstructionsPerStep,
     WholeObjectBytes,
     SecondPassPrograms,
+    WaitingCandidates,
     ProducedBytes,
     Decoder,
     ExtraSize,
@@ -102,6 +130,18 @@ pub enum SettingId {
     ScansAtOnce,
     WalkDepth,
     SpillDirectory,
+    ImagePath,
+    UpdateDirectory,
+    OwnDatabases,
+    MinimumVersions,
+    MaxAge,
+    CompileMemory,
+    CompileTime,
+    DownloadSize,
+    DownloadTime,
+    ImageSize,
+    KeepPrevious,
+    ConfinementRequired,
     ImageCopyDirectory,
     ImageLargestCopied,
 }
@@ -172,7 +212,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 36] {
+pub fn settings_table() -> [Setting; 49] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -475,7 +515,7 @@ pub fn settings_table() -> [Setting; 36] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_WHOLE_OBJECT_BYTES),
             },
-            does: "The most bytes of one object held in memory while regular expressions and byte comparisons are matched over it whole; a larger object whose bytes are not already in memory is not held whole and is read again as matching needs it, and one already in memory is matched where it is. Detections are the same at any value in scans that reach no limit; reading part of an object again within one search, and producing its bytes again, such as decoding them, count against `limits.scan-time`, so a smaller value can reach the scan time limit sooner, and `scan-time` is then named among the limits reached.",
+            does: "The most bytes of one object held in memory while regular expressions and byte comparisons are matched over it whole; a larger object whose bytes are not already in memory is not held whole and is read again as matching needs it, and one already in memory is matched where it is. The same amount bounds the bytes held back for a signature candidate waiting for bytes far ahead, such as a subsignature placed anywhere in a section: past it, the candidate's bytes are released and read again when it is verified. Detections are the same at any value in scans that reach no limit; reading part of an object again within one search, and producing its bytes again, such as decoding them, count against `limits.scan-time`, so a smaller value can reach the scan time limit sooner, and `scan-time` is then named among the limits reached.",
             bound: Bound::Resource {
                 bounds: "the memory one scan holds for matching an object whole",
                 sizing: "peak memory per scan grows by up to this amount, or one 128 KiB page; a lower value reads a larger object again for each regular expression, which costs processor time. At `unbounded`, an object is held whole, as large as `limits.file-size` lets it be",
@@ -495,6 +535,22 @@ pub fn settings_table() -> [Setting; 36] {
             bound: Bound::Resource {
                 bounds: "the memory of the second pass's index",
                 sizing: "the index grows in proportion to the programs it holds, and the `logical_state_bound` example of `debar-matching` prints its largest size at the default; a lower value costs processor time on objects whose first pass arms many signatures",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WaitingCandidates,
+            scope: Scope::Memory,
+            setting: "waiting-candidates",
+            kind: Kind::Count {
+                unit: "candidates",
+                default: Amount::Bounded(DEFAULT_WAITING_CANDIDATES),
+            },
+            does: "The most signature candidates one object's pattern matching keeps waiting for bytes far ahead, such as a subsignature placed by a range running to the end of a section or of the object, together with the later candidates of the same signature held behind them. A waiting candidate holds none of the object's bytes: when it is verified, the bytes it needs are read again. Past this count every waiting and held candidate is given up, so a signature that needed one can go undetected; `waiting-candidates` is named among the limits reached and the scan is not complete. Candidates that wait no further than 4 KiB past their anchor, and those that find a type, never count against it.",
+            bound: Bound::Resource {
+                bounds: "the memory one scan holds for candidates waiting far ahead",
+                sizing: "each waiting or held candidate takes up to about 200 bytes, so peak memory per scan grows by up to about 6 MiB at the default; a lower value gives up waiting signatures sooner, and costs no processor time or disk. Reading a waiting candidate's bytes again costs processor time in proportion to the bytes it needs. At `unbounded`, as many candidates wait as a file's signatures produce",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -673,6 +729,181 @@ pub fn settings_table() -> [Setting; 36] {
                 bounds: "the filesystem that holds the bytes scans spill",
                 sizing: "that filesystem needs room for what scans spill at once; where it is kept in memory, the spill is memory beside the scans' own",
             },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ImagePath,
+            scope: Scope::Image,
+            setting: "path",
+            kind: Kind::File {
+                default: DEFAULT_IMAGE_PATH,
+            },
+            does: "The compiled image `debar update` publishes, by one rename of a whole generation's image over this path. It must be on the same filesystem as `update.directory`, in a folder only this user may write.",
+            bound: Bound::Resource {
+                bounds: "where the one published image is",
+                sizing: "the image takes about twice its databases' size on disk, shared by a hard link with its generation",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::UpdateDirectory,
+            scope: Scope::Update,
+            setting: "directory",
+            kind: Kind::Directory {
+                default: DEFAULT_UPDATE_DIRECTORY,
+            },
+            does: "Where `debar update` keeps each generation (an image with the verified databases and the own databases it was built from) and its lock. It must be owned by this user and writable by no other.",
+            bound: Bound::Resource {
+                bounds: "the filesystem holding every generation",
+                sizing: "each generation holds its image and the databases that changed; an update refuses to start without room for its downloads and for the image and account it compiles, each as large as `update.image-size`",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::OwnDatabases,
+            scope: Scope::Update,
+            setting: "own-databases",
+            kind: Kind::OptionalDirectory,
+            does: "A folder of the operator's own unsigned signature files, copied into each generation and compiled with the publisher's databases. They are taken from nowhere else. It must be owned by this user and writable by no other.",
+            bound: Bound::Resource {
+                bounds: "the operator's own files compiled into each image",
+                sizing: "each file is read whole, up to `update.download-size`, and copied into each generation",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::MinimumVersions,
+            scope: Scope::Update,
+            setting: "minimum-versions",
+            kind: Kind::Versions,
+            does: "The lowest version of each database `debar update` takes, beside the version the current generation holds and the one this release was tested with; a database below any of them is refused.",
+            bound: Bound::Resource {
+                bounds: "how far back a source may take a database",
+                sizing: "it costs nothing; it only refuses",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::MaxAge,
+            scope: Scope::Update,
+            setting: "max-age",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_MAX_AGE_MILLISECONDS),
+            },
+            does: "The oldest the newest signed database in a set, and each database its publisher moves often (daily), may be for `debar update` to take the set, by the time its publisher signed it; `unbounded` takes a frozen set on purpose.",
+            bound: Bound::Resource {
+                bounds: "how stale a set of databases may be when it is taken",
+                sizing: "it costs nothing; it only refuses",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::CompileMemory,
+            scope: Scope::Update,
+            setting: "compile-memory",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_COMPILE_MEMORY,
+                largest: LARGEST_COMPILE_MEMORY,
+            },
+            does: "The memory the compiler's own process may reserve; it sets this limit on itself before it reads a byte, and a compile that reaches it fails the update.",
+            bound: Bound::Resource {
+                bounds: "the address space of the compiler's process",
+                sizing: "the compile of the official databases reserves most of it; it is returned when the compile ends",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::CompileTime,
+            scope: Scope::Update,
+            setting: "compile-time",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_COMPILE_TIME_MILLISECONDS),
+            },
+            does: "How long the compiler's process may run before `debar update` ends it and fails the update.",
+            bound: Bound::Resource {
+                bounds: "the time one compile may take",
+                sizing: "the compile takes processor time in proportion to the databases' signatures",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::DownloadSize,
+            scope: Scope::Update,
+            setting: "download-size",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_DOWNLOAD_SIZE,
+                largest: LARGEST_DOWNLOAD_SIZE,
+            },
+            does: "The most bytes `debar update` reads from one source folder, every file it takes together; more fails the update.",
+            bound: Bound::Resource {
+                bounds: "the bytes taken in from one source folder",
+                sizing: "each file taken is held in memory while it is verified",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::DownloadTime,
+            scope: Scope::Update,
+            setting: "download-time",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_DOWNLOAD_TIME_MILLISECONDS),
+            },
+            does: "How long `debar update` may take to list and read one source folder, every file together; a listing or read still blocked then, as on a stalled shared filesystem, fails the update and releases its locks.",
+            bound: Bound::Resource {
+                bounds: "the time one source folder is taken in for",
+                sizing: "a read left blocked holds one thread until it returns",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ImageSize,
+            scope: Scope::Update,
+            setting: "image-size",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_IMAGE_SIZE,
+                largest: LARGEST_IMAGE_SIZE,
+            },
+            does: "The largest image `debar update` accepts. The compiler refuses a larger image before writing it, and cannot write any file larger, so a compile that would fails the update. An update refuses to start without room for its downloads and twice this much, for the image and the account the compile writes. Keep it no larger than `image.largest-copied` where the image is copied before it is mapped, or an image the update accepts could be refused at start.",
+            bound: Bound::Resource {
+                bounds: "the size of each file the compile writes, the image among them",
+                sizing: "the official databases compile to an image of about 493MiB; each generation holds one image",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::KeepPrevious,
+            scope: Scope::Update,
+            setting: "keep-previous",
+            kind: Kind::BoundedCount {
+                unit: "generations",
+                default: DEFAULT_KEEP_PREVIOUS,
+            },
+            does: "How many earlier generations `debar update` keeps beside the current one, the newest first, as rollback targets; after each publish it removes every other generation in `update.directory`, an unpublished one left by a crash among them.",
+            bound: Bound::Resource {
+                bounds: "the generations kept in `update.directory`",
+                sizing: "each generation holds its image, about 493MiB for the official databases, and the databases that changed",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ConfinementRequired,
+            scope: Scope::Confinement,
+            setting: "required",
+            kind: Kind::Switch { default: true },
+            does: "Whether Debar refuses to go on when the operating system cannot confine it. It is on unless the operator turns it off: `debar update` then refuses to compile where the system cannot confine the compile, since an unconfined compiler that a crafted database exploits could open any file this user can, another process's memory among them. Off, the compile runs unconfined and the update says so.",
+            bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },

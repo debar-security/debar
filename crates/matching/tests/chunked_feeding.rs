@@ -99,7 +99,7 @@ fn outcomes_described(
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut scan = PatternScan::new(image, request, || Ok(None)).unwrap();
+    let mut scan = PatternScan::new(image, request, object, || Ok(None)).unwrap();
     loop {
         fed_in_chunks(&mut scan, object, chunks);
         let outcomes = match scan.finish().unwrap() {
