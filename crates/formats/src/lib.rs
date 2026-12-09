@@ -61,7 +61,7 @@ pub use executable_layout::{ExecutableIcons, executable_icons, executable_layout
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
-pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
+pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{
     HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder, LzmaProperties, LzmaStop,

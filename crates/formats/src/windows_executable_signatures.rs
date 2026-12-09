@@ -11,7 +11,7 @@ use crate::authenticode::{
     ListedCertificate, ReadCertificate, RoomToHold, TrustStore,
 };
 use crate::context::{ModuleContext, SignatureTrust};
-use crate::held_bytes::ChargedRoom;
+use crate::held_bytes::{ChargedRoom, SignatureTrustMemory};
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -237,12 +237,12 @@ impl<'o> EmbeddedCertificates<'o> {
             }
         }
         let bookkeeping = TrustStore::bookkeeping_bytes(held.trust.rules.len(), held.held.len());
-        let Some(_bookkeeping_room) = context.charge(bookkeeping) else {
-            context.reached_silently(Limit::MostProducedBytesHeld);
+        let Some(_bookkeeping_room) = held.trust.memory.room_for(bookkeeping) else {
+            context.reached_silently(Limit::SignatureTrustMemory);
             return Ok(None);
         };
-        let room = RoomTheStoreMakes {
-            context,
+        let room = RoomTrustHolds {
+            memory: &held.trust.memory,
             refused: Cell::new(false),
         };
         let judgement = list.judge(
@@ -254,7 +254,7 @@ impl<'o> EmbeddedCertificates<'o> {
             &room,
         )?;
         if room.refused.get() {
-            context.reached_silently(Limit::MostProducedBytesHeld);
+            context.reached_silently(Limit::SignatureTrustMemory);
         }
         Ok(match judgement {
             Judgement::Trusted => Some(ModuleOutput::ObjectTrusted {
@@ -268,14 +268,14 @@ impl<'o> EmbeddedCertificates<'o> {
     }
 }
 
-struct RoomTheStoreMakes<'c, 's> {
-    context: &'c ModuleContext<'s>,
+struct RoomTrustHolds<'m> {
+    memory: &'m SignatureTrustMemory,
     refused: Cell<bool>,
 }
 
-impl RoomToHold for RoomTheStoreMakes<'_, '_> {
+impl RoomToHold for RoomTrustHolds<'_> {
     fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
-        let room = self.context.charge(bytes);
+        let room = self.memory.room_for(bytes);
         if room.is_none() {
             self.refused.set(true);
         }
@@ -312,8 +312,8 @@ impl HeldCertificates {
             let more = self.held.capacity().max(FEWEST_HELD_AT_ONCE);
             let bytes =
                 u64::try_from(more.saturating_mul(HELD_CERTIFICATE_BYTES)).unwrap_or(u64::MAX);
-            let Some(room) = context.charge(bytes) else {
-                context.reached_silently(Limit::MostProducedBytesHeld);
+            let Some(room) = self.trust.memory.room_for(bytes) else {
+                context.reached_silently(Limit::SignatureTrustMemory);
                 return Ok(None);
             };
             self.rooms.push(room);

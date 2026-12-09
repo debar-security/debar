@@ -11,7 +11,7 @@ use std::rc::Rc;
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule,
     HELD_CERTIFICATE_BYTES, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Production,
-    Room, SignatureTrust, StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
+    Room, SignatureTrust, SignatureTrustMemory, StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -134,6 +134,7 @@ fn context(
         rules: Rc::new(rules),
         moment,
         work: trust_work,
+        memory: SignatureTrustMemory::default(),
     }))
 }
 

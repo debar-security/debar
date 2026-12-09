@@ -336,6 +336,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::LargestVbaModule => SettingId::VbaModuleSize,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
+        Limit::SignatureTrustMemory => SettingId::SignatureTrust,
         Limit::LargestDecoderHistory => SettingId::Decoder,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::IconGroupEntries => SettingId::IconGroupEntries,

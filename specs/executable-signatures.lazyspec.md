@@ -46,7 +46,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 - A signature whose algorithm identifier is declared 16 MiB long adds less than 1 MiB to a scan's peak heap over the same file with a certificate table that is not read.
 - So does a signature embedding 20,000 copies of one certificate.
-- What the trust check keeps for each distinct embedded certificate, and its bookkeeping while judging them, counts against `memory.produced-bytes`; a signature whose certificates do not fit there does not trust the executable, which is scanned as any other, and no limit is named.
+- What the trust check keeps for each distinct embedded certificate, and its bookkeeping while judging them, counts against `memory.signature-trust`, never against `memory.produced-bytes`; a signature whose certificates do not fit there does not trust the executable, which is scanned as any other, and `memory.signature-trust` is named as a limit reached.
 
 ## A Windows Executable Whose Signature Verifies Through A Trusting Rule Is Trusted And Not Scanned
 
@@ -61,7 +61,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - Once `limits.certificate-trust-time` is spent, the executable is untrusted and scanned as any other, and no limit is named.
 - Once `limits.certificate-trust-time` is spent, including when a regular expression in a certificate table cannot reserve the work it needs, no later executable in the same scan is trusted by its signature.
 - The scan's own work, file-count and scan-size allowances are the same with `matching.certificate-trust` on and off, so blocking and every detection outside an executable trusted by its signature come out alike.
-- A file holding no executable trusted by its signature gives the same verdict, detections and limits reached with `matching.certificate-trust` on and off.
+- A file holding no executable trusted by its signature gives the same verdict, detections and limits reached with `matching.certificate-trust` on and off, but for `memory.signature-trust`, named with it on when a judgement did not fit.
 - An executable whose bytes would have to be produced again to be read once more, such as one in a PDF stream that `memory.produced-bytes` leaves no room to hold, is never judged for trust and is scanned as with `matching.certificate-trust` off.
 - Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512; a signature, countersignature or certificate naming any other digest or signature algorithm does not trust the executable.
 - A signature written with leading zero bytes verifies when, without them, it is at most one byte shorter than the key's modulus.

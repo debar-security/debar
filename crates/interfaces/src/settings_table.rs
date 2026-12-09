@@ -5,8 +5,9 @@ use debar_scan::{
     DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_CERTIFICATE_TRUST,
     DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES,
     DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
-    DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
-    DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
+    DEFAULT_MOST_SIGNATURE_TRUST_MEMORY, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
+    DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
+    LARGEST_DECODER_HISTORY_TAKEN,
 };
 
 use debar_matching::{
@@ -121,6 +122,7 @@ pub enum SettingId {
     SecondPassPrograms,
     WaitingCandidates,
     ProducedBytes,
+    SignatureTrust,
     Decoder,
     EveryMatch,
     PotentiallyUnwanted,
@@ -214,7 +216,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 50] {
+pub fn settings_table() -> [Setting; 51] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -599,6 +601,21 @@ pub fn settings_table() -> [Setting; 50] {
             bound: Bound::Resource {
                 bounds: "the memory one scan holds for produced content",
                 sizing: "peak memory per scan grows by up to this amount, a PDF's object streams held for the rest of their document included, plus up to 512.5KiB the scan's byte store works in once a module first produces into it (its top two 128KiB chunks, 128KiB of opened spill pages and one sealed chunk), at any value of this setting; a lower value costs processor time to produce content again: a PDF of 40 object streams of 1MiB each takes 1.6 times the processor instructions at 16MiB and 1.9 times at 2MiB or 0B that it takes at `unbounded`, and one object stream of 32 scripts of 64KiB takes 1.4 times at 2MiB, 2.5 times at 128KiB, where what the stream's decoding keeps between scripts no longer fits beside each script and each is decoded from the stream's start, and 4.1 times at 0B, where each script larger than the room is decoded from its stream's start, and one object stream of 100 objects of 320KiB, wider than what is read of the stream at once to find them, takes 15 times at 16MiB, 2MiB or 128KiB and 16 times at 0B, where the stream is decoded again from its start to find each object, as counted by `valgrind --tool=cachegrind` over `debar matched-content`. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::SignatureTrust,
+            scope: Scope::Memory,
+            setting: "signature-trust",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
+            },
+            does: "The most memory one scan holds at once to judge whether a Windows executable's signature trusts it: a record for each distinct certificate the signature embeds, the bookkeeping of the chain search, and the copies of a certificate, its signature and the signed attributes made while one is verified; a signature whose judgement does not fit does not trust the executable, which is scanned as any other, and the limit is named",
+            bound: Bound::Resource {
+                bounds: "the memory one scan holds to judge a Windows executable's signature",
+                sizing: "memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the 40 largest certificate tables among 4,956 signed Windows executables measured needed at most 4,446 bytes to be judged, so the default of 256 KiB is over 50 times that",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

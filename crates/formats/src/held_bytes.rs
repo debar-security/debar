@@ -21,6 +21,35 @@ impl ProducedBytesHeld {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SignatureTrustMemory {
+    held: ProducedBytesHeld,
+    most: Option<u64>,
+}
+
+impl SignatureTrustMemory {
+    #[must_use]
+    pub fn bounded_by(most: Option<u64>) -> Self {
+        Self {
+            held: ProducedBytesHeld::default(),
+            most,
+        }
+    }
+
+    #[must_use]
+    pub fn held(&self) -> u64 {
+        self.held.bytes()
+    }
+
+    #[must_use]
+    pub fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
+        let fits = self
+            .most
+            .is_none_or(|most| self.held.bytes().saturating_add(bytes) <= most);
+        fits.then(|| ChargedRoom::charged_to(&self.held, bytes))
+    }
+}
+
 #[derive(Debug)]
 pub struct HeldBytes {
     bytes: Vec<u8>,

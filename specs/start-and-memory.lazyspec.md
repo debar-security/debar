@@ -46,4 +46,4 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - Both scans keep their time limit and limit on reading, so a scan that stops only because fewer produced bytes are held is seen differently.
 - Known exception, a defect (#92): an OLE2 whose VBA `dir` stream cannot be held leaves out its VBA project text; it names the held-bytes limit, and the scan holding none may end on that limit where the other completes.
 - Known exception, a defect (#203): content produced again is decoded again, such as a PDF stream through its filters, and that work counts against the scan's time limit, so a scan holding fewer produced bytes can stop on that limit, seeing alike up to the stop.
-- Known exception, by design: a Windows executable's signature trusts it only when what the trust check keeps fits within `memory.produced-bytes`; otherwise the executable is scanned as any other, so a signed executable trusted holding produced bytes without bound is scanned, and may be detected, holding none.
+- A Windows executable its signature trusts holding produced bytes without bound is trusted holding none.

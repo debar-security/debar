@@ -838,55 +838,76 @@ fn trust_beyond_the_held_room(requirement: &str) {
     let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(&chain));
     let (directory, compiled) = root_trusted("executable-signatures-held-room", &chain, None);
     let moment = validity_time_setting(WHILE_VALID);
-    let roomy = native_scan(
-        &compiled.image,
-        &directory,
-        std::slice::from_ref(&moment),
-        &signed,
-    );
-    assert_eq!(roomy["verdict"], "clean", "{requirement}: within the room");
-    let cramped = native_scan(
+    let holding_no_produced_bytes = native_scan(
         &compiled.image,
         &directory,
         &[moment, "--memory.produced-bytes=0B".to_owned()],
         &signed,
     );
-    assert_eq!(cramped["verdict"], "detected", "{requirement}: {cramped}");
-    let room_for_the_held_certificates_alone = native_scan(
-        &compiled.image,
-        &directory,
-        &[
-            validity_time_setting(WHILE_VALID),
-            format!(
-                "--memory.produced-bytes={}B",
-                ROOM_FOR_FOUR_HELD_CERTIFICATES + 1
-            ),
-        ],
-        &signed,
-    );
     assert_eq!(
-        room_for_the_held_certificates_alone["verdict"], "detected",
-        "{requirement}: room for the held certificates alone refuses the certificate budget as a whole: {room_for_the_held_certificates_alone}"
-    );
-    assert_eq!(
-        cramped["detections"][0]["name"], MARKER,
-        "{requirement}: {cramped}"
+        holding_no_produced_bytes["verdict"], "clean",
+        "{requirement}: trust is judged outside memory.produced-bytes: {holding_no_produced_bytes}"
     );
     for room in [
         "0B".to_owned(),
         format!("{}B", ROOM_FOR_FOUR_HELD_CERTIFICATES + 1),
     ] {
-        alike_with_trust_on_and_off(
+        let settings = [
+            validity_time_setting(WHILE_VALID),
+            format!("--memory.signature-trust={room}"),
+        ];
+        let cramped = native_scan(&compiled.image, &directory, &settings, &signed);
+        assert_eq!(
+            (&cramped["verdict"], &cramped["detections"][0]["name"]),
+            (&serde_json::json!("detected"), &serde_json::json!(MARKER)),
+            "{requirement}: an executable whose judgement does not fit {room} is scanned as any other: {cramped}"
+        );
+        alike_but_for_the_trust_memory_named(
             requirement,
-            &format!("an executable whose certificates do not fit {room}, which names no limit"),
+            &format!("an executable whose judgement does not fit {room}"),
             (&compiled.image, &directory),
-            &[
-                validity_time_setting(WHILE_VALID),
-                format!("--memory.produced-bytes={room}"),
-            ],
+            &settings,
             &signed,
         );
     }
+}
+
+fn alike_but_for_the_trust_memory_named(
+    requirement: &str,
+    case: &str,
+    (image, directory): (&Path, &Path),
+    settings: &[String],
+    input: &[u8],
+) {
+    let scanned = |trust: &str| {
+        let mut with_trust = settings.to_vec();
+        with_trust.push(format!("--matching.certificate-trust={trust}"));
+        native_scan(image, directory, &with_trust, input)
+    };
+    let (on, off) = (scanned("true"), scanned("false"));
+    let trust_memory_named = serde_json::json!({
+        "kind": "not-scanned",
+        "limit": "signature-trust-memory",
+        "setting": "memory.signature-trust",
+    });
+    let mut findings_with_trust_off = off["findings"].as_array().cloned().unwrap_or_default();
+    findings_with_trust_off.push(trust_memory_named);
+    let mut findings_with_trust_on = on["findings"].as_array().cloned().unwrap_or_default();
+    let sorted = |findings: &mut Vec<serde_json::Value>| {
+        findings.sort_by_key(ToString::to_string);
+    };
+    sorted(&mut findings_with_trust_off);
+    sorted(&mut findings_with_trust_on);
+    let mut detections = (native_detections(&on), native_detections(&off));
+    detections.0.sort();
+    detections.1.sort();
+    assert!(
+        on["verdict"] == off["verdict"]
+            && detections.0 == detections.1
+            && on["error"] == off["error"]
+            && findings_with_trust_on == findings_with_trust_off,
+        "{requirement}: {case} gives the same verdict, detections and limits reached with trust on and off, but for memory.signature-trust named with it on: {on} and {off}"
+    );
 }
 
 fn alike_with_trust_on_and_off(

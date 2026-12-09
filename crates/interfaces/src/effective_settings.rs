@@ -119,6 +119,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::SecondPassPrograms
             | SettingId::WaitingCandidates
             | SettingId::ProducedBytes
+            | SettingId::SignatureTrust
             | SettingId::Decoder
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
@@ -211,6 +212,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::SecondPassPrograms
             | SettingId::WaitingCandidates
             | SettingId::ProducedBytes
+            | SettingId::SignatureTrust
             | SettingId::Decoder
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
@@ -645,6 +647,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
+        (SettingId::SignatureTrust, Value::Amount(amount)) => {
+            limits.most_signature_trust_memory = amount.limit();
+        }
         (SettingId::Decoder, Value::Amount(amount)) => {
             if let Some(largest) = amount.limit() {
                 limits.largest_decoder_history = largest;
@@ -702,6 +707,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::SecondPassPrograms
             | SettingId::WaitingCandidates
             | SettingId::ProducedBytes
+            | SettingId::SignatureTrust
             | SettingId::Decoder
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted

@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use debar_formats::{
     ByteStore, ChargedRoom, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule,
-    ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Production, Room, SignatureTrust,
-    StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
+    Limit, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Production, Reached, Room,
+    SignatureTrust, SignatureTrustMemory, StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -116,12 +116,15 @@ struct Judged {
     listed: usize,
     every_one_read: bool,
     trusted: bool,
-    asked_to_give_back: u64,
+    limit_named: bool,
 }
 
-fn judged_beside(gives_back: bool) -> Judged {
+const MEMORY_FOR_THE_JUDGEMENT: u64 = 1024 * 1024;
+const TOO_LITTLE_FOR_THE_JUDGEMENT: u64 = 64;
+
+fn judged_beside_a_full_store(most_trust_memory: u64) -> Judged {
     let produced_bytes_held = ProducedBytesHeld::default();
-    let store = StoreHoldingEveryByte::filling(&produced_bytes_held, gives_back);
+    let store = StoreHoldingEveryByte::filling(&produced_bytes_held, false);
     let mut context = ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -155,6 +158,7 @@ fn judged_beside(gives_back: bool) -> Judged {
         rules: Rc::new(the_trusting_root()),
         moment: Some(JUDGED_AT),
         work: WorkMeter::unlimited(),
+        memory: SignatureTrustMemory::bounded_by(Some(most_trust_memory)),
     }));
     let object = Object::held(
         SIGNED_WITH_TRUST[SEED_SETTINGS..].to_vec(),
@@ -167,7 +171,7 @@ fn judged_beside(gives_back: bool) -> Judged {
         listed: 0,
         every_one_read: false,
         trusted: false,
-        asked_to_give_back: 0,
+        limit_named: false,
     };
     while let Some(output) = certificates.next(&mut context).unwrap() {
         match output {
@@ -177,25 +181,27 @@ fn judged_beside(gives_back: bool) -> Judged {
             _ => {}
         }
     }
-    judged.asked_to_give_back = store.asked_to_give_back.get();
+    judged.limit_named = context
+        .into_refusals()
+        .contains(&Reached::Silently(Limit::SignatureTrustMemory));
     judged
 }
 
 #[test]
-fn room_for_trust_is_made_by_the_store_giving_back_what_it_holds() {
-    let judged = judged_beside(true);
-    assert!(judged.asked_to_give_back > 0, "the store is asked for room");
+fn trust_is_judged_in_its_own_memory_however_full_the_store_of_produced_bytes_is() {
+    let judged = judged_beside_a_full_store(MEMORY_FOR_THE_JUDGEMENT);
     assert!(
         judged.trusted,
-        "trust is granted in the room the store made"
+        "trust is granted beside a store that holds every byte it may"
     );
+    assert!(!judged.limit_named, "no limit is named");
 }
 
 #[test]
-fn a_store_that_cannot_give_back_room_leaves_the_executable_untrusted_and_listed() {
-    let judged = judged_beside(false);
-    assert!(judged.asked_to_give_back > 0, "the store is asked for room");
-    assert!(!judged.trusted, "trust was granted without its room");
+fn a_judgement_past_its_memory_leaves_the_executable_untrusted_listed_and_names_the_limit() {
+    let judged = judged_beside_a_full_store(TOO_LITTLE_FOR_THE_JUDGEMENT);
+    assert!(!judged.trusted, "trust was granted without its memory");
+    assert!(judged.limit_named, "the trust memory limit is named");
     assert!(
         judged.listed >= 2 && judged.every_one_read,
         "every certificate is still listed for blocking: {}",

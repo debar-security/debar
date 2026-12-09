@@ -7,7 +7,7 @@ use acceptance::produced_bytes::{
     hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
     seen_by_signatures_within, shortest_scan_time_seen_whole,
 };
-use acceptance::root_trusted_executable::{MARKER, RootTrustedExecutable};
+use acceptance::root_trusted_executable::RootTrustedExecutable;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -628,16 +628,22 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
 
     let signed = RootTrustedExecutable::written_into(&directory.join("root-trusted")).unwrap();
     let trusted = signed.scanned_holding(UNBOUNDED).unwrap();
-    let scanned_instead = signed.scanned_holding(NONE_HELD).unwrap();
-    if trusted["verdict"] != "clean"
-        || scanned_instead["verdict"] != "detected"
-        || scanned_instead["detections"][0]["name"] != MARKER
-        || trusted.get("error").is_some()
-        || scanned_instead.get("error").is_some()
-    {
-        failures.push(format!(
-            "a signed executable is not trusted holding {UNBOUNDED} and scanned as any other holding {NONE_HELD}: {trusted} and {scanned_instead}"
-        ));
+    let trusted_holding_none = signed.scanned_holding(NONE_HELD).unwrap();
+    for scanned in [&trusted, &trusted_holding_none] {
+        if scanned["verdict"] != "clean"
+            || scanned["detections"]
+                .as_array()
+                .is_none_or(|found| !found.is_empty())
+            || scanned["findings"]
+                .as_array()
+                .is_none_or(|found| !found.is_empty())
+            || scanned.get("error").is_some()
+        {
+            failures.push(format!(
+                "a signed executable is not trusted alike holding {UNBOUNDED} and {NONE_HELD}: {trusted} and {trusted_holding_none}"
+            ));
+            break;
+        }
     }
 
     println!(

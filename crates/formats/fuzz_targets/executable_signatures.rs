@@ -9,7 +9,7 @@ use cap::Cap;
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule, ModuleContext,
     ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production, Room,
-    SignatureTrust, StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
+    SignatureTrust, SignatureTrustMemory, StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -149,6 +149,7 @@ fn trust(judging_work: WorkMeter) -> SignatureTrust {
         }])),
         moment: Some(JUDGED_AT),
         work: judging_work,
+        memory: SignatureTrustMemory::default(),
     }
 }
 

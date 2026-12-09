@@ -7,7 +7,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
-use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
+use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
 use crate::limits::{Limit, Reached, Room};
 use crate::scan_room::ScanRoom;
 
@@ -60,6 +60,7 @@ pub struct SignatureTrust {
     pub rules: Rc<TrustingRules>,
     pub moment: Option<SecondsSinceTheEpoch>,
     pub work: WorkMeter,
+    pub memory: SignatureTrustMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

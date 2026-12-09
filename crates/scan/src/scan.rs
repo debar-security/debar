@@ -1,8 +1,9 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, Fact, FormatModule,
     HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
-    PartOutcome, PartRole, PartSource, ProducedBytesHeld, Reached, SignatureTrust, Stage,
-    StoreError, executable_icons, holds_an_mbr_partition_table, starts_with_an_arj_main_header,
+    PartOutcome, PartRole, PartSource, ProducedBytesHeld, Reached, SignatureTrust,
+    SignatureTrustMemory, Stage, StoreError, executable_icons, holds_an_mbr_partition_table,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, Indicator, KindView, ObjectKind, OffsetAction,
@@ -1191,6 +1192,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(Some(SignatureTrust {
             rules: Rc::new(rules),
             moment,
+            memory: SignatureTrustMemory::bounded_by(
+                self.settings.limits.most_signature_trust_memory,
+            ),
             work: self
                 .ledger
                 .meter_stopped_with_the_scan(self.settings.limits.longest_certificate_trust),
@@ -1921,7 +1925,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn record_the_limit(&mut self, limit: Limit) {
         if self.ledger.charges_signature_trust() {
             self.end_signature_trusts_work();
-            return;
+            if limit != Limit::SignatureTrustMemory {
+                return;
+            }
         }
         if self.stopped_and_not_out_of_time(limit) {
             return;
@@ -1978,7 +1984,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::RegularExpressionChoices
             | Limit::RegularExpressionStack
             | Limit::RegularExpressionInstructionsPerStep
-            | Limit::WaitingCandidates => flow,
+            | Limit::WaitingCandidates
+            | Limit::SignatureTrustMemory => flow,
         })
     }
 
@@ -2235,7 +2242,8 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
         | Limit::RegularExpressionInstructionsPerStep
-        | Limit::WaitingCandidates => None,
+        | Limit::WaitingCandidates
+        | Limit::SignatureTrustMemory => None,
     }
 }
 
@@ -2272,7 +2280,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
         | Limit::RegularExpressionInstructionsPerStep
-        | Limit::WaitingCandidates => false,
+        | Limit::WaitingCandidates
+        | Limit::SignatureTrustMemory => false,
     }
 }
 
