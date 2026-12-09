@@ -50,7 +50,10 @@ impl RootTrustedExecutable {
         std::fs::create_dir_all(&databases)?;
         write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes())?;
         write_file(&databases.join("local.ndb"), MARKER_SIGNATURE.as_bytes())?;
-        write_file(&databases.join("local.crb"), trusting_line(&root).as_bytes())?;
+        write_file(
+            &databases.join("local.crb"),
+            trusting_line(&root).as_bytes(),
+        )?;
         let compiled = compile(&databases, directory, "root-trusted")?;
         let executable = directory.join("root-trusted-executable");
         write_file(
@@ -73,7 +76,9 @@ impl RootTrustedExecutable {
             .arg("scan")
             .arg("--image")
             .arg(&self.image)
-            .arg(format!("--matching.certificate-validity-time={WHILE_VALID}"))
+            .arg(format!(
+                "--matching.certificate-validity-time={WHILE_VALID}"
+            ))
             .arg(format!("--memory.produced-bytes={produced_bytes}"))
             .arg(&self.executable)
             .output()?;
