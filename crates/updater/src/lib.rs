@@ -124,6 +124,10 @@ pub fn update_from_folder(
 ) -> Result<UpdateOutcome, UpdateError> {
     refuse_an_image_named_like_the_publishers_own_files(settings)?;
     let image_folder = refuse_unsafe_folders(settings)?;
+    publication::refuse_a_folder_too_long_to_record(
+        &settings.image_path,
+        &real_path_of(&image_folder).map_err(UpdateError::Filesystem)?,
+    )?;
     refuse_an_image_folder_inside_the_update_directory(settings, &image_folder)?;
     let _locks = take_both_locks(settings, &image_folder)?;
     refuse_an_image_folder_inside_the_update_directory(settings, &image_folder)?;

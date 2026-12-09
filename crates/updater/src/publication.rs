@@ -10,7 +10,8 @@ use debar_platform::filesystem::{
 
 use crate::AfterPublishing;
 use crate::generations::{FinishedGeneration, Generations};
-use crate::random_names::{is_a_random_name, random_name};
+use crate::image_path_refusal::ImagePathRefusal;
+use crate::random_names::{RANDOM_NAME_DIGITS, is_a_random_name, random_name};
 use crate::staging::names_that_are_text_in;
 use crate::update_error::UpdateError;
 
@@ -38,9 +39,10 @@ pub(crate) fn publish(
     let folder = image_path
         .parent()
         .ok_or_else(|| refused(UpdateError::ImagePathHasNoFolder(image_path.to_path_buf())))?;
-    let partial = real_path_of(folder)
-        .map_err(|error| refused(UpdateError::Filesystem(error)))?
-        .join(random_name(PARTIAL_LINK_PREFIX).map_err(refused)?);
+    let real_folder =
+        real_path_of(folder).map_err(|error| refused(UpdateError::Filesystem(error)))?;
+    refuse_a_folder_too_long_to_record(image_path, &real_folder).map_err(refused)?;
+    let partial = real_folder.join(random_name(PARTIAL_LINK_PREFIX).map_err(refused)?);
     record_the_partial_link(generations, finished.name(), &partial)
         .map_err(|error| refused(UpdateError::Filesystem(error)))?;
     hard_link(&finished.image_path(), &partial)
@@ -60,6 +62,27 @@ pub(crate) fn publish(
         .map(AfterPublishing::NotSyncedAfterTheRename)
         .into_iter()
         .collect())
+}
+
+pub(crate) fn refuse_a_folder_too_long_to_record(
+    image_path: &Path,
+    real_folder: &Path,
+) -> Result<(), UpdateError> {
+    let partial_link_bytes = real_folder
+        .as_os_str()
+        .len()
+        .saturating_add(1)
+        .saturating_add(PARTIAL_LINK_PREFIX.len())
+        .saturating_add(RANDOM_NAME_DIGITS);
+    if u64::try_from(partial_link_bytes).unwrap_or(u64::MAX) > LONGEST_RECORDED_PARTIAL_LINK {
+        return Err(UpdateError::ImagePathRefused(
+            ImagePathRefusal::FolderPathTooLong {
+                image_path: image_path.to_path_buf(),
+                most_bytes: LONGEST_RECORDED_PARTIAL_LINK,
+            },
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn remove_partial_links_left(generations: &Generations) -> Result<(), UpdateError> {

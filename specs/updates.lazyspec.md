@@ -17,6 +17,7 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - The image at `image.path` is readable by all and writable by none, with no set-user, set-group or sticky bit.
 - An `image.path` whose file name is as long as the filesystem allows is published.
 - An `image.path` whose file name starts `.debar-publishing`, the updater's own names beside the image, is refused.
+- An `image.path` in a folder whose path leaves no room for the updater's partial link within 4096 bytes is refused before anything is written, and the next update proceeds.
 
 ## An Update Takes Only Whole Databases Their Publisher Signed
 

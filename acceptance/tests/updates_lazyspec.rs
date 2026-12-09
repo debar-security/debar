@@ -1381,6 +1381,36 @@ fn a_held_own_database_whose_name_is_not_text_refuses_the_update() {
 }
 
 #[test]
+fn an_image_folder_too_long_for_the_partial_link_is_refused_and_the_next_update_proceeds() {
+    const REQUIREMENT: &str =
+        "debar update Publishes A Folder's Signed Databases As One Generation At image.path";
+    const LONGEST_FOLDER: usize = 4_068;
+    let deployment = Deployment::new("long-image-folder", &["main.cvd", "main-63.cvd.sign"]);
+    let mut folder = fs::canonicalize(&deployment.root).unwrap();
+    while folder.as_os_str().len() <= LONGEST_FOLDER {
+        let room = LONGEST_FOLDER + 1 - folder.as_os_str().len();
+        folder.push("d".repeat(room.min(200)));
+        fs::create_dir(&folder).unwrap();
+    }
+    let long_image_path = folder.join("image");
+    let refused = deployment.update(&[&format!("--image.path={}", long_image_path.display())]);
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert!(
+        text(&refused.stderr).contains("too long"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert!(!long_image_path.exists(), "{REQUIREMENT}");
+
+    let output = deployment.update(&[]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    assert!(deployment.published().is_some(), "{REQUIREMENT}");
+}
+
+#[test]
 fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
     let deployment = Deployment::new("publication-refused", &EVERY_PINNED_FILE);
     fs::create_dir(&deployment.image_path).unwrap();

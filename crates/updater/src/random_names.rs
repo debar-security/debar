@@ -6,6 +6,7 @@ use crate::update_error::UpdateError;
 
 const RANDOM_NAME_BYTES: usize = 8;
 const DIGITS_PER_BYTE: usize = 2;
+pub(crate) const RANDOM_NAME_DIGITS: usize = RANDOM_NAME_BYTES.saturating_mul(DIGITS_PER_BYTE);
 
 pub(crate) fn random_name(prefix: &str) -> Result<String, UpdateError> {
     let mut random = [0u8; RANDOM_NAME_BYTES];
@@ -18,7 +19,7 @@ pub(crate) fn random_name(prefix: &str) -> Result<String, UpdateError> {
 
 pub(crate) fn is_a_random_name(name: &str, prefix: &str) -> bool {
     name.strip_prefix(prefix).is_some_and(|random| {
-        random.len() == RANDOM_NAME_BYTES.saturating_mul(DIGITS_PER_BYTE)
+        random.len() == RANDOM_NAME_DIGITS
             && random
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
