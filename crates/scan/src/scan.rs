@@ -176,6 +176,26 @@ struct ModuleRun {
     last_part: Option<PartOutcome>,
     blocked: BlockedCertificates,
     certificates: CertificatesListed,
+    outputs_left_to_trust: u64,
+}
+
+impl ModuleRun {
+    fn trust_may_output(&mut self, output: &ModuleOutput<'_>) -> bool {
+        if let ModuleOutput::Part(Part {
+            role: PartRole::Child { .. },
+            ..
+        }) = output
+        {
+            return true;
+        }
+        match self.outputs_left_to_trust.checked_sub(1) {
+            Some(left) => {
+                self.outputs_left_to_trust = left;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,6 +516,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             } else {
                 CertificatesListed::NeverByThisModule
             },
+            outputs_left_to_trust: self
+                .uncounted_outputs_allowed
+                .saturating_sub(self.uncounted_outputs)
+                .saturating_add(self.current().bytes.length()),
         };
         loop {
             let counted = charged == Charged::ToTheScan;
@@ -563,8 +587,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if self.limits_the_module_reached(context)? == Flow::Abort {
             return Ok(Stepped::Ended(Flow::Abort));
         }
-        if counted && let Ok(Some(output)) = &output {
-            self.count_uncounted(output)?;
+        if let Ok(Some(output)) = &output {
+            if counted {
+                self.count_uncounted(output)?;
+            } else if !run.trust_may_output(output) {
+                self.end_signature_trusts_work();
+                return Ok(Stepped::Ended(Flow::Continue));
+            }
         }
         let flow = match output {
             Ok(None) => return Ok(Stepped::Ended(Flow::Continue)),
@@ -607,12 +636,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 flow
             }
             Ok(Some(ModuleOutput::ObjectTrusted { certificate_table })) => match run.certificates {
-                CertificatesListed::NoneBlocked => {
+                CertificatesListed::NoneBlocked if trust.is_some() => {
                     return Ok(Stepped::Ended(
                         self.trusted_if_its_certificate_table_is_clean(certificate_table)?,
                     ));
                 }
-                CertificatesListed::NotYet
+                CertificatesListed::NoneBlocked
+                | CertificatesListed::NotYet
                 | CertificatesListed::SomeBlocked
                 | CertificatesListed::NeverByThisModule => Flow::Continue,
             },
@@ -767,7 +797,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn signature_trust_for_the_current(
         &mut self,
     ) -> Result<Option<&Rc<SignatureTrust>>, ScanFailure> {
-        if self.current().bytes.is_regenerated() {
+        if self.current().bytes.is_regenerated() || self.ledger.charges_signature_trust() {
             return Ok(None);
         }
         self.signature_trust()
@@ -878,6 +908,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             ModuleError::Input(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
             ModuleError::Input(error) => Err(ScanFailure::Input(error)),
             ModuleError::Damaged { at } => {
+                if self.ledger.charges_signature_trust() {
+                    self.end_signature_trusts_work();
+                    return Ok(Flow::Abort);
+                }
                 self.record_fact(Fact::BrokenStructure { at });
                 Ok(Flow::Continue)
             }
@@ -1124,6 +1158,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
         self.record_fact(fact);
+        if self.ledger.charges_signature_trust() && matches!(fact, Fact::BrokenStructure { .. }) {
+            self.end_signature_trusts_work();
+            return Ok(Flow::Abort);
+        }
         if let Some(left) = left_unscanned_by(fact) {
             self.record_left_unscanned(left);
             if self.ledger.charges_signature_trust() {
