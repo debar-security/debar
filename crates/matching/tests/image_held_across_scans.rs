@@ -113,21 +113,23 @@ fn detected(image: &Image<'_>, object: &[u8]) -> bool {
 }
 
 #[test]
-fn a_scan_leaves_nothing_allocated_for_the_image_it_scanned_on() {
+fn scans_leave_nothing_allocated_for_the_image_they_scanned_on() {
     let bytes = image_with_a_regular_expression();
     let warmed_up = Image::open(&bytes).unwrap();
     assert!(detected(&warmed_up, TRIGGERED));
     let image = Image::open(&bytes).unwrap();
 
-    let before = ALLOCATOR.allocated();
-    let found = detected(&image, TRIGGERED);
-    let after = ALLOCATOR.allocated();
+    for scan in ["first", "second"] {
+        let before = ALLOCATOR.allocated();
+        let found = detected(&image, TRIGGERED);
+        let after = ALLOCATOR.allocated();
 
-    assert!(found);
-    assert_eq!(
-        after,
-        before,
-        "a scan that searched a regular expression left {} bytes allocated with the image",
-        after.saturating_sub(before)
-    );
+        assert!(found, "the {scan} scan");
+        assert_eq!(
+            after,
+            before,
+            "the {scan} scan, which searched a regular expression, left {} bytes allocated with the image",
+            after.saturating_sub(before)
+        );
+    }
 }

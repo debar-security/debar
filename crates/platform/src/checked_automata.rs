@@ -12,7 +12,7 @@ pub struct CheckedAutomata<'m> {
     passed: Mutex<Vec<PassedTheCheck>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug)]
 struct PassedTheCheck {
     start: usize,
     end: usize,
@@ -30,10 +30,9 @@ impl<'m> CheckedAutomata<'m> {
     pub fn automaton(&self, bytes: &'m [u8]) -> Result<MappedAutomaton<'m>, AutomatonRejected> {
         let (start, end) = self.place_of(bytes).ok_or(AutomatonRejected)?;
         let mut passed = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
-        match passed.binary_search(&PassedTheCheck { start, end }) {
+        match passed.binary_search_by_key(&(start, end), |earlier| (earlier.start, earlier.end)) {
             Ok(at) => {
-                let earlier = passed.get(at).copied().ok_or(AutomatonRejected)?;
-                drop(passed);
+                let earlier = passed.get(at).ok_or(AutomatonRejected)?;
                 self.read_again(earlier)
             }
             Err(at) => {
@@ -65,7 +64,10 @@ impl<'m> CheckedAutomata<'m> {
         Ok((automaton, PassedTheCheck { start, end }))
     }
 
-    fn read_again(&self, passed: PassedTheCheck) -> Result<MappedAutomaton<'m>, AutomatonRejected> {
+    fn read_again(
+        &self,
+        passed: &PassedTheCheck,
+    ) -> Result<MappedAutomaton<'m>, AutomatonRejected> {
         let bytes = self
             .mapping
             .get(passed.start..passed.end)
