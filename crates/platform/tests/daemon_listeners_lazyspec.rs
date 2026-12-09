@@ -1,0 +1,381 @@
+#![cfg(target_os = "linux")]
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::fs::File;
+use std::io::{Read as _, Write as _};
+use std::net::{Shutdown, TcpStream};
+use std::num::NonZeroU32;
+use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use debar_platform::listener::{
+    ClosedAfter, Connection, ConnectionError, Deadline, DescriptorError, DiscardBounds, Listener,
+    ListenerError, Peer, SocketMode,
+};
+use debar_platform::local_client::LocalClient;
+
+const BACKLOG: NonZeroU32 = NonZeroU32::new(16).unwrap();
+const SHORT_WAIT: Duration = Duration::from_millis(300);
+const ENOUGH_TIME: Duration = Duration::from_secs(30);
+const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
+
+fn scratch_directory(test: &str) -> PathBuf {
+    let directory = std::env::temp_dir()
+        .join(format!("debar-listener-tests-{}", std::process::id()))
+        .join(test);
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+fn mode(bits: u32) -> SocketMode {
+    SocketMode::new(bits).unwrap()
+}
+
+fn local_listener(path: &Path) -> Listener {
+    Listener::on_local_path(path, mode(0o600), BACKLOG).unwrap()
+}
+
+fn network_listener() -> Listener {
+    Listener::on_network(LOOPBACK_ANY_PORT.parse().unwrap(), BACKLOG).unwrap()
+}
+
+fn local_pair(test: &str) -> (Connection, UnixStream) {
+    let path = scratch_directory(test).join("socket");
+    let listener = local_listener(&path);
+    let client = UnixStream::connect(&path).unwrap();
+    (listener.accept().unwrap(), client)
+}
+
+fn network_pair() -> (Connection, TcpStream) {
+    let listener = network_listener();
+    let client = TcpStream::connect(listener.network_address().unwrap()).unwrap();
+    (listener.accept().unwrap(), client)
+}
+
+fn soon() -> Deadline {
+    Deadline::after(ENOUGH_TIME)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_unix_listeners_socket_has_exactly_the_mode_asked_for() {
+    let requirement = "A Unix Listener's Socket Has Exactly The Mode Asked For";
+    let directory = scratch_directory("mode");
+    for bits in [0o600, 0o660, 0o666] {
+        let path = directory.join(format!("socket-{bits:o}"));
+        let listener = Listener::on_local_path(&path, mode(bits), BACKLOG).unwrap();
+        let metadata = std::fs::symlink_metadata(&path).unwrap();
+        assert!(metadata.file_type().is_socket());
+        assert_eq!(
+            metadata.permissions().mode() & 0o7777,
+            bits,
+            "{requirement}"
+        );
+        let mut client = UnixStream::connect(&path).unwrap();
+        let mut connection = listener.accept().unwrap();
+        client.write_all(b"x").unwrap();
+        let mut byte = [0_u8; 1];
+        assert_eq!(connection.read_before(&mut byte, soon()).unwrap(), 1);
+    }
+    assert!(SocketMode::new(0o1777).is_none());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_unix_listener_replaces_only_a_socket_nobody_listens_on() {
+    let requirement = "A Unix Listener Replaces Only A Socket Nobody Listens On";
+    let directory = scratch_directory("replace");
+
+    let left_behind = directory.join("left-behind");
+    drop(UnixListener::bind(&left_behind).unwrap());
+    assert!(std::fs::symlink_metadata(&left_behind).is_ok());
+    let replacing = local_listener(&left_behind);
+    let _client = UnixStream::connect(&left_behind).unwrap();
+    replacing.accept().unwrap();
+
+    let alive = directory.join("alive");
+    let _still_listening = UnixListener::bind(&alive).unwrap();
+    let identity = std::fs::symlink_metadata(&alive).unwrap().ino();
+    match Listener::on_local_path(&alive, mode(0o600), BACKLOG) {
+        Err(ListenerError::SomethingListensAt { path }) => assert_eq!(path, alive),
+        other => panic!("{requirement}: expected the live socket refused, got {other:?}"),
+    }
+    assert_eq!(std::fs::symlink_metadata(&alive).unwrap().ino(), identity);
+
+    let file = directory.join("file");
+    std::fs::write(&file, b"kept").unwrap();
+    match Listener::on_local_path(&file, mode(0o600), BACKLOG) {
+        Err(ListenerError::NotASocketAt { path }) => assert_eq!(path, file),
+        other => panic!("expected the file refused, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_tcp_listener_listens_again_at_once_on_the_port_a_closed_one_used() {
+    let requirement = "A TCP Listener Listens Again At Once On The Port A Closed One Used";
+    let listener = network_listener();
+    let address = listener.network_address().unwrap();
+    let mut client = TcpStream::connect(address).unwrap();
+    let connection = listener.accept().unwrap();
+    drop(connection);
+    let mut rest = Vec::new();
+    client.read_to_end(&mut rest).unwrap();
+    drop(listener);
+    let again = Listener::on_network(address, BACKLOG).unwrap();
+    assert_eq!(again.network_address(), Some(address), "{requirement}");
+}
+
+fn listener_gate_probe(shell_setup: &str, listen_pid: &str, listen_fds: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.args([
+        "-c",
+        &format!(
+            "{shell_setup}; LISTEN_PID={listen_pid} LISTEN_FDS={listen_fds} exec \"$0\" passed-in"
+        ),
+        env!("CARGO_BIN_EXE_listener-gate-probe"),
+    ]);
+    command
+}
+
+fn bound_listener(path: &Path) -> OwnedFd {
+    OwnedFd::from(UnixListener::bind(path).unwrap())
+}
+
+fn first_line_from(path: &Path) -> String {
+    let mut client = UnixStream::connect(path).unwrap();
+    client.set_read_timeout(Some(ENOUGH_TIME)).unwrap();
+    let mut line = String::new();
+    client.read_to_string(&mut line).unwrap();
+    line
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_listener_passed_in_by_the_service_manager_is_used_as_it_is() {
+    let requirement = "A Listener Passed In By The Service Manager Is Used As It Is";
+    let directory = scratch_directory("passed-in");
+    let first = directory.join("first");
+    let second = directory.join("second");
+    let probe = listener_gate_probe("exec 3<&0 4<&1 0</dev/null 1>&2", "$$", "2")
+        .stdin(Stdio::from(bound_listener(&first)))
+        .stdout(Stdio::from(bound_listener(&second)))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(first_line_from(&first), "accepted by passed listener 0\n");
+    assert_eq!(first_line_from(&second), "accepted by passed listener 1\n");
+    let end = probe.wait_with_output().unwrap();
+    let report = String::from_utf8_lossy(&end.stderr).into_owned();
+    assert!(end.status.success(), "{report}");
+    assert!(report.contains("taken 2"), "{report}");
+    assert!(report.contains("taken again 0"), "{requirement}: {report}");
+
+    let for_another = listener_gate_probe("exec 3<&0 0</dev/null", "1", "1")
+        .stdin(Stdio::from(bound_listener(&directory.join("another"))))
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&for_another.stderr).into_owned();
+    assert!(for_another.status.success(), "{report}");
+    assert!(report.contains("taken 0"), "{report}");
+
+    let not_listening = listener_gate_probe("exec 3</dev/null", "$$", "1")
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&not_listening.stderr).into_owned();
+    assert!(!not_listening.status.success(), "{report}");
+    assert!(report.contains("descriptor 3"), "{report}");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_wait_for_a_client_ends_at_its_deadline() {
+    let requirement = "A Wait For A Client Ends At Its Deadline";
+    let (mut connection, mut client) = local_pair("deadline");
+    let started = Instant::now();
+    let mut buffer = [0_u8; 16];
+    assert!(matches!(
+        connection.read_before(&mut buffer, Deadline::after(SHORT_WAIT)),
+        Err(ConnectionError::DeadlinePassed)
+    ));
+    let waited = started.elapsed();
+    assert!(waited >= SHORT_WAIT, "{requirement}: {waited:?}");
+    assert!(waited < ENOUGH_TIME, "{waited:?}");
+
+    client.write_all(b"waiting").unwrap();
+    let passed = Deadline::after(Duration::ZERO);
+    assert_eq!(connection.read_before(&mut buffer, passed).unwrap(), 7);
+    assert_eq!(&buffer[..7], b"waiting");
+    assert!(matches!(
+        connection.read_before(&mut buffer, passed),
+        Err(ConnectionError::DeadlinePassed)
+    ));
+
+    let started = Instant::now();
+    let reply_too_large_to_buffer = vec![0_u8; 64 * 1024 * 1024];
+    assert!(matches!(
+        connection.write_all_before(&reply_too_large_to_buffer, Deadline::after(SHORT_WAIT)),
+        Err(ConnectionError::DeadlinePassed)
+    ));
+    let waited = started.elapsed();
+    assert!(waited >= SHORT_WAIT, "{waited:?}");
+    assert!(waited < ENOUGH_TIME, "{waited:?}");
+
+    let (mut connection, client) = network_pair();
+    drop(client);
+    let chunk = vec![0_u8; 1024 * 1024];
+    let gone = loop {
+        match connection.write_all_before(&chunk, soon()) {
+            Ok(()) => {}
+            Err(error) => break error,
+        }
+    };
+    assert!(matches!(gone, ConnectionError::ClientGone), "{gone:?}");
+}
+
+fn bounds(time: Duration, bytes: u64) -> DiscardBounds {
+    DiscardBounds { time, bytes }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_reply_sent_before_the_request_ends_reaches_a_client_that_stops_sending_within_the_discard_bounds()
+ {
+    let requirement = "A Reply Sent Before The Request Ends Reaches A Client That Stops Sending Within The Discard Bounds";
+    let (mut connection, mut client) = network_pair();
+    client.write_all(&vec![7_u8; 32 * 1024]).unwrap();
+    let mut head = [0_u8; 10];
+    connection.read_before(&mut head, soon()).unwrap();
+    connection.write_all_before(b"refused", soon()).unwrap();
+    let closing = thread::spawn(move || connection.close_gracefully(bounds(ENOUGH_TIME, 1 << 20)));
+    client.write_all(&vec![7_u8; 32 * 1024]).unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    let mut reply = Vec::new();
+    client.read_to_end(&mut reply).unwrap();
+    assert_eq!(reply, b"refused", "{requirement}");
+    assert_eq!(closing.join().unwrap().unwrap(), ClosedAfter::ClientEnded);
+
+    let (connection, mut client) = network_pair();
+    let sending = thread::spawn(move || {
+        let chunk = vec![7_u8; 64 * 1024];
+        while client.write_all(&chunk).is_ok() {}
+    });
+    assert_eq!(
+        connection
+            .close_gracefully(bounds(ENOUGH_TIME, 1 << 20))
+            .unwrap(),
+        ClosedAfter::DiscardBytes
+    );
+    sending.join().unwrap();
+
+    let (connection, _silent_client) = network_pair();
+    let started = Instant::now();
+    assert_eq!(
+        connection
+            .close_gracefully(bounds(SHORT_WAIT, 1 << 20))
+            .unwrap(),
+        ClosedAfter::DiscardTime
+    );
+    let waited = started.elapsed();
+    assert!(waited >= SHORT_WAIT, "{waited:?}");
+    assert!(waited < ENOUGH_TIME, "{waited:?}");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_client_is_known_by_its_address_or_by_its_user_group_and_process() {
+    let requirement = "A Client Is Known By Its Address, Or By Its User, Group And Process";
+    let (connection, client) = network_pair();
+    assert_eq!(
+        connection.peer(),
+        &Peer::Network(client.local_addr().unwrap()),
+        "{requirement}"
+    );
+
+    let directory = scratch_directory("peer");
+    let (connection, _client) = local_pair("peer-local");
+    let made_by_this_process = directory.join("owned");
+    std::fs::write(&made_by_this_process, b"").unwrap();
+    let owner = std::fs::metadata(&made_by_this_process).unwrap();
+    match connection.peer() {
+        Peer::Local(local) => {
+            assert_eq!(local.user, owner.uid());
+            assert_eq!(local.process, std::process::id());
+            let groups = std::fs::read_to_string("/proc/self/status").unwrap();
+            let effective_group = groups
+                .lines()
+                .find_map(|line| line.strip_prefix("Gid:"))
+                .and_then(|ids| ids.split_whitespace().nth(1))
+                .unwrap();
+            assert_eq!(local.group.to_string(), effective_group);
+        }
+        Peer::Network(address) => panic!("a local client known by an address: {address}"),
+    }
+}
+
+fn pipe_write_end_reaches_its_read_end(read_end: &mut std::io::PipeReader) -> bool {
+    let mut byte = [0_u8; 1];
+    read_end.read(&mut byte).unwrap() == 1
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_descriptor_is_received_with_exactly_one_byte_and_no_other_descriptor_sent_is_kept_open() {
+    let requirement =
+        "A Descriptor Is Received With Exactly One Byte, And No Other Descriptor Sent Is Kept Open";
+    let path = scratch_directory("descriptor").join("socket");
+    let listener = local_listener(&path);
+
+    let (mut read_end, write_end) = std::io::pipe().unwrap();
+    let client = LocalClient::connect(&path).unwrap();
+    let mut connection = listener.accept().unwrap();
+    client.send_with_one_byte(&[write_end.as_fd()]).unwrap();
+    drop(write_end);
+    let received = connection.receive_descriptor_before(soon()).unwrap();
+    let mut through_it = File::from(received.as_fd().try_clone_to_owned().unwrap());
+    drop(received);
+    through_it.write_all(b"x").unwrap();
+    drop(through_it);
+    assert!(pipe_write_end_reaches_its_read_end(&mut read_end));
+    assert!(!pipe_write_end_reaches_its_read_end(&mut read_end));
+
+    client.send_with_one_byte(&[]).unwrap();
+    assert!(
+        matches!(
+            connection.receive_descriptor_before(soon()),
+            Err(DescriptorError::NoDescriptor)
+        ),
+        "{requirement}"
+    );
+
+    let (mut first_read, first_write) = std::io::pipe().unwrap();
+    let (mut second_read, second_write) = std::io::pipe().unwrap();
+    client
+        .send_with_one_byte(&[first_write.as_fd(), second_write.as_fd()])
+        .unwrap();
+    drop((first_write, second_write));
+    assert!(matches!(
+        connection.receive_descriptor_before(soon()),
+        Err(DescriptorError::SeveralDescriptors { count: 2 })
+    ));
+    assert!(!pipe_write_end_reaches_its_read_end(&mut first_read));
+    assert!(!pipe_write_end_reaches_its_read_end(&mut second_read));
+
+    let (mut connection, _client) = network_pair();
+    assert!(matches!(
+        connection.receive_descriptor_before(soon()),
+        Err(DescriptorError::NotLocal)
+    ));
+}

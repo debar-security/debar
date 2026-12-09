@@ -1,9 +1,15 @@
 pub mod clock;
 pub mod command_line;
+#[cfg(target_os = "linux")]
+mod descriptor_passing;
 mod directory_descriptor;
 mod effective_user;
 pub mod filesystem;
 pub mod input;
+#[cfg(target_os = "linux")]
+pub mod listener;
+#[cfg(target_os = "linux")]
+pub mod local_client;
 pub mod mapped_file;
 pub mod process;
 pub mod randomness;

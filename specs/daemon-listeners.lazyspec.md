@@ -1,0 +1,57 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Daemon listeners
+
+How a daemon listens and holds its connections: the sockets it makes or is passed, the time it waits on a client, how it closes, and what it learns of a client.
+
+## A Unix Listener's Socket Has Exactly The Mode Asked For
+
+- The socket made at the path has the permission bits given, whatever the process's file-creation mask.
+- No connection is accepted before the socket has them.
+
+## A Unix Listener Replaces Only A Socket Nobody Listens On
+
+- A socket left at the path by a listener that has gone is replaced.
+- A socket something still listens on is refused, naming the path, and left as it is.
+- Anything at the path that is not a socket is refused, naming the path, and left as it is.
+
+## A TCP Listener Listens Again At Once On The Port A Closed One Used
+
+- A listener opened on a port whose last listener closed with connections still ending opens without waiting for them.
+
+## A Listener Passed In By The Service Manager Is Used As It Is
+
+- The listeners the service manager passed to this process are taken in the order it passed them, and accept connections as they were made.
+- Listeners passed to another process are not taken.
+- A passed descriptor that is not a listening stream socket is refused, naming its number.
+- The passed listeners are taken once; asking again takes none.
+
+## A Wait For A Client Ends At Its Deadline
+
+- A read with no byte arriving ends at its deadline as a passed deadline, not before it.
+- Bytes already waiting are taken even when the deadline has passed.
+- A reply the client does not take ends at its deadline as a passed deadline.
+- A reply to a client that has gone ends as the client gone.
+
+## A Reply Sent Before The Request Ends Reaches A Client That Stops Sending Within The Discard Bounds
+
+- A graceful close ends the daemon's sending, then reads and discards what the client still sends until the client ends its sending.
+- A client that ends its sending within the bounds reads the whole reply.
+- A client still sending past the discard bytes is closed once they are read.
+- A client that neither sends nor ends its sending is closed at the discard time.
+
+## A Client Is Known By Its Address, Or By Its User, Group And Process
+
+- A network client is known by its address and port.
+- A local client is known by the user, group and process that connected.
+
+## A Descriptor Is Received With Exactly One Byte, And No Other Descriptor Sent Is Kept Open
+
+- One byte carrying one descriptor gives that descriptor, open on what the client opened.
+- One byte carrying no descriptor is refused.
+- One byte carrying several descriptors is refused, and every one of them is closed.
+- A descriptor asked for on a network connection is refused.
