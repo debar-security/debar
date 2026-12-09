@@ -9,7 +9,7 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{EntryData, Rar5Compression};
 use crate::rar::rar5_decoder::{EntryEnd, Rar5Decoder};
-use crate::rar::rar5_output::EntryOutput;
+use crate::rar::rar5_output::{DeclaredSize, EntryOutput};
 use crate::rar::rar5_window::{Rar5Window, window_bytes_for};
 
 pub struct ArchiveDecoder {
@@ -93,7 +93,8 @@ impl ArchiveDecoder {
         if produced > room {
             limits.push(cut_by(context));
         }
-        let bytes = (production.length() > 0).then(|| production.finished());
+        let finished = production.finished();
+        let bytes = (finished.length() > 0).then_some(finished);
         Ok(Decoded {
             bytes,
             crc: digested.then(|| crc.sum()),
@@ -136,8 +137,12 @@ impl ArchiveDecoder {
     }
 }
 
-fn declared_of(data: &EntryData) -> u64 {
-    data.declared_size.map_or(u64::MAX, not_negative)
+fn declared_of(data: &EntryData) -> DeclaredSize {
+    match data.declared_size {
+        None => DeclaredSize::Unknown,
+        Some(size) if i64::try_from(size).is_err() => DeclaredSize::ReadAsNegative,
+        Some(size) => DeclaredSize::Stated(size),
+    }
 }
 
 fn not_negative(size: u64) -> u64 {

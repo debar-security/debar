@@ -13,6 +13,30 @@ pub enum FilteredBlock {
     LeftOut,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredSize {
+    Stated(u64),
+    Unknown,
+    ReadAsNegative,
+}
+
+impl DeclaredSize {
+    const fn plain_bytes_written(self) -> u64 {
+        match self {
+            Self::Stated(size) => size,
+            Self::Unknown => u64::MAX,
+            Self::ReadAsNegative => 0,
+        }
+    }
+
+    const fn filtered_blocks_written(self) -> bool {
+        match self {
+            Self::Stated(_) | Self::Unknown => true,
+            Self::ReadAsNegative => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct StreamPoint {
     pub decoded: u64,
@@ -41,8 +65,8 @@ impl WaitingFilter {
 
 enum Placed {
     Released,
-    Waiting(WaitingFilter),
-    HoldingTheRelease(WaitingFilter),
+    Waiting,
+    HoldingTheRelease,
 }
 
 pub struct Releases {
@@ -57,7 +81,7 @@ pub struct Releases {
 pub struct EntryOutput<'s> {
     work: WorkMeter,
     written: u64,
-    declared: u64,
+    declared: DeclaredSize,
     filtered_bytes_lost: bool,
     sink: &'s mut Emit<'s>,
 }
@@ -122,6 +146,13 @@ impl Releases {
         }
     }
 
+    pub fn left_out_block_passed_over(&self, at: StreamPoint) -> bool {
+        let decoded = self.in_the_stage(at).decoded;
+        self.waiting
+            .iter()
+            .any(|filter| filter.leaves_bytes_out() && filter.aimed_at < decoded)
+    }
+
     pub fn start_an_entry(&mut self) {
         self.drop_the_waiting_filters();
     }
@@ -180,31 +211,40 @@ impl Releases {
         }
         self.pass_over_overwritten_bytes(window, at);
         let span_start = self.released;
-        let mut still_waiting = Vec::with_capacity(self.waiting.len());
+        let mut waiting = std::mem::take(&mut self.waiting);
+        let mut failed = None;
         let mut held = false;
-        for mut filter in std::mem::take(&mut self.waiting) {
+        waiting.retain_mut(|filter| {
+            if failed.is_some() {
+                return true;
+            }
             if held {
                 filter.passed_over_until_its_position_is_reached = false;
-                still_waiting.push(filter);
-                continue;
+                return true;
             }
             if filter.passed_over_until_its_position_is_reached {
                 if first_at_or_after(window, span_start, filter.aimed_at) <= at.decoded {
                     filter.passed_over_until_its_position_is_reached = false;
                 }
-                still_waiting.push(filter);
-                continue;
+                return true;
             }
-            match self.place(filter, window, at, output)? {
-                Placed::Released => {}
-                Placed::Waiting(filter) => still_waiting.push(filter),
-                Placed::HoldingTheRelease(filter) => {
-                    still_waiting.push(filter);
+            match self.place(filter, window, at, output) {
+                Ok(Placed::Released) => false,
+                Ok(Placed::Waiting) => true,
+                Ok(Placed::HoldingTheRelease) => {
                     held = true;
+                    true
+                }
+                Err(error) => {
+                    failed = Some(error);
+                    true
                 }
             }
+        });
+        self.waiting = waiting;
+        if let Some(error) = failed {
+            return Err(error);
         }
-        self.waiting = still_waiting;
         if !held {
             output.plain(window, at, self.released, at.decoded)?;
             self.released = at.decoded;
@@ -226,23 +266,23 @@ impl Releases {
 
     fn place(
         &mut self,
-        filter: WaitingFilter,
+        filter: &WaitingFilter,
         window: &Rar5Window,
         at: StreamPoint,
         output: &mut EntryOutput<'_>,
     ) -> Result<Placed, ModuleError> {
         let start = first_at_or_after(window, self.released, filter.aimed_at);
         if start >= at.decoded {
-            return Ok(Placed::Waiting(filter));
+            return Ok(Placed::Waiting);
         }
         output.plain(window, at, self.released, start)?;
         self.released = start;
         if filter.length == 0 {
-            return Ok(Placed::Waiting(filter));
+            return Ok(Placed::Waiting);
         }
         let end = start.saturating_add(filter.length);
         if end > at.decoded {
-            return Ok(Placed::HoldingTheRelease(filter));
+            return Ok(Placed::HoldingTheRelease);
         }
         output.filtered(window, at, start, filter.length, filter.block)?;
         self.released = end;
@@ -255,7 +295,7 @@ fn first_at_or_after(window: &Rar5Window, from: u64, aimed_at: u64) -> u64 {
 }
 
 impl<'s> EntryOutput<'s> {
-    pub fn new(declared: u64, work: WorkMeter, sink: &'s mut Emit<'s>) -> Self {
+    pub fn new(declared: DeclaredSize, work: WorkMeter, sink: &'s mut Emit<'s>) -> Self {
         Self {
             work,
             written: 0,
@@ -266,7 +306,7 @@ impl<'s> EntryOutput<'s> {
     }
 
     pub const fn past_the_declared_size(&self) -> bool {
-        self.written > self.declared
+        self.written > self.declared.plain_bytes_written()
     }
 
     pub const fn filtered_bytes_lost(&self) -> bool {
@@ -289,7 +329,11 @@ impl<'s> EntryOutput<'s> {
         to: u64,
     ) -> Result<(), ModuleError> {
         let length = to.saturating_sub(from);
-        let kept = length.min(self.declared.saturating_sub(self.written));
+        let kept = length.min(
+            self.declared
+                .plain_bytes_written()
+                .saturating_sub(self.written),
+        );
         if kept > 0 {
             window.emit(at.position_of(from), kept, &mut *self.sink)?;
         }
@@ -306,6 +350,7 @@ impl<'s> EntryOutput<'s> {
         block: FilteredBlock,
     ) -> Result<(), ModuleError> {
         match block {
+            FilteredBlock::Transformed(_) if !self.declared.filtered_blocks_written() => {}
             FilteredBlock::Transformed(kind) => {
                 let first = at.position_of(start);
                 let source =

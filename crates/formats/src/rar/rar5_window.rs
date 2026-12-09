@@ -63,7 +63,7 @@ impl Rar5Window {
             let (written, mut never_written) = self
                 .history
                 .written_and_never_written(from..to)
-                .unwrap_or_default();
+                .unwrap_or((&[], to.saturating_sub(from)));
             if !written.is_empty() {
                 emit(written)?;
             }

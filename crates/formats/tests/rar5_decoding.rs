@@ -1366,3 +1366,181 @@ fn the_fuzz_seeds_reach_decoding_filters_and_a_solid_continuation() {
     assert_eq!(solid.parts, [first, second]);
     assert!(solid.reached.is_empty(), "{:?}", solid.reached);
 }
+
+struct FaultDeferredToTheFinish {
+    faults_recorded: Rc<std::cell::Cell<usize>>,
+}
+
+struct FaultedProduction(Rc<std::cell::Cell<usize>>);
+
+impl ByteStore for FaultDeferredToTheFinish {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(FaultedProduction(Rc::clone(
+            &self.faults_recorded,
+        ))))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+impl Production for FaultedProduction {
+    fn write(&mut self, _bytes: &[u8]) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        0
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        self.0.set(self.0.get() + 1);
+        Rc::new(Kept(Vec::new()))
+    }
+}
+
+#[test]
+fn a_store_fault_on_a_files_first_write_reaches_the_store_when_the_file_is_finished() {
+    let contents = text(4, "a file whose store faults");
+    let store = FaultDeferredToTheFinish {
+        faults_recorded: Rc::new(std::cell::Cell::new(0)),
+    };
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let in_the_store = |held, history| {
+        context(held, history, DEFAULT_DECODER_HISTORY).keeping_produced_bytes_in(&store)
+    };
+    let archive = one_file(Entry::file("faulted.txt", &contents).packed_as(compressed(&contents)));
+    let object = Object::held(archive, WorkMeter::unlimited());
+    let mut entries = RAR_ARCHIVES
+        .open(object, &mut in_the_store(&held, &history))
+        .unwrap();
+    while entries
+        .next(&mut in_the_store(&held, &history))
+        .unwrap()
+        .is_some()
+    {}
+    assert_eq!(store.faults_recorded.get(), 1);
+}
+
+#[test]
+fn a_left_out_block_passed_over_in_an_archives_last_file_is_written_plain_and_named() {
+    let stored = noise(300, 352);
+    let mut tokens = vec![delta_filter(200, 16)];
+    tokens.extend(literals(&stored[..10]));
+    tokens.push(Token::Filter {
+        start: 0,
+        length: 16,
+        kind: FilterKind::Unknown(4),
+    });
+    tokens.extend(literals(&stored[10..]));
+    let walked = walked(one_file(
+        Entry::file("passed-over.bin", &stored).packed_as(compressed_blocks(&[Block::of(tokens)])),
+    ));
+    assert_eq!(walked.parts, [delta_one_channel(&stored, 200..216)]);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn a_declared_size_read_as_negative_writes_no_filtered_block() {
+    let stored = b"lead and a filtered block".to_vec();
+    let mut tokens = vec![delta_filter(4, 8)];
+    tokens.extend(literals(&stored));
+    let walked = walked(one_file(
+        Entry::file("negative.bin", &stored)
+            .packed_as(compressed_blocks(&[Block::of(tokens)]))
+            .declaring(1 << 63),
+    ));
+    assert!(walked.parts.iter().all(Vec::is_empty), "{:?}", walked.parts);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+fn a_block_from_the_start(block_length: usize, decoded: usize) -> (Stream, Vec<u8>) {
+    let mut stream = Stream::in_a_window_of(SMALLEST_WINDOW);
+    if block_length > 0 {
+        stream.filter(0, u32::try_from(block_length).unwrap());
+    }
+    stream.filled_to(decoded);
+    let packed = stream.entry_packed();
+    (stream, packed)
+}
+
+fn one_window_file(block_length: usize, decoded: usize) -> (Stream, PartsWithLimits) {
+    let (stream, packed) = a_block_from_the_start(block_length, decoded);
+    let parts = parts_with_their_limits(one_file(
+        Entry::file("window.bin", &stream.bytes).packed_as(packed),
+    ));
+    (stream, parts)
+}
+
+#[test]
+fn a_block_of_a_whole_window_complete_at_the_end_is_passed_over_and_named() {
+    let (stream, packed) = a_block_from_the_start(SMALLEST_WINDOW, SMALLEST_WINDOW);
+    let walked = walked(one_file(
+        Entry::file("window.bin", &stream.bytes).packed_as(packed),
+    ));
+    assert!(
+        walked.parts.iter().all(Vec::is_empty),
+        "{}",
+        walked.parts.len()
+    );
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn a_block_one_short_of_a_window_with_a_whole_window_decoded_is_passed_over_and_named() {
+    let (stream, packed) = a_block_from_the_start(SMALLEST_WINDOW - 1, SMALLEST_WINDOW);
+    let walked = walked(one_file(
+        Entry::file("window.bin", &stream.bytes).packed_as(packed),
+    ));
+    assert!(
+        walked.parts.iter().all(Vec::is_empty),
+        "{}",
+        walked.parts.len()
+    );
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn a_block_one_short_of_a_window_complete_at_the_end_is_written_filtered() {
+    let (stream, parts) = one_window_file(SMALLEST_WINDOW - 1, SMALLEST_WINDOW - 1);
+    assert_eq!(parts.len(), 1);
+    assert!(
+        parts[0].0 == applied(&stream, &[(0, SMALLEST_WINDOW - 1)]),
+        "the filtered block differs"
+    );
+    assert!(parts[0].1.is_empty(), "{:?}", parts[0].1);
+}
+
+#[test]
+fn a_whole_window_of_plain_bytes_is_written_whole() {
+    let (stream, parts) = one_window_file(0, SMALLEST_WINDOW);
+    assert_eq!(parts.len(), 1);
+    assert!(parts[0].0 == stream.bytes, "the plain bytes differ");
+    assert!(parts[0].1.is_empty(), "{:?}", parts[0].1);
+}
+
+#[test]
+fn a_whole_window_passed_over_carries_nothing_into_the_next_solid_file() {
+    let (mut stream, packed) = a_block_from_the_start(SMALLEST_WINDOW, SMALLEST_WINDOW);
+    let first = Entry::file("window.bin", &stream.bytes).packed_as(packed);
+    stream.literal_text(b"WXYZ");
+    let parts = parts_with_their_limits(
+        Archive::new(
+            Format::Rar5,
+            &[
+                first,
+                Entry::file("second.bin", b"WXYZ")
+                    .packed_as(stream.entry_packed())
+                    .solid(),
+            ],
+        )
+        .bytes(),
+    );
+    let (last, limits) = parts.last().unwrap();
+    assert_eq!(last, b"WXYZ");
+    assert!(limits.is_empty(), "{limits:?}");
+}
