@@ -131,6 +131,7 @@ Each case is one `##` section with the same fields, in this order:
 - **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time` (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Is Read From Its Marker".
 - **Never a false positive because**: each detection is one the reference scanner makes on the same archive when fewer bytes come before its marker.
+- **Admitted by**: the comparison harness's verified cause `rar-extra-content` (its pull request 43): an extractor independent of Debar, 7-Zip, finds the archive at its marker and extracts each stored file with its CRC checked, and each detection Debar makes there passes only when the reference scanner makes it on that content under the carrier's trust and context.
 
 ## A RAR 5 self-extracting archive is opened
 
@@ -139,6 +140,7 @@ Each case is one `##` section with the same fields, in this order:
 - **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`.
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Archive Inside Another File Is Scanned From Its Marker".
 - **Never a false positive because**: each detection is one the reference scanner makes when that RAR 5 archive is scanned on its own. Finding the archive never changes how the carrier is typed or which of the reference's own findings inside it are acted on.
+- **Admitted by**: the comparison harness's verified cause `rar-extra-content` (its pull request 43): an extractor independent of Debar, 7-Zip, finds the RAR 5 archive inside its carrier, whose bytes are exactly the object Debar scans, and extracts each stored file with its CRC checked, and each detection Debar makes there passes only when the reference scanner makes it on that content under the carrier's trust and context.
 
 ## RAR entries after one that continues into a missing volume are scanned
 
@@ -147,6 +149,7 @@ Each case is one `##` section with the same fields, in this order:
 - **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the files are extra content (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Split Across Volumes Is Read As The One Volume Scanned".
 - **Never a false positive because**: each detection is one the reference scanner makes on the same file in an archive without the split entry before it.
+- **Admitted by**: the comparison harness's verified cause `rar-extra-content` (its pull request 43): an extractor independent of Debar, 7-Zip, finds the entries after the skipped split entry and extracts each stored file with its CRC checked, and each detection Debar makes there passes only when the reference scanner makes it on that content under the carrier's trust and context.
 
 # Gaps
 
