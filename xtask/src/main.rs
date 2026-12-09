@@ -40,6 +40,7 @@ const WORKSPACE_MANIFEST: &str = "Cargo.toml";
 const DENY_CONFIGURATION: &str = "deny.toml";
 const WORKFLOWS: &str = ".github/workflows";
 const MIRI_CRATES: [&str; 1] = ["debar-platform"];
+const MIRI_HELD_IMAGE_TESTS: [&str; 4] = ["--package", "debar", "--lib", "held_image::"];
 const MIRI_FLAGS_FOR_THE_FILESYSTEM_GATE: &str = "-Zmiri-disable-isolation";
 const FUZZ_DIRECTORY: &str = "fuzz";
 const XTASK_MANIFEST: &str = "xtask/Cargo.toml";
@@ -265,7 +266,7 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  check          run every check below\n  {}\n  miri           run the platform crate's tests under Miri\n  fuzz [SECONDS] run every fuzz target for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece\n{BOARD_TASK_USAGE}",
+        "usage: cargo xtask <task>\n  check          run every check below\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] run every fuzz target for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece\n{BOARD_TASK_USAGE}",
         checks.join("\n  ")
     ))
 }
@@ -326,6 +327,14 @@ fn run_miri(root: &Path) -> Result<(), Failure> {
         root,
         "cargo",
         &arguments,
+        &[("MIRIFLAGS", MIRI_FLAGS_FOR_THE_FILESYSTEM_GATE)],
+    )?;
+    let mut held_image = vec![toolchain.as_str(), "miri", "test", "--locked"];
+    held_image.extend(MIRI_HELD_IMAGE_TESTS);
+    run_command_with_environment(
+        root,
+        "cargo",
+        &held_image,
         &[("MIRIFLAGS", MIRI_FLAGS_FOR_THE_FILESYSTEM_GATE)],
     )
 }
