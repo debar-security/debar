@@ -3270,6 +3270,7 @@ fn second_pass_route(
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: None,
+            most_files: None,
         },
         object_length: u64::try_from(object.len()).unwrap(),
         context: ObjectContext::TOP_LEVEL,

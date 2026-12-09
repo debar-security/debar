@@ -206,6 +206,12 @@ fn waiting_far_ahead_stays_within_the_budget(
     );
     for (name, databases, file, detected) in [
         (
+            "a type mark repeated throughout 40 MiB",
+            repeated_type_mark_databases(),
+            file_repeating_a_type_mark(waiting),
+            AFTER_REPEATED_TYPE_MARKS,
+        ),
+        (
             "an anchor repeated throughout 4 MiB before a long gap",
             vec![("local.ndb", anchors_before_a_long_gap)],
             file_repeating_an_anchor_before_a_long_gap(waiting),
@@ -288,6 +294,37 @@ fn file_repeating_an_anchor_before_a_long_gap(directory: &Path) -> PathBuf {
         .collect();
     contents.extend_from_slice(AFTER_THE_GAP);
     let path = directory.join("anchor-repeated-before-a-long-gap");
+    write_file(&path, &contents).unwrap();
+    path
+}
+
+const AFTER_REPEATED_TYPE_MARKS: &str = "After.Repeated.Type.Marks";
+const REPEATED_TYPE_MARK: &[u8] = &[0x01, 0x4d, 0x4b, 0x02];
+const REPEATED_TYPE_MARK_TYPE: &str = "1:*:014d4b02:Repeated mark:CL_TYPE_ANY:CL_TYPE_CABSFX\n";
+const AFTER_THE_TYPE_MARKS: &[u8] = b"MARKSEND";
+
+fn repeated_type_mark_databases() -> Vec<(&'static str, String)> {
+    vec![
+        ("types.ftm", REPEATED_TYPE_MARK_TYPE.to_owned()),
+        (
+            "local.ndb",
+            format!(
+                "{AFTER_REPEATED_TYPE_MARKS}:0:*:{}\n",
+                lowercase_hex(AFTER_THE_TYPE_MARKS)
+            ),
+        ),
+    ]
+}
+
+fn file_repeating_a_type_mark(directory: &Path) -> PathBuf {
+    let mut contents: Vec<u8> = REPEATED_TYPE_MARK
+        .iter()
+        .copied()
+        .cycle()
+        .take(BEYOND_THE_BUDGET_BYTES.saturating_sub(AFTER_THE_TYPE_MARKS.len()))
+        .collect();
+    contents.extend_from_slice(AFTER_THE_TYPE_MARKS);
+    let path = directory.join("type-mark-repeated");
     write_file(&path, &contents).unwrap();
     path
 }

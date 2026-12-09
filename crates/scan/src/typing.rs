@@ -200,6 +200,7 @@ impl Recognition<'_, '_, '_> {
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,
                 largest_object_for_regular_expressions: None,
+                most_files: None,
             },
             object_length: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             context: ObjectContext::TOP_LEVEL,

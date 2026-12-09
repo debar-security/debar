@@ -30,6 +30,7 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - So is a Windows executable whose section of 40 MiB holds, at its end, a logical signature's subsignature placed anywhere in that section, and the logical signature is detected.
 - So is a Windows executable whose section of 40 MiB repeats, throughout, a logical signature's subsignature counted anywhere in that section, and the logical signature is detected.
 - So is a file of 4 MiB that repeats a signature's anchor throughout, with the rest of its body more than 10,000 bytes past the anchor; the signature is detected at the end and no limit is named.
+- So is a file of 40 MiB that repeats, throughout, the mark of a type looked for at every offset; a signature at its end is detected and no limit is named.
 
 ## A PDF's Object Streams Are Held Among The Produced Bytes
 

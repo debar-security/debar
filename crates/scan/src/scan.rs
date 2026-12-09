@@ -1330,6 +1330,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 largest_object_for_regular_expressions: self
                     .settings
                     .largest_object_for_regular_expressions,
+                most_files: self.settings.limits.most_files,
             },
             object_length: length,
             context,

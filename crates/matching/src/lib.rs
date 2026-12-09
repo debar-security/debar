@@ -19,6 +19,7 @@ mod plug_in_matching;
 mod released_bytes;
 mod scan_stop;
 mod second_pass_search;
+mod types_found;
 
 mod verification;
 mod whole_object;
