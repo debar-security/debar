@@ -1606,6 +1606,91 @@ fn a_rar_is_read_from_its_marker() {
     }
 }
 
+const MOST_TYPES_THE_REFERENCE_FINDS_AT_OFFSETS: usize = 10;
+const FOUND_ONLY_IN_THE_RAR5_ARCHIVE: &str = "Test.Inner.UNOFFICIAL";
+
+fn outside_the_archive_at(
+    found: &[Value],
+    archive_sha256: &str,
+) -> Vec<(String, String, Vec<String>)> {
+    let mut left_out: Vec<&Value> = found
+        .iter()
+        .filter(|object| object["sha256"] == archive_sha256)
+        .map(|object| &object["id"])
+        .collect();
+    while let Some(below) = found
+        .iter()
+        .find(|object| left_out.contains(&&object["parent"]) && !left_out.contains(&&object["id"]))
+    {
+        left_out.push(&below["id"]);
+    }
+    let mut kept: Vec<(String, String, Vec<String>)> = found
+        .iter()
+        .filter(|object| !left_out.contains(&&object["id"]))
+        .map(|object| {
+            let held = if object["parent"].is_null() {
+                "the carrier".to_owned()
+            } else {
+                object["sha256"].to_string()
+            };
+            let found_by_the_reference = distinct(object)
+                .into_iter()
+                .filter(|name| name != FOUND_ONLY_IN_THE_RAR5_ARCHIVE)
+                .collect();
+            (held, object["type"].to_string(), found_by_the_reference)
+        })
+        .collect();
+    kept.sort();
+    kept
+}
+
+fn a_rar5_archive_takes_no_place_among_the_types_found_in_its_carrier() {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let (directory, compiled) = databases("rar-self-extractor-at-the-cap", "");
+    let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+    carrier.extend((0u8..=255).cycle().take(600));
+    let rar5 = rar_archive(
+        Format::Rar5,
+        &[Entry::file(
+            "inside.txt",
+            &text_holding(b"INNERBODYTEXT", "a file only Debar finds", 3),
+        )],
+    );
+    let found_by_the_reference: Vec<u8> = (0..MOST_TYPES_THE_REFERENCE_FINDS_AT_OFFSETS)
+        .flat_map(|archive| {
+            let file = text_holding(b"MEMBERBODY", &format!("archive {archive}"), 3);
+            rar_archive(Format::Rar4, &[Entry::file("member.txt", &file)])
+        })
+        .collect();
+    let without = [carrier.as_slice(), &found_by_the_reference].concat();
+    let with = [carrier.as_slice(), &rar5, &found_by_the_reference].concat();
+    let rar5_sha256 = sha256(&with[carrier.len()..]);
+
+    let found_without = objects(&directory, &compiled.image, &without, &[]);
+    let found_with = objects(&directory, &compiled.image, &with, &[]);
+
+    assert_eq!(
+        members(&found_without).len(),
+        MOST_TYPES_THE_REFERENCE_FINDS_AT_OFFSETS,
+        "{REQUIREMENT}"
+    );
+    assert!(
+        members(&found_with)
+            .iter()
+            .any(|member| member["sha256"] == rar5_sha256.as_str()),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        found_with[0]["type"], found_without[0]["type"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        outside_the_archive_at(&found_with, &rar5_sha256),
+        outside_the_archive_at(&found_without, &rar5_sha256),
+        "{REQUIREMENT}"
+    );
+}
+
 #[test]
 fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
     const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
@@ -1640,4 +1725,5 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
             "{REQUIREMENT} {format:?}"
         );
     }
+    a_rar5_archive_takes_no_place_among_the_types_found_in_its_carrier();
 }
