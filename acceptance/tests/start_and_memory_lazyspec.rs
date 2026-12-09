@@ -351,6 +351,18 @@ fn waiting_far_ahead_stays_within_the_budget(
     );
     for (name, databases, file, detected) in [
         (
+            "a type mark repeated throughout 40 MiB",
+            repeated_type_mark_databases(),
+            file_repeating_a_type_mark(waiting),
+            AFTER_REPEATED_TYPE_MARKS,
+        ),
+        (
+            "marks of three kinds taken at offsets interleaved throughout 40 MiB",
+            interleaved_type_mark_databases(),
+            file_interleaving_type_marks(waiting),
+            AFTER_REPEATED_TYPE_MARKS,
+        ),
+        (
             "an anchor repeated throughout 4 MiB before a long gap",
             vec![("local.ndb", anchors_before_a_long_gap)],
             file_repeating_an_anchor_before_a_long_gap(waiting),
@@ -433,6 +445,68 @@ fn file_repeating_an_anchor_before_a_long_gap(directory: &Path) -> PathBuf {
         .collect();
     contents.extend_from_slice(AFTER_THE_GAP);
     let path = directory.join("anchor-repeated-before-a-long-gap");
+    write_file(&path, &contents).unwrap();
+    path
+}
+
+const AFTER_REPEATED_TYPE_MARKS: &str = "After.Repeated.Type.Marks";
+const REPEATED_TYPE_MARK: &[u8] = &[0x01, 0x4d, 0x4b, 0x02];
+const REPEATED_TYPE_MARK_TYPE: &str = "1:*:014d4b02:Repeated mark:CL_TYPE_ANY:CL_TYPE_CABSFX\n";
+const AFTER_THE_TYPE_MARKS: &[u8] = b"MARKSEND";
+
+fn repeated_type_mark_databases() -> Vec<(&'static str, String)> {
+    vec![
+        ("types.ftm", REPEATED_TYPE_MARK_TYPE.to_owned()),
+        (
+            "local.ndb",
+            format!(
+                "{AFTER_REPEATED_TYPE_MARKS}:0:*:{}\n",
+                lowercase_hex(AFTER_THE_TYPE_MARKS)
+            ),
+        ),
+    ]
+}
+
+const INTERLEAVED_TYPE_MARKS: &[u8] = &[
+    0x50, 0x4b, 0x03, 0x04, 0x4d, 0x53, 0x43, 0x46, 0x00, 0x00, 0x00, 0x00, 0x60, 0xea, 0x7a, 0x7a,
+    0x7a, 0x7a, 0x7a, 0x7a, 0x7a, 0x00, 0x02,
+];
+const INTERLEAVED_TYPE_MARK_TYPES: &str = "\
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
+1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
+";
+
+fn interleaved_type_mark_databases() -> Vec<(&'static str, String)> {
+    let mut databases = repeated_type_mark_databases();
+    if let Some(types) = databases.first_mut() {
+        INTERLEAVED_TYPE_MARK_TYPES.clone_into(&mut types.1);
+    }
+    databases
+}
+
+fn file_interleaving_type_marks(directory: &Path) -> PathBuf {
+    let mut contents: Vec<u8> = INTERLEAVED_TYPE_MARKS
+        .iter()
+        .copied()
+        .cycle()
+        .take(BEYOND_THE_BUDGET_BYTES.saturating_sub(AFTER_THE_TYPE_MARKS.len()))
+        .collect();
+    contents.extend_from_slice(AFTER_THE_TYPE_MARKS);
+    let path = directory.join("type-marks-interleaved");
+    write_file(&path, &contents).unwrap();
+    path
+}
+
+fn file_repeating_a_type_mark(directory: &Path) -> PathBuf {
+    let mut contents: Vec<u8> = REPEATED_TYPE_MARK
+        .iter()
+        .copied()
+        .cycle()
+        .take(BEYOND_THE_BUDGET_BYTES.saturating_sub(AFTER_THE_TYPE_MARKS.len()))
+        .collect();
+    contents.extend_from_slice(AFTER_THE_TYPE_MARKS);
+    let path = directory.join("type-mark-repeated");
     write_file(&path, &contents).unwrap();
     path
 }

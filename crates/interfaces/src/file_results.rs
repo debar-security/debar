@@ -147,6 +147,8 @@ impl Content {
             | Limit::RegularExpressionChoices
             | Limit::RegularExpressionStack
             | Limit::RegularExpressionInstructionsPerStep
+            | Limit::HeldTypeFinds
+            | Limit::TypeFindsLeftOut
             | Limit::WaitingCandidates
             | Limit::NotBuilt
             | Limit::RtfObjectDataDepth => Self::Required,
@@ -541,6 +543,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
             SettingId::RegularExpressionInstructionsPerStep
         }
         Limit::WaitingCandidates => SettingId::WaitingCandidates,
+        Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
         | Limit::NotBuilt
@@ -556,7 +559,8 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         | Limit::EmailHeaderBytes
         | Limit::EmailHeaders
         | Limit::EmailMimeArguments
-        | Limit::EmailMimeParts => return None,
+        | Limit::EmailMimeParts
+        | Limit::TypeFindsLeftOut => return None,
     };
     setting_named(id)
 }

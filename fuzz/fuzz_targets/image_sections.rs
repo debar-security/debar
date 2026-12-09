@@ -333,6 +333,7 @@ fn fuzzed(data: &[u8]) {
         unwanted_categories: UnwantedCategories::Every,
         every_match: true,
         largest_object_for_regular_expressions: None,
+        most_files: None,
     };
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::WindowsExecutable),

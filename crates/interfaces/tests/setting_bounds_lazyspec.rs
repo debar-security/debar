@@ -20,15 +20,16 @@ use debar_formats::{
 };
 use debar_image::{
     BacktrackingProgram, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category,
-    ContentSubsignature, CountComparison, CountTest, Digest, EngineFeature, Expression,
-    ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed, HashPurpose,
-    HashSignature, HashedSize, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint,
-    IconSignature, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
-    LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, NameClasses,
-    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    PointerNumbering, ProgramKind, ProgramRules, RecognitionRank, RegularExpressionSubsignature,
-    SignatureGroup, SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation,
-    TreeRepetition, TypingRules, ValueComparison, compile_backtracking,
+    ContentSubsignature, CountComparison, CountTest, Digest, EmbeddedObject, EngineFeature,
+    Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree,
+    FoundAtAnOffset, Greed, HashPurpose, HashSignature, HashedSize, Hosts, IconGroup,
+    IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder,
+    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, LookDirection,
+    MagicTable, MaskedByte, NameClasses, ObjectKind, OwnBytes, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules,
+    RecognitionRank, RegularExpressionSubsignature, SignatureGroup, SignatureProgram,
+    SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition, TypeFinding, TypingRules,
+    ValueComparison, compile_backtracking,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -3388,6 +3389,7 @@ fn second_pass_route(
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: None,
+            most_files: None,
         },
         object_length: u64::try_from(object.len()).unwrap(),
         context: ObjectContext::TOP_LEVEL,
@@ -5554,5 +5556,194 @@ fn memory_waiting_candidates_bounds_the_candidates_kept_waiting_for_bytes_far_ah
     assert!(
         matches!(completion, Completion::LimitReached),
         "{REQUIREMENT}: after a second pass the scan is still not complete: {completion:?}"
+    );
+}
+
+const TYPE_RECOGNITION: SignatureGroup = SignatureGroup(7);
+const ACTED_ON_MARK: &[u8] = b"QSFXMARK";
+const BINARY_MAGIC: &[u8] = b"BIN!";
+const BEFORE_THE_MARKS: &str = "Test.BeforeTheMarks";
+const AFTER_THE_MARKS: &str = "Test.AfterTheMarks";
+
+fn marks_acted_on_at_offsets_image() -> Vec<u8> {
+    marks_acted_on_at_offsets_builder().finish().unwrap()
+}
+
+fn marks_acted_on_at_offsets_builder() -> ImageBuilder {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 32,
+        recognition_group: Some(TYPE_RECOGNITION),
+        text_bytes: ByteSet::of(0x20..=0x7e),
+        wide_text_retry: None,
+        most_found_at_offsets: 1,
+        entries_beyond_the_reference: 0,
+    });
+    builder.add_type_magic(MagicTable::Files, 0, BINARY_MAGIC, ObjectKind::BinaryData);
+    builder.describe_object_kind(
+        ObjectKind::BinaryData,
+        KindDescription {
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: true,
+            },
+            ..matched_kind(ObjectKind::BinaryData)
+        },
+    );
+    builder.describe_object_kind(
+        ObjectKind::CabinetSelfExtracting,
+        KindDescription {
+            recognition: RecognitionRank {
+                priority: 567,
+                always_replaces: true,
+                ..RecognitionRank::default()
+            },
+            own_bytes: OwnBytes::NotMatched,
+            found_at_an_offset: Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: ObjectKind::MicrosoftCabinet,
+                    starts_before_the_match: 0,
+                    recorded_up_to_the_file_count: false,
+                },
+                hosts: Hosts::Any,
+            }),
+            ..matched_kind(ObjectKind::CabinetSelfExtracting)
+        },
+    );
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: TYPE_RECOGNITION,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &exact(ACTED_ON_MARK),
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found: ObjectKind::CabinetSelfExtracting,
+                required: None,
+            }),
+        })
+        .unwrap();
+    add_body(&mut builder, RAW, BEFORE_THE_MARKS, b"BEFORETHEMARKS");
+    add_body(&mut builder, RAW, AFTER_THE_MARKS, b"AFTERTHEMARKS");
+    builder
+}
+
+#[test]
+fn memory_type_finds_bounds_the_type_finds_held_at_offsets_and_keeps_every_detection() {
+    const REQUIREMENT: &str =
+        "memory.type-finds Bounds The Type Finds Held At Offsets And Keeps Every Detection";
+    let image = marks_acted_on_at_offsets_image();
+    let mut object = b"BIN!\x00\x01binary BEFORETHEMARKS ".to_vec();
+    for _ in 0..12 {
+        object.extend_from_slice(b"\x00\x01");
+        object.extend_from_slice(ACTED_ON_MARK);
+    }
+    object.extend_from_slice(b"\x00\x01 AFTERTHEMARKS");
+    let setting = "memory.type-finds";
+    let both = vec![AFTER_THE_MARKS.to_owned(), BEFORE_THE_MARKS.to_owned()];
+
+    for bound in ["0", "2"] {
+        let (found, limits, completion) =
+            found_and_limits(&image, &object, &[(setting, bound.to_owned())]);
+        assert_eq!(
+            (found, limits),
+            (both.clone(), vec![Limit::HeldTypeFinds]),
+            "{REQUIREMENT}: at {bound}, the detections before and after the bound are kept and the bound named"
+        );
+        assert!(
+            matches!(completion, Completion::LimitReached),
+            "{REQUIREMENT}: at {bound}, the scan is not complete: {completion:?}"
+        );
+    }
+    for allowed in [None, Some("64"), Some("unbounded")] {
+        let given: Vec<(&str, String)> = allowed
+            .map(|value| (setting, value.to_owned()))
+            .into_iter()
+            .collect();
+        let (found, limits, _) = found_and_limits(&image, &object, &given);
+        assert_eq!(
+            (found, limits),
+            (both.clone(), Vec::new()),
+            "{REQUIREMENT}: allowed more ({allowed:?}), no limit is named"
+        );
+    }
+    a_listed_file_reaching_the_bound_is_trusted(REQUIREMENT);
+    the_bound_reached_while_typing_is_named(REQUIREMENT);
+}
+
+fn the_bound_reached_while_typing_is_named(requirement: &str) {
+    let image = marks_acted_on_at_offsets_image();
+    let mut typed_by_its_marks = Vec::new();
+    for _ in 0..2 {
+        typed_by_its_marks.extend_from_slice(b"\x00\x01");
+        typed_by_its_marks.extend_from_slice(ACTED_ON_MARK);
+    }
+    let setting = "memory.type-finds";
+
+    let (_, limits, completion) =
+        found_and_limits(&image, &typed_by_its_marks, &[(setting, "0".to_owned())]);
+    assert!(
+        limits.contains(&Limit::HeldTypeFinds),
+        "{requirement}: the bound reached while typing the object is named: {limits:?}"
+    );
+    assert!(
+        !matches!(completion, Completion::Complete),
+        "{requirement}: the bound reached while typing the object leaves the scan not complete"
+    );
+
+    let (_, limits, completion) = found_and_limits(
+        &image,
+        &typed_by_its_marks,
+        &[(setting, "unbounded".to_owned())],
+    );
+    assert!(
+        !limits.contains(&Limit::HeldTypeFinds),
+        "{requirement}: allowed every find while typing, the bound is not named: {limits:?}"
+    );
+    assert!(
+        matches!(completion, Completion::Complete),
+        "{requirement}: allowed every find while typing, the scan is complete: {completion:?}"
+    );
+}
+
+fn a_listed_file_reaching_the_bound_is_trusted(requirement: &str) {
+    use sha2::{Digest as _, Sha256};
+    let mut marks_only = BINARY_MAGIC.to_vec();
+    for _ in 0..12 {
+        marks_only.extend_from_slice(b"\x00\x01");
+        marks_only.extend_from_slice(ACTED_ON_MARK);
+    }
+    let bound = [("memory.type-finds", "0".to_owned())];
+    let verdict_and_limits = |image: &[u8]| {
+        let image = Image::open(image).unwrap();
+        let report = scan(
+            &image,
+            &Held(&marks_only),
+            &settings(&bound),
+            &mut Unobserved,
+        );
+        let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+        (report.verdict, limits)
+    };
+    assert_eq!(
+        verdict_and_limits(&marks_acted_on_at_offsets_image()),
+        (Verdict::NotWhollyScanned, vec![Limit::HeldTypeFinds]),
+        "{requirement}: an unlisted file reaching the bound is not clean"
+    );
+    let mut listed = marks_acted_on_at_offsets_builder();
+    listed
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectTrust,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(marks_only.len()).unwrap()),
+            digest: Digest::Sha256(Sha256::digest(&marks_only).into()),
+            name: "Test.ListedMarks",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    assert_eq!(
+        verdict_and_limits(&listed.finish().unwrap()).0,
+        Verdict::Trusted,
+        "{requirement}: a file listed as a false positive that reaches the bound is trusted"
     );
 }
