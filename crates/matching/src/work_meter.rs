@@ -253,9 +253,9 @@ impl WorkMeter {
     #[inline]
     fn charge_parts_within_the_budget(&self, parts: u64) -> Result<(), InputError> {
         if !self.tally.charging.get() {
-            return self.charged_instead().map_or(Ok(()), |instead| {
-                instead.charge_bytes_within_the_budget(work, bytes)
-            });
+            return self
+                .charged_instead()
+                .map_or(Ok(()), |instead| instead.charge_parts_within_the_budget(parts));
         }
         let spent = self.tally.spent_parts.get().saturating_add(parts);
         if self.spent_past_the_allowance(spent) && self.tally.stopping.get() {
