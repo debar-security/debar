@@ -13,7 +13,42 @@ pub struct UnsafeModule {
     pub blocks: usize,
 }
 
-pub const UNSAFE_BLOCKS: [UnsafeModule; 15] = [
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsafeItemKind {
+    Function,
+    Implementation,
+    Trait,
+    ExternBlock,
+    Attribute,
+}
+
+pub struct UnsafeItems {
+    pub path: &'static str,
+    pub kind: UnsafeItemKind,
+    pub count: usize,
+    pub reason: &'static str,
+}
+
+pub const UNSAFE_ITEMS: [UnsafeItems; 2] = [
+    UnsafeItems {
+        path: "crates/platform/src/memory.rs",
+        kind: UnsafeItemKind::Implementation,
+        count: 1,
+        reason: "CountingAllocator's GlobalAlloc, an unsafe trait: the counting global allocator only the swap-cost measurement program installs, to count live heap bytes; accepted by the owner on #396",
+    },
+    UnsafeItems {
+        path: "crates/platform/src/memory.rs",
+        kind: UnsafeItemKind::Function,
+        count: 4,
+        reason: "the four methods GlobalAlloc declares unsafe (alloc, alloc_zeroed, dealloc, realloc), each forwarding to the system allocator in one block",
+    },
+];
+
+pub const UNSAFE_BLOCKS: [UnsafeModule; 16] = [
+    UnsafeModule {
+        path: "crates/platform/src/memory.rs",
+        blocks: 7,
+    },
     UnsafeModule {
         path: "crates/platform/src/filesystem/free_space.rs",
         blocks: 2,
@@ -86,7 +121,7 @@ pub struct CrateRoot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsafeUse {
     Block { line: usize },
-    Item { line: usize },
+    Item { line: usize, kind: UnsafeItemKind },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,6 +141,12 @@ pub enum UnsafeCodeFinding {
     UnsafeItem {
         path: String,
         line: usize,
+    },
+    UnsafeItemCountDiffers {
+        path: String,
+        kind: UnsafeItemKind,
+        listed: usize,
+        found: usize,
     },
 }
 
@@ -130,7 +171,16 @@ impl fmt::Display for UnsafeCodeFinding {
             ),
             Self::UnsafeItem { path, line } => write!(
                 formatter,
-                "{path}:{line}: an unsafe function, implementation, trait, extern block or attribute; the platform layer's public interface is safe and every unsafe operation is a block with a `// SAFETY:` line (Constitution §18)"
+                "{path}:{line}: an unsafe function, implementation, trait, extern block or attribute that UNSAFE_ITEMS in xtask/src/unsafe_code.rs does not list; the platform layer's public interface is safe and every unsafe operation is a block with a `// SAFETY:` line (Constitution §18)"
+            ),
+            Self::UnsafeItemCountDiffers {
+                path,
+                kind,
+                listed,
+                found,
+            } => write!(
+                formatter,
+                "{path} has {found} unsafe item(s) of kind {kind:?} but UNSAFE_ITEMS in xtask/src/unsafe_code.rs lists {listed}; change the inventory in the same review as the code (Constitution §18)"
             ),
         }
     }
@@ -186,6 +236,7 @@ pub fn roots_without_the_promise(roots: &[(CrateRoot, TextFile)]) -> Vec<UnsafeC
 pub fn unsafe_inventory_findings(
     sources: &[TextFile],
     inventory: &[UnsafeModule],
+    items: &[UnsafeItems],
 ) -> Vec<UnsafeCodeFinding> {
     let mut findings = Vec::new();
     for source in sources {
@@ -194,13 +245,7 @@ pub fn unsafe_inventory_findings(
             .iter()
             .filter(|found| matches!(found, UnsafeUse::Block { .. }))
             .count();
-        findings.extend(uses.iter().filter_map(|found| match found {
-            UnsafeUse::Item { line } => Some(UnsafeCodeFinding::UnsafeItem {
-                path: source.path.clone(),
-                line: *line,
-            }),
-            UnsafeUse::Block { .. } => None,
-        }));
+        findings.extend(item_findings(&source.path, &uses, items));
         let listed = inventory.iter().find(|module| module.path == source.path);
         match listed {
             None if blocks > 0 => findings.push(UnsafeCodeFinding::UnsafeBlocksNotInTheInventory {
@@ -227,6 +272,59 @@ pub fn unsafe_inventory_findings(
                 found: 0,
             }),
     );
+    findings.extend(
+        items
+            .iter()
+            .filter(|listed| !sources.iter().any(|source| source.path == listed.path))
+            .map(|listed| UnsafeCodeFinding::UnsafeItemCountDiffers {
+                path: listed.path.to_owned(),
+                kind: listed.kind,
+                listed: listed.count,
+                found: 0,
+            }),
+    );
+    findings
+}
+
+const EVERY_ITEM_KIND: [UnsafeItemKind; 5] = [
+    UnsafeItemKind::Function,
+    UnsafeItemKind::Implementation,
+    UnsafeItemKind::Trait,
+    UnsafeItemKind::ExternBlock,
+    UnsafeItemKind::Attribute,
+];
+
+fn item_findings(path: &str, uses: &[UnsafeUse], items: &[UnsafeItems]) -> Vec<UnsafeCodeFinding> {
+    let mut findings = Vec::new();
+    for kind in EVERY_ITEM_KIND {
+        let lines: Vec<usize> = uses
+            .iter()
+            .filter_map(|found| match found {
+                UnsafeUse::Item { line, kind: found } if *found == kind => Some(*line),
+                UnsafeUse::Item { .. } | UnsafeUse::Block { .. } => None,
+            })
+            .collect();
+        let listed = items
+            .iter()
+            .find(|listed| listed.path == path && listed.kind == kind);
+        match listed {
+            Some(listed) if listed.count == lines.len() => {}
+            Some(listed) => findings.push(UnsafeCodeFinding::UnsafeItemCountDiffers {
+                path: path.to_owned(),
+                kind,
+                listed: listed.count,
+                found: lines.len(),
+            }),
+            None => findings.extend(lines.into_iter().map(|line| UnsafeCodeFinding::UnsafeItem {
+                path: path.to_owned(),
+                line,
+            })),
+        }
+    }
+    findings.sort_by_key(|finding| match finding {
+        UnsafeCodeFinding::UnsafeItem { line, .. } => *line,
+        _ => 0,
+    });
     findings
 }
 
@@ -242,10 +340,23 @@ pub fn unsafe_uses(source: &str) -> Vec<UnsafeUse> {
             if next.is_some_and(|next| next.text == "{") {
                 UnsafeUse::Block { line: token.line }
             } else {
-                UnsafeUse::Item { line: token.line }
+                UnsafeUse::Item {
+                    line: token.line,
+                    kind: item_kind(next.map(|next| next.text.as_str())),
+                }
             }
         })
         .collect()
+}
+
+fn item_kind(next: Option<&str>) -> UnsafeItemKind {
+    match next {
+        Some("fn") => UnsafeItemKind::Function,
+        Some("impl") => UnsafeItemKind::Implementation,
+        Some("trait") => UnsafeItemKind::Trait,
+        Some("extern") => UnsafeItemKind::ExternBlock,
+        _ => UnsafeItemKind::Attribute,
+    }
 }
 
 struct Token {
