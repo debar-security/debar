@@ -15,6 +15,18 @@ pub fn unsigned_container(stem: &str, members: &[(&str, &[u8])], build_seconds: 
     let fields = |md5: &str| {
         format!("ClamAV-VDB:01 Jan 2026 00-00 +0000:42:2:90:{md5}:sig:builder:{build_seconds}")
     };
+    let info_name = format!("{stem}.info");
+    for (at, (name, _)) in members.iter().enumerate() {
+        assert!(
+            *name != "COPYING"
+                && *name != info_name
+                && members
+                    .iter()
+                    .skip(at.saturating_add(1))
+                    .all(|(other, _)| other != name),
+            "a database container names each member once: {name}"
+        );
+    }
     let mut info = format!("{}\n", fields("X"));
     for (name, contents) in members {
         let _ = writeln!(
@@ -25,7 +37,7 @@ pub fn unsigned_container(stem: &str, members: &[(&str, &[u8])], build_seconds: 
         );
     }
     let mut tar = tar_member("COPYING", b"licence text\n");
-    tar.extend(tar_member(&format!("{stem}.info"), info.as_bytes()));
+    tar.extend(tar_member(&info_name, info.as_bytes()));
     for (name, contents) in members {
         tar.extend(tar_member(name, contents));
     }

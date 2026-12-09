@@ -705,25 +705,17 @@ fn with_table_header(signature: &[u8], header: CertificateTableHeader) -> Vec<u8
     with_certificate_table(unsigned_executable(), &certificate_table(header, signature))
 }
 
+fn with_no_security_directory(mut executable: Vec<u8>) -> Vec<u8> {
+    set_security_directory(&mut executable, 0, 0);
+    executable
+}
+
 fn heap_held_reading(directory: &Path, image: &Path, signature: &[u8], what: &str) -> u64 {
     let read = directory.join(format!("{what}-read"));
     let unread = directory.join(format!("{what}-unread"));
-    write_file(
-        &read,
-        &with_table_header(signature, CertificateTableHeader::default()),
-    )
-    .unwrap();
-    write_file(
-        &unread,
-        &with_table_header(
-            signature,
-            CertificateTableHeader {
-                revision: 0x0100,
-                ..CertificateTableHeader::default()
-            },
-        ),
-    )
-    .unwrap();
+    let with_the_table = with_table_header(signature, CertificateTableHeader::default());
+    write_file(&read, &with_the_table).unwrap();
+    write_file(&unread, &with_no_security_directory(with_the_table)).unwrap();
     let reading = peak_heap_bytes_to_scan(image, &read, directory).unwrap();
     let not_reading = peak_heap_bytes_to_scan(image, &unread, directory).unwrap();
     reading.saturating_sub(not_reading)
@@ -808,13 +800,11 @@ fn heap_held_trusting_many_copies() -> u64 {
     signed_data.signer_info =
         Some(by_the_leaf(&chain).signer_info(&indirect_data_contents(&signed_data.file_digest)));
     let signature = signed_data.content_info();
-    let with_header =
-        |header| with_certificate_table(executable.clone(), &certificate_table(header, &signature));
-    let read = with_header(CertificateTableHeader::default());
-    let unread = with_header(CertificateTableHeader {
-        revision: 0x0100,
-        ..CertificateTableHeader::default()
-    });
+    let read = with_certificate_table(
+        executable,
+        &certificate_table(CertificateTableHeader::default(), &signature),
+    );
+    let unread = with_no_security_directory(read.clone());
     assert!(
         trusted(&directory, &compiled.image, &read),
         "the measured scan grants trust"
@@ -2713,6 +2703,16 @@ fn with_databases(
         write_file(&databases.join("unofficial.cud"), &container).unwrap();
     }
     let compiled = compile(&databases, &directory, "signed-build-time").unwrap();
+    if unsigned_built.is_some() {
+        let loaded = compiled.account["databases"].as_array().unwrap();
+        assert!(
+            loaded
+                .iter()
+                .any(|database| database["name"] == "unofficial"
+                    && database["provenance"] == "unsigned container"),
+            "the unsigned database is compiled in: {loaded:?}"
+        );
+    }
     (directory, compiled)
 }
 
