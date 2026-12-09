@@ -3,11 +3,12 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::panic
 )]
 
 use std::fs::File;
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd as _, OwnedFd};
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use debar_platform::listener::{
     ClosedAfter, Connection, ConnectionError, Deadline, DescriptorError, DiscardBounds, Listener,
-    ListenerError, Peer, ProcessNumberForLogsOnly, SocketMode,
+    ListenerError, NotTrustedBecause, Peer, ProcessNumberForLogsOnly, SocketMode,
 };
 use debar_platform::local_client::LocalClient;
 
@@ -28,6 +29,7 @@ const BACKLOG: NonZeroU32 = NonZeroU32::new(16).unwrap();
 const SHORT_WAIT: Duration = Duration::from_millis(300);
 const ENOUGH_TIME: Duration = Duration::from_secs(30);
 const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
+const ANOTHER_USER: u32 = 54_321;
 
 fn scratch_directory(test: &str) -> PathBuf {
     let directory = std::env::temp_dir()
@@ -91,6 +93,63 @@ fn a_unix_listeners_socket_has_exactly_the_mode_asked_for() {
     assert!(SocketMode::new(0o1777).is_none());
 }
 
+fn refusal_of(directory: &Path) -> NotTrustedBecause {
+    match Listener::on_local_path(&directory.join("socket"), mode(0o600), BACKLOG) {
+        Err(ListenerError::SocketDirectoryNotTrusted {
+            directory: named,
+            because,
+        }) => {
+            assert_eq!(named, directory);
+            because
+        }
+        other => panic!("expected {} refused, got {other:?}", directory.display()),
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_unix_socket_is_made_only_in_a_directory_no_other_user_could_rearrange() {
+    let requirement = "A Unix Socket Is Made Only In A Directory No Other User Could Rearrange";
+    let directory = scratch_directory("trust");
+    let set_mode = |path: &Path, bits| {
+        std::fs::create_dir(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+
+    let open_to_all = directory.join("open-to-all");
+    set_mode(&open_to_all, 0o777);
+    assert_eq!(
+        refusal_of(&open_to_all),
+        NotTrustedBecause::WritableByOthersWithoutStickyBit,
+        "{requirement}"
+    );
+
+    let sticky = directory.join("sticky");
+    set_mode(&sticky, 0o1777);
+    local_listener(&sticky.join("socket"));
+
+    let another_users = directory.join("another-users");
+    set_mode(&another_users, 0o755);
+    std::os::unix::fs::chown(&another_users, Some(ANOTHER_USER), None).unwrap();
+    assert_eq!(
+        refusal_of(&another_users),
+        NotTrustedBecause::OwnedBy(ANOTHER_USER)
+    );
+
+    let through_a_link = directory.join("link");
+    std::os::unix::fs::symlink(&sticky, &through_a_link).unwrap();
+    assert_eq!(
+        refusal_of(&through_a_link),
+        NotTrustedBecause::ALinkInItsPath(through_a_link.clone())
+    );
+
+    let with_a_parent_step = sticky.join("..").join("sticky");
+    assert_eq!(
+        refusal_of(&with_a_parent_step),
+        NotTrustedBecause::AParentStepInItsPath
+    );
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot open a socket")]
 fn a_unix_listener_replaces_only_a_socket_nobody_listens_on() {
@@ -112,6 +171,43 @@ fn a_unix_listener_replaces_only_a_socket_nobody_listens_on() {
         other => panic!("{requirement}: expected the live socket refused, got {other:?}"),
     }
     assert_eq!(std::fs::symlink_metadata(&alive).unwrap().ino(), identity);
+
+    let original = directory.join("full-original");
+    let full = directory.join("full");
+    let queue_of_one = Listener::on_local_path(&original, mode(0o600), NonZeroU32::MIN).unwrap();
+    std::fs::hard_link(&original, &full).unwrap();
+    let (connected, waiting_for_room) = std::sync::mpsc::channel();
+    let clients_more_than_fit = 8;
+    let connecting = thread::spawn({
+        let original = original.clone();
+        move || {
+            (0..clients_more_than_fit)
+                .map(|_| {
+                    let client = UnixStream::connect(&original).unwrap();
+                    connected.send(()).unwrap();
+                    client
+                })
+                .collect::<Vec<_>>()
+        }
+    });
+    while waiting_for_room.recv_timeout(SHORT_WAIT).is_ok() {}
+    match Listener::on_local_path(&full, mode(0o600), BACKLOG) {
+        Err(ListenerError::SomethingListensAt { path }) => assert_eq!(path, full),
+        other => panic!("{requirement}: expected the full listener refused, got {other:?}"),
+    }
+    for _ in 0..clients_more_than_fit {
+        queue_of_one.accept().unwrap();
+    }
+    connecting.join().unwrap();
+
+    let shared = directory.join("shared");
+    let first = local_listener(&shared);
+    match Listener::on_local_path(&shared, mode(0o600), BACKLOG) {
+        Err(ListenerError::SomethingListensAt { path }) => assert_eq!(path, shared),
+        other => panic!("{requirement}: expected the second listener refused, got {other:?}"),
+    }
+    let _client = UnixStream::connect(&shared).unwrap();
+    first.accept().unwrap();
 
     let file = directory.join("file");
     std::fs::write(&file, b"kept").unwrap();
@@ -222,9 +318,30 @@ fn a_listener_passed_in_by_the_service_manager_is_used_as_it_is() {
         "{requirement}: {report}"
     );
     assert!(
-        report.contains("descriptor 4 open: false"),
+        report.contains("descriptor 4 open: true"),
         "{requirement}: {report}"
     );
+
+    let quiet = directory.join("quiet");
+    let not_blocking = UnixListener::bind(&quiet).unwrap();
+    not_blocking.set_nonblocking(true).unwrap();
+    let mut probe = listener_gate_probe("exec 3<&0 0</dev/null 1>&2", "$$", "1")
+        .stdin(Stdio::from(OwnedFd::from(not_blocking)))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reports = BufReader::new(probe.stderr.take().unwrap());
+    let mut taken = String::new();
+    reports.read_line(&mut taken).unwrap();
+    assert_eq!(taken, "taken 1\n");
+    assert_eq!(
+        first_line_from(&quiet),
+        "accepted by passed listener 0\n",
+        "{requirement}"
+    );
+    let mut rest = String::new();
+    reports.read_to_string(&mut rest).unwrap();
+    assert!(probe.wait().unwrap().success(), "{rest}");
 
     let after_a_socket = Command::new("/bin/sh")
         .args([
@@ -276,6 +393,24 @@ fn a_wait_for_a_client_ends_at_its_deadline() {
     assert!(waited >= SHORT_WAIT, "{waited:?}");
     assert!(waited < ENOUGH_TIME, "{waited:?}");
 
+    let (mut connection, mut client) = local_pair("slow-reader");
+    let reading_a_byte_at_a_time = thread::spawn(move || {
+        let mut byte = [0_u8; 1];
+        while client.read(&mut byte).is_ok_and(|read| read > 0) {}
+    });
+    let started = Instant::now();
+    assert!(
+        matches!(
+            connection.write_all_before(&reply_too_large_to_buffer, Deadline::after(SHORT_WAIT)),
+            Err(ConnectionError::DeadlinePassed)
+        ),
+        "{requirement}"
+    );
+    let waited = started.elapsed();
+    assert!(waited < ENOUGH_TIME, "{requirement}: {waited:?}");
+    drop(connection);
+    reading_a_byte_at_a_time.join().unwrap();
+
     let (mut connection, client) = network_pair();
     drop(client);
     let chunk = vec![0_u8; 1024 * 1024];
@@ -321,6 +456,22 @@ fn a_reply_sent_before_the_request_ends_reaches_a_client_that_stops_sending_with
             .unwrap(),
         ClosedAfter::DiscardBytes
     );
+    sending.join().unwrap();
+
+    let (connection, mut client) = network_pair();
+    let sending = thread::spawn(move || {
+        let chunk = vec![7_u8; 64 * 1024];
+        while client.write_all(&chunk).is_ok() {}
+    });
+    let started = Instant::now();
+    assert_eq!(
+        connection
+            .close_gracefully(bounds(SHORT_WAIT, u64::MAX))
+            .unwrap(),
+        ClosedAfter::DiscardTime,
+        "{requirement}"
+    );
+    assert!(started.elapsed() < ENOUGH_TIME);
     sending.join().unwrap();
 
     let (connection, _silent_client) = network_pair();

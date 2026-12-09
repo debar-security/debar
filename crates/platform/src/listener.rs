@@ -4,7 +4,7 @@ mod socket_address;
 mod socket_setup;
 
 use std::fmt;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
@@ -13,8 +13,17 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use std::ffi::OsStr;
+use std::fs::{File, TryLockError};
+use std::os::unix::fs::MetadataExt as _;
+
 use crate::descriptor_passing::{self, OneByte};
+use crate::directory_descriptor::{ChildFile, DirectoryDescriptor};
+pub use crate::directory_trust::NotTrustedBecause;
+use crate::directory_trust::{DirectoryRefusal, open_trusted_directory};
+use crate::effective_user::EffectiveUser;
 use passed_in::{MalformedVariable, PassedDescriptors};
+use socket_setup::{Readiness, Waiting};
 
 pub(crate) use passed_in::note_a_socket_made;
 use socket_address::SocketAddress;
@@ -22,6 +31,7 @@ use socket_address::SocketAddress;
 const SHORTEST_WAIT: Duration = Duration::from_micros(1);
 const DISCARD_BUFFER_BYTES: usize = 16 * 1024;
 const MOST_PERMISSION_BITS: u32 = 0o777;
+const LOCK_SUFFIX: &str = ".lock";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SocketMode(u32);
@@ -131,6 +141,8 @@ impl std::error::Error for AcceptError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListenerStep {
+    OpenDirectory,
+    Lock,
     Inspect,
     RemoveLeftSocket,
     Create,
@@ -143,6 +155,8 @@ pub enum ListenerStep {
 impl fmt::Display for ListenerStep {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::OpenDirectory => "open the socket's directory",
+            Self::Lock => "lock the socket's name",
             Self::Inspect => "inspect what is at the socket's path",
             Self::RemoveLeftSocket => "remove the socket a gone listener left",
             Self::Create => "make a socket",
@@ -175,6 +189,17 @@ pub enum ListenerError {
         descriptor: i32,
     },
     PassedAfterASocketWasMade,
+    PassedNotTaken {
+        descriptor: i32,
+        error: io::Error,
+    },
+    SocketDirectoryNotTrusted {
+        directory: PathBuf,
+        because: NotTrustedBecause,
+    },
+    LockNotThisUsers {
+        path: PathBuf,
+    },
     Failed {
         step: ListenerStep,
         error: io::Error,
@@ -214,6 +239,27 @@ impl fmt::Display for ListenerError {
             Self::PassedAfterASocketWasMade => write!(
                 formatter,
                 "passed listeners are taken only before Debar makes a socket of its own"
+            ),
+            Self::PassedNotTaken { descriptor, error } => {
+                write!(formatter, "cannot take passed descriptor {descriptor}: {error}")
+            }
+            Self::SocketDirectoryNotTrusted { directory, because } => write!(
+                formatter,
+                "{} cannot hold a socket: {}",
+                directory.display(),
+                match because {
+                    NotTrustedBecause::OwnedBy(owner) =>
+                        format!("it is owned by user {owner}, not this user or the administrator"),
+                    NotTrustedBecause::WritableByOthersWithoutStickyBit => "other users may write it and it has no sticky bit, so they could replace the socket".to_owned(),
+                    NotTrustedBecause::ALinkInItsPath(link) =>
+                        format!("{} in its path is a link", link.display()),
+                    NotTrustedBecause::AParentStepInItsPath => "its path has a parent step".to_owned(),
+                }
+            ),
+            Self::LockNotThisUsers { path } => write!(
+                formatter,
+                "{} is not a file of this user's, so it cannot lock the socket's name",
+                path.display()
             ),
             Self::Failed { step, error } => write!(formatter, "cannot {step}: {error}"),
         }
@@ -293,14 +339,17 @@ enum ListeningSocket {
         listener: TcpListener,
         address: SocketAddr,
     },
-    Local(UnixListener),
+    Local {
+        listener: UnixListener,
+        _name_lock_held_while_listening: Option<File>,
+    },
 }
 
 impl Listener {
     pub fn on_network(address: SocketAddr, backlog: NonZeroU32) -> Result<Self, ListenerError> {
         let raw_address = SocketAddress::of_network(address)
             .ok_or_else(|| failed(ListenerStep::Bind)(io::ErrorKind::InvalidInput.into()))?;
-        let socket = socket_setup::new_stream_socket(raw_address.family())
+        let socket = socket_setup::new_stream_socket(raw_address.family(), Waiting::Blocks)
             .map_err(failed(ListenerStep::Create))?;
         socket_setup::turn_on(socket.as_fd(), libc::SOL_SOCKET, libc::SO_REUSEADDR)
             .map_err(failed(ListenerStep::Configure))?;
@@ -319,19 +368,36 @@ impl Listener {
         mode: SocketMode,
         backlog: NonZeroU32,
     ) -> Result<Self, ListenerError> {
-        let raw_address =
-            SocketAddress::of_path(path).ok_or_else(|| ListenerError::UnusablePath {
-                path: path.to_path_buf(),
+        let unusable = || ListenerError::UnusablePath {
+            path: path.to_path_buf(),
+        };
+        let raw_address = SocketAddress::of_path(path).ok_or_else(unusable)?;
+        let name = path.file_name().ok_or_else(unusable)?;
+        let directory_path = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        let directory =
+            open_trusted_directory(directory_path).map_err(|refused| match refused {
+                DirectoryRefusal::NotTrusted(because) => ListenerError::SocketDirectoryNotTrusted {
+                    directory: directory_path.to_path_buf(),
+                    because,
+                },
+                DirectoryRefusal::Failed(error) => failed(ListenerStep::OpenDirectory)(error),
             })?;
-        clear_a_left_socket(path)?;
-        let socket = socket_setup::new_stream_socket(raw_address.family())
+        let name_lock = lock_the_name(&directory, path, name)?;
+        clear_a_left_socket(&directory, path, name, &raw_address)?;
+        let socket = socket_setup::new_stream_socket(raw_address.family(), Waiting::Blocks)
             .map_err(failed(ListenerStep::Create))?;
         socket_setup::bind_to(socket.as_fd(), &raw_address).map_err(failed(ListenerStep::Bind))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.0))
             .map_err(failed(ListenerStep::SetMode))?;
         socket_setup::start_listening(socket.as_fd(), backlog_number(backlog))
             .map_err(failed(ListenerStep::Listen))?;
-        Ok(Self(ListeningSocket::Local(UnixListener::from(socket))))
+        Ok(Self(ListeningSocket::Local {
+            listener: UnixListener::from(socket),
+            _name_lock_held_while_listening: Some(name_lock),
+        }))
     }
 
     pub fn passed_in() -> Result<Vec<Self>, ListenerError> {
@@ -346,7 +412,13 @@ impl Listener {
         if numbers.is_empty() {
             return Ok(Vec::new());
         }
-        let owned = match passed_in::take_every_passed(numbers) {
+        let is_a_listening_stream_socket = |descriptor| {
+            let option =
+                |name| socket_setup::whole_number_option(descriptor, libc::SOL_SOCKET, name);
+            option(libc::SO_ACCEPTCONN).is_ok_and(|listening| listening != 0)
+                && option(libc::SO_TYPE).is_ok_and(|kind| kind == libc::SOCK_STREAM)
+        };
+        let owned = match passed_in::take_every_passed(numbers, is_a_listening_stream_socket) {
             PassedDescriptors::Taken(owned) => owned?,
             PassedDescriptors::AlreadyTaken => return Ok(Vec::new()),
             PassedDescriptors::ASocketWasMadeFirst => {
@@ -358,16 +430,15 @@ impl Listener {
 
     fn passed(socket: OwnedFd) -> Result<Self, ListenerError> {
         let descriptor = socket.as_raw_fd();
-        let option = |name| {
-            socket_setup::whole_number_option(descriptor, libc::SOL_SOCKET, name)
-                .map_err(|_| ListenerError::PassedNotAListeningStreamSocket { descriptor })
-        };
-        if option(libc::SO_ACCEPTCONN)? == 0 || option(libc::SO_TYPE)? != libc::SOCK_STREAM {
-            return Err(ListenerError::PassedNotAListeningStreamSocket { descriptor });
-        }
-        match option(libc::SO_DOMAIN)? {
+        let family =
+            socket_setup::whole_number_option(descriptor, libc::SOL_SOCKET, libc::SO_DOMAIN)
+                .map_err(|error| ListenerError::PassedNotTaken { descriptor, error })?;
+        match family {
             libc::AF_INET | libc::AF_INET6 => Self::network_from(socket),
-            libc::AF_UNIX => Ok(Self(ListeningSocket::Local(UnixListener::from(socket)))),
+            libc::AF_UNIX => Ok(Self(ListeningSocket::Local {
+                listener: UnixListener::from(socket),
+                _name_lock_held_while_listening: None,
+            })),
             _ => Err(ListenerError::PassedOfAnotherFamily { descriptor }),
         }
     }
@@ -384,7 +455,14 @@ impl Listener {
     pub fn network_address(&self) -> Option<SocketAddr> {
         match &self.0 {
             ListeningSocket::Network { address, .. } => Some(*address),
-            ListeningSocket::Local(_) => None,
+            ListeningSocket::Local { .. } => None,
+        }
+    }
+
+    fn listening_descriptor(&self) -> BorrowedFd<'_> {
+        match &self.0 {
+            ListeningSocket::Network { listener, .. } => listener.as_fd(),
+            ListeningSocket::Local { listener, .. } => listener.as_fd(),
         }
     }
 
@@ -398,7 +476,7 @@ impl Listener {
                         peer: Peer::Network(address),
                     })
                     .map_err(accept_failure),
-                ListeningSocket::Local(listener) => listener
+                ListeningSocket::Local { listener, .. } => listener
                     .accept()
                     .map_err(accept_failure)
                     .and_then(|(stream, _)| {
@@ -412,6 +490,10 @@ impl Listener {
             match accepted {
                 Ok(connection) => return Ok(connection),
                 Err(AcceptFailure::Interrupted) => {}
+                Err(AcceptFailure::NothingWaiting) => {
+                    socket_setup::wait_until(self.listening_descriptor(), libc::POLLIN, None)
+                        .map_err(AcceptError::ListenerFailed)?;
+                }
                 Err(AcceptFailure::Lost(error)) => return Err(AcceptError::ConnectionLost(error)),
                 Err(AcceptFailure::OutOfResources(error)) => {
                     return Err(AcceptError::OutOfResources(error));
@@ -427,6 +509,7 @@ impl Listener {
 #[derive(Debug)]
 enum AcceptFailure {
     Interrupted,
+    NothingWaiting,
     Lost(io::Error),
     OutOfResources(io::Error),
     ListenerFailed(io::Error),
@@ -435,6 +518,7 @@ enum AcceptFailure {
 fn accept_failure(error: io::Error) -> AcceptFailure {
     match error.raw_os_error() {
         Some(libc::EINTR) => AcceptFailure::Interrupted,
+        Some(libc::EAGAIN) => AcceptFailure::NothingWaiting,
         Some(
             libc::ECONNABORTED
             | libc::EPROTO
@@ -466,8 +550,42 @@ fn local_peer(stream: &UnixStream) -> io::Result<LocalPeer> {
     })
 }
 
-fn clear_a_left_socket(path: &Path) -> Result<(), ListenerError> {
-    let present = match std::fs::symlink_metadata(path) {
+fn lock_the_name(
+    directory: &DirectoryDescriptor,
+    path: &Path,
+    name: &OsStr,
+) -> Result<File, ListenerError> {
+    let mut lock_name = name.to_os_string();
+    lock_name.push(LOCK_SUFFIX);
+    let lock = match directory.open_child_file(&lock_name, ChildFile::CreatedHere) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            directory.open_child_file(&lock_name, ChildFile::Existing)
+        }
+        made => made,
+    }
+    .map_err(failed(ListenerStep::Lock))?;
+    let found = lock.metadata().map_err(failed(ListenerStep::Lock))?;
+    if !found.is_file() || !EffectiveUser::of_this_process().is(found.uid()) {
+        return Err(ListenerError::LockNotThisUsers {
+            path: path.with_file_name(&lock_name),
+        });
+    }
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err(ListenerError::SomethingListensAt {
+            path: path.to_path_buf(),
+        }),
+        Err(TryLockError::Error(error)) => Err(failed(ListenerStep::Lock)(error)),
+    }
+}
+
+fn clear_a_left_socket(
+    directory: &DirectoryDescriptor,
+    path: &Path,
+    name: &OsStr,
+    address: &SocketAddress,
+) -> Result<(), ListenerError> {
+    let present = match directory.child_identity(name) {
         Ok(present) => present,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(failed(ListenerStep::Inspect)(error)),
@@ -477,14 +595,20 @@ fn clear_a_left_socket(path: &Path) -> Result<(), ListenerError> {
             path: path.to_path_buf(),
         });
     }
-    note_a_socket_made();
-    match UnixStream::connect(path) {
-        Ok(_) => Err(ListenerError::SomethingListensAt {
+    let probe = socket_setup::new_stream_socket(address.family(), Waiting::Never)
+        .map_err(failed(ListenerStep::Inspect))?;
+    match socket_setup::connect_to(probe.as_fd(), address) {
+        Ok(()) => Err(ListenerError::SomethingListensAt {
             path: path.to_path_buf(),
         }),
-        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-            std::fs::remove_file(path).map_err(failed(ListenerStep::RemoveLeftSocket))
+        Err(error) if error.raw_os_error() == Some(libc::EAGAIN) => {
+            Err(ListenerError::SomethingListensAt {
+                path: path.to_path_buf(),
+            })
         }
+        Err(error) if error.raw_os_error() == Some(libc::ECONNREFUSED) => directory
+            .remove_child(name, false)
+            .map_err(failed(ListenerStep::RemoveLeftSocket)),
         Err(error) => Err(failed(ListenerStep::Inspect)(error)),
     }
 }
@@ -523,16 +647,10 @@ impl ConnectedStream {
         }
     }
 
-    fn write_waiting_at_most(&mut self, bytes: &[u8], wait: Duration) -> io::Result<usize> {
+    fn descriptor(&self) -> BorrowedFd<'_> {
         match self {
-            Self::Network(stream) => {
-                stream.set_write_timeout(Some(wait))?;
-                stream.write(bytes)
-            }
-            Self::Local(stream) => {
-                stream.set_write_timeout(Some(wait))?;
-                stream.write(bytes)
-            }
+            Self::Network(stream) => stream.as_fd(),
+            Self::Local(stream) => stream.as_fd(),
         }
     }
 
@@ -574,14 +692,25 @@ impl Connection {
     ) -> Result<(), ConnectionError> {
         let mut unsent = bytes;
         while !unsent.is_empty() {
-            let wait = deadline.wait_left();
-            match self
-                .stream
-                .write_waiting_at_most(unsent, wait.unwrap_or(SHORTEST_WAIT).max(SHORTEST_WAIT))
+            let Some(wait) = deadline.wait_left() else {
+                return Err(ConnectionError::DeadlinePassed);
+            };
+            let socket = self.stream.descriptor();
+            if socket_setup::wait_until(socket, libc::POLLOUT, Some(wait))
+                .map_err(connection_error)?
+                == Readiness::TimedOut
             {
+                continue;
+            }
+            match socket_setup::send_without_waiting(socket, unsent) {
                 Ok(0) => return Err(ConnectionError::ClientGone),
                 Ok(sent) => unsent = unsent.get(sent..).unwrap_or_default(),
-                Err(error) => after_a_failed_wait(error, wait.is_none(), deadline)?,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Err(connection_error(error)),
             }
         }
         Ok(())
@@ -606,6 +735,9 @@ impl Connection {
             let Some(into) = buffer.get_mut(..room).filter(|into| !into.is_empty()) else {
                 return Ok(ClosedAfter::DiscardBytes);
             };
+            if deadline.wait_left().is_none() {
+                return Ok(ClosedAfter::DiscardTime);
+            }
             match self.read_before(into, deadline) {
                 Ok(0) | Err(ConnectionError::ClientGone) => return Ok(ClosedAfter::ClientEnded),
                 Ok(read) => {
@@ -713,10 +845,14 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_accept_is_tried_again_and_anything_else_ends_the_listener() {
+    fn an_accept_to_try_again_is_told_apart_from_a_dead_listener() {
         assert!(matches!(
             classified(libc::EINTR),
             AcceptFailure::Interrupted
+        ));
+        assert!(matches!(
+            classified(libc::EAGAIN),
+            AcceptFailure::NothingWaiting
         ));
         for code in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK] {
             assert!(

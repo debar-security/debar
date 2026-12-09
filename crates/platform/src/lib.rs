@@ -3,6 +3,7 @@ pub mod command_line;
 #[cfg(target_os = "linux")]
 mod descriptor_passing;
 mod directory_descriptor;
+mod directory_trust;
 mod effective_user;
 pub mod filesystem;
 pub mod input;

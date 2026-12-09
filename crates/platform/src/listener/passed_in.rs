@@ -64,7 +64,10 @@ pub(crate) fn note_a_socket_made() {
     );
 }
 
-pub(super) fn take_every_passed(numbers: Range<libc::c_int>) -> PassedDescriptors {
+pub(super) fn take_every_passed(
+    numbers: Range<libc::c_int>,
+    is_a_listening_stream_socket: impl Fn(libc::c_int) -> bool,
+) -> PassedDescriptors {
     match FIRST_SOCKET_EVENT.compare_exchange(
         NOTHING_YET,
         PASSED_TAKEN,
@@ -75,33 +78,38 @@ pub(super) fn take_every_passed(numbers: Range<libc::c_int>) -> PassedDescriptor
         Err(PASSED_TAKEN) => return PassedDescriptors::AlreadyTaken,
         Err(_) => return PassedDescriptors::ASocketWasMadeFirst,
     }
-    let mut taken = Vec::new();
-    let mut first_unopen = None;
-    for descriptor in numbers {
-        match take_passed(descriptor) {
+    let (listening, refused): (Vec<libc::c_int>, Vec<libc::c_int>) =
+        numbers.partition(|descriptor| is_a_listening_stream_socket(*descriptor));
+    let mut taken = Vec::with_capacity(listening.len());
+    for descriptor in listening {
+        match take_listening(descriptor) {
             Ok(owned) => taken.push(owned),
-            Err(_) => {
-                first_unopen.get_or_insert(descriptor);
+            Err(error) => {
+                return PassedDescriptors::Taken(Err(ListenerError::PassedNotTaken {
+                    descriptor,
+                    error,
+                }));
             }
         }
     }
-    PassedDescriptors::Taken(match first_unopen {
+    PassedDescriptors::Taken(match refused.first() {
         None => Ok(taken),
-        Some(descriptor) => Err(ListenerError::PassedNotAListeningStreamSocket { descriptor }),
+        Some(&descriptor) => Err(ListenerError::PassedNotAListeningStreamSocket { descriptor }),
     })
 }
 
-fn take_passed(descriptor: libc::c_int) -> io::Result<OwnedFd> {
-    // SAFETY: F_SETFD reads no memory; on a number that is not an open descriptor it only
-    // fails, which shows the number is not open before it is owned.
+fn take_listening(descriptor: libc::c_int) -> io::Result<OwnedFd> {
+    // SAFETY: F_SETFD reads no memory; it sets the close-on-exec flag of the descriptor,
+    // which the caller found to be an open listening stream socket.
     let outcome = unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) };
     if outcome < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the descriptor is open, the service manager passed it to this process, as
-    // LISTEN_PID names it, and FIRST_SOCKET_EVENT lets the passed descriptors be taken only
-    // once and only before the gate made a socket that could have been given its number,
-    // so no other owner holds it.
+    // SAFETY: the descriptor is a listening stream socket the service manager passed to this
+    // process, as LISTEN_PID names it. Only the platform layer makes sockets (Constitution
+    // §9), FIRST_SOCKET_EVENT lets the passed descriptors be taken only once and only before
+    // the platform made a socket of its own, and a descriptor that is not a listening socket
+    // is never taken, so no other owner holds it.
     Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
 }
 

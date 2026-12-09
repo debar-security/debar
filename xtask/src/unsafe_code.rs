@@ -76,7 +76,7 @@ pub const UNSAFE_BLOCKS: [UnsafeModule; 19] = [
     },
     UnsafeModule {
         path: "crates/platform/src/listener/socket_setup.rs",
-        blocks: 6,
+        blocks: 9,
     },
     UnsafeModule {
         path: "crates/platform/src/listener/peer_credentials.rs",
@@ -84,7 +84,7 @@ pub const UNSAFE_BLOCKS: [UnsafeModule; 19] = [
     },
     UnsafeModule {
         path: "crates/platform/src/descriptor_passing.rs",
-        blocks: 15,
+        blocks: 16,
     },
     UnsafeModule {
         path: "crates/platform/src/listener/passed_in.rs",

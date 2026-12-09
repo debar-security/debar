@@ -13,10 +13,17 @@ How a daemon listens and holds its connections: the sockets it makes or is passe
 - The socket made at the path has the permission bits given, whatever the process's file-creation mask.
 - No connection is accepted before the socket has them.
 
+## A Unix Socket Is Made Only In A Directory No Other User Could Rearrange
+
+- A directory owned by another user who is not the administrator is refused, naming it.
+- A directory other users may write without its sticky bit is refused, naming it.
+- A path with a link or a parent step in it is refused, naming it.
+
 ## A Unix Listener Replaces Only A Socket Nobody Listens On
 
 - A socket left at the path by a listener that has gone is replaced.
-- A socket something still listens on is refused, naming the path, and left as it is.
+- A socket something still listens on is refused, naming the path, and left as it is, even when its queue is full.
+- Two listeners opened on one path at once never remove each other's socket: the second is refused while the first is open.
 - Anything at the path that is not a socket is refused, naming the path, and left as it is.
 
 ## A TCP Listener Listens Again At Once On The Port A Closed One Used
@@ -31,15 +38,17 @@ How a daemon listens and holds its connections: the sockets it makes or is passe
 
 - The listeners the service manager passed to this process are taken in the order it passed them, and accept connections as they were made.
 - Listeners passed to another process are not taken.
-- A passed descriptor that is not a listening stream socket is refused, naming its number, and every passed descriptor is closed.
+- A passed descriptor that is not a listening stream socket is refused, naming its number, and left as it is; every passed listener is closed.
 - The passed listeners are taken once; asking again takes none.
 - Passed listeners asked for after Debar has made a socket of its own are refused.
+- A passed listener set not to block still waits for its next connection.
 
 ## A Wait For A Client Ends At Its Deadline
 
 - A read with no byte arriving ends at its deadline as a passed deadline, not before it.
 - Bytes already waiting are taken even when the deadline has passed.
 - A reply the client does not take ends at its deadline as a passed deadline.
+- A reply the client takes too slowly ends at its deadline, however much of it was sent.
 - A reply to a client that has gone ends as the client gone.
 
 ## A Reply Sent Before The Request Ends Reaches A Client That Stops Sending Within The Discard Bounds
@@ -48,6 +57,7 @@ How a daemon listens and holds its connections: the sockets it makes or is passe
 - A client that ends its sending within the bounds reads the whole reply.
 - A client still sending past the discard bytes is closed once they are read.
 - A client that neither sends nor ends its sending is closed at the discard time.
+- A client still sending is closed at the discard time, however few bytes it has sent.
 
 ## A Client Is Known By Its Address, Or By Its User, Group And Process
 

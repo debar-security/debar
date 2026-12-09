@@ -5,7 +5,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::SpillSetupError;
-use crate::directory_descriptor::{ChildFile, DirectoryDescriptor, NotOpenedWithoutLinks};
+use crate::directory_descriptor::{ChildFile, DirectoryDescriptor};
+pub use crate::directory_trust::NotTrustedBecause;
+use crate::directory_trust::{DirectoryRefusal, open_trusted_directory};
 use crate::effective_user::EffectiveUser;
 
 const NAME_PREFIX: &str = "debar-spill-";
@@ -16,16 +18,6 @@ const ONLY_THIS_USER: u32 = 0o700;
 const PERMISSION_BITS: u32 = 0o7777;
 const MOST_NAMES_DRAWN: usize = 64;
 const DEEPEST_LEVEL_SWEPT: usize = 16;
-const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
-const STICKY: u32 = 0o1000;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NotTrustedBecause {
-    OwnedBy(u32),
-    WritableByOthersWithoutStickyBit,
-    ALinkInItsPath(PathBuf),
-    AParentStepInItsPath,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SweepOutcome {
@@ -174,41 +166,16 @@ pub(super) fn random_name(random_bytes: usize, prefix: &str) -> Result<String, S
 fn open_the_spill_directory(
     spill_directory: &Path,
 ) -> Result<DirectoryDescriptor, SpillSetupError> {
-    let failed = |reason| SpillSetupError::MakeDirectory {
-        path: spill_directory.to_path_buf(),
-        reason,
-    };
-    let not_trusted = |because| SpillSetupError::SpillDirectoryNotTrusted {
-        spill_directory: spill_directory.to_path_buf(),
-        because,
-    };
-    let spill =
-        DirectoryDescriptor::open_without_links(spill_directory).map_err(
-            |refused| match refused {
-                NotOpenedWithoutLinks::ALinkInItsPath(link) => {
-                    not_trusted(NotTrustedBecause::ALinkInItsPath(link))
-                }
-                NotOpenedWithoutLinks::AParentStepInItsPath => {
-                    not_trusted(NotTrustedBecause::AParentStepInItsPath)
-                }
-                NotOpenedWithoutLinks::Failed(reason) => failed(reason),
-            },
-        )?;
-    let found = spill.metadata().map_err(failed)?;
-    match why_not_trusted(&found) {
-        None => Ok(spill),
-        Some(because) => Err(not_trusted(because)),
-    }
-}
-
-fn why_not_trusted(spill_directory: &Metadata) -> Option<NotTrustedBecause> {
-    if !EffectiveUser::of_this_process().trusts_files_owned_by(spill_directory.uid()) {
-        return Some(NotTrustedBecause::OwnedBy(spill_directory.uid()));
-    }
-    let others_may_write = spill_directory.mode() & WRITABLE_BY_GROUP_OR_OTHERS != 0;
-    let only_owners_rename = spill_directory.mode() & STICKY != 0;
-    (others_may_write && !only_owners_rename)
-        .then_some(NotTrustedBecause::WritableByOthersWithoutStickyBit)
+    open_trusted_directory(spill_directory).map_err(|refused| match refused {
+        DirectoryRefusal::NotTrusted(because) => SpillSetupError::SpillDirectoryNotTrusted {
+            spill_directory: spill_directory.to_path_buf(),
+            because,
+        },
+        DirectoryRefusal::Failed(reason) => SpillSetupError::MakeDirectory {
+            path: spill_directory.to_path_buf(),
+            reason,
+        },
+    })
 }
 
 fn publish(
