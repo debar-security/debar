@@ -782,7 +782,7 @@ fn a_part_failing_before_it_is_pushed_leaves_its_extra_container_uncacheable() {
 }
 
 fn extra_content_refused_for_its_outputs(most_uncounted_module_outputs: u64) -> bool {
-    const ENTRIES_BEYOND_ITS_OWN_BYTES: u64 = 10_000;
+    const ENTRIES_BEYOND_ITS_OWN_BYTES: u64 = 1_000;
     let found_only_by_debar = ContainerWriter::new()
         .many_entries(ENTRIES_BEYOND_ITS_OWN_BYTES)
         .end()

@@ -49,6 +49,7 @@ pub const ADDED_SCAN_TIME_SPENT_QUIETLY: u8 = b'U';
 pub const READ_PAST_ITS_END: u8 = b'Z';
 pub const WINDOW_PAST_ITS_OBJECT: u8 = b'Y';
 pub const MANY_ENTRIES: u8 = b'K';
+pub const MOST_ENTRIES_AT_ONCE: u64 = 1_024;
 pub const ONE_BYTE_READS: u8 = b'B';
 pub const END: u8 = b'.';
 
@@ -150,7 +151,7 @@ impl<'o> PartSource<'o> for Records<'o> {
                     PartBytes::Window { offset, length: 1 }.into_part(None)
                 }
                 MANY_ENTRIES => {
-                    self.entries_left = self.number()?;
+                    self.entries_left = self.number()?.min(MOST_ENTRIES_AT_ONCE);
                     return self.next(context);
                 }
                 PRODUCED => {

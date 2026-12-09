@@ -10,7 +10,7 @@ use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_fuzz::test_container::{
     MAGIC, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
 };
-use debar_image::Image;
+use debar_image::{FoundBy, Image};
 use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
     ScanSettings, ScanTime, scan_with_modules,
@@ -37,8 +37,29 @@ fn compiled_image() -> &'static [u8] {
 
 struct Bounds {
     deepest_level: u32,
-    most_files: u64,
+    required: Count,
+    extra: Count,
+}
+
+struct Count {
+    most: u64,
     finished: u64,
+}
+
+impl Count {
+    const fn allowing(most: u64) -> Self {
+        Self { most, finished: 0 }
+    }
+
+    fn one_more_finished(&mut self, content: &str) {
+        self.finished = self.finished.saturating_add(1);
+        assert!(
+            self.finished <= self.most,
+            "{} {content} objects finished where {} are allowed",
+            self.finished,
+            self.most
+        );
+    }
 }
 
 impl ObjectObserver for Bounds {
@@ -49,13 +70,10 @@ impl ObjectObserver for Bounds {
             object.depth,
             self.deepest_level
         );
-        self.finished = self.finished.saturating_add(1);
-        assert!(
-            self.finished <= self.most_files,
-            "{} objects finished where {} files are allowed",
-            self.finished,
-            self.most_files
-        );
+        match object.found_by {
+            FoundBy::TheReference => self.required.one_more_finished("required"),
+            FoundBy::DebarAlone => self.extra.one_more_finished("extra"),
+        }
     }
 }
 
@@ -110,8 +128,8 @@ fn fuzzed(input: &[u8]) {
     let image = opened_image();
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),
-        most_files,
-        finished: 0,
+        required: Count::allowing(most_files),
+        extra: Count::allowing(limits.extra_content.most_files),
     };
 
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));

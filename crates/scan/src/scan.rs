@@ -58,6 +58,7 @@ pub struct FinishedObject<'o> {
     pub parent: Option<LayerId>,
     pub depth: u32,
     pub kind: Option<ObjectKind>,
+    pub found_by: FoundBy,
     pub cacheable: bool,
     pub bytes: &'o dyn ObjectBytes,
 }
@@ -2238,6 +2239,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if self.ledger.asked_to_stop() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
         }
+        let found_by = match self.content {
+            Content::Required => FoundBy::TheReference,
+            Content::Extra => FoundBy::DebarAlone,
+        };
         let layer = self.layers.current();
         let observer = &mut self.observer;
         self.ledger.shared_work().uncharged_while(|| {
@@ -2246,6 +2251,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 parent: layer.parent,
                 depth: layer.depth,
                 kind: layer.kind,
+                found_by,
                 cacheable: !layer.do_not_cache,
                 bytes: &layer.bytes,
             });
