@@ -236,6 +236,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let flow = self.top_level_steps();
         let flow = self.stopped_if_the_work_was_spent(flow);
         let flow = match flow {
+            Ok(Flow::Abort) => Ok(Flow::Abort),
             Ok(required) if self.required_content_answers_the_first_match() => Ok(required),
             Ok(required) => Ok(match self.extra_content_scanned() {
                 Flow::Abort => Flow::Abort,

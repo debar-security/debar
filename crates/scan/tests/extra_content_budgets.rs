@@ -10,7 +10,7 @@ use debar_image::{Image, KindDescription, MagicTable, ObjectKind, OwnBytes, Reco
 use debar_platform::input::InputError;
 use debar_scan::{
     ExtraContentLimits, FormatModules, Limit, Limits, Matching, ObjectBytes, ScanSettings,
-    Unobserved, scan_with_modules,
+    ScanTime, Unobserved, scan_with_modules,
 };
 use test_container::{
     ContainerWriter, GENERIC, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
@@ -20,6 +20,7 @@ const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 const FIRST_MEMBER: &[u8] = b"a first member with nothing in it";
 const SECOND_MEMBER_BODY: &[u8] = b"SECONDMEMBERBODY";
 const LATER_BODY: &[u8] = b"LATERREQUIREDBODY";
+const BEYOND_BODY: &[u8] = b"FOUNDONLYBYDEBARBODY";
 const INNER_LENGTH: usize = 20_000;
 const FOUND_BEYOND_THE_REFERENCE_LENGTH: usize = 18_000;
 const CRC_POLYNOMIAL: u32 = 0xedb8_8320;
@@ -231,5 +232,46 @@ fn a_part_only_debar_finds_spends_no_required_work_before_it_waits() {
         "{} against {}",
         with_the_part.work_spent,
         without_it.work_spent
+    );
+}
+
+#[test]
+fn content_only_debar_finds_is_never_scanned_once_the_required_scan_stops() {
+    let mut spends_the_scan_time = b"read on every pass ".to_vec();
+    spends_the_scan_time.resize(INNER_LENGTH * 4, b'.');
+    let container = ContainerWriter::new()
+        .beyond_the_reference(BEYOND_BODY)
+        .charged_on_every_read(&spends_the_scan_time)
+        .end()
+        .finish();
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Beyond", BEYOND_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let settings = ScanSettings {
+        limits: Limits {
+            longest_scan: Some(ScanTime::from_milliseconds(1)),
+            ..Limits::default()
+        },
+        ..ScanSettings::default()
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&container),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+
+    assert_eq!(names_reported(&report), Vec::<&str>::new(), "{report:?}");
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ScanTime),
+        "{:?}",
+        report.limits
     );
 }
