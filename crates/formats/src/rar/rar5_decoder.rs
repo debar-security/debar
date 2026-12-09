@@ -134,6 +134,9 @@ impl Rar5Decoder {
                 self.releases
                     .release(&self.window, self.reached(), output)?;
                 if output.past_the_declared_size() {
+                    if bits.data_left_unread() {
+                        self.read_otherwise_than_declared = true;
+                    }
                     return Ok(EntryEnd::Whole);
                 }
             }

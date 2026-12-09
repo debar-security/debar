@@ -46,7 +46,9 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - The delta, x86 call, x86 call-and-jump and ARM filters are undone; the block of any other filter type is left out of the object, and `damaged-structure` is named.
 - A file that ends before a filter's block is whole, or holds a block longer than its window, holds only the bytes before that block, and `damaged-structure` is named.
 - The object holds no more unfiltered bytes than the declared size; a filtered block crossing the declared size is kept whole.
+- Decoding stops at the first release after which the object passes its declared size; packed data left unread there names `damaged-structure`.
 - A solid file is decoded from the state the last decoded file left; a file not decoded, such as one a size limit refuses, leaves that state unchanged.
+- A file that is not solid keeps the window bytes the files decoded before it left, so a match reaching before its own start reads them, unless it needs a larger window, which starts zeroed.
 - A file whose packed data ends inside a block is scanned as far as it decodes, and `damaged-structure` is named.
 - Decoded output reaches the object in releases: a stream's first at the first symbol boundary at or after the smaller of its window and 4 MiB, less 4,100 bytes, and each later one at most the smaller of its window and 4 MiB after the one before.
 - A file whose next block header or tables cannot be read loses what it decoded since its last release, so one that fails before its first release is not an object, and `damaged-structure` is named.

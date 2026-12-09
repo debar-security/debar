@@ -748,6 +748,8 @@ fn a_rar_5_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their
     a_rar_5_file_whose_next_block_header_fails_is_not_an_object();
     a_rar_5_file_whose_next_block_header_fails_after_its_first_release_keeps_what_was_released();
     a_rar_5_file_read_otherwise_than_its_blocks_and_filters_declare_is_named();
+    a_rar_5_file_whose_stream_passes_its_declared_size_stops_at_a_release_and_names_unread_data();
+    a_non_solid_rar_5_file_reads_the_window_bytes_the_files_before_it_left();
     a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_starts();
     a_compressed_rar_5_comment_is_scanned();
     a_comment_flagged_as_a_directory_leaves_the_archive_unopened();
@@ -994,6 +996,53 @@ fn a_rar_5_file_read_otherwise_than_its_blocks_and_filters_declare_is_named() {
             "{RAR5_DECODED} {case}"
         );
     }
+}
+
+fn a_rar_5_file_whose_stream_passes_its_declared_size_stops_at_a_release_and_names_unread_data() {
+    let first_release = SMALLEST_WINDOW - WRITTEN_AT_THE_LATEST_WITHIN;
+    let mut contents = text_holding(b"MEMBERBODY", "a stream longer than declared", 1);
+    contents.extend((0..first_release + 0x100 - contents.len()).map(|at| b"klmnopqrst"[at % 10]));
+    let (directory, compiled) = databases("rar5-stopped-past-the-declared-size", "");
+    let archive = rar5(&[Entry::file("longer.bin", &contents)
+        .packed_as(compressed_blocks(&[Block::of(literals(&contents))]))
+        .declaring(100)]);
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&contents[..100])],
+        "{RAR5_DECODED}"
+    );
+    assert_eq!(limits(&found[0]), ["damaged-structure"], "{RAR5_DECODED}");
+}
+
+fn a_non_solid_rar_5_file_reads_the_window_bytes_the_files_before_it_left() {
+    let first = vec![b'Q'; 300];
+    let reaching_back = vec![b'Q'; 10];
+    let (directory, compiled) = databases("rar5-non-solid-window-bytes", "");
+    let archive = rar5(&[
+        Entry::file("first.bin", &first).packed_as(compressed(&first)),
+        Entry::file("second.bin", &reaching_back).packed_as(compressed_blocks(&[Block::of(vec![
+            Token::Match {
+                length: 10,
+                distance: u64::try_from(SMALLEST_WINDOW - 100).unwrap(),
+            },
+        ])])),
+    ]);
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&first), sha256(&reaching_back)],
+        "{RAR5_DECODED}"
+    );
+    assert!(
+        limits(&found[0]).is_empty(),
+        "{RAR5_DECODED} {:?}",
+        limits(&found[0])
+    );
 }
 
 fn a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_starts() {

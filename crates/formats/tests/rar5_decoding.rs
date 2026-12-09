@@ -697,6 +697,7 @@ fn a_short_file_declared_smaller_is_decoded_whole_and_the_next_solid_file_follow
     let first = noise(20, 47);
     let walked = declared_shorter_then_continued(&first, 10);
     assert_eq!(walked.parts, [first[..10].to_vec(), first[15..20].to_vec()]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
 }
 
 #[test]
@@ -710,6 +711,7 @@ fn decoding_stops_at_the_first_scheduled_release_past_the_declared_size() {
             first[FIRST_SCHEDULED_RELEASE - 5..FIRST_SCHEDULED_RELEASE].to_vec()
         ]
     );
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
 }
 
 const SMALLEST_WINDOW: usize = 0x4_0000;
