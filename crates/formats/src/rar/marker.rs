@@ -7,6 +7,7 @@ use crate::rar::present::bytes_present;
 
 const MARKER_START: &[u8] = b"Rar!\x1a\x07";
 const MARKER_LENGTH: u64 = 7;
+const RAR5_MARKER_LENGTH: u64 = MARKER_LENGTH + 1;
 const RAR4_LAST_BYTE: u8 = 0;
 const RAR5_LAST_BYTE: u8 = 1;
 const RAR5_EIGHTH_BYTE: u8 = 0;
@@ -48,6 +49,15 @@ enum Marker {
     Rar14,
 }
 
+impl Marker {
+    const fn length(self) -> u64 {
+        match self {
+            Self::Archive(Format::Rar5) => RAR5_MARKER_LENGTH,
+            Self::Archive(Format::Rar4) | Self::LaterFormat | Self::Rar14 => MARKER_LENGTH,
+        }
+    }
+}
+
 pub fn search(object: &Object<'_>) -> Result<Search, ModuleError> {
     let start = bytes_present(object, 0, MARKER_LENGTH)?;
     if let Some(marker) = marker_at_the_start(&start) {
@@ -67,7 +77,9 @@ pub fn search(object: &Object<'_>) -> Result<Search, ModuleError> {
         for at in 0..candidates {
             let rest = piece.get(at..).unwrap_or_default();
             let found_at = piece_at.saturating_add(u64::try_from(at).unwrap_or(u64::MAX));
-            if let Some(marker) = whole_marker(rest) {
+            if let Some(marker) = whole_marker(rest)
+                .filter(|marker| found_at.saturating_add(marker.length()) <= SEARCH_ENDS_AT)
+            {
                 return finished(object, marker, found_at);
             }
             if rest.starts_with(RAR14_MARKER)
@@ -189,6 +201,41 @@ mod tests {
             Search::Opened(Opening::Archive {
                 format: Format::Rar4,
                 blocks_at: 107,
+            })
+        );
+    }
+
+    fn opened_with_a_marker_ending_at(at: u64, last_bytes: &[u8]) -> Search {
+        let mut bytes = vec![b'x'; usize::try_from(at).unwrap()];
+        bytes.extend_from_slice(MARKER_START);
+        bytes.extend_from_slice(last_bytes);
+        bytes.extend_from_slice(&[0; 16]);
+        search(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+    }
+
+    #[test]
+    fn a_marker_past_the_reference_s_search_lies_wholly_within_the_window() {
+        let rar5 = [RAR5_LAST_BYTE, RAR5_EIGHTH_BYTE];
+        let rar4 = [RAR4_LAST_BYTE];
+        let last_rar5 = SEARCH_ENDS_AT - RAR5_MARKER_LENGTH;
+        let last_rar4 = SEARCH_ENDS_AT - MARKER_LENGTH;
+
+        assert_eq!(
+            opened_with_a_marker_ending_at(last_rar5, &rar5),
+            Search::PastTheReferenceSearch(ArchiveMarker {
+                format: Format::Rar5,
+                at: last_rar5,
+            })
+        );
+        assert_eq!(
+            opened_with_a_marker_ending_at(last_rar5.saturating_add(1), &rar5),
+            Search::Opened(Opening::NotFound)
+        );
+        assert_eq!(
+            opened_with_a_marker_ending_at(last_rar4, &rar4),
+            Search::PastTheReferenceSearch(ArchiveMarker {
+                format: Format::Rar4,
+                at: last_rar4,
             })
         );
     }
