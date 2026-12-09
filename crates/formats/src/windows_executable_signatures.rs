@@ -300,7 +300,11 @@ impl HeldCertificates {
             ByteWork::Read,
             u64::try_from(compared).unwrap_or(u64::MAX),
         )?;
-        let candidate = HeldCertificate::of(certificate, at, &self.trust.rules, &object.work())?;
+        let Some(candidate) =
+            HeldCertificate::of(certificate, object, at, &self.trust.rules, &object.work())?
+        else {
+            return Ok(None);
+        };
         if self.held.iter().any(|earlier| candidate.repeats(earlier)) {
             return Ok(Some(self));
         }

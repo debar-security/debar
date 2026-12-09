@@ -2,7 +2,7 @@ use std::mem::size_of;
 
 use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{ByteWork, CertificateUses, TrustingRule, TrustingRules, WorkMeter};
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
 
 use crate::authenticode::algorithms::DigestAlgorithm;
@@ -45,14 +45,20 @@ pub const HELD_CERTIFICATE_BYTES: usize = size_of::<HeldCertificate>();
 impl HeldCertificate {
     pub fn of(
         read: &ReadCertificate,
+        read_from: &dyn ObjectBytes,
         at: u64,
         rules: &TrustingRules,
         work: &WorkMeter,
-    ) -> Result<Self, InputError> {
-        Ok(Self {
+    ) -> Result<Option<Self>, InputError> {
+        let issuer = match Encoded::new(read_from, work).sha1_of(read.issuer_name) {
+            Ok(issuer) => issuer,
+            Err(Unread::Structure) => return Ok(None),
+            Err(Unread::Input(error)) => return Err(error),
+        };
+        Ok(Some(Self {
             at,
             subject: read.subject,
-            issuer: read.issuer,
+            issuer,
             serial: read.serial,
             key: key_digest(&read.modulus, &read.exponent, work)?,
             validity: read.validity,
@@ -64,7 +70,7 @@ impl HeldCertificate {
                 .newest_first()
                 .position(|rule| rule_trusts(rule, read))
                 .and_then(|position| u32::try_from(position).ok()),
-        })
+        }))
     }
 
     pub fn could_sign_valid_at(
@@ -84,9 +90,14 @@ impl HeldCertificate {
         ValidityReadings::of(self.validity, self.validity_as_written)
     }
 
-    fn describes(&self, read: &ReadCertificate, work: &WorkMeter) -> Result<bool, InputError> {
+    fn describes(
+        &self,
+        read: &ReadCertificate,
+        issuer: [u8; SHA1_LENGTH],
+        work: &WorkMeter,
+    ) -> Result<bool, InputError> {
         Ok(self.subject == read.subject
-            && self.issuer == read.issuer
+            && self.issuer == issuer
             && self.serial == read.serial
             && self.validity == read.validity
             && self.validity_as_written == read.validity_as_written
@@ -495,7 +506,8 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         })?;
         let signed = self.encoded.reading_only(&held);
         let read = read_at(&signed, certificate.at, element.contents.end())?;
-        if !certificate.describes(&read, self.encoded.work())? {
+        let issuer = signed.sha1_of(read.issuer_name)?;
+        if !certificate.describes(&read, issuer, self.encoded.work())? {
             return Ok(None);
         }
         let Some(algorithm) = read.digest_algorithm else {

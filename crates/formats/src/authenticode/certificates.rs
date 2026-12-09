@@ -43,7 +43,7 @@ pub enum CertificateOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadCertificate {
     pub subject: [u8; SHA1_LENGTH],
-    pub issuer: [u8; SHA1_LENGTH],
+    pub issuer_name: Span,
     pub serial: [u8; SHA1_LENGTH],
     pub modulus: Vec<u8>,
     pub exponent: Vec<u8>,
@@ -175,8 +175,7 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
     };
     let serial = encoded.sha1_of(serial.contents)?;
     let inner_algorithm = signature_algorithm(encoded, &mut fields)?;
-    let issuer_name = encoded.expect(&mut fields, SEQUENCE)?;
-    let issuer = encoded.sha1_of(issuer_name.contents)?;
+    let issuer_name = encoded.expect(&mut fields, SEQUENCE)?.contents;
     let (validity, validity_as_written) = validity(encoded, &mut fields)?;
     let subject_name = encoded.expect(&mut fields, SEQUENCE)?;
     let subject = encoded.sha1_of(subject_name.contents)?;
@@ -214,7 +213,7 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
     }
     Ok(ReadCertificate {
         subject,
-        issuer,
+        issuer_name,
         serial,
         modulus,
         exponent,
