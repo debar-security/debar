@@ -1,12 +1,12 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use memmap2::{Advice, Mmap};
@@ -449,12 +449,18 @@ struct UnchangeableFile {
 
 impl UnchangeableFile {
     fn open(path: &Path) -> Result<Self, MappingError> {
-        Self::checked(File::open(path), path)
+        Self::checked(
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(path),
+            path,
+        )
     }
 
     fn open_in(place: &MappingPlace) -> Result<Self, MappingError> {
         Self::checked(
-            place.folder.open_child_for_reading(&place.name),
+            place.folder.open_child_without_waiting(&place.name),
             &place.path,
         )
     }

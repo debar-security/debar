@@ -253,7 +253,7 @@ impl ImageState {
             refusal,
         };
         match checked {
-            Checked::Unchanged => (kept(self.refusal.clone()), ImageCheck::Unchanged),
+            Checked::Unchanged => (kept(None), ImageCheck::Unchanged),
             Checked::WaitingForScans => (kept(self.refusal.clone()), ImageCheck::WaitingForScans),
             Checked::Refused(error) => (kept(Some(error.to_string())), ImageCheck::Refused(error)),
             Checked::Opened(newer) => (

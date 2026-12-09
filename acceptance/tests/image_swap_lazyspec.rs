@@ -389,6 +389,8 @@ fn a_newer_image_that_will_not_open_leaves_the_current_one_in_use() -> Checked<(
     let image = Image::open(&at, &settings(&[NEVER_DUE])?)?;
     let scanner = Scanner::new(&image, settings(&[NEVER_DUE])?)?;
 
+    let current_kept_aside = images.directory.join("current-kept-aside");
+    std::fs::hard_link(&at, &current_kept_aside)?;
     let not_an_image = images.directory.join("not-an-image");
     write_file(&not_an_image, b"not a compiled image")?;
     publish(&not_an_image, &at)?;
@@ -408,6 +410,22 @@ fn a_newer_image_that_will_not_open_leaves_the_current_one_in_use() -> Checked<(
     let (found, _) = scanned(&scanner)?;
     assert_eq!(found, [ALPHA], "{REQUIREMENT}");
 
+    std::fs::rename(&current_kept_aside, &at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Unchanged),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        image.refusal(),
+        None,
+        "{REQUIREMENT}: a check that finds the current image at the image path again clears the refusal"
+    );
+
+    publish(&not_an_image, &at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Refused(_)),
+        "{REQUIREMENT}"
+    );
     publish(&images.beta, &at)?;
     assert!(
         matches!(image.check_now(), ImageCheck::Switched),
@@ -476,6 +494,51 @@ fn the_refusal_reported_is_the_latest_checks_however_many_checks_run_at_once() -
         "{REQUIREMENT}: the last image published was taken, so no refusal is current"
     );
     let (found, _) = scanned(&checked_each_scan)?;
+    assert_eq!(found, [BETA], "{REQUIREMENT}");
+    Ok(())
+}
+
+#[test]
+fn a_named_pipe_at_the_image_path_is_refused_without_waiting_and_a_later_image_is_taken()
+-> Checked<()> {
+    const REQUIREMENT: &str = "A Newer Image That Will Not Open Leaves The Current One In Use";
+    const LONGEST_REFUSAL: Duration = Duration::from_secs(30);
+    let images = images("image-swap-named-pipe")?;
+    let at = images.directory.join("served.image");
+    publish(&images.alpha, &at)?;
+    let image = Image::open(&at, &settings(&[NEVER_DUE])?)?;
+    let scanner = Scanner::new(&image, settings(&[NEVER_DUE])?)?;
+
+    std::fs::remove_file(&at)?;
+    let made = std::process::Command::new("mkfifo").arg(&at).status()?;
+    assert!(made.success(), "{REQUIREMENT}: mkfifo failed: {made}");
+    let (checked, check) = mpsc::channel();
+    let checking = image.clone();
+    thread::spawn(move || {
+        let _ = checked.send(checking.check_now());
+    });
+    match check.recv_timeout(LONGEST_REFUSAL) {
+        Ok(ImageCheck::Refused(refusal)) => assert!(
+            refusal.to_string().contains(&at.display().to_string()),
+            "{REQUIREMENT}: {refusal}"
+        ),
+        Ok(other) => return Err(format!("{REQUIREMENT}: {other:?}").into()),
+        Err(_) => {
+            return Err(format!(
+                "{REQUIREMENT}: the check waited on the named pipe for {LONGEST_REFUSAL:?}"
+            )
+            .into());
+        }
+    }
+    let (found, _) = scanned(&scanner)?;
+    assert_eq!(found, [ALPHA], "{REQUIREMENT}");
+
+    publish(&images.beta, &at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Switched),
+        "{REQUIREMENT}"
+    );
+    let (found, _) = scanned(&scanner)?;
     assert_eq!(found, [BETA], "{REQUIREMENT}");
     Ok(())
 }
