@@ -11,9 +11,10 @@ use debar_image::{
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, ScanStop, Trust, TypeFound, container_entry_detections,
-    executable_section_detections, executable_section_digest_need, whole_object_detections,
-    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
+    PatternRequest, PatternSettings, ScanStop, StopReason, Trust, TypeFound,
+    container_entry_detections, executable_section_detections, executable_section_digest_need,
+    whole_object_detections, whole_object_digest_need, whole_object_trust,
+    whole_object_trust_digest_need,
 };
 
 use std::collections::VecDeque;
@@ -187,11 +188,7 @@ fn scan_stopped_by(
         blocking_rules: None,
     };
     let ended = scan.scan_top_level();
-    let completion = completion_of(
-        ended.map(|_| ()),
-        scan.ledger.stopped_for(),
-        !scan.limits.is_empty(),
-    );
+    let completion = completion_of(ended.map(|_| ()), scan.stop_seen(), !scan.limits.is_empty());
     scan.report(completion)
 }
 
@@ -802,7 +799,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         );
         Ok(context
             .keeping_produced_bytes_in(self.store())
-            .metering_work_beyond_the_reference_by(self.extra_work))
+            .metering_work_beyond_the_reference_by(self.extra_work)
+            .treating_unproved_extra_content(self.settings.unproved_extra_content))
     }
 
     fn store(&self) -> &'b KeptBytes {
@@ -1847,7 +1845,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn stopped_and_not_out_of_time(&self, limit: Limit) -> bool {
-        limit == Limit::ScanTime && self.ledger.stopped_for().is_some()
+        matches!(limit, Limit::ScanTime | Limit::AddedScanTime) && self.stop_seen().is_some()
+    }
+
+    fn stop_seen(&self) -> Option<StopReason> {
+        self.ledger
+            .stopped_for()
+            .or_else(|| self.extra_work.stopped_for())
     }
 
     fn alert_the_limit(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {

@@ -1,7 +1,7 @@
 use std::cell::OnceCell;
 
 use debar_formats::WorkBeyondTheReference;
-use debar_matching::{ScanStop, WorkMeter};
+use debar_matching::{ScanStop, StopReason, WorkMeter};
 
 use crate::scan_time::{ScanTime, work_meter_for};
 
@@ -22,6 +22,10 @@ impl ExtraWork {
 
     pub(crate) fn spent(&self) -> u64 {
         self.meter.get().map_or(0, WorkMeter::spent)
+    }
+
+    pub(crate) fn stopped_for(&self) -> Option<StopReason> {
+        self.meter.get().and_then(WorkMeter::stopped_for)
     }
 }
 

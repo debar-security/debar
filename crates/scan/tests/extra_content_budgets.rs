@@ -9,8 +9,9 @@ use debar_formats::{FormatModule, ZIP_ARCHIVES};
 use debar_image::{Image, KindDescription, MagicTable, ObjectKind, OwnBytes, RecognitionRank};
 use debar_platform::input::InputError;
 use debar_scan::{
-    ExtraContentLimits, FormatModules, Limit, Limits, Matching, ObjectBytes, ScanSettings,
-    ScanTime, Unobserved, scan_with_modules,
+    Completion, ExtraContentLimits, FinishedObject, FormatModules, Limit, Limits, Matching,
+    ObjectBytes, ObjectObserver, ScanFailure, ScanSettings, ScanStop, ScanTime, StopReason,
+    Unobserved, scan_with_modules, scan_with_modules_unless_stopped,
 };
 use test_container::{
     ContainerWriter, GENERIC, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
@@ -25,6 +26,7 @@ const INNER_LENGTH: usize = 20_000;
 const FOUND_BEYOND_THE_REFERENCE_LENGTH: usize = 18_000;
 const CRC_POLYNOMIAL: u32 = 0xedb8_8320;
 const WORK_ALLOWED_FOR_THE_RECORD: u64 = 1_000;
+const LONG_ENOUGH_TO_CHECK_FOR_A_STOP: usize = 1 << 20;
 
 struct Held<'b>(&'b [u8]);
 
@@ -273,5 +275,81 @@ fn content_only_debar_finds_is_never_scanned_once_the_required_scan_stops() {
             .any(|event| event.limit == Limit::ScanTime),
         "{:?}",
         report.limits
+    );
+}
+
+struct StoppedAfter<'b> {
+    finished: &'b [u8],
+    stop: &'b ScanStop,
+}
+
+impl ObjectObserver for StoppedAfter<'_> {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        let mut bytes = vec![0; usize::try_from(object.bytes.length()).unwrap()];
+        if object.bytes.read_at(0, &mut bytes).is_ok() && bytes == self.finished {
+            self.stop.request(StopReason::ShuttingDown);
+        }
+    }
+}
+
+fn scanned_beyond_the_reference(container: &[u8], stopped_after: &[u8]) -> debar_scan::ScanReport {
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Beyond", BEYOND_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        ..ScanSettings::default()
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    let stop = ScanStop::new();
+    scan_with_modules_unless_stopped(
+        &image,
+        &Held(container),
+        &settings,
+        FormatModules::new(modules),
+        &stop,
+        &mut StoppedAfter {
+            finished: stopped_after,
+            stop: &stop,
+        },
+    )
+}
+
+#[test]
+fn a_shutdown_first_seen_while_scanning_extra_content_stops_the_scan_for_its_reason() {
+    let first = b"the first part only Debar finds";
+    let mut long_enough_to_check_for_a_stop = vec![b'.'; LONG_ENOUGH_TO_CHECK_FOR_A_STOP];
+    long_enough_to_check_for_a_stop.extend_from_slice(BEYOND_BODY);
+    let container = ContainerWriter::new()
+        .stored(LATER_BODY)
+        .beyond_the_reference(first)
+        .beyond_the_reference(&long_enough_to_check_for_a_stop)
+        .end()
+        .finish();
+
+    let whole = scanned_beyond_the_reference(&container, b"never finished");
+    let stopped = scanned_beyond_the_reference(&container, first);
+
+    assert_eq!(
+        names_reported(&whole),
+        ["Test.Beyond", "Test.Beyond"],
+        "the top-level object and the extra one: {whole:?}"
+    );
+    assert!(
+        matches!(whole.completion, Completion::Complete),
+        "{whole:?}"
+    );
+    assert!(
+        matches!(
+            stopped.completion,
+            Completion::Incomplete(ScanFailure::Stopped(StopReason::ShuttingDown))
+        ),
+        "{stopped:?}"
+    );
+    assert_eq!(
+        names_reported(&stopped),
+        ["Test.Beyond"],
+        "the top-level object alone: {stopped:?}"
     );
 }
