@@ -8,14 +8,15 @@ mod digests;
 mod executable_icons;
 mod executable_layout;
 mod far_reaching;
+mod first_part_starts;
 mod hash_lookup;
 mod logical_state;
 mod matching_bounds;
 mod paged_expression_search;
+mod part_ends;
 mod pattern_scan;
 mod plug_in_matching;
 mod released_bytes;
-mod remembered_parts;
 mod second_pass_search;
 
 mod verification;

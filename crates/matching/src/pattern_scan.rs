@@ -19,16 +19,17 @@ use crate::executable_layout::{
     ExecutableLayout, LayoutState, VersionInformationNeed, placed_starts,
 };
 use crate::far_reaching::{FarReaching, Place};
+use crate::first_part_starts::FirstPartStarts;
 use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, StartsLeftToCount,
     UnwantedCategories,
 };
 use crate::matching_bounds::MatchingBounds;
+use crate::part_ends::RememberedEnds;
 use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins};
 use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
-use crate::remembered_parts::{PartFound, RememberedParts};
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
 use crate::verification::{PositionSet, RetainedBytes, anchor_rules_out, earliest_end};
 use crate::whole_object::{ChargedObjectBytes, WholeObject};
@@ -983,7 +984,8 @@ struct SelectedGroup<'m> {
     view: PatternGroup<'m>,
     tables: AnchorTables<'m>,
     logical: Option<LogicalState<'m>>,
-    chains: BTreeMap<u32, Vec<RememberedParts>>,
+    chains: BTreeMap<u32, Vec<RememberedEnds>>,
+    first_part_starts: BTreeMap<u32, FirstPartStarts>,
     deferred: BTreeMap<u32, VecDeque<DeferredPart>>,
     detected: IndexBits,
     programs_with_candidates: IndexBits,
@@ -998,6 +1000,7 @@ impl SelectedGroup<'_> {
 
     fn forget_chain(&mut self, signature: u32) {
         self.chains.remove(&signature);
+        self.first_part_starts.remove(&signature);
         self.deferred.remove(&signature);
     }
 }
@@ -1168,6 +1171,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 tables: view.anchor_tables(MatchingPass::Main),
                 logical: logical.map(|logical| LogicalState::new(logical, group)),
                 chains: BTreeMap::new(),
+                first_part_starts: BTreeMap::new(),
                 deferred: BTreeMap::new(),
                 detected: IndexBits::sized_for(view.signature_count()),
                 programs_with_candidates: IndexBits::sized_for(view.program_count()),
@@ -1474,6 +1478,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         for group in &mut self.groups {
             group.tables = group.view.anchor_tables(MatchingPass::Second);
             group.chains.clear();
+            group.first_part_starts.clear();
             group.deferred.clear();
             group.programs_with_candidates.clear();
         }
@@ -2429,13 +2434,21 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let Some(earliest_end) = earliest else {
             return Ok(());
         };
-        if record.segment_count > 1 {
-            let chained =
-                self.chain_part(candidate, header, &record, &program, &starts, earliest_end)?;
-            match chained {
-                PartChained::Armed => return Ok(()),
-                PartChained::Last => {}
+        if record.segment_count > 1 && self.reports_part_starts(candidate.group, record.outcome)? {
+            let chained = self.chain_trigger_part(
+                candidate,
+                header,
+                record.segment_count,
+                &program,
+                &starts,
+                earliest_end,
+            )?;
+            if chained == PartChained::Armed {
+                return Ok(());
             }
+        } else if segment.saturating_add(1) < record.segment_count {
+            self.remember_part_end(candidate.group, header, earliest_end);
+            return self.arm_next_part(candidate.group, candidate.program, earliest_end);
         }
         if let RecordedOutcome::Subsignature { logical, index } = record.outcome {
             let matches = if record.segment_count > 1 {
@@ -2534,26 +2547,18 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
     }
 
-    fn chain_part(
+    #[inline(never)]
+    fn chain_trigger_part(
         &mut self,
         candidate: &Candidate,
         header: &ProgramHeader,
-        record: &PatternSignatureRecord,
+        segment_count: u32,
         program: &ProgramView<'_>,
         starts: &PositionSet,
         end: u64,
     ) -> Result<PartChained, PatternScanError> {
-        let (segment_count, outcome) = (record.segment_count, record.outcome);
         let segment = header.segment.get();
         let last = segment.saturating_add(1) >= segment_count;
-        if !self.reports_part_starts(candidate.group, outcome)? {
-            if last {
-                return Ok(PartChained::Last);
-            }
-            self.remember_part(candidate.group, header, PartFound { start: None, end });
-            self.arm_next_part(candidate.group, candidate.program, end)?;
-            return Ok(PartChained::Armed);
-        }
         if last && segment != 1 {
             return Ok(PartChained::Last);
         }
@@ -2582,18 +2587,20 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if last {
             return Ok(PartChained::Last);
         }
-        self.remember_part(
-            candidate.group,
-            header,
-            PartFound {
-                start: Some(start),
-                end,
-            },
-        );
+        let slot = self.remember_part_end(candidate.group, header, end);
+        if let (0, Some(slot), Some(group)) = (segment, slot, self.groups.get_mut(candidate.group))
+        {
+            group
+                .first_part_starts
+                .entry(header.signature.get())
+                .or_default()
+                .record(slot, start);
+        }
         self.arm_next_part(candidate.group, candidate.program, end)?;
         Ok(PartChained::Armed)
     }
 
+    #[inline(never)]
     fn reports_part_starts(
         &self,
         group: usize,
@@ -2611,19 +2618,20 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .unwrap_or(false))
     }
 
-    fn remember_part(&mut self, group: usize, program: &ProgramHeader, found: PartFound) {
-        let Some(group) = self.groups.get_mut(group) else {
-            return;
-        };
+    fn remember_part_end(
+        &mut self,
+        group: usize,
+        program: &ProgramHeader,
+        end: u64,
+    ) -> Option<usize> {
+        let group = self.groups.get_mut(group)?;
         let memory = group.view.part_memory();
-        let parts = group.chains.entry(program.signature.get()).or_default();
+        let ends = group.chains.entry(program.signature.get()).or_default();
         let index = usize::try_from(program.segment.get()).unwrap_or(usize::MAX);
-        if index == parts.len() {
-            parts.push(RememberedParts::new(memory));
+        if index == ends.len() {
+            ends.push(RememberedEnds::new(memory));
         }
-        if let Some(remembered) = parts.get_mut(index) {
-            remembered.remember(found);
-        }
+        ends.get_mut(index)?.remember(end)
     }
 
     fn chain_through_first_qualifying_first_part(
@@ -2633,29 +2641,34 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         gap: PartGap,
         second_part_start: u64,
     ) {
-        let Some(first_parts) = self
-            .groups
-            .get_mut(group)
-            .and_then(|group| group.chains.get_mut(&signature))
+        let Some(group) = self.groups.get_mut(group) else {
+            return;
+        };
+        let Some(first_parts) = group
+            .chains
+            .get_mut(&signature)
             .and_then(|parts| parts.first_mut())
         else {
             return;
         };
         let qualifying = first_parts
-            .ends()
+            .iter()
             .position(|end| gap.admits(end, second_part_start));
-        if let Some(index) = qualifying {
-            first_parts.put_first(index);
+        if let Some(slot) = qualifying {
+            first_parts.put_first(slot);
+            if let Some(starts) = group.first_part_starts.get_mut(&signature) {
+                starts.put_first(slot);
+            }
         }
     }
 
+    #[inline(never)]
     fn first_part_start(&self, group: usize, signature: u32) -> Option<u64> {
         self.groups
             .get(group)?
-            .chains
+            .first_part_starts
             .get(&signature)?
-            .first()?
-            .first_start()
+            .first()
     }
 
     fn verify_deferred(
@@ -2966,7 +2979,7 @@ fn window_end(windows: Option<ReportWindows>, window: u64) -> u64 {
 fn deferrable_until(
     view: &PatternGroup<'_>,
     program: &ProgramHeader,
-    own_ends: Option<&RememberedParts>,
+    own_ends: Option<&RememberedEnds>,
     candidate: &Candidate,
 ) -> Result<Option<u64>, PatternScanError> {
     let ends_are_kept = matches!(view.part_memory(), PartMemory::FirstAndLatestEnds { .. });
@@ -2974,7 +2987,7 @@ fn deferrable_until(
         || !program.successor_found_on_its_own()
         || program.successor_gap_unbounded()
         || !ends_are_kept
-        || !own_ends.is_some_and(RememberedParts::holds_an_end)
+        || !own_ends.is_some_and(RememberedEnds::holds_an_end)
     {
         return Ok(None);
     }
@@ -2987,12 +3000,12 @@ fn deferrable_until(
 
 fn end_adds_nothing(
     program: &ProgramHeader,
-    own_ends: Option<&RememberedParts>,
+    own_ends: Option<&RememberedEnds>,
     first_start: u64,
 ) -> bool {
     program.successor_gap_unbounded()
         && own_ends
-            .and_then(RememberedParts::first_when_earliest)
+            .and_then(RememberedEnds::first_when_earliest)
             .is_some_and(|earliest| {
                 first_start.saturating_add(u64::from(program.shortest.get())) >= earliest
             })
@@ -3029,7 +3042,7 @@ fn candidate_starts(
         .and_then(|ends| ends.get(usize::try_from(previous).ok()?))?;
     let gap_least = u64::from(program.header.gap_before.get());
     let gap_most = program.gap_most().map(u64::from);
-    Some(PositionSet::of_ranges(previous_ends.ends().map(|end| {
+    Some(PositionSet::of_ranges(previous_ends.iter().map(|end| {
         let first = candidate.first_start.max(end.saturating_add(gap_least));
         let last = gap_most.map_or(candidate.last_start, |most| {
             candidate.last_start.min(end.saturating_add(most))
