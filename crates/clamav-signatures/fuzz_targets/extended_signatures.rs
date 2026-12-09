@@ -23,7 +23,8 @@ fn scanned_in_chunks(
     layout: ExecutableLayout,
     object: &[u8],
 ) {
-    let mut scan = PatternScan::new(image, request, || Ok(Some(layout))).expect("the scan starts");
+    let mut scan =
+        PatternScan::new(image, request, object, || Ok(Some(layout))).expect("the scan starts");
     for chunk in object.chunks(7) {
         scan.feed(chunk).expect("a chunk is accepted");
     }

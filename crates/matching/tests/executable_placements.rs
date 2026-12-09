@@ -132,7 +132,7 @@ fn detected(
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut scan = PatternScan::new(&image, request, || Ok(layout)).unwrap();
+    let mut scan = PatternScan::new(&image, request, object, || Ok(layout)).unwrap();
     scan.feed(object).unwrap();
     !scan
         .finish()
@@ -340,7 +340,7 @@ fn without_an_executable_layout_only_absolute_and_unplaced_signatures_match() {
             context: ObjectContext::TOP_LEVEL,
             image_fuzzy_hash: None,
         };
-        let mut scan = PatternScan::new(&image, request, || Ok(layout)).unwrap();
+        let mut scan = PatternScan::new(&image, request, &object[..], || Ok(layout)).unwrap();
         scan.feed(&object).unwrap();
         let mut names: Vec<String> = scan
             .finish()
@@ -380,7 +380,7 @@ fn the_executable_layout_is_asked_for_only_for_an_executable_kind() {
             context: ObjectContext::TOP_LEVEL,
             image_fuzzy_hash: None,
         };
-        let scan = PatternScan::new(&image, request, || {
+        let scan = PatternScan::new(&image, request, &[0u8; 16][..], || {
             asked.set(asked.get() + 1);
             Ok(None)
         })
@@ -461,6 +461,7 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
         PatternScan::reusing_with_layout_for(
             &image,
             request,
+            &[0u8; 64][..],
             |need| {
                 asked = Some(need);
                 Ok(None)
@@ -524,6 +525,7 @@ fn placed_in_version_information_against_many_keys(work: &WorkMeter) -> bool {
     let mut scan = PatternScan::reusing_with_layout_for(
         &image,
         request,
+        &object[..],
         |_| Ok(Some(every_position_a_key)),
         &MatchedGroups::default(),
         work,

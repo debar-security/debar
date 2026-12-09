@@ -319,6 +319,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::RegularExpressionInstructionsPerStep => {
             SettingId::RegularExpressionInstructionsPerStep
         }
+        Limit::WaitingCandidates => SettingId::WaitingCandidates,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
         | Limit::DamagedStructure

@@ -1,9 +1,9 @@
 use debar_formats::executable_layout;
 use debar_image::Image;
 use debar_matching::{
-    ByteWork, DigestNeed, DigestsInProgress, MatchedGroups, ObjectDigests, PatternOutcomes,
-    PatternRequest, PatternScan, PatternScanError, ScanEnd, ScanProgress, WholeObjectEnd,
-    WorkMeter,
+    ByteWork, DigestNeed, DigestsInProgress, MatchedGroups, ObjectDigests, ObjectSource,
+    PatternOutcomes, PatternRequest, PatternScan, PatternScanError, ScanEnd, ScanProgress,
+    WholeObjectEnd, WorkMeter,
 };
 
 use debar_platform::input::InputError;
@@ -30,6 +30,7 @@ pub(crate) fn match_own_bytes(
     let mut scan = PatternScan::reusing_with_layout_for(
         image,
         request,
+        ObjectSource::Read(bytes),
         |version_information| executable_layout(kind, bytes, &layout_work, version_information),
         matched_before,
         work,

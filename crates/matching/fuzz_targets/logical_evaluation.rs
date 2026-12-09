@@ -156,7 +156,7 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut scan = PatternScan::new(image, request, || Ok(None)).expect("the scan starts");
+    let mut scan = PatternScan::new(image, request, object, || Ok(None)).expect("the scan starts");
     let outcomes = loop {
         for piece in object.chunks(chunk.max(1)) {
             scan.feed(piece).expect("a chunk is accepted");
