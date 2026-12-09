@@ -167,6 +167,7 @@ fn position_of(haystack: &[u8], needle: &[u8]) -> usize {
 fn a_rars_stored_files_are_scanned_as_objects_of_their_own() {
     const REQUIREMENT: &str = "A RAR's Stored Files Are Scanned As Objects Of Their Own";
     a_stored_file_refused_for_depth_ends_the_walk();
+    a_stored_file_of_five_bytes_or_fewer_is_not_an_object(REQUIREMENT);
     let first = text_holding(b"MEMBERBODY", "the first file", 7);
     let linked = text_holding(b"MEMBERBODY", "the target of a link", 3);
     let declared_shorter = text_holding(b"nothing", "a file declaring fewer bytes", 6);
@@ -217,6 +218,35 @@ fn a_rars_stored_files_are_scanned_as_objects_of_their_own() {
             "{REQUIREMENT} {format:?}"
         );
         assert!(limits(&found[0]).is_empty(), "{REQUIREMENT} {format:?}");
+    }
+}
+
+const FIVE_BYTE_ENTRY_SIGNATURE: &str = "Test.Five:CL_TYPE_RAR:*:^five\\.bin$:*:*:*:*:*:\n";
+
+fn a_stored_file_of_five_bytes_or_fewer_is_not_an_object(requirement: &str) {
+    let (directory, compiled) = databases("rar-stored-five-bytes", FIVE_BYTE_ENTRY_SIGNATURE);
+    for format in Format::ALL {
+        let archive = rar_archive(
+            format,
+            &[
+                Entry::file("five.bin", b"SMAL5"),
+                Entry::file("six.bin", b"SMALL6"),
+                Entry::file("cut.bin", b"SMALL6").declaring(5),
+            ],
+        );
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(b"SMALL6")],
+            "{requirement} {format:?}"
+        );
+        assert!(
+            distinct(&found[0]).contains(&"Test.Five.UNOFFICIAL".to_owned()),
+            "{requirement} {format:?}"
+        );
+        assert!(limits(&found[0]).is_empty(), "{requirement} {format:?}");
     }
 }
 
@@ -751,6 +781,7 @@ fn a_rar_5_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their
     a_rar_5_file_whose_stream_passes_its_declared_size_stops_at_a_release_and_names_unread_data();
     a_non_solid_rar_5_file_reads_the_window_bytes_the_files_before_it_left();
     a_release_forced_by_waiting_filters_does_not_stop_a_file_past_its_declared_size();
+    a_rar_5_file_decoding_to_five_bytes_or_fewer_is_not_an_object();
     a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_starts();
     a_compressed_rar_5_comment_is_scanned();
     a_comment_flagged_as_a_directory_leaves_the_archive_unopened();
@@ -1017,6 +1048,34 @@ fn a_rar_5_file_whose_stream_passes_its_declared_size_stops_at_a_release_and_nam
         "{RAR5_DECODED}"
     );
     assert_eq!(limits(&found[0]), ["damaged-structure"], "{RAR5_DECODED}");
+}
+
+fn a_rar_5_file_decoding_to_five_bytes_or_fewer_is_not_an_object() {
+    let (directory, compiled) = databases("rar5-decoded-five-bytes", FIVE_BYTE_ENTRY_SIGNATURE);
+    let archive = rar5(&[
+        Entry::file("five.bin", b"SMAL5").packed_as(compressed(b"SMAL5")),
+        Entry::file("six.bin", b"SMALL6").packed_as(compressed(b"SMALL6")),
+        Entry::file("cut.bin", b"SMALL6")
+            .packed_as(compressed(b"SMALL6"))
+            .declaring(5),
+    ]);
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(b"SMALL6")],
+        "{RAR5_DECODED}"
+    );
+    assert!(
+        distinct(&found[0]).contains(&"Test.Five.UNOFFICIAL".to_owned()),
+        "{RAR5_DECODED}"
+    );
+    assert!(
+        limits(&found[0]).is_empty(),
+        "{RAR5_DECODED} {:?}",
+        limits(&found[0])
+    );
 }
 
 fn a_release_forced_by_waiting_filters_does_not_stop_a_file_past_its_declared_size() {

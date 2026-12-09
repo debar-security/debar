@@ -13,6 +13,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - Each file stored without compression is an object one level below the archive, in the order of the archive's headers.
 - The object holds the file's first bytes, as many as the smaller of its packed and its declared size, or as the archive still has.
 - Directories and links are not objects.
+- A file whose object would hold five bytes or fewer is not an object and names nothing; it is still tested against container signatures.
 - A file whose data fails its checksum is scanned all the same.
 - A detection in a file is reported on the file.
 - A stored file the depth limit refuses ends the archive: no entry after it is tested or scanned.
@@ -46,6 +47,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - The delta, x86 call, x86 call-and-jump and ARM filters are undone; the block of any other filter type is left out of the object, and `damaged-structure` is named.
 - A file that ends before a filter's block is whole, or holds a block longer than its window, holds only the bytes before that block, and `damaged-structure` is named.
 - The object holds no more unfiltered bytes than the declared size; a filtered block crossing the declared size is kept whole.
+- A file whose decoded object would hold five bytes or fewer, as cut to its declared size, is not an object and names nothing.
 - Decoding stops at the first scheduled release after which the object passes its declared size; packed data left unread there names `damaged-structure`. A release forced by the limit on waiting filters does not stop it.
 - A solid file is decoded from the state the last decoded file left; a file not decoded, such as one a size limit refuses, leaves that state unchanged.
 - A file that is not solid keeps the window bytes the files decoded before it left, so a match reaching before its own start reads them, unless it needs a larger window, which starts zeroed.
