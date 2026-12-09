@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
+use debar::commands::{ComparisonReportError, write_comparison_report};
+use debar::{EffectiveSettings, GivenSettings};
 use debar_formats::{
     Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
     executable_icons,
@@ -26,9 +28,6 @@ use debar_image::{
     Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
     RegularExpressionSubsignature, SignatureGroup, SignatureProgramId, Subsignature,
     TextNormalisation, TreeRepetition, TypingRules, ValueComparison, compile_backtracking,
-};
-use debar_interfaces::{
-    ComparisonReportError, EffectiveSettings, GivenSettings, write_comparison_report,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,

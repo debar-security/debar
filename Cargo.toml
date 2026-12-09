@@ -29,6 +29,7 @@ cap = { version = "=0.1.2", default-features = false, features = ["stats"] }
 cms = { version = "=0.2.3", default-features = false, features = ["alloc"] }
 const-oid = { version = "=0.9.6", default-features = false, features = ["db"] }
 der = { version = "=0.7.10", default-features = false, features = ["alloc", "oid"] }
+debar = { path = "crates/interfaces" }
 debar-clamav-signatures = { path = "crates/clamav-signatures" }
 debar-clamav-update-rules = { path = "crates/clamav-update-rules" }
 debar-formats = { path = "crates/formats" }

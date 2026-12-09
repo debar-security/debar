@@ -12,7 +12,7 @@ use crate::test_only_code::{
 
 pub const SETTING_DEFAULT_PREFIX: &str = "DEFAULT_";
 pub const SETTINGS_TABLE: &str = "crates/interfaces/src/settings_table.rs";
-const SETTINGS_TABLE_CRATE: &str = "debar_interfaces";
+const SETTINGS_TABLE_CRATE: &str = "debar";
 const SETTING_TYPE: &str = "Setting";
 const DEFAULT_FIELD: &str = "default";
 const CRATE_ROOT: &str = "crate";

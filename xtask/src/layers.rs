@@ -9,7 +9,7 @@ use crate::fuzz_roots::{
 use crate::workspace::{Member, Workspace};
 
 pub const LAYERS_TOP_DOWN: [&str; 6] = [
-    "debar-interfaces",
+    "debar",
     "debar-scan",
     "debar-formats",
     "debar-matching",
@@ -17,7 +17,7 @@ pub const LAYERS_TOP_DOWN: [&str; 6] = [
     "debar-platform",
 ];
 
-pub const INTERFACES_LAYER: &str = "debar-interfaces";
+pub const INTERFACES_LAYER: &str = "debar";
 
 pub const TOOLS_THE_INTERFACES_RUN: [&str; 1] = ["debar-updater"];
 
@@ -68,6 +68,8 @@ pub const SIGNATURE_FORMAT_PARTS: [SignatureFormatPart; 2] = [
 ];
 
 pub const OUTSIDE_THE_PRODUCT: [&str; 2] = ["xtask", "acceptance"];
+
+pub const THE_LIBRARY_ANY_PROGRAM_LINKS: &str = "debar";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LayerFinding {
@@ -345,7 +347,7 @@ fn may_use(dependent: &str, dependency: &str) -> bool {
             below || a_tool_the_interfaces_run
         }
         Placement::Tool { may_use } | Placement::Part { may_use } => may_use.contains(&dependency),
-        Placement::OutsideTheProduct => false,
+        Placement::OutsideTheProduct => dependency == THE_LIBRARY_ANY_PROGRAM_LINKS,
     }
 }
 

@@ -1,7 +1,7 @@
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use debar_platform::threads::ThreadCount;
 use debar_scan::{DeepestLevel, SpillSpace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +21,24 @@ impl Amount {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Level(DeepestLevel);
+
+impl Level {
+    pub(crate) const fn of(deepest_level: DeepestLevel) -> Self {
+        Self(deepest_level)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0.level()
+    }
+
+    pub(crate) const fn deepest_level(self) -> DeepestLevel {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Size { default: Amount },
     Duration { default: Amount },
@@ -30,7 +48,7 @@ pub enum Kind {
     BoundedCountFromOne { unit: &'static str, default: u64 },
     BoundedSize { default: u64, largest: u64 },
     SpillSpace,
-    Depth { default: DeepestLevel },
+    Depth { default: Level },
     Switch { default: bool },
     OutputFormat { default: OutputFormat },
     Threads,
@@ -44,7 +62,7 @@ pub enum Kind {
 pub enum Value {
     Amount(Amount),
     Count(u64),
-    Depth(DeepestLevel),
+    Depth(Level),
     Switch(bool),
     OutputFormat(OutputFormat),
     Threads(Threads),
@@ -79,7 +97,7 @@ pub const MOST_SCANS_AT_ONCE: usize = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Threads {
     Auto,
-    Count(ThreadCount),
+    Count(NonZeroUsize),
 }
 
 pub const AUTO: &str = "auto";
@@ -246,7 +264,7 @@ impl Kind {
                     Number::Read(level) => u32::try_from(level)
                         .ok()
                         .and_then(DeepestLevel::new)
-                        .map(Value::Depth)
+                        .map(|level| Value::Depth(Level::of(level)))
                         .ok_or_else(|| too_large(deepest.to_string())),
                     Number::TooLarge => Err(too_large(deepest.to_string())),
                     Number::Unreadable => Err(not_of_its_kind()),
@@ -286,7 +304,7 @@ impl Kind {
                             .ok()
                             .filter(|count| *count <= MOST_SCANS_AT_ONCE)
                             .ok_or_else(|| too_large(MOST_SCANS_AT_ONCE.to_string()))?;
-                        ThreadCount::new(count)
+                        NonZeroUsize::new(count)
                             .map(|count| Value::Threads(Threads::Count(count)))
                             .ok_or_else(not_of_its_kind)
                     }
@@ -378,7 +396,7 @@ impl Kind {
         let amount = match value {
             Value::Amount(Amount::Unbounded) => return WrittenValue::Text(UNBOUNDED.to_owned()),
             Value::Amount(Amount::Bounded(amount)) | Value::Count(amount) => amount,
-            Value::Depth(level) => u64::from(level.level()),
+            Value::Depth(level) => u64::from(level.get()),
             Value::Switch(on) => return WrittenValue::Switch(on),
             Value::OutputFormat(format) => return WrittenValue::Text(format.name().to_owned()),
             Value::Threads(Threads::Auto) => return WrittenValue::Text(AUTO.to_owned()),
@@ -539,7 +557,7 @@ mod tests {
         default: Amount::Bounded(0),
     };
     const DEPTH: Kind = Kind::Depth {
-        default: debar_scan::DEFAULT_DEEPEST_LEVEL,
+        default: Level::of(debar_scan::DEFAULT_DEEPEST_LEVEL),
     };
     const OUTPUTS: Kind = Kind::BoundedCount {
         unit: "outputs",
@@ -598,7 +616,7 @@ mod tests {
     fn a_depth_above_the_deepest_the_call_stack_holds_or_unbounded_is_refused() {
         assert_eq!(
             DEPTH.parse("99"),
-            Ok(Value::Depth(DeepestLevel::new(99).unwrap()))
+            Ok(Value::Depth(Level::of(DeepestLevel::new(99).unwrap())))
         );
         assert_eq!(DEPTH.parse("100"), too_large("99"));
         assert_eq!(DEPTH.parse("99999999999999999999999"), too_large("99"));
