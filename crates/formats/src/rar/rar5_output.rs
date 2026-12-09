@@ -43,6 +43,7 @@ pub struct Releases {
     released: u64,
     border: u64,
     offsets_ahead_of_the_decoded_count: u64,
+    decoded_bytes_lost: bool,
     waiting: Vec<WaitingFilter>,
 }
 
@@ -60,6 +61,7 @@ impl Releases {
             released: 0,
             border: 0,
             offsets_ahead_of_the_decoded_count: 0,
+            decoded_bytes_lost: false,
             waiting: Vec::new(),
         }
     }
@@ -68,12 +70,24 @@ impl Releases {
         self.released = 0;
         self.border = window.write_span();
         self.offsets_ahead_of_the_decoded_count = 0;
+        self.decoded_bytes_lost = false;
+    }
+
+    pub fn unreleased(&self, at: StreamPoint) -> u64 {
+        self.in_the_stage(at).decoded.saturating_sub(self.released)
+    }
+
+    pub const fn decoded_bytes_lost_since_last_asked(&mut self) -> bool {
+        let lost = self.decoded_bytes_lost;
+        self.decoded_bytes_lost = false;
+        lost
     }
 
     pub fn window_grown(&mut self, smaller: &Rar5Window, larger: &Rar5Window, at: StreamPoint) {
         let decoded_in_the_smaller = self.in_the_stage(at).decoded & smaller.mask();
         let released_in_the_smaller = self.released & smaller.mask();
         let border_in_the_smaller = self.border & smaller.mask();
+        let unreleased_before = self.unreleased(at);
         self.offsets_ahead_of_the_decoded_count = self
             .offsets_ahead_of_the_decoded_count
             .saturating_add(larger.size());
@@ -82,6 +96,9 @@ impl Releases {
             decoded_in_the_smaller.wrapping_sub(released_in_the_smaller) & larger.mask();
         let border_ahead =
             border_in_the_smaller.wrapping_sub(decoded_in_the_smaller) & larger.mask();
+        if unreleased != unreleased_before {
+            self.decoded_bytes_lost = true;
+        }
         self.released = decoded.saturating_sub(unreleased);
         self.border = decoded.saturating_add(border_ahead);
     }
@@ -180,6 +197,9 @@ impl Releases {
 
     fn pass_over_overwritten_bytes(&mut self, window: &Rar5Window, at: StreamPoint) {
         let whole_windows_behind = at.decoded.saturating_sub(self.released) & !window.mask();
+        if whole_windows_behind > 0 {
+            self.decoded_bytes_lost = true;
+        }
         self.released = self.released.saturating_add(whole_windows_behind);
     }
 
@@ -226,10 +246,6 @@ impl<'s> EntryOutput<'s> {
 
     pub const fn past_the_declared_size(&self) -> bool {
         self.written > self.declared
-    }
-
-    pub const fn written(&self) -> u64 {
-        self.written
     }
 
     pub const fn filtered_bytes_lost(&self) -> bool {

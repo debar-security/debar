@@ -1035,3 +1035,94 @@ fn bytes_held_within_the_smaller_window_open_a_grown_window_as_they_were() {
     assert_eq!(walked.parts, [stream.bytes[..8].to_vec(), second]);
     assert!(walked.reached.contains(&Limit::DamagedStructure));
 }
+
+fn parts_with_their_limits(archive: Vec<u8>) -> Vec<(Vec<u8>, Vec<Limit>)> {
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY);
+    let object = Object::held(archive, WorkMeter::unlimited());
+    let mut entries = RAR_ARCHIVES.open(object.clone(), &mut opening).unwrap();
+    let mut parts = Vec::new();
+    loop {
+        let mut walking = context(&held, &history, DEFAULT_DECODER_HISTORY);
+        let output = entries.next(&mut walking).unwrap();
+        let limits = refusals(walking);
+        match output {
+            Some(ModuleOutput::Part(part)) => parts.push((bytes_of(&object, part.bytes), limits)),
+            Some(_) => {}
+            None => return parts,
+        }
+    }
+}
+
+#[test]
+fn bytes_lost_to_a_lap_and_zeros_from_a_grown_window_are_each_named_though_their_counts_cancel() {
+    let n = SMALLEST_WINDOW;
+    let mut stream = Stream::in_a_window_of(n);
+    stream.filter(2000, 0x40_0000);
+    stream.filled_to(2 * n + 500);
+    let first = Entry::file("first.bin", &stream.bytes).packed_as(stream.entry_packed());
+    let decoded_before = stream.bytes.clone();
+    stream.literal_text(b"WXYZ");
+    let second_packed = stream.entry_packed();
+    let second_length = 2 * n - 1500 + 4;
+    let parts = parts_with_their_limits(
+        Archive::new(
+            Format::Rar5,
+            &[
+                first,
+                Entry::file("second.bin", &vec![0; second_length])
+                    .packed_as(second_packed)
+                    .with_a_dictionary_of(DOUBLE_THE_SMALLEST_WINDOW)
+                    .solid(),
+            ],
+        )
+        .bytes(),
+    );
+    let mut second = vec![0; n - 1500];
+    second.extend_from_slice(&decoded_before[n + 500..2 * n + 500]);
+    second.extend_from_slice(b"WXYZ");
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].0, decoded_before[..2000]);
+    assert!(
+        parts[0].1.contains(&Limit::DamagedStructure),
+        "{:?}",
+        parts[0].1
+    );
+    assert_eq!(parts[1].0.len(), second_length);
+    assert!(parts[1].0 == second, "the grown window's release differs");
+    assert!(
+        parts[1].1.contains(&Limit::DamagedStructure),
+        "{:?}",
+        parts[1].1
+    );
+}
+
+#[test]
+fn a_solid_file_after_a_lapped_one_names_nothing_it_did_not_lose() {
+    let mut stream = held_block_lapped_by_a_window(|_| {});
+    let first = Entry::file("first.bin", &stream.bytes).packed_as(stream.entry_packed());
+    stream.literal_text(b"WXYZ");
+    let second_packed = stream.entry_packed();
+    let parts = parts_with_their_limits(
+        Archive::new(
+            Format::Rar5,
+            &[
+                first,
+                Entry::file("second.bin", b"WXYZ")
+                    .packed_as(second_packed)
+                    .solid(),
+            ],
+        )
+        .bytes(),
+    );
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].0, stream.bytes[..2000]);
+    assert!(
+        parts[0].1.contains(&Limit::DamagedStructure),
+        "{:?}",
+        parts[0].1
+    );
+    assert_eq!(parts[1].0, b"WXYZ");
+    assert!(parts[1].1.is_empty(), "{:?}", parts[1].1);
+}

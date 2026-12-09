@@ -40,7 +40,6 @@ pub struct Rar5Decoder {
     window: Rar5Window,
     position: u64,
     decoded_in_the_stream: u64,
-    written_in_the_stream: u64,
     releases: Releases,
     tables: Tables,
     tables_read: bool,
@@ -59,7 +58,6 @@ impl Rar5Decoder {
             window,
             position: 0,
             decoded_in_the_stream: 0,
-            written_in_the_stream: 0,
             releases: Releases::new(),
             tables: Tables::empty(packed)?,
             tables_read: false,
@@ -147,9 +145,10 @@ impl Rar5Decoder {
     }
 
     fn ended(&mut self, end: EntryEnd, output: &EntryOutput<'_>) -> EntryEnd {
-        self.written_in_the_stream = self.written_in_the_stream.saturating_add(output.written());
-        let filtered_bytes_lost = output.filtered_bytes_lost()
-            || self.written_in_the_stream != self.decoded_in_the_stream;
+        let passed_over_or_replaced = self.releases.decoded_bytes_lost_since_last_asked();
+        let held_back = self.releases.unreleased(self.reached()) > 0;
+        let filtered_bytes_lost =
+            output.filtered_bytes_lost() || passed_over_or_replaced || held_back;
         match end {
             EntryEnd::Whole if filtered_bytes_lost => EntryEnd::FilteredBytesLost,
             end => end,
@@ -164,7 +163,6 @@ impl Rar5Decoder {
             self.tables_read = false;
             self.position = 0;
             self.decoded_in_the_stream = 0;
-            self.written_in_the_stream = 0;
             self.releases.start_a_stream(&self.window);
         }
         self.releases.start_an_entry();
