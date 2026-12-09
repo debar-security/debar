@@ -1,11 +1,13 @@
 use debar_image::{EngineFeature, FoundBy, ObjectKind};
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, PartOutcome};
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields};
+use crate::facts::Unsupported;
 use crate::little_endian::read_within;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    Stage,
 };
 use crate::object::Object;
 
@@ -14,6 +16,13 @@ pub struct MachOUniversalBinaries;
 pub static MACH_O_UNIVERSAL_BINARIES: MachOUniversalBinaries = MachOUniversalBinaries;
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::MachOUniversal];
+
+#[expect(clippy::unnecessary_wraps)]
+const fn mach_o_universal_binary_left_unopened(
+    _: &Object<'_>,
+) -> Result<Option<Unsupported>, InputError> {
+    Ok(Some(Unsupported::MachOUniversalBinary))
+}
 const FAT_HEADER_BYTES: u64 = 8;
 const SLICE_COUNT_AT: usize = 4;
 const MOST_SLICES: u32 = 32;
@@ -31,8 +40,11 @@ impl FormatModule for MachOUniversalBinaries {
         Stage::BeforeOwnBytes
     }
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
-        Some(EngineFeature::MachOParsing)
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::MachOParsing,
+            left_unopened_when_off: mach_o_universal_binary_left_unopened,
+        })
     }
 
     fn open<'o>(

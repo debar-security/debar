@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 95] = [
+pub const LEDGER: [RecordedBound; 97] = [
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
@@ -674,6 +674,20 @@ pub const LEDGER: [RecordedBound; 95] = [
         name: "MOST_EXTRA_BYTES_HELD_TAKEN",
         basis: Basis::Security {
             risk: "extra content is held in memory and never spilled, so a `limits.extra-size` past this would let a setting make one scan hold memory without bound",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rtf/embedded_objects.rs",
+        name: "LONGEST_CLASS_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rtf.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rtf/tokens.rs",
+        name: "LONGEST_CONTROL_WORD",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rtf.md",
         },
     },
 ];

@@ -674,6 +674,7 @@ mod tests {
                 largest_page_without_tags: None,
                 largest_text_normalised: None,
                 largest_vba_module: None,
+                deepest_rtf_object_data: crate::DEFAULT_DEEPEST_RTF_OBJECT_DATA,
                 largest_decoder_history: 0,
                 found_inside_another: false,
                 facts_wanted: false,

@@ -4,7 +4,10 @@ use debar_matching::ExecutableSection;
 use crate::context::ModuleContext;
 use crate::executable_layout::hashed_sections;
 use crate::limits::Limit;
-use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
+use crate::module::{
+    FeatureSwitch, FormatModule, ModuleError, ModuleOutput, PartSource, Stage,
+    nothing_left_unopened,
+};
 use crate::object::Object;
 
 pub struct WindowsExecutableSections;
@@ -22,8 +25,11 @@ impl FormatModule for WindowsExecutableSections {
         Stage::AfterOwnBytes
     }
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
-        Some(EngineFeature::ExecutableSectionHashes)
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::ExecutableSectionHashes,
+            left_unopened_when_off: nothing_left_unopened,
+        })
     }
 
     fn open<'o>(

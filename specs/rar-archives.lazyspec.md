@@ -57,8 +57,8 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 ## A RAR Split Across Volumes Is Read As The One Volume Scanned
 
 - No other file is opened to find another volume.
-- A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned.
-- `missing-volume` is named among the limits reached, and the scan is not wholly scanned.
+- A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned, but for the next bullets.
+- `missing-volume` is named among the limits reached, and the scan is not wholly scanned, for every such entry but a link, which holds nothing that is scanned.
 - In an archive marked as a volume, a directory, an encrypted file or a file a size limit refuses that continues into a later volume is where the reference scanner's walk ends; the entries after it are not tested against container signatures, and their stored files are extra content (`extra-content`).
 - Any other file that continues into a later volume, a link included, is tested and not scanned, and the entries after it are tested and scanned.
 - An encrypted file among those entries raises no alert; it is left out of the extra content, naming `encrypted`.

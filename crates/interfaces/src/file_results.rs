@@ -91,7 +91,9 @@ impl Content {
             | Limit::RegularExpressionChoices
             | Limit::RegularExpressionStack
             | Limit::RegularExpressionInstructionsPerStep
-            | Limit::WaitingCandidates => Self::Required,
+            | Limit::WaitingCandidates
+            | Limit::NotBuilt
+            | Limit::RtfObjectDataDepth => Self::Required,
         }
     }
 
@@ -403,6 +405,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::AddedScanTime => SettingId::AddedScanTime,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::IconGroupEntries => SettingId::IconGroupEntries,
+        Limit::RtfObjectDataDepth => SettingId::RtfObjectDataDepth,
         Limit::LargestRegularExpressionObject => SettingId::RegularExpressionObjectSize,
         Limit::RegularExpressionSteps => SettingId::RegularExpressionSteps,
         Limit::RegularExpressionChoices => SettingId::RegularExpressionChoices,
@@ -413,6 +416,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::WaitingCandidates => SettingId::WaitingCandidates,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
+        | Limit::NotBuilt
         | Limit::DamagedStructure
         | Limit::MissingVolume
         | Limit::AlternateDataStream

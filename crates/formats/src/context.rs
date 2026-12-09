@@ -5,8 +5,10 @@ use debar_matching::WorkMeter;
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
+use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
 use crate::limits::{Limit, Reached, Room};
+use crate::scan_room::ScanRoom;
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 
@@ -22,6 +24,7 @@ pub struct ModuleContext<'s> {
     largest_page_without_tags: Option<u64>,
     largest_text_normalised: Option<u64>,
     largest_vba_module: Option<u64>,
+    deepest_rtf_object_data: u64,
     found_inside_another: bool,
     facts_wanted: bool,
     records_wanted: bool,
@@ -30,6 +33,9 @@ pub struct ModuleContext<'s> {
     last_part: Option<PartOutcome>,
     work: WorkMeter,
     refusals: Vec<Reached>,
+    held_without_a_live_room: u64,
+    kept_beyond_without_a_live_room: u64,
+    live_room: Option<&'s dyn ScanRoom>,
     produced_bytes_held: ProducedBytesHeld,
     store: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
@@ -71,6 +77,7 @@ pub struct ContextOfTheObject {
     pub largest_page_without_tags: Option<u64>,
     pub largest_text_normalised: Option<u64>,
     pub largest_vba_module: Option<u64>,
+    pub deepest_rtf_object_data: u64,
     pub found_inside_another: bool,
     pub facts_wanted: bool,
     pub records_wanted: bool,
@@ -105,6 +112,7 @@ impl<'s> ModuleContext<'s> {
             largest_page_without_tags: object.largest_page_without_tags,
             largest_text_normalised: object.largest_text_normalised,
             largest_vba_module: object.largest_vba_module,
+            deepest_rtf_object_data: object.deepest_rtf_object_data,
             found_inside_another: object.found_inside_another,
             facts_wanted: object.facts_wanted,
             records_wanted: object.records_wanted,
@@ -113,6 +121,9 @@ impl<'s> ModuleContext<'s> {
             last_part,
             work,
             refusals: Vec::new(),
+            held_without_a_live_room: 0,
+            kept_beyond_without_a_live_room: 0,
+            live_room: None,
             produced_bytes_held: produced_bytes_held.clone(),
             store: None,
             work_beyond_the_reference: None,
@@ -126,6 +137,12 @@ impl<'s> ModuleContext<'s> {
         work: &'s dyn WorkBeyondTheReference,
     ) -> Self {
         self.work_beyond_the_reference = Some(work);
+        self
+    }
+
+    #[must_use]
+    pub fn watching_the_room_of(mut self, live_room: &'s dyn ScanRoom) -> Self {
+        self.live_room = Some(live_room);
         self
     }
 
@@ -192,17 +209,28 @@ impl<'s> ModuleContext<'s> {
         self.largest_vba_module
     }
 
+    #[must_use]
+    pub const fn deepest_rtf_object_data(&self) -> u64 {
+        self.deepest_rtf_object_data
+    }
+
     pub fn reached(&mut self, limit: Limit) {
-        self.refusals.push(Reached::Alerting(limit));
+        self.record(Reached::Alerting(limit));
     }
 
     pub fn reached_silently(&mut self, limit: Limit) {
-        self.refusals.push(Reached::Silently(limit));
+        self.record(Reached::Silently(limit));
+    }
+
+    fn record(&mut self, reached: Reached) {
+        if !self.refusals.contains(&reached) {
+            self.refusals.push(reached);
+        }
     }
 
     #[must_use]
-    pub const fn largest_file(&self) -> Option<u64> {
-        self.room.largest_file
+    pub fn largest_file(&self) -> Option<u64> {
+        self.room().largest_file
     }
 
     #[must_use]
@@ -216,13 +244,13 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn scan_bytes_left(&self) -> Option<u64> {
-        self.room.scan_bytes_left
+    pub fn scan_bytes_left(&self) -> Option<u64> {
+        self.room().scan_bytes_left
     }
 
     #[must_use]
-    pub const fn files_left(&self) -> Option<u64> {
-        self.room.files_left
+    pub fn files_left(&self) -> Option<u64> {
+        self.room().files_left
     }
 
     #[must_use]
@@ -245,9 +273,9 @@ impl<'s> ModuleContext<'s> {
     }
 
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
-        let admitted = self.room.admit(needed);
+        let admitted = self.room().admit(needed);
         if let Err(limit) = admitted {
-            self.refusals.push(Reached::Alerting(limit));
+            self.record(Reached::Alerting(limit));
         }
         admitted
     }
@@ -260,7 +288,7 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn room_to_decode(&self) -> Option<u64> {
-        self.room.largest_admitted()
+        self.room().largest_admitted()
     }
 
     #[must_use]
@@ -335,6 +363,36 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn last_part(&self) -> Option<PartOutcome> {
         self.last_part
+    }
+
+    pub fn hold_scan_room(&mut self, bytes: u64) {
+        match self.live_room {
+            Some(live) => live.hold(bytes),
+            None => self.held_without_a_live_room = bytes,
+        }
+    }
+
+    pub fn keep_beyond_a_handed_on_part(&mut self, bytes: u64) {
+        match self.live_room {
+            Some(live) => live.keep_beyond_a_handed_on_part(bytes),
+            None => self.kept_beyond_without_a_live_room = bytes,
+        }
+    }
+
+    #[must_use]
+    pub fn room_to_hold(&self) -> Option<u64> {
+        match self.live_room {
+            Some(live) => live.room_to_hold(),
+            None => self.room.scan_bytes_left.map(|left| {
+                left.saturating_add(LARGEST_WRITE_PAST_A_LIMIT)
+                    .saturating_sub(self.held_without_a_live_room)
+                    .saturating_sub(self.kept_beyond_without_a_live_room)
+            }),
+        }
+    }
+
+    fn room(&self) -> Room {
+        self.live_room.map_or(self.room, ScanRoom::room)
     }
 
     #[must_use]
