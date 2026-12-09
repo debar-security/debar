@@ -50,6 +50,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 ## An Encrypted RAR File Is Tested And Not Scanned
 
 - An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned.
+- In an archive marked as a volume, the files after an encrypted file that continues into a later volume are extra content, so `limits.extra-files=0` leaves them unscanned.
 - An archive whose headers are encrypted has no entry tested or scanned.
 - `encrypted` is named among the limits reached, and the scan is not wholly scanned.
 - A RAR 5 file whose encryption record has a version other than 0 is tested with the encrypted flag clear, its stored bytes are scanned as they are, and `encrypted` is named.

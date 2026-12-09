@@ -775,6 +775,35 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
             "{REQUIREMENT} {format:?}"
         );
         assert_eq!(limits(&found[0]), ["encrypted"], "{REQUIREMENT} {format:?}");
+
+        let split_volume = Archive::new(
+            format,
+            &[
+                Entry::file("secret.txt", &secret)
+                    .encrypted()
+                    .continued_after(),
+                Entry::file("after.txt", &after),
+            ],
+        )
+        .marked_as_a_volume()
+        .bytes();
+        let left_out_for_extra_files = |settings: &[&str]| {
+            debar_scan(&directory, &compiled.image, &split_volume, settings)["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| {
+                    finding["kind"] == "extra-not-scanned" && finding["limit"] == "extra-files"
+                })
+        };
+        assert!(
+            !left_out_for_extra_files(&[]),
+            "{REQUIREMENT} {format:?} split"
+        );
+        assert!(
+            left_out_for_extra_files(&["--limits.extra-files=0"]),
+            "{REQUIREMENT} {format:?} split, no extra files"
+        );
     }
 
     let (directory, compiled) = databases(
