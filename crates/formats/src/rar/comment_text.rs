@@ -21,51 +21,159 @@ pub fn conversion_of(format: Format, stored: &dyn ObjectBytes) -> Result<Convers
     if format == Format::Rar4 {
         return Ok(Conversion::BytesAsStored);
     }
-    let mut conversion = Conversion::AsciiOnly;
-    each_character(stored, &mut |character| match character {
-        0 => ControlFlow::Break(()),
-        MAPPED_NAME_MARK => {
-            conversion = Conversion::Mapped;
-            ControlFlow::Break(())
-        }
-        _ => ControlFlow::Continue(()),
-    })?;
-    Ok(conversion)
+    let mut found = ConversionFound::default();
+    each_character(stored, &mut |character| found.after(character))?;
+    Ok(found.conversion())
 }
 
 pub fn comment_text(
     conversion: Conversion,
     stored: &dyn ObjectBytes,
 ) -> Result<Vec<u8>, InputError> {
-    let mut text = Vec::new();
-    let mut keep = |byte: Option<u8>| {
-        if let Some(byte) = byte {
-            text.push(byte);
+    let mut text = TextBeingConverted::new(conversion);
+    match conversion {
+        Conversion::BytesAsStored => {
+            each_byte(stored, &mut |byte| text.after(u32::from(byte)))?;
         }
-        if text.len() < LONGEST_COMMENT_TEXT {
+        Conversion::AsciiOnly | Conversion::Mapped => {
+            each_character(stored, &mut |character| text.after(character))?;
+        }
+    }
+    Ok(text.ended())
+}
+
+#[derive(Default)]
+struct ConversionFound {
+    mark_before_the_first_zero: Option<bool>,
+}
+
+impl ConversionFound {
+    fn after(&mut self, character: u32) -> ControlFlow<()> {
+        match character {
+            0 => self.mark_before_the_first_zero = Some(false),
+            MAPPED_NAME_MARK => self.mark_before_the_first_zero = Some(true),
+            _ => return ControlFlow::Continue(()),
+        }
+        ControlFlow::Break(())
+    }
+
+    const fn conversion(&self) -> Conversion {
+        match self.mark_before_the_first_zero {
+            Some(true) => Conversion::Mapped,
+            Some(false) | None => Conversion::AsciiOnly,
+        }
+    }
+}
+
+struct TextBeingConverted {
+    conversion: Conversion,
+    text: Vec<u8>,
+}
+
+impl TextBeingConverted {
+    const fn new(conversion: Conversion) -> Self {
+        Self {
+            conversion,
+            text: Vec::new(),
+        }
+    }
+
+    fn after(&mut self, character: u32) -> ControlFlow<()> {
+        let kept = match (self.conversion, character) {
+            (_, 0) => return ControlFlow::Break(()),
+            (Conversion::BytesAsStored, byte) => u8::try_from(byte).ok(),
+            (Conversion::AsciiOnly, character) if character <= LAST_ASCII => {
+                u8::try_from(character).ok()
+            }
+            (Conversion::AsciiOnly, _) => return ControlFlow::Break(()),
+            (Conversion::Mapped, MAPPED_NAME_MARK) => None,
+            (Conversion::Mapped, character) => Some(mapped_byte(character)),
+        };
+        if let Some(byte) = kept {
+            self.text.push(byte);
+        }
+        if self.text.len() < LONGEST_COMMENT_TEXT {
             ControlFlow::Continue(())
         } else {
             ControlFlow::Break(())
         }
-    };
-    match conversion {
-        Conversion::BytesAsStored => each_byte(stored, &mut |byte| match byte {
-            0 => ControlFlow::Break(()),
-            _ => keep(Some(byte)),
-        })?,
-        Conversion::AsciiOnly => each_character(stored, &mut |character| match character {
-            0 => ControlFlow::Break(()),
-            _ if character <= LAST_ASCII => keep(u8::try_from(character).ok()),
-            _ => ControlFlow::Break(()),
-        })?,
-        Conversion::Mapped => each_character(stored, &mut |character| match character {
-            0 => ControlFlow::Break(()),
-            MAPPED_NAME_MARK => keep(None),
-            _ => keep(Some(mapped_byte(character))),
-        })?,
     }
-    text.push(0);
-    Ok(text)
+
+    fn ended(mut self) -> Vec<u8> {
+        self.text.push(0);
+        self.text
+    }
+}
+
+pub struct CommentTextOfAStream {
+    carried: Vec<u8>,
+    found: ConversionFound,
+    found_done: bool,
+    ascii_only: TextBeingConverted,
+    ascii_only_done: bool,
+    mapped: TextBeingConverted,
+    mapped_done: bool,
+}
+
+impl CommentTextOfAStream {
+    pub const fn new() -> Self {
+        Self {
+            carried: Vec::new(),
+            found: ConversionFound {
+                mark_before_the_first_zero: None,
+            },
+            found_done: false,
+            ascii_only: TextBeingConverted::new(Conversion::AsciiOnly),
+            ascii_only_done: false,
+            mapped: TextBeingConverted::new(Conversion::Mapped),
+            mapped_done: false,
+        }
+    }
+
+    pub fn take(&mut self, bytes: &[u8]) {
+        self.decode(bytes, false);
+    }
+
+    pub fn text(mut self) -> Vec<u8> {
+        self.decode(&[], true);
+        match self.found.conversion() {
+            Conversion::Mapped => self.mapped.ended(),
+            Conversion::AsciiOnly | Conversion::BytesAsStored => self.ascii_only.ended(),
+        }
+    }
+
+    const fn done(&self) -> bool {
+        self.found_done && self.ascii_only_done && self.mapped_done
+    }
+
+    fn decode(&mut self, bytes: &[u8], last: bool) {
+        if self.done() {
+            return;
+        }
+        let mut piece = std::mem::take(&mut self.carried);
+        piece.extend_from_slice(bytes);
+        let mut visit = |character: u32| {
+            if !self.found_done {
+                self.found_done = self.found.after(character).is_break();
+            }
+            if !self.ascii_only_done {
+                self.ascii_only_done = self.ascii_only.after(character).is_break();
+            }
+            if !self.mapped_done {
+                self.mapped_done = self.mapped.after(character).is_break();
+            }
+            if self.found_done && self.ascii_only_done && self.mapped_done {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let carried = match utf8_decoded(&piece, last, &mut visit) {
+            Piece::Stopped => Vec::new(),
+            Piece::Carry(rest) => rest.to_vec(),
+        };
+        self.carried = carried;
+    }
 }
 
 fn each_byte(
