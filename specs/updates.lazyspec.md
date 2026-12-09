@@ -15,6 +15,9 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - It exits 0 and prints the generation and each database's version and signed time.
 - Run again on the same folder while the set is within `update.max-age`, it publishes nothing and says nothing is new.
 - The image at `image.path` is readable by all and writable by none, with no set-user, set-group or sticky bit.
+- An `image.path` whose file name is as long as the filesystem allows is published.
+- An `image.path` whose file name starts `.debar-publishing`, the updater's own names beside the image, is refused.
+- An `image.path` in a folder whose path leaves no room for the updater's partial link within 4095 bytes is refused before anything is written, and the next update proceeds.
 
 ## An Update Takes Only Whole Databases Their Publisher Signed
 
@@ -27,6 +30,11 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 ## A Detached Signature Carrying More Than 16 Certificates Is Refused Before Any Key Is Used
 
 - The update is refused, naming the bound.
+- The image at `image.path` is left unchanged.
+
+## A Signing Key Beyond 8192 Bits Or An Exponent Outside 3 To 32 Bits Is Refused Before Use
+
+- The update is refused, naming the limits.
 - The image at `image.path` is left unchanged.
 
 ## A Database's Name And Version Are Read Only From What Its Signature Covers
@@ -58,15 +66,18 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 
 - `confinement.required` is on by default.
 - With it on, the update says the compile ran confined, or refuses where the system cannot confine it.
+- With it off where the system cannot confine the compile, the update publishes and says the compile ran unconfined.
 
 ## An Update Refuses An Image Larger Than update.image-size
 
 - A compile whose image is larger than `update.image-size` fails the update, naming the setting.
 - It leaves `image.path` as it was.
+- The refused compile leaves no unfinished file in `update.directory`.
 
 ## A Change To update.own-databases Alone Publishes A New Generation
 
 - The operator's own signatures are detected through the new image.
+- Own databases a generation already holds are compared whatever `update.download-size` is, so lowering it does not refuse the update.
 
 ## A Folder Read That Does Not Return Fails The Update Within update.download-time
 
@@ -83,6 +94,7 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 
 - Without `--image`, `debar scan` maps the image at `image.path`.
 - With no image there, it refuses, naming `image.path` and `debar update --from FOLDER`.
+- Given both, `debar scan` maps the image `--image` names.
 
 ## An Update Refuses To Publish Over An Image No Generation In update.directory Accounts For
 
@@ -96,6 +108,8 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - An update that finds its current generation records its `image.path` if the record is missing.
 - An `image.path` inside `update.directory`, by whatever path reaches it, is refused, naming both, and nothing is published there.
 - An update whose `image.path` resolves to another with that `update.directory` is refused, naming both, and neither image changes.
+- An update ended between publishing and recording still leaves `update.directory` bound to the `image.path` it published to.
+- A record left pending by an update that never published binds nothing.
 
 ## An Update Keeps The Current Generation And The Newest update.keep-previous Before It
 
@@ -105,3 +119,9 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 ## An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image
 
 - After the updater is killed at any point, `image.path` is either absent or the image of a generation holding its databases.
+- After a generation is published, an update killed at any point leaves that generation's image or a whole newer one.
+
+## A Publication Whose Partial Link Cannot Be Removed Keeps Its Generation Until The Link Is Removed
+
+- The next update removes the link, then the generation.
+- This holds when the next update has nothing new to publish, and when the link is in another folder than `image.path`'s.

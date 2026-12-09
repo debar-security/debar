@@ -1,4 +1,3 @@
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,16 +8,15 @@ use debar_platform::filesystem::{
     FilesystemError, TimedReadError, make_private_folder, names_in, names_in_within, read_file,
     read_file_or_pipe_within, remove_folder_and_contents, size_of, write_new_read_only_file,
 };
-use debar_platform::randomness::fill_with_random_bytes;
 use debar_platform::stopwatch::Stopwatch;
 
 use crate::database_set::{DatabaseRecord, SignedTime};
+use crate::random_names::random_name;
 use crate::update_error::UpdateError;
 use crate::{UpdateSettings, refuse_without_room};
 
 pub(crate) const STAGING_PREFIX: &str = ".staging-";
 const RECEIVED_FOLDER: &str = "received";
-const RANDOM_NAME_BYTES: usize = 8;
 
 pub(crate) struct TakenDatabase {
     pub(crate) record: DatabaseRecord,
@@ -177,17 +175,7 @@ impl<'a> Intake<'a> {
     }
 
     fn time_left(&self, path: &Path) -> Result<Duration, UpdateError> {
-        let left = self
-            .settings
-            .download_time
-            .saturating_sub(self.stopwatch.elapsed());
-        if left.is_zero() {
-            return Err(UpdateError::SourceRead(TimedReadError::OutOfTime {
-                path: path.to_path_buf(),
-                time: self.settings.download_time,
-            }));
-        }
-        Ok(left)
+        time_left_of_one_deadline(self.settings.download_time, self.stopwatch.elapsed(), path)
     }
 
     fn against_the_whole_deadline(&self, error: UpdateError) -> UpdateError {
@@ -228,6 +216,21 @@ impl<'a> Intake<'a> {
     }
 }
 
+fn time_left_of_one_deadline(
+    download_time: Duration,
+    elapsed_since_the_source_was_opened: Duration,
+    path: &Path,
+) -> Result<Duration, UpdateError> {
+    let left = download_time.saturating_sub(elapsed_since_the_source_was_opened);
+    if left.is_zero() {
+        return Err(UpdateError::SourceRead(TimedReadError::OutOfTime {
+            path: path.to_path_buf(),
+            time: download_time,
+        }));
+    }
+    Ok(left)
+}
+
 fn text_names_in_within(
     folder: &Path,
     most_name_bytes: u64,
@@ -243,11 +246,24 @@ fn text_names_in_within(
         .collect()
 }
 
-pub(crate) fn random_name(prefix: &str) -> Result<String, UpdateError> {
-    let mut random = [0u8; RANDOM_NAME_BYTES];
-    fill_with_random_bytes(&mut random).map_err(UpdateError::Randomness)?;
-    Ok(random.iter().fold(prefix.to_owned(), |mut name, byte| {
-        let _ = write!(name, "{byte:02x}");
-        name
-    }))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_read_from_one_source_shares_one_update_download_time() {
+        let download_time = Duration::from_secs(3);
+        let read_at = |elapsed: Duration| {
+            time_left_of_one_deadline(download_time, elapsed, Path::new("daily.cvd"))
+        };
+        let left = |elapsed_seconds| read_at(Duration::from_secs(elapsed_seconds)).ok();
+        assert_eq!(left(1), Some(Duration::from_secs(2)));
+        assert_eq!(left(2), Some(Duration::from_secs(1)));
+        let refused = read_at(Duration::from_millis(3_500));
+        assert!(matches!(
+            refused,
+            Err(UpdateError::SourceRead(TimedReadError::OutOfTime { time, .. }))
+                if time == download_time
+        ));
+    }
 }

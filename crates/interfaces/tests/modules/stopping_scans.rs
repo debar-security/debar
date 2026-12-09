@@ -1,0 +1,348 @@
+use std::cell::Cell;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use debar_image::{
+    ByteSet, Category, EngineAlert, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
+    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, RecognitionRank, SignatureGroup, TypingRules,
+};
+use debar_interfaces::{EffectiveSettings, GivenSettings, Provenance, file_result, json_line};
+use debar_platform::input::InputError;
+use debar_platform::threads::ThreadCount;
+use debar_scan::{
+    FinishedObject, Limit, ObjectBytes, ObjectObserver, ProcessSpill, ScanReport, ScanSettings,
+    ScanStop, SpillOfTheProcess, StopReason, scan, scan_unless_stopped,
+};
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use serde_json::Value;
+
+pub const WORK_AFTER_A_STOP: u64 = 135_168;
+pub const EARLY: &str = "Test.Early";
+pub const AT_THE_END: &str = "Test.AtTheEnd";
+pub const SCAN_TIME_ALERT: &str = "Test.ScanTimeExceeded";
+pub const NEVER: u64 = u64::MAX;
+
+const RAW: SignatureGroup = SignatureGroup(0);
+const GZIP_MAGIC: &[u8] = &[0x1f, 0x8b, 0x08];
+const EARLY_MARK: &[u8] = b"EARLY-MARK\n";
+const END_MARK: &[u8] = b"MEMBER-END-MARK\n";
+const LINES_OF_A_LARGE_FILE: u32 = 100_000;
+const LINES_OF_A_SMALL_FILE: u32 = 1_000;
+
+pub fn image() -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 1024,
+        recognition_group: None,
+        text_bytes: ByteSet::of(0x09..=u8::MAX),
+        wide_text_retry: None,
+        most_found_at_offsets: 0,
+    });
+    builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
+    for kind in [ObjectKind::Gzip, ObjectKind::Text, ObjectKind::BinaryData] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: format!("{kind:?}"),
+                groups: vec![RAW],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: false,
+            },
+        );
+    }
+    for (name, body) in [(EARLY, EARLY_MARK), (AT_THE_END, END_MARK)] {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RAW,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &exact(body),
+                outcome: PatternOutcome::Detection {
+                    name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+    }
+    builder
+        .name_engine_alert(
+            EngineAlert::ScanTimeLimitExceeded,
+            SCAN_TIME_ALERT,
+            Indicator::Strong,
+        )
+        .unwrap();
+    builder.finish().unwrap()
+}
+
+fn exact(text: &[u8]) -> Pattern {
+    Pattern {
+        before: None,
+        elements: text
+            .iter()
+            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+            .collect(),
+        after: None,
+    }
+}
+
+fn lines(count: u32) -> Vec<u8> {
+    let mut contents = Vec::new();
+    for line in 0..count {
+        contents.extend_from_slice(format!("line {line} of the content\n").as_bytes());
+    }
+    contents
+}
+
+pub fn clean_file() -> Vec<u8> {
+    lines(LINES_OF_A_SMALL_FILE)
+}
+
+pub fn detected_file() -> Vec<u8> {
+    [EARLY_MARK, &lines(LINES_OF_A_LARGE_FILE)[..], END_MARK].concat()
+}
+
+pub fn compressed_file() -> Vec<u8> {
+    let contents = [&lines(LINES_OF_A_LARGE_FILE)[..], END_MARK].concat();
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&contents).unwrap();
+    encoder.finish().unwrap()
+}
+
+pub struct Scanning<'i> {
+    image: &'i Image<'i>,
+    spill: Arc<ProcessSpill>,
+}
+
+impl<'i> Scanning<'i> {
+    pub fn with_room_for_one_scans_spill(image: &'i Image<'i>) -> Self {
+        Self {
+            image,
+            spill: ProcessSpill::in_directory(Path::new("/tmp"), ThreadCount::new(1).unwrap()),
+        }
+    }
+
+    pub fn unstopped(&self, object: &[u8], given: &[(&str, &str)]) -> Scanned {
+        let stop = ScanStop::new();
+        let bytes = counting(object, stop.clone(), StopReason::ShuttingDown, NEVER);
+        let mut finishing = Finishing::watching(stop, None);
+        let report = scan(self.image, &bytes, &self.settings(given), &mut finishing);
+        Scanned::from(report, &bytes, &finishing)
+    }
+
+    pub fn stopped_as_an_object_finishes(
+        &self,
+        object: &[u8],
+        given: &[(&str, &str)],
+        at: (u32, StopReason),
+    ) -> Scanned {
+        let stop = ScanStop::new();
+        let bytes = counting(object, stop.clone(), StopReason::ShuttingDown, NEVER);
+        let mut finishing = Finishing::watching(stop.clone(), Some(at));
+        let settings = self.settings(given);
+        let report = scan_unless_stopped(self.image, &bytes, &settings, &stop, &mut finishing);
+        Scanned::from(report, &bytes, &finishing)
+    }
+
+    pub fn unreadable_and_stopped_from(&self, object: &[u8], at: (u64, StopReason)) -> Scanned {
+        let (at_read, reason) = at;
+        let stop = ScanStop::new();
+        let bytes = StoppingAtRead {
+            unreadable_from: at_read,
+            ..counting(object, stop.clone(), reason, at_read)
+        };
+        let mut finishing = Finishing::watching(stop.clone(), None);
+        let settings = self.settings(&[]);
+        let report = scan_unless_stopped(self.image, &bytes, &settings, &stop, &mut finishing);
+        Scanned::from(report, &bytes, &finishing)
+    }
+
+    pub fn stopped_at(
+        &self,
+        object: &[u8],
+        given: &[(&str, &str)],
+        stop: &ScanStop,
+        at: (u64, StopReason),
+    ) -> Scanned {
+        let (at_read, reason) = at;
+        let bytes = counting(object, stop.clone(), reason, at_read);
+        let mut finishing = Finishing::watching(stop.clone(), None);
+        let settings = self.settings(given);
+        let report = scan_unless_stopped(self.image, &bytes, &settings, stop, &mut finishing);
+        Scanned::from(report, &bytes, &finishing)
+    }
+
+    fn settings(&self, given: &[(&str, &str)]) -> ScanSettings<'_> {
+        let command_line = [("matching.every-match", "true")]
+            .iter()
+            .chain(given)
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let settings = EffectiveSettings::from_given(&GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line,
+        })
+        .unwrap()
+        .scan_settings();
+        ScanSettings {
+            alert_on_limits: true,
+            spill: SpillOfTheProcess(&self.spill),
+            ..settings
+        }
+    }
+}
+
+struct Finishing {
+    stop: ScanStop,
+    stopping_at: Option<(u32, StopReason)>,
+    finished: u32,
+    top_level_finished_as: Option<u32>,
+    cacheable_once_asked_to_stop: u32,
+}
+
+impl Finishing {
+    fn watching(stop: ScanStop, stopping_at: Option<(u32, StopReason)>) -> Self {
+        Self {
+            stop,
+            stopping_at,
+            finished: 0,
+            top_level_finished_as: None,
+            cacheable_once_asked_to_stop: 0,
+        }
+    }
+}
+
+impl ObjectObserver for Finishing {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        if object.cacheable && self.stop.requested().is_some() {
+            self.cacheable_once_asked_to_stop += 1;
+        }
+        self.finished += 1;
+        if object.parent.is_none() {
+            self.top_level_finished_as = Some(self.finished);
+        }
+        if let Some((at_finish, reason)) = self.stopping_at
+            && at_finish == self.finished
+        {
+            self.stop.request(reason);
+        }
+    }
+}
+
+struct StoppingAtRead<'b> {
+    bytes: &'b [u8],
+    stop: ScanStop,
+    reason: StopReason,
+    at_read: u64,
+    unreadable_from: u64,
+    reads: Cell<u64>,
+}
+
+impl ObjectBytes for StoppingAtRead<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let read = self.reads.get() + 1;
+        self.reads.set(read);
+        if read == self.at_read {
+            self.stop.request(self.reason);
+        }
+        if read >= self.unreadable_from {
+            return Err(InputError::Unreadable {
+                offset,
+                reason: io::Error::other("the device holding the file was removed"),
+            });
+        }
+        self.bytes.read_at(offset, into)
+    }
+}
+
+pub struct Scanned {
+    pub report: ScanReport,
+    pub reads: u64,
+    pub work_after_the_request: Option<u64>,
+    pub cacheable_once_asked_to_stop: u32,
+    pub finished: u32,
+    pub top_level_finished_as: Option<u32>,
+}
+
+impl Scanned {
+    fn from(report: ScanReport, bytes: &StoppingAtRead<'_>, finishing: &Finishing) -> Self {
+        let work_after_the_request = bytes
+            .stop
+            .work_checked_before_the_request()
+            .map(|checked| report.work_spent - checked);
+        Self {
+            report,
+            reads: bytes.reads.get(),
+            work_after_the_request,
+            cacheable_once_asked_to_stop: finishing.cacheable_once_asked_to_stop,
+            finished: finishing.finished,
+            top_level_finished_as: finishing.top_level_finished_as,
+        }
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .report
+            .reported
+            .iter()
+            .map(|reported| reported.name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    pub fn names_the_scan_time(&self) -> bool {
+        self.report
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::ScanTime)
+            || self.names().iter().any(|name| name == SCAN_TIME_ALERT)
+    }
+
+    pub fn summary(&self) -> String {
+        format!(
+            "{:?} {:?} {:?} {:?} {}",
+            self.report.verdict,
+            self.names(),
+            self.report.limits,
+            self.report.completion,
+            self.report.work_spent
+        )
+    }
+
+    pub fn native_line(self) -> Value {
+        let result = file_result(PathBuf::from("scanned"), self.report);
+        let provenance = Provenance {
+            image: String::new(),
+            settings: String::new(),
+        };
+        serde_json::from_str(&json_line(&result, &provenance)).unwrap()
+    }
+}
+
+fn counting(object: &[u8], stop: ScanStop, reason: StopReason, at_read: u64) -> StoppingAtRead<'_> {
+    StoppingAtRead {
+        bytes: object,
+        stop,
+        reason,
+        at_read,
+        unreadable_from: NEVER,
+        reads: Cell::new(0),
+    }
+}

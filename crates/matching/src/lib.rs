@@ -17,6 +17,7 @@ mod part_ends;
 mod pattern_scan;
 mod plug_in_matching;
 mod released_bytes;
+mod scan_stop;
 mod second_pass_search;
 
 mod verification;
@@ -51,6 +52,7 @@ pub use pattern_scan::{
     WholeObjectEnd, scan_object, scan_object_within,
 };
 pub use released_bytes::ObjectSource;
+pub use scan_stop::{ScanStop, StopReason};
 pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{ByteWork, SetupWork, WorkMeter};

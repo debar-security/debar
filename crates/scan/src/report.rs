@@ -2,7 +2,7 @@ use std::fmt;
 
 use debar_formats::{Fact, Limit, StoreFault};
 use debar_image::{ImageError, ObjectKind};
-use debar_matching::{ContainerEntryError, PatternScanError};
+use debar_matching::{ContainerEntryError, PatternScanError, StopReason};
 use debar_platform::input::InputError;
 
 use crate::not_scanned::ContentNotScanned;
@@ -60,6 +60,7 @@ pub enum ScanFailure {
         most: u64,
     },
     Store(StoreFault),
+    Stopped(StopReason),
 }
 
 impl fmt::Display for ScanFailure {
@@ -92,6 +93,15 @@ impl fmt::Display for ScanFailure {
                 "format modules gave more than {most} views, entries and facts in one scan"
             ),
             Self::Store(fault) => write!(formatter, "{fault}"),
+            Self::Stopped(StopReason::ShuttingDown) => {
+                write!(
+                    formatter,
+                    "the scan was stopped because Debar is shutting down"
+                )
+            }
+            Self::Stopped(StopReason::ScanWallTime) => {
+                write!(formatter, "the scan was stopped past its wall-clock time")
+            }
         }
     }
 }
