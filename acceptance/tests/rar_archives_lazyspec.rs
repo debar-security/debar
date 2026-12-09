@@ -827,7 +827,9 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
         );
         for split in [
             Entry::directory("split").continued_after(),
-            Entry::file("split", b"the start of a file").continued_after(),
+            Entry::file("split", b"declared larger than allowed")
+                .declaring(1_000_000)
+                .continued_after(),
             Entry::file("split", b"an encrypted start")
                 .encrypted()
                 .continued_after(),
@@ -836,7 +838,12 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
                 .marked_as_a_volume()
                 .bytes();
 
-            let found = objects(&directory, &compiled.image, &archive, &[]);
+            let found = objects(
+                &directory,
+                &compiled.image,
+                &archive,
+                &["--max-file-size", "100000"],
+            );
 
             assert_eq!(
                 distinct(&found[0]),
@@ -846,12 +853,67 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
             assert!(members(&found).is_empty(), "{REQUIREMENT} {format:?}");
             let named: &[&str] = if split.encrypted {
                 &["encrypted", "missing-volume"]
+            } else if split.declared_size.is_some() {
+                &["file-size", "missing-volume"]
             } else {
                 &["missing-volume"]
             };
             assert_eq!(
                 limits(&found[0]),
                 named,
+                "{REQUIREMENT} {format:?} {split:?}"
+            );
+        }
+    }
+
+    the_walk_goes_on_past_a_split_file_the_reference_extracts(&after);
+}
+
+fn the_walk_goes_on_past_a_split_file_the_reference_extracts(after: &[u8]) {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    for format in Format::ALL {
+        let (directory, compiled) = databases(
+            "rar-volume-walk-goes-on",
+            "Test.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:*:2:*:\n",
+        );
+        for (split, holds_content) in [
+            (
+                Entry::file("split", b"the start of a file").continued_after(),
+                true,
+            ),
+            (
+                Entry::file("split", b"the start of a packed file")
+                    .compressed()
+                    .continued_after(),
+                true,
+            ),
+            (
+                Entry::file("split", b"target.txt")
+                    .from(Host::Unix)
+                    .symbolic_link()
+                    .continued_after(),
+                false,
+            ),
+        ] {
+            let archive = Archive::new(format, &[split.clone(), Entry::file("after.txt", after)])
+                .marked_as_a_volume()
+                .bytes();
+
+            let found = objects(&directory, &compiled.image, &archive, &[]);
+
+            assert_eq!(
+                distinct(&found[0]),
+                ["Test.After.UNOFFICIAL"],
+                "{REQUIREMENT} {format:?} {split:?}"
+            );
+            assert_eq!(
+                hashes(&members(&found)),
+                [sha256(after)],
+                "{REQUIREMENT} {format:?} {split:?}"
+            );
+            assert_eq!(
+                limits(&found[0]).contains(&"missing-volume".to_owned()),
+                holds_content,
                 "{REQUIREMENT} {format:?} {split:?}"
             );
         }
