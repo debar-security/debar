@@ -11,19 +11,15 @@ use std::thread;
 use acceptance::{Failure, Outcome};
 use debar::{EffectiveSettings, GivenSettings, Image, ImageCheck, Scanner};
 
-const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] SERVED NEWER CORPUS_FILE...\n  The two endings, under callgrind, count the open's instructions by their difference.\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it in open_the_newer_image (count its instructions with callgrind's --toggle-collect) and scans the corpus\n  on it. Prints the private bytes held with one image and with both.";
+const USAGE: &str = "usage: swap-cost --end-with-one-image|--end-before-the-open|--end-after-the-open|--end-with-two-images SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it, exiting at the ending named. Under callgrind, the endings around the open\n  count its instructions by their difference; under massif, the endings with one and two images give the heap held\n  at each.";
 
 fn main() -> ExitCode {
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let (ending, arguments) = match arguments.split_first() {
-        Some((first, rest)) if first == "--end-before-the-open" => (Ending::BeforeTheOpen, rest),
-        Some((first, rest)) if first == "--end-after-the-open" => (Ending::AfterTheOpen, rest),
-        _ => (Ending::Measured, arguments.as_slice()),
-    };
-    let outcome = match arguments {
-        [served, newer, corpus @ ..] if !corpus.is_empty() => {
-            switch_while_a_scan_holds_the_older(ending, served, newer, corpus)
-        }
+    let outcome = match arguments.as_slice() {
+        [ending, served, newer, corpus @ ..] if !corpus.is_empty() => match Ending::named(ending) {
+            Some(ending) => switch_while_a_scan_holds_the_older(ending, served, newer, corpus),
+            None => Err(Failure(USAGE.to_owned())),
+        },
         _ => Err(Failure(USAGE.to_owned())),
     };
     match outcome {
@@ -37,9 +33,22 @@ fn main() -> ExitCode {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ending {
-    Measured,
+    WithOneImage,
     BeforeTheOpen,
     AfterTheOpen,
+    WithTwoImages,
+}
+
+impl Ending {
+    fn named(name: &Path) -> Option<Self> {
+        match name.to_str()? {
+            "--end-with-one-image" => Some(Self::WithOneImage),
+            "--end-before-the-open" => Some(Self::BeforeTheOpen),
+            "--end-after-the-open" => Some(Self::AfterTheOpen),
+            "--end-with-two-images" => Some(Self::WithTwoImages),
+            _ => None,
+        }
+    }
 }
 
 fn switch_while_a_scan_holds_the_older(
@@ -52,7 +61,7 @@ fn switch_while_a_scan_holds_the_older(
     let contents = corpus_contents(corpus)?;
     let per_scan = scanner.per_scan_settings(&[])?;
     let per_scan = &per_scan;
-    let (one_image, two_images) = thread::scope(|scope| -> Outcome<(u64, u64)> {
+    thread::scope(|scope| -> Outcome<()> {
         let (started, has_started) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let holding = scope.spawn(move || {
@@ -70,7 +79,9 @@ fn switch_while_a_scan_holds_the_older(
             .map_err(|_| Failure("the holding scan never started".to_owned()))?;
         scan_everything(&scanner, &contents)?;
         scan_everything(&scanner, &contents)?;
-        let one_image = private_bytes()?;
+        if ending == Ending::WithOneImage {
+            std::process::exit(0);
+        }
         publish(newer, served)?;
         if ending == Ending::BeforeTheOpen {
             std::process::exit(0);
@@ -84,18 +95,17 @@ fn switch_while_a_scan_holds_the_older(
         }
         scan_everything(&scanner, &contents)?;
         scan_everything(&scanner, &contents)?;
-        let two_images = private_bytes()?;
+        if ending == Ending::WithTwoImages {
+            std::process::exit(0);
+        }
         release
             .send(())
             .map_err(|_| Failure("the holding scan ended early".to_owned()))?;
         holding
             .join()
             .map_err(|_| Failure("the holding scan panicked".to_owned()))?;
-        Ok((one_image, two_images))
-    })?;
-    println!("private bytes with one image: {one_image}");
-    println!("private bytes with two images: {two_images}");
-    Ok(())
+        Ok(())
+    })
 }
 
 #[inline(never)]
@@ -156,38 +166,4 @@ fn publish(image: &Path, at: &Path) -> Outcome<()> {
     fs::set_permissions(&next, fs::Permissions::from_mode(0o444))?;
     fs::rename(&next, at)?;
     Ok(())
-}
-
-fn private_bytes() -> Outcome<u64> {
-    let smaps = fs::read_to_string("/proc/self/smaps")?;
-    let mut private = 0_u64;
-    let mut anonymous = 0_u64;
-    let mut private_dirty = 0_u64;
-    let mut an_image_mapping = false;
-    for line in smaps.lines() {
-        let mut fields = line.split_whitespace();
-        let Some(first) = fields.next() else { continue };
-        if first.contains('-') && !first.ends_with(':') {
-            if !an_image_mapping {
-                private = private.saturating_add(anonymous.max(private_dirty));
-            }
-            an_image_mapping = fields.next() == Some("r--s");
-            anonymous = 0;
-            private_dirty = 0;
-            continue;
-        }
-        let kibibytes: u64 = fields
-            .next()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0);
-        match first {
-            "Anonymous:" => anonymous = kibibytes.saturating_mul(1024),
-            "Private_Dirty:" => private_dirty = kibibytes.saturating_mul(1024),
-            _ => {}
-        }
-    }
-    if !an_image_mapping {
-        private = private.saturating_add(anonymous.max(private_dirty));
-    }
-    Ok(private)
 }

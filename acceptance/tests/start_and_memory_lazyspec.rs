@@ -111,19 +111,19 @@ fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory
         .map(|served_from| {
             let cost = swap_cost(&official.image, &served_from).unwrap();
             println!(
-                "private bytes served from {}: {} with one image, {} with two",
+                "heap bytes served from {}: {} with one image, {} with two",
                 served_from.display(),
-                cost.private_bytes_with_one_image,
-                cost.private_bytes_with_two_images
+                cost.heap_bytes_with_one_image,
+                cost.heap_bytes_with_two_images
             );
-            (served_from, cost.private_bytes_the_second_image_adds())
+            (served_from, cost.heap_bytes_the_second_image_adds())
         })
         .collect();
     for (served_from, added) in measured {
         let added = added.unwrap();
         assert!(
             added <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
-            "{REQUIREMENT}: {added} private bytes added from {}",
+            "{REQUIREMENT}: {added} heap bytes added from {}",
             served_from.display()
         );
     }

@@ -9,25 +9,26 @@ const CORPUS: [&str; 4] = ["Cargo.lock", "README.md", "PRODUCT.md", "AGENTS.md"]
 
 pub struct SwapCost {
     pub instructions_to_open_the_newer: u64,
-    pub private_bytes_with_one_image: u64,
-    pub private_bytes_with_two_images: u64,
+    pub heap_bytes_with_one_image: u64,
+    pub heap_bytes_with_two_images: u64,
 }
 
 impl SwapCost {
-    pub fn private_bytes_the_second_image_adds(&self) -> Outcome<u64> {
-        self.private_bytes_with_two_images
-            .checked_sub(self.private_bytes_with_one_image)
+    pub fn heap_bytes_the_second_image_adds(&self) -> Outcome<u64> {
+        self.heap_bytes_with_two_images
+            .checked_sub(self.heap_bytes_with_one_image)
             .ok_or_else(|| {
                 Failure(format!(
-                    "fewer private bytes with two images ({}) than with one ({}): the readings are not comparable",
-                    self.private_bytes_with_two_images, self.private_bytes_with_one_image
+                    "fewer heap bytes with two images ({}) than with one ({}): the readings are not comparable",
+                    self.heap_bytes_with_two_images, self.heap_bytes_with_one_image
                 ))
             })
     }
 }
 
 pub fn swap_cost(image: &Path, served_from: &Path) -> Outcome<SwapCost> {
-    let memory = String::from_utf8(run(&mut swap(image, served_from, None)?)?)?;
+    let with_one_image = heap_bytes_at(image, served_from, "--end-with-one-image")?;
+    let with_two_images = heap_bytes_at(image, served_from, "--end-with-two-images")?;
     let before = instructions_until(image, served_from, "--end-before-the-open")?;
     let after = instructions_until(image, served_from, "--end-after-the-open")?;
     Ok(SwapCost {
@@ -36,9 +37,38 @@ pub fn swap_cost(image: &Path, served_from: &Path) -> Outcome<SwapCost> {
                 "ending after the open took fewer instructions ({after}) than ending before it ({before})"
             ))
         })?,
-        private_bytes_with_one_image: printed(&memory, "private bytes with one image: ")?,
-        private_bytes_with_two_images: printed(&memory, "private bytes with two images: ")?,
+        heap_bytes_with_one_image: with_one_image,
+        heap_bytes_with_two_images: with_two_images,
     })
+}
+
+fn heap_bytes_at(image: &Path, served_from: &Path, ending: &str) -> Outcome<u64> {
+    let profile = served_from.join("massif.out");
+    let mut measured = Command::new("valgrind");
+    measured
+        .arg("--tool=massif")
+        .arg(format!("--massif-out-file={}", profile.display()));
+    let swapping = swap(image, served_from, ending)?;
+    measured
+        .arg(swapping.get_program())
+        .args(swapping.get_args());
+    run(&mut measured)?;
+    heap_at_the_end(&profile)
+}
+
+fn heap_at_the_end(profile: &Path) -> Outcome<u64> {
+    let text = fs::read_to_string(profile)?;
+    let mut useful = None;
+    let mut held = None;
+    for line in text.lines() {
+        if let Some(bytes) = line.strip_prefix("mem_heap_B=") {
+            useful = Some(bytes.trim().parse::<u64>()?);
+        } else if let Some(bytes) = line.strip_prefix("mem_heap_extra_B=") {
+            let extra: u64 = bytes.trim().parse()?;
+            held = useful.map(|useful| useful.saturating_add(extra));
+        }
+    }
+    held.ok_or_else(|| Failure(format!("{} holds no heap snapshot", profile.display())))
 }
 
 fn instructions_until(image: &Path, served_from: &Path, ending: &str) -> Outcome<u64> {
@@ -48,7 +78,7 @@ fn instructions_until(image: &Path, served_from: &Path, ending: &str) -> Outcome
         .arg("--tool=callgrind")
         .arg("--separate-threads=yes")
         .arg(format!("--callgrind-out-file={}", profile.display()));
-    let swapping = swap(image, served_from, Some(ending))?;
+    let swapping = swap(image, served_from, ending)?;
     measured
         .arg(swapping.get_program())
         .args(swapping.get_args());
@@ -66,7 +96,7 @@ fn instructions_until(image: &Path, served_from: &Path, ending: &str) -> Outcome
         })
 }
 
-fn swap(image: &Path, served_from: &Path, ending: Option<&str>) -> Outcome<Command> {
+fn swap(image: &Path, served_from: &Path, ending: &str) -> Outcome<Command> {
     let served = served_from.join("served.image");
     if served.exists() {
         fs::remove_file(&served)?;
@@ -74,17 +104,9 @@ fn swap(image: &Path, served_from: &Path, ending: Option<&str>) -> Outcome<Comma
     fs::copy(image, &served)?;
     fs::set_permissions(&served, fs::Permissions::from_mode(0o444))?;
     let mut command = Command::new(&release_binaries()?.swap_cost);
-    command.args(ending).arg(&served).arg(image);
+    command.arg(ending).arg(&served).arg(image);
     command.args(CORPUS.iter().map(|name| workspace_root().join(name)));
     Ok(command)
-}
-
-fn printed(output: &str, label: &str) -> Outcome<u64> {
-    output
-        .lines()
-        .find_map(|line| line.strip_prefix(label))
-        .and_then(|value| value.trim().parse().ok())
-        .ok_or_else(|| Failure(format!("swap-cost printed no \"{label}\": {output}")))
 }
 
 #[must_use]

@@ -228,7 +228,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 48] {
+pub fn settings_table() -> [Setting; 49] {
     [
         Setting {
             id: SettingId::FileSize,
