@@ -28,6 +28,10 @@ const EVERY_PINNED_FILE: [&str; 6] = [
     "main-63.cvd.sign",
 ];
 const REFUSED: i32 = 1;
+const BASE64_DIGITS: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const DATA_CONTENT_ARCS: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
+const SIGNED_DATA_ARCS: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
 const DETECTED: i32 = 1;
 
 struct Deployment {
@@ -150,6 +154,66 @@ fn assert_refused_and_unchanged(
     assert_eq!(deployment.published(), before, "{requirement}");
 }
 
+fn tagged(tag: u8, contents: &[u8]) -> Vec<u8> {
+    let length = contents.len();
+    let mut encoded = vec![tag];
+    if length < 0x80 {
+        encoded.push(u8::try_from(length).unwrap());
+    } else if length <= 0xff {
+        encoded.extend_from_slice(&[0x81, u8::try_from(length).unwrap()]);
+    } else {
+        encoded.push(0x82);
+        encoded.extend_from_slice(&u16::try_from(length).unwrap().to_be_bytes());
+    }
+    encoded.extend_from_slice(contents);
+    encoded
+}
+
+fn object_identifier(arcs: &[u8]) -> Vec<u8> {
+    tagged(0x06, arcs)
+}
+
+fn base64(bytes: &[u8]) -> String {
+    let mut digits = String::new();
+    for chunk in bytes.chunks(3) {
+        let mut group = [0u8; 3];
+        group[..chunk.len()].copy_from_slice(chunk);
+        let joined = u32::from_be_bytes([0, group[0], group[1], group[2]]);
+        for position in 0..4 {
+            if position <= chunk.len() {
+                let digit = (joined >> (18 - 6 * position)) & 0x3f;
+                digits.push(char::from(BASE64_DIGITS[usize::try_from(digit).unwrap()]));
+            } else {
+                digits.push('=');
+            }
+        }
+    }
+    digits
+}
+
+fn detached_signature_carrying(certificates: u8) -> Vec<u8> {
+    let carried: Vec<u8> = (1..=certificates)
+        .flat_map(|number| {
+            let arcs = object_identifier(&[0x2a, 0x03, number]);
+            let format = tagged(0x30, &[arcs, tagged(0x05, &[])].concat());
+            tagged(0xa3, &format)
+        })
+        .collect();
+    let signed_data = [
+        tagged(0x02, &[0x01]),
+        tagged(0x31, &[]),
+        tagged(0x30, &object_identifier(&DATA_CONTENT_ARCS)),
+        tagged(0xa0, &carried),
+        tagged(0x31, &[]),
+    ]
+    .concat();
+    let content = tagged(0xa0, &tagged(0x30, &signed_data));
+    let content_type = object_identifier(&SIGNED_DATA_ARCS);
+    let content_info = tagged(0x30, &[content_type, content].concat());
+    let signature = base64(&content_info);
+    format!("#clamsign-1.0\n230::pkcs7-pem:{signature}\n").into_bytes()
+}
+
 fn with_header_field_replaced(contents: &[u8], from: &str, to: &str) -> Vec<u8> {
     let header = text(&contents[..512]);
     let changed = header.replacen(from, to, 1);
@@ -270,6 +334,27 @@ fn an_update_takes_only_whole_databases_their_publisher_signed() {
     assert!(
         printed.contains("local\\u{1b}[2J\\u{a}forged.hdb") && !printed.contains('\u{1b}'),
         "{REQUIREMENT}: {output:?}"
+    );
+}
+
+#[test]
+fn a_detached_signature_carrying_more_than_16_certificates_is_refused_before_any_key_is_used() {
+    const REQUIREMENT: &str =
+        "A Detached Signature Carrying More Than 16 Certificates Is Refused Before Any Key Is Used";
+    let deployment = Deployment::new("many-certificates", &["main.cvd", "main-63.cvd.sign"]);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let before = deployment.published();
+    fs::write(
+        deployment.source.join("main-63.cvd.sign"),
+        detached_signature_carrying(17),
+    )
+    .unwrap();
+    let refused = deployment.update(&[]);
+    assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+    assert!(
+        text(&refused.stderr).contains("MoreCertificatesThan { most: 16 }"),
+        "{REQUIREMENT}: {refused:?}"
     );
 }
 

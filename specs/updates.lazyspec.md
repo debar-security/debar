@@ -24,6 +24,11 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - A source file's name is printed with its control characters escaped.
 - A source entry that is a symbolic link or a socket is refused without being opened.
 
+## A Detached Signature Carrying More Than 16 Certificates Is Refused Before Any Key Is Used
+
+- The update is refused, naming the bound.
+- The image at `image.path` is left unchanged.
+
 ## A Database's Name And Version Are Read Only From What Its Signature Covers
 
 - An old database whose header claims a newer version is refused, with its detached signature renamed to match and without it.
