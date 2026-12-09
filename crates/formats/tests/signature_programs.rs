@@ -1375,3 +1375,109 @@ fn a_signed_word_division_that_overflows_faults_or_wraps_as_its_variant_says() {
         0
     );
 }
+
+fn sixteen_byte_frame(constants: Vec<u64>, instructions: Vec<I>) -> ProgramFunction {
+    ProgramFunction {
+        frame_bytes: 16,
+        constants_at: 0,
+        constants,
+        instructions,
+        arguments: Vec::new(),
+    }
+}
+
+#[test]
+fn a_value_slot_that_ends_exactly_at_the_end_of_its_frame_is_read_and_written() {
+    let double_at_the_end = sixteen_byte_frame(
+        vec![5, 7],
+        vec![
+            I::Arithmetic {
+                operation: Arithmetic::Add,
+                width: Width::Double,
+                destination: 8,
+                left: Operand::Frame(0),
+                right: Operand::Frame(8),
+            },
+            I::Return {
+                width: Width::Double,
+                value: Operand::Frame(8),
+            },
+        ],
+    );
+    assert_eq!(
+        returning(run_functions(vec![double_at_the_end], Vec::new(), 100).end),
+        12
+    );
+    let word_at_the_end = sixteen_byte_frame(
+        vec![5, 7],
+        vec![
+            I::Copy {
+                width: Width::Word,
+                destination: 12,
+                source: Operand::Frame(0),
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(12),
+            },
+        ],
+    );
+    assert_eq!(
+        returning(run_functions(vec![word_at_the_end], Vec::new(), 100).end),
+        5
+    );
+    let byte_past_the_end = sixteen_byte_frame(
+        vec![5, 7],
+        vec![
+            I::Copy {
+                width: Width::Byte,
+                destination: 16,
+                source: Operand::Frame(0),
+            },
+            I::ReturnNothing,
+        ],
+    );
+    assert_eq!(
+        run_functions(vec![byte_past_the_end], Vec::new(), 100).end,
+        RunEnd::Fault(ProgramFault::OutsideRegion)
+    );
+}
+
+#[test]
+fn a_misaligned_value_slot_faults_where_the_instruction_reaches_it() {
+    let run_one = |instruction: I| {
+        run_functions(
+            vec![sixteen_byte_frame(
+                vec![6, 0],
+                vec![instruction, I::ReturnNothing],
+            )],
+            Vec::new(),
+            100,
+        )
+        .end
+    };
+    assert_eq!(
+        run_one(I::Copy {
+            width: Width::Word,
+            destination: 0,
+            source: Operand::Frame(2),
+        }),
+        RunEnd::Fault(ProgramFault::OutsideRegion)
+    );
+    assert_eq!(
+        run_one(word_arithmetic(Arithmetic::Add, 2, 0, 8)),
+        RunEnd::Fault(ProgramFault::OutsideRegion)
+    );
+    assert_eq!(
+        run_one(word_arithmetic(Arithmetic::UnsignedDivide, 2, 0, 8)),
+        RunEnd::Fault(ProgramFault::DivisionByZero)
+    );
+    assert_eq!(
+        run_one(I::Branch {
+            condition: Operand::Frame(16),
+            if_set: 1,
+            if_clear: 1,
+        }),
+        RunEnd::Fault(ProgramFault::OutsideRegion)
+    );
+}
