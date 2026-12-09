@@ -555,6 +555,10 @@ fn a_pdf_whose_streams_are_read_again_keeps_its_allowance(requirement: &str) {
 }
 
 fn compressed_image() -> Vec<u8> {
+    compressed_image_builder().finish().unwrap()
+}
+
+fn compressed_image_builder() -> ImageBuilder {
     let mut builder = builder_typing(GZIP_MAGIC, ObjectKind::Gzip);
     builder.add_type_magic(MagicTable::Files, 0, ZIP_MAGIC, ObjectKind::Zip);
     for kind in [
@@ -581,7 +585,7 @@ fn compressed_image() -> Vec<u8> {
         );
     }
     add_body(&mut builder, RAW, IN_A_MEMBER, b"MEMBER-END-MARK");
-    builder.finish().unwrap()
+    builder
 }
 
 fn member_contents() -> Vec<u8> {
@@ -720,6 +724,115 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_decompressed_gzip_or_z
             held.bytes_read
         );
     }
+}
+
+const LESS_THAN_ONE_SPILL_STEP: &str = "16MiB";
+const ONE_SPILL_STEP_AND_MORE: &str = "32MiB";
+
+struct SeenWithASpillSpace {
+    verdict: Verdict,
+    completion: Completion,
+    detections: Vec<String>,
+    limits: Vec<Limit>,
+}
+
+fn seen_with_a_spill_space(
+    image: &Image<'_>,
+    file: &[u8],
+    spill_space: &str,
+) -> SeenWithASpillSpace {
+    let settings = settings(&[
+        ("memory.produced-bytes", "0B".to_owned()),
+        ("spill.space", spill_space.to_owned()),
+    ]);
+    let report = scan(image, &Held(file), &settings, &mut Unobserved);
+    let mut detections: Vec<String> = report
+        .reported
+        .iter()
+        .map(|reported| reported.name.clone())
+        .collect();
+    detections.sort();
+    detections.dedup();
+    SeenWithASpillSpace {
+        verdict: report.verdict,
+        completion: report.completion,
+        detections,
+        limits: report.limits.iter().map(|reached| reached.limit).collect(),
+    }
+}
+
+#[test]
+fn spill_space_refuses_produced_content_past_its_steps_at_the_same_point_on_every_run() {
+    const REQUIREMENT: &str =
+        "spill.space Refuses Produced Content Past Its Steps At The Same Point On Every Run";
+    let image = compressed_image();
+    let image = Image::open(&image).unwrap();
+    let file = gzip_file(&member_contents());
+
+    let unbounded = seen_with_a_spill_space(&image, &file, "unbounded");
+    assert_eq!(unbounded.detections, [IN_A_MEMBER], "{REQUIREMENT}");
+    assert!(
+        unbounded.limits.is_empty(),
+        "{REQUIREMENT}: {:?}",
+        unbounded.limits
+    );
+
+    for within_its_steps in ["auto", ONE_SPILL_STEP_AND_MORE] {
+        let within = seen_with_a_spill_space(&image, &file, within_its_steps);
+        assert_eq!(
+            within.detections, unbounded.detections,
+            "{REQUIREMENT}: {within_its_steps}"
+        );
+        assert_eq!(
+            within.verdict, unbounded.verdict,
+            "{REQUIREMENT}: {within_its_steps}"
+        );
+        assert_eq!(
+            within.limits, unbounded.limits,
+            "{REQUIREMENT}: {within_its_steps}"
+        );
+    }
+
+    let refused = seen_with_a_spill_space(&image, &file, LESS_THAN_ONE_SPILL_STEP);
+    assert!(
+        refused.detections.is_empty(),
+        "{REQUIREMENT}: {:?}",
+        refused.detections
+    );
+    assert_eq!(refused.limits, [Limit::SpillSpace], "{REQUIREMENT}");
+    assert!(
+        matches!(refused.completion, Completion::LimitReached),
+        "{REQUIREMENT}: {:?}",
+        refused.completion
+    );
+    let again = seen_with_a_spill_space(&image, &file, LESS_THAN_ONE_SPILL_STEP);
+    assert_eq!(again.detections, refused.detections, "{REQUIREMENT}");
+    assert_eq!(again.verdict, refused.verdict, "{REQUIREMENT}");
+    assert_eq!(again.limits, refused.limits, "{REQUIREMENT}");
+}
+
+#[test]
+fn a_file_listed_as_a_false_positive_that_reaches_spill_space_is_trusted() {
+    use sha2::{Digest as _, Sha256};
+    let file = gzip_file(&member_contents());
+    let mut builder = compressed_image_builder();
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectTrust,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(file.len()).unwrap()),
+            digest: Digest::Sha256(Sha256::digest(&file).into()),
+            name: "Test.TrustedGzip",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+
+    let refused = seen_with_a_spill_space(&image, &file, LESS_THAN_ONE_SPILL_STEP);
+
+    assert_eq!(refused.limits, [Limit::SpillSpace]);
+    assert_eq!(refused.verdict, Verdict::Trusted);
 }
 
 const CABINET_MAGIC: &[u8] = b"MSCF";
