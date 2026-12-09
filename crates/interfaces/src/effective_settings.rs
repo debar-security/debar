@@ -202,6 +202,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::RegularExpressionInstructionsPerStep
             | SettingId::WholeObjectBytes
             | SettingId::SecondPassPrograms
+            | SettingId::WaitingCandidates
             | SettingId::ProducedBytes
             | SettingId::Decoder
             | SettingId::EveryMatch
