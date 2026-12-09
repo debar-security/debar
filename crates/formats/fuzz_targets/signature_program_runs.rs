@@ -5,13 +5,13 @@ use debar_formats::{ProgramBounds, TriggerFacts, run_program};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
     GlobalSpan, HostCall, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction, ProgramKind, ProgramRules, Shift, SignatureProgram, SignaturePrograms,
-    Width, build_program_section,
+    ProgramInstruction, ProgramKind, ProgramRules, Shift, SignatureProgram, SignatureProgramId,
+    SignaturePrograms, Width, build_program_section,
 };
 
 const FRAME_BYTES: u32 = 96;
 const CONSTANTS_AT: u32 = 64;
-const MOST_INSTRUCTIONS: u64 = 20_000;
+const MOST_WORK: u64 = 20_000;
 const STATE_BYTES: u64 = 1 << 16;
 const WIDTHS: [Width; 5] = [
     Width::Bit,
@@ -294,29 +294,32 @@ fn fuzzed(data: &[u8]) {
     let Ok(programs) = SignaturePrograms::read(&section) else {
         return;
     };
-    let Some(Ok(record)) = programs.programs().next() else {
+    let Ok(index) = programs.index() else {
         return;
     };
-    let Some(body) = record.body else {
+    let Some(code) = index
+        .program(SignatureProgramId(0))
+        .and_then(|program| program.code.as_ref())
+    else {
         return;
     };
     let object = bytes.0;
     let counts = [1u32; 4];
     let offsets = [Some(0u32), None, Some(7), None];
     if let Ok(run) = run_program(
-        programs.rules(),
-        &body,
+        index.rules(),
+        code,
         &object,
         TriggerFacts {
             counts: &counts,
             first_offsets: &offsets,
         },
         ProgramBounds {
-            instructions: MOST_INSTRUCTIONS,
+            work: MOST_WORK,
             state_bytes: STATE_BYTES,
         },
     ) {
-        assert!(run.instructions <= MOST_INSTRUCTIONS);
+        assert!(run.work <= MOST_WORK);
         assert!(run.most_state_held <= STATE_BYTES);
     }
 }

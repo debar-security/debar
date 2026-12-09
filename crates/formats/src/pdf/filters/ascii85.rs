@@ -1,3 +1,5 @@
+use debar_platform::input::InputError;
+
 use crate::pdf::filters::{Decoder, StageOutcome, step_full};
 use crate::pdf::tokens::is_c_space;
 
@@ -64,12 +66,8 @@ fn low_word(sum: u64) -> [u8; 4] {
     [fourth, third, second, first]
 }
 
-impl Decoder for Ascii85 {
-    fn kept_bytes(&self) -> u64 {
-        0
-    }
-
-    fn decode(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
+impl Ascii85 {
+    fn decoded_within(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
         let mut at = 0usize;
         while let Some(byte) = input.get(at).copied() {
             if step_full(output) {
@@ -104,6 +102,21 @@ impl Decoder for Ascii85 {
             self.finished = Some(StageOutcome::Decoded);
         }
         at
+    }
+}
+
+impl Decoder for Ascii85 {
+    fn kept_bytes(&self) -> u64 {
+        0
+    }
+
+    fn decode(
+        &mut self,
+        input: &[u8],
+        last: bool,
+        output: &mut Vec<u8>,
+    ) -> Result<usize, InputError> {
+        Ok(self.decoded_within(input, last, output))
     }
 
     fn finished(&self) -> Option<StageOutcome> {

@@ -7,10 +7,10 @@ use debar_formats::{
     ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, TriggerFacts, run_program,
 };
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Fact, FactField, FactRegion, GlobalSpan, HostCall,
-    Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction as I, ProgramKind, ProgramRules, SignatureProgram, SignaturePrograms, Width,
-    build_program_section,
+    Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
+    HostCall, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction as I, ProgramKind, ProgramRules, SignatureProgram, SignatureProgramId,
+    SignaturePrograms, Width, build_program_section,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -69,11 +69,11 @@ impl Program {
         Operand::Frame(index.wrapping_mul(8).wrapping_add(Self::CONSTANTS_AT))
     }
 
-    fn run_over(&self, object: &[u8], instructions: u64) -> RunEnd {
-        self.run_over_object(&object, instructions)
+    fn run_over(&self, object: &[u8], work: u64) -> RunEnd {
+        self.run_over_object(&object, work)
     }
 
-    fn run_over_object(&self, object: &dyn ObjectBytes, instructions: u64) -> RunEnd {
+    fn run_over_object(&self, object: &dyn ObjectBytes, work: u64) -> RunEnd {
         let section = build_program_section(
             &rules(),
             &[SignatureProgram {
@@ -100,17 +100,23 @@ impl Program {
         )
         .unwrap();
         let programs = SignaturePrograms::read(&section).unwrap();
-        let program = programs.programs().next().unwrap().unwrap();
+        let index = programs.index().unwrap();
+        let code = index
+            .program(SignatureProgramId(0))
+            .unwrap()
+            .code
+            .as_ref()
+            .unwrap();
         run_program(
-            programs.rules(),
-            &program.body.unwrap(),
+            index.rules(),
+            code,
             object,
             TriggerFacts {
                 counts: &[],
                 first_offsets: &[],
             },
             ProgramBounds {
-                instructions,
+                work,
                 state_bytes: 1 << 20,
             },
         )
@@ -162,7 +168,7 @@ fn find_from(position: i32, object: &[u8], needle: &[u8]) -> u32 {
     returning(find_within(position, object, needle, SEARCH_ALLOWANCE))
 }
 
-fn find_within(position: i32, object: &[u8], needle: &[u8], instructions: u64) -> RunEnd {
+fn find_within(position: i32, object: &[u8], needle: &[u8], work: u64) -> RunEnd {
     let mut globals = vec![0u8; usize::try_from(NEEDLE_AT).unwrap()];
     globals.extend_from_slice(needle);
     let program = Program {
@@ -199,21 +205,44 @@ fn find_within(position: i32, object: &[u8], needle: &[u8], instructions: u64) -
             argument(Program::constant(3), Width::Word),
         ],
     };
-    program.run_over(object, instructions)
+    program.run_over(object, work)
+}
+
+fn least_work_to_finish(run: impl Fn(u64) -> RunEnd) -> u64 {
+    (0..SEARCH_ALLOWANCE)
+        .find(|work| run(*work) != RunEnd::LimitReached(ProgramLimit::Work))
+        .unwrap()
 }
 
 #[test]
-fn a_search_is_charged_for_every_byte_it_compares() {
-    let object = vec![b'x'; 8_192];
-    let needle = b"abcd";
-    let compared = 8_192 * 4;
+fn a_search_is_charged_one_unit_for_every_93_bytes_it_searches_whatever_the_needle() {
+    let least_for = |object_length: usize, needle: &[u8]| {
+        let object = vec![b'x'; object_length];
+        least_work_to_finish(|work| find_within(0, &object, needle, work))
+    };
+    let one_chunk_more = 4_096_u64.div_ceil(93);
+    for needle in [b"a".as_slice(), b"abcd", &[b'a'; 1_024]] {
+        assert_eq!(
+            least_for(8_192, needle) - least_for(4_096, needle),
+            one_chunk_more,
+            "{}",
+            needle.len()
+        );
+    }
+    let needle_copy = |length: u64| length.div_ceil(235);
     assert_eq!(
-        find_within(0, &object, needle, compared),
-        RunEnd::LimitReached(ProgramLimit::Instructions)
+        least_for(8_192, &[b'a'; 1_024]) - least_for(8_192, b"a"),
+        needle_copy(1_024) - needle_copy(1)
     );
+}
+
+#[test]
+fn a_search_that_fails_before_searching_is_still_charged_for_copying_its_needle() {
+    let least_for =
+        |needle: &[u8]| least_work_to_finish(|work| find_within(0, b"short", needle, work));
     assert_eq!(
-        returning(find_within(0, &object, needle, compared + 100)),
-        u32::MAX
+        least_for(&[b'a'; 1_024]) - least_for(b"longer"),
+        1_024_u64.div_ceil(235) - 6_u64.div_ceil(235)
     );
 }
 
@@ -346,7 +375,7 @@ fn a_run_that_never_ends_stops_at_its_instruction_allowance() {
     };
     assert_eq!(
         program.run_over(b"", 1_000),
-        RunEnd::LimitReached(ProgramLimit::Instructions)
+        RunEnd::LimitReached(ProgramLimit::Work)
     );
 }
 
@@ -527,17 +556,23 @@ fn a_pointer_to_a_frame_variable_taken_before_a_call_still_reaches_it_after_the_
     )
     .unwrap();
     let programs = SignaturePrograms::read(&section).unwrap();
-    let program = programs.programs().next().unwrap().unwrap();
+    let index = programs.index().unwrap();
+    let code = index
+        .program(SignatureProgramId(0))
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap();
     let run = run_program(
-        programs.rules(),
-        &program.body.unwrap(),
+        index.rules(),
+        code,
         &b"".as_slice(),
         TriggerFacts {
             counts: &[],
             first_offsets: &[],
         },
         ProgramBounds {
-            instructions: 100,
+            work: 100,
             state_bytes: 1 << 20,
         },
     )
@@ -601,17 +636,23 @@ fn a_pointer_into_the_frame_of_a_call_that_has_returned_ends_the_run_as_a_fault(
     )
     .unwrap();
     let programs = SignaturePrograms::read(&section).unwrap();
-    let program = programs.programs().next().unwrap().unwrap();
+    let index = programs.index().unwrap();
+    let code = index
+        .program(SignatureProgramId(0))
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap();
     let run = run_program(
-        programs.rules(),
-        &program.body.unwrap(),
+        index.rules(),
+        code,
         &b"".as_slice(),
         TriggerFacts {
             counts: &[],
             first_offsets: &[],
         },
         ProgramBounds {
-            instructions: 100,
+            work: 100,
             state_bytes: 1 << 20,
         },
     )
@@ -619,28 +660,24 @@ fn a_pointer_into_the_frame_of_a_call_that_has_returned_ends_the_run_as_a_fault(
     assert_eq!(run.end, RunEnd::Fault(ProgramFault::OutsideRegion));
 }
 
-fn run_functions(
-    functions: Vec<ProgramFunction>,
-    globals: Vec<u8>,
-    instructions: u64,
-) -> ProgramRun {
-    run_functions_under(&rules(), functions, globals, instructions)
+fn run_functions(functions: Vec<ProgramFunction>, globals: Vec<u8>, work: u64) -> ProgramRun {
+    run_functions_under(&rules(), functions, globals, work)
 }
 
 fn run_functions_under(
     rules: &ProgramRules,
     functions: Vec<ProgramFunction>,
     globals: Vec<u8>,
-    instructions: u64,
+    work: u64,
 ) -> ProgramRun {
-    run_functions_within(rules, functions, globals, instructions, 8 << 20)
+    run_functions_within(rules, functions, globals, work, 8 << 20)
 }
 
 fn run_functions_within(
     rules: &ProgramRules,
     functions: Vec<ProgramFunction>,
     globals: Vec<u8>,
-    instructions: u64,
+    work: u64,
     state_bytes: u64,
 ) -> ProgramRun {
     let section = build_program_section(
@@ -658,19 +695,22 @@ fn run_functions_within(
     )
     .unwrap();
     let programs = SignaturePrograms::read(&section).unwrap();
-    let program = programs.programs().next().unwrap().unwrap();
+    let index = programs.index().unwrap();
+    let code = index
+        .program(SignatureProgramId(0))
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap();
     run_program(
-        programs.rules(),
-        &program.body.unwrap(),
+        index.rules(),
+        code,
         &b"object".as_slice(),
         TriggerFacts {
             counts: &[],
             first_offsets: &[],
         },
-        ProgramBounds {
-            instructions,
-            state_bytes,
-        },
+        ProgramBounds { work, state_bytes },
     )
     .unwrap()
 }
@@ -985,7 +1025,7 @@ fn one_memory_instruction(instruction: I) -> Program {
 }
 
 #[test]
-fn a_memory_instruction_is_charged_for_every_byte_it_touches() {
+fn a_memory_instruction_is_charged_for_its_bytes_at_the_rate_measured_for_its_kind() {
     let (to, from, length) = (
         Program::constant(0),
         Program::constant(1),
@@ -999,7 +1039,7 @@ fn a_memory_instruction_is_charged_for_every_byte_it_touches() {
                 length,
                 length_width: Width::Word,
             },
-            4_096,
+            4_096_u64.div_ceil(235),
         ),
         (
             I::FillMemory {
@@ -1008,7 +1048,7 @@ fn a_memory_instruction_is_charged_for_every_byte_it_touches() {
                 length,
                 length_width: Width::Word,
             },
-            4_096,
+            4_096_u64.div_ceil(293),
         ),
         (
             I::CompareMemory {
@@ -1019,16 +1059,16 @@ fn a_memory_instruction_is_charged_for_every_byte_it_touches() {
                 length,
                 length_width: Width::Word,
             },
-            8_192,
+            4_096_u64.div_ceil(159),
         ),
     ];
     for (instruction, touched) in cases {
         let program = one_memory_instruction(instruction);
-        let entry_frame = 40;
+        let entry_frame = 1;
         let whole_run = FACT_SETUP + entry_frame + 1 + touched + 1;
         assert_eq!(
             program.run_over(b"", whole_run - 1),
-            RunEnd::LimitReached(ProgramLimit::Instructions),
+            RunEnd::LimitReached(ProgramLimit::Work),
             "{instruction:?}"
         );
         assert!(
@@ -1054,7 +1094,7 @@ fn a_frame_larger_than_the_state_left_is_that_limit_reached() {
 }
 
 #[test]
-fn a_number_read_is_charged_for_its_window_and_every_byte_it_parses() {
+fn a_number_read_is_charged_one_unit_for_every_three_bytes_it_examines() {
     let mut object = b"42 ".to_vec();
     object.resize(32, b' ');
     let program = host_then_return(
@@ -1062,21 +1102,21 @@ fn a_number_read_is_charged_for_its_window_and_every_byte_it_parses() {
         vec![argument(Program::constant(0), Width::Word)],
         vec![10],
     );
-    let entry_frame = 24;
+    let entry_frame = 1;
     let call = 1;
     let arguments = 1;
-    let window = 16;
-    let parsed = 3;
+    let window = 16_u64.div_ceil(3);
+    let parsed = 3_u64.div_ceil(3);
     let whole_run = FACT_SETUP + entry_frame + call + arguments + window + parsed + 1;
     assert_eq!(returning(program.run_over(&object, whole_run)), 42);
     assert_eq!(
         program.run_over(&object, whole_run - 1),
-        RunEnd::LimitReached(ProgramLimit::Instructions)
+        RunEnd::LimitReached(ProgramLimit::Work)
     );
 }
 
 #[test]
-fn a_read_from_the_object_is_charged_for_every_byte_it_moves() {
+fn a_read_from_the_object_is_charged_one_unit_for_every_123_bytes_it_moves() {
     let program = host_then_return(
         HostCall::ReadObject,
         vec![
@@ -1085,13 +1125,13 @@ fn a_read_from_the_object_is_charged_for_every_byte_it_moves() {
         ],
         vec![8],
     );
-    let entry_frame = 24;
-    let (call, arguments, moved, return_) = (1, 2, 8, 1);
+    let entry_frame = 1;
+    let (call, arguments, moved, return_) = (1, 2, 8_u64.div_ceil(123), 1);
     let whole_run = FACT_SETUP + entry_frame + call + arguments + moved + return_;
     assert_eq!(returning(program.run_over(b"0123456789", whole_run)), 8);
     assert_eq!(
         program.run_over(b"0123456789", whole_run - 1),
-        RunEnd::LimitReached(ProgramLimit::Instructions)
+        RunEnd::LimitReached(ProgramLimit::Work)
     );
 }
 
@@ -1165,7 +1205,7 @@ fn a_call_is_charged_for_every_argument_it_passes() {
         }],
         arguments: Vec::new(),
     };
-    let (passing_frame, call, arguments, receiving_frame, returns) = (16, 1, 3, 16, 2);
+    let (passing_frame, call, arguments, receiving_frame, returns) = (1, 1, 3, 1, 2);
     let whole_run = FACT_SETUP + passing_frame + call + arguments + receiving_frame + returns;
     let run = run_functions(
         vec![passing.clone(), receiving.clone()],
@@ -1174,7 +1214,7 @@ fn a_call_is_charged_for_every_argument_it_passes() {
     );
     assert_eq!(returning(run.end), 7);
     let run = run_functions(vec![passing, receiving], Vec::new(), whole_run - 1);
-    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::Instructions));
+    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::Work));
 }
 
 fn leaf_returning(value: Operand) -> ProgramFunction {
@@ -1194,7 +1234,7 @@ fn leaf_returning(value: Operand) -> ProgramFunction {
 fn fact_regions_larger_than_the_state_budget_are_that_limit_reached_before_any_is_held() {
     let mut rules = rules();
     rules.facts.push(FactRegion {
-        number: 9,
+        number: 4,
         bytes: u32::MAX,
         fields: Vec::new(),
     });
@@ -1243,7 +1283,7 @@ fn filling_the_fact_regions_is_charged_one_unit_per_field_entry() {
     let run = run_functions_under(&rules, leaf(), Vec::new(), whole_run);
     assert_eq!(returning(run.end), 0);
     let run = run_functions_under(&rules, leaf(), Vec::new(), whole_run - 1);
-    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::Instructions));
+    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::Work));
 }
 
 #[test]
@@ -1255,13 +1295,79 @@ fn reading_one_byte_of_the_object_is_charged_one_unit_and_a_miss_nothing() {
             vec![offset],
         )
     };
-    let (entry_frame, call, arguments, return_) = (24, 1, 1, 1);
+    let (entry_frame, call, arguments, return_) = (1, 1, 1, 1);
     let missing = FACT_SETUP + entry_frame + call + arguments + return_;
     let read = missing + 1;
     assert_eq!(returning(reading(0).run_over(b"a", read)), u32::from(b'a'));
     assert_eq!(
         reading(0).run_over(b"a", read - 1),
-        RunEnd::LimitReached(ProgramLimit::Instructions)
+        RunEnd::LimitReached(ProgramLimit::Work)
     );
     assert_eq!(returning(reading(1).run_over(b"a", missing)), u32::MAX);
+}
+
+#[test]
+fn a_run_stopped_entering_its_first_frame_reports_the_globals_and_facts_it_held() {
+    let large = ProgramFunction {
+        frame_bytes: 4_096,
+        constants_at: 0,
+        constants: Vec::new(),
+        instructions: vec![I::ReturnNothing],
+        arguments: Vec::new(),
+    };
+    let (globals, facts) = (8, 4);
+    let run = run_functions_within(&rules(), vec![large], vec![0; globals], 100_000, 4_096);
+    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::State));
+    assert_eq!(run.most_state_held, u64::try_from(globals + facts).unwrap());
+}
+
+fn signed_word(operation: Arithmetic, left: u64, right: u64) -> RunEnd {
+    Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: 0,
+        constants: vec![left, right],
+        instructions: vec![
+            I::Arithmetic {
+                operation,
+                width: Width::Word,
+                destination: 0,
+                left: Program::constant(0),
+                right: Program::constant(1),
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: Vec::new(),
+    }
+    .run_over(b"", 100)
+}
+
+#[test]
+fn a_signed_word_division_that_overflows_faults_or_wraps_as_its_variant_says() {
+    let least = u64::from(i32::MIN.cast_unsigned());
+    let minus_one = u64::from(u32::MAX);
+    let overflowing = |operation| signed_word(operation, least, minus_one);
+    for faulting in [
+        Arithmetic::SignedDivide(DivisionOverflow::Faults),
+        Arithmetic::SignedRemainder(DivisionOverflow::Faults),
+    ] {
+        assert_eq!(
+            overflowing(faulting),
+            RunEnd::Fault(ProgramFault::DivisionOverflow)
+        );
+    }
+    assert_eq!(
+        returning(overflowing(Arithmetic::SignedDivide(
+            DivisionOverflow::Wraps
+        ))),
+        0x8000_0000
+    );
+    assert_eq!(
+        returning(overflowing(Arithmetic::SignedRemainder(
+            DivisionOverflow::Wraps
+        ))),
+        0
+    );
 }

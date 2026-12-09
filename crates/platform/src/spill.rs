@@ -1,4 +1,3 @@
-mod directory_descriptor;
 mod held_on_page;
 mod key_pages;
 mod private_directory;
@@ -187,6 +186,10 @@ pub enum SpillSetupError {
         path: PathBuf,
         reason: io::Error,
     },
+    SpillFileStillNamed {
+        path: PathBuf,
+        links: u64,
+    },
     KeyPages(KeyPagesError),
     Randomness(RandomnessUnavailable),
     ProbeWrite(SpillWriteError),
@@ -234,7 +237,8 @@ impl SpillSetupError {
             | Self::Randomness(_)
             | Self::ProbeRead(_)
             | Self::PrivateDirectoryKeptVanishing { .. }
-            | Self::SpillDirectoryNotTrusted { .. } => None,
+            | Self::SpillDirectoryNotTrusted { .. }
+            | Self::SpillFileStillNamed { .. } => None,
         }
     }
 }
@@ -260,6 +264,11 @@ impl fmt::Display for SpillSetupError {
             Self::Sweep { path, reason } => write!(
                 formatter,
                 "cannot remove {}, a spill directory left by a process that has ended: {reason}",
+                path.display()
+            ),
+            Self::SpillFileStillNamed { path, links } => write!(
+                formatter,
+                "a spill file made in {} still has {links} names after it was unlinked, so another party could reach it; it is not used",
                 path.display()
             ),
             Self::SpillFile { path, reason } => write!(

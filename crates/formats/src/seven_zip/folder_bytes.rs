@@ -145,15 +145,19 @@ impl FolderSource {
 }
 
 impl<'o> FolderBytes<'o> {
-    pub fn new(archive: Object<'o>, source: FolderSource, reading: Reading) -> Self {
-        match source {
+    pub fn new(
+        archive: Object<'o>,
+        source: FolderSource,
+        reading: Reading,
+    ) -> Result<Self, InputError> {
+        Ok(match source {
             FolderSource::OneCoder(source) => {
-                Self::OneCoder(Box::new(CoderBytes::new(archive, source, reading)))
+                Self::OneCoder(Box::new(CoderBytes::new(archive, source, reading)?))
             }
             FolderSource::FourStreams(source) => {
                 Self::FourStreams(Box::new(FourStreamBytes::new(archive, source, reading)))
             }
-        }
+        })
     }
 
     pub fn ending(&self) -> Ending {

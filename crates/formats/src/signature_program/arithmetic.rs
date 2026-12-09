@@ -34,6 +34,16 @@ fn unsigned(value: u64, width: Width) -> u64 {
     }
 }
 
+fn least_signed(width: Width) -> i64 {
+    match width {
+        Width::Bit => 0,
+        Width::Byte => i64::from(i8::MIN),
+        Width::Half => i64::from(i16::MIN),
+        Width::Word => i64::from(i32::MIN),
+        Width::Double => i64::MIN,
+    }
+}
+
 fn divided(
     width: Width,
     left: u64,
@@ -45,7 +55,7 @@ fn divided(
     if right == 0 {
         return Err(RunStop::Fault(ProgramFault::DivisionByZero));
     }
-    if left == i64::MIN && right == -1 && overflow == DivisionOverflow::Faults {
+    if left == least_signed(width) && right == -1 && overflow == DivisionOverflow::Faults {
         return Err(RunStop::Fault(ProgramFault::DivisionOverflow));
     }
     let result = if remainder {

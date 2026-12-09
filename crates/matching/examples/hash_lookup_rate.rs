@@ -3,13 +3,16 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use debar_image::Image;
+use debar_image::{DECLARED_LENGTH_PREFIX_BYTES, Image, declared_image_length};
 use debar_matching::{
     HashSettings, ObjectDigests, executable_section_detections, executable_section_digest_need,
     whole_object_detections, whole_object_digest_need,
 };
-use debar_platform::command_line::arguments;
-use debar_platform::mapped_file::MappedFile;
+use debar_platform::command_line::{arguments, environment_variables};
+use debar_platform::mapped_file::{
+    DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
+};
+
 use debar_platform::stopwatch::Stopwatch;
 
 const LOOKUPS: u32 = 2_000_000;
@@ -33,7 +36,17 @@ fn main() -> ExitCode {
 }
 
 fn measure(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
-    let mapped = MappedFile::open(path)?;
+    let mapped = MappedFile::open(
+        path,
+        &MappingRules {
+            copy_directory: &image_copy_directory(),
+            largest_copied: DEFAULT_LARGEST_COPIED,
+            declared_length: DeclaredLength {
+                prefix_bytes: DECLARED_LENGTH_PREFIX_BYTES,
+                of: declared_image_length,
+            },
+        },
+    )?;
     let image = Image::open(mapped.bytes())?;
     let settings = HashSettings::default();
     let mut found = 0usize;
@@ -86,4 +99,14 @@ fn pseudo_random_digests(seed: u32, need: debar_matching::DigestNeed) -> ObjectD
         sha1: None,
         sha256: need.sha256.then_some(sha256),
     }
+}
+
+fn image_copy_directory() -> std::path::PathBuf {
+    environment_variables()
+        .into_iter()
+        .find(|(name, _)| name == "DEBAR_IMAGE__COPY_DIRECTORY")
+        .map_or_else(
+            || std::path::PathBuf::from(DEFAULT_COPY_DIRECTORY),
+            |(_, directory)| std::path::PathBuf::from(directory),
+        )
 }

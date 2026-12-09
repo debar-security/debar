@@ -1,3 +1,6 @@
+use std::rc::Rc;
+
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::compressed_bits::LowBitsFirst;
@@ -45,6 +48,8 @@ pub struct Deflate64<'o> {
     produced: u64,
     last_block: bool,
     state: State,
+    fixed: Option<Rc<Codes>>,
+    work: WorkMeter,
 }
 
 enum State {
@@ -52,9 +57,9 @@ enum State {
     Stored {
         left: u32,
     },
-    Coded(Box<Codes>),
+    Coded(Rc<Codes>),
     Copying {
-        codes: Box<Codes>,
+        codes: Rc<Codes>,
         left: u32,
         distance: usize,
     },
@@ -74,6 +79,8 @@ enum Step {
 impl<'o> Deflate64<'o> {
     pub fn new(compressed: Object<'o>) -> Self {
         Self {
+            work: compressed.work(),
+            fixed: None,
             bits: LowBitsFirst::new(compressed),
             window: vec![0u8; WINDOW_BYTES],
             window_at: 0,
@@ -170,16 +177,27 @@ impl<'o> Deflate64<'o> {
             return Ok(State::Ended(Decoding::Ended));
         };
         self.last_block = header & 1 == 1;
+        self.work
+            .charge_setup_within_the_budget(SetupWork::DeflateBlock)?;
         Ok(match header >> 1 {
             STORED_BLOCK => self.stored_header()?,
-            FIXED_BLOCK => State::Coded(Box::new(fixed_codes())),
+            FIXED_BLOCK => State::Coded(self.fixed_codes()?),
             DYNAMIC_BLOCK => match self.dynamic_codes()? {
-                Read::Value(codes) => State::Coded(Box::new(codes)),
+                Read::Value(codes) => State::Coded(Rc::new(codes)),
                 Read::InputEnded => State::Ended(Decoding::Ended),
                 Read::Invalid => State::Ended(Decoding::Failed),
             },
             _ => State::Ended(Decoding::Failed),
         })
+    }
+
+    fn fixed_codes(&mut self) -> Result<Rc<Codes>, InputError> {
+        if let Some(fixed) = &self.fixed {
+            return Ok(Rc::clone(fixed));
+        }
+        let fixed = Rc::new(fixed_codes(&self.work)?);
+        self.fixed = Some(Rc::clone(&fixed));
+        Ok(fixed)
     }
 
     fn stored_header(&mut self) -> Result<State, InputError> {
@@ -217,7 +235,7 @@ impl<'o> Deflate64<'o> {
                 *slot = u8::try_from(length).unwrap_or(0);
             }
         }
-        let code_length_code = PrefixCode::canonical(&lengths_of_code_lengths);
+        let code_length_code = PrefixCode::canonical(&lengths_of_code_lengths, &self.work)?;
         if code_length_code.shape() != Shape::Complete {
             return Ok(Read::Invalid);
         }
@@ -258,11 +276,11 @@ impl<'o> Deflate64<'o> {
         {
             return Ok(Read::Invalid);
         }
-        let literal_length = PrefixCode::canonical(literal_length_lengths);
+        let literal_length = PrefixCode::canonical(literal_length_lengths, &self.work)?;
         if !acceptable(&literal_length) {
             return Ok(Read::Invalid);
         }
-        let distance = PrefixCode::canonical(distance_lengths);
+        let distance = PrefixCode::canonical(distance_lengths, &self.work)?;
         if !acceptable(&distance) {
             return Ok(Read::Invalid);
         }
@@ -272,7 +290,7 @@ impl<'o> Deflate64<'o> {
         }))
     }
 
-    fn coded(&mut self, codes: Box<Codes>) -> Result<Step, InputError> {
+    fn coded(&mut self, codes: Rc<Codes>) -> Result<Step, InputError> {
         let symbol = match codes.literal_length.decode(|| self.bits.bit())? {
             Decoded::Symbol(symbol) => symbol,
             Decoded::InputEnded => return Ok(Step::Next(State::Ended(Decoding::Ended))),
@@ -335,7 +353,7 @@ fn acceptable(code: &PrefixCode) -> bool {
     }
 }
 
-fn fixed_codes() -> Codes {
+fn fixed_codes(work: &WorkMeter) -> Result<Codes, InputError> {
     let mut literal_length_lengths = [8u8; LITERAL_LENGTH_SYMBOLS];
     for (symbol, length) in literal_length_lengths.iter_mut().enumerate() {
         *length = match symbol {
@@ -344,8 +362,8 @@ fn fixed_codes() -> Codes {
             _ => 8,
         };
     }
-    Codes {
-        literal_length: PrefixCode::canonical(&literal_length_lengths),
-        distance: PrefixCode::canonical(&[5u8; DISTANCE_SYMBOLS]),
-    }
+    Ok(Codes {
+        literal_length: PrefixCode::canonical(&literal_length_lengths, work)?,
+        distance: PrefixCode::canonical(&[5u8; DISTANCE_SYMBOLS], work)?,
+    })
 }

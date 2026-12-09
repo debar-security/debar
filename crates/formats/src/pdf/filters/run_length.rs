@@ -1,3 +1,5 @@
+use debar_platform::input::InputError;
+
 use std::cmp::Ordering;
 
 use crate::pdf::filters::{Capacity, Decoder, StageOutcome, step_full};
@@ -26,12 +28,8 @@ impl RunLength {
     }
 }
 
-impl Decoder for RunLength {
-    fn kept_bytes(&self) -> u64 {
-        0
-    }
-
-    fn decode(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
+impl RunLength {
+    fn decoded_within(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
         let mut at = 0usize;
         loop {
             if step_full(output) {
@@ -89,6 +87,21 @@ impl Decoder for RunLength {
                 }
             }
         }
+    }
+}
+
+impl Decoder for RunLength {
+    fn kept_bytes(&self) -> u64 {
+        0
+    }
+
+    fn decode(
+        &mut self,
+        input: &[u8],
+        last: bool,
+        output: &mut Vec<u8>,
+    ) -> Result<usize, InputError> {
+        Ok(self.decoded_within(input, last, output))
     }
 
     fn finished(&self) -> Option<StageOutcome> {

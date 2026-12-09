@@ -52,7 +52,12 @@ impl Decoded for WindowSource<'_> {
 }
 
 pub trait Decoder {
-    fn decode(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize;
+    fn decode(
+        &mut self,
+        input: &[u8],
+        last: bool,
+        output: &mut Vec<u8>,
+    ) -> Result<usize, InputError>;
 
     fn kept_bytes(&self) -> u64;
 
@@ -203,7 +208,7 @@ impl<'a> Chain<'a> {
     fn stages(self: &Rc<Self>, through: usize, reading: Reading) -> Box<dyn Decoded + 'a> {
         let mut output = (self.source)(reading);
         for (position, place) in self.places.iter().enumerate().take(through) {
-            let mut decoder = decoder(place.filter, self.limit);
+            let mut decoder = decoder(place.filter, self.limit, &self.work);
             let begins_again_at = place.begins_again_at.get();
             if let Some(offset) = begins_again_at {
                 decoder.begin_again_at(offset);
@@ -419,7 +424,7 @@ impl Pull for FilterStage<'_> {
                     self.pending.unread(),
                     self.upstream_finished,
                     &mut decoded_in_this_step,
-                )
+                )?
                 .min(self.pending.len());
             self.kept_for_a_retry(consumed);
             self.pending.consume(consumed);
@@ -515,11 +520,11 @@ pub fn pipeline<'a>(
     }
 }
 
-fn decoder(filter: Filter, limit: Option<u64>) -> Box<dyn Decoder> {
+fn decoder(filter: Filter, limit: Option<u64>, work: &WorkMeter) -> Box<dyn Decoder> {
     match filter {
         Filter::AsciiHex => Box::new(ascii_hex::AsciiHex::new()),
         Filter::Ascii85 => Box::new(ascii85::Ascii85::new()),
-        Filter::Flate => Box::new(flate::flate(limit)),
+        Filter::Flate => Box::new(flate::flate(limit, work)),
         Filter::Lzw => Box::new(lzw::lzw(limit)),
         Filter::RunLength => Box::new(run_length::RunLength::new(limit)),
         Filter::Fax | Filter::Dct | Filter::Jpx => Box::new(Settled(StageOutcome::Untouched)),
@@ -530,8 +535,13 @@ fn decoder(filter: Filter, limit: Option<u64>) -> Box<dyn Decoder> {
 struct Settled(StageOutcome);
 
 impl Decoder for Settled {
-    fn decode(&mut self, input: &[u8], _last: bool, _output: &mut Vec<u8>) -> usize {
-        input.len()
+    fn decode(
+        &mut self,
+        input: &[u8],
+        _last: bool,
+        _output: &mut Vec<u8>,
+    ) -> Result<usize, InputError> {
+        Ok(input.len())
     }
 
     fn kept_bytes(&self) -> u64 {
@@ -552,8 +562,10 @@ mod tests {
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
 
-    use debar_matching::WorkMeter;
+    use debar_matching::{SetupWork, WorkMeter};
     use debar_platform::input::{InputError, ObjectBytes};
+    use miniz_oxide::inflate::TINFLStatus;
+    use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
 
     use std::cell::Cell;
     use std::rc::Rc;
@@ -989,6 +1001,26 @@ mod tests {
         );
     }
 
+    fn blocks_in(zlib: &[u8], decoded_length: usize) -> u64 {
+        let mut decompressor = DecompressorOxide::new();
+        let mut output = vec![0u8; decoded_length];
+        let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
+            | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF
+            | inflate_flags::TINFL_FLAG_STOP_ON_BLOCK_BOUNDARY;
+        let (mut read, mut written, mut blocks) = (0, 0, 1);
+        loop {
+            let unread = zlib.get(read..).unwrap();
+            let (status, taken, made) =
+                decompress(&mut decompressor, unread, &mut output, written, flags);
+            read += taken;
+            written += made;
+            if status != TINFLStatus::BlockBoundary {
+                return blocks;
+            }
+            blocks += 1;
+        }
+    }
+
     #[test]
     fn a_first_decoding_is_charged_at_the_decoded_rate_for_what_it_reads_and_writes() {
         const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
@@ -1000,7 +1032,7 @@ mod tests {
         let work = WorkMeter::unlimited();
 
         let mut decoding = pipeline(
-            held(compressed),
+            held(compressed.clone()),
             &[Filter::Flate],
             None,
             Reading::First,
@@ -1011,8 +1043,12 @@ mod tests {
         while decoding.pull(&mut output).unwrap() {}
 
         assert!(output == decoded);
+        let blocks = WorkMeter::unlimited();
+        for _ in 0..blocks_in(&compressed, decoded.len()) {
+            blocks.charge_setup(SetupWork::InflatedBlock);
+        }
         let least = u64::try_from(decoded.len()).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
-        let most = read_and_written.div_ceil(BYTES_DECODED_FOR_A_WORK_UNIT);
+        let most = read_and_written.div_ceil(BYTES_DECODED_FOR_A_WORK_UNIT) + blocks.spent() + 1;
         assert!(
             work.spent() >= least,
             "charged {} units for {} bytes written, under {least}",
@@ -1021,7 +1057,7 @@ mod tests {
         );
         assert!(
             work.spent() <= most,
-            "charged {} units for {read_and_written} bytes read and written, past {most}",
+            "charged {} units for {read_and_written} bytes read and written and its blocks, past {most}",
             work.spent()
         );
     }

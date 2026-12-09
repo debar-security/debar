@@ -1,3 +1,5 @@
+use debar_platform::input::InputError;
+
 use crate::pdf::filters::{Decoder, StageOutcome, step_full};
 use crate::pdf::tokens::hex_pair;
 
@@ -13,12 +15,8 @@ impl AsciiHex {
     }
 }
 
-impl Decoder for AsciiHex {
-    fn kept_bytes(&self) -> u64 {
-        0
-    }
-
-    fn decode(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
+impl AsciiHex {
+    fn decoded_within(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
         let mut at = 0usize;
         loop {
             let left = input.len().saturating_sub(at);
@@ -52,6 +50,21 @@ impl Decoder for AsciiHex {
                 return input.len();
             }
         }
+    }
+}
+
+impl Decoder for AsciiHex {
+    fn kept_bytes(&self) -> u64 {
+        0
+    }
+
+    fn decode(
+        &mut self,
+        input: &[u8],
+        last: bool,
+        output: &mut Vec<u8>,
+    ) -> Result<usize, InputError> {
+        Ok(self.decoded_within(input, last, output))
     }
 
     fn finished(&self) -> Option<StageOutcome> {
