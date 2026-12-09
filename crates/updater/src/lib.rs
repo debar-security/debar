@@ -132,11 +132,16 @@ pub fn update_from_folder(
     let generation_images = generations.image_identities()?;
     let mut binding =
         ImagePathBinding::for_this_update(settings, &image_folder, &generation_images)?;
-    publication::sweep_partial_links(&settings.image_path, &generation_images)?;
+    publication::remove_partial_links_left(&generations)?;
     let current = generations.current(&settings.image_path)?;
     if let Some(current) = &current {
         generations.record_as_published(current.name())?;
         binding.record().map_err(UpdateError::Filesystem)?;
+        generations.keep_the_current_and_the_previous(
+            current.name(),
+            None,
+            settings.keep_previous,
+        )?;
     }
     refuse_an_image_no_generation_accounts_for(settings, current.as_ref(), unaccounted)?;
     let staging = Staging::start(generations.root())?;
@@ -218,7 +223,7 @@ fn update_through(
     if let Err(error) = binding.record_as_pending() {
         return Err(finished.discard(UpdateError::Filesystem(error)));
     }
-    let mut warnings = match publication::publish(&finished, &settings.image_path) {
+    let mut warnings = match publication::publish(generations, &finished, &settings.image_path) {
         Ok(warnings) => warnings,
         Err(PublicationRefused::LinkRemoved(error)) => return Err(finished.discard(error)),
         Err(PublicationRefused::LinkLeft {

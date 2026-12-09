@@ -1,11 +1,15 @@
+use std::ffi::OsStr;
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{
-    FileIdentity, FilesystemError, hard_link, identity_of, remove_file, rename, sync_folder,
+    BoundedReadError, FilesystemError, hard_link, identity_of, read_file_of_at_most,
+    real_path_of, remove_file, rename, sync_folder, write_new_read_only_file,
 };
 
 use crate::AfterPublishing;
-use crate::generations::FinishedGeneration;
+use crate::generations::{FinishedGeneration, Generations};
 use crate::random_names::{is_a_random_name, random_name};
 use crate::staging::names_that_are_text_in;
 use crate::update_error::UpdateError;
@@ -13,6 +17,8 @@ use crate::update_error::UpdateError;
 pub(crate) const PUBLISHERS_OWN_PREFIX: &str = ".debar-publishing";
 const PARTIAL_LINK_PREFIX: &str = ".debar-publishing-";
 pub(crate) const IMAGE_LOCK_NAME: &str = ".debar-publishing.lock";
+const PARTIAL_LINK_RECORD_SUFFIX: &str = ".publishing";
+const LONGEST_RECORDED_PARTIAL_LINK: u64 = 4096;
 
 pub(crate) enum PublicationRefused {
     LinkRemoved(UpdateError),
@@ -24,6 +30,7 @@ pub(crate) enum PublicationRefused {
 }
 
 pub(crate) fn publish(
+    generations: &Generations,
     finished: &FinishedGeneration,
     image_path: &Path,
 ) -> Result<Vec<AfterPublishing>, PublicationRefused> {
@@ -31,7 +38,11 @@ pub(crate) fn publish(
     let folder = image_path
         .parent()
         .ok_or_else(|| refused(UpdateError::ImagePathHasNoFolder(image_path.to_path_buf())))?;
-    let partial = folder.join(random_name(PARTIAL_LINK_PREFIX).map_err(refused)?);
+    let partial = real_path_of(folder)
+        .map_err(|error| refused(UpdateError::Filesystem(error)))?
+        .join(random_name(PARTIAL_LINK_PREFIX).map_err(refused)?);
+    record_the_partial_link(generations, finished.name(), &partial)
+        .map_err(|error| refused(UpdateError::Filesystem(error)))?;
     hard_link(&finished.image_path(), &partial)
         .map_err(|error| refused(UpdateError::Filesystem(error)))?;
     if let Err(error) = sync_folder(folder).and_then(|()| rename(&partial, image_path)) {
@@ -51,21 +62,66 @@ pub(crate) fn publish(
         .collect())
 }
 
-pub(crate) fn sweep_partial_links(
-    image_path: &Path,
-    generation_images: &[FileIdentity],
-) -> Result<(), UpdateError> {
-    let folder = image_path
-        .parent()
-        .ok_or_else(|| UpdateError::ImagePathHasNoFolder(image_path.to_path_buf()))?;
-    for name in names_that_are_text_in(folder)? {
-        if !is_a_random_name(&name, PARTIAL_LINK_PREFIX) {
+pub(crate) fn remove_partial_links_left(generations: &Generations) -> Result<(), UpdateError> {
+    let root = generations.root();
+    let mut removed_any = false;
+    for name in names_that_are_text_in(root)? {
+        let Some(generation) = name.strip_suffix(PARTIAL_LINK_RECORD_SUFFIX) else {
             continue;
+        };
+        let record = root.join(&name);
+        if let Some(link) = read_the_partial_link(&record)? {
+            remove_the_link_if_it_is_to(generations.image_of(generation).as_deref(), &link)?;
         }
-        let link = folder.join(name);
-        let identity = identity_of(&link).map_err(UpdateError::Filesystem)?;
-        if identity.is_some_and(|identity| generation_images.contains(&identity)) {
-            remove_file(&link).map_err(UpdateError::Filesystem)?;
+        remove_file(&record).map_err(UpdateError::Filesystem)?;
+        removed_any = true;
+    }
+    if removed_any {
+        sync_folder(root).map_err(UpdateError::Filesystem)?;
+    }
+    Ok(())
+}
+
+fn record_the_partial_link(
+    generations: &Generations,
+    generation: &str,
+    link: &Path,
+) -> Result<(), FilesystemError> {
+    let root = generations.root();
+    write_new_read_only_file(
+        &root.join(format!("{generation}{PARTIAL_LINK_RECORD_SUFFIX}")),
+        link.as_os_str().as_bytes(),
+    )?;
+    sync_folder(root)
+}
+
+fn read_the_partial_link(record: &Path) -> Result<Option<PathBuf>, UpdateError> {
+    match read_file_of_at_most(record, LONGEST_RECORDED_PARTIAL_LINK) {
+        Ok(link) => Ok(Some(PathBuf::from(OsStr::from_bytes(&link)))),
+        Err(BoundedReadError::Unreadable(error)) if error.reason.kind() == ErrorKind::NotFound => {
+            Ok(None)
+        }
+        Err(BoundedReadError::Unreadable(error)) => Err(UpdateError::Filesystem(error)),
+        Err(BoundedReadError::LargerThan { path, .. }) => {
+            Err(UpdateError::GenerationRecordMalformed { path })
+        }
+    }
+}
+
+fn remove_the_link_if_it_is_to(image: Option<&Path>, link: &Path) -> Result<(), UpdateError> {
+    let named_as_a_partial_link = link
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| is_a_random_name(name, PARTIAL_LINK_PREFIX));
+    let Some(image) = image.filter(|_| named_as_a_partial_link) else {
+        return Ok(());
+    };
+    let linked = identity_of(link).map_err(UpdateError::Filesystem)?;
+    let generation_image = identity_of(image).map_err(UpdateError::Filesystem)?;
+    if linked.is_some() && linked == generation_image {
+        remove_file(link).map_err(UpdateError::Filesystem)?;
+        if let Some(folder) = link.parent() {
+            sync_folder(folder).map_err(UpdateError::Filesystem)?;
         }
     }
     Ok(())

@@ -246,14 +246,21 @@ impl PreparedFile {
     }
 
     pub fn publish(mut self, contents: &[u8]) -> Result<(), FilesystemError> {
+        self.move_into_place(contents)?;
+        self.sync_its_folder()
+    }
+
+    pub fn move_into_place(&mut self, contents: &[u8]) -> Result<(), FilesystemError> {
         self.file
             .write_all(contents)
             .map_err(failed(Operation::Write, &self.partial))?;
         self.file
             .sync_all()
             .map_err(failed(Operation::Sync, &self.partial))?;
-        std::fs::rename(&self.partial, &self.path)
-            .map_err(failed(Operation::Rename, &self.path))?;
+        std::fs::rename(&self.partial, &self.path).map_err(failed(Operation::Rename, &self.path))
+    }
+
+    pub fn sync_its_folder(&self) -> Result<(), FilesystemError> {
         let directory = self
             .path
             .parent()

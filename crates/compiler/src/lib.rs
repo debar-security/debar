@@ -147,13 +147,17 @@ pub fn compile_to_files(
         Ok(compiled) => compiled,
         Err(error) => return Err(abandoning(outputs.abandon(), error)),
     };
-    let Outputs { image, account } = outputs;
-    if let Err(error) = image.publish(&compilation.image) {
+    let Outputs { mut image, account } = outputs;
+    if let Err(error) = image.move_into_place(&compilation.image) {
+        return Err(abandoning(
+            Outputs { image, account }.abandon(),
+            CompileError::Filesystem(error),
+        ));
+    }
+    if let Err(error) = image.sync_its_folder() {
         return Err(abandoning(account.abandon(), CompileError::Filesystem(error)));
     }
-    account
-        .publish(report.as_bytes())
-        .map_err(CompileError::Filesystem)?;
+    publish_or_abandon(account, report.as_bytes())?;
     Ok(compilation)
 }
 
@@ -171,6 +175,13 @@ fn compiled_within(
         refuse_past(outputs.account.path(), report.as_bytes(), most_bytes)?;
     }
     Ok((compilation, report))
+}
+
+fn publish_or_abandon(mut file: PreparedFile, contents: &[u8]) -> Result<(), CompileError> {
+    if let Err(error) = file.move_into_place(contents) {
+        return Err(abandoning(file.abandon(), CompileError::Filesystem(error)));
+    }
+    file.sync_its_folder().map_err(CompileError::Filesystem)
 }
 
 fn abandoning(abandoned: Result<(), FilesystemError>, error: CompileError) -> CompileError {

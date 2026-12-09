@@ -64,11 +64,7 @@ impl Generations {
             .map_err(UpdateError::Filesystem)?
             .into_iter()
             .filter_map(|name| name.into_string().ok())
-            .filter(|name| {
-                name.len() == NAME_DIGITS
-                    && name.bytes().all(|byte| byte.is_ascii_digit())
-                    && name.parse::<u64>().is_ok()
-            })
+            .filter(|name| is_a_generation_name(name))
             .map(|name| Generation {
                 folder: self.root.join(&name),
                 name,
@@ -86,6 +82,16 @@ impl Generations {
             }
         }
         Ok(None)
+    }
+
+    pub(crate) fn image_of(&self, name: &str) -> Option<PathBuf> {
+        is_a_generation_name(name).then(|| {
+            Generation {
+                folder: self.root.join(name),
+                name: name.to_owned(),
+            }
+            .image_path()
+        })
     }
 
     pub(crate) fn image_identities(&self) -> Result<Vec<FileIdentity>, UpdateError> {
@@ -232,6 +238,12 @@ impl Generation {
         }
         Ok(true)
     }
+}
+
+fn is_a_generation_name(name: &str) -> bool {
+    name.len() == NAME_DIGITS
+        && name.bytes().all(|byte| byte.is_ascii_digit())
+        && name.parse::<u64>().is_ok()
 }
 
 fn parse_record(line: &str) -> Option<DatabaseRecord> {

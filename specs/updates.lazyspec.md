@@ -119,6 +119,7 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - After the updater is killed at any point, `image.path` is either absent or the image of a generation holding its databases.
 - After a generation is published, an update killed at any point leaves that generation's image or a whole newer one.
 
-## A Publication Whose Partial Link Cannot Be Removed Keeps Its Generation Until The Link Is Removed <!-- no-test: failing the unlink after the link succeeds needs a filesystem fault seam -->
+## A Publication Whose Partial Link Cannot Be Removed Keeps Its Generation Until The Link Is Removed
 
 - The next update removes the link, then the generation.
+- This holds when the next update has nothing new to publish, and when the link is in another folder than `image.path`'s.

@@ -167,6 +167,24 @@ fn compiler_that_cannot_confine(compiler: &Path) -> String {
     )
 }
 
+fn compiler_that_pauses(compiler: &Path, milestones: &Path, milestone: &str) -> String {
+    let compile_first = if milestone == "compiled" {
+        format!("'{}' \"$@\" || exit $?\n", compiler.display())
+    } else {
+        String::new()
+    };
+    let reached = milestones.join(milestone);
+    format!(
+        "#!/bin/sh\n\
+         PATH=/usr/bin:/bin\n\
+         {compile_first}\
+         echo reached > '{reached}.writing' && mv '{reached}.writing' '{reached}'\n\
+         while [ ! -e '{reached}.stop' ]; do sleep 0.05; done\n\
+         exit 1\n",
+        reached = reached.display()
+    )
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -1039,6 +1057,48 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
     );
     assert!(whole(&deployment), "{REQUIREMENT}");
 
+    let binaries = release_binaries().unwrap();
+    let programs = deployment.root.join("programs");
+    let milestones = deployment.root.join("milestones");
+    for folder in [&programs, &milestones] {
+        fs::create_dir(folder).unwrap();
+    }
+    let debar = programs.join("debar");
+    fs::copy(&binaries.debar, &debar).unwrap();
+    let compiler = programs.join("debar-compiler");
+    for (round, milestone) in ["compiling", "compiled"].into_iter().enumerate() {
+        fs::write(
+            own.join("own.hdb"),
+            format!("{round:032x}:3:Debar.Milestone.{round}\n"),
+        )
+        .unwrap();
+        fs::write(
+            &compiler,
+            compiler_that_pauses(&binaries.compiler, &milestones, milestone),
+        )
+        .unwrap();
+        fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+        let baseline = deployment.published();
+        let mut child = deployment.command_of(&debar, &[&own_setting]).spawn().unwrap();
+        let reached = milestones.join(milestone);
+        while !reached.exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "{REQUIREMENT}: the update ended before {milestone}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        fs::write(milestones.join(format!("{milestone}.stop")), b"").unwrap();
+        assert_eq!(
+            deployment.published(),
+            baseline,
+            "{REQUIREMENT}: killed at {milestone}"
+        );
+        assert!(whole(&deployment), "{REQUIREMENT}: killed at {milestone}");
+    }
+
     for (round, delay) in [200u64, 1_000, 4_000, 15_000].into_iter().enumerate() {
         fs::write(
             own.join("own.hdb"),
@@ -1299,6 +1359,7 @@ fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
     let generations: Vec<String> = fs::read_dir(deployment.directory.join("generations"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.len() == 20)
         .collect();
     assert!(
         generations.is_empty(),
@@ -1316,28 +1377,66 @@ fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
 }
 
 #[test]
-fn the_sweep_of_abandoned_publication_links_removes_only_links_to_this_store_s_generations() {
-    let deployment = Deployment::new("partial-link-sweep", &["main.cvd", "main-63.cvd.sign"]);
-    let first = deployment.update(&[]);
-    assert_eq!(first.status.code(), Some(0), "{first:?}");
-    let folder = deployment.image_path.parent().unwrap().to_path_buf();
-    let generation_image = deployment
-        .generation_of_the_published_image()
-        .unwrap()
-        .join("compiled")
-        .join("image");
-    let abandoned = folder.join(".debar-publishing-0123456789abcdef");
-    fs::hard_link(&generation_image, &abandoned).unwrap();
-    let another_deployment_s = folder.join(".debar-publishing-fedcba9876543210");
-    fs::write(&another_deployment_s, b"another deployment's image").unwrap();
-    let unrelated = folder.join(".debar-publishing-notes");
-    fs::write(&unrelated, b"the operator's own file").unwrap();
-    let output = deployment.update(&["--update.max-age=1s"]);
-    assert_eq!(output.status.code(), Some(REFUSED), "{output:?}");
-    assert!(!abandoned.exists(), "the abandoned link is swept");
+fn a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until_the_link_is_removed()
+ {
+    const REQUIREMENT: &str = "A Publication Whose Partial Link Cannot Be Removed Keeps Its Generation Until The Link Is Removed";
+    let deployment = Deployment::new("partial-link-left", &["main.cvd", "main-63.cvd.sign"]);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    let elsewhere = deployment.root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::set_permissions(&elsewhere, Permissions::from_mode(0o755)).unwrap();
+    let not_recorded = elsewhere.join(".debar-publishing-fedcba9876543210");
+    fs::write(&not_recorded, b"not this store's link").unwrap();
+    let generations_folder = deployment.directory.join("generations");
+    let mut round = 0_u32;
+    let mut update = |change_own_databases: bool| {
+        if change_own_databases {
+            round += 1;
+            fs::write(
+                own.join("own.hdb"),
+                format!("{}:{round}:{OWN_SIGNATURE_NAME}.{round}\n", "0".repeat(32)),
+            )
+            .unwrap();
+        }
+        let output = deployment.update(&[&own_setting]);
+        assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+        deployment.generation_of_the_published_image().unwrap()
+    };
+    let leave_a_partial_link_to = |generation: &Path| {
+        let name = generation.file_name().unwrap().to_str().unwrap();
+        fs::remove_file(generations_folder.join(format!("{name}.published"))).unwrap();
+        let link = elsewhere.join(".debar-publishing-0123456789abcdef");
+        fs::hard_link(generation.join("compiled").join("image"), &link).unwrap();
+        fs::write(
+            generations_folder.join(format!("{name}.publishing")),
+            link.as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        link
+    };
+
+    update(true);
+    let kept = update(true);
+    let current = update(true);
+    let link = leave_a_partial_link_to(&kept);
+    assert!(kept.is_dir(), "{REQUIREMENT}");
+    assert_eq!(update(false), current, "{REQUIREMENT}: nothing new");
+    assert!(!link.exists(), "{REQUIREMENT}: nothing new, the link goes");
+    assert!(!kept.exists(), "{REQUIREMENT}: nothing new, then the generation");
+
+    let kept = update(true);
+    update(true);
+    let link = leave_a_partial_link_to(&kept);
+    let published = update(true);
+    assert_ne!(published, kept, "{REQUIREMENT}");
+    assert!(!link.exists(), "{REQUIREMENT}: publishing, the link goes");
+    assert!(!kept.exists(), "{REQUIREMENT}: publishing, then the generation");
     assert_eq!(
-        fs::read(&another_deployment_s).unwrap(),
-        b"another deployment's image"
+        fs::read(&not_recorded).unwrap(),
+        b"not this store's link",
+        "{REQUIREMENT}"
     );
-    assert_eq!(fs::read(&unrelated).unwrap(), b"the operator's own file");
 }
