@@ -794,7 +794,8 @@ fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsStr
                 | Value::Threads(_)
                 | Value::Path(_)
                 | Value::Absent
-                | Value::Versions(_) => None,
+                | Value::Versions(_)
+                | Value::SpillSpace(_) => None,
             }
         }
         _ => Some((ValidityMoment::ScanTime, options)),
