@@ -117,6 +117,7 @@ struct Tally {
     stop: Option<ScanStop>,
     stopped_for: Cell<Option<StopReason>>,
     charged_instead: RefCell<Option<WorkMeter>>,
+    redirected: Cell<bool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -176,6 +177,7 @@ impl WorkMeter {
                 stop,
                 stopped_for: Cell::new(None),
                 charged_instead: RefCell::new(None),
+                redirected: Cell::new(false),
             }),
             allowed,
             allowed_parts,
@@ -328,9 +330,10 @@ impl WorkMeter {
     #[inline]
     fn charge_parts_within_the_budget(&self, parts: u64) -> Result<(), InputError> {
         if !self.tally.charging.get() {
-            return self.charged_instead().map_or(Ok(()), |instead| {
-                instead.charge_parts_within_the_budget(parts)
-            });
+            if self.tally.redirected.get() {
+                return self.charged_to_the_meter_instead_within_its_budget(parts);
+            }
+            return Ok(());
         }
         let spent = self.tally.spent_parts.get().saturating_add(parts);
         if spent > self.tally.checked_past.get() {
@@ -377,21 +380,44 @@ impl WorkMeter {
             self.tally
                 .spent_parts
                 .set(self.tally.spent_parts.get().saturating_add(parts));
-        } else if let Some(instead) = self.charged_instead() {
+        } else if self.tally.redirected.get() {
+            self.charged_to_the_meter_instead(parts);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn charged_to_the_meter_instead(&self, parts: u64) {
+        if let Some(instead) = self.meter_charged_instead() {
             instead.charge_parts(parts);
         }
     }
 
     #[cold]
     #[inline(never)]
+    fn charged_to_the_meter_instead_within_its_budget(&self, parts: u64) -> Result<(), InputError> {
+        self.meter_charged_instead().map_or(Ok(()), |instead| {
+            instead.charge_parts_within_the_budget(parts)
+        })
+    }
+
+    #[inline]
     fn charged_instead(&self) -> Option<WorkMeter> {
-        self.tally.charged_instead.borrow().clone()
+        if !self.tally.redirected.get() {
+            return None;
+        }
+        self.meter_charged_instead()
     }
 
     #[cold]
     #[inline(never)]
+    fn meter_charged_instead(&self) -> Option<WorkMeter> {
+        self.tally.charged_instead.borrow().clone()
+    }
+
+    #[inline]
     fn is_charging_instead(&self) -> bool {
-        self.tally.charged_instead.borrow().is_some()
+        self.tally.redirected.get()
     }
 
     fn charges_reach(&self, tally: &Rc<Tally>) -> bool {
@@ -459,29 +485,17 @@ impl WorkMeter {
     #[must_use]
     #[inline]
     pub fn ran_out(&self) -> bool {
-        if !self.tally.charging.get() {
-            return self.ran_out_while_not_charging();
-        }
-        self.ran_out_of_its_own()
-    }
-
-    #[inline]
-    fn ran_out_of_its_own(&self) -> bool {
-        self.tally.spent_parts.get() > self.tally.checked_past.get() && self.ran_out_at_a_check()
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn ran_out_while_not_charging(&self) -> bool {
-        match self.charged_instead() {
-            Some(instead) => instead.ran_out(),
-            None => self.ran_out_of_its_own(),
-        }
+        self.tally.spent_parts.get() >= self.tally.checked_past.get() && self.ran_out_at_a_check()
     }
 
     #[cold]
     #[inline(never)]
     fn ran_out_at_a_check(&self) -> bool {
+        if !self.tally.charging.get()
+            && let Some(instead) = self.charged_instead()
+        {
+            return instead.ran_out();
+        }
         if self.stop_seen_now().is_some() {
             return true;
         }
@@ -505,22 +519,37 @@ impl WorkMeter {
 struct ChargingRestored<'t> {
     tally: &'t Tally,
     was_charging: bool,
-    was_instead: Option<WorkMeter>,
+    was_instead: Option<(Option<WorkMeter>, u64)>,
 }
 
 impl<'t> ChargingRestored<'t> {
     fn after(tally: &'t Tally, instead: Option<WorkMeter>) -> Self {
+        let was_charging = tally.charging.replace(false);
+        let was_instead = if instead.is_none() && !tally.redirected.get() {
+            None
+        } else {
+            let was_checked_past = tally.checked_past.get();
+            if instead.is_some() {
+                tally.checked_past.set(0);
+            }
+            tally.redirected.set(instead.is_some());
+            Some((tally.charged_instead.replace(instead), was_checked_past))
+        };
         Self {
             tally,
-            was_charging: tally.charging.replace(false),
-            was_instead: tally.charged_instead.replace(instead),
+            was_charging,
+            was_instead,
         }
     }
 }
 
 impl Drop for ChargingRestored<'_> {
     fn drop(&mut self) {
-        *self.tally.charged_instead.borrow_mut() = self.was_instead.take();
+        if let Some((was_instead, was_checked_past)) = self.was_instead.take() {
+            self.tally.redirected.set(was_instead.is_some());
+            *self.tally.charged_instead.borrow_mut() = was_instead;
+            self.tally.checked_past.set(was_checked_past);
+        }
         self.tally.charging.set(self.was_charging);
     }
 }
