@@ -6,26 +6,39 @@ mod file_results;
 mod image_check;
 mod matched_content_lines;
 mod scan_measurement;
+mod scan_permits;
+mod scanner;
 mod setting_values;
 mod settings_listing;
 mod settings_table;
 
-pub use comparison_report::{
-    ComparisonReportError, ReadyImageError, ready_image, write_comparison_report,
-};
+pub use debar_platform::threads::{Continue, ThreadsError};
+pub use debar_platform::walk::SkipReason;
 pub use effective_settings::{
-    CommandSettings, EffectiveSetting, EffectiveSettings, GivenSettings, SettingsError, Source,
+    EffectiveSetting, EffectiveSettings, GivenSettings, PerScanRefusal, SettingsError, Source,
 };
 pub use file_results::{
-    FileErrorKind, FileResult, NotScanned, Outcome, Provenance, ScanEnd, file_result, image_digest,
-    json_line, scan_exit_code, scan_paths, terminal_safe, text_line,
+    FileErrorKind, FileResult, FileVerdict, NotScanned, NotScannedCause, ObjectInTheScan, Outcome,
+    Provenance, WhatWasNotScanned, json_line, text_line,
 };
-pub use image_check::check_image_as_a_scanner_would;
-pub use matched_content_lines::{MatchedContentError, matched_content_lines};
-pub use scan_measurement::{ScanMeasurementError, measure_scan};
-pub use setting_values::{Amount, Kind, OutputFormat, Threads, Value, ValueNotTaken};
+pub use scanner::{Image, ImageError, PerScanSettings, Scanner};
+pub use setting_values::{
+    Amount, Kind, Level, OutputFormat, Threads, Value, ValueNotTaken, WrittenValue,
+};
 pub use settings_listing::{Listing, settings_listing};
 pub use settings_table::{
     Applies, Bound, DEFAULT_IMAGE_COPY_DIRECTORY, PerRequest, Scope, Setting, SettingId,
     settings_table,
 };
+
+#[doc(hidden)]
+pub mod commands {
+    pub use crate::comparison_report::{
+        ComparisonReportError, ReadyImageError, ready_image, write_comparison_report,
+    };
+    pub use crate::effective_settings::CommandSettings;
+    pub use crate::file_results::{ScanEnd, file_result, scan_exit_code, terminal_safe};
+    pub use crate::image_check::check_image_as_a_scanner_would;
+    pub use crate::matched_content_lines::{MatchedContentError, matched_content_lines};
+    pub use crate::scan_measurement::{ScanMeasurementError, measure_scan};
+}

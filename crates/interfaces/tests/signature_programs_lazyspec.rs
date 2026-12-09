@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use debar::commands::file_result;
+use debar::{FileResult, Provenance, json_line, text_line};
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Expression, Image, ImageBuilder, Indicator,
     KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte, NameClasses,
@@ -10,7 +12,6 @@ use debar_image::{
     ProgramKind, ProgramRules, RecognitionRank, SignatureGroup, SignatureProgram, Subsignature,
     TypingRules,
 };
-use debar_interfaces::{FileResult, Provenance, file_result, json_line, text_line};
 use debar_scan::{ScanSettings, Unobserved, Verdict, scan};
 use serde_json::{Value, json};
 

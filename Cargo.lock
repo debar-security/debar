@@ -6,6 +6,7 @@ version = 4
 name = "acceptance"
 version = "0.0.0"
 dependencies = [
+ "debar",
  "flate2",
  "lzma-rust2",
  "md-5",
@@ -187,6 +188,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "debar"
+version = "0.0.0"
+dependencies = [
+ "debar-formats",
+ "debar-image",
+ "debar-matching",
+ "debar-platform",
+ "debar-scan",
+ "debar-updater",
+ "flate2",
+ "lzma-rust2",
+ "ppmd-rust",
+ "regex-syntax",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "debar-clamav-signatures"
 version = "0.0.0"
 dependencies = [
@@ -249,25 +269,6 @@ dependencies = [
  "regex-syntax",
  "sha2",
  "zerocopy",
-]
-
-[[package]]
-name = "debar-interfaces"
-version = "0.0.0"
-dependencies = [
- "debar-formats",
- "debar-image",
- "debar-matching",
- "debar-platform",
- "debar-scan",
- "debar-updater",
- "flate2",
- "lzma-rust2",
- "ppmd-rust",
- "regex-syntax",
- "serde_json",
- "sha2",
- "toml",
 ]
 
 [[package]]
