@@ -93,6 +93,15 @@ impl fmt::Display for ReadyImageError {
     }
 }
 
+impl std::error::Error for ReadyImageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Mapping(error) => Some(error),
+            Self::Image(error) => Some(error),
+        }
+    }
+}
+
 pub fn ready_image(mapped: &MappedFile) -> Result<Image<'_>, ReadyImageError> {
     mapped
         .advise(0..mapped.bytes().len(), ExpectedAccess::Random)
@@ -280,6 +289,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::LargestVbaModule => "vba-module-size",
         Limit::MostDecodedScriptBytes => "decoded-script-size",
         Limit::MostProducedBytesHeld => "held-bytes",
+        Limit::SpillSpace => "spill-space",
         Limit::LargestDecoderHistory => "decoder",
         Limit::LargestDecodedFolder => "decoded-folder-size",
         Limit::UndecodedCompression => "undecoded-compression",

@@ -12,6 +12,7 @@ lzma-rust2 = { workspace = true, features = ["encoder"] }
 ppmd-rust.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+debar.workspace = true
 
 [dev-dependencies]
 md-5.workspace = true

@@ -8,6 +8,7 @@ pub enum Limit {
     LargestVbaModule,
     MostDecodedScriptBytes,
     MostProducedBytesHeld,
+    SpillSpace,
     LargestDecoderHistory,
     LargestDecodedFolder,
     UndecodedCompression,

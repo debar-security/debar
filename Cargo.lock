@@ -6,6 +6,7 @@ version = 4
 name = "acceptance"
 version = "0.0.0"
 dependencies = [
+ "debar",
  "flate2",
  "lzma-rust2",
  "md-5",
@@ -187,6 +188,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "debar"
+version = "0.0.0"
+dependencies = [
+ "debar-formats",
+ "debar-image",
+ "debar-matching",
+ "debar-platform",
+ "debar-scan",
+ "debar-updater",
+ "flate2",
+ "lzma-rust2",
+ "ppmd-rust",
+ "regex-syntax",
+ "self_cell",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "debar-clamav-signatures"
 version = "0.0.0"
 dependencies = [
@@ -249,25 +270,6 @@ dependencies = [
  "regex-syntax",
  "sha2",
  "zerocopy",
-]
-
-[[package]]
-name = "debar-interfaces"
-version = "0.0.0"
-dependencies = [
- "debar-formats",
- "debar-image",
- "debar-matching",
- "debar-platform",
- "debar-scan",
- "debar-updater",
- "flate2",
- "lzma-rust2",
- "ppmd-rust",
- "regex-syntax",
- "serde_json",
- "sha2",
- "toml",
 ]
 
 [[package]]
@@ -556,6 +558,12 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "self_cell"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
 name = "serde"

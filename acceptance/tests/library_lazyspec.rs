@@ -1,0 +1,650 @@
+#![forbid(unsafe_code)]
+
+use std::fs::File;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use acceptance::xz_files::{Check, xz_file};
+use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::{
+    CompiledImage, Outcome, compile, release_binaries, scratch_directory, write_file,
+};
+use debar::{
+    Amount, Bound, Continue, EffectiveSettings, FileResult, GivenSettings, Image, Kind, PerRequest,
+    PerScanRefusal, PerScanSettings, Provenance, Scanner, Setting, Value, WrittenValue, json_line,
+    settings_table,
+};
+use serde_json::Value as Json;
+
+type Checked<T> = Outcome<T>;
+
+const DATABASE: &str = "Test.Body:0:*:42434445\nTest.Other:0:*:4f544852\n";
+const TYPES: &str =
+    "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ\n";
+const DETECTION: &str = "Test.Body.UNOFFICIAL";
+const OTHER_DETECTION: &str = "Test.Other.UNOFFICIAL";
+const DETECTED: &[u8] = b"a file holding BCDE among other bytes";
+const OTHER: &[u8] = b"a file holding OTHR among other bytes";
+const LONGEST_WAIT: Duration = Duration::from_secs(120);
+const DECODED_PAST_A_MEBIBYTE: usize = 2 << 20;
+const JUST_PAST_THE_STREAM_HOLD: usize = (16 << 20) + 1;
+const PAST_THE_STREAM_HOLD: usize = 20 << 20;
+const PAST_A_FILE_SIZE_PAST_THE_HOLD: usize = 21 << 20;
+
+fn image(test: &str) -> Checked<(PathBuf, CompiledImage)> {
+    let directory = scratch_directory(test)?;
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases)?;
+    write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
+    write_file(&databases.join("types.ftm"), TYPES.as_bytes())?;
+    let compiled = compile(&databases, &directory, "library")?;
+    let files = directory.join("files");
+    std::fs::create_dir(&files)?;
+    Ok((files, compiled))
+}
+
+fn settings(command_line: &[(&str, &str)]) -> Checked<EffectiveSettings> {
+    Ok(EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: given(command_line),
+    })?)
+}
+
+fn given(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+fn opened(path: &Path) -> Checked<OwnedFd> {
+    Ok(OwnedFd::from(File::open(path)?))
+}
+
+fn results_of_paths(
+    per_scan: &PerScanSettings<'_>,
+    paths: Vec<PathBuf>,
+) -> Checked<Vec<(FileResult, Provenance)>> {
+    let mut results = Vec::new();
+    per_scan.scan_paths(
+        paths,
+        |result, provenance| {
+            results.push((result.clone(), provenance.clone()));
+            Continue::Next
+        },
+        |_, _| {},
+    )?;
+    Ok(results)
+}
+
+fn record((result, provenance): &(FileResult, Provenance)) -> Checked<Json> {
+    Ok(serde_json::from_str(&json_line(result, provenance))?)
+}
+
+fn without_path(mut record: Json) -> Json {
+    if let Some(fields) = record.as_object_mut() {
+        fields.remove("path");
+    }
+    record
+}
+
+fn debar_scan_record(image: &Path, file: &Path) -> Checked<Json> {
+    let output = Command::new(&release_binaries()?.debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(file)
+        .output()?;
+    let line = String::from_utf8(output.stdout)?;
+    Ok(serde_json::from_str(line.trim_end())?)
+}
+
+fn past_the_stream_hold() -> Vec<u8> {
+    let mut contents = DETECTED.to_vec();
+    contents.resize(PAST_THE_STREAM_HOLD, b'.');
+    contents
+}
+
+#[test]
+fn the_library_gives_a_file_the_same_result_through_a_path_an_opened_file_or_a_stream()
+-> Checked<()> {
+    const REQUIREMENT: &str =
+        "The Library Gives A File The Same Result Through A Path, An Opened File Or A Stream";
+    let (files, compiled) = image("library-ways-in")?;
+    let detected = files.join("detected");
+    write_file(&detected, DETECTED)?;
+    let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
+    let scanner = Scanner::new(&opened_image, settings(&[])?)?;
+    let per_scan = scanner.per_scan_settings(&[])?;
+
+    let through_the_path = results_of_paths(&per_scan, vec![detected.clone()])?;
+    let [through_the_path] = through_the_path.as_slice() else {
+        return Err(format!("{REQUIREMENT}: one result expected, got {through_the_path:?}").into());
+    };
+    let through_the_opened_file =
+        per_scan.scan_opened_file(opened(&detected)?, PathBuf::from("handed in"));
+    let through_a_stream = per_scan.scan_stream(&mut &DETECTED[..], PathBuf::from("streamed"));
+
+    let by_path = record(through_the_path)?;
+    assert_eq!(by_path["verdict"], "detected", "{REQUIREMENT}: {by_path}");
+    assert_eq!(by_path["detections"][0]["name"], DETECTION, "{REQUIREMENT}");
+    let by_opened_file = record(&through_the_opened_file)?;
+    let by_stream = record(&through_a_stream)?;
+    assert_eq!(by_opened_file["path"], "handed in", "{REQUIREMENT}");
+    assert_eq!(by_stream["path"], "streamed", "{REQUIREMENT}");
+    assert_eq!(
+        without_path(by_path.clone()),
+        without_path(by_opened_file),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        without_path(by_path.clone()),
+        without_path(by_stream),
+        "{REQUIREMENT}"
+    );
+
+    let (by_the_library, by_debar_scan) =
+        content_not_scanned_records(&per_scan, &compiled.image, &files)?;
+    assert_eq!(
+        by_the_library["findings"][0]["cause"], "encrypted",
+        "{REQUIREMENT}: {by_the_library}"
+    );
+    assert_eq!(by_the_library, by_debar_scan, "{REQUIREMENT}");
+
+    let written = debar_scan_record(&compiled.image, &detected)?;
+    assert_eq!(by_path["image"], written["image"], "{REQUIREMENT}");
+    assert_eq!(by_path["settings"], written["settings"], "{REQUIREMENT}");
+
+    let held_too_long = a_stream_past_its_hold(&per_scan)?;
+    assert_eq!(
+        held_too_long["error"]["kind"], "stream-too-large",
+        "{REQUIREMENT}: {held_too_long}"
+    );
+    assert_eq!(
+        held_too_long["error"]["retryable"], false,
+        "{REQUIREMENT}: {held_too_long}"
+    );
+    assert!(
+        held_too_long.get("verdict").is_none(),
+        "{REQUIREMENT}: {held_too_long}"
+    );
+
+    for (file_size, length) in [
+        ("1MiB", PAST_THE_STREAM_HOLD),
+        ("16MiB", JUST_PAST_THE_STREAM_HOLD),
+        ("20MiB", PAST_A_FILE_SIZE_PAST_THE_HOLD),
+    ] {
+        let (as_a_file, as_a_stream) =
+            file_and_stream_results(&scanner, &files, &[("limits.file-size", file_size)], length)?;
+        assert_eq!(
+            as_a_file["verdict"], "incomplete",
+            "{REQUIREMENT}: limits.file-size={file_size}, {length} bytes: {as_a_file}"
+        );
+        assert_eq!(
+            as_a_file["findings"][0]["setting"], "limits.file-size",
+            "{REQUIREMENT}: limits.file-size={file_size}, {length} bytes: {as_a_file}"
+        );
+        assert_eq!(
+            as_a_stream, as_a_file,
+            "{REQUIREMENT}: limits.file-size={file_size}, {length} bytes"
+        );
+    }
+
+    let failing = a_stream_failing_past_its_file_size(&scanner)?;
+    assert_eq!(failing["verdict"], "incomplete", "{REQUIREMENT}: {failing}");
+    assert_eq!(
+        failing["findings"][0]["setting"], "limits.file-size",
+        "{REQUIREMENT}: {failing}"
+    );
+
+    let endless = a_stream_that_never_ends(&opened_image)?;
+    assert_eq!(endless["verdict"], "incomplete", "{REQUIREMENT}: {endless}");
+    assert_eq!(
+        endless["findings"][0]["setting"], "limits.reads-per-scanned-byte",
+        "{REQUIREMENT}: {endless}"
+    );
+
+    let (as_a_file, as_a_stream) =
+        file_and_stream_results(&scanner, &files, &[("limits.scan-size", "1KiB")], 64 << 10)?;
+    assert!(
+        as_a_file.get("verdict").is_some(),
+        "{REQUIREMENT}: {as_a_file}"
+    );
+    assert_eq!(
+        as_a_stream, as_a_file,
+        "{REQUIREMENT}: limits.scan-size=1KiB"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_opened_file_that_is_not_a_regular_file_gets_an_error_record_before_any_read() -> Checked<()> {
+    const REQUIREMENT: &str =
+        "An Opened File That Is Not A Regular File Gets An Error Record Before Any Read";
+    let (files, compiled) = image("library-opened-not-a-file")?;
+    let fifo = files.join("fifo");
+    if !Command::new("mkfifo").arg(&fifo).status()?.success() {
+        return Err(format!("mkfifo {} failed", fifo.display()).into());
+    }
+    let opened_image: &'static Image =
+        Box::leak(Box::new(Image::open(&compiled.image, &settings(&[])?)?));
+    let (sent, received) = mpsc::channel();
+    let directory = files.clone();
+    thread::spawn(move || {
+        let records = (|| -> Checked<Vec<Json>> {
+            let scanner = Scanner::new(opened_image, settings(&[])?)?;
+            let per_scan = scanner.per_scan_settings(&[])?;
+            let (socket, _peer) = UnixStream::pair()?;
+            let descriptors = [
+                OwnedFd::from(File::options().read(true).write(true).open(&fifo)?),
+                OwnedFd::from(File::open(&directory)?),
+                OwnedFd::from(socket),
+            ];
+            descriptors
+                .into_iter()
+                .map(|descriptor| {
+                    record(&per_scan.scan_opened_file(descriptor, PathBuf::from("handed in")))
+                })
+                .collect()
+        })();
+        let _ = sent.send(records.map_err(|failure| failure.0));
+    });
+    let records = received
+        .recv_timeout(LONGEST_WAIT)
+        .map_err(|_| format!("{REQUIREMENT}: a scan of an opened descriptor did not end"))??;
+    assert_eq!(records.len(), 3, "{REQUIREMENT}");
+    for (record, handed_in) in records.iter().zip(["FIFO", "directory", "socket"]) {
+        assert_eq!(
+            record["error"]["kind"], "not-a-file",
+            "{REQUIREMENT}: {handed_in}: {record}"
+        );
+        assert!(
+            record.get("verdict").is_none(),
+            "{REQUIREMENT}: {handed_in}: {record}"
+        );
+    }
+    Ok(())
+}
+
+fn bare(written: &WrittenValue) -> String {
+    match written {
+        WrittenValue::Text(text) => text.clone(),
+        WrittenValue::Number(number) => number.to_string(),
+        WrittenValue::Switch(on) => on.to_string(),
+    }
+}
+
+fn bounded(setting: &Setting) -> Value {
+    match setting.kind.default_value() {
+        Value::Amount(Amount::Unbounded) => Value::Amount(Amount::Bounded(1000)),
+        bounded => bounded,
+    }
+}
+
+fn one_more(setting: &Setting, value: &Value) -> Checked<String> {
+    let more = match value {
+        Value::Amount(Amount::Bounded(amount)) => {
+            Value::Amount(Amount::Bounded(amount.saturating_add(1)))
+        }
+        Value::Count(count) => Value::Count(count.saturating_add(1)),
+        Value::Depth(level) => return Ok(level.get().saturating_add(1).to_string()),
+        other => return Err(format!("{} is not a bound: {other:?}", setting.name()).into()),
+    };
+    Ok(bare(&setting.kind.written(more)))
+}
+
+#[test]
+fn settings_per_scan_tighten_a_bound_and_never_lift_one_past_the_processs_own() -> Checked<()> {
+    const REQUIREMENT: &str =
+        "Settings Per Scan Tighten A Bound And Never Lift One Past The Process's Own";
+    let (files, compiled) = image("library-per-scan-settings")?;
+    let detected = files.join("detected");
+    write_file(&detected, DETECTED)?;
+    let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
+
+    every_row_tightens_only(&opened_image)?;
+
+    let scanner = Scanner::new(&opened_image, settings(&[("limits.file-size", "1KiB")])?)?;
+    let refused = scanner
+        .per_scan_settings(&given(&[("threads.scans", "1")]))
+        .err()
+        .ok_or(format!(
+            "{REQUIREMENT}: threads.scans was taken for one scan"
+        ))?;
+    assert!(
+        refused.to_string().contains("threads.scans"),
+        "{REQUIREMENT}: {refused}"
+    );
+    for lifted in ["2KiB", "unbounded"] {
+        let refused = scanner
+            .per_scan_settings(&given(&[("limits.file-size", lifted)]))
+            .err()
+            .ok_or(format!(
+                "{REQUIREMENT}: limits.file-size={lifted} was taken"
+            ))?;
+        let refusal = refused.to_string();
+        assert!(
+            refusal.contains("limits.file-size") && refusal.contains("1KiB"),
+            "{REQUIREMENT}: {refusal}"
+        );
+    }
+
+    let own = scanner.per_scan_settings(&[])?;
+    let tightened = scanner.per_scan_settings(&given(&[
+        ("limits.file-size", "4B"),
+        ("matching.every-match", "true"),
+    ]))?;
+    let tight = record(&tightened.scan_opened_file(opened(&detected)?, detected.clone()))?;
+    assert_eq!(tight["verdict"], "incomplete", "{REQUIREMENT}: {tight}");
+    assert_eq!(
+        tight["findings"][0]["setting"], "limits.file-size",
+        "{REQUIREMENT}: {tight}"
+    );
+    let untouched = record(&own.scan_opened_file(opened(&detected)?, detected.clone()))?;
+    assert_eq!(
+        untouched["verdict"], "detected",
+        "{REQUIREMENT}: {untouched}"
+    );
+    assert_ne!(tight["settings"], untouched["settings"], "{REQUIREMENT}");
+
+    let narrow = Scanner::new(&opened_image, settings(&[("limits.file-size", "4B")])?)?;
+    let wide = Scanner::new(&opened_image, settings(&[])?)?;
+    let of_the_narrow = narrow.per_scan_settings(&[])?;
+    let of_the_wide = wide.per_scan_settings(&[])?;
+    let narrowly = record(&of_the_narrow.scan_opened_file(opened(&detected)?, detected.clone()))?;
+    let widely = record(&of_the_wide.scan_opened_file(opened(&detected)?, detected.clone()))?;
+    assert_eq!(
+        narrowly["verdict"], "incomplete",
+        "{REQUIREMENT}: {narrowly}"
+    );
+    assert_eq!(widely["verdict"], "detected", "{REQUIREMENT}: {widely}");
+    assert_ne!(narrowly["settings"], widely["settings"], "{REQUIREMENT}");
+    Ok(())
+}
+
+#[test]
+fn the_library_reports_each_detection_as_made_beside_the_set_of_names() -> Checked<()> {
+    const REQUIREMENT: &str = "The Library Reports Each Detection As Made, Beside The Set Of Names";
+    let (files, compiled) = image("library-detections-as-made")?;
+    let archive = files.join("three.zip");
+    write_file(
+        &archive,
+        &zip_archive(&[
+            Member::deflated("first", OTHER),
+            Member::deflated("second", DETECTED),
+            Member::deflated("third", OTHER),
+        ]),
+    )?;
+    let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
+    let scanner = Scanner::new(
+        &opened_image,
+        settings(&[("matching.every-match", "true")])?,
+    )?;
+    let per_scan = scanner.per_scan_settings(&[])?;
+    let with_its_provenance = per_scan.scan_opened_file(opened(&archive)?, archive.clone());
+    let result = &with_its_provenance.0;
+
+    assert_eq!(
+        result.detections(),
+        vec![OTHER_DETECTION, DETECTION],
+        "{REQUIREMENT}"
+    );
+    let as_made = result.detections_as_made();
+    assert!(
+        as_made.starts_with(&[
+            OTHER_DETECTION.to_owned(),
+            DETECTION.to_owned(),
+            OTHER_DETECTION.to_owned()
+        ]),
+        "{REQUIREMENT}: {as_made:?}"
+    );
+    assert!(
+        as_made
+            .iter()
+            .all(|name| name == OTHER_DETECTION || name == DETECTION),
+        "{REQUIREMENT}: {as_made:?}"
+    );
+    let written = record(&with_its_provenance)?;
+    assert_eq!(
+        written["detections"],
+        serde_json::json!([{ "name": OTHER_DETECTION }, { "name": DETECTION }]),
+        "{REQUIREMENT}: {written}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_result_reaches_its_caller_only_after_its_files_scan_has_ended() -> Checked<()> {
+    const REQUIREMENT: &str = "A Result Reaches Its Caller Only After Its File's Scan Has Ended";
+    let (files, compiled) = image("library-callbacks")?;
+    let mut contents: Vec<u8> = (0..DECODED_PAST_A_MEBIBYTE)
+        .map(|at| b'a' + u8::try_from(at % 23).unwrap_or(0))
+        .collect();
+    contents.extend_from_slice(b"BCDE");
+    let packed = xz_file(&contents, Check::Crc32);
+    let named: Vec<PathBuf> = (0..3)
+        .map(|index| files.join(format!("packed-{index}.xz")))
+        .collect();
+    for path in &named {
+        write_file(path, &packed)?;
+    }
+    let opened_image: &'static Image =
+        Box::leak(Box::new(Image::open(&compiled.image, &settings(&[])?)?));
+    for scans_at_once in ["1", "2"] {
+        let spill_directory = files.join(format!("spill-{scans_at_once}"));
+        std::fs::create_dir(&spill_directory)?;
+        let verdicts = results_scanned_again_from_each_result(
+            opened_image,
+            &[
+                ("memory.produced-bytes", "0B"),
+                ("threads.scans", scans_at_once),
+                ("spill.directory", &spill_directory.display().to_string()),
+            ],
+            named.clone(),
+            packed.clone(),
+        )?;
+        assert!(
+            std::fs::read_dir(&spill_directory)?.next().is_some(),
+            "{REQUIREMENT}: threads.scans={scans_at_once}: nothing was spilled"
+        );
+        assert_eq!(
+            verdicts.len(),
+            3,
+            "{REQUIREMENT}: threads.scans={scans_at_once}"
+        );
+        for (named, again, elsewhere) in verdicts {
+            for result in [named, again, elsewhere?] {
+                assert_eq!(
+                    result.detections(),
+                    vec![DETECTION],
+                    "{REQUIREMENT}: threads.scans={scans_at_once}: {result:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+type ScannedAgain = (FileResult, FileResult, Result<FileResult, &'static str>);
+
+fn results_scanned_again_from_each_result(
+    opened_image: &'static Image,
+    process_settings: &[(&str, &str)],
+    named: Vec<PathBuf>,
+    packed: Vec<u8>,
+) -> Checked<Vec<ScannedAgain>> {
+    const REQUIREMENT: &str = "A Result Reaches Its Caller Only After Its File's Scan Has Ended";
+    let scanner = Scanner::new(opened_image, settings(process_settings)?)?;
+    let (finished, ended) = mpsc::channel();
+    thread::spawn(move || {
+        let per_scan = match scanner.per_scan_settings(&[]) {
+            Ok(per_scan) => per_scan,
+            Err(refused) => {
+                let _ = finished.send((Err(refused.to_string()), Vec::new()));
+                return;
+            }
+        };
+        let mut verdicts = Vec::new();
+        let walk_ended = per_scan.scan_paths(
+            named,
+            |result, _| {
+                let (on_this_thread, _) =
+                    per_scan.scan_stream(&mut packed.as_slice(), PathBuf::from("again"));
+                let on_another_thread = thread::scope(|inner| {
+                    inner
+                        .spawn(|| {
+                            per_scan
+                                .scan_stream(&mut packed.as_slice(), PathBuf::from("elsewhere"))
+                                .0
+                        })
+                        .join()
+                });
+                verdicts.push((
+                    result.clone(),
+                    on_this_thread,
+                    on_another_thread.map_err(|_| "a scan panicked"),
+                ));
+                Continue::Next
+            },
+            |_, _| {},
+        );
+        let _ = finished.send((walk_ended.map_err(|error| error.to_string()), verdicts));
+    });
+    let (walk_ended, verdicts) = ended
+        .recv_timeout(LONGEST_WAIT)
+        .map_err(|_| format!("{REQUIREMENT}: the scans did not finish"))?;
+    walk_ended?;
+    Ok(verdicts)
+}
+
+fn every_row_tightens_only(opened_image: &Image) -> Checked<()> {
+    const REQUIREMENT: &str =
+        "Settings Per Scan Tighten A Bound And Never Lift One Past The Process's Own";
+    for setting in settings_table() {
+        let name = setting.name();
+        match (setting.per_request, setting.bound) {
+            (PerRequest::NotAllowed, _) => {
+                let scanner = Scanner::new(opened_image, settings(&[])?)?;
+                let default = bare(&setting.kind.written(setting.kind.default_value()));
+                let refused = scanner.per_scan_settings(&given(&[(&name, &default)]));
+                assert!(
+                    matches!(refused, Err(PerScanRefusal::NotSettablePerScan { .. })),
+                    "{REQUIREMENT}: {name} was taken for one scan"
+                );
+            }
+            (PerRequest::Allowed, Bound::Ceiling { .. }) => {
+                let process = bounded(&setting);
+                let process_text = bare(&setting.kind.written(process.clone()));
+                let scanner = Scanner::new(opened_image, settings(&[(&name, &process_text)])?)?;
+                assert!(
+                    scanner
+                        .per_scan_settings(&given(&[(&name, &process_text)]))
+                        .is_ok(),
+                    "{REQUIREMENT}: {name}={process_text}, the process's own, was refused"
+                );
+                for lifted in [one_more(&setting, &process)?, "unbounded".to_owned()] {
+                    assert!(
+                        scanner
+                            .per_scan_settings(&given(&[(&name, &lifted)]))
+                            .is_err(),
+                        "{REQUIREMENT}: {name}={lifted} was taken over the process's {process_text}"
+                    );
+                }
+            }
+            (PerRequest::Allowed, Bound::NotABound) => {
+                let scanner = Scanner::new(opened_image, settings(&[])?)?;
+                assert!(
+                    matches!(setting.kind, Kind::Switch { .. }),
+                    "{REQUIREMENT}: {name} is set per request and is neither a bound nor a switch"
+                );
+                for on in ["true", "false"] {
+                    assert!(
+                        scanner.per_scan_settings(&given(&[(&name, on)])).is_ok(),
+                        "{REQUIREMENT}: {name}={on} was refused"
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn file_and_stream_results(
+    scanner: &Scanner,
+    files: &Path,
+    per_scan_settings: &[(&str, &str)],
+    length: usize,
+) -> Checked<(Json, Json)> {
+    let mut contents = DETECTED.to_vec();
+    contents.resize(length, b'.');
+    let file = files.join(format!("{length}-bytes"));
+    write_file(&file, &contents)?;
+    let per_scan = scanner.per_scan_settings(&given(per_scan_settings))?;
+    let as_a_file = record(&per_scan.scan_opened_file(opened(&file)?, PathBuf::from("compared")))?;
+    let as_a_stream =
+        record(&per_scan.scan_stream(&mut contents.as_slice(), PathBuf::from("compared")))?;
+    Ok((as_a_file, as_a_stream))
+}
+
+fn a_stream_that_never_ends(opened_image: &Image) -> Checked<Json> {
+    let scanner = Scanner::new(
+        opened_image,
+        settings(&[("limits.file-size", "1TiB"), ("limits.scan-size", "1MiB")])?,
+    )?;
+    let per_scan = scanner.per_scan_settings(&[])?;
+    record(&per_scan.scan_stream(&mut std::io::repeat(b'.'), PathBuf::from("endless")))
+}
+
+struct FailingAfter(u64);
+
+impl std::io::Read for FailingAfter {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if self.0 == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        }
+        let read = usize::try_from(self.0).map_or(into.len(), |left| left.min(into.len()));
+        into.iter_mut().take(read).for_each(|byte| *byte = b'.');
+        self.0 = self
+            .0
+            .saturating_sub(u64::try_from(read).unwrap_or(u64::MAX));
+        Ok(read)
+    }
+}
+
+fn a_stream_failing_past_its_file_size(scanner: &Scanner) -> Checked<Json> {
+    let per_scan = scanner.per_scan_settings(&given(&[("limits.file-size", "1MiB")]))?;
+    record(&per_scan.scan_stream(&mut FailingAfter(2 << 20), PathBuf::from("failing")))
+}
+
+fn content_not_scanned_records(
+    per_scan: &PerScanSettings<'_>,
+    image: &Path,
+    files: &Path,
+) -> Checked<(Json, Json)> {
+    let archive = files.join("encrypted.zip");
+    write_file(
+        &archive,
+        &zip_archive(&[Member {
+            encrypted: true,
+            ..Member::deflated("locked", DETECTED)
+        }]),
+    )?;
+    let results = results_of_paths(per_scan, vec![archive.clone()])?;
+    let [result] = results.as_slice() else {
+        return Err(format!("one result expected, got {results:?}").into());
+    };
+    Ok((record(result)?, debar_scan_record(image, &archive)?))
+}
+
+fn a_stream_past_its_hold(per_scan: &PerScanSettings<'_>) -> Checked<Json> {
+    let long = past_the_stream_hold();
+    record(&per_scan.scan_stream(&mut long.as_slice(), PathBuf::from("long")))
+}

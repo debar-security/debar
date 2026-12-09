@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 
 const ONLY_THIS_USER_READS_AND_WRITES: libc::mode_t = 0o600;
 
+#[cfg(not(miri))]
+pub(crate) const NOT_WAITING_ON_A_PIPE: libc::c_int = libc::O_NONBLOCK;
+#[cfg(miri)]
+pub(crate) const NOT_WAITING_ON_A_PIPE: libc::c_int = 0;
+
 pub(crate) struct DirectoryDescriptor {
     opened: File,
 }
@@ -151,6 +156,15 @@ impl DirectoryDescriptor {
 
     pub(crate) fn through_proc(&self) -> PathBuf {
         PathBuf::from(format!("/proc/self/fd/{}", self.opened.as_raw_fd()))
+    }
+
+    pub(crate) fn open_child_without_waiting(&self, name: &OsStr) -> io::Result<File> {
+        self.open_at(name, libc::O_RDONLY | NOT_WAITING_ON_A_PIPE)
+            .map(File::from)
+    }
+
+    pub(crate) fn identity_of_child_reached(&self, name: &OsStr) -> io::Result<Metadata> {
+        File::from(self.open_at(name, libc::O_PATH)?).metadata()
     }
 
     pub(crate) fn child_identity(&self, name: &OsStr) -> io::Result<Metadata> {
