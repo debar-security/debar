@@ -1,7 +1,8 @@
 use std::cell::Cell;
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read as _};
+use std::io::{self, Read};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
@@ -17,8 +18,12 @@ pub enum InputError {
     Directory {
         path: PathBuf,
     },
+    NotARegularFile {
+        path: PathBuf,
+    },
     StreamTooLarge {
         largest: u64,
+        length_read: u64,
     },
     Unreadable {
         offset: u64,
@@ -53,7 +58,12 @@ impl fmt::Display for InputError {
             Self::Directory { path } => {
                 write!(formatter, "{} is a directory, not a file", path.display())
             }
-            Self::StreamTooLarge { largest } => write!(
+            Self::NotARegularFile { path } => write!(
+                formatter,
+                "{} is not a regular file, so it is not read",
+                path.display()
+            ),
+            Self::StreamTooLarge { largest, .. } => write!(
                 formatter,
                 "the scanned stream is longer than the {largest} bytes Debar holds of a stream"
             ),
@@ -201,7 +211,46 @@ impl ScannedFile {
         Self::from_open(opened.file, &opened.path, allowance)
     }
 
-    fn from_open(file: File, path: &Path, allowance: u64) -> Result<Self, InputError> {
+    pub fn from_opened_regular_file(
+        descriptor: OwnedFd,
+        path: &Path,
+        allowance: u64,
+    ) -> Result<Self, InputError> {
+        let file = File::from(descriptor);
+        let metadata = file.metadata().map_err(|reason| InputError::Unopenable {
+            path: path.to_path_buf(),
+            reason,
+        })?;
+        if !metadata.is_file() {
+            return Err(InputError::NotARegularFile {
+                path: path.to_path_buf(),
+            });
+        }
+        Self::from_open(file, path, allowance)
+    }
+
+    pub fn from_stream(
+        stream: &mut dyn Read,
+        allowance: u64,
+        passes_the_file_size_at: Option<u64>,
+    ) -> Result<Self, InputError> {
+        let held = held_stream(
+            stream,
+            LARGEST_STREAM_HELD,
+            passes_the_file_size_at,
+            allowance,
+        )?;
+        let length = u64::try_from(held.len()).unwrap_or(u64::MAX);
+        Ok(Self {
+            content: Content::HeldStream(held),
+            length,
+            remaining_allowance: Cell::new(allowance),
+            allowance,
+            bytes_read_again: Cell::new(0),
+        })
+    }
+
+    fn from_open(mut file: File, path: &Path, allowance: u64) -> Result<Self, InputError> {
         let unopenable = |reason| InputError::Unopenable {
             path: path.to_path_buf(),
             reason,
@@ -215,7 +264,8 @@ impl ScannedFile {
         let (content, length) = if metadata.is_file() {
             (Content::File(file), metadata.len())
         } else {
-            let held = held_stream(file, allowance.min(LARGEST_STREAM_HELD))?;
+            let largest = allowance.min(LARGEST_STREAM_HELD);
+            let held = held_stream(&mut file, largest, None, 0)?;
             let length = u64::try_from(held.len()).unwrap_or(u64::MAX);
             (Content::HeldStream(held), length)
         };
@@ -318,14 +368,341 @@ impl ScannedFile {
     }
 }
 
-fn held_stream(stream: File, largest: u64) -> Result<Vec<u8>, InputError> {
+fn held_stream(
+    stream: &mut dyn Read,
+    largest: u64,
+    passes_the_file_size_at: Option<u64>,
+    allowance_past_the_hold: u64,
+) -> Result<Vec<u8>, InputError> {
+    let mut chunk = vec![0_u8; STREAM_READ_CHUNK];
     let mut held = Vec::new();
-    stream
-        .take(largest.saturating_add(1))
-        .read_to_end(&mut held)
-        .map_err(|reason| InputError::Unreadable { offset: 0, reason })?;
-    if u64::try_from(held.len()).unwrap_or(u64::MAX) > largest {
-        return Err(InputError::StreamTooLarge { largest });
+    let past_the_hold = largest.saturating_add(1);
+    let held_up_to =
+        passes_the_file_size_at.map_or(past_the_hold, |passes_at| passes_at.min(past_the_hold));
+    loop {
+        let held_length = length_of(&held);
+        if held_length >= held_up_to {
+            break;
+        }
+        let read = read_some(
+            stream,
+            held_up_to.saturating_sub(held_length),
+            &mut chunk,
+            held_length,
+        )?;
+        if read.is_empty() {
+            return Ok(held);
+        }
+        held.extend_from_slice(read);
     }
-    Ok(held)
+    let held_length = length_of(&held);
+    let Some(passes_at) = passes_the_file_size_at else {
+        return Err(InputError::StreamTooLarge {
+            largest,
+            length_read: held_length,
+        });
+    };
+    let count_up_to = passes_at.min(
+        held_length
+            .saturating_add(allowance_past_the_hold)
+            .saturating_add(1),
+    );
+    let mut length_read = held_length;
+    while length_read < count_up_to {
+        let read = read_some(
+            stream,
+            count_up_to.saturating_sub(length_read),
+            &mut chunk,
+            length_read,
+        )?;
+        if read.is_empty() {
+            break;
+        }
+        length_read = length_read.saturating_add(length_of(read));
+    }
+    if length_read < passes_at && length_read.saturating_sub(held_length) > allowance_past_the_hold
+    {
+        return Err(InputError::AllowanceSpent {
+            allowance: allowance_past_the_hold,
+        });
+    }
+    Err(InputError::StreamTooLarge {
+        largest,
+        length_read,
+    })
+}
+
+const STREAM_READ_CHUNK: usize = 64 * 1024;
+const MOST_INTERRUPTED_READS_IN_A_ROW: u32 = 64;
+
+fn read_some<'chunk>(
+    stream: &mut dyn Read,
+    at_most: u64,
+    chunk: &'chunk mut [u8],
+    offset: u64,
+) -> Result<&'chunk [u8], InputError> {
+    let wanted = usize::try_from(at_most).map_or(chunk.len(), |at_most| at_most.min(chunk.len()));
+    let Some(into) = chunk.get_mut(..wanted) else {
+        return Err(unreadable_at(offset, "the read was given no room"));
+    };
+    read_into(stream, into, offset)
+}
+
+fn read_into<'into>(
+    stream: &mut dyn Read,
+    into: &'into mut [u8],
+    offset: u64,
+) -> Result<&'into [u8], InputError> {
+    let mut interrupted = 0;
+    loop {
+        match stream.read(into) {
+            Ok(read) => {
+                let into: &'into [u8] = into;
+                return into.get(..read).ok_or_else(|| {
+                    unreadable_at(
+                        offset,
+                        "the stream reported more bytes than it was given room for",
+                    )
+                });
+            }
+            Err(reason)
+                if reason.kind() == io::ErrorKind::Interrupted
+                    && interrupted < MOST_INTERRUPTED_READS_IN_A_ROW =>
+            {
+                interrupted = interrupted.saturating_add(1);
+            }
+            Err(reason) => return Err(InputError::Unreadable { offset, reason }),
+        }
+    }
+}
+
+fn unreadable_at(offset: u64, what: &str) -> InputError {
+    InputError::Unreadable {
+        offset,
+        reason: io::Error::other(what.to_owned()),
+    }
+}
+
+fn length_of(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
+mod tests {
+    use std::cell::Cell;
+    use std::io::{self, Read};
+
+    use super::{InputError, MOST_INTERRUPTED_READS_IN_A_ROW, STREAM_READ_CHUNK, held_stream};
+
+    const HOLD: u64 = 2 * 64 * 1024 + 1000;
+
+    #[test]
+    fn the_hold_these_tests_use_spans_several_read_chunks() {
+        assert!(HOLD > 2 * u64::try_from(STREAM_READ_CHUNK).unwrap());
+    }
+
+    struct Endless<'counted> {
+        bytes_read: &'counted Cell<u64>,
+    }
+
+    impl Read for Endless<'_> {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            into.fill(b'.');
+            self.bytes_read
+                .set(self.bytes_read.get() + u64::try_from(into.len()).unwrap());
+            Ok(into.len())
+        }
+    }
+
+    struct FailingAfter {
+        remaining: u64,
+        failure: io::ErrorKind,
+        calls: u32,
+        at_most_per_read: usize,
+    }
+
+    impl Read for FailingAfter {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            if self.remaining == 0 {
+                return Err(io::Error::from(self.failure));
+            }
+            let read = into
+                .len()
+                .min(self.at_most_per_read)
+                .min(usize::try_from(self.remaining).unwrap_or(usize::MAX));
+            self.remaining -= u64::try_from(read).unwrap();
+            Ok(read)
+        }
+    }
+
+    fn failing_after(bytes: u64, failure: io::ErrorKind) -> FailingAfter {
+        FailingAfter {
+            remaining: bytes,
+            failure,
+            calls: 0,
+            at_most_per_read: usize::MAX,
+        }
+    }
+
+    #[test]
+    fn a_stream_that_never_ends_is_read_no_further_past_the_hold_than_its_read_allowance() {
+        let bytes_read = Cell::new(0);
+        let allowance = 4096;
+
+        let held = held_stream(
+            &mut Endless {
+                bytes_read: &bytes_read,
+            },
+            HOLD,
+            Some(u64::MAX),
+            allowance,
+        );
+
+        assert!(
+            matches!(held, Err(InputError::AllowanceSpent { allowance: spent }) if spent == allowance)
+        );
+        assert!(
+            bytes_read.get() <= HOLD + 1 + allowance + 1,
+            "{}",
+            bytes_read.get()
+        );
+    }
+
+    #[test]
+    fn a_stream_counted_to_the_largest_count_with_the_largest_allowance_reports_its_length() {
+        let mut stream = io::repeat(b'.').take(HOLD + 5);
+
+        let held = held_stream(&mut stream, HOLD, Some(u64::MAX), u64::MAX);
+
+        assert!(
+            matches!(held, Err(InputError::StreamTooLarge { length_read, .. }) if length_read == HOLD + 5)
+        );
+    }
+
+    #[test]
+    fn a_stream_read_in_short_pieces_past_the_hold_is_counted_whole() {
+        let mut stream = FailingAfter {
+            at_most_per_read: 7,
+            ..failing_after(HOLD + 100, io::ErrorKind::UnexpectedEof)
+        };
+
+        let held = held_stream(&mut stream, HOLD, Some(HOLD + 51), u64::MAX);
+
+        assert!(
+            matches!(held, Err(InputError::StreamTooLarge { length_read, .. }) if length_read == HOLD + 51)
+        );
+    }
+
+    #[test]
+    fn a_read_failing_past_the_hold_is_unreadable_where_it_failed_never_an_end() {
+        let mut stream = failing_after(HOLD + 101, io::ErrorKind::ConnectionReset);
+
+        let held = held_stream(&mut stream, HOLD, Some(u64::MAX), u64::MAX);
+
+        assert!(matches!(held, Err(InputError::Unreadable { offset, .. }) if offset == HOLD + 101));
+    }
+
+    #[test]
+    fn a_stream_interrupted_without_end_is_unreadable_after_a_bounded_number_of_tries() {
+        let mut stream = failing_after(0, io::ErrorKind::Interrupted);
+
+        let held = held_stream(&mut stream, HOLD, Some(u64::MAX), u64::MAX);
+
+        assert!(matches!(
+            held,
+            Err(InputError::Unreadable { offset: 0, .. })
+        ));
+        assert_eq!(stream.calls, MOST_INTERRUPTED_READS_IN_A_ROW + 1);
+    }
+
+    #[test]
+    fn a_stream_that_would_block_is_unreadable_at_once() {
+        let mut stream = failing_after(10, io::ErrorKind::WouldBlock);
+
+        let held = held_stream(&mut stream, HOLD, Some(u64::MAX), u64::MAX);
+
+        assert!(matches!(
+            held,
+            Err(InputError::Unreadable { offset: 10, .. })
+        ));
+        assert_eq!(stream.calls, 2);
+    }
+
+    #[test]
+    fn a_stream_reporting_more_bytes_than_it_was_given_room_for_is_unreadable() {
+        struct Overstating;
+        impl Read for Overstating {
+            fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+                Ok(into.len() + 1)
+            }
+        }
+
+        let held = held_stream(&mut Overstating, HOLD, Some(u64::MAX), u64::MAX);
+
+        assert!(matches!(
+            held,
+            Err(InputError::Unreadable { offset: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn a_count_is_checked_against_the_slice_handed_to_the_reader_not_its_chunk() {
+        struct OneMore;
+        impl Read for OneMore {
+            fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+                Ok(if into.len() == 1 { 2 } else { into.len() })
+            }
+        }
+
+        let held = held_stream(&mut OneMore, HOLD, Some(1), u64::MAX);
+
+        assert!(matches!(
+            held,
+            Err(InputError::Unreadable { offset: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn a_stream_passing_its_file_size_is_read_no_further_whatever_follows() {
+        let mut within_the_hold = failing_after(10, io::ErrorKind::ConnectionReset);
+        let mut past_the_hold = failing_after(HOLD + 10, io::ErrorKind::ConnectionReset);
+
+        let held_within = held_stream(&mut within_the_hold, HOLD, Some(5), u64::MAX);
+        let held_past = held_stream(&mut past_the_hold, HOLD, Some(HOLD + 5), u64::MAX);
+
+        assert!(
+            matches!(
+                held_within,
+                Err(InputError::StreamTooLarge { length_read: 5, .. })
+            ),
+            "{:?}",
+            held_within.err()
+        );
+        assert!(
+            matches!(held_past, Err(InputError::StreamTooLarge { length_read, .. }) if length_read == HOLD + 5),
+            "{:?}",
+            held_past.err()
+        );
+    }
+
+    #[test]
+    fn a_stream_with_no_file_size_is_read_no_further_than_its_hold() {
+        let bytes_read = Cell::new(0);
+
+        let held = held_stream(
+            &mut Endless {
+                bytes_read: &bytes_read,
+            },
+            HOLD,
+            None,
+            u64::MAX,
+        );
+
+        assert!(
+            matches!(held, Err(InputError::StreamTooLarge { length_read, .. }) if length_read == HOLD + 1)
+        );
+        assert!(bytes_read.get() <= HOLD + 1, "{}", bytes_read.get());
+    }
 }

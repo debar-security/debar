@@ -5,7 +5,7 @@ use debar_image::{ProgramsMalformed, SignaturePrograms};
 
 fn every_part_of(bytes: &[u8]) -> Result<(), ProgramsMalformed> {
     let programs = SignaturePrograms::read(bytes)?;
-    let _ = programs.rules();
+    let _ = programs.rules().name_classes.class_of(bytes);
     for program in programs.programs() {
         let Some(body) = program?.body else {
             continue;

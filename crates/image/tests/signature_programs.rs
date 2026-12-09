@@ -3,10 +3,10 @@
 
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HostCall, Image, ImageBuilder, ImageError, MOST_OPERAND_OFFSET, Operand,
-    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
-    ProgramKind, ProgramRules, ProgramsNotBuilt, Shift, SignatureProgram, SignatureProgramId,
-    SignaturePrograms, Width, build_program_section,
+    GlobalSpan, HostCall, Image, ImageBuilder, ImageError, Indicator, MOST_OPERAND_OFFSET,
+    NameClasses, Operand, PointerNumbering, PrefixClass, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt, Shift,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 
 fn rules() -> ProgramRules {
@@ -31,6 +31,23 @@ fn rules() -> ProgramRules {
         }],
         most_active_frames: 10_001,
         largest_frame: 65_535,
+        name_classes: name_classes(),
+    }
+}
+
+fn name_classes() -> NameClasses {
+    let class = |prefix: &str, indicator| PrefixClass {
+        prefix: prefix.as_bytes().to_vec(),
+        indicator,
+    };
+    NameClasses {
+        by_prefix: vec![
+            class("PUA.", Indicator::PotentiallyUnwanted),
+            class("Heuristics.", Indicator::PotentiallyUnwanted),
+            class("BC.Heuristics.", Indicator::PotentiallyUnwanted),
+            class("Weak.", Indicator::Weak),
+        ],
+        otherwise: Indicator::Strong,
     }
 }
 
@@ -698,4 +715,120 @@ fn a_section_holding_a_function_that_does_not_decode_is_not_indexed() {
     let read = SignaturePrograms::read(&damaged).unwrap();
     assert!(read.programs().next().unwrap().is_ok());
     assert!(read.index().is_err());
+}
+
+fn image_holding(program: SignatureProgram) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_program_rules(rules());
+    builder.add_signature_program(program).unwrap();
+    builder.finish().unwrap()
+}
+
+#[test]
+fn an_opened_image_holds_its_programs_indexed() {
+    let image = image_holding(returning_operand(Operand::Zero));
+    let opened = Image::open(&image).unwrap();
+    let index = opened.program_index().unwrap();
+    assert_eq!(index.rules(), &rules());
+    let program = index.program(SignatureProgramId(0)).unwrap();
+    assert_eq!(program.identifier, "edge.cbc");
+    assert!(program.code.as_ref().unwrap().function(0).is_some());
+}
+
+#[test]
+fn an_image_whose_program_framing_is_damaged_is_refused_when_opened() {
+    let mut program = returning_operand(Operand::Zero);
+    let body = program.body.as_mut().unwrap();
+    body.functions.push(body.functions[0].clone());
+    let mut image = image_holding(program);
+    let (section, first_function) = two_function_section();
+    let section_at = image
+        .windows(section.len())
+        .position(|window| window == section.as_slice())
+        .unwrap();
+    let constants_length = section_at + first_function + 4 + 8;
+    image[constants_length..constants_length + 4].copy_from_slice(&1u32.to_le_bytes());
+    assert!(matches!(
+        Image::open(&image),
+        Err(ImageError::CarriedSectionMalformed(_))
+    ));
+}
+
+#[test]
+fn an_image_with_no_programs_has_no_program_index() {
+    let image = ImageBuilder::new().finish().unwrap();
+    assert!(Image::open(&image).unwrap().program_index().is_none());
+}
+
+#[test]
+fn a_name_chosen_while_a_program_runs_is_classed_by_the_rule_the_section_carries() {
+    let section = build_program_section(&rules(), &[returning_operand(Operand::Zero)]).unwrap();
+    let read = SignaturePrograms::read(&section).unwrap();
+    assert_eq!(read.rules(), &rules());
+    let classes = &read.rules().name_classes;
+    let expected: [(&[u8], Indicator); 7] = [
+        (b"BC.Heuristics.X", Indicator::PotentiallyUnwanted),
+        (b"PUA.X", Indicator::PotentiallyUnwanted),
+        (b"Heuristics.X", Indicator::PotentiallyUnwanted),
+        (b"Weak.X", Indicator::Weak),
+        (b"BC.Legacy.Exploit.X", Indicator::Strong),
+        (b"PUA", Indicator::Strong),
+        (b"", Indicator::Strong),
+    ];
+    for (name, indicator) in expected {
+        assert_eq!(classes.class_of(name), indicator);
+    }
+}
+
+#[test]
+fn an_earlier_prefix_decides_a_name_two_prefixes_begin() {
+    let classes = NameClasses {
+        by_prefix: vec![
+            PrefixClass {
+                prefix: b"BC.".to_vec(),
+                indicator: Indicator::Weak,
+            },
+            PrefixClass {
+                prefix: b"BC.Heuristics.".to_vec(),
+                indicator: Indicator::PotentiallyUnwanted,
+            },
+        ],
+        otherwise: Indicator::Strong,
+    };
+    assert_eq!(classes.class_of(b"BC.Heuristics.X"), Indicator::Weak);
+}
+
+#[test]
+fn a_name_class_rule_with_an_empty_prefix_is_not_built() {
+    let mut empty = rules();
+    empty.name_classes.by_prefix[1].prefix.clear();
+    assert_eq!(
+        build_program_section(&empty, &[returning_operand(Operand::Zero)]),
+        Err(ProgramsNotBuilt::EmptyNamePrefix)
+    );
+}
+
+#[test]
+fn a_section_whose_name_class_rule_is_malformed_is_refused() {
+    let section = build_program_section(&rules(), &[returning_operand(Operand::Zero)]).unwrap();
+    let weak = section
+        .windows(b"Weak.".len())
+        .position(|window| window == b"Weak.")
+        .unwrap();
+    let weak_class = weak + b"Weak.".len();
+    let otherwise_class = weak_class + 1;
+    for class_byte in [weak_class, otherwise_class] {
+        for unknown in [0u8, 4, 0xff] {
+            let mut damaged = section.clone();
+            damaged[class_byte] = unknown;
+            assert!(SignaturePrograms::read(&damaged).is_err());
+        }
+    }
+    let mut emptied = section.clone();
+    emptied.drain(weak..weak_class);
+    emptied[weak - 4..weak].copy_from_slice(&0u32.to_le_bytes());
+    let rules_record = u32::from_le_bytes(emptied[4..8].try_into().unwrap());
+    let shortened = rules_record - u32::try_from(b"Weak.".len()).unwrap();
+    emptied[4..8].copy_from_slice(&shortened.to_le_bytes());
+    assert!(SignaturePrograms::read(&emptied).is_err());
 }

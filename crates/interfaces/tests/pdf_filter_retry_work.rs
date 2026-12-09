@@ -2,11 +2,11 @@
 
 use std::io::Write as _;
 
+use debar::{EffectiveSettings, GivenSettings};
 use debar_image::{
     ByteSet, Image, ImageBuilder, KindDescription, MagicTable, ObjectKind, OwnBytes,
     RecognitionRank, SignatureGroup, TypingRules,
 };
-use debar_interfaces::{EffectiveSettings, GivenSettings};
 use debar_platform::input::InputError;
 use debar_scan::{
     Completion, Limit, ObjectBytes, ScanReport, ScanSettings, ScanTime, Unobserved, scan,
