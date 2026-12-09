@@ -953,9 +953,9 @@ fn raw_lzx_blocks(contents: &[u8], blocks: usize) -> Built {
     Ok(stream)
 }
 
-fn kept_parts_and_work(
-    cabinet: Vec<u8>,
-) -> Result<(Vec<Vec<u8>>, u64), Box<dyn std::error::Error>> {
+type KeptPartsAndWork = Result<(Vec<Vec<u8>>, u64), Box<dyn std::error::Error>>;
+
+fn kept_parts_and_work(cabinet: Vec<u8>) -> KeptPartsAndWork {
     let held = ProducedBytesHeld::default();
     let work = WorkMeter::unlimited();
     let mut files =
@@ -1000,8 +1000,16 @@ fn every_lzx_block_is_charged_its_setup_so_raw_blocks_of_the_same_bytes_cost_mor
     let (one_block, one_block_work) = kept_parts_and_work(in_blocks(1)?)?;
     let (many_blocks, many_blocks_work) = kept_parts_and_work(in_blocks(RAW_BLOCKS)?)?;
 
-    assert_eq!(one_block, [contents.clone()], "one raw block decodes to its bytes");
-    assert_eq!(many_blocks, [contents], "four raw blocks decode to the same bytes");
+    assert_eq!(
+        one_block,
+        std::slice::from_ref(&contents),
+        "one raw block decodes to its bytes"
+    );
+    assert_eq!(
+        many_blocks,
+        [contents],
+        "four raw blocks decode to the same bytes"
+    );
     let more_blocks = u64::try_from(RAW_BLOCKS.saturating_sub(1))?;
     let at_least = UNITS_OF_WORK_FOR_AN_LZX_BLOCK_AT_LEAST.saturating_mul(more_blocks);
     assert!(

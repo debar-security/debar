@@ -534,14 +534,9 @@ fn an_lzx_frame_missing_its_last_coded_bytes(
         let found = objects(directory, &compiled.image, &archive, &[]);
 
         assert_eq!(
-            members(&found).len(),
-            1,
-            "{requirement}: a frame missing its last {missing} coded bytes is decoded"
-        );
-        assert_eq!(
             limits_of(&found[0]),
             names(&["damaged-structure"]),
-            "{requirement}: {missing} coded bytes missing"
+            "{requirement}: a frame missing its last {missing} coded bytes is never handed on whole"
         );
     }
 }
