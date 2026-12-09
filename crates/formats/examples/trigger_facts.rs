@@ -37,6 +37,13 @@ fn main() -> ExitCode {
     }
 }
 
+const RECORDED_SKIPS: &[RecordedSkip] = &[];
+
+struct RecordedSkip {
+    program: &'static str,
+    why: &'static str,
+}
+
 struct Trigger {
     program: SignatureProgramId,
     group: SignatureGroup,
@@ -189,18 +196,32 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
     let mut runs_agreeing = 0u32;
     let mut inputs_never_run = 0u32;
     let mut inputs_never_triggered = 0u32;
-    for path in &recorded_runs_in(inputs)? {
+    let mut runs_skipped = 0u32;
+    let mut skips_not_recorded = 0u32;
+    let recorded_runs = recorded_runs_in(inputs)?;
+    if recorded_runs.is_empty() {
+        return Err(format!("{} holds no .runs files", inputs.display()).into());
+    }
+    for path in &recorded_runs {
         let stem = path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .ok_or("a runs file with no name")?;
         let program = stem.split_once('.').map_or(stem, |(program, _)| program);
+        let runs = String::from_utf8(read_file(path)?)?;
+        let runs = runs_of(&runs).map_err(|reason| format!("{}: {reason}", path.display()))?;
         let Some(trigger) = trigger_of(&image, &groups, &format!("{program}.cbc"))? else {
-            println!("{stem}\tno trigger in this image");
+            let recorded = RECORDED_SKIPS.iter().find(|skip| skip.program == program);
+            let skipped = u32::try_from(runs.len().max(1))?;
+            runs_skipped = runs_skipped.saturating_add(skipped);
+            if let Some(skip) = recorded {
+                println!("{stem}\tskipped, no trigger in this image: {}", skip.why);
+            } else {
+                skips_not_recorded = skips_not_recorded.saturating_add(skipped);
+                println!("{stem}\tSKIPPED: no trigger in this image, and no recorded exception");
+            }
             continue;
         };
-        let runs = String::from_utf8(read_file(path)?)?;
-        let runs = runs_of(&runs);
         if runs.is_empty() {
             let input = read_file(&path.with_extension("input"))?;
             let triggered = matched_facts(&image, &trigger, &input, &[])?.is_some();
@@ -224,7 +245,8 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
             } else {
                 read_file(&inputs.join(run.object))?
             };
-            let recorded = recorded_facts(&run.facts)?;
+            let recorded = recorded_facts(&run.facts)
+                .map_err(|reason| format!("{}: {reason}", path.display()))?;
             let matched = matched_facts(&image, &trigger, &object, &ancestors)?;
             let agrees = matched.as_ref().is_some_and(|matched| {
                 recorded
@@ -247,9 +269,12 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
         }
     }
     println!(
-        "\n{runs_agreeing} of {runs_compared} recorded runs agree\n{inputs_never_triggered} of {inputs_never_run} inputs the program never ran on trigger nothing"
+        "\n{runs_agreeing} of {runs_compared} recorded runs agree\n{inputs_never_triggered} of {inputs_never_run} inputs the program never ran on trigger nothing\n{runs_skipped} runs skipped, {skips_not_recorded} of them with no recorded exception"
     );
-    Ok(runs_agreeing == runs_compared && inputs_never_triggered == inputs_never_run)
+    Ok(runs_compared > 0
+        && runs_agreeing == runs_compared
+        && inputs_never_triggered == inputs_never_run
+        && skips_not_recorded == 0)
 }
 
 fn mapped_image(image: &Path) -> Result<MappedFile, Box<dyn std::error::Error>> {
@@ -294,11 +319,24 @@ struct RecordedRun<'r> {
     facts: String,
 }
 
-fn runs_of(text: &str) -> Vec<RecordedRun<'_>> {
+fn runs_of(text: &str) -> Result<Vec<RecordedRun<'_>>, String> {
     let mut runs: Vec<RecordedRun<'_>> = Vec::new();
-    for line in text.lines() {
+    for (number, line) in text.lines().enumerate() {
+        let number = number.saturating_add(1);
+        if line.trim().is_empty() {
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("run ") {
-            let object = rest.split_whitespace().nth(2).unwrap_or("input");
+            let fields: Vec<&str> = rest.split_whitespace().collect();
+            let [run, "object", object, "size", size] = fields.as_slice() else {
+                return Err(format!(
+                    "line {number} is not `run K object NAME size BYTES`: {line}"
+                ));
+            };
+            run.parse::<u32>()
+                .map_err(|_| format!("line {number} has no run number: {line}"))?;
+            size.parse::<u64>()
+                .map_err(|_| format!("line {number} has no object size: {line}"))?;
             runs.push(RecordedRun {
                 object,
                 facts: String::new(),
@@ -306,28 +344,34 @@ fn runs_of(text: &str) -> Vec<RecordedRun<'_>> {
         } else if let Some(run) = runs.last_mut() {
             run.facts.push_str(line);
             run.facts.push('\n');
+        } else {
+            return Err(format!("line {number} comes before any run: {line}"));
         }
     }
-    runs
+    Ok(runs)
 }
 
-fn recorded_facts(
-    text: &str,
-) -> Result<Vec<(usize, SubsignatureFacts)>, Box<dyn std::error::Error>> {
+fn recorded_facts(text: &str) -> Result<Vec<(usize, SubsignatureFacts)>, String> {
     let mut recorded = Vec::new();
     for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
         let fields: Vec<&str> = line.split_whitespace().collect();
         let [index, count, offset] = fields.as_slice() else {
-            continue;
+            return Err(format!(
+                "a fact line is not `INDEX COUNT FIRST_OFFSET`: {line}"
+            ));
         };
+        let malformed = |_| format!("a fact line does not parse: {line}");
         recorded.push((
-            index.parse()?,
+            index.parse().map_err(malformed)?,
             SubsignatureFacts {
-                count: count.parse()?,
+                count: count.parse().map_err(malformed)?,
                 first_start: if *offset == "none" {
                     None
                 } else {
-                    Some(offset.parse()?)
+                    Some(offset.parse().map_err(malformed)?)
                 },
             },
         ));
