@@ -22,13 +22,21 @@ set -- \
     --volume debar-cargo-registry:/usr/local/cargo/registry \
     --volume debar-cargo-git:/usr/local/cargo/git \
     --volume debar-cargo-advisory-dbs:/usr/local/cargo/advisory-dbs \
-    --volume debar-sccache:/sccache \
-    --env SCCACHE_DIR=/sccache \
-    --env SCCACHE_CACHE_SIZE=30G \
-    --env RUSTC_WRAPPER=sccache \
     --env CARGO_TERM_COLOR \
     --env GH_TOKEN \
     "$image" "$@"
+
+# Locally every worktree mounts at /work, so sccache shares compiled
+# dependencies across worktrees. CI runners start with an empty cache, where
+# the wrapper would only add overhead, so CI builds run unwrapped as before.
+if [ -z "${CI:-}" ]; then
+    set -- \
+        --volume debar-sccache:/sccache \
+        --env SCCACHE_DIR=/sccache \
+        --env SCCACHE_CACHE_SIZE=15G \
+        --env RUSTC_WRAPPER=sccache \
+        "$@"
+fi
 
 git_common_directory="$(git -C "$repository" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 case "$git_common_directory" in
