@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
@@ -56,10 +58,15 @@ fn debar_scan(image: &Path, settings: &[&str], paths: &[&Path]) -> Outcome<Comma
     Ok(command)
 }
 
-fn without_confinement_filters(scan: &Command) -> Outcome<Command> {
-    let mut command = Command::new(&release_binaries()?.process_gate_probe);
+fn without_confinement_filters(scan: &Command, inherited: &Path) -> Outcome<Command> {
+    let mut command = Command::new("/bin/sh");
     command
         .env_clear()
+        .arg("-c")
+        .arg("exec 7<\"$1\"; shift; exec \"$@\"")
+        .arg("sh")
+        .arg(inherited)
+        .arg(&release_binaries()?.process_gate_probe)
         .arg("without-confinement-filters")
         .arg(scan.get_program())
         .args(scan.get_args());
@@ -98,11 +105,15 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     let reported = text(&output.stderr);
     let lines: Vec<&str> = reported.lines().collect();
-    let [before, confinement, attempts @ ..] = lines.as_slice() else {
+    let [before, started_again, confinement, attempts @ ..] = lines.as_slice() else {
         return Err(format!("{REQUIREMENT}: too little reported: {output:?}").into());
     };
     assert_eq!(
-        *before, "inherited descriptor before: open",
+        [*before, *started_again],
+        [
+            "inherited descriptor before: open",
+            "inherited descriptor before: closed"
+        ],
         "{REQUIREMENT}: {reported}"
     );
     assert!(
@@ -148,11 +159,76 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
         "{REQUIREMENT}"
     );
     assert_eq!(fs::read(&named)?, DETECTED, "{REQUIREMENT}");
+    named_descriptors_are_scanned_only_when_read_only_files_or_pipes()?;
     assert_eq!(
         fs::read(&outside)?,
         b"not given to the scan",
         "{REQUIREMENT}"
     );
+    Ok(())
+}
+
+fn scanned_through_descriptor_seven(
+    image: &Path,
+    opening: &str,
+    file: &Path,
+    input: Stdio,
+) -> Outcome<Output> {
+    Ok(Command::new("/bin/sh")
+        .env_clear()
+        .arg("-c")
+        .arg(format!("exec 7{opening}; shift; exec \"$@\""))
+        .arg("sh")
+        .arg(file)
+        .arg(&release_binaries()?.debar)
+        .args(["scan", "--image"])
+        .arg(image)
+        .arg("/dev/fd/7")
+        .stdin(input)
+        .output()?)
+}
+
+fn named_descriptors_are_scanned_only_when_read_only_files_or_pipes() -> Outcome<()> {
+    const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
+    let (files, compiled) = image("confinement-named-descriptors")?;
+    let detected = files.join("detected");
+    write_file(&detected, DETECTED)?;
+
+    let read_only =
+        scanned_through_descriptor_seven(&compiled.image, "<\"$1\"", &detected, Stdio::null())?;
+    assert_eq!(
+        read_only.status.code(),
+        Some(SOMETHING_DETECTED),
+        "{REQUIREMENT}: {read_only:?}"
+    );
+    let records = results(&read_only)?;
+    let [record] = records.as_slice() else {
+        return Err(format!("{REQUIREMENT}: one result expected: {read_only:?}").into());
+    };
+    assert_eq!(record["confinement"], "confined", "{REQUIREMENT}: {record}");
+
+    let writable =
+        scanned_through_descriptor_seven(&compiled.image, "<>\"$1\"", &detected, Stdio::null())?;
+    let (socket, _other_end) = UnixStream::pair()?;
+    let a_socket = scanned_through_descriptor_seven(
+        &compiled.image,
+        "<&0",
+        &detected,
+        Stdio::from(OwnedFd::from(socket)),
+    )?;
+    for refused in [writable, a_socket] {
+        assert_eq!(
+            refused.status.code(),
+            Some(REFUSED_TO_START),
+            "{REQUIREMENT}: {refused:?}"
+        );
+        assert!(refused.stdout.is_empty(), "{REQUIREMENT}: {refused:?}");
+        assert!(
+            text(&refused.stderr).contains("/dev/fd/7"),
+            "{REQUIREMENT}: {refused:?}"
+        );
+    }
+    assert_eq!(fs::read(&detected)?, DETECTED, "{REQUIREMENT}");
     Ok(())
 }
 
@@ -234,7 +310,8 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
     write_file(&detected, DETECTED)?;
 
     let refused =
-        without_confinement_filters(&debar_scan(&compiled.image, &[], &[&detected])?)?.output()?;
+        without_confinement_filters(&debar_scan(&compiled.image, &[], &[&detected])?, &detected)?
+            .output()?;
     assert_eq!(
         refused.status.code(),
         Some(REFUSED_TO_START),
@@ -246,15 +323,19 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
         "confinement.required",
         "filesystem rules",
         "a system call filter",
+        "close the descriptors it inherited",
     ] {
         assert!(refusal.contains(named), "{REQUIREMENT}: {refusal}");
     }
 
-    let unconfined = without_confinement_filters(&debar_scan(
-        &compiled.image,
-        &["--confinement.required=false"],
-        &[&detected],
-    )?)?
+    let unconfined = without_confinement_filters(
+        &debar_scan(
+            &compiled.image,
+            &["--confinement.required=false"],
+            &[&detected],
+        )?,
+        &detected,
+    )?
     .output()?;
     assert_eq!(
         unconfined.status.code(),
@@ -262,10 +343,13 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
         "{REQUIREMENT}: {unconfined:?}"
     );
     let logged = text(&unconfined.stderr);
-    assert!(
-        logged.contains("unconfined") && logged.contains("a system call filter"),
-        "{REQUIREMENT}: {logged}"
-    );
+    for named in [
+        "unconfined",
+        "a system call filter",
+        "close the descriptors it inherited",
+    ] {
+        assert!(logged.contains(named), "{REQUIREMENT}: {logged}");
+    }
     let records = results(&unconfined)?;
     assert_eq!(records.len(), 1, "{REQUIREMENT}: {unconfined:?}");
     for record in &records {

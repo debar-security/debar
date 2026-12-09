@@ -17,7 +17,8 @@ use debar::{
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::process::{
-    Confinement, MissingFilter, ScannerReach, close_the_inherited_descriptors, confine_this_scanner,
+    Confinement, InheritedDescriptors, MissingFilter, ScannerReach,
+    close_the_inherited_descriptors, confine_this_scanner,
 };
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
@@ -47,10 +48,12 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
   could not be scanned; otherwise 2 when any is incomplete; otherwise 0. Exits 4 when the\n\
   options, the settings or the image are refused, or when this system cannot confine the scan\n\
-  while confinement.required is on, and 5 when the results cannot be written. Once its image is\n\
-  mapped, the scan starts no program, opens no socket and reaches no file but those under the\n\
-  image's directory and the paths named, read only, and its own private directory in\n\
-  spill.directory; descriptors it inherited beyond the standard streams are closed at start.";
+  while confinement.required is on, and 5 when the results cannot be written. On Linux with\n\
+  Landlock and seccomp, it closes the descriptors it inherited beyond the standard streams and,\n\
+  once its image is mapped, starts no program, opens no socket and reaches no file but those\n\
+  under the image's directory and the paths named, read only, and its own private directory in\n\
+  spill.directory. Where the system offers less, it refuses to start unless confinement.required\n\
+  is off.";
 
 const UPDATE_USAGE: &str = "usage: debar update --from FOLDER [--replace-unaccounted-image] [--settings-file FILE]\n\
                     [--SCOPE.SETTING=VALUE]...\n\
@@ -351,7 +354,12 @@ fn scan_request_from(mut options: &[OsString]) -> Result<ScanRequest, String> {
 
 const IMAGE_OPTION: &str = "--image";
 
-type ScanAsked = (Option<PathBuf>, GivenSettings, Vec<PathBuf>);
+type ScanAsked = (
+    Option<PathBuf>,
+    GivenSettings,
+    Vec<PathBuf>,
+    InheritedDescriptors,
+);
 
 fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<ScanAsked, ExitCode> {
     let asked = match scan_request_from(options) {
@@ -369,18 +377,22 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
             return Err(ExitCode::from(SETTINGS_REFUSED));
         }
     };
-    if let Err(error) = close_the_inherited_descriptors(&asked.2) {
-        eprintln!("debar: {error}");
-        return Err(ExitCode::from(SETTINGS_REFUSED));
+    let (image, given, paths) = asked;
+    match close_the_inherited_descriptors(&paths) {
+        Ok(inherited) => Ok((image, given, paths, inherited)),
+        Err(error) => {
+            eprintln!("debar: {}", terminal_safe(&error.to_string()));
+            Err(ExitCode::from(SETTINGS_REFUSED))
+        }
     }
-    Ok(asked)
 }
 
 fn scan_command(options: &[OsString]) -> ExitCode {
-    let (image_path, given, paths) = match scan_asked_with_only_the_standard_streams(options) {
-        Ok(asked) => asked,
-        Err(ended) => return ended,
-    };
+    let (image_path, given, paths, inherited) =
+        match scan_asked_with_only_the_standard_streams(options) {
+            Ok(asked) => asked,
+            Err(ended) => return ended,
+        };
     let effective = match EffectiveSettings::from_given(&given) {
         Ok(effective) => effective,
         Err(error) => {
@@ -447,7 +459,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             }
         }
     };
-    if let Err(refused) = confine_the_scan(&scanner, &paths) {
+    if let Err(refused) = confine_the_scan(&scanner, &paths, &inherited) {
         eprintln!("debar: {}", terminal_safe(&refused));
         return ExitCode::from(SETTINGS_REFUSED);
     }
@@ -466,7 +478,11 @@ fn scan_command(options: &[OsString]) -> ExitCode {
     ExitCode::from(scan_exit_code(worst.get(), end))
 }
 
-fn confine_the_scan(scanner: &Scanner, paths: &[PathBuf]) -> Result<(), String> {
+fn confine_the_scan(
+    scanner: &Scanner,
+    paths: &[PathBuf],
+    inherited: &InheritedDescriptors,
+) -> Result<(), String> {
     let process = scanner.settings().command_settings();
     let image_directory = directory_holding(scanner.image().path());
     let private_spill_directory = match scanner.make_the_private_spill_directory() {
@@ -483,7 +499,11 @@ fn confine_the_scan(scanner: &Scanner, paths: &[PathBuf]) -> Result<(), String> 
         image_directory: &image_directory,
         private_spill_directory: private_spill_directory.as_deref(),
         named: paths,
+        inherited,
     };
+    if let InheritedDescriptors::LeftOpen { reason } = inherited {
+        eprintln!("debar: {}", terminal_safe(reason));
+    }
     match confine_this_scanner(&reach) {
         Ok(Confinement::Whole { .. }) => Ok(()),
         Ok(Confinement::Unconfined { missing }) if process.confinement_required => Err(format!(
@@ -515,6 +535,9 @@ fn missing_filters(missing: &[MissingFilter]) -> String {
         .map(|filter| match filter {
             MissingFilter::FilesystemRules => "filesystem rules (Landlock)",
             MissingFilter::SystemCallFilter => "a system call filter (seccomp)",
+            MissingFilter::InheritedDescriptorClosing => {
+                "a way to close the descriptors it inherited"
+            }
         })
         .collect();
     names.join(" and ")

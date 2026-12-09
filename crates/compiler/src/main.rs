@@ -223,6 +223,7 @@ fn refuse_unless_optional(
 fn missing_name(filter: MissingFilter) -> &'static str {
     match filter {
         MissingFilter::FilesystemRules => "filesystem rules",
+        MissingFilter::InheritedDescriptorClosing => "the closing of inherited descriptors",
         MissingFilter::SystemCallFilter => "a system call filter",
     }
 }

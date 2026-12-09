@@ -214,12 +214,13 @@ fn confined_scanner(
 ) -> Result<ExitCode, ProbeError> {
     helper(SHELL, "start a program")?;
     let named = [named.to_path_buf()];
-    let inherited = Path::new(INHERITED_DESCRIPTOR);
+    let descriptor_seven = Path::new(INHERITED_DESCRIPTOR);
     report(&format!(
         "inherited descriptor before: {}",
-        open_or_closed(inherited)
+        open_or_closed(descriptor_seven)
     ));
-    close_the_inherited_descriptors(&named).map_err(setup("close the inherited descriptors"))?;
+    let inherited = close_the_inherited_descriptors(&named)
+        .map_err(setup("close the inherited descriptors"))?;
     let private = Spill::in_directory(spill, NonZeroUsize::MIN)
         .make_the_private_directory()
         .map_err(setup("make the private spill directory"))?;
@@ -227,13 +228,14 @@ fn confined_scanner(
         image_directory: image,
         private_spill_directory: Some(&private),
         named: &named,
+        inherited: &inherited,
     })
     .map_err(setup("confine this scanner"))?;
     report(&format!("confinement {confinement:?}"));
     report(&format!("in force {:?}", confinement_in_force()));
     report(&format!(
         "inherited descriptor after: {}",
-        open_or_closed(inherited)
+        open_or_closed(descriptor_seven)
     ));
     let [named] = named;
     let the_image = image.join("image");

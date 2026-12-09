@@ -102,12 +102,14 @@ impl LandlockRuleset {
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
             .open(path)?;
-        let access = if opened.metadata()?.is_dir() {
-            READING
+        let kind = opened.metadata()?.file_type();
+        if kind.is_dir() {
+            self.allow_on(&opened, READING)
+        } else if kind.is_file() {
+            self.allow_on(&opened, READ_FILE)
         } else {
-            READ_FILE
-        };
-        self.allow_on(&opened, access)
+            Ok(())
+        }
     }
 
     fn allow_beneath(&mut self, folder: &Path, access: u64) -> io::Result<()> {

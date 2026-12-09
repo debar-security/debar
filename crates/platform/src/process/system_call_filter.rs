@@ -169,11 +169,12 @@ const NEEDED_TO_SCAN: [(libc::c_long, Need, Only); 54] = [
 
 const MISSING_TO_A_SCAN: [libc::c_long; 1] = [libc::SYS_clone3];
 
-const THE_CONFINEMENT_FILTERS: [libc::c_long; 4] = [
+const THE_CONFINEMENT_FILTERS: [libc::c_long; 5] = [
     libc::SYS_landlock_create_ruleset,
     libc::SYS_landlock_add_rule,
     libc::SYS_landlock_restrict_self,
     libc::SYS_seccomp,
+    libc::SYS_close_range,
 ];
 
 const LEAVING_THE_PROCESS_GROUP: [libc::c_long; 2] = [libc::SYS_setsid, libc::SYS_setpgid];

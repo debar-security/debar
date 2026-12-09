@@ -7,6 +7,7 @@ use super::ProcessError;
 pub enum MissingFilter {
     FilesystemRules,
     SystemCallFilter,
+    InheritedDescriptorClosing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,28 +27,190 @@ pub struct ScannerReach<'paths> {
     pub image_directory: &'paths Path,
     pub private_spill_directory: Option<&'paths Path>,
     pub named: &'paths [PathBuf],
+    pub inherited: &'paths InheritedDescriptors,
+}
+
+#[derive(Debug)]
+pub struct OnlyTheStandardStreams(());
+
+#[derive(Debug)]
+pub enum InheritedDescriptors {
+    Closed(OnlyTheStandardStreams),
+    LeftOpen { reason: String },
 }
 
 static IN_FORCE: OnceLock<ConfinementInForce> = OnceLock::new();
 
 const DESCRIPTOR_FOLDERS: [&str; 2] = ["/dev/fd/", "/proc/self/fd/"];
 
-pub fn close_the_inherited_descriptors(named: &[PathBuf]) -> Result<(), ProcessError> {
-    let kept: Vec<libc::c_uint> = named
-        .iter()
-        .filter_map(|path| {
-            let path = path.to_str()?;
+pub fn close_the_inherited_descriptors(
+    named: &[PathBuf],
+) -> Result<InheritedDescriptors, ProcessError> {
+    let kept = descriptors_named(named)?;
+    Ok(inherited_closing::closed_or_started_again(&kept))
+}
+
+fn descriptors_named(named: &[PathBuf]) -> Result<Vec<libc::c_uint>, ProcessError> {
+    let mut kept = Vec::new();
+    for path in named {
+        let Some(descriptor) = path.to_str().and_then(|text| {
             DESCRIPTOR_FOLDERS
                 .iter()
-                .find_map(|folder| path.strip_prefix(folder)?.parse().ok())
-        })
-        .collect();
-    super::inherited_descriptors::close_every_inherited_descriptor_but(&kept).map_err(|reason| {
-        ProcessError::Confinement {
-            step: "close the descriptors this process inherited",
-            reason,
+                .find_map(|folder| text.strip_prefix(folder)?.parse::<libc::c_uint>().ok())
+        }) else {
+            continue;
+        };
+        match inherited_closing::readable_regular_file_or_pipe(descriptor) {
+            Some(true) => kept.push(descriptor),
+            Some(false) => {
+                return Err(ProcessError::NamedDescriptorRefused { path: path.clone() });
+            }
+            None => {}
         }
-    })
+    }
+    Ok(kept)
+}
+
+fn left_open(step: &str, reason: &std::io::Error) -> InheritedDescriptors {
+    InheritedDescriptors::LeftOpen {
+        reason: format!("cannot {step}: {reason}"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod inherited_closing {
+    use std::ffi::OsString;
+    use std::io;
+    use std::os::unix::fs::FileTypeExt as _;
+    use std::os::unix::process::CommandExt as _;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use super::super::inherited_descriptors::mark_close_on_start_all_but;
+    use super::{InheritedDescriptors, OnlyTheStandardStreams, left_open};
+
+    const THIS_PROCESS_DESCRIPTORS: &str = "/proc/self/fd";
+    const THIS_PROCESS_DESCRIPTOR_FLAGS: &str = "/proc/self/fdinfo";
+    const THIS_PROGRAM: &str = "/proc/self/exe";
+    const FIRST_PAST_THE_STANDARD_STREAMS: libc::c_uint = 3;
+    const OPEN_FOR: u32 = 0o3;
+    const OPEN_FOR_READING_ONLY: u32 = 0o0;
+    const CLOSED_ON_START: u32 = 0o2_000_000;
+
+    pub(super) fn closed_or_started_again(kept: &[libc::c_uint]) -> InheritedDescriptors {
+        let open = match open_descriptors() {
+            Ok(open) => open,
+            Err(reason) => return left_open("list this process's descriptors", &reason),
+        };
+        let others: Vec<libc::c_uint> = open
+            .into_iter()
+            .filter(|descriptor| {
+                *descriptor >= FIRST_PAST_THE_STANDARD_STREAMS && !kept.contains(descriptor)
+            })
+            .collect();
+        if others.is_empty() {
+            return InheritedDescriptors::Closed(OnlyTheStandardStreams(()));
+        }
+        if let Err(reason) = mark_close_on_start_all_but(kept) {
+            return left_open("mark the inherited descriptors to close", &reason);
+        }
+        for descriptor in others {
+            match flags_of(descriptor) {
+                Ok(flags) if flags & CLOSED_ON_START != 0 => {}
+                Ok(_) => {
+                    return left_open(
+                        "mark the inherited descriptors to close",
+                        &io::Error::other(format!("descriptor {descriptor} stays open")),
+                    );
+                }
+                Err(reason) => return left_open("read a descriptor's flags", &reason),
+            }
+        }
+        let mut arguments = std::env::args_os();
+        let name = arguments
+            .next()
+            .unwrap_or_else(|| OsString::from(THIS_PROGRAM));
+        let failed = Command::new(THIS_PROGRAM).arg0(name).args(arguments).exec();
+        left_open("start this program again without them", &failed)
+    }
+
+    pub(super) fn readable_regular_file_or_pipe(descriptor: libc::c_uint) -> Option<bool> {
+        let named = PathBuf::from(THIS_PROCESS_DESCRIPTORS).join(descriptor.to_string());
+        std::fs::symlink_metadata(&named).ok()?;
+        let Ok(found) = std::fs::metadata(&named) else {
+            return Some(false);
+        };
+        let kind = found.file_type();
+        let read_only =
+            flags_of(descriptor).is_ok_and(|flags| flags & OPEN_FOR == OPEN_FOR_READING_ONLY);
+        Some(read_only && (kind.is_file() || kind.is_fifo()))
+    }
+
+    fn open_descriptors() -> io::Result<Vec<libc::c_uint>> {
+        let listed: Vec<libc::c_uint> = std::fs::read_dir(THIS_PROCESS_DESCRIPTORS)?
+            .map(|entry| {
+                entry.map(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .and_then(|name| name.parse().ok())
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        Ok(listed
+            .into_iter()
+            .filter(|descriptor| {
+                std::fs::symlink_metadata(
+                    PathBuf::from(THIS_PROCESS_DESCRIPTORS).join(descriptor.to_string()),
+                )
+                .is_ok()
+            })
+            .collect())
+    }
+
+    fn flags_of(descriptor: libc::c_uint) -> io::Result<u32> {
+        let described = std::fs::read_to_string(
+            PathBuf::from(THIS_PROCESS_DESCRIPTOR_FLAGS).join(descriptor.to_string()),
+        )?;
+        described
+            .lines()
+            .find_map(|line| line.strip_prefix("flags:"))
+            .and_then(|flags| u32::from_str_radix(flags.trim(), 8).ok())
+            .ok_or_else(|| io::Error::other(format!("descriptor {descriptor} names no flags")))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod inherited_closing {
+    use super::InheritedDescriptors;
+
+    pub(super) fn closed_or_started_again(_kept: &[libc::c_uint]) -> InheritedDescriptors {
+        InheritedDescriptors::LeftOpen {
+            reason: "this system offers no way to list a process's descriptors".to_owned(),
+        }
+    }
+
+    pub(super) fn readable_regular_file_or_pipe(_descriptor: libc::c_uint) -> Option<bool> {
+        None
+    }
+}
+
+fn with_the_descriptors(confinement: Confinement, inherited: &InheritedDescriptors) -> Confinement {
+    match (confinement, inherited) {
+        (confinement, InheritedDescriptors::Closed(_)) => confinement,
+        (Confinement::Whole { .. }, InheritedDescriptors::LeftOpen { .. }) => {
+            Confinement::Unconfined {
+                missing: vec![MissingFilter::InheritedDescriptorClosing],
+            }
+        }
+        (Confinement::Unconfined { mut missing }, InheritedDescriptors::LeftOpen { .. }) => {
+            missing.push(MissingFilter::InheritedDescriptorClosing);
+            Confinement::Unconfined { missing }
+        }
+    }
 }
 
 #[must_use]
@@ -76,7 +239,7 @@ mod on_linux {
     use super::super::landlock_ruleset::LandlockRuleset;
     use super::super::no_new_privileges::forbid_new_privileges;
     use super::super::system_call_filter::SystemCallFilter;
-    use super::{Confinement, MissingFilter, ScannerReach, recorded};
+    use super::{Confinement, MissingFilter, ScannerReach, recorded, with_the_descriptors};
 
     const THIS_PROCESS_THREADS: &str = "/proc/self/task";
 
@@ -122,7 +285,7 @@ mod on_linux {
             },
             SystemCallFilter::confining_a_scan(std::process::id()),
         )
-        .map(recorded)
+        .map(|confinement| recorded(with_the_descriptors(confinement, reach.inherited)))
     }
 
     pub fn hide_the_confinement_filters_from_this_process() -> Result<(), ProcessError> {
@@ -226,8 +389,11 @@ pub fn confine_this_process(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn confine_this_scanner(_reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
-    Ok(recorded(nothing_to_confine_with()))
+pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
+    Ok(recorded(with_the_descriptors(
+        nothing_to_confine_with(),
+        reach.inherited,
+    )))
 }
 
 #[cfg(not(target_os = "linux"))]
