@@ -346,6 +346,20 @@ fn a_filter_whose_block_the_file_never_completes_holds_its_bytes_back_and_is_nam
 }
 
 #[test]
+fn a_filter_whose_block_starts_where_the_file_ends_is_named_as_the_one_starting_a_byte_before() {
+    let stored = b"written in full.".to_vec();
+    for start in [15, 16] {
+        let walked = filtered_file(&stored, delta_filter(start, 8));
+        assert_eq!(
+            walked.parts,
+            [stored[..usize::try_from(start).unwrap()].to_vec()],
+            "{start}"
+        );
+        assert!(walked.reached.contains(&Limit::DamagedStructure), "{start}");
+    }
+}
+
+#[test]
 fn a_filter_longer_than_the_window_holds_back_everything_after_its_start_and_is_named() {
     let lead = b"sixteen leading.".to_vec();
     let mut tokens = vec![Token::Filter {
@@ -1435,6 +1449,47 @@ fn a_store_fault_on_a_files_first_write_reaches_the_store_when_the_file_is_finis
     assert_eq!(store.faults_recorded.get(), 1);
 }
 
+fn faults_recorded_walking_within(
+    archive: &[u8],
+    work: &WorkMeter,
+) -> (usize, Result<(), ModuleError>) {
+    let store = FaultDeferredToTheFinish {
+        faults_recorded: Rc::new(std::cell::Cell::new(0)),
+    };
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let in_the_store = |held, history| {
+        context(held, history, DEFAULT_DECODER_HISTORY).keeping_produced_bytes_in(&store)
+    };
+    let object = Object::held(archive.to_vec(), work.clone());
+    let walk = (|| {
+        let mut entries = RAR_ARCHIVES.open(object, &mut in_the_store(&held, &history))?;
+        while entries.next(&mut in_the_store(&held, &history))?.is_some() {}
+        Ok(())
+    })();
+    (store.faults_recorded.get(), walk)
+}
+
+#[test]
+fn a_store_fault_reaches_the_store_when_decoding_then_runs_out_of_work() {
+    let contents = noise(1024 * 1024, 836);
+    let archive = one_file(
+        Entry::file("faulted.bin", &contents)
+            .packed_as(compressed_blocks(&[Block::of(literals(&contents))])),
+    );
+    let whole = WorkMeter::unlimited();
+    let (faults, walk) = faults_recorded_walking_within(&archive, &whole);
+    assert!(walk.is_ok(), "{walk:?}");
+    assert_eq!(faults, 1);
+    let (faults, walk) =
+        faults_recorded_walking_within(&archive, &WorkMeter::allowing(whole.spent() * 9 / 10));
+    assert!(
+        matches!(walk, Err(ModuleError::Input(InputError::WorkSpent))),
+        "{walk:?}"
+    );
+    assert_eq!(faults, 1);
+}
+
 #[test]
 fn a_left_out_block_passed_over_in_an_archives_last_file_is_written_plain_and_named() {
     let stored = noise(300, 352);
@@ -1705,4 +1760,69 @@ fn the_rar_4_writer_keeps_a_compressed_placeholder() {
 #[should_panic(expected = "a method fits three bits")]
 fn a_comment_method_that_does_not_fit_three_bits_is_refused_by_the_builder() {
     let _ = Archive::new(Format::Rar5, &[]).with_comment_flagged_as_a_directory_by_method(b"x", 8);
+}
+
+fn work_spent_on_empty_blocks_reusing_the_tables(empty_blocks: usize) -> u64 {
+    let contents = b"the one literal block".to_vec();
+    let mut blocks = vec![Block::of(literals(&contents)).not_last()];
+    blocks.extend(
+        std::iter::repeat_with(|| Block::of(Vec::new()).reusing_the_tables().not_last())
+            .take(empty_blocks),
+    );
+    blocks.push(Block::of(Vec::new()).reusing_the_tables());
+    let work = WorkMeter::unlimited();
+    walked_with_work(
+        one_file(Entry::file("blocks.bin", &contents).packed_as(compressed_blocks(&blocks))),
+        &work,
+    )
+    .unwrap();
+    work.spent()
+}
+
+#[test]
+fn every_block_is_charged_a_fixed_share_of_work_though_it_reuses_the_tables_and_writes_nothing() {
+    let one_block = WorkMeter::unlimited();
+    one_block.charge_setup(debar_matching::SetupWork::Rar5Block);
+    let few = work_spent_on_empty_blocks_reusing_the_tables(0);
+    let many = work_spent_on_empty_blocks_reusing_the_tables(100);
+    assert!(
+        many - few >= 100 * one_block.spent(),
+        "{few} then {many}, a block {}",
+        one_block.spent()
+    );
+}
+
+#[test]
+fn a_smaller_window_declared_between_solid_files_does_not_shrink_the_window_held_while_the_next_grows()
+ {
+    let archive = Archive::new(
+        Format::Rar5,
+        &[
+            Entry::file("eight", b"8 MiB window")
+                .packed_as(compressed(b"8 MiB window"))
+                .with_a_dictionary_of(6),
+            Entry::file("four", b"4 MiB window")
+                .packed_as(compressed(b"4 MiB window"))
+                .with_a_dictionary_of(5)
+                .solid(),
+            Entry::file("sixteen", b"16 MiB window")
+                .packed_as(compressed(b"16 MiB window"))
+                .with_a_dictionary_of(7)
+                .solid(),
+        ],
+    )
+    .bytes();
+    let refused = walked_within(archive.clone(), 20 * 1024 * 1024);
+    assert_eq!(
+        refused.parts,
+        [b"8 MiB window".to_vec(), b"4 MiB window".to_vec()]
+    );
+    assert!(
+        refused.reached.contains(&Limit::LargestDecoderHistory),
+        "{:?}",
+        refused.reached
+    );
+    let held = walked_within(archive, 24 * 1024 * 1024);
+    assert_eq!(held.parts.len(), 3);
+    assert!(held.reached.is_empty(), "{:?}", held.reached);
 }

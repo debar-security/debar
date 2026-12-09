@@ -1,3 +1,5 @@
+use debar_matching::SetupWork;
+
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::rar5_bits::{PEEKED_BITS, PackedBits};
@@ -159,7 +161,8 @@ impl Rar5Decoder {
     fn ended(&mut self, end: EntryEnd, output: &EntryOutput<'_>) -> EntryEnd {
         let passed_over_or_replaced = self.releases.decoded_bytes_lost_since_last_asked();
         let held_back = self.releases.unreleased(self.reached()) > 0
-            || self.releases.left_out_block_passed_over(self.reached());
+            || self.releases.left_out_block_passed_over(self.reached())
+            || self.releases.filter_block_starting_at(self.reached());
         let filtered_bytes_lost =
             output.filtered_bytes_lost() || passed_over_or_replaced || held_back;
         let read_otherwise_than_declared = std::mem::take(&mut self.read_otherwise_than_declared);
@@ -190,6 +193,9 @@ impl Rar5Decoder {
         bits: &mut PackedBits<'_>,
         packed: &Object<'_>,
     ) -> Result<Option<BlockHeader>, ModuleError> {
+        packed
+            .work()
+            .charge_setup_within_the_budget(SetupWork::Rar5Block)?;
         let Some(header) = block_header(bits)? else {
             return Ok(None);
         };

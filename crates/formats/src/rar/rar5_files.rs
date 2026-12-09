@@ -86,14 +86,14 @@ impl ArchiveDecoder {
             Ok(())
         };
         let mut output = EntryOutput::new(declared_of(data), packed.work(), &mut sink);
-        let end = stream.entry(&packed, compression.solid, &mut output)?;
-        if end != EntryEnd::Whole {
+        let end = stream.entry(&packed, compression.solid, &mut output);
+        let finished = production.finished();
+        if end? != EntryEnd::Whole {
             limits.push(Limit::DamagedStructure);
         }
         if produced > room {
             limits.push(cut_by(context));
         }
-        let finished = production.finished();
         let bytes = (finished.length() > 0).then_some(finished);
         Ok(Decoded {
             bytes,

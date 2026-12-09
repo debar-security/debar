@@ -431,7 +431,10 @@ impl<'o> Entries<'o> {
         if file.entry == EntryKind::Directory {
             return Ok(walk_ends_or(EntryOutcome::NothingToScan));
         }
-        if context.admit(file.data.size_passed()).is_err() {
+        if context
+            .admit_a_declared_size(file.data.declared_size)
+            .is_err()
+        {
             return Ok(walk_ends_or(EntryOutcome::NotScanned(
                 NotScanned::RefusedByALimit,
             )));

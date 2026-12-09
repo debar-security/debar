@@ -1520,47 +1520,51 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
         assert_eq!(limits(&found[0]), ["encrypted"], "{REQUIREMENT} {format:?}");
     }
 
+    an_unknown_version_of_encryption_record_is_read_as_no_record(REQUIREMENT, &secret);
+}
+
+fn an_unknown_version_of_encryption_record_is_read_as_no_record(requirement: &str, secret: &[u8]) {
     let (directory, compiled) = databases(
         "rar-encrypted-unknown-version",
         "Test.Clear:CL_TYPE_RAR:*:^secret\\.txt$:*:*:0:1:*:\nTest.Flagged:CL_TYPE_RAR:*:^secret\\.txt$:*:*:1:1:*:\n",
     );
     let archive = rar_archive(
         Format::Rar5,
-        &[Entry::file("secret.txt", &secret).encrypted_by_an_unknown_version()],
+        &[Entry::file("secret.txt", secret).encrypted_by_an_unknown_version()],
     );
     let found = objects(&directory, &compiled.image, &archive, &[]);
     let tested = distinct(&found[0]);
     assert!(
         tested.contains(&"Test.Clear.UNOFFICIAL".to_owned())
             && !tested.contains(&"Test.Flagged.UNOFFICIAL".to_owned()),
-        "{REQUIREMENT} unknown version {tested:?}"
+        "{requirement} unknown version {tested:?}"
     );
     assert_eq!(
         hashes(&members(&found)),
-        [sha256(&secret)],
-        "{REQUIREMENT} unknown version"
+        [sha256(secret)],
+        "{requirement} unknown version"
     );
     assert!(
         limits(&found[0]).is_empty(),
-        "{REQUIREMENT} unknown version {:?}",
+        "{requirement} unknown version {:?}",
         limits(&found[0])
     );
 
     let archive = rar_archive(
         Format::Rar5,
-        &[Entry::file("secret.txt", &secret)
-            .packed_as(compressed(&secret))
+        &[Entry::file("secret.txt", secret)
+            .packed_as(compressed(secret))
             .encrypted_by_an_unknown_version()],
     );
     let found = objects(&directory, &compiled.image, &archive, &[]);
     assert_eq!(
         hashes(&members(&found)),
-        [sha256(&secret)],
-        "{REQUIREMENT} unknown version, compressed"
+        [sha256(secret)],
+        "{requirement} unknown version, compressed"
     );
     assert!(
         limits(&found[0]).is_empty(),
-        "{REQUIREMENT} unknown version, compressed {:?}",
+        "{requirement} unknown version, compressed {:?}",
         limits(&found[0])
     );
     let (directory, compiled) = databases("rar-encrypted-unknown-version-verdict", "");
@@ -1568,7 +1572,38 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
     assert_eq!(
         (&scanned["verdict"], &scanned["findings"]),
         (&json!("detected"), &json!([])),
-        "{REQUIREMENT} unknown version, verdict {scanned}"
+        "{requirement} unknown version, verdict {scanned}"
+    );
+
+    let large_window = rar_archive(
+        Format::Rar5,
+        &[Entry::file("secret.txt", secret)
+            .packed_as(compressed(secret))
+            .with_a_dictionary_of(3)
+            .encrypted_by_an_unknown_version()],
+    );
+    let input = directory.join("unknown-version-large-window.rar");
+    write_file(&input, &large_window).unwrap();
+    let seen = |held: &str| {
+        let lines = seen_by_signatures_with(&compiled.image, &input, &[held]).unwrap();
+        let files = lines
+            .iter()
+            .filter(|line| line["sight"] == "matched" && line["depth"] == 1)
+            .count();
+        let [.., report, _ending] = lines.as_slice() else {
+            panic!("{requirement}: the scan printed no report");
+        };
+        (files, report["limits"].clone())
+    };
+    assert_eq!(
+        seen("--memory.decoder=2MiB"),
+        (1, json!([])),
+        "{requirement} unknown version, a window that fits"
+    );
+    assert_eq!(
+        seen("--memory.decoder=512KiB"),
+        (0, json!(["LargestDecoderHistory"])),
+        "{requirement} unknown version, a window that does not fit"
     );
 }
 
