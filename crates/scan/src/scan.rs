@@ -211,6 +211,7 @@ enum Stepped<T> {
 enum AfterTheOutput {
     Next,
     ListedWithNoneBlocked,
+    ListedWithSomeBlocked,
 }
 
 struct ModuleRun {
@@ -526,7 +527,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn run_module(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
         let room = self.ledger.room_of_a_module_run();
-        let trust = self.trust_the_module_judges(module)?;
+        let mut trust = self.trust_the_module_judges(module)?;
         let mut charged = match &trust {
             Some(trust) if self.blocking_rules()?.is_empty() => {
                 Charged::ToTrust(trust.work.clone())
@@ -583,6 +584,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 Stepped::Ended(flow) => return Ok(flow),
                 Stepped::On(AfterTheOutput::Next) => {}
                 Stepped::On(AfterTheOutput::ListedWithNoneBlocked) => {
+                    if self.ledger.scan_time_spent() {
+                        trust = None;
+                    }
+                    if let Some(trust) = &trust {
+                        charged = Charged::ToTrust(trust.work.clone());
+                    }
+                }
+                Stepped::On(AfterTheOutput::ListedWithSomeBlocked) => {
                     if let Some(trust) = &trust {
                         charged = Charged::ToTrust(trust.work.clone());
                     }
@@ -656,7 +665,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         }
         let flow = match output {
             Ok(None) => return Ok(Stepped::Ended(Flow::Continue)),
-            Err(error) => return Ok(Stepped::Ended(self.module_stopped(error)?)),
+            Err(error) => {
+                if run.certificates == CertificatesListed::NotYet
+                    && let ModuleError::Damaged { at } = error
+                {
+                    self.record_fact_about_the_object(Fact::BrokenStructure { at });
+                }
+                return Ok(Stepped::Ended(self.module_stopped(error)?));
+            }
             Ok(Some(ModuleOutput::Part(part))) => {
                 let child = if matches!(part.role, PartRole::Child { .. })
                     && self.nested_in_a_certificate_table()
@@ -692,13 +708,19 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     };
                 }
                 let flow = self.certificates_blocked(std::mem::take(&mut run.blocked))?;
-                if run.certificates == CertificatesListed::SomeBlocked || flow == Flow::Abort {
-                    return Ok(Stepped::Ended(flow));
+                match (flow, run.certificates) {
+                    (Flow::Abort, _) => return Ok(Stepped::Ended(Flow::Abort)),
+                    (Flow::Continue, CertificatesListed::NoneBlocked) => {
+                        return Ok(Stepped::On(AfterTheOutput::ListedWithNoneBlocked));
+                    }
+                    (Flow::Continue, CertificatesListed::SomeBlocked) => {
+                        return Ok(Stepped::On(AfterTheOutput::ListedWithSomeBlocked));
+                    }
+                    (
+                        Flow::Continue,
+                        CertificatesListed::NotYet | CertificatesListed::NeverByThisModule,
+                    ) => Flow::Continue,
                 }
-                if run.certificates == CertificatesListed::NoneBlocked {
-                    return Ok(Stepped::On(AfterTheOutput::ListedWithNoneBlocked));
-                }
-                flow
             }
             Ok(Some(ModuleOutput::ObjectTrusted { certificate_table })) => match run.certificates {
                 CertificatesListed::NoneBlocked if trust.is_some() => {
@@ -902,7 +924,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 largest_vba_module: self.settings.limits.largest_vba_module,
                 deepest_rtf_object_data: self.settings.limits.deepest_rtf_object_data,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
-                facts_wanted: self.settings.facts == Facts::Gathered,
+                facts_wanted: self.settings.facts == Facts::Gathered
+                    || self.ledger.charges_signature_trust(),
                 records_wanted: self.content_left_unscanned_matters(),
                 current_kind: self.current().kind.unwrap_or(ObjectKind::Untyped),
                 text_normalised_in_pieces_of,
@@ -1393,6 +1416,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if self.ledger.charges_signature_trust() {
             return;
         }
+        self.record_fact_about_the_object(fact);
+    }
+
+    fn record_fact_about_the_object(&mut self, fact: Fact) {
         if self.observer.records_sightings() {
             self.sighted(Sight::Fact(fact));
         }

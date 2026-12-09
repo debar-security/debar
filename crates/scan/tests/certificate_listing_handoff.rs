@@ -1,0 +1,222 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used)]
+
+#[path = "modules/test_container.rs"]
+#[allow(dead_code)]
+mod test_container;
+
+use debar_formats::{
+    FeatureSwitch, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part,
+    PartBytes, PartRole, PartSource, Stage, nothing_left_unopened,
+};
+use debar_image::{
+    CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust as RuleTrust,
+    EngineFeature, Image, Indicator, ObjectKind,
+};
+use debar_matching::EmbeddedCertificate;
+use debar_scan::{
+    CertificateTrust, Completion, FormatModules, Matching, ScanReport, ScanSettings, Unobserved,
+    Verdict, scan_with_modules,
+};
+use test_container::{
+    ContainerWriter, TEST_CONTAINER, add_body, signed_test_container_image_builder,
+};
+
+const BLOCKED_NAME: &str = "Test.Block";
+const BLOCKED_KEY: [u8; CERTIFICATE_KEY_IDENTIFIER_LENGTH] = [9; CERTIFICATE_KEY_IDENTIFIER_LENGTH];
+const BLOCKED_MODULUS_BYTE: u8 = 0xc7;
+const DETECTED_BODY: &[u8] = b"DETECTEDAFTERTHELISTING";
+const DETECTION: &str = "Test.AfterTheListing";
+const CLEAN_TABLE: &[u8] = b"\x00\x00\x00\x00a certificate table with nothing to detect";
+
+#[derive(Clone, Copy)]
+enum Listing {
+    LeavingTheScanBudget,
+    SpendingTheScanBudget,
+    BlockedThenContent,
+}
+
+struct ListingCertificates(Listing);
+
+static LEAVING_THE_SCAN_BUDGET: ListingCertificates =
+    ListingCertificates(Listing::LeavingTheScanBudget);
+static SPENDING_THE_SCAN_BUDGET: ListingCertificates =
+    ListingCertificates(Listing::SpendingTheScanBudget);
+static BLOCKED_THEN_CONTENT: ListingCertificates = ListingCertificates(Listing::BlockedThenContent);
+
+const ONLY_LEAVING_THE_SCAN_BUDGET: &[&dyn FormatModule] = &[&LEAVING_THE_SCAN_BUDGET];
+const ONLY_SPENDING_THE_SCAN_BUDGET: &[&dyn FormatModule] = &[&SPENDING_THE_SCAN_BUDGET];
+const ONLY_BLOCKED_THEN_CONTENT: &[&dyn FormatModule] = &[&BLOCKED_THEN_CONTENT];
+
+impl FormatModule for ListingCertificates {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[TEST_CONTAINER]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::ExecutableCertificates,
+            left_unopened_when_off: nothing_left_unopened,
+        })
+    }
+
+    fn open<'o>(
+        &self,
+        _object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(Outputs {
+            listing: self.0,
+            given: 0,
+        }))
+    }
+}
+
+struct Outputs {
+    listing: Listing,
+    given: u8,
+}
+
+impl<'o> PartSource<'o> for Outputs {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        self.given = self.given.saturating_add(1);
+        Ok(match (self.listing, self.given) {
+            (Listing::BlockedThenContent, 1) => {
+                Some(ModuleOutput::EmbeddedCertificate(EmbeddedCertificate {
+                    subject: BLOCKED_KEY,
+                    serial: BLOCKED_KEY,
+                    modulus: vec![BLOCKED_MODULUS_BYTE; 128],
+                }))
+            }
+            (Listing::BlockedThenContent, 2) | (Listing::LeavingTheScanBudget, 1) => {
+                Some(ModuleOutput::EveryEmbeddedCertificateRead)
+            }
+            (Listing::BlockedThenContent, 3) => Some(ModuleOutput::Part(Part {
+                bytes: PartBytes::Produced(DETECTED_BODY.to_vec()),
+                role: PartRole::Child { kind: None },
+            })),
+            (Listing::SpendingTheScanBudget, 1) => {
+                context.work().charge(u64::MAX);
+                context.reached_silently(Limit::ScanTime);
+                Some(ModuleOutput::EveryEmbeddedCertificateRead)
+            }
+            (Listing::SpendingTheScanBudget | Listing::LeavingTheScanBudget, 2) => {
+                Some(ModuleOutput::ObjectTrusted {
+                    certificate_table: Part {
+                        bytes: PartBytes::Produced(CLEAN_TABLE.to_vec()),
+                        role: PartRole::Child { kind: None },
+                    },
+                })
+            }
+            _ => None,
+        })
+    }
+}
+
+fn scanned(
+    modules: &'static [&'static dyn FormatModule],
+    certificate_trust: CertificateTrust,
+    matching: Matching,
+) -> ScanReport {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    builder.add_certificate_rule(CertificateRule {
+        reported_name: BLOCKED_NAME.to_owned(),
+        indicator: Indicator::Strong,
+        trust: RuleTrust::Blocked,
+        subject: BLOCKED_KEY,
+        serial: BLOCKED_KEY,
+        compares_serial: false,
+        modulus: vec![BLOCKED_MODULUS_BYTE; 128],
+        exponent: 65537,
+        code_signing: true,
+        time_stamping: true,
+        certificate_signing: true,
+        not_before: 0,
+    });
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut settings = ScanSettings {
+        matching,
+        certificate_trust,
+        ..ScanSettings::default()
+    };
+    settings.limits.most_files = None;
+    scan_with_modules(
+        &image,
+        &ContainerWriter::new().end().finish().as_slice(),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    )
+}
+
+fn reported_names(report: &ScanReport) -> Vec<&str> {
+    report
+        .reported
+        .iter()
+        .map(|reported| reported.name.as_str())
+        .collect()
+}
+
+#[test]
+fn a_listing_that_leaves_the_scan_budget_hands_over_to_trust() {
+    let report = scanned(
+        ONLY_LEAVING_THE_SCAN_BUDGET,
+        CertificateTrust::ByTrustingRules,
+        Matching::FirstMatch,
+    );
+
+    assert_eq!(report.verdict, Verdict::Trusted);
+}
+
+#[test]
+fn a_listing_that_spends_the_scan_budget_hands_nothing_over_to_trust() {
+    let report = scanned(
+        ONLY_SPENDING_THE_SCAN_BUDGET,
+        CertificateTrust::ByTrustingRules,
+        Matching::FirstMatch,
+    );
+
+    assert_ne!(report.verdict, Verdict::Trusted);
+    assert!(matches!(report.completion, Completion::LimitReached));
+}
+
+#[test]
+fn asked_for_every_detection_a_blocked_listing_goes_on_to_what_follows_it() {
+    for certificate_trust in [CertificateTrust::Never, CertificateTrust::ByTrustingRules] {
+        let report = scanned(
+            ONLY_BLOCKED_THEN_CONTENT,
+            certificate_trust,
+            Matching::EveryMatch,
+        );
+        let names = reported_names(&report);
+
+        assert!(
+            names.contains(&BLOCKED_NAME),
+            "{certificate_trust:?}: {names:?}"
+        );
+        assert!(
+            certificate_trust == CertificateTrust::ByTrustingRules || names.contains(&DETECTION),
+            "{certificate_trust:?}: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn asked_for_the_first_detection_a_blocked_listing_ends_the_scan() {
+    let report = scanned(
+        ONLY_BLOCKED_THEN_CONTENT,
+        CertificateTrust::Never,
+        Matching::FirstMatch,
+    );
+
+    assert_eq!(reported_names(&report), vec![BLOCKED_NAME]);
+}

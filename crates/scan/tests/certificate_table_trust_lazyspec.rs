@@ -6,7 +6,7 @@
 mod test_container;
 
 use debar_formats::{
-    AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, ModuleContext, ModuleError,
+    AfterTheEntry, ContainerEntry, Fact, FeatureSwitch, FormatModule, ModuleContext, ModuleError,
     ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage, Unsupported,
     nothing_left_unopened,
 };
@@ -14,7 +14,7 @@ use debar_image::{EngineFeature, Image, ObjectKind};
 use debar_matching::EmbeddedCertificate;
 use debar_platform::input::InputError;
 use debar_scan::{
-    CertificateTrust, Completion, FormatModules, Matching, NotScannedRecords, ObjectBytes,
+    CertificateTrust, Completion, Facts, FormatModules, Matching, NotScannedRecords, ObjectBytes,
     ScanReport, ScanSettings, Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
@@ -52,6 +52,52 @@ const LISTING_CERTIFICATES_BESIDE_A_REFINEMENT_THAT_FINDS_NONE: &[&dyn FormatMod
     &SIGNED_TEST_CONTAINER_MODULE,
     &REFINING_THE_TABLE_FINDING_NONE,
 ];
+
+const LISTING_CERTIFICATES_BESIDE_A_WALK_REPORTING_DAMAGE: &[&dyn FormatModule] = &[
+    &TEST_CONTAINER_MODULE,
+    &SIGNED_TEST_CONTAINER_MODULE,
+    &REPORTING_DAMAGE_IN_THE_TABLE,
+];
+
+struct ReportingDamageInTheTable;
+
+static REPORTING_DAMAGE_IN_THE_TABLE: ReportingDamageInTheTable = ReportingDamageInTheTable;
+
+impl FormatModule for ReportingDamageInTheTable {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::BinaryData]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(DamageWhenFactsAreWanted {
+            in_the_table: is_the_clean_table(&object)?,
+        }))
+    }
+}
+
+struct DamageWhenFactsAreWanted {
+    in_the_table: bool,
+}
+
+impl<'o> PartSource<'o> for DamageWhenFactsAreWanted {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if std::mem::take(&mut self.in_the_table) && context.facts_wanted() {
+            return Ok(Some(ModuleOutput::Fact(Fact::BrokenStructure { at: 1 })));
+        }
+        Ok(None)
+    }
+}
 
 struct RefiningTheTable {
     finds_damage: bool,
@@ -267,6 +313,22 @@ fn scanned_recording(
     most_uncounted_module_outputs: Option<u64>,
     not_scanned: NotScannedRecords,
 ) -> ScanReport {
+    scanned_gathering(
+        file,
+        modules,
+        certificate_trust,
+        most_uncounted_module_outputs,
+        (not_scanned, ScanSettings::default().facts),
+    )
+}
+
+fn scanned_gathering(
+    file: &[u8],
+    modules: &'static [&'static dyn FormatModule],
+    certificate_trust: CertificateTrust,
+    most_uncounted_module_outputs: Option<u64>,
+    (not_scanned, facts): (NotScannedRecords, Facts),
+) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
     let image = builder.finish().unwrap();
@@ -275,6 +337,7 @@ fn scanned_recording(
         matching: Matching::EveryMatch,
         certificate_trust,
         not_scanned,
+        facts,
         ..ScanSettings::default()
     };
     settings.limits.most_files = None;
@@ -403,6 +466,35 @@ fn listing(mark: &[u8]) -> Vec<u8> {
     file
 }
 
+fn damage_reported_by_the_tables_walk_ends_trust_whatever_facts_are_gathered() {
+    for facts in [Facts::NotGathered, Facts::Gathered] {
+        let scanned_with = |certificate_trust| {
+            scanned_gathering(
+                &signed_with_a_detected_part(CLEAN_TABLE),
+                LISTING_CERTIFICATES_BESIDE_A_WALK_REPORTING_DAMAGE,
+                certificate_trust,
+                None,
+                (ScanSettings::default().not_scanned, facts),
+            )
+        };
+        let (trusting, not_trusting) = (
+            scanned_with(CertificateTrust::ByTrustingRules),
+            scanned_with(CertificateTrust::Never),
+        );
+        assert!(
+            trusting.verdict != Verdict::Trusted
+                && reported_names(&trusting).contains(&DETECTION)
+                && trusting.verdict == not_trusting.verdict
+                && reported_names(&trusting) == reported_names(&not_trusting),
+            "{REQUIREMENT}: a table whose walk reports damage, facts {facts:?}: {:?} {:?}, and with trust off {:?} {:?}",
+            trusting.verdict,
+            reported_names(&trusting),
+            not_trusting.verdict,
+            reported_names(&not_trusting)
+        );
+    }
+}
+
 #[test]
 fn a_signature_is_trusted_only_when_the_executables_certificate_table_was_read_whole_and_found_clean()
  {
@@ -471,6 +563,8 @@ fn a_signature_is_trusted_only_when_the_executables_certificate_table_was_read_w
         None,
         "a flat table whose type refinement finds damage",
     );
+
+    damage_reported_by_the_tables_walk_ends_trust_whatever_facts_are_gathered();
 
     let within_the_allowance = scanned(
         &listing(FEW_CERTIFICATES_MARK),

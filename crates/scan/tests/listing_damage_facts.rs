@@ -66,21 +66,37 @@ fn broken_structure_recorded(report: &ScanReport) -> bool {
 }
 
 #[test]
-fn damage_met_listing_certificates_is_recorded_alike_with_trust_on_and_off() {
-    for (blocking_rule, recorded, case) in [
+fn damage_met_listing_certificates_is_recorded_whenever_the_listing_runs() {
+    for (blocking_rule, certificate_trust, recorded, case) in [
         (
             false,
-            false,
-            "trusting rules alone, under which no certificate is listed for blocking",
+            CertificateTrust::ByTrustingRules,
+            true,
+            "trusting rules alone, listed for trust",
         ),
-        (true, true, "a blocking rule beside the trusting one"),
+        (
+            false,
+            CertificateTrust::Never,
+            false,
+            "trusting rules alone with trust off, under which nothing is listed",
+        ),
+        (
+            true,
+            CertificateTrust::ByTrustingRules,
+            true,
+            "a blocking rule beside the trusting one, trust on",
+        ),
+        (
+            true,
+            CertificateTrust::Never,
+            true,
+            "a blocking rule beside the trusting one, trust off",
+        ),
     ] {
-        for certificate_trust in [CertificateTrust::ByTrustingRules, CertificateTrust::Never] {
-            assert_eq!(
-                broken_structure_recorded(&scanned(blocking_rule, certificate_trust)),
-                recorded,
-                "damage met listing certificates with {case}, trust {certificate_trust:?}"
-            );
-        }
+        assert_eq!(
+            broken_structure_recorded(&scanned(blocking_rule, certificate_trust)),
+            recorded,
+            "damage met listing certificates with {case}"
+        );
     }
 }
