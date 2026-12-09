@@ -193,14 +193,20 @@ impl WorkMeter {
             .is_some_and(|stop| stop.requested().is_some())
     }
 
+    #[inline]
+    fn stopped_by_its_stop(&self) -> bool {
+        self.tally.stop.is_some() && self.stop_seen_now().is_some()
+    }
+
     fn stop_seen_now(&self) -> Option<StopReason> {
+        let stop = self.tally.stop.as_ref()?;
         if let Some(reason) = self.tally.stopped_for.get() {
             return Some(reason);
         }
         if self.refused_before_any_stop() {
             return None;
         }
-        let reason = self.tally.stop.as_ref()?.checked_at_work(self.spent())?;
+        let reason = stop.checked_at_work(self.spent())?;
         self.tally.stopped_for.set(Some(reason));
         self.tally
             .spent_parts
@@ -240,7 +246,7 @@ impl WorkMeter {
 
     #[must_use]
     pub fn reserve(&self, most_units: u64) -> u64 {
-        if self.stop_seen_now().is_some() {
+        if self.stopped_by_its_stop() {
             return 0;
         }
         let charging = self.tally.charging.get();
@@ -403,7 +409,7 @@ impl WorkMeter {
 
     #[must_use]
     pub fn ran_out(&self) -> bool {
-        self.stop_seen_now().is_some() || self.past_the_allowance_while_stopping()
+        self.past_the_allowance_while_stopping() || self.stopped_by_its_stop()
     }
 
     fn past_the_allowance_while_stopping(&self) -> bool {
