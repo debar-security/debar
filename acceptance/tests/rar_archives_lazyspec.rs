@@ -750,10 +750,12 @@ fn a_rar_5_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their
     a_rar_5_file_read_otherwise_than_its_blocks_and_filters_declare_is_named();
     a_rar_5_file_whose_stream_passes_its_declared_size_stops_at_a_release_and_names_unread_data();
     a_non_solid_rar_5_file_reads_the_window_bytes_the_files_before_it_left();
+    a_release_forced_by_waiting_filters_does_not_stop_a_file_past_its_declared_size();
     a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_starts();
     a_compressed_rar_5_comment_is_scanned();
     a_comment_flagged_as_a_directory_leaves_the_archive_unopened();
     a_comment_flagged_as_a_directory_opens_the_archive_when_it_opens_no_window();
+    a_comment_flagged_as_a_directory_stops_the_archive_only_for_a_method_it_would_decode();
 }
 
 fn a_solid_file_after_one_a_size_limit_refuses_is_decoded_from_the_state_before_it() {
@@ -1017,6 +1019,40 @@ fn a_rar_5_file_whose_stream_passes_its_declared_size_stops_at_a_release_and_nam
     assert_eq!(limits(&found[0]), ["damaged-structure"], "{RAR5_DECODED}");
 }
 
+fn a_release_forced_by_waiting_filters_does_not_stop_a_file_past_its_declared_size() {
+    let first: Vec<u8> = (0..80u8).map(|at| b'A' + at % 26).collect();
+    let mut tokens = literals(&first[..30]);
+    tokens.extend((0..=8192).map(|_| Token::Filter {
+        start: 0,
+        length: 0,
+        kind: FilterKind::Delta { channels: 1 },
+    }));
+    tokens.extend(literals(&first[30..]));
+    let (directory, compiled) = databases("rar5-forced-release-past-the-declared-size", "");
+    let archive = rar5(&[
+        Entry::file("first.bin", &first[..10]).packed_as(compressed_blocks(&[Block::of(tokens)])),
+        Entry::file("second.bin", &first[60..])
+            .packed_as(compressed_blocks(&[Block::of(vec![Token::Match {
+                length: 20,
+                distance: 20,
+            }])]))
+            .solid(),
+    ]);
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&first[..10]), sha256(&first[60..])],
+        "{RAR5_DECODED}"
+    );
+    assert!(
+        limits(&found[0]).is_empty(),
+        "{RAR5_DECODED} {:?}",
+        limits(&found[0])
+    );
+}
+
 fn a_non_solid_rar_5_file_reads_the_window_bytes_the_files_before_it_left() {
     let first = vec![b'Q'; 300];
     let reaching_back = vec![b'Q'; 10];
@@ -1047,6 +1083,7 @@ fn a_non_solid_rar_5_file_reads_the_window_bytes_the_files_before_it_left() {
 
 fn a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_starts() {
     let large = text_holding(b"MEMBERBODY", "a file with a large window", 5);
+    let stored = text_holding(b"MEMBERBODY", "a stored file between solid ones", 9);
     let solid = text_holding(b"MEMBERBODY", "a solid file with a window that fits", 6);
     let restart = text_holding(b"MEMBERBODY", "the next file that is not solid", 7);
     let restart_solid = text_holding(b"MEMBERBODY", "a solid file after the restart", 8);
@@ -1055,6 +1092,7 @@ fn a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_st
         Entry::file("large.txt", &large)
             .packed_as(compressed(&large))
             .with_a_dictionary_of(3),
+        Entry::file("stored.txt", &stored),
         Entry::file("solid.txt", &solid)
             .packed_as(compressed(&solid))
             .with_a_dictionary_of(1)
@@ -1088,6 +1126,7 @@ fn a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_st
         held_files,
         [
             length(&large),
+            length(&stored),
             length(&solid),
             length(&restart),
             length(&restart_solid)
@@ -1097,7 +1136,7 @@ fn a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_st
     assert_eq!(held_limits, json!([]), "{RAR5_DECODED}");
     assert_eq!(
         refused_files,
-        [length(&restart), length(&restart_solid)],
+        [length(&stored), length(&restart), length(&restart_solid)],
         "{RAR5_DECODED}"
     );
     assert_eq!(
@@ -1147,6 +1186,32 @@ fn a_comment_flagged_as_a_directory_leaves_the_archive_unopened() {
         limits(&found[0]).contains(&"damaged-structure".to_owned()),
         "{RAR5_DECODED}"
     );
+}
+
+fn a_comment_flagged_as_a_directory_stops_the_archive_only_for_a_method_it_would_decode() {
+    let file = text_holding(b"INNERBODYTEXT", "the file", 2);
+    let (directory, compiled) = databases("rar5-comment-flagged-as-a-directory-by-method", "");
+    for (method, scanned) in [(5, vec![]), (6, vec![sha256(&file)])] {
+        let archive = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
+            .with_comment_flagged_as_a_directory_by_method(
+                b"a comment flagged as a directory",
+                method,
+            )
+            .bytes();
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            hashes(&members(&found)),
+            scanned,
+            "{RAR5_DECODED} method {method}"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure"],
+            "{RAR5_DECODED} method {method}"
+        );
+    }
 }
 
 fn a_comment_flagged_as_a_directory_opens_the_archive_when_it_opens_no_window() {

@@ -312,8 +312,16 @@ impl Archive {
 
     #[must_use]
     pub fn with_comment_flagged_as_a_directory(self, text: &[u8]) -> Self {
+        self.with_comment_flagged_as_a_directory_by_method(text, 0)
+    }
+
+    #[must_use]
+    pub fn with_comment_flagged_as_a_directory_by_method(self, text: &[u8], method: u64) -> Self {
         Self {
-            comment: Some(Comment::FlaggedAsADirectory(text.to_vec())),
+            comment: Some(Comment::FlaggedAsADirectory {
+                text: text.to_vec(),
+                method,
+            }),
             ..self
         }
     }
@@ -402,7 +410,8 @@ impl Archive {
                         head.extend(rar4_service(b"CMT", comment));
                     }
                     Some(
-                        Comment::PackedInAServiceHeader { .. } | Comment::FlaggedAsADirectory(_),
+                        Comment::PackedInAServiceHeader { .. }
+                        | Comment::FlaggedAsADirectory { .. },
                     ) => panic!("the builder writes these comments only in RAR 5"),
                     Some(Comment::InTheMainHeader(comment)) => {
                         head.extend(rar4_main_with_old_style_comment(flags, comment));
@@ -436,9 +445,10 @@ impl Archive {
                     ) => {
                         head.extend(rar5_service(b"CMT", comment));
                     }
-                    Some(Comment::FlaggedAsADirectory(text)) => {
+                    Some(Comment::FlaggedAsADirectory { text, method }) => {
                         let flagged = Entry {
                             kind: EntryKind::Directory,
+                            compression_information: method << 7,
                             ..Entry::named(b"CMT", text)
                         };
                         head.extend(rar5_record(RAR5_SERVICE, &flagged));
@@ -483,7 +493,7 @@ pub enum Comment {
     InAServiceHeader(Vec<u8>),
     InTheMainHeader(Vec<u8>),
     PackedInAServiceHeader { text: Vec<u8>, packed: Vec<u8> },
-    FlaggedAsADirectory(Vec<u8>),
+    FlaggedAsADirectory { text: Vec<u8>, method: u64 },
 }
 
 const RAR4_HAS_OLD_STYLE_COMMENT: u16 = 0x0002;

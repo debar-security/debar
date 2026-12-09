@@ -1371,13 +1371,17 @@ struct FaultDeferredToTheFinish {
     faults_recorded: Rc<std::cell::Cell<usize>>,
 }
 
-struct FaultedProduction(Rc<std::cell::Cell<usize>>);
+struct FaultedProduction {
+    faults_recorded: Rc<std::cell::Cell<usize>>,
+    fault_pending: bool,
+}
 
 impl ByteStore for FaultDeferredToTheFinish {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-        Ok(Box::new(FaultedProduction(Rc::clone(
-            &self.faults_recorded,
-        ))))
+        Ok(Box::new(FaultedProduction {
+            faults_recorded: Rc::clone(&self.faults_recorded),
+            fault_pending: false,
+        }))
     }
 
     fn memory_it_can_give_back(&self) -> u64 {
@@ -1388,7 +1392,10 @@ impl ByteStore for FaultDeferredToTheFinish {
 }
 
 impl Production for FaultedProduction {
-    fn write(&mut self, _bytes: &[u8]) -> Result<(), StoreError> {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        if !bytes.is_empty() {
+            self.fault_pending = true;
+        }
         Ok(())
     }
 
@@ -1397,7 +1404,9 @@ impl Production for FaultedProduction {
     }
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
-        self.0.set(self.0.get() + 1);
+        if self.fault_pending {
+            self.faults_recorded.set(self.faults_recorded.get() + 1);
+        }
         Rc::new(Kept(Vec::new()))
     }
 }
@@ -1580,17 +1589,14 @@ fn work_spent_growing_from_the_smallest_window(dictionary_shift: u64) -> u64 {
 }
 
 #[test]
-fn growing_into_a_larger_window_is_charged_for_the_larger_window() {
+fn growing_into_a_larger_window_is_charged_for_the_whole_larger_window() {
+    let without_growth = work_spent_growing_from_the_smallest_window(0);
     let to_512_kib = work_spent_growing_from_the_smallest_window(2);
-    let to_2_mib = work_spent_growing_from_the_smallest_window(4);
-    let difference = WorkMeter::unlimited();
-    difference.charge_bytes(
-        debar_matching::ByteWork::Decoded,
-        2 * 1024 * 1024 - 512 * 1024,
-    );
+    let whole_larger_window = WorkMeter::unlimited();
+    whole_larger_window.charge_bytes(debar_matching::ByteWork::Decoded, 512 * 1024);
     assert!(
-        to_2_mib - to_512_kib >= difference.spent(),
-        "{to_512_kib} then {to_2_mib}"
+        to_512_kib - without_growth >= whole_larger_window.spent(),
+        "{without_growth} then {to_512_kib}"
     );
 }
 
