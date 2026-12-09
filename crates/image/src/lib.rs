@@ -102,7 +102,7 @@ pub use seconds_since_the_epoch::{CivilTime, SecondsSinceTheEpoch};
 pub use selection_filters::{FiltersMalformed, SelectionFilter};
 pub use signature_programs::{
     Argument, ArgumentRange, Arithmetic, BodyView, Comparison, DivisionOverflow, Fact, FactField,
-    FactRegion, FunctionView, GlobalSpan, GlobalsView, HostCall, IndexedProgram,
+    FactRegion, FunctionView, GlobalSpan, GlobalsView, HookObjects, HostCall, IndexedProgram,
     Instruction as ProgramInstruction, MOST_OPERAND_OFFSET, NameClasses, Operand, PointerNumbering,
     PrefixClass, ProgramBody, ProgramCode, ProgramFunction, ProgramGlobals, ProgramIndex,
     ProgramKind, ProgramRecord, ProgramRules, ProgramsMalformed, ProgramsNotBuilt, Shift,

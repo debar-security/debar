@@ -21,7 +21,7 @@ pub use effective_settings::{
 };
 pub use file_results::{
     FileErrorKind, FileResult, FileVerdict, NotScanned, NotScannedCause, ObjectInTheScan, Outcome,
-    Provenance, json_line, text_line,
+    Provenance, WhatWasNotScanned, json_line, text_line,
 };
 pub use image_handle::{Image, ImageCheck, ImageError};
 pub use scanner::{PerScanSettings, Scanner};

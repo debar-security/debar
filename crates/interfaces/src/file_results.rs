@@ -64,6 +64,31 @@ impl NotScannedCause {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WhatWasNotScanned {
+    Content(&'static str),
+    SignatureProgram(String),
+}
+
+impl WhatWasNotScanned {
+    fn of(what: &debar_scan::WhatWasNotScanned) -> Self {
+        match what {
+            debar_scan::WhatWasNotScanned::Content(content) => Self::Content(content),
+            debar_scan::WhatWasNotScanned::SignatureProgram(program) => {
+                Self::SignatureProgram(program.clone())
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Content(what) => what,
+            Self::SignatureProgram(_) => "signature-program",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotScanned {
     Limit {
         limit: &'static str,
@@ -71,7 +96,7 @@ pub enum NotScanned {
         part: Option<ObjectInTheScan>,
     },
     Content {
-        what: &'static str,
+        what: WhatWasNotScanned,
         cause: NotScannedCause,
     },
 }
@@ -307,7 +332,7 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
     let mut not_scanned: Vec<NotScanned> = Vec::new();
     for content in &report.not_scanned {
         let finding = NotScanned::Content {
-            what: content.what,
+            what: WhatWasNotScanned::of(&content.what),
             cause: NotScannedCause::of(content.cause),
         };
         if !not_scanned.contains(&finding) {
@@ -677,11 +702,18 @@ pub fn text_line(result: &FileResult, provenance: &Provenance) -> String {
 
 fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
     if !not_scanned.is_empty() {
-        let parts: Vec<&str> = not_scanned
+        let parts: Vec<String> = not_scanned
             .iter()
             .map(|finding| match finding {
-                NotScanned::Limit { limit, setting, .. } => setting.as_deref().unwrap_or(limit),
-                NotScanned::Content { what, .. } => what,
+                NotScanned::Limit { limit, setting, .. } => {
+                    setting.as_deref().unwrap_or(limit).to_owned()
+                }
+                NotScanned::Content { what, .. } => match what {
+                    WhatWasNotScanned::Content(content) => (*content).to_owned(),
+                    WhatWasNotScanned::SignatureProgram(program) => {
+                        format!("{} {}", what.name(), escaped_for_text(program))
+                    }
+                },
             })
             .collect();
         let _ = write!(line, " (not scanned: {})", parts.join(", "));
@@ -703,7 +735,13 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
                         }
                     }
                     NotScanned::Content { what, cause } => {
-                        entry.insert("what".to_owned(), json!(what));
+                        entry.insert("what".to_owned(), json!(what.name()));
+                        match what {
+                            WhatWasNotScanned::Content(_) => {}
+                            WhatWasNotScanned::SignatureProgram(program) => {
+                                entry.insert("program".to_owned(), json!(program));
+                            }
+                        }
                         entry.insert("cause".to_owned(), json!(cause.name()));
                     }
                 }
