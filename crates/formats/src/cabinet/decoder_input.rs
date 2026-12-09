@@ -63,9 +63,17 @@ impl<'o> DecoderInput<'o> {
     pub fn data_byte(&mut self) -> Result<u8, InputHalt> {
         let byte = self.byte()?;
         if self.ended {
-            self.data_taken_past_its_end = true;
+            self.note_data_taken_past_its_end();
         }
         Ok(byte)
+    }
+
+    pub const fn handing_out_bytes_after_its_end(&self) -> bool {
+        self.ended
+    }
+
+    pub const fn note_data_taken_past_its_end(&mut self) {
+        self.data_taken_past_its_end = true;
     }
 
     pub const fn data_taken_past_its_end(&self) -> bool {

@@ -838,3 +838,42 @@ fn an_mszip_stored_run_missing_its_last_bytes_is_handed_on_and_named_as_damage()
     }
     Ok(())
 }
+
+const QUANTUM_WINDOW_OF_1_MIB: u16 = 0x1402;
+
+fn quantum_member_at(offset: u32, length: u32) -> Built {
+    one_folder_cabinet(
+        QUANTUM_WINDOW_OF_1_MIB,
+        &stored_blocks(1),
+        &[Member { offset, length }],
+    )
+}
+
+#[test]
+fn a_file_crossing_the_largest_file_end_is_named_as_damage_whatever_else_stops_it() -> Outcome {
+    let last_byte = LARGEST_FILE_END
+        .checked_sub(1)
+        .ok_or("the largest file end has no last byte")?;
+    let (_, crossing) = walked(
+        quantum_member_at(last_byte, 2)?,
+        WorkMeter::unlimited(),
+        UNBOUNDED,
+    )?;
+    let (_, within) = walked(
+        quantum_member_at(last_byte, 1)?,
+        WorkMeter::unlimited(),
+        UNBOUNDED,
+    )?;
+
+    assert!(
+        crossing.contains(&Reached::Silently(Limit::UndecodedCompression))
+            && crossing.contains(&Reached::Silently(Limit::DamagedStructure)),
+        "a file crossing the largest file end reached {crossing:?}"
+    );
+    assert!(
+        within.contains(&Reached::Silently(Limit::UndecodedCompression))
+            && !within.contains(&Reached::Silently(Limit::DamagedStructure)),
+        "a file ending at the largest file end reached {within:?}"
+    );
+    Ok(())
+}

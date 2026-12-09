@@ -63,7 +63,6 @@ enum Extraction<'o> {
     Bytes {
         bytes: PartBytes<'o>,
         short_by: Option<Limit>,
-        cut_at_the_largest_file_end: bool,
         cut: bool,
     },
 }
@@ -174,6 +173,9 @@ impl<'o> Walking<'o> {
         }
         let room = context.room_to_decode().unwrap_or(u64::MAX);
         let extraction = self.extract(cabinet, file, room, context)?;
+        if !matches!(extraction, Extraction::NoFile) && crosses_the_largest_file_end(file) {
+            context.reached_silently(Limit::DamagedStructure);
+        }
         Ok(match extraction {
             Extraction::NoFile => {
                 context.reached_silently(Limit::DamagedStructure);
@@ -191,14 +193,10 @@ impl<'o> Walking<'o> {
             Extraction::Bytes {
                 bytes,
                 short_by,
-                cut_at_the_largest_file_end,
                 cut,
             } => {
                 if let Some(limit) = short_by {
                     context.reached_silently(limit);
-                }
-                if cut_at_the_largest_file_end {
-                    context.reached_silently(Limit::DamagedStructure);
                 }
                 if cut {
                     context.reached_silently(cut_by(context));
@@ -224,7 +222,6 @@ impl<'o> Walking<'o> {
         }
         let declared = u64::from(file.length);
         let length = declared.min(LARGEST_FILE_END.saturating_sub(offset));
-        let cut_at_the_largest_file_end = length < declared;
         let Some(folder) = self
             .catalogue
             .folders
@@ -264,7 +261,7 @@ impl<'o> Walking<'o> {
                 return Ok(Extraction::NoFile);
             }
             if length == 0 {
-                return Ok(nothing_to_extract(cut_at_the_largest_file_end));
+                return Ok(Extraction::Empty);
             }
             cabinet.charge_decoded(starting_work(folder.compression))?;
             let Some(decoder) = decoder_for(cabinet, folder.compression, blocks, context) else {
@@ -276,31 +273,17 @@ impl<'o> Walking<'o> {
             });
         }
         if length == 0 {
-            return Ok(nothing_to_extract(cut_at_the_largest_file_end));
+            return Ok(Extraction::Empty);
         }
         let Some(active) = self.active.as_mut() else {
             return Ok(Extraction::NoFile);
         };
-        let extraction = match &mut active.decoder {
+        Ok(match &mut active.decoder {
             Decoder::Stored(stored) => stored_file(cabinet, stored, offset, length, room, context)?,
             Decoder::Mszip(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
             Decoder::Lzx(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
             Decoder::NotYetDecoded => Extraction::NotYetDecoded,
             Decoder::HistoryRefused(limit) => Extraction::Lost(*limit),
-        };
-        Ok(match extraction {
-            Extraction::Bytes {
-                bytes,
-                short_by,
-                cut,
-                ..
-            } => Extraction::Bytes {
-                bytes,
-                short_by,
-                cut_at_the_largest_file_end,
-                cut,
-            },
-            other => other,
         })
     }
 
@@ -314,12 +297,9 @@ impl<'o> Walking<'o> {
     }
 }
 
-const fn nothing_to_extract<'o>(cut_at_the_largest_file_end: bool) -> Extraction<'o> {
-    if cut_at_the_largest_file_end {
-        Extraction::Lost(Limit::DamagedStructure)
-    } else {
-        Extraction::Empty
-    }
+fn crosses_the_largest_file_end(file: &CabinetFile) -> bool {
+    let offset = u64::from(file.offset);
+    offset <= LARGEST_FILE_END && u64::from(file.length) > LARGEST_FILE_END.saturating_sub(offset)
 }
 
 const fn starting_work(compression: Compression) -> usize {
@@ -419,13 +399,11 @@ fn stored_file<'o>(
                 length: only.length,
             },
             short_by,
-            cut_at_the_largest_file_end: false,
             cut: output.cut,
         },
         _ => Extraction::Bytes {
             bytes: kept_pieces(cabinet, &pieces, context)?,
             short_by,
-            cut_at_the_largest_file_end: false,
             cut: output.cut,
         },
     })
@@ -493,7 +471,6 @@ fn decoded_file<'o>(
     Ok(Extraction::Bytes {
         bytes: PartBytes::Kept(production.finished()),
         short_by: (!output.whole).then(|| folder_ended_by(stream)),
-        cut_at_the_largest_file_end: false,
         cut: output.cut,
     })
 }

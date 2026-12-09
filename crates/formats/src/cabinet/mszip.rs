@@ -69,6 +69,7 @@ pub struct MszipFrames<'o> {
     repaired: bool,
     bit_buffer: u64,
     bits_left: u32,
+    bits_after_the_input: u32,
     window: DecoderHistory,
     window_position: usize,
     flushed: usize,
@@ -139,6 +140,7 @@ impl<'o> MszipFrames<'o> {
             repaired: false,
             bit_buffer: 0,
             bits_left: 0,
+            bits_after_the_input: 0,
             window,
             window_position: 0,
             flushed: 0,
@@ -157,7 +159,7 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn frame_mark(&mut self) -> Step<()> {
-        self.remove(self.bits_left & 7);
+        self.skip(self.bits_left & 7);
         let mut after_c = false;
         loop {
             let byte = self.bits(8)?;
@@ -209,7 +211,7 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn stored_block(&mut self) -> Step<()> {
-        self.remove(self.bits_left & 7);
+        self.skip(self.bits_left & 7);
         let mut sizes = [0u8; 4];
         let mut filled = 0usize;
         while self.bits_left >= 8 {
@@ -374,8 +376,16 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn remove(&mut self, count: u32) {
+        if count > self.bits_left.saturating_sub(self.bits_after_the_input) {
+            self.input.note_data_taken_past_its_end();
+        }
+        self.skip(count);
+    }
+
+    fn skip(&mut self, count: u32) {
         self.bit_buffer = self.bit_buffer.checked_shr(count).unwrap_or(0);
         self.bits_left = self.bits_left.saturating_sub(count);
+        self.bits_after_the_input = self.bits_after_the_input.min(self.bits_left);
     }
 
     fn ensure(&mut self, count: u32) -> Step<()> {
@@ -383,6 +393,9 @@ impl<'o> MszipFrames<'o> {
             let byte = self.input_byte()?;
             self.bit_buffer |= u64::from(byte) << self.bits_left;
             self.bits_left = self.bits_left.saturating_add(8);
+            if self.input.handing_out_bytes_after_its_end() {
+                self.bits_after_the_input = self.bits_after_the_input.saturating_add(8);
+            }
         }
         Ok(())
     }

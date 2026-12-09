@@ -495,6 +495,55 @@ fn a_cab_file_cut_short_by_damage_keeps_what_its_folder_gave() {
     an_lzx_frame_that_fails_to_decode(&directory, &compiled, REQUIREMENT);
     an_lzx_folder_whose_last_block_is_read_late(&directory, &compiled, REQUIREMENT);
     an_lzx_frame_missing_its_last_raw_bytes(&directory, &compiled, REQUIREMENT);
+    an_lzx_frame_missing_its_last_coded_bytes(&directory, &compiled, REQUIREMENT);
+}
+
+fn an_lzx_frame_missing_its_last_coded_bytes(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    let contents = text_holding(b"MEMBERBODY", "a coded run", 700);
+    let stream = acceptance::lzx_compression::lzx_frames(
+        &contents,
+        LzxSettings {
+            window_bits: 15,
+            blocks: LzxBlocks::Verbatim,
+            translation_size: None,
+        },
+    )
+    .unwrap()
+    .concat();
+    let whole = cabinet(&[Folder::of(
+        Compression::lzx(15, LzxBlocks::Verbatim),
+        vec![File::new("coded.txt", &contents)],
+    )
+    .with_packed_frames(vec![stream.clone()])])
+    .unwrap();
+    let found = objects(directory, &compiled.image, &whole, &[]);
+    assert_eq!(member_hashes(&found), [sha256(&contents)], "{requirement}");
+    assert_eq!(limits_of(&found[0]), names(&[]), "{requirement}");
+    for missing in [1, 2] {
+        let archive = cabinet(&[Folder::of(
+            Compression::lzx(15, LzxBlocks::Verbatim),
+            vec![File::new("coded.txt", &contents)],
+        )
+        .with_packed_frames(vec![stream[..stream.len() - missing].to_vec()])])
+        .unwrap();
+
+        let found = objects(directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            members(&found).len(),
+            1,
+            "{requirement}: a frame missing its last {missing} coded bytes is decoded"
+        );
+        assert_eq!(
+            limits_of(&found[0]),
+            names(&["damaged-structure"]),
+            "{requirement}: {missing} coded bytes missing"
+        );
+    }
 }
 
 fn an_lzx_frame_missing_its_last_raw_bytes(

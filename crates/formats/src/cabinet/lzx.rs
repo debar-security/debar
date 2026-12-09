@@ -94,6 +94,7 @@ pub struct LzxFrames<'o> {
     input: DecoderInput<'o>,
     bit_buffer: u64,
     bits_left: u32,
+    bits_after_the_input: u32,
     ending: Ending,
     header_read: bool,
     translation_size: u32,
@@ -165,6 +166,7 @@ impl<'o> LzxFrames<'o> {
             input: DecoderInput::new(cabinet, blocks),
             bit_buffer: 0,
             bits_left: 0,
+            bits_after_the_input: 0,
             ending: Ending::Going,
             header_read: false,
             translation_size: 0,
@@ -232,7 +234,7 @@ impl<'o> LzxFrames<'o> {
         if self.bits_left > 0 {
             self.ensure(WORD_BITS)?;
         }
-        self.remove(self.bits_left & (WORD_BITS - 1));
+        self.skip(self.bits_left & (WORD_BITS - 1));
         self.frame.clear();
         let held_start = self.held_at(self.frame_start);
         self.frame.extend_from_slice(
@@ -398,6 +400,7 @@ impl<'o> LzxFrames<'o> {
         }
         self.bit_buffer = 0;
         self.bits_left = 0;
+        self.bits_after_the_input = 0;
         for slot in &mut self.repeated {
             let mut bytes = [0u8; 4];
             for byte in &mut bytes {
@@ -584,8 +587,16 @@ impl<'o> LzxFrames<'o> {
     }
 
     fn remove(&mut self, count: u32) {
+        if count > self.bits_left.saturating_sub(self.bits_after_the_input) {
+            self.input.note_data_taken_past_its_end();
+        }
+        self.skip(count);
+    }
+
+    fn skip(&mut self, count: u32) {
         self.bit_buffer = self.bit_buffer.checked_shl(count).unwrap_or(0);
         self.bits_left = self.bits_left.saturating_sub(count);
+        self.bits_after_the_input = self.bits_after_the_input.min(self.bits_left);
     }
 
     fn ensure(&mut self, count: u32) -> Step<()> {
@@ -601,6 +612,9 @@ impl<'o> LzxFrames<'o> {
                 )
                 .unwrap_or(0);
             self.bits_left = self.bits_left.saturating_add(WORD_BITS);
+            if self.input.handing_out_bytes_after_its_end() {
+                self.bits_after_the_input = self.bits_after_the_input.saturating_add(WORD_BITS);
+            }
         }
         Ok(())
     }
