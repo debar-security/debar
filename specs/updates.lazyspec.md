@@ -71,6 +71,7 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 
 - A compile whose image is larger than `update.image-size` fails the update, naming the setting.
 - It leaves `image.path` as it was.
+- The refused compile leaves no unfinished file in `update.directory`.
 
 ## A Change To update.own-databases Alone Publishes A New Generation
 

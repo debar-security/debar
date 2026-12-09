@@ -106,7 +106,8 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 - The compiler writes the image under another name and moves it into place whole.
 - The image it leaves is readable by every user and writable by none.
-- A compile that ends without an image leaves no unfinished file beside the image or the account.
+- Unconfined, a compile that ends without an image leaves no unfinished file beside the image or the account.
+- Confined, a compile that ends without an image names each unfinished file it leaves, for whoever ran it to remove.
 
 ## An Image Someone Else Could Change While Debar Uses It Is Refused
 

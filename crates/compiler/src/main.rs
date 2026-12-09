@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
-use debar_compiler::{CONFINEMENT_LINE_PREFIX, Outputs, compile_to_files};
+use debar_compiler::{CONFINEMENT_LINE_PREFIX, Outputs, WhenUnfinished, compile_to_files};
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
     Confinement, FileSizeLimit, MemoryLimit, MissingFilter, confine_this_process,
@@ -80,9 +80,11 @@ fn main() -> ExitCode {
         }
     };
     if let Err(code) = confine_unless_asked_not_to(&request) {
-        if let Err(removal) = outputs.abandon() {
-            eprintln!("debar-compiler: its unfinished outputs could not be removed: {removal}");
-        }
+        eprintln!(
+            "debar-compiler: its unfinished outputs are left for whoever ran it to remove: {}, {}",
+            outputs.unfinished_image().display(),
+            outputs.unfinished_account().display()
+        );
         return code;
     }
     compile(&request, outputs)
@@ -90,7 +92,16 @@ fn main() -> ExitCode {
 
 fn compile(request: &Request, outputs: Outputs) -> ExitCode {
     let (image, account) = (&request.image, &request.account);
-    match compile_to_files(&request.reading(), outputs, request.most_file_bytes) {
+    let when_unfinished = match request.confinement {
+        ConfinementAsked::None => WhenUnfinished::RemoveThem,
+        ConfinementAsked::WhereAvailable | ConfinementAsked::Required => WhenUnfinished::LeaveThem,
+    };
+    match compile_to_files(
+        &request.reading(),
+        outputs,
+        request.most_file_bytes,
+        when_unfinished,
+    ) {
         Ok(compilation) => {
             let compiled: usize = compilation
                 .account

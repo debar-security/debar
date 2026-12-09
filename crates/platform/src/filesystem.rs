@@ -241,6 +241,11 @@ impl PreparedFile {
         &self.path
     }
 
+    #[must_use]
+    pub fn unfinished(&self) -> &Path {
+        &self.partial
+    }
+
     pub fn abandon(self) -> Result<(), FilesystemError> {
         std::fs::remove_file(&self.partial).map_err(failed(Operation::Remove, &self.partial))
     }

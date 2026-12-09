@@ -819,6 +819,12 @@ fn an_update_refuses_an_image_larger_than_update_image_size() {
         text(&output.stderr).contains("update.image-size"),
         "{REQUIREMENT}: {output:?}"
     );
+    let unfinished: Vec<String> = fs::read_dir(deployment.directory.join("generations"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert_eq!(unfinished, Vec::<String>::new(), "{REQUIREMENT}");
 
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
@@ -1405,10 +1411,10 @@ fn a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until
         assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
         deployment.generation_of_the_published_image().unwrap()
     };
-    let leave_a_partial_link_to = |generation: &Path| {
+    let leave_a_partial_link_to = |generation: &Path, folder: &Path| {
         let name = generation.file_name().unwrap().to_str().unwrap();
         fs::remove_file(generations_folder.join(format!("{name}.published"))).unwrap();
-        let link = elsewhere.join(".debar-publishing-0123456789abcdef");
+        let link = folder.join(".debar-publishing-0123456789abcdef");
         fs::hard_link(generation.join("compiled").join("image"), &link).unwrap();
         fs::write(
             generations_folder.join(format!("{name}.publishing")),
@@ -1421,7 +1427,7 @@ fn a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until
     update(true);
     let kept = update(true);
     let current = update(true);
-    let link = leave_a_partial_link_to(&kept);
+    let link = leave_a_partial_link_to(&kept, &elsewhere);
     assert!(kept.is_dir(), "{REQUIREMENT}");
     assert_eq!(update(false), current, "{REQUIREMENT}: nothing new");
     assert!(!link.exists(), "{REQUIREMENT}: nothing new, the link goes");
@@ -1429,7 +1435,7 @@ fn a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until
 
     let kept = update(true);
     update(true);
-    let link = leave_a_partial_link_to(&kept);
+    let link = leave_a_partial_link_to(&kept, &elsewhere);
     let published = update(true);
     assert_ne!(published, kept, "{REQUIREMENT}");
     assert!(!link.exists(), "{REQUIREMENT}: publishing, the link goes");
@@ -1439,4 +1445,24 @@ fn a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until
         b"not this store's link",
         "{REQUIREMENT}"
     );
+
+    let kept = update(true);
+    update(true);
+    let through = deployment.root.join("through");
+    std::os::unix::fs::symlink(&elsewhere, &through).unwrap();
+    let recorded_link = leave_a_partial_link_to(&kept, &through);
+    let link = elsewhere.join(recorded_link.file_name().unwrap());
+    fs::remove_file(&through).unwrap();
+    std::os::unix::fs::symlink(&through, &through).unwrap();
+    let before = deployment.published();
+    let failed = deployment.update(&[&own_setting]);
+    assert_ne!(failed.status.code(), Some(0), "{REQUIREMENT}: {failed:?}");
+    assert_eq!(deployment.published(), before, "{REQUIREMENT}");
+    assert!(link.exists(), "{REQUIREMENT}: the link stays while it cannot be removed");
+    assert!(kept.is_dir(), "{REQUIREMENT}: so does its generation");
+    fs::remove_file(&through).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &through).unwrap();
+    update(false);
+    assert!(!link.exists(), "{REQUIREMENT}: once it can, the link goes");
+    assert!(!kept.exists(), "{REQUIREMENT}: then the generation");
 }

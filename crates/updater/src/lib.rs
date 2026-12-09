@@ -19,7 +19,7 @@ use debar_clamav_update_rules::TEST_OBJECT;
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
     FilesystemError, FolderLock, free_bytes_for_this_user, identity_of, on_the_same_filesystem,
-    real_path_of, refuse_unless_only_this_user_may_write,
+    real_path_of, refuse_unless_only_this_user_may_write, sync_folder,
 };
 
 pub use compiler_child::{CompileConfinement, CompileFailure};
@@ -137,6 +137,7 @@ pub fn update_from_folder(
     if let Some(current) = &current {
         generations.record_as_published(current.name())?;
         binding.record().map_err(UpdateError::Filesystem)?;
+        sync_folder(&image_folder).map_err(UpdateError::Filesystem)?;
         generations.keep_the_current_and_the_previous(
             current.name(),
             None,

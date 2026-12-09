@@ -30,6 +30,10 @@ pub enum CompileError {
         error: Box<CompileError>,
         removal: FilesystemError,
     },
+    OutputsLeft {
+        error: Box<CompileError>,
+        left: Vec<PathBuf>,
+    },
 }
 
 impl fmt::Display for CompileError {
@@ -60,6 +64,11 @@ impl fmt::Display for CompileError {
                 formatter,
                 "{error}; and its unfinished outputs could not be removed: {removal}"
             ),
+            Self::OutputsLeft { error, left } => write!(
+                formatter,
+                "{error}; its unfinished outputs are left for whoever ran it to remove: {}",
+                unfinished_list(left)
+            ),
         }
     }
 }
@@ -71,7 +80,9 @@ impl CompileError {
     pub fn is_larger_than_allowed(&self) -> bool {
         match self {
             Self::LargerThanAllowed { .. } => true,
-            Self::OutputsNotRemoved { error, .. } => error.is_larger_than_allowed(),
+            Self::OutputsNotRemoved { error, .. } | Self::OutputsLeft { error, .. } => {
+                error.is_larger_than_allowed()
+            }
             Self::Filesystem(_)
             | Self::FileNameNotText(_)
             | Self::SameNameTwice(_)
@@ -117,6 +128,12 @@ pub fn compile_directories(directories: &[&Path]) -> Result<Compilation, Compile
     Ok(Compilation { image, account })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenUnfinished {
+    RemoveThem,
+    LeaveThem,
+}
+
 pub struct Outputs {
     image: PreparedFile,
     account: PreparedFile,
@@ -131,10 +148,18 @@ impl Outputs {
         }
     }
 
-    pub fn abandon(self) -> Result<(), FilesystemError> {
-        let image = self.image.abandon();
-        let account = self.account.abandon();
-        image.and(account)
+    #[must_use]
+    pub fn unfinished_image(&self) -> &Path {
+        self.image.unfinished()
+    }
+
+    #[must_use]
+    pub fn unfinished_account(&self) -> &Path {
+        self.account.unfinished()
+    }
+
+    pub fn end_unfinished(self, when: WhenUnfinished, error: CompileError) -> CompileError {
+        ending_unfinished(vec![self.image, self.account], when, error)
     }
 }
 
@@ -142,22 +167,24 @@ pub fn compile_to_files(
     databases: &[&Path],
     outputs: Outputs,
     most_file_bytes: Option<u64>,
+    when: WhenUnfinished,
 ) -> Result<Compilation, CompileError> {
     let (compilation, report) = match compiled_within(databases, &outputs, most_file_bytes) {
         Ok(compiled) => compiled,
-        Err(error) => return Err(abandoning(outputs.abandon(), error)),
+        Err(error) => return Err(outputs.end_unfinished(when, error)),
     };
     let Outputs { mut image, account } = outputs;
     if let Err(error) = image.move_into_place(&compilation.image) {
-        return Err(abandoning(
-            Outputs { image, account }.abandon(),
+        return Err(ending_unfinished(
+            vec![image, account],
+            when,
             CompileError::Filesystem(error),
         ));
     }
     if let Err(error) = image.sync_its_folder() {
-        return Err(abandoning(account.abandon(), CompileError::Filesystem(error)));
+        return Err(ending_unfinished(vec![account], when, CompileError::Filesystem(error)));
     }
-    publish_or_abandon(account, report.as_bytes())?;
+    publish_or_end_unfinished(account, report.as_bytes(), when)?;
     Ok(compilation)
 }
 
@@ -177,11 +204,45 @@ fn compiled_within(
     Ok((compilation, report))
 }
 
-fn publish_or_abandon(mut file: PreparedFile, contents: &[u8]) -> Result<(), CompileError> {
+fn publish_or_end_unfinished(
+    mut file: PreparedFile,
+    contents: &[u8],
+    when: WhenUnfinished,
+) -> Result<(), CompileError> {
     if let Err(error) = file.move_into_place(contents) {
-        return Err(abandoning(file.abandon(), CompileError::Filesystem(error)));
+        return Err(ending_unfinished(vec![file], when, CompileError::Filesystem(error)));
     }
     file.sync_its_folder().map_err(CompileError::Filesystem)
+}
+
+fn ending_unfinished(
+    files: Vec<PreparedFile>,
+    when: WhenUnfinished,
+    error: CompileError,
+) -> CompileError {
+    match when {
+        WhenUnfinished::RemoveThem => abandoning(
+            files
+                .into_iter()
+                .map(PreparedFile::abandon)
+                .fold(Ok(()), Result::and),
+            error,
+        ),
+        WhenUnfinished::LeaveThem => CompileError::OutputsLeft {
+            error: Box::new(error),
+            left: files
+                .iter()
+                .map(|file| file.unfinished().to_path_buf())
+                .collect(),
+        },
+    }
+}
+
+fn unfinished_list(left: &[PathBuf]) -> String {
+    left.iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<String>>()
+        .join(", ")
 }
 
 fn abandoning(abandoned: Result<(), FilesystemError>, error: CompileError) -> CompileError {
