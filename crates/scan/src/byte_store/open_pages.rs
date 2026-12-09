@@ -19,6 +19,13 @@ struct OpenPage {
 }
 
 impl OpenPages {
+    pub fn already_open(&self, seal: Seal, page: PageInChunk) -> Option<&[u8]> {
+        self.most_recent_first
+            .iter()
+            .find(|open| open.seal == seal && open.page == page)
+            .map(|open| &*open.bytes)
+    }
+
     pub fn page<E>(
         &mut self,
         seal: Seal,

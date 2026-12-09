@@ -525,12 +525,25 @@ impl Stack {
         };
         let work = &self.work;
         let pages_opened = &self.pages_opened_from_the_spill;
-        let opened = open_pages.page(seal, page, |bytes| {
+        let mut opened_uncharged = Vec::new();
+        let page_bytes: &[u8] = if work.charging() {
+            open_pages
+                .page(seal, page, |bytes| {
+                    opened_from_the_spill(work, pages_opened, 1, || {
+                        file.open_page(slot, place_of(index), seal, page, bytes)
+                    })
+                })
+                .map_err(OpeningFailure::while_reading)?
+        } else if let Some(open) = open_pages.already_open(seal, page) {
+            open
+        } else {
+            opened_uncharged.resize(PAGE_BYTES, 0);
             opened_from_the_spill(work, pages_opened, 1, || {
-                file.open_page(slot, place_of(index), seal, page, bytes)
+                file.open_page(slot, place_of(index), seal, page, &mut opened_uncharged)
             })
-        });
-        let page_bytes = opened.map_err(OpeningFailure::while_reading)?;
+            .map_err(OpeningFailure::while_reading)?;
+            &opened_uncharged
+        };
         let available = page_bytes.get(within_the_page..).unwrap_or_default();
         let copied = available.len().min(into.len());
         if let (Some(to), Some(from)) = (into.get_mut(..copied), available.get(..copied)) {
@@ -571,7 +584,9 @@ fn opened_from_the_spill(
 ) -> Result<(), OpeningFailure> {
     work.charge_pages_opened_from_the_spill_within_the_budget(pages)
         .map_err(|_| OpeningFailure::WorkSpent)?;
-    pages_opened.set(pages_opened.get().saturating_add(pages));
+    if work.charging() {
+        pages_opened.set(pages_opened.get().saturating_add(pages));
+    }
     open().map_err(OpeningFailure::Unreadable)
 }
 

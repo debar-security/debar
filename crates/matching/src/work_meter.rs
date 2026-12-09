@@ -427,6 +427,11 @@ impl WorkMeter {
         work()
     }
 
+    #[must_use]
+    pub fn charging(&self) -> bool {
+        self.tally.charging.get()
+    }
+
     pub fn uncharged_while<T>(&self, work: impl FnOnce() -> T) -> T {
         let was_charging = self.tally.charging.replace(false);
         let done = work();
