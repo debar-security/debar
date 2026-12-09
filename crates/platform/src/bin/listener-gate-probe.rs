@@ -17,6 +17,7 @@ fn main() -> ExitCode {
         ["passed-in-after-a-socket"] => linux::take_passed_after_making_a_socket(),
         ["accept-out-of-descriptors"] => linux::accept_with_no_descriptor_left(),
         ["listen-on", path] => linux::listen_on(path),
+        ["accept-one-on", path] => linux::accept_one_on(path),
         _ => return ExitCode::from(NOT_UNDERSTOOD),
     };
     match outcome {
@@ -93,6 +94,17 @@ mod linux {
     pub(super) fn listen_on(path: &str) -> Result<(), String> {
         let mode = SocketMode::new(0o600).ok_or("no mode")?;
         Listener::on_local_path(Path::new(path), mode, BACKLOG)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn accept_one_on(path: &str) -> Result<(), String> {
+        let mode = SocketMode::new(0o666).ok_or("no mode")?;
+        let listener = Listener::on_local_path(Path::new(path), mode, BACKLOG)
+            .map_err(|error| error.to_string())?;
+        eprintln!("listening");
+        listener
+            .accept()
             .map(drop)
             .map_err(|error| error.to_string())
     }

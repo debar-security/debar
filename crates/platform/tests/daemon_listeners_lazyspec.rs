@@ -14,6 +14,7 @@ use std::num::NonZeroU32;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -23,7 +24,7 @@ use debar_platform::listener::{
     ClosedAfter, Connection, ConnectionError, Deadline, DescriptorError, DiscardBounds, Listener,
     ListenerError, NotTrustedBecause, Peer, ProcessNumberForLogsOnly, SocketMode,
 };
-use debar_platform::local_client::LocalClient;
+use debar_platform::local_client::{LocalClient, LocalClientError};
 
 const BACKLOG: NonZeroU32 = NonZeroU32::new(16).unwrap();
 const SHORT_WAIT: Duration = Duration::from_millis(300);
@@ -147,7 +148,11 @@ fn a_unix_socket_is_made_only_in_a_directory_no_other_user_could_rearrange() {
 
     let sticky = directory.join("sticky");
     set_mode(&sticky, 0o1777);
-    local_listener(&sticky.join("socket"));
+    assert_eq!(
+        refusal_of(&sticky),
+        NotTrustedBecause::WritableByOthers,
+        "{requirement}"
+    );
     let mine_under_sticky = sticky.join("mine");
     set_mode(&mine_under_sticky, 0o755);
     local_listener(&mine_under_sticky.join("socket"));
@@ -603,4 +608,40 @@ fn a_descriptor_is_received_with_exactly_one_byte_and_no_other_descriptor_sent_i
         connection.receive_descriptor_before(soon()),
         Err(DescriptorError::NotLocal)
     ));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_descriptor_is_sent_only_to_a_socket_this_user_or_the_administrator_answers() {
+    let requirement =
+        "A Descriptor Is Sent Only To A Socket This User Or The Administrator Answers";
+    let directory = scratch_directory("answered-by-another");
+    let theirs = directory.join("theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    std::os::unix::fs::chown(&theirs, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
+    let probe = directory.join("probe");
+    std::fs::copy(env!("CARGO_BIN_EXE_listener-gate-probe"), &probe).unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let socket = theirs.join("socket");
+    let mut server = Command::new(&probe)
+        .args(["accept-one-on", socket.to_str().unwrap()])
+        .uid(ANOTHER_USER)
+        .gid(ANOTHER_USER)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reports = BufReader::new(server.stderr.take().unwrap());
+    let mut listening = String::new();
+    reports.read_line(&mut listening).unwrap();
+    assert_eq!(listening, "listening\n");
+    match LocalClient::connect(&socket) {
+        Err(LocalClientError::AnsweredByAnotherUser { user }) => {
+            assert_eq!(user, ANOTHER_USER, "{requirement}");
+        }
+        Ok(_) => panic!("{requirement}: a socket another user answers was accepted"),
+        Err(other) => panic!("{requirement}: {other}"),
+    }
+    let mut rest = String::new();
+    reports.read_to_string(&mut rest).unwrap();
+    assert!(server.wait().unwrap().success(), "{rest}");
 }

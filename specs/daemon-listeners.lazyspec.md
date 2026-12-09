@@ -16,7 +16,8 @@ How a daemon listens and holds its connections: the sockets it makes or is passe
 ## A Unix Socket Is Made Only In A Directory No Other User Could Rearrange
 
 - The socket's directory, or any directory above it, owned by another user who is not the administrator is refused, naming it.
-- The socket's directory, or any directory above it, that other users may write without its sticky bit is refused, naming it.
+- Any directory above the socket's that other users may write without its sticky bit is refused, naming it.
+- The socket's own directory that other users may write is refused, naming it, even with its sticky bit.
 - A relative path is checked from the root, through the working directory's own ancestors.
 - The socket is made, given its mode and checked for a listener through the directory as it was checked, never by its path again.
 - A path with a link or a parent step in it is refused, naming it.
@@ -73,3 +74,8 @@ How a daemon listens and holds its connections: the sockets it makes or is passe
 - One byte carrying no descriptor is refused.
 - One byte carrying several descriptors is refused, and every one of them is closed.
 - A descriptor asked for on a network connection is refused.
+
+## A Descriptor Is Sent Only To A Socket This User Or The Administrator Answers
+
+- A client connecting to send descriptors learns which user answered before it sends anything.
+- A socket answered by any other user is refused, naming that user, and nothing is sent to it.

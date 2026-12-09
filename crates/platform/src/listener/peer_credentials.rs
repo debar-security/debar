@@ -2,7 +2,7 @@ use std::io;
 use std::mem::size_of;
 use std::os::fd::{AsRawFd as _, BorrowedFd};
 
-pub(super) fn of_connected(socket: BorrowedFd<'_>) -> io::Result<libc::ucred> {
+pub(crate) fn of_connected(socket: BorrowedFd<'_>) -> io::Result<libc::ucred> {
     let mut credentials = libc::ucred {
         pid: 0,
         uid: 0,

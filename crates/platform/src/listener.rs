@@ -1,5 +1,5 @@
 mod passed_in;
-mod peer_credentials;
+pub(crate) mod peer_credentials;
 mod socket_address;
 mod socket_setup;
 
@@ -20,7 +20,7 @@ use std::os::unix::fs::MetadataExt as _;
 use crate::descriptor_passing::{self, OneByte};
 use crate::directory_descriptor::{ChildFile, DirectoryDescriptor};
 pub use crate::directory_trust::NotTrustedBecause;
-use crate::directory_trust::{DirectoryRefusal, open_trusted_directory};
+use crate::directory_trust::{DirectoryRefusal, open_trusted_directory, writable_by_no_one_else};
 use crate::effective_user::EffectiveUser;
 use passed_in::{MalformedVariable, PassedDescriptors};
 use socket_setup::{Readiness, Waiting};
@@ -257,6 +257,7 @@ impl fmt::Display for ListenerError {
                     NotTrustedBecause::OwnedBy(owner) =>
                         format!("it is owned by user {owner}, not this user or the administrator"),
                     NotTrustedBecause::WritableByOthersWithoutStickyBit => "other users may write it and it has no sticky bit, so they could replace the socket".to_owned(),
+                    NotTrustedBecause::WritableByOthers => "other users may write it, so they could take the socket's name first".to_owned(),
                     NotTrustedBecause::ALinkInItsPath(link) =>
                         format!("{} in its path is a link", link.display()),
                     NotTrustedBecause::AParentStepInItsPath => "its path has a parent step".to_owned(),
@@ -382,16 +383,17 @@ impl Listener {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
         };
-        let directory =
-            open_trusted_directory(directory_path).map_err(|refused| match refused {
-                DirectoryRefusal::NotTrusted { at, because } => {
-                    ListenerError::SocketDirectoryNotTrusted {
-                        directory: at,
-                        because,
-                    }
+        let refused = |refused| match refused {
+            DirectoryRefusal::NotTrusted { at, because } => {
+                ListenerError::SocketDirectoryNotTrusted {
+                    directory: at,
+                    because,
                 }
-                DirectoryRefusal::Failed(error) => failed(ListenerStep::OpenDirectory)(error),
-            })?;
+            }
+            DirectoryRefusal::Failed(error) => failed(ListenerStep::OpenDirectory)(error),
+        };
+        let directory = open_trusted_directory(directory_path).map_err(refused)?;
+        writable_by_no_one_else(&directory, directory_path).map_err(refused)?;
         let raw_address =
             SocketAddress::of_path(&directory.through_proc().join(name)).ok_or_else(unusable)?;
         let name_lock = lock_the_name(&directory, path, name)?;

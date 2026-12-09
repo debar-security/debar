@@ -14,6 +14,7 @@ const ROOT: &str = "/";
 pub enum NotTrustedBecause {
     OwnedBy(u32),
     WritableByOthersWithoutStickyBit,
+    WritableByOthers,
     ALinkInItsPath(PathBuf),
     AParentStepInItsPath,
 }
@@ -69,6 +70,21 @@ pub(crate) fn open_trusted_directory(path: &Path) -> Result<DirectoryDescriptor,
     directory
         .opened_for_reading()
         .map_err(DirectoryRefusal::Failed)
+}
+
+pub(crate) fn writable_by_no_one_else(
+    directory: &DirectoryDescriptor,
+    at: &Path,
+) -> Result<(), DirectoryRefusal> {
+    let found = directory.metadata().map_err(DirectoryRefusal::Failed)?;
+    if found.mode() & WRITABLE_BY_GROUP_OR_OTHERS == 0 {
+        Ok(())
+    } else {
+        Err(DirectoryRefusal::NotTrusted {
+            at: at.to_path_buf(),
+            because: NotTrustedBecause::WritableByOthers,
+        })
+    }
 }
 
 fn trusted_as_reached(
