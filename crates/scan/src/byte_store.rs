@@ -142,6 +142,11 @@ impl KeptBytes {
     }
 
     #[cfg(test)]
+    fn spills_succeeding_again(&self) {
+        self.stack().stack.borrow_mut().spills_fail_on_a_full_disk = false;
+    }
+
+    #[cfg(test)]
     fn extent(&self) -> u64 {
         self.stack
             .get()
@@ -342,14 +347,6 @@ impl Stack {
     }
 
     fn spill_chunk(&mut self, index: usize) -> Result<(), StoreError> {
-        #[cfg(test)]
-        if self.spills_fail_on_a_full_disk {
-            return Err(StoreError::Fault(StoreFault::SpillNotWritten(
-                debar_platform::spill::SpillWriteError::DiskFull {
-                    reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
-                },
-            )));
-        }
         if !self.room_to_spill_a_chunk() {
             return Err(StoreError::Refused(Limit::SpillSpace));
         }
@@ -364,10 +361,23 @@ impl Stack {
         };
         let slot = spilled.slots.take();
         let was_held = held.is_some();
-        let seal = spilled
-            .file
-            .seal_chunk(slot, place_of(index), bytes)
-            .map_err(|error| StoreError::Fault(StoreFault::SpillNotWritten(error)))?;
+        #[cfg(test)]
+        let sealed = if self.spills_fail_on_a_full_disk {
+            Err(debar_platform::spill::SpillWriteError::DiskFull {
+                reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
+            })
+        } else {
+            spilled.file.seal_chunk(slot, place_of(index), bytes)
+        };
+        #[cfg(not(test))]
+        let sealed = spilled.file.seal_chunk(slot, place_of(index), bytes);
+        let seal = match sealed {
+            Ok(seal) => seal,
+            Err(error) => {
+                spilled.slots.give_back(slot);
+                return Err(StoreError::Fault(StoreFault::SpillNotWritten(error)));
+            }
+        };
         if let Some(chunk) = self.chunks.get_mut(index) {
             *chunk = Chunk::Spilled { slot, seal };
         }

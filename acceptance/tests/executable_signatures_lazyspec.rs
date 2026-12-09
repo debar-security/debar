@@ -3146,7 +3146,7 @@ fn a_certificate_embedded_again_counts_only_as_its_earlier_copy() {
     );
 }
 
-fn root_key_with_exponent(exponent: u32) -> Option<TestKey> {
+fn root_key_with_exponent(exponent: u64) -> Option<TestKey> {
     let private = BigUint::parse_bytes(ROOT_KEY.private_exponent.as_bytes(), 16)?;
     let multiple_of_the_order = BigUint::from(0x0001_0001u32) * private - 1u32;
     let inverse = BigUint::from(exponent).modinv(&multiple_of_the_order)?;
@@ -3169,7 +3169,7 @@ fn signed_by_itself(certificate: &Certificate, key: TestKey) -> Vec<u8> {
 }
 
 fn another_exponent(requirement: &str, directory: &Path, image: &Path, chain: &Chain) {
-    let (exponent, key) = [3u32, 5, 7, 11, 13, 17]
+    let (exponent, key) = [3u64, 5, 7, 11, 13, 17]
         .into_iter()
         .find_map(|exponent| root_key_with_exponent(exponent).map(|key| (exponent, key)))
         .unwrap();
@@ -3206,6 +3206,36 @@ fn another_exponent(requirement: &str, directory: &Path, image: &Path, chain: &C
     );
 }
 
+const PAST_32_BITS: u64 = 1 << 32;
+
+fn an_exponent_past_32_bits(requirement: &str, directory: &Path, image: &Path) {
+    let (exponent, key) = (PAST_32_BITS + 1..)
+        .step_by(2)
+        .take(64)
+        .find_map(|exponent| root_key_with_exponent(exponent).map(|key| (exponent, key)))
+        .unwrap();
+    let mut signer = signed_certificate(
+        "Debar Test Signer",
+        "Debar Test Root CA",
+        key,
+        ROOT_KEY,
+        vec![
+            basic_constraints(false),
+            key_usage(DIGITAL_SIGNATURE),
+            extended_key_usage(&[CODE_SIGNING]),
+        ],
+    );
+    signer.exponent = BigUint::from(exponent).to_bytes_be();
+    assert!(
+        !trusted(
+            directory,
+            image,
+            &signed_with(&[&signer], &Signing::by(&signer, key))
+        ),
+        "{requirement}: no signature verifies under a public exponent wider than 32 bits ({exponent})"
+    );
+}
+
 #[test]
 fn a_certificate_trusted_by_a_rule_must_carry_the_rules_public_key() {
     const REQUIREMENT: &str = "A Certificate Trusted By A Rule Must Carry The Rule's Public Key";
@@ -3216,6 +3246,7 @@ fn a_certificate_trusted_by_a_rule_must_carry_the_rules_public_key() {
         Some(BUILT_WHILE_VALID),
     );
     another_exponent(REQUIREMENT, &directory, &compiled.image, &chain);
+    an_exponent_past_32_bits(REQUIREMENT, &directory, &compiled.image);
     let as_the_rule = root_with_exponent(&chain, &[0x01, 0x00, 0x01], ROOT_KEY);
     assert!(
         trusted(
@@ -3620,8 +3651,7 @@ fn table_trusted_by_a_hash(directory: &Path, signed: &[u8]) {
         let (compiled_directory, image) = databases_beside(directory, name, &extra);
         let (verdict, _) = verdict_and_detections(&compiled_directory, &image, signed);
         assert_eq!(verdict, "strong_indicator", "{REQUIREMENT}: {case}");
-        let mut names = detected(&compiled_directory, &image, signed);
-        names.dedup();
+        let names = detected(&compiled_directory, &image, signed);
         assert_eq!(
             names, expected,
             "{REQUIREMENT}: {case}, in every object reported"

@@ -591,3 +591,34 @@ fn bytes_neither_memory_nor_the_spill_space_keeps_are_refused_by_the_spill_space
     drop(production);
     assert!(kept.take_fault().is_none(), "no spill was tried");
 }
+
+#[test]
+fn a_spill_slot_whose_seal_failed_is_given_back_for_the_next_spill() {
+    let held = ProducedBytesHeld::default();
+    let kept = KeptBytes::new(
+        a_spill(),
+        KeptBytesSettings {
+            most_held: Some(0),
+            kept_bound: None,
+            refused_past: None,
+            most_chunks_spilled: Some(1),
+        },
+        &held,
+    );
+    kept.failing_every_spill_on_a_full_disk();
+    let mut failed = kept.produce().unwrap();
+    failed.write(&counting(3 * 128 * 1024)).unwrap();
+    assert!(failed.kept_whole().is_err(), "the seal failed");
+    drop(failed);
+    kept.spills_succeeding_again();
+
+    let mut production = kept.produce().unwrap();
+    production.write(&counting(3 * 128 * 1024)).unwrap();
+
+    assert!(
+        production.kept_whole().is_ok(),
+        "the one slot is still there to spill into"
+    );
+    drop(production.finished());
+    assert!(kept.take_fault().is_none());
+}

@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 101] = [
+pub const LEDGER: [RecordedBound; 102] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -401,6 +401,13 @@ pub const LEDGER: [RecordedBound; 101] = [
         name: "LONGEST_MODULUS",
         basis: Basis::Observed {
             note: "knowledge/authenticode.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/rsa.rs",
+        name: "LONGEST_EXPONENT",
+        basis: Basis::Security {
+            risk: "the public exponent of a key read from a scanned file sets the work of one modular exponentiation, so a setting past 32 bits would let one signature in a scanned file spend the whole trust allowance in a single step",
         },
     },
     RecordedBound {

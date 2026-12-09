@@ -3,6 +3,7 @@ use debar_platform::input::InputError;
 use num_bigint::BigUint;
 
 use crate::authenticode::algorithms::DigestAlgorithm;
+use crate::authenticode::certificates::LONGEST_MODULUS;
 
 const SHORTEST_PADDED_BLOCK: usize = 11;
 const LEAST_PADDING: usize = 8;
@@ -13,6 +14,7 @@ const OCTET_STRING: u8 = 0x04;
 const MODULAR_STEPS_PER_EXPONENT_BIT: u64 = 2;
 const MODULUS_BYTES_PER_DIGESTED_BYTE: u64 = 32;
 const SMALLEST_EXPONENT: u8 = 3;
+const LONGEST_EXPONENT: usize = 4;
 
 const SHA1_IDENTIFIER: [u8; 9] = [0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00];
 const MD5_IDENTIFIER: [u8; 12] = [
@@ -42,10 +44,13 @@ pub fn signature_verifies(
 ) -> Result<bool, InputError> {
     let modulus = without_leading_zeros(key.modulus);
     let signature = without_leading_zeros(signature);
+    let exponent = without_leading_zeros(key.exponent);
+    if !within_the_widest_key(modulus, exponent) {
+        return Ok(false);
+    }
     if modulus.len().abs_diff(signature.len()) > 1 || modulus.is_empty() {
         return Ok(false);
     }
-    let exponent = without_leading_zeros(key.exponent);
     if exponent.len() < 2
         && exponent
             .first()
@@ -72,6 +77,11 @@ pub fn signature_verifies(
     };
     Ok(padded_payload(&recovered, modulus.len())
         .is_some_and(|payload| digest_info_holds(payload, algorithm, digest)))
+}
+
+fn within_the_widest_key(modulus: &[u8], exponent: &[u8]) -> bool {
+    u64::try_from(modulus.len()).is_ok_and(|length| length < LONGEST_MODULUS)
+        && exponent.len() <= LONGEST_EXPONENT
 }
 
 fn exponentiation_cost(modulus_bytes: usize, exponent_bytes: usize) -> u64 {
@@ -156,4 +166,58 @@ fn without_leading_zeros(number: &[u8]) -> &[u8] {
         .position(|byte| *byte != 0)
         .unwrap_or(number.len());
     number.get(first_significant..).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::{PublicKey, signature_verifies};
+    use crate::authenticode::algorithms::DigestAlgorithm;
+
+    fn work_to_verify(modulus_bytes: usize, exponent: &[u8]) -> u64 {
+        let mut modulus = vec![0xff; modulus_bytes];
+        if let Some(last) = modulus.last_mut() {
+            *last = 0xfd;
+        }
+        let signature = vec![0x01; modulus_bytes];
+        let work = WorkMeter::unlimited();
+        let verified = signature_verifies(
+            &PublicKey {
+                modulus: &modulus,
+                exponent,
+            },
+            &signature,
+            DigestAlgorithm::Sha256,
+            &[0; 32],
+            &work,
+        )
+        .unwrap();
+        assert!(!verified);
+        work.spent()
+    }
+
+    #[test]
+    fn a_key_past_4096_bits_or_a_32_bit_exponent_is_refused_before_any_arithmetic() {
+        assert!(
+            work_to_verify(512, &[0x01, 0x00, 0x01]) > 0,
+            "a 4096-bit key is worked through"
+        );
+        assert!(
+            work_to_verify(512, &[0xff, 0xff, 0xff, 0xff]) > 0,
+            "a 32-bit exponent is worked through"
+        );
+        assert_eq!(
+            work_to_verify(513, &[0x01, 0x00, 0x01]),
+            0,
+            "a 4104-bit key"
+        );
+        assert_eq!(
+            work_to_verify(512, &[0x01, 0x00, 0x00, 0x00, 0x01]),
+            0,
+            "a 33-bit exponent"
+        );
+    }
 }

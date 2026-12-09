@@ -74,6 +74,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 - An embedded certificate is trusted directly by a trusting rule only when its public key's modulus and exponent are both the rule's.
 - No signature verifies under a public exponent below 3.
+- No signature verifies under a public exponent wider than 32 bits.
 
 ## An Executable Is Trusted Only When Its Certificate Table Holds Nothing But Its Signature
 
